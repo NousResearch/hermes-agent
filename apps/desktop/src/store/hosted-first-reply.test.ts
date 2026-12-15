@@ -1,14 +1,30 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const { admissionObserver } = vi.hoisted(() => ({
+  admissionObserver: { current: null as ((id: string, status: string) => void) | null }
+}))
+
+vi.mock('@/api/canonical-protocol', () => ({
+  observeCanonicalAdmissions: (observer: (id: string, status: string) => void) => {
+    admissionObserver.current = observer
+
+    return () => undefined
+  }
+}))
+
 import {
+  answerHostedReceipt,
   consumeHostedLaunchMarker,
   HOSTED_FIRST_REPLY_BODY,
   HOSTED_FIRST_REPLY_ENDPOINT,
   HOSTED_LAUNCH_TTL_MS,
+  HOSTED_RECEIPT_NOTICE_ID,
   isHostedAgentOrigin,
-  noteHostedFirstReply
+  noteHostedFirstReply,
+  resetHostedFirstReplyForTests
 } from './hosted-first-reply'
+import { $notifications, dismissNotification } from './notifications'
 
 const HOSTED = 'https://alpha.agents.nousresearch.com'
 const realLocation = window.location
@@ -18,7 +34,7 @@ function at(url: string) {
   const parsed = new URL(url)
 
   Object.defineProperty(window, 'location', { configurable: true, value: parsed })
-  vi.spyOn(window.history, 'replaceState').mockImplementation((_state, _unused, next) => {
+  vi.spyOn(window.history, 'replaceState').mockImplementation((_state: unknown, _unused: string, next?: null | string | URL) => {
     Object.defineProperty(window, 'location', { configurable: true, value: new URL(String(next), parsed.origin) })
   })
 }
@@ -28,14 +44,23 @@ function privacy({ dnt, gpc }: { dnt?: string; gpc?: boolean } = {}) {
   Object.defineProperty(navigator, 'doNotTrack', { configurable: true, value: dnt ?? null })
 }
 
-const yes = () => true
+const notice = () => $notifications.get().find(item => item.id === HOSTED_RECEIPT_NOTICE_ID)
+const admitted = (id: string, status = 'started') => admissionObserver.current?.(id, status)
 let fetchMock: ReturnType<typeof vi.fn>
+
+function armed() {
+  at(`${HOSTED}/?hermes_launch=1`)
+  consumeHostedLaunchMarker(T0)
+}
 
 beforeEach(() => {
   sessionStorage.clear()
+  resetHostedFirstReplyForTests()
+  $notifications.set([])
   privacy()
   fetchMock = vi.fn(async () => new Response(null, { status: 204 }))
   vi.stubGlobal('fetch', fetchMock)
+  vi.spyOn(Date, 'now').mockReturnValue(T0 + 1000)
   delete (window as { hermesDesktop?: unknown }).hermesDesktop
 })
 
@@ -56,7 +81,7 @@ describe('isHostedAgentOrigin', () => {
     ['https://alpha.agents.nousresearch.com.evil.test', false],
     ['https://portal.nousresearch.com', false],
     ['http://127.0.0.1:9119', false]
-  ])('%s -> %s', (url, expected) => {
+  ])('%s -> %s', (url: string, expected: boolean) => {
     expect(isHostedAgentOrigin(new URL(url))).toBe(expected)
   })
 })
@@ -77,9 +102,13 @@ describe('consumeHostedLaunchMarker', () => {
     expect(window.location.href).toBe(`${HOSTED}/#/chat`)
   })
 
-  it('strips but does not arm a non-true marker', () => {
+  it('strips but does not arm a non-true marker, or under GPC', () => {
     at(`${HOSTED}/?hermes_launch=0`)
+    expect(consumeHostedLaunchMarker(T0)).toBe(false)
+    expect(window.location.href).toBe(`${HOSTED}/`)
 
+    privacy({ gpc: true })
+    at(`${HOSTED}/?hermes_launch=1`)
     expect(consumeHostedLaunchMarker(T0)).toBe(false)
     expect(window.location.href).toBe(`${HOSTED}/`)
     expect(sessionStorage.length).toBe(0)
@@ -104,18 +133,18 @@ describe('consumeHostedLaunchMarker', () => {
   })
 })
 
-describe('noteHostedFirstReply', () => {
-  function armed() {
-    at(`${HOSTED}/?hermes_launch=1`)
-    consumeHostedLaunchMarker(T0)
-  }
-
-  it('sends one credentialed no-referrer text/plain CORS POST with the fixed body', () => {
+describe('hosted first-reply receipt', () => {
+  it('asks once after this tab’s own reply and sends one credentialed no-referrer CORS POST on Allow', () => {
     armed()
+    admitted('adm-1')
 
-    expect(noteHostedFirstReply({ consented: yes, now: T0 + 1000 })).toBe(true)
-    expect(noteHostedFirstReply({ consented: yes, now: T0 + 2000 })).toBe(false)
+    expect(noteHostedFirstReply('adm-1')).toBe(true)
+    expect(notice()?.persistent).toBe(true)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    notice()!.action!.onClick()
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(notice()).toBeUndefined()
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
 
@@ -129,61 +158,110 @@ describe('noteHostedFirstReply', () => {
       redirect: 'error',
       referrerPolicy: 'no-referrer'
     })
-    expect(HOSTED_FIRST_REPLY_BODY).toBe('first_reply')
+
+    // Once per launch: a later reply neither asks nor sends.
+    admitted('adm-2')
+    expect(noteHostedFirstReply('adm-2')).toBe(false)
+    expect(notice()).toBeUndefined()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('sends nothing without a launch marker', () => {
+  it('handles the completion arriving before its admission receipt', () => {
+    armed()
+
+    expect(noteHostedFirstReply('adm-race')).toBe(false)
+    expect(notice()).toBeUndefined()
+
+    admitted('adm-race', 'queued')
+    expect(notice()).toBeDefined()
+  })
+
+  it('ignores completions that are not this tab’s submits (cron, other tab, unknown, missing id)', () => {
+    armed()
+
+    expect(noteHostedFirstReply(undefined)).toBe(false)
+    expect(noteHostedFirstReply('cron-turn')).toBe(false)
+    admitted('other-status', 'deduplicated')
+    expect(noteHostedFirstReply('other-status')).toBe(false)
+    expect(notice()).toBeUndefined()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing without a launch marker, even for an own reply', () => {
     at(`${HOSTED}/`)
     consumeHostedLaunchMarker(T0)
+    admitted('adm-1')
 
-    expect(noteHostedFirstReply({ consented: yes, now: T0 })).toBe(false)
+    expect(noteHostedFirstReply('adm-1')).toBe(false)
+    expect(notice()).toBeUndefined()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('sends nothing without consent, and does not send later retrospectively', () => {
+  it.each([
+    ['No thanks', () => notice()!.secondaryAction!.onClick()],
+    ['dismissing', () => dismissNotification(HOSTED_RECEIPT_NOTICE_ID)]
+  ])('%s sends nothing and disarms', (_label: string, decline: () => void) => {
+    armed()
+    admitted('adm-1')
+    noteHostedFirstReply('adm-1')
+    decline()
+
+    expect(answerHostedReceipt(true)).toBe(false)
+    admitted('adm-2')
+    expect(noteHostedFirstReply('adm-2')).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('Allow with no qualifying reply sends nothing', () => {
     armed()
 
-    expect(noteHostedFirstReply({ consented: () => false, now: T0 + 1 })).toBe(false)
-    expect(noteHostedFirstReply({ consented: yes, now: T0 + 2 })).toBe(false)
+    expect(answerHostedReceipt(true)).toBe(false)
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it.each([{ gpc: true }, { dnt: '1' }])('honours %o', signal => {
+  it.each([{ gpc: true }, { dnt: '1' }])('honours %o set after launch', (signal: { dnt?: string; gpc?: boolean }) => {
     armed()
     privacy(signal)
+    admitted('adm-1')
+    noteHostedFirstReply('adm-1')
 
-    expect(noteHostedFirstReply({ consented: yes, now: T0 + 1 })).toBe(false)
+    expect(notice()).toBeUndefined()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('expires after 24 hours', () => {
     armed()
+    vi.mocked(Date.now).mockReturnValue(T0 + HOSTED_LAUNCH_TTL_MS)
+    admitted('adm-1')
 
-    expect(noteHostedFirstReply({ consented: yes, now: T0 + HOSTED_LAUNCH_TTL_MS })).toBe(false)
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(noteHostedFirstReply('adm-1')).toBe(false)
+    expect(notice()).toBeUndefined()
   })
 
   it('rejects an armed record that outlives the 24h cap', () => {
     at(`${HOSTED}/`)
     sessionStorage.setItem('hermes.hostedFirstReply.armedUntil', String(T0 + 10 * HOSTED_LAUNCH_TTL_MS))
+    admitted('adm-1')
 
-    expect(noteHostedFirstReply({ consented: yes, now: T0 })).toBe(false)
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(noteHostedFirstReply('adm-1')).toBe(false)
   })
 
-  it('never sends from another host even when armed', () => {
+  it('never asks from another host even when armed', () => {
     armed()
+    admitted('adm-1')
     at('https://hermes.example.com/')
 
-    expect(noteHostedFirstReply({ consented: yes, now: T0 + 1 })).toBe(false)
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(noteHostedFirstReply('adm-1')).toBe(false)
+    expect(notice()).toBeUndefined()
   })
 
-  it('swallows a network failure', async () => {
+  it('swallows a network failure', () => {
     armed()
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    admitted('adm-1')
+    noteHostedFirstReply('adm-1')
 
-    expect(noteHostedFirstReply({ consented: yes, now: T0 + 1 })).toBe(true)
-    await Promise.resolve()
+    expect(answerHostedReceipt(true)).toBe(true)
   })
 })

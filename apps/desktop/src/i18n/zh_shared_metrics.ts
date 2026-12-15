@@ -23,5 +23,12 @@ export const zhSharedMetrics = {
   stripBody: '仅包含计数，绝不包含你的消息或文件。',
   stripReaskBody: '再次询问：旧版本可能在你看到此问题之前就已保存了“不用了”。',
   stripChoices: { share: '分享给 Nous', off: '不用了' },
-  stripDetails: '详情'
+  stripDetails: '详情',
+  hostedReceipt: {
+    title: '要将首次回复告知 Nous Portal 吗？',
+    body:
+      '此智能体由 Portal 启动。如果你允许，此标签页会告知 Portal 一次你的智能体已回复。Portal 会通过其登录 Cookie 将此关联到你的 Nous 账户。不会发送任何消息或 ID。与使用统计无关。',
+    allow: '允许',
+    decline: '不用了'
+  }
 }

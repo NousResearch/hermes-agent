@@ -22,4 +22,6 @@ export interface SharedMetricsTranslations {
   stripReaskBody: string
   stripChoices: { share: string; off: string }
   stripDetails: string
+  /** Portal-launched hosted Webapp only: its own opt-in, separate from shared metrics. */
+  hostedReceipt: { title: string; body: string; allow: string; decline: string }
 }

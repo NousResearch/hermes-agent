@@ -7,26 +7,37 @@
  *
  * - `consumeHostedLaunchMarker()` (boot, before the router mounts) strips the marker from the
  *   address bar with `history.replaceState` (path, other params and the HashRouter hash kept) and
- *   arms this tab for at most 24 hours in sessionStorage. Nothing is sent and nothing identifying
- *   is stored: the armed record is a bare expiry time.
- * - `noteHostedFirstReply()` runs on a live `message.complete` that finished successfully with a
- *   nonempty answer. It disarms first (once per launch, success or not), then sends only with the
- *   profile's explicit shared-metrics opt-in and neither Global Privacy Control nor Do Not Track.
+ *   arms this tab for at most 24 hours in sessionStorage. The armed record is a bare expiry time.
+ * - Only a turn this tab submitted counts: its admission id must be reported by this renderer's own
+ *   canonical `prompt.submit` (`observeCanonicalAdmissions`). A completion that lands before its
+ *   admission receipt is held until the receipt arrives. Cron, other tabs, messaging and
+ *   completions with no admission id never count.
+ * - The marker can be forged, and shared metrics is a separate, anonymous consent, so neither
+ *   authorizes this account-linked request. The first qualifying reply asks this tab's user once
+ *   (localized notice, default off). Allow sends; "No thanks" or dismissing disarms and nothing
+ *   is sent. Nothing is remembered beyond this tab's arm.
+ * - Global Privacy Control or Do Not Track: never armed, never asked, never sent.
  *
- * The request is a CORS "simple" text/plain POST with the fixed body `first_reply`, credentials
- * included so Portal can resolve its own HttpOnly first-use cookie, no referrer (the agent's host
- * never leaves the tab) and no redirects. Portal answers 204 with an exact-origin ACAO.
- * Self-hosted, local Webapp and native Desktop never arm, so they never send.
+ * The request is a CORS-simple POST. The browser adds this tab's `Origin`; the body is the fixed
+ * text/plain `first_reply`; `credentials: 'include'` carries Portal's own cookies so Portal resolves
+ * the account from its HttpOnly cookie. No referrer, no redirects, no identifiers or message
+ * content. Portal answers 204 with an exact-origin ACAO. Self-hosted, local Webapp and native
+ * Desktop never arm, so they never ask or send.
  */
 
-import { desktopMetricsEnabled } from './desktop-metrics'
+import { observeCanonicalAdmissions } from '@/api/canonical-protocol'
+import { translateNow } from '@/i18n'
+
+import { dismissNotification, notify } from './notifications'
 
 export const HOSTED_LAUNCH_PARAM = 'hermes_launch'
 export const HOSTED_FIRST_REPLY_ENDPOINT = 'https://portal.nousresearch.com/api/first-use/reply'
 export const HOSTED_FIRST_REPLY_BODY = 'first_reply'
 export const HOSTED_LAUNCH_TTL_MS = 24 * 60 * 60 * 1000
+export const HOSTED_RECEIPT_NOTICE_ID = 'hosted-first-reply-permission'
 
-const STORAGE_KEY = 'hermes.hostedFirstReply.armedUntil'
+const ARMED_KEY = 'hermes.hostedFirstReply.armedUntil'
+const ADMISSIONS_CAP = 64
 const HOSTED_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.agents\.nousresearch\.com$/
 
 interface PrivacyNavigator {
@@ -34,14 +45,21 @@ interface PrivacyNavigator {
   globalPrivacyControl?: boolean
 }
 
+/** Admission ids this tab's own submits were accepted as, until their completion arrives. */
+const ownAdmissions = new Set<string>()
+/** Successful completions whose admission receipt had not arrived yet. */
+const earlyCompletions = new Set<string>()
+/** A qualifying reply happened and waits on the user's answer. */
+let replyAwaitingAnswer = false
+
 /** Exactly `https://<one DNS label>.agents.nousresearch.com` on the default port. */
 export function isHostedAgentOrigin(location: Pick<Location, 'hostname' | 'port' | 'protocol'>): boolean {
   return location.protocol === 'https:' && location.port === '' && HOSTED_HOST.test(location.hostname.toLowerCase())
 }
 
-/** The Webapp renderer in a browser tab, not native Desktop's Electron renderer. */
-function isBrowserWebapp(): boolean {
-  return typeof window !== 'undefined' && !window.hermesDesktop
+/** A browser tab (not native Desktop's Electron renderer) on a hosted agent origin. */
+function hostedWebappTab(): boolean {
+  return typeof window !== 'undefined' && !window.hermesDesktop && isHostedAgentOrigin(window.location)
 }
 
 function privacySignalSet(): boolean {
@@ -59,6 +77,18 @@ function storage(): null | Storage {
   }
 }
 
+function addBounded(set: Set<string>, value: string): void {
+  set.add(value)
+
+  for (const oldest of set) {
+    if (set.size <= ADMISSIONS_CAP) {
+      break
+    }
+
+    set.delete(oldest)
+  }
+}
+
 /** Remove a boolean `hermes_launch` from a query string; `null` when it was absent. */
 function stripMarker(query: string): null | string {
   const params = new URLSearchParams(query)
@@ -73,13 +103,39 @@ function stripMarker(query: string): null | string {
   return rest ? `?${rest}` : ''
 }
 
+function disarm(): void {
+  replyAwaitingAnswer = false
+  ownAdmissions.clear()
+  earlyCompletions.clear()
+  storage()?.removeItem(ARMED_KEY)
+}
+
+/** An unexpired arm within the 24h cap; anything else is cleared. */
+function armed(now: number): boolean {
+  const raw = storage()?.getItem(ARMED_KEY)
+
+  if (raw == null) {
+    return false
+  }
+
+  const until = Number(raw)
+
+  if (Number.isFinite(until) && now < until && until - now <= HOSTED_LAUNCH_TTL_MS) {
+    return true
+  }
+
+  disarm()
+
+  return false
+}
+
 /**
  * Consume the Portal launch marker from the document query or the HashRouter route's query.
  * Returns whether this tab is now armed. Never throws.
  */
 export function consumeHostedLaunchMarker(now = Date.now()): boolean {
   try {
-    if (!isBrowserWebapp() || !isHostedAgentOrigin(window.location)) {
+    if (!hostedWebappTab()) {
       return false
     }
 
@@ -96,14 +152,13 @@ export function consumeHostedLaunchMarker(now = Date.now()): boolean {
     }
 
     const nextHash = strippedHashQuery === null ? hash : `${hash.slice(0, queryAt)}${strippedHashQuery}`
-    const nextSearch = strippedSearch ?? search
-    window.history.replaceState(window.history.state, '', `${pathname}${nextSearch}${nextHash}`)
+    window.history.replaceState(window.history.state, '', `${pathname}${strippedSearch ?? search}${nextHash}`)
 
-    if (marker !== '1' && hashMarker !== '1') {
+    if ((marker !== '1' && hashMarker !== '1') || privacySignalSet()) {
       return false
     }
 
-    storage()?.setItem(STORAGE_KEY, String(now + HOSTED_LAUNCH_TTL_MS))
+    storage()?.setItem(ARMED_KEY, String(now + HOSTED_LAUNCH_TTL_MS))
 
     return true
   } catch {
@@ -111,58 +166,137 @@ export function consumeHostedLaunchMarker(now = Date.now()): boolean {
   }
 }
 
-/** Disarm and report whether an unexpired launch was armed. */
-function takeArmedLaunch(now: number): boolean {
-  const store = storage()
-  const raw = store?.getItem(STORAGE_KEY)
+function sendReceipt(): void {
+  disarm()
 
-  if (raw == null) {
-    return false
-  }
-
-  store?.removeItem(STORAGE_KEY)
-  const until = Number(raw)
-
-  return Number.isFinite(until) && now < until && until - now <= HOSTED_LAUNCH_TTL_MS
+  void fetch(HOSTED_FIRST_REPLY_ENDPOINT, {
+    body: HOSTED_FIRST_REPLY_BODY,
+    cache: 'no-store',
+    credentials: 'include',
+    headers: { 'Content-Type': 'text/plain' },
+    keepalive: true,
+    method: 'POST',
+    mode: 'cors',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer'
+  }).catch(() => undefined)
 }
 
-export interface HostedFirstReplyOptions {
-  /** The profile's explicit analytics opt-in; defaults to the shared-metrics gate. */
-  consented?: () => boolean
-  now?: number
+/** The user's answer to the receipt notice. Allow sends once; anything else sends nothing. */
+export function answerHostedReceipt(allow: boolean, now = Date.now()): boolean {
+  let sent = false
+
+  try {
+    if (allow && replyAwaitingAnswer && hostedWebappTab() && armed(now) && !privacySignalSet()) {
+      sendReceipt()
+      sent = true
+    } else {
+      disarm()
+    }
+  } catch {
+    disarm()
+  }
+
+  // After deciding: dismissing fires onDismiss, which re-enters here as a no-op decline.
+  dismissNotification(HOSTED_RECEIPT_NOTICE_ID)
+
+  return sent
+}
+
+function askForPermission(): void {
+  if (replyAwaitingAnswer) {
+    return
+  }
+
+  replyAwaitingAnswer = true
+  notify({
+    id: HOSTED_RECEIPT_NOTICE_ID,
+    kind: 'info',
+    icon: 'link',
+    title: translateNow('sharedMetrics.hostedReceipt.title'),
+    message: translateNow('sharedMetrics.hostedReceipt.body'),
+    action: { label: translateNow('sharedMetrics.hostedReceipt.allow'), onClick: () => answerHostedReceipt(true) },
+    secondaryAction: {
+      label: translateNow('sharedMetrics.hostedReceipt.decline'),
+      onClick: () => answerHostedReceipt(false)
+    },
+    onDismiss: () => {
+      if (replyAwaitingAnswer) {
+        answerHostedReceipt(false)
+      }
+    },
+    durationMs: 0,
+    persistent: true
+  })
+}
+
+function qualify(now: number): void {
+  if (!hostedWebappTab() || !armed(now)) {
+    return
+  }
+
+  if (privacySignalSet()) {
+    disarm()
+
+    return
+  }
+
+  askForPermission()
+}
+
+/** This renderer's own `prompt.submit` was accepted as `admissionId` (queued or started). */
+export function noteHostedAdmission(admissionId: string, status: string, now = Date.now()): void {
+  if (!admissionId || (status !== 'queued' && status !== 'started')) {
+    return
+  }
+
+  try {
+    if (!hostedWebappTab() || !armed(now)) {
+      return
+    }
+
+    if (earlyCompletions.delete(admissionId)) {
+      qualify(now)
+
+      return
+    }
+
+    addBounded(ownAdmissions, admissionId)
+  } catch {
+    // Telemetry never surfaces.
+  }
 }
 
 /**
- * A live turn finished with a real answer. Sends the first-reply receipt at most once per armed
- * launch; returns whether a request went out. Never throws, never blocks the chat.
+ * A live turn finished successfully with a nonempty answer (message-stream.ts). It counts only
+ * when `admissionId` is one of this tab's own submits; returns whether it qualified now.
  */
-export function noteHostedFirstReply({
-  consented = desktopMetricsEnabled,
-  now = Date.now()
-}: HostedFirstReplyOptions = {}): boolean {
+export function noteHostedFirstReply(admissionId: string | undefined, now = Date.now()): boolean {
   try {
-    if (!isBrowserWebapp() || !isHostedAgentOrigin(window.location) || !takeArmedLaunch(now)) {
+    if (!admissionId || !hostedWebappTab() || !armed(now)) {
       return false
     }
 
-    if (privacySignalSet() || !consented()) {
+    if (!ownAdmissions.delete(admissionId)) {
+      // Unknown so far: another tab's, cron's, or ours with its receipt still in flight.
+      addBounded(earlyCompletions, admissionId)
+
       return false
     }
 
-    void fetch(HOSTED_FIRST_REPLY_ENDPOINT, {
-      body: HOSTED_FIRST_REPLY_BODY,
-      cache: 'no-store',
-      credentials: 'include',
-      headers: { 'Content-Type': 'text/plain' },
-      keepalive: true,
-      method: 'POST',
-      mode: 'cors',
-      redirect: 'error',
-      referrerPolicy: 'no-referrer'
-    }).catch(() => undefined)
+    qualify(now)
 
     return true
   } catch {
     return false
   }
 }
+
+/** Test seam: forget in-memory admissions and any pending answer. */
+export function resetHostedFirstReplyForTests(): void {
+  replyAwaitingAnswer = false
+  ownAdmissions.clear()
+  earlyCompletions.clear()
+}
+
+observeCanonicalAdmissions((admissionId, status) => noteHostedAdmission(admissionId, status))

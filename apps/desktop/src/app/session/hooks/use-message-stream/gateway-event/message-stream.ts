@@ -480,8 +480,9 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       if (finalText.trim()) {
         noteTaskFinished($sessionStates.get()[sessionId]?.storedSessionId ?? sessionId)
 
-        // Hosted Webapp only, once per Portal launch, consent-gated (store/hosted-first-reply.ts).
-        noteHostedFirstReply()
+        // Hosted Webapp only: this tab's own submit, once per Portal launch, behind its own opt-in
+        // (store/hosted-first-reply.ts).
+        noteHostedFirstReply(event.admission_id)
       }
     }
 

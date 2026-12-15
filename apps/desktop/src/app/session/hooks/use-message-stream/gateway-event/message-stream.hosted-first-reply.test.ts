@@ -53,10 +53,12 @@ function complete(payload: GatewayEventContext['payload']): GatewayEventContext 
 describe('hosted first-reply receipt hook', () => {
   beforeEach(() => noteHostedFirstReply.mockClear())
 
-  it('notes a successful nonempty reply', () => {
-    handleMessageStreamEvent(complete({ status: 'complete', text: 'Hello there' }))
+  it('notes a successful nonempty reply with its admission id', () => {
+    const ctx = complete({ status: 'complete', text: 'Hello there' })
 
-    expect(noteHostedFirstReply).toHaveBeenCalledTimes(1)
+    handleMessageStreamEvent({ ...ctx, event: { ...ctx.event, admission_id: 'adm-1' } })
+
+    expect(noteHostedFirstReply).toHaveBeenCalledWith('adm-1')
   })
 
   it.each([

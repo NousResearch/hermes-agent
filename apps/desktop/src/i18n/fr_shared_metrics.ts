@@ -29,5 +29,12 @@ export const frSharedMetrics = {
   stripReaskBody:
     'Nouvelle demande : une version précédente pouvait enregistrer « Non merci » avant que vous ne voyiez cette question.',
   stripChoices: { share: 'Partager avec Nous', off: 'Non merci' },
-  stripDetails: 'Détails'
+  stripDetails: 'Détails',
+  hostedReceipt: {
+    title: 'Signaler votre première réponse à Nous Portal ?',
+    body:
+      'Portal a lancé cet agent. Si vous l’autorisez, cet onglet signale une fois à Portal que votre agent a répondu. Portal relie cette information à votre compte Nous via son cookie de connexion. Aucun message ni identifiant n’est envoyé. Indépendant des statistiques d’utilisation.',
+    allow: 'Autoriser',
+    decline: 'Non merci'
+  }
 }

@@ -1,0 +1,25 @@
+name: acp-delegation
+title: ACP Delegation
+repo: https://github.com/anpicasso/hermes-acp-delegation
+sha: 66608af396aaab187acac07e21d27d18d624e965
+subdir: plugin
+version: "0.5.0"
+requires_hermes: ">=1.0.4"
+maintainer: anpicasso
+tier: community
+category: automation
+description: >-
+  Run native Hermes subagents and external ACP v1 agents in the same delegate_task call.
+  Choose a configured agent per task, follow its progress, stop it or send a follow-up.
+  Live steering and session resume depend on the agent. Each external agent uses its own
+  tools, credentials and MCP servers. Works standalone or with Advanced Delegation.
+docs_url: https://github.com/anpicasso/hermes-acp-delegation/blob/66608af396aaab187acac07e21d27d18d624e965/README.md
+known_issues:
+  - Requires a local terminal, in-process plugins and trusted, separately configured ACP agents.
+  - Agents run as your OS user and can read files, run commands or send data to external services outside Hermes tool restrictions.
+  - ACP permission requests are denied by default. Enabling yolo per agent can approve each eligible action without a human prompt.
+capabilities:
+  provides_tools: []
+  provides_hooks: [subagent_start, pre_llm_call]
+  provides_middleware: [tool_execution, llm_execution]
+  requires_env: []

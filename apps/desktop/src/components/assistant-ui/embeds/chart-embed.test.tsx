@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { downloadTextFile } from '@/lib/download-text'
@@ -230,7 +230,12 @@ describe('ChartRenderer', () => {
     const evil = '<img src=x onerror="alert(1)">'
     const { container } = render(
       <ChartRenderer
-        code={JSON.stringify({ series: [{ name: evil, values: [1] }], title: evil, type: 'bar', x: [evil] })}
+        code={JSON.stringify({
+          series: [{ name: evil, values: [1] }],
+          title: evil,
+          type: 'bar',
+          x: [evil]
+        })}
       />
     )
 
@@ -280,7 +285,13 @@ describe('ChartRenderer', () => {
   it('cuts a long axis label on whole characters, never half an emoji', () => {
     const label = '📈'.repeat(20)
     const { container } = render(
-      <ChartRenderer code={JSON.stringify({ series: [{ values: [1] }], type: 'bar', x: [label] })} />
+      <ChartRenderer
+        code={JSON.stringify({
+          series: [{ values: [1] }],
+          type: 'bar',
+          x: [label]
+        })}
+      />
     )
 
     const drawn = [...container.querySelectorAll('svg text')]
@@ -347,7 +358,10 @@ describe('ChartRenderer', () => {
       const { container } = render(
         <ChartRenderer
           code={JSON.stringify({
-            notes: { denominator: 'all active accounts', missing: 'rows without a region dropped' },
+            notes: {
+              denominator: 'all active accounts',
+              missing: 'rows without a region dropped'
+            },
             series: [{ name: 'Churn', unit: '%', values: [2.1, null, 1.8] }],
             type: 'line',
             x: ['2026-03', '2026-01', '2026-02']
@@ -370,6 +384,93 @@ describe('ChartRenderer', () => {
       const { container } = render(<ChartRenderer code={TASKS} />)
 
       expect(container.querySelector('[data-slot="chart-notes"]')).toBeNull()
+    })
+  })
+
+  describe('source provenance', () => {
+    // SHA-256 of the three bytes "abc".
+    const ABC = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+
+    const sourced = (provenance: object) =>
+      JSON.stringify({
+        provenance,
+        series: [{ values: [1, 2] }],
+        type: 'bar',
+        x: ['a', 'b']
+      })
+
+    const pick = (container: HTMLElement, text: string) => {
+      const input = container.querySelector<HTMLInputElement>('[data-slot="chart-source-input"]')!
+      const file = new File([text], 'sales.csv', { type: 'text/csv' })
+
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        value: [file]
+      })
+      fireEvent.change(input)
+
+      return input
+    }
+
+    const sourceState = (container: HTMLElement) =>
+      container.querySelector('[data-source-state]')?.getAttribute('data-source-state')
+
+    it('shows the stated hash, sheet, range and run as stated, unchecked until the user picks a file', () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+
+      const { container } = render(
+        <ChartRenderer
+          code={sourced({
+            file: '/etc/passwd',
+            range: 'A1:D40',
+            run: 'nb-7',
+            sha256: ABC,
+            sheet: 'Q3'
+          })}
+        />
+      )
+
+      const notes = container.querySelector('[data-slot="chart-notes"]')
+
+      expect(notes?.textContent).toContain('Original SHA-256')
+      expect(notes?.textContent).toContain(ABC)
+      expect(notes?.textContent).toContain('Q3')
+      expect(notes?.textContent).toContain('A1:D40')
+      expect(notes?.textContent).toContain('nb-7')
+      expect(notes?.textContent).toContain('this app did not run the analysis')
+      expect(sourceState(container)).toBe('unchecked')
+      // The stated path is display text: nothing reads or fetches it.
+      expect(fetchSpy).not.toHaveBeenCalled()
+      fetchSpy.mockRestore()
+    })
+
+    it('reports a match only as of the check, then marks the same file stale after it is edited', async () => {
+      const { container } = render(<ChartRenderer code={sourced({ sha256: ABC })} />)
+
+      const input = pick(container, 'abc')
+
+      await waitFor(() => expect(sourceState(container)).toBe('match'))
+      expect(container.textContent).toContain('matched the stated hash when checked at')
+      expect(container.textContent).toContain("Later edits aren't detected")
+      // Cleared so the same file can be picked again.
+      expect(input.value).toBe('')
+
+      pick(container, 'abcd')
+
+      await waitFor(() => expect(sourceState(container)).toBe('stale'))
+      const notes = container.querySelector<HTMLDetailsElement>('[data-slot="chart-notes"]')!
+
+      expect(notes.open).toBe(true)
+      expect(notes.getAttribute('data-stale')).toBe('true')
+      expect(notes.textContent).toContain("Stale: sales.csv doesn't match the stated hash")
+    })
+
+    it('leaves a source without a stated hash unverified and offers no check', () => {
+      const { container } = render(<ChartRenderer code={sourced({ file: 'sales.xlsx', sheet: 'Q3' })} />)
+
+      expect(sourceState(container)).toBe('unverified')
+      expect(container.textContent).toContain('no hash was stated')
+      expect(container.querySelector('[data-slot="chart-source-input"]')).toBeNull()
     })
   })
 })

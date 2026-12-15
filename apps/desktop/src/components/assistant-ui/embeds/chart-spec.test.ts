@@ -7,6 +7,7 @@ describe('parseChartSpec', () => {
     expect(parseChartSpec('{"type":"bar","x":["Mon","Tue"],"series":[{"name":"Tasks","values":[4,7]}]}')).toEqual({
       kind: 'category',
       notes: {},
+      provenance: {},
       series: [{ color: 0, name: 'Tasks', unit: '', values: [4, 7] }],
       title: '',
       type: 'bar',
@@ -25,7 +26,10 @@ describe('parseChartSpec', () => {
   it('keeps null values as gaps and reads numeric categories as labels', () => {
     const spec = parseChartSpec('{"type":"line","x":[2024,2025,2026],"series":[{"name":"Rev","values":[1.5,null,-2]}]}')
 
-    expect(spec).toMatchObject({ series: [{ values: [1.5, null, -2] }], x: ['2024', '2025', '2026'] })
+    expect(spec).toMatchObject({
+      series: [{ values: [1.5, null, -2] }],
+      x: ['2024', '2025', '2026']
+    })
   })
 
   it.each([
@@ -51,10 +55,59 @@ describe('parseChartSpec', () => {
       })
     )
 
-    expect(spec).toMatchObject({ notes: { aggregation: 'monthly sum' }, series: [{ unit: 'USD' }] })
+    expect(spec).toMatchObject({
+      notes: { aggregation: 'monthly sum' },
+      series: [{ unit: 'USD' }]
+    })
     expect(Object.keys(spec?.notes ?? {})).toEqual(['aggregation'])
     expect(parseChartSpec('{"type":"bar","x":["a"],"series":[{"unit":5,"values":[1]}]}')).toBeNull()
     expect(parseChartSpec('{"type":"bar","x":["a"],"notes":{"source":1},"series":[{"values":[1]}]}')).toBeNull()
+  })
+
+  it('reads stated provenance, trimmed, with the hash in lower case and blank keys left out', () => {
+    const hash = 'AB'.repeat(32)
+
+    const spec = parseChartSpec(
+      JSON.stringify({
+        provenance: {
+          extra: 'ignored',
+          file: ' sales.xlsx ',
+          range: 'A1:D40',
+          run: '',
+          sha256: hash,
+          sheet: 'Q3'
+        },
+        series: [{ points: [[1, 2]] }],
+        type: 'scatter'
+      })
+    )
+
+    expect(spec?.provenance).toEqual({
+      file: 'sales.xlsx',
+      range: 'A1:D40',
+      sha256: 'ab'.repeat(32),
+      sheet: 'Q3'
+    })
+    expect(parseChartSpec('{"type":"bar","x":["a"],"series":[{"values":[1]}]}')?.provenance).toEqual({})
+  })
+
+  it.each([
+    ['not an object', 'sales.xlsx'],
+    ['a hash that is not 64 hex characters', { sha256: 'abc123' }],
+    ['a hash with a prefix', { sha256: `sha256:${'a'.repeat(64)}` }],
+    ['a run that is not text', { run: 7 }],
+    ['a path that is too long', { file: 'x'.repeat(501) }]
+  ])('rejects provenance that is %s', (_label, provenance) => {
+    expect(
+      parseChartSpec(
+        JSON.stringify({
+          provenance,
+          series: [{ values: [1] }],
+          type: 'bar',
+          x: ['a']
+        })
+      )
+    ).toBeNull()
   })
 
   it('rejects text that is not JSON, such as a half-streamed block', () => {
@@ -66,6 +119,7 @@ describe('parseChartSpec', () => {
       {
         kind: 'category',
         notes: {},
+        provenance: {},
         series: [{ color: 0, name: '', unit: '', values: [1] }],
         title: '',
         type: 'bar',
@@ -77,6 +131,7 @@ describe('parseChartSpec', () => {
     expect(parseChartSpec('{"type":"scatter","series":[{"name":"Runs","points":[[1,2.5],[3,-4]]}]}')).toEqual({
       kind: 'points',
       notes: {},
+      provenance: {},
       series: [
         {
           color: 0,
@@ -104,7 +159,10 @@ describe('parseChartSpec', () => {
   describe('limits', () => {
     const bar = (seriesCount: number, length: number) =>
       JSON.stringify({
-        series: Array.from({ length: seriesCount }, (_, i) => ({ name: `s${i}`, values: Array(length).fill(1) })),
+        series: Array.from({ length: seriesCount }, (_, i) => ({
+          name: `s${i}`,
+          values: Array(length).fill(1)
+        })),
         type: 'bar',
         x: Array.from({ length }, (_, i) => `x${i}`)
       })

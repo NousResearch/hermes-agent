@@ -12,6 +12,15 @@ export type ChartNoteKey = (typeof NOTE_KEYS)[number]
 
 export type ChartNotes = Partial<Record<ChartNoteKey, string>>
 
+// Where the input came from, as the run stated it: a display name (never
+// opened or fetched), the SHA-256 of the original bytes, sheet, range and a run
+// identifier. Every key is optional and none is filled in.
+export const PROVENANCE_KEYS = ['file', 'sha256', 'sheet', 'range', 'run'] as const
+
+export type ChartProvenanceKey = (typeof PROVENANCE_KEYS)[number]
+
+export type ChartProvenance = Partial<Record<ChartProvenanceKey, string>>
+
 // `color` is the series' place in the fence, so a series keeps its hue when
 // another one is hidden.
 interface SeriesBase {
@@ -27,6 +36,7 @@ interface CategorySeries extends SeriesBase {
 export interface CategoryChartSpec {
   kind: 'category'
   notes: ChartNotes
+  provenance: ChartProvenance
   series: readonly CategorySeries[]
   title: string
   type: CategoryChartType
@@ -42,6 +52,7 @@ interface PointSeries extends SeriesBase {
 export interface PointChartSpec {
   kind: 'points'
   notes: ChartNotes
+  provenance: ChartProvenance
   series: readonly PointSeries[]
   title: string
   type: 'scatter'
@@ -123,6 +134,46 @@ function readNotes(raw: Json): ChartNotes | null {
   return notes
 }
 
+const SHA256 = /^[0-9a-f]{64}$/i
+
+// Same rules as notes; a stated hash must be 64 hex characters (stored lower
+// case) or the spec fails, so a malformed hash can never read as checkable.
+function readProvenance(raw: Json): ChartProvenance | null {
+  if (raw.provenance === undefined) {
+    return {}
+  }
+
+  if (!isObject(raw.provenance)) {
+    return null
+  }
+
+  const provenance: ChartProvenance = {}
+
+  for (const key of PROVENANCE_KEYS) {
+    const value = readText(raw.provenance, key)?.trim()
+
+    if (value === undefined) {
+      return null
+    }
+
+    if (!value) {
+      continue
+    }
+
+    if (key === 'sha256') {
+      if (!SHA256.test(value)) {
+        return null
+      }
+
+      provenance.sha256 = value.toLowerCase()
+    } else {
+      provenance[key] = value
+    }
+  }
+
+  return provenance
+}
+
 // Every entry must read, or the whole chart fails: a chart that silently drops
 // a series would show the user a different answer than the model gave.
 function readAll<T>(
@@ -162,12 +213,21 @@ function readCategoryChart(raw: Json, type: CategoryChartType): CategoryChartSpe
   )
 
   const notes = readNotes(raw)
+  const provenance = readProvenance(raw)
 
-  if (!notes || !parsed?.some(entry => entry.values.some(value => value !== null))) {
+  if (!notes || !provenance || !parsed?.some(entry => entry.values.some(value => value !== null))) {
     return null
   }
 
-  return { kind: 'category', notes, series: parsed, title: readTitle(raw), type, x: x.map(String) }
+  return {
+    kind: 'category',
+    notes,
+    provenance,
+    series: parsed,
+    title: readTitle(raw),
+    type,
+    x: x.map(String)
+  }
 }
 
 function readPointChart(raw: Json): PointChartSpec | null {
@@ -182,8 +242,20 @@ function readPointChart(raw: Json): PointChartSpec | null {
   )
 
   const notes = readNotes(raw)
+  const provenance = readProvenance(raw)
 
-  return parsed && notes && { kind: 'points', notes, series: parsed, title: readTitle(raw), type: 'scatter' }
+  return (
+    parsed &&
+    notes &&
+    provenance && {
+      kind: 'points',
+      notes,
+      provenance,
+      series: parsed,
+      title: readTitle(raw),
+      type: 'scatter'
+    }
+  )
 }
 
 const readTitle = (raw: Json) => (typeof raw.title === 'string' ? raw.title : '')

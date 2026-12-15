@@ -4713,6 +4713,23 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     chartMissingCount: (name: string, missing: number, total: number) => string
     chartDatesUnordered: string
     chartStatedNote: string
+    chartProvenanceFile: string
+    chartProvenanceSha256: string
+    chartProvenanceSheet: string
+    chartProvenanceRange: string
+    chartProvenanceRun: string
+    chartProvenanceStated: string
+    chartSourceCheck: string
+    chartSourceUnverified: string
+    chartSourceUnchecked: string
+    chartSourceCheckButton: string
+    chartSourceCheckAgain: string
+    chartSourceChecking: string
+    chartSourceMatch: (file: string, time: string) => string
+    chartSourceStale: (file: string) => string
+    chartSourceTooLarge: (file: string, limit: string) => string
+    chartSourceError: (file: string) => string
+    chartSourceStaleBadge: string
     imageAttach: string
     imageWriteFailed: string
     imageAttachFailed: string

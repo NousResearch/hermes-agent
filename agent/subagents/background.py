@@ -185,14 +185,14 @@ def _prune_durable_records() -> None:
         store.coordination.prune_delegation_ledger()
 
 
-def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delivery: str = "pending") -> None:
+def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delivery: str = "pending") -> Optional[str]:
     """*delivery* ``delivered``: a unit whose every child waits on a promised automatic resume is recorded but never
     offered (restart recovery must not resurrect it)."""
     event, result = redact_completion_event(event), redact_child_result(result)
     if remote := worker_ledger():
         return remote.complete(event, result, delivery)
     with _DB_LOCK, _ledger() as store:
-        store.coordination.record_delegation_completion(
+        return store.coordination.record_delegation_completion(
             delegation_id=event["delegation_id"], state=event.get("status", "completed"),
             completed_at=event.get("completed_at", time.time()), event=event, result=result, delivery=delivery)
 
@@ -1031,14 +1031,14 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
     from agent.subagents.auto_resume import waiting_on_resume
     waiting = [r for r in children if waiting_on_resume(r)]
     silent = bool(children) and len(waiting) == len(children)  # every child will resume: the parent hears nothing
-    if waiting and not silent:  # a mixed unit: the promised child reads as waiting, not failed
-        result = {**result, "results": [{**r, "status": "waiting_to_resume"} if r in waiting else r
-                                        for r in children]}
     dispatched_at = record.get("dispatched_at") or time.time()
     completed_at = record.get("completed_at") or time.time()
     if is_batch:
+        # Only the notice projects a promise as waiting. Keep the original outcome if a session stop wins.
+        if waiting and not silent:
+            children = [{**r, "status": "waiting_to_resume"} if r in waiting else r for r in children]
         payload = {
-            "is_batch": True, "results": result.get("results") or [],
+            "is_batch": True, "results": children,
             "live_transcripts": result.get("live_transcripts"), "error": result.get("error"),
             "total_duration_seconds": result.get("total_duration_seconds"),
             **({"group": result["group"]} if result.get("group") is not None else {})}
@@ -1082,7 +1082,8 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
         return
     evt, result, silent = completion_event(record, result, status)
     try:
-        _persist_completion(evt, result, delivery="delivered" if silent else "pending")
+        if _persist_completion(evt, result, delivery="delivered" if silent else "pending") == "dropped":
+            return
     except Exception as exc:
         logger.error(f"Async delegation{label} %s: durable completion write failed; delivering in-memory "
                      "only (a restart may report this unit as unknown): %s", record.get("delegation_id"), exc)
@@ -1112,6 +1113,8 @@ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tas
         if record is None or record.get("status") not in _ACTIVE_STATES:
             return
         snapshot = dict(record)
+    if not worker_ledger() and (get_durable_delegation(delegation_id) or {}).get("delivery_state") == "dropped":
+        return  # A session stop also revokes this early, in-memory-only offer.
     try:
         from terminal_backends.process_registry import process_registry
     except Exception as exc:  # pragma: no cover

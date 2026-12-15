@@ -1859,6 +1859,19 @@ class TestOwnEchoRetryEdges:
         assert result.get("relaxed_from") == query, result
         assert [r["session_id"] for r in result["results"]] == ["s_past"], result
 
+    def test_spaced_hyphen_terms_relax_after_own_echo(self, db, persistence):
+        # ``a - b`` is two word units for the store, so its any-term rewrite must be too: a dropped
+        # hyphen, never ``a OR - OR b`` (#126528).
+        seed_session(db, "s_past", "cli")
+        seed_messages(db, "s_past", {"role": "assistant", "content": "xrneoforge"})
+        db.sessions.end("s_past", "user_exit")
+        seed_session(db, "s_live", "cli")
+        seed_messages(db, "s_live", {"role": "user", "content": "xrneoforge xrspawning"})
+        query = "xrneoforge - xrspawning"
+        result = json.loads(session_search(query=query, db=db, persistence=persistence, current_session_id="s_live"))
+        assert result.get("relaxed_from") == query, result
+        assert [r["session_id"] for r in result["results"]] == ["s_past"], result
+
     def test_hidden_predecessor_recall_only_row_does_not_block_retry(self, db, persistence):
         # An unended same-lineage predecessor that only *searched* holds no evidence: it must
         # not be disclosed as hidden history nor block the any-term retry.

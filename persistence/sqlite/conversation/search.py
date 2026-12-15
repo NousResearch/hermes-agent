@@ -79,6 +79,7 @@ class SQLiteSessionSearch:
         return tuple(_hit(match) for match in matches)
 
     def any_term_query(self, query: str) -> Optional[str]:
+        # The rewrite is matched against the word index, so it splits on the same repaired units.
         return _or_relaxed_query(_sanitize_fts5_query(query or ""))
 
     def search_index_rebuild_status(self) -> Optional[SearchIndexRebuildStatus]:

@@ -68,6 +68,17 @@ export interface ArtifactRecord {
   timestamp: number
   /** Absent on records written before origins were indexed: those were all agent output. */
   origin?: ArtifactOrigin
+  /** Report metadata the producing tool declared for this file (`report: {series, supersedes, status}`). */
+  report?: ArtifactReportMeta
+}
+
+/** One edition of a briefing series, as its producer declared it. Never inferred from names or times. */
+export interface ArtifactReportMeta {
+  series: string
+  /** The edition this one replaces, by path: the explicit successor link. */
+  supersedes?: string
+  /** A run that says it failed never becomes the current edition. */
+  failed?: boolean
 }
 
 export interface ArtifactLoadFailure {
@@ -631,10 +642,57 @@ function collectUserAttachments(message: SessionMessage, pushValue: PushValue, w
   }
 }
 
+const REPORT_PATH_KEYS = ['path', 'file_path', 'output_path', 'output_file', 'artifact_path'] as const
+const MAX_REPORT_FIELD_CHARS = 512
+
+function reportString(value: unknown): string {
+  return typeof value === 'string' ? value.trim().slice(0, MAX_REPORT_FIELD_CHARS) : ''
+}
+
+/** Objects in a tool result that declare `report: { series, supersedes?, status? }` beside the path
+ *  they wrote. Only this explicit shape makes a file an edition of a series. */
+function collectReportDeclarations(
+  value: unknown,
+  onReport: (path: string, meta: ArtifactReportMeta) => void,
+  depth = 0
+): void {
+  if (depth > 6 || !value || typeof value !== 'object') {
+    return
+  }
+
+  if (Array.isArray(value)) {
+    value.forEach(entry => collectReportDeclarations(entry, onReport, depth + 1))
+
+    return
+  }
+
+  const record = value as Record<string, unknown>
+  const report = record.report
+
+  if (report && typeof report === 'object' && !Array.isArray(report)) {
+    const meta = report as Record<string, unknown>
+    const series = reportString(meta.series)
+    const path = REPORT_PATH_KEYS.map(key => reportString(record[key])).find(Boolean)
+
+    if (series && path) {
+      const supersedes = reportString(meta.supersedes)
+      const status = reportString(meta.status).toLowerCase()
+      const failed = status === 'failed' || status === 'error' || record.success === false || Boolean(record.error)
+
+      onReport(normalizeValue(path), { series, ...(supersedes ? { supersedes } : {}), ...(failed ? { failed } : {}) })
+    }
+  }
+
+  for (const child of Object.values(record)) {
+    collectReportDeclarations(child, onReport, depth + 1)
+  }
+}
+
 function collectArtifactsFromMessage(
   message: SessionMessage,
   workspace: null | string | undefined,
-  pushValue: PushValue
+  pushValue: PushValue,
+  onReport?: (path: string, meta: ArtifactReportMeta) => void
 ): void {
   const text = messageText(message)
 
@@ -678,6 +736,13 @@ function collectArtifactsFromMessage(
   }
 
   for (const parsed of payloads) {
+    if (onReport) {
+      collectReportDeclarations(parsed, (path, meta) => {
+        pushValue(path, true)
+        onReport(path, meta)
+      })
+    }
+
     collectStringValues(parsed, 'tool_result', (value, keyPath) => {
       // Drop bare numeric array indices from the key path *intentionally*:
       // array-of-results payloads (e.g. `outputs.0.output`) must match via
@@ -778,7 +843,9 @@ export function collectArtifactsForSession(
   occurrence: 'first' | 'latest' = 'first'
 ): ArtifactRecord[] {
   const found = new Map<string, ArtifactRecord>()
+  const reports = new Map<string, ArtifactReportMeta>()
   const title = artifactSessionTitle(session)
+  const onReport = (path: string, meta: ArtifactReportMeta) => reports.set(artifactIdentity(path), meta)
 
   for (const message of messages) {
     if (message.role !== 'assistant' && message.role !== 'tool' && message.role !== 'user') {
@@ -787,38 +854,52 @@ export function collectArtifactsForSession(
 
     const origin: ArtifactOrigin = message.role === 'user' ? 'uploaded' : 'generated'
 
-    collectArtifactsFromMessage(message, session.cwd, (candidate, explicit = false) => {
-      const value = normalizeValue(decodeMediaHrefValue(candidate))
+    collectArtifactsFromMessage(
+      message,
+      session.cwd,
+      (candidate, explicit = false) => {
+        const value = normalizeValue(decodeMediaHrefValue(candidate))
 
-      if (!value || !looksLikeArtifact(value, explicit)) {
-        return
-      }
-
-      const key = artifactRecordId(session.id, value, origin)
-
-      const timestamp = artifactTimestamp(message, session)
-      const previous = found.get(key)
-
-      if (previous) {
-        if (occurrence === 'latest' && timestamp > previous.timestamp) {
-          previous.timestamp = timestamp
+        if (!value || !looksLikeArtifact(value, explicit)) {
+          return
         }
-        return
-      }
 
-      found.set(key, {
-        id: key,
-        kind: artifactKind(value),
-        value,
-        href: artifactHref(value),
-        label: artifactLabel(value),
-        sessionId: session.id,
-        profile: session.profile,
-        sessionTitle: title,
-        timestamp,
-        origin
-      })
-    })
+        const key = artifactRecordId(session.id, value, origin)
+
+        const timestamp = artifactTimestamp(message, session)
+        const previous = found.get(key)
+
+        if (previous) {
+          if (occurrence === 'latest' && timestamp > previous.timestamp) {
+            previous.timestamp = timestamp
+          }
+          return
+        }
+
+        found.set(key, {
+          id: key,
+          kind: artifactKind(value),
+          value,
+          href: artifactHref(value),
+          label: artifactLabel(value),
+          sessionId: session.id,
+          profile: session.profile,
+          sessionTitle: title,
+          timestamp,
+          origin
+        })
+      },
+      origin === 'generated' ? onReport : undefined
+    )
+  }
+
+  // A report is agent output: the declaration names the generated row at that path, never an upload.
+  for (const record of found.values()) {
+    const report = record.origin === 'generated' ? reports.get(artifactIdentity(record.value)) : undefined
+
+    if (report) {
+      record.report = report
+    }
   }
 
   return Array.from(found.values())
@@ -863,8 +944,16 @@ export async function loadArtifactsForSessions(
           const previous = sessionArtifacts.get(artifact.id)
           if (!previous) {
             sessionArtifacts.set(artifact.id, artifact)
-          } else if (options.occurrence === 'latest') {
+            continue
+          }
+
+          if (options.occurrence === 'latest') {
             previous.timestamp = Math.max(previous.timestamp, artifact.timestamp)
+          }
+
+          // A declaration on a later page (a rewrite, a failure) is the producer's last word on it.
+          if (artifact.report) {
+            previous.report = artifact.report
           }
         }
 

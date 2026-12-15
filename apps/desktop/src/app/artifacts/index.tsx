@@ -53,6 +53,7 @@ import {
   openArtifactRecord,
   paginationItems
 } from './artifact-utils'
+import { BriefingsStrip } from './briefings-strip'
 
 function formatArtifactTime(timestamp: number): string {
   return fmtDayTime.format(new Date(timestamp))
@@ -334,6 +335,9 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
       ) : (
         <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
           <div className="flex flex-col gap-3 px-3 pb-2">
+            {(kindFilter === 'all' || kindFilter === 'file') && !query && (
+              <BriefingsStrip artifacts={artifacts} onOpen={openArtifact} />
+            )}
             {visibleImageArtifacts.length > 0 && (
               <section className="flex flex-col">
                 <div className="sticky top-0 z-10 -mx-3 flex h-7 items-center gap-3 overflow-x-auto bg-background px-3">

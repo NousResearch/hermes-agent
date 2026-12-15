@@ -8,6 +8,7 @@ from typing import Any, Callable, Optional
 from persistence.conversation.sessions import READ_STATE_KEY, READ_STATE_MARKER, ReadWrite
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
+from persistence.sqlite.conversation._store.sql_common import _in_one_read
 
 
 def update_conversation_model_config_value(db, session_id: str, key: str,
@@ -132,21 +133,22 @@ def marker_listing(db, query) -> dict[str, Any]:
     from dataclasses import replace
     from persistence.sqlite.conversation._store.sessions import _parse_model_config
     state = _marker_state_sql(query)
-    while True:
-        with db.transcript_read_snapshot() as consistent:
-            # The unpooled reader holds the same lock that consistent() needs.
-            with db._read_ctx() as conn:
-                narrowed = query
-                if query.session_id is not None:
-                    # An id listed before its run compressed names the live tip's item (the write paths resolve
-                    # it the same way); one row needs no counts over every kept result.
-                    narrowed = replace(query, session_id=_compression_tip_on(db, conn, query.session_id))
-                rows = conn.execute(*marker_page_sql(narrowed)).fetchall()
-                counts = (0, 0, 0) if query.session_id is not None else conn.execute(
-                    f"SELECT COUNT(*), TOTAL({state['unread']}), TOTAL({state['needs_review']}) FROM sessions "
-                    f"WHERE {_marker_live_sql(query)}").fetchone()
-            if consistent():
-                break
+
+    def read(conn):
+        # One read transaction on whichever connection serves it (a pooled reader, or the writer
+        # connection under its lock): the tip, page and counts see one generation, with no retry.
+        narrowed = query
+        if query.session_id is not None:
+            # An id listed before its run compressed names the live tip's item (the write paths resolve
+            # it the same way); one row needs no counts over every kept result.
+            narrowed = replace(query, session_id=_compression_tip_on(db, conn, query.session_id))
+        rows = conn.execute(*marker_page_sql(narrowed)).fetchall()
+        counts = (0, 0, 0) if query.session_id is not None else conn.execute(
+            f"SELECT COUNT(*), TOTAL({state['unread']}), TOTAL({state['needs_review']}) FROM sessions "
+            f"WHERE {_marker_live_sql(query)}").fetchone()
+        return rows, counts
+
+    rows, counts = _in_one_read(db, read)
     return {"rows": [{"session_id": row["id"], "order_at": float(row["order_at"] or 0),
                       "unread": bool(row["unread"]), "running": bool(row["running"]),
                       "needs_review": bool(row["needs_review"]), "archived": bool(row["archived"]),

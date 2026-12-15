@@ -461,7 +461,9 @@ function rebaseDisconnectedCloudMachines(
 ): CloudMachineLink[] {
   const baseKeys = new Set((base || []).map(disconnectedKey))
   const nextKeys = new Set((next || []).map(disconnectedKey))
-  const kept = (disk || []).filter(item => !(baseKeys.has(disconnectedKey(item)) && !nextKeys.has(disconnectedKey(item))))
+  const kept = (disk || []).filter(
+    item => !(baseKeys.has(disconnectedKey(item)) && !nextKeys.has(disconnectedKey(item)))
+  )
   const added = (next || []).filter(item => !baseKeys.has(disconnectedKey(item)))
 
   return normalizeDisconnectedCloudMachines([...kept, ...added])
@@ -902,8 +904,8 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
   function dropTokens(ids: string[], before: ConnectionRegistry, after: ConnectionRegistry): void {
     const now = new Map(after.connections.map(c => [c.id, c]))
     // Only a row still listed with another link is a detach; an absent row may be a rebuild's gap.
-    const detached = before.connections.filter(c =>
-      now.has(c.id) && cloudMachineLink(c) && !sameJson(cloudMachineLink(c), cloudMachineLink(now.get(c.id)))
+    const detached = before.connections.filter(
+      c => now.has(c.id) && cloudMachineLink(c) && !sameJson(cloudMachineLink(c), cloudMachineLink(now.get(c.id)))
     )
 
     if ((!ids.length && !detached.length) || !fs.existsSync(tokensFile)) {

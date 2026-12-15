@@ -5065,6 +5065,16 @@ export const deOverrides = {
         toggle: 'Systemressourcen'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `Verbrauch konnte nicht aktualisiert werden (nächster Versuch ${when})`,
+          freshChat: 'Alle Chats dieses Tarifs teilen es. Ein neuer Chat schafft Kontextplatz, aber kein Kontingent.',
+          lastRead: ago => `Zuletzt gelesen ${ago}, nicht live.`,
+          resetsIn: when => `setzt in ${when} zurück`,
+          throttled: when => `Verbrauchsabfragen sind gedrosselt (nächster Versuch ${when})`,
+          title: 'Tarif-Kontingent',
+          unavailable: 'Verbrauch gerade nicht abrufbar',
+          used: percent => `${percent} verbraucht`
+        },
         categories: {
           conversation: 'Konversation',
           mcp: 'MCP',

@@ -934,6 +934,7 @@ export interface ProviderLimit {
 export interface ProviderUsage {
   windows?: ProviderUsageWindow[]
   accounts?: ProviderUsageAccount[] | null
+  last_known?: ProviderUsageLastKnown | null
   on_demand?: boolean | null
   unavailable?: boolean | null
   model_shares?: ProviderUsageShare[] | null
@@ -958,6 +959,14 @@ export interface ProviderUsageAccount {
   windows?: ProviderUsageWindow[]
   state: 'ready' | 'limited' | 'unknown' | 'unavailable'
   resets_at?: string | null
+}
+/** ``hermes_cli/model_picker_usage.py::wire_last_known`` — the single-account provider's last good reading after a refresh that started later failed: a dated reference, never a live gauge. ``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise; ``retry_at`` is when the next background read is allowed (ISO); ``expires_at`` (ISO) is when the reading reaches its bounded age and must no longer be shown, even if no new catalog arrives. */
+export interface ProviderUsageLastKnown {
+  windows: ProviderUsageWindow[]
+  as_of: string
+  expires_at: string
+  reason: 'throttled' | 'failed'
+  retry_at: string
 }
 /** One model's share of the usage so far: a proportion of one allowance, not a per-model cap. */
 export interface ProviderUsageShare {

@@ -3521,6 +3521,16 @@ export const jaOverrides = {
         toggle: 'システムリソース'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `使用量を更新できませんでした（次回の試行 ${when}）`,
+          freshChat: 'このプランのすべてのチャットで共有されます。新しいチャットで空くのはコンテキストで、利用枠ではありません。',
+          lastRead: ago => `最終取得 ${ago}（ライブではありません）。`,
+          resetsIn: when => `${when}後にリセット`,
+          throttled: when => `使用量の取得が制限されています（次回の試行 ${when}）`,
+          title: 'プランの利用枠',
+          unavailable: '現在、利用状況を取得できません',
+          used: percent => `${percent} 使用`
+        },
         categories: {
           conversation: '会話',
           mcp: 'MCP',

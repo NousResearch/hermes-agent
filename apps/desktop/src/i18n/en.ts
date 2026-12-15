@@ -4579,6 +4579,16 @@ export const en: Translations = {
         toggle: 'System resources'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `Usage could not be refreshed (next try ${when})`,
+          freshChat: 'Every chat on this plan shares it. A new chat frees context, not allowance.',
+          lastRead: ago => `Last read ${ago}, not live.`,
+          resetsIn: when => `resets in ${when}`,
+          throttled: when => `Usage reads are rate limited (next try ${when})`,
+          title: 'Plan allowance',
+          unavailable: 'Usage is not available right now',
+          used: percent => `${percent} used`
+        },
         categories: {
           conversation: 'Conversation',
           mcp: 'MCP',

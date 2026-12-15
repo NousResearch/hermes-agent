@@ -29,6 +29,7 @@ import asyncio
 import collections
 import json
 import os
+import select
 import sys
 import threading
 from typing import Any
@@ -43,18 +44,33 @@ _CONTROL_RPC = {"approval": ("approval", "choice"), "answer": ("clarify", "answe
 _CONTROL_EVENTS = {"approval.request", "clarify.request", "approval.settled", "clarify.settled"}
 
 
+def _read_chunk(fd: int) -> bytes:
+    """``os.read`` that waits out a non-blocking stdin (writer open, nothing written yet)."""
+    while True:
+        try:
+            return os.read(fd, 65536)
+        except BlockingIOError:
+            select.select([fd], [], [])  # POSIX; elsewhere it raises OSError, which ends the run
+
+
 class _LineReader:
     """Reads stdin on a daemon thread so a gateway failure can end the run while the caller keeps
     stdin open: nothing joins the thread, and it reads the raw fd (no buffered-reader lock held at
-    interpreter exit). ``None`` in ``lines`` marks EOF."""
+    interpreter exit). ``None`` in ``lines`` marks EOF; an ``OSError`` marks a failed read."""
 
     def __init__(self, stdin, loop, wake):
-        self.lines: collections.deque[str | None] = collections.deque()
+        self.lines: collections.deque[str | OSError | None] = collections.deque()
         self.room = threading.Semaphore(_READ_AHEAD)
         self._loop, self._wake = loop, wake
         spawn_context_thread(self._read, args=(stdin,), name="duplex-stdin").start()
 
     def _read(self, stdin):
+        try:
+            self._read_lines(stdin)
+        except (OSError, ValueError) as exc:  # a dead reader still ends the run with a failed result
+            self._send(OSError(f"stdin read failed: {exc}"))
+
+    def _read_lines(self, stdin):
         try:
             fd = stdin.fileno()
         except (AttributeError, OSError, ValueError):  # io.StringIO and other in-memory streams
@@ -66,15 +82,21 @@ class _LineReader:
                 raw = stdin.readline() or None
             else:
                 while b"\n" not in pending:
-                    chunk = os.read(fd, 65536)
+                    chunk = _read_chunk(fd)
                     if not chunk:
                         break
                     pending += chunk
                 head, sep, pending = pending.partition(b"\n")
                 raw = (head + sep).decode("utf-8", errors="replace") if head or sep else None
-            self._loop.call_soon_threadsafe(self._push, raw)
-            if raw is None:
+            if not self._send(raw) or raw is None:
                 return
+
+    def _send(self, item) -> bool:
+        try:
+            self._loop.call_soon_threadsafe(self._push, item)
+        except RuntimeError:  # the run already ended and closed its loop
+            return False
+        return True
 
     def _push(self, raw):
         self.lines.append(raw)
@@ -299,6 +321,9 @@ class DuplexSession:
         """Handle every line read so far; True once stdin hit EOF."""
         while reader.lines and not self.failure:
             raw = reader.take()
+            if isinstance(raw, OSError):
+                self.failure = raw
+                return False
             if raw is None:
                 return True
             self.line += 1

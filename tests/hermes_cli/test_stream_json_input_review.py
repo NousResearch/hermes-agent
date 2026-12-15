@@ -5,6 +5,8 @@ import io
 import json
 import os
 
+import pytest
+
 from hermes_cli.stream_json import StreamJsonEmitter
 from hermes_cli.stream_json_input import MAX_IN_FLIGHT, DuplexSession
 
@@ -92,3 +94,38 @@ def test_resume_retry_of_finished_prompt_settles_and_disconnect_ends_run_with_st
         os.close(write_fd)
         os.close(read_fd)
     assert _records(capsys)[-1]["type"] == "result"
+
+
+@pytest.mark.platforms("posix")
+def test_nonblocking_stdin_waits_for_input_and_a_read_error_ends_the_run(capsys, tmp_path):
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(read_fd, False)  # writer open, nothing written yet: os.read raises BlockingIOError
+
+    async def drive():
+        session = DuplexSession(_Gate(terminal_ids={"m1"}), {"stored_session_id": SID}, StreamJsonEmitter(),
+                                stdin=os.fdopen(read_fd, "r", closefd=False))
+        run = asyncio.ensure_future(session.run())
+        await asyncio.sleep(0.3)
+        os.write(write_fd, b'{"type":"user","id":"m1","text":"later"}\n')
+        os.close(write_fd)
+        return await asyncio.wait_for(run, 5)
+
+    try:
+        assert asyncio.run(drive()) == 0
+    finally:
+        os.close(read_fd)
+    assert [r["id"] for r in _records(capsys) if r["type"] == "turn_complete"] == ["m1"]
+
+    dir_fd = os.open(tmp_path, os.O_RDONLY)  # os.read on a directory fails: the reader must report it
+
+    class _Unreadable:
+        def fileno(self):
+            return dir_fd
+
+    try:
+        session = DuplexSession(_Gate(), {"stored_session_id": SID}, StreamJsonEmitter(), stdin=_Unreadable())
+        assert asyncio.run(asyncio.wait_for(session.run(), 5)) == 1
+    finally:
+        os.close(dir_fd)
+    result = _records(capsys)[-1]
+    assert result["type"] == "result" and "stdin" in result["error"]

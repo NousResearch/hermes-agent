@@ -28,6 +28,7 @@ import { zhPluginPreviewAccess } from './zh_plugin_preview_access'
 import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
 import { zhPreviewWeb } from './zh_preview_web'
+import { zhProjectCommands } from './zh_project_commands'
 import { zhProjects } from './zh_projects'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
@@ -4548,6 +4549,7 @@ export const zhOverrides = {
     terminalCloseOthers: '关闭其他',
     terminalCloseAll: '关闭全部',
     terminalNewOn: '新建终端于…',
+    projectCommands: zhProjectCommands,
     terminalGatewayRemoved: '已移除的网关',
     terminalGatewayRemovedBody: '此终端所在的网关已被移除，无法重新打开。请关闭此标签页。',
     terminalGatewayNoShellBody: '此网关不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',

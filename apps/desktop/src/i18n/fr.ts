@@ -27,6 +27,7 @@ import { frPluginPreviewAccess } from './fr_plugin_preview_access'
 import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
+import { frProjectCommands } from './fr_project_commands'
 import { frProjects } from './fr_projects'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
@@ -5155,6 +5156,7 @@ export const frOverrides = {
     terminalCloseOthers: 'Fermer les autres',
     terminalCloseAll: 'Tout fermer',
     terminalNewOn: 'Nouveau terminal sur…',
+    projectCommands: frProjectCommands,
     terminalGatewayRemoved: 'Passerelle supprimée',
     terminalGatewayRemovedBody:
       'La passerelle sur laquelle ce terminal tournait a été supprimée ; il ne peut pas être rouvert. Fermez cet onglet.',

@@ -36,6 +36,7 @@ import { enPluginPreviewAccess } from './en_plugin_preview_access'
 import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
+import { enProjectCommands } from './en_project_commands'
 import { enProjects } from './en_projects'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
@@ -4663,6 +4664,7 @@ export const en: Translations = {
     terminalCloseOthers: 'Close others',
     terminalCloseAll: 'Close all',
     terminalNewOn: 'New terminal on…',
+    projectCommands: enProjectCommands,
     terminalGatewayRemoved: 'Removed gateway',
     terminalGatewayRemovedBody: 'The gateway this terminal ran on was removed, so it can\'t reopen. Close this tab.',
     terminalGatewayNoShellBody: 'This gateway has no shell access, so this terminal can\'t reopen. Close this tab.',

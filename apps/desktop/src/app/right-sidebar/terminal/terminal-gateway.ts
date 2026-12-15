@@ -44,7 +44,7 @@ export function shellGatewayFor(
 }
 
 /** A new terminal opens on the gateway picked in Sessions. */
-const $defaultTerminalGateway = computed(
+export const $defaultTerminalGateway = computed(
   [$activeConnectionId, $activeGatewayProfile, $connectionsRegistry],
   shellGatewayFor
 )

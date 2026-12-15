@@ -27,6 +27,7 @@ import { esPluginPreviewAccess } from './es_plugin_preview_access'
 import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
 import { esPreviewWeb } from './es_preview_web'
+import { esProjectCommands } from './es_project_commands'
 import { esProjects } from './es_projects'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
@@ -5130,6 +5131,7 @@ export const esOverrides = {
     terminalCloseOthers: 'Cerrar las demás',
     terminalCloseAll: 'Cerrar todo',
     terminalNewOn: 'Nueva terminal en…',
+    projectCommands: esProjectCommands,
     terminalGatewayRemoved: 'Gateway eliminado',
     terminalGatewayRemovedBody:
       'Se eliminó el gateway donde se ejecutaba esta terminal, así que no puede reabrirse. Cierra esta pestaña.',

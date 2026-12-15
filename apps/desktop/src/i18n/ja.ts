@@ -27,6 +27,7 @@ import { jaPluginPreviewAccess } from './ja_plugin_preview_access'
 import { jaPluginUpdateAll } from './ja_plugin_update_all'
 import { jaPluginSettings, jaPluginsTab } from './ja_plugins'
 import { jaPreviewWeb } from './ja_preview_web'
+import { jaProjectCommands } from './ja_project_commands'
 import { jaProjects } from './ja_projects'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
@@ -3606,6 +3607,7 @@ export const jaOverrides = {
     terminalCloseOthers: '他を閉じる',
     terminalCloseAll: 'すべて閉じる',
     terminalNewOn: '新しいターミナルを開く場所…',
+    projectCommands: jaProjectCommands,
     terminalGatewayRemoved: '削除されたゲートウェイ',
     terminalGatewayRemovedBody:
       'このターミナルが動作していたゲートウェイは削除されたため、再度開けません。このタブを閉じてください。',

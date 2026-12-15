@@ -575,8 +575,11 @@ class KeepHostImport:
         if not (introduced or failed) or self.undo is None:
             return
         try:
-            partial = {home.name: _directory_receipt(home) for home in failed if home.is_dir()}
-            _extend_undo_point(self.undo, {}, introduced & _profile_names(self.root), partial)
+            # A late error can follow the rename. Keep the staged file's receipt when
+            # an identity exists; only markerless reservations need a directory receipt.
+            live = _profile_names(self.root)
+            partial = {home.name: _directory_receipt(home) for home in failed if home.name not in live and home.is_dir()}
+            _extend_undo_point(self.undo, {}, introduced & live, partial)
         except (OSError, zipfile.BadZipFile, KeepHostRefused) as exc:
             problems.append(f"  Could not record new profiles; Undo will leave them in place: {exc}")
 

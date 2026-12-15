@@ -196,6 +196,11 @@ export function UsageSettings() {
                 </SelectContent>
               </Select>
             )}
+            {usage?.totals && (
+              <Button disabled={loading} onClick={refreshAll} size="xs" type="button" variant="text">
+                {cc.refresh}
+              </Button>
+            )}
           </div>
           <div className="global-settings-card-body usage-settings-panel">
             <UsagePanel error={error} loading={loading} onRefresh={refreshAll} period={period} usage={usage} />

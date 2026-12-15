@@ -118,6 +118,11 @@ it('the page refresh re-reads the routines ranked below the chat totals, not onl
 
   await waitFor(() => expect(mocks.loadUsageAnalytics).toHaveBeenCalledTimes(2))
   await waitFor(() => expect(routineMocks.loadRoutineUsage).toHaveBeenCalledTimes(2))
+
+  expect(await screen.findByText('4')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(mocks.loadUsageAnalytics).toHaveBeenCalledTimes(3))
+  await waitFor(() => expect(routineMocks.loadRoutineUsage).toHaveBeenCalledTimes(3))
 })
 
 it('warns that the routine ranking leaves out an agent whose read failed', async () => {

@@ -51,6 +51,32 @@ const olderTurn = (first: number, tag: string): SessionMessage[] => [
 
 const PROMPT = 'tidy the release notes'
 
+it('keeps sealed commentary with its prompt when an overlapping page adds another turn', () => {
+  const previous = toChatMessages([user(10, 'first')])
+  const progress: ChatMessage = {
+    id: 'assistant-interim-1',
+    role: 'assistant',
+    interim: true,
+    completedAt: at(11),
+    parts: [{ type: 'text', text: 'checking' }]
+  }
+  const page = toChatMessages([user(9, 'prefix'), user(10, 'first'), user(20, 'second'), answer(21, 'done')])
+  const merged = graftRefreshedTailOntoBackfill(page, [...previous, progress])
+  const expected = ['prefix', 'first', 'checking', 'second', 'done']
+  expect(merged.map(chatMessageText)).toEqual(expected)
+  expect(graftRefreshedTailOntoBackfill(page.slice(1), merged).map(chatMessageText).at(-1)).toBe('done')
+
+  // A live suffix without evidence it predates the prompt must not move.
+  for (const suffix of [
+    { ...progress, completedAt: at(22) },
+    { ...progress, completedAt: undefined },
+    { ...progress, interrupted: true },
+    { ...progress, pending: true }
+  ]) {
+    expect(graftRefreshedTailOntoBackfill(page, [...previous, suffix]).at(-1)).toBe(suffix)
+  }
+})
+
 const liveCall = (toolCallId: string) => ({
   type: 'tool-call' as const,
   toolCallId,

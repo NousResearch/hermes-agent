@@ -26,6 +26,7 @@ import { isSilentTool, isVisibleWhenWorkFolded } from '@/lib/tool-render-class'
 /** One message of a response, as the fold needs it. */
 export interface TurnWorkRow {
   id: string
+  interim?: boolean
   /** Index of the message's last reasoning or drawn tool-call part; -1 when it holds none. */
   lastWorkIndex: number
   /** Index of the message's last non-empty text part; -1 when it holds none. */
@@ -67,7 +68,13 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
   // The answer is the turn's last text, and the work ends at the last thought or
   // call before it. Measured from the last thought or call of all, a late
   // reasoning or tool event landing after the answer folded the answer away.
-  const answer = rows.findLastIndex(row => row.lastTextIndex >= 0)
+  // A refresh can leave sealed narration from an earlier turn in this section.
+  // It is neither this prompt's answer nor part of its elapsed time. Keep the
+  // last text as a fallback if there is no newer answer (e.g. a stopped turn).
+  const predatesPrompt = (row: TurnWorkRow) =>
+    row.interim && promptAt !== undefined && row.completedAt !== undefined && row.completedAt < promptAt
+  const current = rows.findLastIndex(row => row.lastTextIndex >= 0 && !predatesPrompt(row))
+  const answer = current >= 0 ? current : rows.findLastIndex(row => row.lastTextIndex >= 0)
   const answerRow = answer >= 0 ? rows[answer] : undefined
   let boundary: number
   let boundaryCut: number
@@ -81,7 +88,8 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
   }
 
   // A bubble of work after the answer bubble (a late thought or call) folds whole.
-  const isLateWork = (row: TurnWorkRow, index: number) => answer >= 0 && index > answer && row.lastWorkIndex >= 0
+  const isLateWork = (row: TurnWorkRow, index: number) =>
+    answer >= 0 && index > answer && (row.lastWorkIndex >= 0 || predatesPrompt(row))
   // History appends a settled late call to the answer's own bubble: what follows its text folds.
   const lateAfter: Record<string, number> =
     answerRow && answerRow.lastWorkIndex > answerRow.lastTextIndex ? { [answerRow.id]: answerRow.lastTextIndex } : {}
@@ -100,6 +108,12 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
   let durationS: number | undefined
 
   rows.forEach((row, index) => {
+    if (current >= 0 && predatesPrompt(row)) {
+      cutoffs[row.id] = ALL_PARTS
+
+      return
+    }
+
     const lateWork = isLateWork(row, index)
 
     cutoffs[row.id] = index < boundary || lateWork ? ALL_PARTS : index === boundary ? boundaryCut : -1
@@ -137,6 +151,7 @@ interface WorkPart {
 }
 
 interface WorkMessageTimes {
+  interim?: unknown
   durationS?: unknown
   timelineCompletedAt?: unknown
   timelineTimestamp?: unknown
@@ -207,6 +222,7 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
 
   return {
     id,
+    ...(times.interim === true ? { interim: true } : {}),
     lastWorkIndex,
     lastTextIndex,
     lastWorkBeforeTextIndex,

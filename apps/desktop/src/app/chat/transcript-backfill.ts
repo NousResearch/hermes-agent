@@ -21,6 +21,7 @@ import {
   dropReceiptTurnsThePageHolds,
   swapPageRowsCutByTheBoundaryForLiveCopy
 } from '@/app/chat/transcript-receipt-turns'
+import { isTurnUserBubble } from '@/app/session/hooks/use-message-stream/receipt-user-rows'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
 import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
@@ -472,11 +473,52 @@ function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessag
   return start < 0 ? trailing : trailing.slice(0, start)
 }
 
+// A newer prompt may exist only on the page (or its live copy was retired by a
+// receipt). Keep sealed narration before that boundary, not after the new answer.
+// Never infer ownership from prose or move a live/ambiguous suffix by timestamp alone.
+function anchorSealedPrefix(window: ChatMessage[], stored: ChatMessage[], trailing: ChatMessage[]) {
+  if (!trailing[0]?.interim) {
+    return trailing
+  }
+
+  const anchor = window.findLast(message => message.rowId !== undefined)
+  const index = anchor && stored.findIndex(message => message.rowId === anchor.rowId)
+
+  if (index === undefined || index < 0) {
+    return trailing
+  }
+
+  const next = stored.find((message, i) => i > index && isTurnUserBubble(message) && !message.voiceAside)
+  let count = 0
+
+  for (const row of trailing) {
+    if (
+      row.role !== 'assistant' ||
+      !row.interim ||
+      row.pending ||
+      row.error ||
+      row.interrupted ||
+      !row.completedAt ||
+      !next?.timestamp ||
+      !(row.completedAt < next.timestamp)
+    ) {
+      break
+    }
+
+    count++
+  }
+
+  stored.splice(index + 1, 0, ...trailing.slice(0, count))
+
+  return trailing.slice(count)
+}
+
 /**
  * Stored-id merge for a page that overlaps the window but does not anchor in
  * front of it. A row with no stored id travels with the next stored row after
  * it, so a page-local fold stays in front of the row it preceded. Rows with no
- * stored id after the last stored row stay at the end (page first, then live).
+ * stored id after the last stored row stay at the end (page first, then live)
+ * except sealed commentary known to precede the page's next prompt.
  */
 function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessage[]): ChatMessage[] {
   // A folded reply can be the only shared row. Restore its own address before
@@ -581,7 +623,9 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   // A notice whose anchor row the page dropped after all still stays on screen.
   const unplaced = [...anchored.entries()].filter(([rowId]) => !byRowId.has(rowId)).flatMap(([, notices]) => notices)
 
-  return [...stored, ...refreshedTrailing, ...previousTrailing, ...unplaced]
+  const live = anchorSealedPrefix(cut.window, stored, previousTrailing)
+
+  return [...stored, ...refreshedTrailing, ...live, ...unplaced]
 }
 
 export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {

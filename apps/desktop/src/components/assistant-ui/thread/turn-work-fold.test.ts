@@ -7,6 +7,21 @@ const said = { type: 'text' }
 const ran = (completedAt: number) => ({ args: { command: 'ls' }, completedAt, toolName: 'terminal', type: 'tool-call' })
 
 describe('turnWorkFold', () => {
+  it('keeps the answer and elapsed time when an older sealed interim trails the reply', () => {
+    const reply = turnWorkRow('reply', [ran(3439), { type: 'text', text: 'done' }])
+    const old = turnWorkRow('old', [ran(101), { type: 'text', text: 'checking' }], {
+      interim: true,
+      timelineTimestamp: 99,
+      timelineCompletedAt: 102
+    })
+    const fold = turnWorkFold([reply, old], 3430)
+    expect(fold?.cutoffs).toEqual({ reply: 0, old: ALL_PARTS })
+    expect(fold?.durationS).toBe(9)
+    // With no prompt clock or no other text, don't lose the only candidate answer.
+    expect(turnWorkFold([reply, old])?.cutoffs.old).toBe(0)
+    expect(turnWorkFold([old], 3430)?.cutoffs.old).toBe(0)
+  })
+
   it('folds every bubble up to the last thought or call, leaving the answer after it', () => {
     // The live view spreads one turn over bubbles: narration + call, then more work, then the answer.
     const fold = turnWorkFold(

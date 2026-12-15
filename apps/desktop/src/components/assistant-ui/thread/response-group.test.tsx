@@ -11,6 +11,38 @@ import { stubThreadEnvironment, ThreadRuntime } from '../test-utils'
 import { Thread } from '.'
 
 beforeEach(stubThreadEnvironment)
+
+it('keeps the new answer visible after a refresh replays an older interim with tools', async () => {
+  const messages = toChatMessages([
+    { role: 'user', content: 'Status?', timestamp: 3430 },
+    { role: 'assistant', content: 'Finished.', timestamp: 3439 },
+    { role: 'user', content: 'Earlier', timestamp: 98 },
+    {
+      role: 'assistant',
+      content: '',
+      timestamp: 99,
+      tool_calls: [{ id: 't', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+    },
+    { role: 'tool', tool_call_id: 't', tool_name: 'terminal', content: 'ok', timestamp: 100 },
+    { role: 'assistant', content: 'Checking.', timestamp: 101 }
+  ] as SessionMessage[])
+  const current = messages.slice(0, 2).map(toRuntimeMessage)
+  const stale = messages.slice(3).map(row => toRuntimeMessage({ ...row, interim: true, completedAt: 102 }))
+  const view = (rows: ThreadMessage[]) => (
+    <ThreadRuntime messages={rows}>
+      <Thread />
+    </ThreadRuntime>
+  )
+  const { container, rerender } = render(view(current))
+  await waitFor(() => expect(container.textContent).toContain('Finished.'))
+  rerender(view([...current, ...stale]))
+  const summary = await waitFor(() => within(container).getByText(/Worked for/i))
+  expect(container.textContent).toContain('Finished.')
+  expect(summary.textContent).toContain('9s')
+  fireEvent.click(summary)
+  await waitFor(() => expect(container.textContent).toContain('Checking.'))
+})
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()

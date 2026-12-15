@@ -370,11 +370,21 @@ def _generated_launcher(path: Path, root: Path, python: Path) -> bool:
     return any(body == f'#!/bin/sh\nexec {command} "$@"\n'.encode() for command in commands)
 
 
-def _only_generated_launchers(root: Path, status: str) -> bool:
-    """The installer publishes inside the ignored .hermes/ directory. Never waive deletion safety."""
+def are_generated_launchers(root: Path, files: tuple[Path, ...]) -> bool:
+    """Verify the publisher's template and interpreter for either copy of the commands."""
     from hermes_cli import _launchers
     from pm.environments import store_root
 
+    try:
+        # Read the source store's pin, not an inherited Desktop runtime or the launcher itself.
+        python = _launchers._store_python(store_root(root, honor_runtime_override=False))
+        return python is not None and bool(files) and all(_generated_launcher(path, root, python) for path in files)
+    except (OSError, ValueError, BadZipFile, RuntimeError, TypeError, AttributeError):
+        return False
+
+
+def _only_generated_launchers(root: Path, status: str) -> bool:
+    """The installer publishes inside the ignored .hermes/ directory. Never waive deletion safety."""
     ignored = {
         _unquote_git_path(line[3:]).rstrip("/") for line in status.splitlines()
         if line.startswith("!! ") and not _is_disposable_ignored_path(line[3:])
@@ -386,11 +396,8 @@ def _only_generated_launchers(root: Path, status: str) -> bool:
     try:
         if _is_link_or_junction(local) or _is_link_or_junction(commands) or set(local.iterdir()) != {commands}:
             return False
-        # Read the source store's pin, not an inherited Desktop runtime or the launcher itself.
-        python = _launchers._store_python(store_root(root, honor_runtime_override=False))
-        files = list(commands.iterdir())
-        return python is not None and bool(files) and all(_generated_launcher(path, root, python) for path in files)
-    except (OSError, ValueError, BadZipFile, RuntimeError, TypeError, AttributeError):
+        return are_generated_launchers(root, tuple(commands.iterdir()))
+    except OSError:
         return False
 
 

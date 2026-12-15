@@ -8,10 +8,15 @@
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { isMain, repoRoot } from '../../../scripts/build/frontend-common.mjs'
+import { applyThreadCap, ensureHeapCapForFreshProcess, isMain, repoRoot } from '../../../scripts/build/frontend-common.mjs'
 import { sourceEntries } from '../../../scripts/build/freshness.mjs'
 import { prepareNodeDependencies } from '../../../scripts/build/node-deps.mjs'
 import { buildWebapp } from '../../../scripts/build/webapp.mjs'
+
+if (isMain(import.meta.url)) {
+  applyThreadCap()
+  await ensureHeapCapForFreshProcess()
+}
 
 /** Make the workspace hash exactly like the checkout for the Webapp product. The filtered
  *  frozen install needs no other workspace's manifest, so none is copied. */

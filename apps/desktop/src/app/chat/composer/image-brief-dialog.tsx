@@ -76,12 +76,13 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
     }
   }, [connectionId, open, profile, run])
 
+  const fieldsDisabled = busy || !state
   const dirty = state ? Object.keys(draftPatch(state.brief, draft)).length > 0 : false
   const set = (key: keyof ImageBriefDraft) => (value: string) => setDraft(d => ({ ...d, [key]: value }))
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent className="max-w-lg" data-testid="image-brief-dialog">
+      <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto" data-testid="image-brief-dialog">
         <DialogHeader>
           <DialogTitle>{c.title}</DialogTitle>
           <DialogDescription>{c.description}</DialogDescription>
@@ -90,7 +91,7 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
         <div className="grid gap-4">
           <Field label={c.shapeLabel}>
             <SegmentedControl
-              disabled={busy || !state}
+              disabled={fieldsDisabled}
               onChange={set('shape')}
               options={[
                 { id: '', label: c.shapeUnset },
@@ -103,7 +104,7 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
 
           <Field htmlFor="image-brief-text" label={c.textLabel} optional optionalLabel={c.optional}>
             <Textarea
-              disabled={busy || !state}
+              disabled={fieldsDisabled}
               id="image-brief-text"
               onChange={e => set('preserve_text')(e.target.value)}
               placeholder={c.textPlaceholder}
@@ -115,7 +116,7 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
 
           <Field htmlFor="image-brief-reference" label={c.referenceLabel} optional optionalLabel={c.optional}>
             <Input
-              disabled={busy || !state}
+              disabled={fieldsDisabled}
               id="image-brief-reference"
               onChange={e => set('reference')(e.target.value)}
               placeholder={c.referencePlaceholder}
@@ -126,7 +127,7 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
           <Field label={c.starterLabel} optional optionalLabel={c.optional}>
             <SegmentedControl
               className="flex flex-wrap"
-              disabled={busy || !state}
+              disabled={fieldsDisabled}
               onChange={id => set('starter')(id === NONE ? '' : id)}
               options={[
                 { id: NONE, label: c.starterNone },

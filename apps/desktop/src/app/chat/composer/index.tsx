@@ -1462,7 +1462,10 @@ export function ChatBar({
   // dispatchSubmitRef — no effect needed for a plain mirror.
   voiceStopRef.current = { active: voiceConversationActive, end: endConversation }
 
-  const imageBriefScope = useMemo(() => ({ profile }), [profile])
+  const imageBriefScope = useMemo(
+    () => ({ connectionId: scope.connectionId, profile: scope.profile || profile }),
+    [profile, scope.connectionId, scope.profile]
+  )
 
   const contextMenu = (
     <ContextMenu

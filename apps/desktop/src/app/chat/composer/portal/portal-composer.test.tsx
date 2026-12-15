@@ -65,11 +65,12 @@ describe('simplified composer (HADESK-378)', () => {
     expect(overlay?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Ask Hermes anything')
   })
 
-  it('offers only files/photos + link and the paste hint in Simple', async () => {
+  it('offers files, links, an image brief and the paste hint in Simple', async () => {
     wrap(
       <PortalAttachMenu
         advanced={false}
         disabled={false}
+        imageBrief={{ connectionId: 'local', profile: 'work' }}
         onInsertText={() => {}}
         onOpenUrlDialog={() => {}}
         onPickFiles={() => {}}
@@ -80,6 +81,7 @@ describe('simplified composer (HADESK-378)', () => {
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Add files or links' }))
     await screen.findByText('Files and photos')
     expect(screen.getByText('Link')).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Image brief…' }).hasAttribute('data-disabled')).toBe(false)
     expect(screen.queryByText('Folder')).toBeNull()
     expect(screen.getByText(`Drag files or paste (${formatCombo('mod+v')})`)).toBeTruthy()
   })

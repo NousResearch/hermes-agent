@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import { composerPanelCard } from '@/components/chat/composer-dock'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -11,19 +13,22 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { FileText, FolderOpen, Link } from '@/lib/icons'
+import { FileText, FolderOpen, Link, Palette } from '@/lib/icons'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 
 import { useComposerAttachmentProviders } from '../contrib'
 import { GHOST_ICON_BTN } from '../control-classes'
+import type { ImageBriefScope } from '../image-brief'
+import { ImageBriefDialog } from '../image-brief-dialog'
 
 import { PORTAL_TIP_DELAY } from './tip'
 
 interface PortalAttachMenuProps {
   advanced: boolean
   disabled: boolean
+  imageBrief?: ImageBriefScope
   onInsertText: (text: string) => void
   onOpenUrlDialog: () => void
   onPickFiles?: () => void
@@ -40,6 +45,7 @@ interface PortalAttachMenuProps {
 export function PortalAttachMenu({
   advanced,
   disabled,
+  imageBrief,
   onInsertText,
   onOpenUrlDialog,
   onPickFiles,
@@ -55,7 +61,8 @@ export function PortalAttachMenu({
   // plugin providers and Advanced's Folder do not either, so a missing picker must not lock them.
   const anyAction = Boolean(pickFilesOrPhotos || onOpenUrlDialog || (advanced && onPickFolders) || providers.length)
 
-  return (
+  const [briefOpen, setBriefOpen] = useState(false)
+  const menu = (
     <DropdownMenu
       onOpenChange={open => {
         if (open) {
@@ -85,6 +92,10 @@ export function PortalAttachMenu({
           <FileText />
           <span>{c.filesAndPhotos}</span>
         </DropdownMenuItem>
+        <DropdownMenuItem disabled={!imageBrief} onSelect={() => setBriefOpen(true)}>
+          <Palette />
+          <span>{c.imageBrief.menuItem}</span>
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={onOpenUrlDialog}>
           <Link />
           <span>{c.link}</span>
@@ -108,5 +119,12 @@ export function PortalAttachMenu({
         </div>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+
+  return (
+    <>
+      {menu}
+      {briefOpen && imageBrief && <ImageBriefDialog onOpenChange={setBriefOpen} open scope={imageBrief} />}
+    </>
   )
 }

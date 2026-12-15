@@ -59,7 +59,7 @@ export function ContextMenu({
   useEffect(() => {
     setSnippetsOpen(false)
     setBriefOpen(false)
-  }, [sessionKey])
+  }, [sessionKey, imageBrief?.connectionId, imageBrief?.profile])
   // `composer.attachments` contributions — plugin/core-registered rows that
   // extend this menu through the same registry as every other surface.
   const attachmentProviders = useComposerAttachmentProviders()
@@ -140,7 +140,7 @@ export function ContextMenu({
       </DropdownMenu>
 
       <PromptSnippetsDialog onInsertText={onInsertText} onOpenChange={setSnippetsOpen} open={snippetsOpen} />
-      {imageBrief && <ImageBriefDialog onOpenChange={setBriefOpen} open={briefOpen} scope={imageBrief} />}
+      {briefOpen && imageBrief && <ImageBriefDialog onOpenChange={setBriefOpen} open scope={imageBrief} />}
     </>
   )
 }

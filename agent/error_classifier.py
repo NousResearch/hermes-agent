@@ -1692,11 +1692,6 @@ def _status_401(c: _Ctx) -> Verdict:
     return _V_AUTH_ROTATE
 
 
-# 401 not retryable on its own: rotation/refresh run before the retryability check, then the
-# client-error abort path (fallback first) is correct — EXCEPT when the body's wording names a
-# TCP connect failure (see ``_status_401``): that is a proxy that could not reach its upstream,
-# and it takes the transport retry ladder instead. 408 is retry-safe (RFC 9110 §15.5.9; proxies
-# emit it when generation outruns the read window). Unlisted 4xx → format_error, 5xx → server_error.
 def _status_409(c: _Ctx) -> Verdict:
     """A 409 the provider marked ``x-should-retry: false``, or whose message is a local server's
     ``start <recipe>:`` refusal, says it cannot serve a valid request now — not a malformed one."""
@@ -1706,6 +1701,11 @@ def _status_409(c: _Ctx) -> Verdict:
     return _V_FORMAT_ERROR
 
 
+# 401 not retryable on its own: rotation/refresh run before the retryability check, then the
+# client-error abort path (fallback first) is correct — EXCEPT when the body's wording names a
+# TCP connect failure (see ``_status_401``): that is a proxy that could not reach its upstream,
+# and it takes the transport retry ladder instead. 408 is retry-safe (RFC 9110 §15.5.9; proxies
+# emit it when generation outruns the read window). Unlisted 4xx → format_error, 5xx → server_error.
 _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     400: _classify_400, 401: _status_401,
     402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body),

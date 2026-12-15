@@ -106,32 +106,24 @@ def _install_argv_expansion():
         import subprocess as _subprocess
     except Exception:
         return
-    real_popen = getattr(_subprocess.Popen, _ARGV_MARKER, None)
-    if real_popen is not None:
+    if getattr(_subprocess.Popen, _ARGV_MARKER, False):
         return
-    real_popen = _subprocess.Popen
 
-    def _popen(*args, **kwargs):
-        if args:
-            head = args[0]
-            if isinstance(head, (list, tuple)):
-                expanded = [_expand_path(head[0])] if head else []
-                expanded += [_expand_home(item) for item in head[1:]]
-                args = (expanded,) + args[1:]
-            elif isinstance(head, str):
-                args = (_expand_path(head),) + args[1:]
-        listed = kwargs.get("args")
-        if isinstance(listed, (list, tuple)):
-            kwargs["args"] = ([_expand_path(listed[0])] if listed else []) + [
-                _expand_home(item) for item in list(listed)[1:]]
-        elif isinstance(listed, str):
-            kwargs["args"] = _expand_path(listed)
-        if kwargs.get("cwd"):
-            kwargs["cwd"] = _expand_path(kwargs["cwd"])
-        return real_popen(*args, **kwargs)
+    class _Popen(_subprocess.Popen):
+        # A subclass, not a function: isinstance()/subclassing of Popen keep working.
+        def __init__(self, args=None, *rest, **kwargs):
+            # shell=True hands the string to a shell, which expands (and quotes) itself.
+            if isinstance(args, (list, tuple)) and not kwargs.get("shell"):
+                args = ([_expand_path(args[0])] if args else []) + [
+                    _expand_home(item) for item in list(args)[1:]]
+            elif isinstance(args, str) and not kwargs.get("shell"):
+                args = _expand_path(args)
+            if kwargs.get("cwd"):
+                kwargs["cwd"] = _expand_path(kwargs["cwd"])
+            super().__init__(args, *rest, **kwargs)
 
-    setattr(_popen, _ARGV_MARKER, real_popen)
-    _subprocess.Popen = _popen
+    setattr(_Popen, _ARGV_MARKER, True)
+    _subprocess.Popen = _Popen
 
 
 _install_argv_expansion()

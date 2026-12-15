@@ -969,6 +969,7 @@
   "notifications.compressDeferredDone": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "notifications.errors.codeSkewRestartRequired": ["ru"],
   "notifications.errors.gatewayAuthFailed": ["ar"],
+  "notifications.errors.lostTurnBlocks": ["ar","ja","ru","zh","zh-hant"],
   "notifications.errors.restartHermesFailed": ["ar","ja","ru","zh","zh-hant"],
   "notifications.errors.rpcOutOfSync": ["ar","ja","ru","zh","zh-hant"],
   "notifications.errors.storageFailure": ["ar","ja","ru","zh","zh-hant"],

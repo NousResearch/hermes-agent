@@ -505,6 +505,8 @@ export const deOverrides = {
       codeSkewRestartRequired:
         'Dieses Backend läuft nach einem Update mit altem Code. Starten Sie es neu, um den neuen Code zu laden.',
       rpcOutOfSync: 'App und Backend laufen in unterschiedlichen Versionen. Aktualisieren Sie beide.',
+      lostTurnBlocks:
+        'Ein Durchgang in diesem Chat ging verloren, als Hermes angehalten wurde. Öffnen Sie den Chat, klicken Sie beim verlorenen Durchgang über dem Eingabefeld auf „Verwerfen“ und versuchen Sie es dann erneut.',
       restartHermesFailed: 'Hermes konnte nicht neu gestartet werden',
       gatewayNoReply: 'Hermes braucht zu lange für eine Antwort. Vielleicht ist es ausgelastet; versuchen Sie es gleich noch einmal.',
       gatewayDisconnected: 'Die Verbindung zu Hermes ist abgebrochen. Sie wird automatisch wiederhergestellt; versuchen Sie es gleich noch einmal.',

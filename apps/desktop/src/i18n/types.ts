@@ -499,6 +499,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       openaiTtsNeedsKey: string
       codeSkewRestartRequired: string
       rpcOutOfSync: string
+      lostTurnBlocks: string
       gatewayNoReply: string
       gatewayDisconnected: string
       gatewayConnectionChanged: string

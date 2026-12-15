@@ -463,6 +463,8 @@ export const en: Translations = {
       codeSkewRestartRequired:
         'Hermes was updated but is still running the old version. Restart it to finish the update.',
       rpcOutOfSync: 'The app and the backend are on different versions. Update both.',
+      lostTurnBlocks:
+        'A turn in this chat was lost when Hermes stopped. Open the chat, press Discard on the lost turn above the message box, then try again.',
       gatewayNoReply: 'Hermes is taking too long to answer. It may be busy; try again in a moment.',
       gatewayDisconnected: 'Lost the connection to Hermes. It reconnects on its own; try again in a moment.',
       gatewayConnectionChanged: 'Hermes reconnected while this was in progress. Try again.',

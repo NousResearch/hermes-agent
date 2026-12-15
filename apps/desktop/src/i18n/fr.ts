@@ -505,6 +505,8 @@ export const frOverrides = {
       codeSkewRestartRequired:
         "Ce backend exécute encore l'ancien code après une mise à jour. Redémarrez-le pour charger le nouveau code.",
       rpcOutOfSync: "L'application et le backend ne sont pas sur la même version. Mettez-les tous les deux à jour.",
+      lostTurnBlocks:
+        "Un tour de cette conversation a été perdu à l'arrêt de Hermes. Ouvrez la conversation, cliquez sur Ignorer sur le tour perdu au-dessus de la zone de message, puis réessayez.",
       restartHermesFailed: 'Impossible de redémarrer Hermes',
       gatewayNoReply: 'Hermes met trop de temps à répondre. Il est peut-être occupé ; réessayez dans un instant.',
       gatewayDisconnected: "La connexion à Hermes a été perdue. Elle se rétablit d'elle-même ; réessayez dans un instant.",

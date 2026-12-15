@@ -508,6 +508,8 @@ export const esOverrides = {
       codeSkewRestartRequired:
         'Hermes se actualizó, pero sigue ejecutando la versión anterior. Reinícialo para terminar la actualización.',
       rpcOutOfSync: 'La app y el backend están en versiones distintas. Actualiza ambos.',
+      lostTurnBlocks:
+        'Un turno de este chat se perdió cuando Hermes se detuvo. Abre el chat, pulsa Descartar en el turno perdido, encima del cuadro de mensaje, y vuelve a intentarlo.',
       restartHermesFailed: 'No se pudo reiniciar Hermes',
       gatewayNoReply: 'Hermes está tardando demasiado en responder. Puede que esté ocupado; inténtalo de nuevo en un momento.',
       gatewayDisconnected: 'Se perdió la conexión con Hermes. Se reconecta sola; inténtalo de nuevo en un momento.',

@@ -48,6 +48,7 @@ def fixture(root):
                 CREATE TABLE hosted_room_retired_ids(room_id TEXT PRIMARY KEY, retired_at REAL);
             """)
     sql(dest, "CREATE TABLE state_meta(key TEXT PRIMARY KEY, value TEXT)")
+    sql(dest, "CREATE TABLE delivery_obligations(id INTEGER)")
     sql(
         source,
         "CREATE TABLE hosted_room_legacy_imports(source TEXT PRIMARY KEY, imported_at REAL, rooms INT)",
@@ -147,6 +148,16 @@ def test_source_fence_target_claim_and_common_receipt(tmp_path, target):
     before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in (source, dest)]
     assert execute(tmp_path, target) == ([True], ())
     assert [(p.read_bytes(), p.stat().st_mtime_ns) for p in (source, dest)] == before
+
+
+def test_desired_state_alone_does_not_fence_source(tmp_path):
+    source, dest = fixture(tmp_path)
+    add(source, "untouched")
+    sql(dest, "DROP TABLE delivery_obligations")
+    (tmp_path / "gateway_state.json").write_text('{"desired_state":"running"}', encoding="utf-8")
+    before = source.read_bytes(), dest.read_bytes()
+    execute(tmp_path, "1.0.2")  # The test clock must not be read.
+    assert (source.read_bytes(), dest.read_bytes()) == before
 
 
 def test_empty_scan_writes_only_source_ddl_and_never_asks_clock(tmp_path):

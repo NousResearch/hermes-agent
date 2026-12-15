@@ -9,6 +9,7 @@ from hermes_upgrade.passes.api import Binding, Group, Member
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.plan import PLANS
 from hermes_upgrade.passes.room_handoff_memory import SOURCE, TARGET, Invocation, Memory, identity
+from hermes_upgrade.passes.room_launch import gateway_start
 from hermes_upgrade.routines import rooms_handoff_standalone
 
 VARIANTS = rooms_handoff_standalone.VARIANTS
@@ -18,7 +19,7 @@ def _members(ctx: StepContext) -> Iterator[Member]:
     root = ctx.root
     # The migration reproduces the local native gateway start, not a dashboard-only run.
     if (
-        root.is_file("gateway_state.json")
+        gateway_start(root) is True
         and root.info(SOURCE, follow_symlinks=False) is not None
         and root.store_exists(TARGET)
         and root.location(SOURCE) != root.location(TARGET)

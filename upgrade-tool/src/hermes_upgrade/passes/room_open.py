@@ -26,11 +26,11 @@ from hermes_upgrade.lib.writers import since
 from hermes_upgrade.passes.api import Binding, Group, Member, Settings
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.plan import PLANS
+from hermes_upgrade.passes.room_launch import gateway_start
 from hermes_upgrade.passes.room_open_memory import (
     SHARED_DB,
     STATE_DB,
     Memory,
-    State,
     apply_journal,
     journal_action,
     needs_import,
@@ -52,23 +52,23 @@ VARIANTS = (
 def _members(ctx: StepContext) -> Iterator[Member]:
     # v2026.8.31:gateway/hosted_rooms.py:269-275; v2026.9.11:gateway/hosted_rooms.py:398-413.
     root = ctx.root
-    served = root.is_file("gateway_state.json")
+    served = gateway_start(root) is True
     if not since(ctx.target, "0.21.2"):
-        if root.store_exists(STATE_DB) and (served or _standalone_configured(root, ctx.target)):
+        if root.store_exists(STATE_DB) and served:
             yield Member(root, STATE_DB, evidence_key=f"{STATE_DB}:hosted_rooms")
         return
-    shared_open = _standalone_configured(root, ctx.target) or (
-        not since(ctx.target, "0.22.1") and served
-    ) or root.info(SHARED_DB, follow_symlinks=False) is not None
+    shared_open = root.info(SHARED_DB, follow_symlinks=False) is not None or (
+        served and (_standalone_configured(root, ctx.target) or not since(ctx.target, "0.22.1"))
+    )
     if shared_open:
         yield Member(root, SHARED_DB, evidence_key=f"{SHARED_DB}:hosted_rooms")
     # v0.22.1:gateway/session_hosted_service.py:15-19,245-263;
     # v1.0.2:gateway/session_hosted_service.py:53-58 and tui_gateway/hosted_room_service.py:184-195.
     if since(ctx.target, "0.22.1"):
-        multiplex = _authored_multiplex(root, ctx.target)
+        multiplex = served and _authored_multiplex(root, ctx.target)
         seen = {root.location(SHARED_DB)} if shared_open else set()
         for home in ctx.homes:
-            if home.id in ctx.held or not _canonical_eligible(root, home, ctx.target, multiplex):
+            if home.id in ctx.held or not _canonical_eligible(root, home, ctx.target, served, multiplex):
                 continue
             location = home.location(STATE_DB)
             if location not in seen:
@@ -89,7 +89,7 @@ def _authored_multiplex(root: HomeView, target: str) -> bool:
     return str(value).strip().lower() in {"true", "yes", "on", "1"}
 
 
-def _canonical_eligible(root: HomeView, home: HomeView, target: str, multiplex: bool) -> bool:
+def _canonical_eligible(root: HomeView, home: HomeView, target: str, served: bool, multiplex: bool) -> bool:
     if not home.store_exists(STATE_DB):
         return False  # state-open already ran; the holder owns creation.
     name = home.id.removeprefix("profile:") if home.id != "root" else "default"
@@ -98,9 +98,7 @@ def _canonical_eligible(root: HomeView, home: HomeView, target: str, multiplex: 
     ) is not None:
         return False
     if home.id == "root":
-        # The local native-gateway start is evidenced by its persisted state; a holder
-        # alone (e.g. plain CLI or the fresh driver) is not evidence that rooms opened.
-        return root.is_file("gateway_state.json") or multiplex
+        return served
     if (
         not multiplex or name == "default" or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name)
         or root.info(f"profiles/.deleted/{name}") is not None or home.info("gateway.parked") is not None
@@ -109,7 +107,7 @@ def _canonical_eligible(root: HomeView, home: HomeView, target: str, multiplex: 
     try:
         gateway = read_config(home, target).get("gateway")
     except (OSError, ValueError, YAMLError, yaml.YAMLError):
-        return True  # v1.0.2:hermes_cli/profiles.py:1029-1068.
+        return False  # Unknown named topology cannot authorize an open.
     value = gateway.get("standalone") if isinstance(gateway, dict) else None
     if isinstance(value, str):
         return value.strip().lower() not in {"true", "yes", "on", "1"}
@@ -122,9 +120,7 @@ def _standalone_configured(home: HomeView, target: str) -> bool:
     # v1.0.2:hermes_cli/web_server_session_relay.py:42-91, web_server_app.py:87-106.
     try:
         dashboard = read_config(home, target).get("dashboard")
-    except OSError:
-        return True
-    except (ValueError, YAMLError, yaml.YAMLError):
+    except (OSError, ValueError, YAMLError, yaml.YAMLError):
         return False
     mode = dashboard.get("sessions") if isinstance(dashboard, dict) else None
     return mode is not None and str(mode).strip().lower() != "gateway"
@@ -148,9 +144,11 @@ def _open_work(
     action = "inherit"
     try:
         # Shared startup runs in root scope first; canonical home opens use their own config.
-        write_open = key == STATE_DB or _standalone_configured(ctx.root, ctx.target) or (
-            ctx.root.is_file("gateway_state.json")
-            and (not since(ctx.target, "0.22.1") or since(ctx.target, "0.22.6"))
+        write_open = key == STATE_DB or (
+            gateway_start(ctx.root) is True and (
+                _standalone_configured(ctx.root, ctx.target)
+                or not since(ctx.target, "0.22.1") or since(ctx.target, "0.22.6")
+            )
         )
         policy = rooms_reconcile_authority.connection.for_target(ctx.target)
         if (key == SHARED_DB or not policy.profile_holder) and (
@@ -175,11 +173,8 @@ def _open_work(
         conn = home.store(key)
     try:
         if write and conn is not None:
+            apply_journal(conn, machine, action)
             memory = Memory(needs_import(conn, key, ctx.target))
-            if created or not since(ctx.target, "0.23.0"):
-                apply_journal(conn, machine, action)
-            else:
-                memory.journal_after = action
     except sqlite3.Error:
         if write and created and home.info(key, follow_symlinks=False) is not None:
             home.remove(key)
@@ -197,12 +192,6 @@ def _open_work(
             yield empty, Memory(needs_import(empty, key, ctx.target), existing=False)
 
 
-def _save(conn: sqlite3.Connection, state: State, stopped: bool) -> None:
-    # Journal mode commits outside the schema transaction; don't publish it on a failed declaration.
-    if not stopped and state.extra.journal_after != "inherit":
-        apply_journal(conn, state.machine, state.extra.journal_after)
-
-
 def _boundary(target: str) -> str:
     if target == "0.21.0":
         return "v2026.8.31:gateway/hosted_rooms.py:1136-1144"
@@ -213,15 +202,26 @@ def _boundary(target: str) -> str:
     return f"{git_tag(target)}:gateway/hosted_rooms_common.py:114-127"
 
 
+def _groups(target: str) -> tuple[Group, ...]:
+    slots = PLANS[target]["room-open"]
+    source = _boundary(target)
+    if slots[-1].name != "rooms-router-claims-schema":
+        return (Group(slots[0].name, slots[-1].name, "atomic", source),)
+    claims = slots[-1].name
+    claim_source = (
+        f"{git_tag(target)}:persistence/sqlite/gateway/_hosted_store.py:134-160"
+        if since(target, "0.23.3") else f"{git_tag(target)}:tui_gateway/hosted_room_router_call.py:105-110"
+    )
+    return (
+        Group(slots[0].name, slots[-2].name, "atomic", source),
+        Group(claims, claims, "atomic" if since(target, "0.23.3") else "autocommit", claim_source),
+    )
+
+
 BINDING = Binding(
     _open_work,
     members=_members,
     writes=_writes,
-    save=_save,
-    groups={
-        t: (Group(slots[0].name, slots[-1].name, "atomic", _boundary(t)),)
-        for t, plan in PLANS.items()
-        if (slots := plan.get("room-open"))
-    },
+    groups={t: _groups(t) for t, plan in PLANS.items() if "room-open" in plan},
     settings={t: Settings(True, _boundary(t)) for t, plan in PLANS.items() if "room-open" in plan},
 )

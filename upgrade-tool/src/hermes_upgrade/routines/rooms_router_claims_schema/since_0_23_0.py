@@ -26,4 +26,4 @@ def run(db: sqlite3.Connection, state: State) -> None:
     try:
         db.execute(_DDL)
     except sqlite3.Error as error:
-        state.stop("G24", f"{state.key}: Router claims declaration failed ({error}).")
+        state.stop("G24", f"{state.key}: hosted_room_router_claims declaration failed ({error}).")

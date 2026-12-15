@@ -19,8 +19,18 @@ from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.room_open import BINDING, VARIANTS
 
 
+def gateway_witness(root):
+    sessions = root / "sessions"
+    sessions.mkdir(exist_ok=True)
+    (sessions / "sessions.json").write_text(
+        '{"k":{"session_key":"k","session_id":"s","created_at":"2026-01-01T00:00:00",'
+        '"updated_at":"2026-01-01T00:00:00"}}', encoding="utf-8",
+    )
+
+
 def execute(root, target, machine=None, *, dashboard=False):
     if dashboard:
+        gateway_witness(root)
         (root / "config.yaml").write_text("dashboard:\n  sessions: legacy\n", encoding="utf-8")
     previous = RELEASES[RELEASES.index(target) - 1]
     installation = discover(root)
@@ -49,6 +59,7 @@ def query(path, sql):
 
 @pytest.mark.parametrize("target", [t for t, passes in plan.PLANS.items() if "room-open" in passes])
 def test_first_standalone_read_installs_schema(tmp_path, target):
+    gateway_witness(tmp_path)
     (tmp_path / "config.yaml").write_text("dashboard:\n  sessions: legacy\n", encoding="utf-8")
     create(tmp_path / "state.db", """
       CREATE TABLE schema_version(version INTEGER);
@@ -87,6 +98,7 @@ def test_bad_legacy_child_rolls_back_copy_but_keeps_schema(tmp_path):
 
 def test_import_keeps_destination_first_and_copies_children_not_leases(tmp_path):
     (tmp_path / "gateway_state.json").write_text("{}", encoding="utf-8")
+    gateway_witness(tmp_path)
     execute(tmp_path, "0.21.3")
     path = tmp_path / "shared-state.db"
     create(path, """
@@ -142,7 +154,7 @@ def test_default_relay_leaves_absent_shared_store_absent(tmp_path):
     (tmp_path / "gateway_state.json").write_text('{"desired_state":"running"}', encoding="utf-8")
     execute(tmp_path, "1.0.2")
     assert not (tmp_path / "shared-state.db").exists()
-    assert query(tmp_path / "state.db", "SELECT room_id FROM hosted_rooms") == []
+    assert query(tmp_path / "state.db", "SELECT name FROM sqlite_master WHERE name='hosted_rooms'") == []
 
 
 def test_later_shared_member_does_not_veto_canonical_siblings(tmp_path):
@@ -196,6 +208,7 @@ def test_forward_import_reads_uncheckpointed_legacy_wal(tmp_path):
     ("0.23.2", "xfs", (3, 54, 1), "delete", "delete"),
 ])
 def test_shared_journal_mode_uses_target_gates(tmp_path, target, mount, version, setting, mode):
+    gateway_witness(tmp_path)
     (tmp_path / "config.yaml").write_text(
         f"dashboard:\n  sessions: legacy\ndatabase:\n  journal_mode: {setting or 'null'}\n", encoding="utf-8"
     )
@@ -220,6 +233,7 @@ def test_unreadable_raw_journal_setting_keeps_historical_network_default(tmp_pat
 @pytest.mark.parametrize("target", ["0.21.2", "0.21.4", "1.0.2"])
 @pytest.mark.parametrize("umask", [0o022, 0o077])
 def test_created_store_uses_umask_but_existing_store_keeps_mode(tmp_path, target, umask):
+    gateway_witness(tmp_path)
     (tmp_path / "config.yaml").write_text("dashboard:\n  sessions: legacy\n", encoding="utf-8")
     machine = replace(Machine.current(), umask=umask)
     _, result = execute(tmp_path, target, machine)
@@ -249,6 +263,7 @@ def test_parked_profile_and_absent_holder_are_not_opened(tmp_path):
 
 
 def test_journal_only_open_does_not_repeat_schema_or_receipt(tmp_path):
+    gateway_witness(tmp_path)
     config = tmp_path / "config.yaml"
     config.write_text("dashboard: {sessions: legacy}\ndatabase: {journal_mode: delete}\n", encoding="utf-8")
     execute(tmp_path, "0.23.2")
@@ -293,6 +308,7 @@ def test_rollback_destroyed_import_savepoint_stops_only_shared_member(tmp_path):
 
 
 def test_shared_and_profile_open_with_their_own_active_config(tmp_path):
+    gateway_witness(tmp_path)
     root_cfg = tmp_path / "config.yaml"
     root_cfg.write_text(
         "multiplex_profiles: true\ndashboard: {sessions: legacy}\ndatabase: {journal_mode: delete}\n",
@@ -309,6 +325,7 @@ def test_shared_and_profile_open_with_their_own_active_config(tmp_path):
 
 
 def test_a_ready_shared_read_only_path_does_not_change_journal(tmp_path):
+    gateway_witness(tmp_path)
     config = tmp_path / "config.yaml"
     config.write_text("dashboard: {sessions: legacy}\ndatabase: {journal_mode: delete}\n", encoding="utf-8")
     execute(tmp_path, "0.22.1")
@@ -322,6 +339,7 @@ def test_a_ready_shared_read_only_path_does_not_change_journal(tmp_path):
 
 
 def test_failed_write_opener_does_not_stop_canonical_sibling(tmp_path, monkeypatch):
+    gateway_witness(tmp_path)
     shared = tmp_path / "shared-state.db"
     create(shared, "CREATE TABLE hosted_room_gateway_handoffs(room_id TEXT PRIMARY KEY, handed_at REAL)")
     (tmp_path / "config.yaml").write_text("multiplex_profiles: true\n", encoding="utf-8")
@@ -378,6 +396,29 @@ def test_router_claims_declaration_and_inode_stability(tmp_path, target):
     assert query(db, "SELECT * FROM hosted_room_router_claims") == [("r", "e", "old-owner", 0)]
 
 
+@pytest.mark.parametrize("witness", ["marker", "empty-routing", "routing", "ledger", "mirror", "broken"])
+def test_only_gateway_surface_establishes_launch(tmp_path, witness):
+    path = tmp_path / "state.db"
+    create(path, "CREATE TABLE gateway_routing(session_key TEXT PRIMARY KEY, entry_json TEXT)")
+    (tmp_path / "gateway_state.json").write_text('{"desired_state":"running"}', encoding="utf-8")
+    if witness == "routing":
+        create(path, "INSERT INTO gateway_routing VALUES ('agent:main:test:chat:1','{}')")
+    if witness == "ledger":
+        create(path, "CREATE TABLE delivery_obligations(id INTEGER)")
+    if witness in {"mirror", "broken"}:
+        (tmp_path / "sessions").mkdir()
+        mirror = ('{"k":{"session_key":"k","session_id":"s","created_at":"2026-01-01T00:00:00",'
+                  '"updated_at":"2026-01-01T00:00:00"}}' if witness == "mirror" else "[")
+        (tmp_path / "sessions/sessions.json").write_text(mirror, encoding="utf-8")
+    before = physical(path)
+    _, result = execute(tmp_path, "0.21.0")
+    assert not result.owed
+    if witness in {"routing", "ledger", "mirror"}:
+        assert query(path, "SELECT room_id FROM hosted_rooms") == []
+    else:
+        assert physical(path) == before
+
+
 def test_router_claims_do_not_create_absent_placement(tmp_path):
     _, result = execute(tmp_path, "0.23.0")
     assert not result.owed
@@ -385,23 +426,58 @@ def test_router_claims_do_not_create_absent_placement(tmp_path):
     assert not (tmp_path / "state.db").exists()
 
 
-def test_router_claims_sqlite_failure_keeps_bytes_and_allows_sibling(tmp_path):
+@pytest.mark.parametrize("target", ["0.23.0", "0.23.3", "1.0.2"])
+def test_router_claims_sqlite_failure_publishes_committed_prefix(tmp_path, target):
     shared = tmp_path / "shared-state.db"
-    collision = "CREATE TABLE unrelated(note); CREATE INDEX hosted_room_router_claims ON unrelated(note)"
-    create(shared, collision)
+    create(shared, "CREATE TABLE unrelated(note)")
+    # Use the same healthy authority baseline on both sides; remove one declaration and receipt.
+    _, baseline = execute(tmp_path, "0.22.7" if target == "0.23.0" else "0.23.1", dashboard=True)
+    assert not baseline.owed
+    create(shared, """
+        DROP INDEX idx_hosted_room_events_kind;
+        DROP TABLE hosted_room_legacy_imports;
+        DROP TABLE IF EXISTS hosted_room_router_claims;
+        CREATE INDEX hosted_room_router_claims ON unrelated(note);
+    """)
+    query(shared, "PRAGMA journal_mode=DELETE")
     oracle = tmp_path / "oracle.db"
-    create(oracle, collision)
-    with pytest.raises(sqlite3.OperationalError, match="already an index named hosted_room_router_claims"):
-        create(oracle, CLAIMS_SQL)
+    shutil.copyfile(shared, oracle)
+    # v0.23.0:gateway/hosted_rooms.py:383-395,445-458; v1.0.2:_hosted_rooms_schema.py:220-232,256-264.
+    # Only the kind index and zero receipt are pending in the authority transaction.
+    # v0.23.0:gateway/hosted_rooms_legacy_import.py:33-47,120-130; final storage variant:44-59,136-147.
+    with closing(sqlite3.connect(oracle, autocommit=True)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_hosted_room_events_kind ON hosted_room_events(room_id, kind, seq)"
+        )
+        db.execute("""CREATE TABLE IF NOT EXISTS hosted_room_legacy_imports (
+            source TEXT PRIMARY KEY, imported_at REAL NOT NULL, rooms INTEGER NOT NULL
+        )""")
+        db.execute("INSERT INTO hosted_room_legacy_imports VALUES('state.db', 0, 0)")
+        db.execute("COMMIT")
+    with closing(sqlite3.connect(oracle, autocommit=True)) as db:
+        if target != "0.23.0":
+            db.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="already an index named"):
+            db.execute(CLAIMS_SQL)
+        if db.in_transaction:
+            db.execute("ROLLBACK")
     (tmp_path / "config.yaml").write_text("multiplex_profiles: true\n", encoding="utf-8")
     profile = tmp_path / "profiles/named"
     profile.mkdir(parents=True)
-    create(profile / "state.db", "CREATE TABLE unrelated(note)")
-    before = physical(shared)
-    _, result = execute(tmp_path, "0.23.0")
+    create(profile / "state.db", "CREATE TABLE delivery_obligations(id INTEGER)")
+    _, result = execute(tmp_path, target)
     assert len(result.owed) == 1
-    assert "G24" in result.owed[0].message
-    assert physical(shared) == before
+    message = result.owed[0].message
+    assert all(text in message for text in ("G24", "shared-state.db", "hosted_room_router_claims"))
+    assert query(shared, "PRAGMA journal_mode") == query(oracle, "PRAGMA journal_mode")
+    assert query(shared, "SELECT type,name,tbl_name,rootpage FROM sqlite_master") == query(
+        oracle, "SELECT type,name,tbl_name,rootpage FROM sqlite_master"
+    )
+    assert query(shared, "SELECT source,rooms FROM hosted_room_legacy_imports") == query(
+        oracle, "SELECT source,rooms FROM hosted_room_legacy_imports"
+    )
     assert query(profile / "state.db", "SELECT * FROM hosted_room_router_claims") == []
 
 

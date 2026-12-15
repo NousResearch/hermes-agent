@@ -25,13 +25,15 @@ const result = (id: string, at: number) => ({
   timestamp: at
 })
 
-function storedFold(prompt: string) {
+const hidden = (content: string, at: number) => ({ role: 'user', content, display_kind: 'hidden', timestamp: at })
+
+function storedFold(...between: string[]) {
   const rows = [
     { role: 'user', content: 'compare the two options', timestamp: 100 },
     call('c1', 101),
     result('c1', 102),
     { role: 'assistant', content: 'ORIGINAL ANSWER', timestamp: 103 },
-    { role: 'user', content: prompt, display_kind: 'hidden', timestamp: 700 },
+    ...between.map((content, index) => hidden(content, 700 + index / 10)),
     call('c2', 701),
     result('c2', 702),
     { role: 'assistant', content: 'LATER REPLY', timestamp: 703 }
@@ -54,7 +56,11 @@ function storedFold(prompt: string) {
 
 describe('a stored turn behind a hidden prompt', () => {
   it('keeps the answer before it on screen', () => {
-    expect(storedFold('[Heartbeat — recurring instruction, fires every 10m]\nCheck the queue.')).toEqual([
+    const heartbeat = '[Heartbeat — recurring instruction, fires every 10m]\nCheck the queue.'
+
+    expect(storedFold(heartbeat)).toEqual(['ORIGINAL ANSWER', 'LATER REPLY'])
+    // A recovery nudge the turn appended before any output keeps the boundary its prompt set.
+    expect(storedFold(heartbeat, '[System: the reply was cut off; continue.]')).toEqual([
       'ORIGINAL ANSWER',
       'LATER REPLY'
     ])

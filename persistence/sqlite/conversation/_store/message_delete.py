@@ -170,6 +170,65 @@ def _delete_session_rows_and_recount(conn, session_id: str, all_rows: list[Any],
     return remaining_active
 
 
+def _find_target_owner(
+    conn,
+    lineage_ids: list[str],
+    row_id: int,
+) -> tuple[str | None, list[Any], Any | None, list[Any]]:
+    """Locate *row_id* across *lineage_ids* (tip-first), returning ``(owner_id, owner_rows, target_row, tip_rows)``."""
+    tip_rows = conn.execute(_DELETE_ROWS_SQL, (lineage_ids[0],)).fetchall()
+    for seg_id in lineage_ids:
+        seg_rows = tip_rows if seg_id == lineage_ids[0] else conn.execute(_DELETE_ROWS_SQL, (seg_id,)).fetchall()
+        target_row = next((r for r in seg_rows if int(r["id"]) == row_id), None)
+        if target_row is not None:
+            return seg_id, seg_rows, target_row, tip_rows
+    return None, [], None, tip_rows
+
+
+def _collect_new_uids(rows: list[Any], deleted_ids: set[int], seen_uids: set[str]) -> set[str]:
+    """Collect any previously unseen ``message_uid`` / ``absorbed_message_uids`` from *deleted_ids*."""
+    new_uids: set[str] = set()
+    for row in rows:
+        if int(row["id"]) not in deleted_ids:
+            continue
+        for uid in _row_uids(row):
+            if uid not in seen_uids:
+                seen_uids.add(uid)
+                new_uids.add(uid)
+    return new_uids
+
+
+def _propagate_lineage_uids(
+    conn,
+    lineage_ids: list[str],
+    tip_session_id: str,
+    tip_active: list[Any],
+    initial_uids: set[str],
+    total_deleted_ids: set[int],
+) -> list[Any]:
+    """Delete matching ``message_uid`` copies across all verified compression-lineage segments."""
+    seen_uids = set(initial_uids)
+    pending_uids = set(initial_uids)
+    while pending_uids:
+        uid_list = sorted(pending_uids)
+        pending_uids.clear()
+        for seg_id in lineage_ids:
+            seg_matches = conn.execute(
+                f"SELECT id FROM messages WHERE session_id = ? AND message_uid IN ({_placeholders(uid_list)})",
+                [seg_id, *uid_list],
+            ).fetchall()
+            if not seg_matches:
+                continue
+            seg_rows = conn.execute(_DELETE_ROWS_SQL, (seg_id,)).fetchall()
+            seg_delete_ids = _expand_delete_ids(seg_rows, {int(r["id"]) for r in seg_matches})
+            seg_remaining = _delete_session_rows_and_recount(conn, seg_id, seg_rows, seg_delete_ids)
+            if seg_id == tip_session_id:
+                tip_active = seg_remaining
+            total_deleted_ids.update(seg_delete_ids)
+            pending_uids.update(_collect_new_uids(seg_rows, seg_delete_ids, seen_uids))
+    return tip_active
+
+
 def delete_message(
     holder: StoreHolder,
     session_id: str,
@@ -180,11 +239,11 @@ def delete_message(
     reject_active_compression_lock: bool = True,
 ) -> dict[str, Any]:
     """Permanently delete a specific message (or its enclosing user exchange when ``scope='exchange'``)
-    from *session_id* without removing later messages. Preserves tool-call pairing across active and
-    archived rows, preserves interleaved ``system``/``session_meta`` bookkeeping rows, removes any
-    compaction-archived and compression-ancestor copies sharing ``message_uid`` (never crossing explicit
-    fork boundaries), recomputes session counters, and bumps ``transcript_revision`` in one write
-    transaction under the transcript write guards."""
+    from *session_id* or its verified compression ancestors without removing later messages. Preserves
+    tool-call pairing across active and archived rows, preserves interleaved ``system``/``session_meta``
+    bookkeeping rows, removes any compaction-archived and compression-lineage copies sharing
+    ``message_uid`` (never crossing explicit fork boundaries), recomputes session counters, and bumps
+    ``transcript_revision`` in one write transaction under the transcript write guards."""
     if scope not in ("message", "exchange"):
         raise ValueError(f"Unsupported delete scope {scope!r}; expected 'message' or 'exchange'")
     if not session_id or isinstance(row_id, bool) or not isinstance(row_id, int) or row_id <= 0:
@@ -199,53 +258,41 @@ def delete_message(
             reject_active_turn_lease=reject_active_turn_lease,
             reject_active_compression_lock=reject_active_compression_lock,
         )
-        all_rows = conn.execute(_DELETE_ROWS_SQL, (session_id,)).fetchall()
-        active_rows = [r for r in all_rows if r["active"]]
-        target_row = next((r for r in all_rows if int(r["id"]) == row_id), None)
-        if target_row is None:
+        ancestors = _compression_ancestor_ids_on(holder, conn, session_id)
+        lineage_ids = [session_id, *ancestors]
+        owner_id, owner_rows, target_row, tip_rows = _find_target_owner(conn, lineage_ids, row_id)
+        tip_active = [r for r in tip_rows if r["active"]]
+        if target_row is None or owner_id is None:
             return {
                 "deleted_ids": [],
-                "remaining_message_count": len(active_rows),
-                "has_compressed_summary": any(bool(r["_compressed_summary"]) for r in active_rows),
+                "remaining_message_count": len(tip_active),
+                "has_compressed_summary": any(bool(r["_compressed_summary"]) for r in tip_active),
             }
 
         if scope == "exchange":
-            partition = active_rows if target_row["active"] else [r for r in all_rows if not r["active"]]
+            owner_active = [r for r in owner_rows if r["active"]]
+            partition = owner_active if target_row["active"] else [r for r in owner_rows if not r["active"]]
             target_idx = next(i for i, r in enumerate(partition) if int(r["id"]) == row_id)
             initial_ids = _select_exchange_ids(partition, target_idx)
         else:
             initial_ids = {row_id}
 
-        all_delete_ids = _expand_delete_ids(all_rows, initial_ids)
-        remaining_active = _delete_session_rows_and_recount(conn, session_id, all_rows, all_delete_ids)
+        owner_delete_ids = _expand_delete_ids(owner_rows, initial_ids)
+        owner_remaining = _delete_session_rows_and_recount(conn, owner_id, owner_rows, owner_delete_ids)
+        if owner_id == session_id:
+            tip_active = owner_remaining
 
-        total_deleted_ids: set[int] = set(all_delete_ids)
-        deleted_uids: set[str] = set()
-        for row in all_rows:
-            if int(row["id"]) in all_delete_ids:
-                deleted_uids.update(_row_uids(row))
-
+        total_deleted_ids: set[int] = set(owner_delete_ids)
+        deleted_uids = _collect_new_uids(owner_rows, owner_delete_ids, set())
         if deleted_uids:
-            for anc_id in _compression_ancestor_ids_on(holder, conn, session_id):
-                uid_list = sorted(deleted_uids)
-                anc_matches = conn.execute(
-                    f"SELECT id FROM messages WHERE session_id = ? AND message_uid IN ({_placeholders(uid_list)})",
-                    [anc_id, *uid_list],
-                ).fetchall()
-                if not anc_matches:
-                    continue
-                anc_rows = conn.execute(_DELETE_ROWS_SQL, (anc_id,)).fetchall()
-                anc_delete_ids = _expand_delete_ids(anc_rows, {int(r["id"]) for r in anc_matches})
-                _delete_session_rows_and_recount(conn, anc_id, anc_rows, anc_delete_ids)
-                total_deleted_ids.update(anc_delete_ids)
-                for row in anc_rows:
-                    if int(row["id"]) in anc_delete_ids:
-                        deleted_uids.update(_row_uids(row))
+            tip_active = _propagate_lineage_uids(
+                conn, lineage_ids, session_id, tip_active, deleted_uids, total_deleted_ids,
+            )
 
         return {
             "deleted_ids": sorted(total_deleted_ids),
-            "remaining_message_count": len(remaining_active),
-            "has_compressed_summary": any(bool(r["_compressed_summary"]) for r in remaining_active),
+            "remaining_message_count": len(tip_active),
+            "has_compressed_summary": any(bool(r["_compressed_summary"]) for r in tip_active),
         }
 
     return holder._execute_write(_do)

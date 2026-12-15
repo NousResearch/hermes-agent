@@ -1234,7 +1234,7 @@ class MessageRepository(Protocol):
         ...
 
     def delete_message(self, session_id: SessionId, message_id: MessageId, *, scope: DeleteMessageScope = DeleteMessageScope.MESSAGE, reject_active_turn_lease: bool = True, reject_active_compression_lock: bool = True) -> DeleteMessagesResult:
-        """Permanently delete a specific message (or its enclosing user exchange when ``scope`` is ``EXCHANGE``) without removing later messages. Preserves tool-call pairing (removing an assistant tool-call message or a tool result removes the whole paired tool-call group) and removes any compaction-archived copies sharing the deleted rows' ``message_uid`` so display/search views never resurrect deleted content. Recomputes session counters and bumps ``transcript_revision`` in one transaction under the transcript write guards."""
+        """Permanently delete a specific message (or its enclosing user exchange when ``scope`` is ``EXCHANGE``) without removing later messages. Resolves ``message_id`` on ``session_id`` or across its verified compression ancestors (never crossing explicit fork boundaries), preserves tool-call pairing, and removes any compaction-archived and compression-lineage copies sharing the deleted rows' ``message_uid`` so display/search views never resurrect deleted content. Recomputes session counters and bumps ``transcript_revision`` in one transaction under the transcript write guards."""
         ...
 
     def rewind_user_turn(self, session_id: SessionId, user_ordinal: int, *, warm_history: Optional[Sequence[Mapping[str, Any]]] = None, require_retryable: bool = False, require_composite: bool = False, adopt_row_ids: bool = False) -> UserTurnRewind:

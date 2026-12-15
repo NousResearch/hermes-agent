@@ -9,6 +9,7 @@ verified compression lineage (while never crossing an explicit ``/branch`` bound
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 
 import pytest
 
@@ -211,3 +212,157 @@ def test_reference_backend_lineage_delete_parity(tmp_path):
         assert "SECRET pasted by mistake" not in display_texts
         assert "keep me" in display_texts
         assert "later question" in display_texts
+
+        # Deleting an un-carried ancestor row via the tip session removes it from parent and display
+        parent_keep = next(r.id for r in parent_remaining if r.content == "keep me")
+        res_keep = store.messages.delete_message(child_sid, parent_keep, scope=DeleteMessageScope.MESSAGE)
+        assert res_keep.deleted_ids == (parent_keep,)
+        assert res_keep.remaining_message_count == 2
+        assert store.messages.read_transcript(parent_sid, TranscriptRead(view=TranscriptView.ALL)) == ()
+        resume_after = store.messages.read_resume_conversations(child_sid)
+        assert "keep me" not in [m.content for m in resume_after.display]
+
+
+def test_deleting_uncarried_parent_message_through_tip_session(store, db):
+    parent_rows, _child = _rotated(db)
+    keep_me = next(r for r in parent_rows if r["content"] == "keep me")
+
+    result = store.messages.delete_message(
+        SessionId("child"), MessageId(keep_me["id"]), scope=DeleteMessageScope.MESSAGE
+    )
+    assert [int(i) for i in result.deleted_ids] == [keep_me["id"]]
+    assert result.remaining_message_count == 4
+    assert result.has_compressed_summary is False
+
+    texts = _display_texts(db, "child")
+    assert "keep me" not in texts
+    assert "later answer" in texts
+
+    left = db._conn.execute("SELECT session_id FROM messages WHERE content = 'keep me'").fetchall()
+    assert left == []
+    parent_sess = get_session(db, "parent")
+    assert parent_sess is not None
+    assert parent_sess["message_count"] == 1
+
+
+def test_deleting_parent_exchange_through_tip_removes_carried_child_copy(store, db):
+    parent_rows, child = _rotated(db)
+    keep_me = next(r for r in parent_rows if r["content"] == "keep me")
+    parent_secret = next(r for r in parent_rows if r["content"] == "SECRET pasted by mistake")
+    child_secret = next(r for r in child if r["content"] == "SECRET pasted by mistake")
+
+    result = store.messages.delete_message(
+        SessionId("child"), MessageId(keep_me["id"]), scope=DeleteMessageScope.EXCHANGE
+    )
+    assert set(int(i) for i in result.deleted_ids) == {
+        keep_me["id"],
+        parent_secret["id"],
+        child_secret["id"],
+    }
+    assert result.remaining_message_count == 3
+
+    texts = _display_texts(db, "child")
+    assert "keep me" not in texts
+    assert "SECRET pasted by mistake" not in texts
+    assert "later answer" in texts
+
+
+def test_deleting_uncarried_grandparent_message_through_tip_session(store, db):
+    parent_rows, child = _rotated(db)
+    keep_me = next(r for r in parent_rows if r["content"] == "keep me")
+    child_restored = get_messages_as_conversation(db, "child")
+    secret_msg = next(m for m in child_restored if m.get("content") == "SECRET pasted by mistake")
+    handoff2 = [
+        {"role": "user", "content": "[CONTEXT COMPACTION] summary 2", "message_uid": "f" * 32},
+        copy.copy(secret_msg),
+    ]
+    publish_compression_child(
+        db,
+        parent_session_id="child",
+        child_session_id="grandchild",
+        source="cli",
+        messages=handoff2,
+        require_compression_lease=False,
+        watermark=child[-1]["id"],
+    )
+    append_message(db, session_id="grandchild", role="user", content="final question")
+
+    result = store.messages.delete_message(
+        SessionId("grandchild"), MessageId(keep_me["id"]), scope=DeleteMessageScope.MESSAGE
+    )
+    assert [int(i) for i in result.deleted_ids] == [keep_me["id"]]
+    texts = _display_texts(db, "grandchild")
+    assert "keep me" not in texts
+    assert "final question" in texts
+
+
+def test_explicit_branch_cannot_delete_uncarried_origin_row(store, db):
+    create_session(db, "orig", "cli", model="m")
+    orig_id = append_message(db, session_id="orig", role="user", content="origin secret", message_uid="u" * 32)
+    create_session(
+        db,
+        "branch",
+        "cli",
+        model="m",
+        parent_session_id="orig",
+        model_config={"_branched_from": "orig"},
+    )
+    append_message(db, session_id="branch", role="user", content="branch question")
+
+    result = store.messages.delete_message(
+        SessionId("branch"), MessageId(orig_id), scope=DeleteMessageScope.MESSAGE
+    )
+    assert result.deleted_ids == ()
+    assert result.remaining_message_count == 1
+    orig_rows = db._conn.execute("SELECT content FROM messages WHERE session_id='orig'").fetchall()
+    assert [r["content"] for r in orig_rows] == ["origin secret"]
+
+
+def test_web_and_cli_delete_uncarried_ancestor_message_through_tip(tmp_path: Path, monkeypatch, capsys):
+    import argparse
+    import json
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from hermes_cli.sessions_cmd import _cmd_delete_message
+    from hermes_cli.web_routers import sessions as sessions_router
+    from persistence_assembly import open_persistence
+
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as store:
+        db = store._bound_store().holder()
+        parent_rows, _child = _rotated(db)
+        keep_me = next(r for r in parent_rows if r["content"] == "keep me")
+        parent_secret = next(r for r in parent_rows if r["content"] == "SECRET pasted by mistake")
+
+        # CLI dry-run and delete of ancestor row via tip session id
+        dry_args = argparse.Namespace(
+            session_id="child", message_id=keep_me["id"], exchange=False, dry_run=True, yes=False, json=True,
+        )
+        assert _cmd_delete_message(dry_args, persistence=store) == 0
+        dry_out = json.loads(capsys.readouterr().out)
+        assert dry_out["dry_run"] is True
+        assert dry_out["preview"] == "keep me"
+
+        apply_args = argparse.Namespace(
+            session_id="child", message_id=keep_me["id"], exchange=False, dry_run=False, yes=True, json=True,
+        )
+        assert _cmd_delete_message(apply_args, persistence=store) == 0
+        apply_out = json.loads(capsys.readouterr().out)
+        assert apply_out["deleted_ids"] == [keep_me["id"]]
+
+        # HTTP DELETE of ancestor row via tip session id (using parent_secret deleted through parent id)
+        def _fake_with_db(profile, fn, *, read_only=False):
+            return fn(store)
+
+        monkeypatch.setattr(sessions_router, "_with_db", _fake_with_db)
+        monkeypatch.setattr(sessions_router, "_owner_store_for", lambda req, profile: None)
+
+        app = FastAPI()
+        app.include_router(sessions_router.manage_router)
+        client = TestClient(app)
+
+        resp = client.delete(f"/api/sessions/child/messages/{parent_secret['id']}")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert parent_secret["id"] in body["deleted_ids"]
+        assert len(body["deleted_ids"]) == 2
+        assert "SECRET pasted by mistake" not in _display_texts(db, "child")

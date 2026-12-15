@@ -773,6 +773,12 @@ def _cmd_delete_message(args, *, persistence=None):
     ]
     target = next((r for r in rows if int(r.get("id", 0)) == msg_id), None)
     if target is None:
+        ancestor_row = persistence.messages.read_display_message(
+            resolved_session_id, MessageId(msg_id), include_lineage=True,
+        )
+        if ancestor_row is not None:
+            target = ancestor_row.as_wire_row()
+    if target is None:
         msg = f"No message {msg_id} in session '{resolved_session_id}'."
         if emit_json:
             print(json.dumps({"ok": False, "error": msg, "session_id": resolved_session_id, "message_id": msg_id}))

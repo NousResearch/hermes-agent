@@ -5,6 +5,7 @@ target, the goal judge runs here (patched), a manager refusal comes back as main
 session driven this way is skipped by the gateway's own post-turn goal hook (never judged twice).
 """
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -25,7 +26,8 @@ async def owner(tmp_path, monkeypatch):
     monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'cli': []}})
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
-                             _cached_agent_for=lambda route: None)
+                             _cached_agent_for=lambda route: None,
+                             _goal_judge_runtime=lambda source, session_key: nullcontext())
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
     authority = await initialize_session_authority(runner, profile_id=str(tmp_path / 'fixture'), instance_id='owner')
     owner_store = open_persistence(authority.persistence.scope)

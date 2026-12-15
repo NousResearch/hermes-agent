@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from hermes_constants import OPENROUTER_BASE_URL
 from hermes_cli.auth_constants import DEFAULT_CODEX_BASE_URL, DEFAULT_NOUS_INFERENCE_URL
+from hermes_cli.runtime_provider_backends import current_env_binding as _current_env_binding
 
 
 def endpoint_id(provider: str, base_url: str | None) -> str:
@@ -41,7 +42,10 @@ def ambient_endpoint(provider: str) -> str | None:
             from hermes_cli.auth_codex import _codex_pool_route_base_url
             return _codex_pool_route_base_url(entry.runtime_base_url if entry else None)
         from hermes_cli.runtime_provider_backends import openrouter_usage_route
-        return openrouter_usage_route(entry)[1]
+        key, base = openrouter_usage_route(entry)
+        if key is None:
+            raise ValueError("Unconfirmed OpenRouter grant")
+        return base
 
 
 def native_ambient_route(provider: str) -> bool:
@@ -71,21 +75,6 @@ def _declared_mirror(provider: str, url: str) -> str | None:
 
     config = ConfigStore.active().read(readonly=True, backup=False)
     return declared_endpoint_key(provider, url, config)
-
-
-def _current_env_binding(name: str, token: str) -> bool:
-    """A removed dotenv assignment can survive in both the process and the RPC scope."""
-    from agent.credential_pool import get_env_prefer_dotenv
-    from hermes_cli.env_loader import is_dotenv_publication
-    from hermes_cli.secret_snapshot import build_profile_secret_snapshot
-    from hermes_constants import get_hermes_home
-
-    if get_env_prefer_dotenv(name) != token:
-        return False
-    if not is_dotenv_publication(name, token):
-        return True  # shell or independently rotated scoped credential
-    # Re-attest the value without the possibly frozen launch environment.
-    return build_profile_secret_snapshot(get_hermes_home()).values.get(name) == token
 
 
 def _pool_grant(provider: str, endpoint: str, token: str, row: dict) -> bool:

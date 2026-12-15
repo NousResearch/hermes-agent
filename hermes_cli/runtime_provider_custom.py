@@ -762,7 +762,20 @@ def declared_endpoint_key(provider: str, base_url: str, config: dict[str, Any]) 
         return ""
     if _clean(entry.get("key_cmd")) or destination(_clean(entry.get("base_url"))) != target:
         return ""
-    return _entry_credential(_rp(), entry, name)
+    return _declared_usage_key(entry, name)
+
+
+def _declared_usage_key(entry: dict[str, Any], name: str) -> str:
+    from hermes_cli.runtime_provider_backends import current_env_binding
+
+    rp = _rp()
+    key = _entry_credential(rp, entry, name)
+    # Literal credentials have precedence. Only an env-selected key needs
+    # re-attestation; a stale secondary variable cannot revoke a literal.
+    if not key or rp.has_usable_secret(_clean(entry.get("api_key"))):
+        return key
+    variable = _clean(entry.get("key_env") or entry.get("api_key_env"))
+    return key if variable and current_env_binding(variable, key) else ""
 
 
 def _entry_credential(rp, entry: dict[str, Any], name: str) -> Any:

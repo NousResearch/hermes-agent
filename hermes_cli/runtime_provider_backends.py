@@ -147,7 +147,7 @@ def _openrouter_endpoint(requested_norm: str, model_cfg: dict[str, Any], explici
     return base_url, use_config_base_url, is_openrouter_url, is_openrouter_context
 
 
-def _openrouter_env_key(base_url: str) -> str:
+def _openrouter_env_binding(base_url: str) -> tuple[str, str]:
     rp = _rp()
     is_openrouter_url = base_url_host_matches(base_url, "openrouter.ai")
     # Same read order as the credential pool and _resolve_api_key_provider_secret
@@ -166,12 +166,32 @@ def _openrouter_env_key(base_url: str) -> str:
         openai_key_ok = bool(openai_origin[1]) and openai_origin == base_url_origin(base_url)
     else:
         openai_key_ok = not is_openrouter_url or rp.looks_like_openrouter_key(openai_key)
-    keys = (get_env_value_prefer_dotenv("OPENROUTER_API_KEY"), openai_key if openai_key_ok else "")
-    return next((str(key).strip() for key in keys if rp.has_usable_secret(key)), "")
+    keys = (("OPENROUTER_API_KEY", get_env_value_prefer_dotenv("OPENROUTER_API_KEY")),
+            ("OPENAI_API_KEY", openai_key if openai_key_ok else ""))
+    return next(((name, str(key).strip()) for name, key in keys if rp.has_usable_secret(key)), ("", ""))
 
 
-def openrouter_usage_route(entry=None) -> tuple[str, str]:
-    """Preview an OpenRouter login without loading the pool or running a credential command."""
+def _openrouter_env_key(base_url: str) -> str:
+    return _openrouter_env_binding(base_url)[1]
+
+
+def current_env_binding(name: str, token: str) -> bool:
+    """A removed dotenv assignment can survive in both the process and the RPC scope."""
+    from agent.credential_pool import get_env_prefer_dotenv
+    from hermes_cli.env_loader import is_dotenv_publication
+    from hermes_cli.secret_snapshot import build_profile_secret_snapshot
+    from hermes_constants import get_hermes_home
+
+    if get_env_prefer_dotenv(name) != token:
+        return False
+    if not is_dotenv_publication(name, token):
+        return True  # shell or independently rotated scoped credential
+    # Re-attest the value without the possibly frozen launch environment.
+    return build_profile_secret_snapshot(get_hermes_home()).values.get(name) == token
+
+
+def openrouter_usage_route(entry=None) -> tuple[str | None, str]:
+    """Preview without loading a pool. None means revoked, not an anonymous login ("")."""
     from agent.credential_pool_selection import eligible_pool_entries
     from hermes_cli.config_store import ConfigStore
 
@@ -193,10 +213,15 @@ def openrouter_usage_route(entry=None) -> tuple[str, str]:
             return entry.runtime_api_key, base
     # Mirrors may have their own credential. Never infer a native account from one.
     base_url, _, native, _ = _openrouter_endpoint("openrouter", model, None)
-    return (_openrouter_env_key(base_url) if native else ""), base_url
+    name, key = _openrouter_env_binding(base_url) if native else ("", "")
+    # Revalidate the source inference actually picked; never fall through to a
+    # different account when the selected key survives only in a launch scope.
+    if key and not current_env_binding(name, key):
+        return None, base_url
+    return key, base_url
 
 
-def openrouter_usage_key(entry=None) -> str:
+def openrouter_usage_key(entry=None) -> str | None:
     return openrouter_usage_route(entry)[0]
 
 

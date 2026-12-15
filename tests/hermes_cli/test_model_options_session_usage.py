@@ -523,3 +523,72 @@ def test_frozen_launch_grant_after_rotation_and_removal(calls, numbered_grant, m
         assert any(key == B for _, key, _ in calls) == (source == "shell")
         assert all(key != rotated for _, key, _ in calls)
         assert any(acct["label"] == "OPENROUTER_API_KEY" and acct["windows"] for acct in accounts)
+
+
+@pytest.mark.parametrize("name", ["OPENROUTER_API_KEY", "OPENAI_API_KEY"])
+@pytest.mark.parametrize("shell", [False, True])
+def test_native_env_usage_requires_current_grant(calls, numbered_grant, monkeypatch, request, name, shell):
+    from agent.secret_scope import reset_multiplex_context, set_multiplex_context
+    from hermes_cli.config import reload_env
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from tui_gateway import launch_profile_policy as policy
+
+    home, _, path = numbered_grant
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    monkeypatch.setattr(policy, "_snapshot", None)
+    monkeypatch.setattr(policy, "_snapshot_dotenv_record", {})
+    monkeypatch.setattr(policy, "_source_writes", {})
+    monkeypatch.setattr(policy, "_snapshot_dotenv_names", frozenset())
+    if shell:
+        monkeypatch.setenv(name, B)
+    else:
+        path.write_text(f"{name}={B}\n")
+        reload_env()
+    resolve_runtime_provider(requested="openrouter", target_model="openai/gpt-4o")
+    assert policy.capture_launch_env()[name] == B
+    token = set_multiplex_context(True)
+    request.addfinalizer(lambda: reset_multiplex_context(token))
+    with policy.launch_profile_runtime_scope(home):
+        row(B, NATIVE)
+        join()
+        assert row(B, NATIVE)["windows"][0]["used_percent"] == pytest.approx(23)
+    path.write_text(f"{name}={A}\n")
+    reload_env()
+    with policy.launch_profile_runtime_scope(home):
+        assert not row(B, NATIVE)
+        row(A, NATIVE)
+        join()
+        assert row(A, NATIVE)["windows"][0]["used_percent"] == pytest.approx(92)
+    path.write_text("")
+    reload_env()
+    calls.clear()
+    with policy.launch_profile_runtime_scope(home):
+        assert policy.launch_secret_scope(home)[name] == B
+        assert not row(A, NATIVE)
+        assert bool(row(B, NATIVE)) == shell
+        ambient = {"slug": "openrouter", "authenticated": True}
+        _apply_usage([ambient])
+        join()
+        assert bool(ambient.get("usage")) == shell
+        assert bool(cache.cached_account_usage("openrouter")) == shell
+        assert not calls
+
+
+@pytest.mark.parametrize("field", ["key_env", "api_key_env"])
+def test_declared_mirror_requires_current_env_source(calls, numbered_grant, field):
+    from hermes_cli.config import reload_env
+
+    home, name, path = numbered_grant
+    mirror = {"base_url": MIRROR, field: name}
+    (home / "config.yaml").write_text(json.dumps({"providers": {"acme": mirror}}))
+    path.write_text(f"{name}={B}\n")
+    reload_env()
+    row(B, MIRROR)
+    join()
+    assert row(B, MIRROR)["windows"][0]["used_percent"] == pytest.approx(55)
+    calls.clear()
+    path.write_text("")
+    reload_env()
+    assert not row(B, MIRROR)
+    join()
+    assert not calls

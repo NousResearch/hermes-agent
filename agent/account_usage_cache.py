@@ -130,6 +130,8 @@ def _login_id(provider: str) -> Optional[str]:
         if provider == "openrouter":
             from hermes_cli.runtime_provider_backends import openrouter_usage_key
             token = openrouter_usage_key(entry)
+            if token is None:
+                return _AMBIGUOUS
             return _token_identity(provider, token) if token else None
         if entry:
             # Env-backed rows deliberately store a reference, not the token. Resolve it the

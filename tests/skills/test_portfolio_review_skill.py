@@ -105,6 +105,14 @@ def test_workbook_and_deck_reconcile_offline_and_tampering_is_caught(tmp_path, m
                 times = re.findall(rb"<dcterms:(?:created|modified)[^>]*>([^<]*)<", inner_zip.read("docProps/core.xml"))
                 assert times and set(times) == {b"2026-12-11T00:00:00Z"}, (inner, times)
 
+    missing = pptx.Presentation(str(b / "review.pptx"))
+    for slide in missing.slides:
+        for shape in slide.shapes:
+            if shape.name == "AllocationChart":
+                shape.name = "NotTheReviewedChart"
+    missing.save(str(b / "review.pptx"))
+    assert any("AllocationChart" in issue for issue in mod.reconcile(b))
+
     tampered = tmp_path / "tampered"
     shutil.copytree(a, tampered)
     deck = pptx.Presentation(str(tampered / "review.pptx"))

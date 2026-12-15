@@ -139,6 +139,8 @@ def compute_snapshot(holdings_csv: Path, prices_csv: Path, policy: dict) -> dict
     snap_date = _date(policy.get("snapshot_date", ""), "policy.snapshot_date")
     max_age = int(policy.get("max_price_age_days", 3))
     targets = {k: _dec(v, f"target {k}") for k, v in (policy.get("targets") or {}).items()}
+    if any(k.startswith(("=", "Snapshot ")) or k == "Total" for k in targets):
+        raise InputError("reserved or formula-like asset class name")
     if not targets:
         raise InputError("policy.targets is empty")
     if sum(targets.values()) != Decimal(1):
@@ -314,6 +316,22 @@ def write_workbook(snap: dict, path: Path) -> None:
             ])
         sh.append([_stamp(snap)])
 
+    for sheet in wb:
+        sheet.sheet_properties.pageSetUpPr.fitToPage = True
+        sheet.page_setup.fitToWidth = 1
+        sheet.page_setup.fitToHeight = 0
+        sheet.page_setup.orientation = "landscape"
+        if sheet != ws:
+            sheet.freeze_panes = "A2"
+            for column, width in zip("ABCDEFG", (24, 16, 14, 14, 16, 16, 54 if sheet != al else 3)):
+                sheet.column_dimensions[column].width = width
+            for cell in sheet[1]:
+                cell.font = Font(bold=True)
+        for row in sheet:
+            for cell in row:
+                if cell.data_type == "f":  # input labels are literal text, never formulas
+                    cell.data_type = "s"
+
     wb.properties.creator = "portfolio-review"
     wb.properties.created = stamp_time
     wb.properties.modified = stamp_time
@@ -415,7 +433,6 @@ def write_deck(snap: dict, path: Path) -> None:
 def reconcile(out_dir: Path) -> list[str]:
     """Reopen the workbook and the deck and compare them with snapshot.json."""
     from openpyxl import load_workbook
-    from pptx import Presentation
 
     snap = json.loads((out_dir / "snapshot.json").read_text(encoding="utf-8-sig"))
     stamp = _stamp(snap)
@@ -444,9 +461,20 @@ def reconcile(out_dir: Path) -> list[str]:
     if _money(wb_excluded) != Decimal(t["excluded_value_priced"]):
         problems.append(f"workbook: Excluded sheet sums to {wb_excluded}, snapshot says {t['excluded_value_priced']}")
 
+    problems.extend(_check_deck(out_dir, snap))
+    return problems
+
+
+def _check_deck(out_dir: Path, snap: dict) -> list[str]:
+    from pptx import Presentation
+
+    problems: list[str] = []
+    stamp, t = _stamp(snap), snap["totals"]
+    required = {"Summary", "AllocationTable", "AllocationChart", "ExcludedTable"}
     prs = Presentation(str(out_dir / "review.pptx"))
     for i, s in enumerate(prs.slides, start=1):
         shapes = {sh.name: sh for sh in s.shapes}
+        required.difference_update(shapes)
         if "SnapshotStamp" not in shapes or shapes["SnapshotStamp"].text_frame.text != stamp:
             problems.append(f"deck: slide {i} lacks '{stamp}'")
         if "Summary" in shapes:
@@ -482,6 +510,7 @@ def reconcile(out_dir: Path) -> list[str]:
                 problems.append(f"deck: excluded table sums to {deck_ex}, workbook says {t['excluded_value_priced']}")
             if len(vals) != len(snap["excluded"]):
                 problems.append("deck: excluded table row count differs")
+    problems.extend(f"deck: missing {name}" for name in sorted(required))
     return problems
 
 

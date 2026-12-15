@@ -2781,6 +2781,67 @@ def register(ctx):
     ctx.register_platform_handler("discord", _wire)
 ```
 
+### Clean up on unload and run supervised background tasks
+
+A plugin that opens connections, threads or files in `register()` can release them when Hermes unloads or reloads it:
+
+```python
+def register(ctx):
+    client = AcmeClient()
+    ctx.on_unload(client.close)
+
+    async def _watch():
+        async for event in client.events():
+            ...
+
+    ctx.spawn_task(_watch(), name="acme:watch")
+```
+
+- `ctx.on_unload(callback)` registers a no-argument callable that runs when the plugin is unloaded or reloaded. Callbacks run in reverse order of registration, interleaved with the teardown of the plugin's other registrations; an exception is logged and does not stop the rest of the teardown.
+- `ctx.spawn_task(coro, *, name=None)` starts `coro` as an asyncio task that Hermes cancels on unload or forced reload, and returns the task. It needs a running event loop (for example a gateway hook or an async slash-command handler); called without one it raises `RuntimeError`.
+
+### Add an `@` context reference
+
+Users can pull content into a message with references such as `@file:` or `@url:`. A plugin adds its own prefix by subclassing `ContextReferenceProvider` from `agent.context_references` (part of the [published plugin API](public-api.md)):
+
+```python
+from agent.context_references import ContextCompletionItem, ContextReferenceProvider
+
+
+class IssueReferences(ContextReferenceProvider):
+    prefix = "issue"                 # users type @issue:<id>
+    description = "Acme tracker issue"
+
+    async def autocomplete(self, query: str, *, limit: int = 10) -> list[ContextCompletionItem]:
+        return [ContextCompletionItem(text=f"@issue:{i.id}", display=i.title)
+                for i in await search_issues(query, limit)]
+
+    async def expand(self, target: str) -> str | None:
+        issue = await fetch_issue(target)
+        return issue.body if issue else None  # None skips the reference
+
+
+def register(ctx):
+    ctx.register_context_reference(IssueReferences())
+```
+
+The built-in prefixes (`diff`, `staged`, `file`, `folder`, `git`, `url`) and a prefix another plugin already holds are refused with a logged warning.
+
+### Other `ctx` methods
+
+These are documented with the feature they belong to:
+
+| Method | What it does | Details |
+|--------|--------------|---------|
+| `ctx.register_system_prompt_section(id, content, *, position="after_memory", max_chars=...)` | Adds bounded text (or a callable rendering it) to each new session's system prompt, frozen for the session so the prompt cache stays valid | [Cache-safe system prompt sections](../../user-guide/features/hooks.md#cache-safe-system-prompt-sections) |
+| `ctx.register_approval_transport(name, present_fn)` | Adds a human approval channel that `security.approval.transport` can select | [Approval transports](../../user-guide/features/plugins.md#approval-transports) |
+| `ctx.post_message(text)` / `await ctx.apost_message(text)` | Posts a live, editable message into the calling session | [Posting a live message](../../user-guide/features/plugins.md#posting-a-live-message) |
+| `ctx.post_card(card, *, session_key=None, origin=None)` / `await ctx.apost_card(...)` | Posts a card into a conversation without a model turn (needs the `conversation.cards` capability) | [Posting a card](../../user-guide/features/plugins.md#posting-a-card) |
+| `ctx.call_mcp(server, tool, arguments=None, timeout=30)` | Calls a tool on a configured MCP server listed in the plugin's `mcp_allowlist` | [Calling MCP servers from plugins](../../user-guide/features/plugins.md#calling-mcp-servers-from-plugins) |
+| `ctx.session_cwd()` / `ctx.session_surface()` | The calling session's working directory and client or messaging platform | [Plugin code inside the gateway](../../user-guide/features/plugins.md#plugin-code-inside-the-gateway) |
+| `ctx.register_tts_provider(provider)` | Adds a Python text-to-speech engine | [Python plugin providers](../../user-guide/features/tts.md#python-plugin-providers) |
+| `ctx.register_transcription_provider(provider)` | Adds a Python speech-to-text engine | [Python plugin providers (STT)](../../user-guide/features/tts.md#python-plugin-providers-stt) |
+
 ### Mid-run plugin loading: what activates now vs next session
 
 A plugin can load while the gateway (or the TUI/Desktop server) is already running: `hermes plugins

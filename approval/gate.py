@@ -1080,6 +1080,10 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
         logger.warning("approval: %s denied in detached fork %s (pattern: %s)", spec.noun, fork, pattern_key)
         return _denied(_FORK_DENIED.format(description=description), pattern_key=pattern_key,
                        description=description, outcome="blocked", noun=spec.noun)
+    # Before the guardian too: its APPROVE must not overturn the person's own Deny.
+    if repeat_denials.was_denied(ask["session_key"], spec.noun, ask["command"]):
+        return _denied(_REPEAT_DENIED.format(noun=spec.noun), pattern_key=pattern_key, description=description,
+                       outcome="denied", noun=spec.noun, repeat_denial=True)
     return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
 
 
@@ -1099,10 +1103,6 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     """
     from agent.redact import redact_approval_display
 
-    # Before the guardian too: its APPROVE must not overturn the person's own Deny.
-    if repeat_denials.was_denied(session_key, spec.noun, command):
-        return _denied(_REPEAT_DENIED.format(noun=spec.noun), pattern_key=pattern_key, description=description,
-                       outcome="denied", noun=spec.noun, repeat_denial=True)
     smart_denied = False
     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
     if smart and not manual_only:

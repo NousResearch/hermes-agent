@@ -10,7 +10,7 @@ import type * as KanbanApi from '@/plugins/kanban/api'
 // Discovery pulls the disk-door watcher and Kanban's bridge; neither is part of this migration.
 vi.mock('@/contrib/runtime-loader', () => ({ watchRuntimePlugins: vi.fn() }))
 vi.mock('@/plugins/kanban/api', async () => ({
-  ...(await vi.importActual<KanbanApi>('@/plugins/kanban/api')),
+  ...(await vi.importActual<typeof KanbanApi>('@/plugins/kanban/api')),
   bindApi: () => () => {}
 }))
 
@@ -61,15 +61,15 @@ it('shares an upgrade’s pre-existing bundled switch on boot and survives a sna
   expect(JSON.parse(window.localStorage.getItem(BUNDLED) ?? 'null')).toEqual({ kanban: false })
 
   const file = storeFile()
-  let changed: (() => void) | null = null
+  const takeover: { changed: (() => void) | null } = { changed: null }
   const stop = sync.startUiPreferencesSync(
     {
       read: async () => readUiPreferences(file),
       write: payload => writeUiPreferences(file, parseUiPreferencesWrite(payload)),
       onChanged: callback => {
-        changed = () => callback(readUiPreferences(file))
+        takeover.changed = () => callback(readUiPreferences(file))
 
-        return () => (changed = null)
+        return () => (takeover.changed = null)
       }
     },
     {
@@ -87,7 +87,7 @@ it('shares an upgrade’s pre-existing bundled switch on boot and survives a sna
 
     // A later snapshot apply (a peer writes a theme) must not prune the migrated key.
     await writeUiPreferences(file, parseUiPreferencesWrite({ values: { [THEME]: JSON.stringify('light') } }))
-    changed?.()
+    takeover.changed?.()
     await tick(100)
 
     expect(window.localStorage.getItem(BUNDLED)).toBe(JSON.stringify({ kanban: false }))

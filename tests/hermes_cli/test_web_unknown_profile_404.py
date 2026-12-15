@@ -22,6 +22,7 @@ def client(_isolate_hermes_home):
     ("GET", "/api/cron/blueprints", None),
     ("GET", "/api/model/recommended-default", None),
     ("GET", "/api/audio/voice-config", None),
+    ("GET", "/api/meetings/routes", None),
     ("GET", "/api/skills/hub/official", None),
 ])
 def test_unknown_profile_is_the_scopes_404(client, method, path, body):

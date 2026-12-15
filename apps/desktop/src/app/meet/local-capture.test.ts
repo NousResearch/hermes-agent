@@ -1,5 +1,5 @@
-// Local capture controller over synthetic media: no device, no MediaRecorder,
-// no AudioContext is ever opened. Late grants and late recorder events are
+// Local capture controller over synthetic media: no device and no
+// MediaRecorder is ever opened. Late grants and late recorder events are
 // driven by hand to prove a discarded take can never come back.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -48,11 +48,10 @@ function syntheticRecorder() {
   return recorder
 }
 
-function harness(amplitude = { value: 0.5 }, overrides: Partial<LocalCaptureOptions> = {}) {
+function harness(overrides: Partial<LocalCaptureOptions> = {}) {
   const { stream, track } = syntheticStream()
   ;(stream as unknown as { getVideoTracks: () => unknown[] }).getVideoTracks = () => []
   const recorders: ReturnType<typeof syntheticRecorder>[] = []
-  const contexts: { closed: boolean }[] = []
   let resolveGrant: ((stream: MediaStream) => void) | null = null
   let rejectGrant: ((error: unknown) => void) | null = null
   let hidden: (() => void) | null = null
@@ -86,20 +85,6 @@ function harness(amplitude = { value: 0.5 }, overrides: Partial<LocalCaptureOpti
 
         return recorder
       },
-      createAudioContext: () => {
-        contexts.push({ closed: false })
-
-        return {
-          createAnalyser: () => ({
-            fftSize: 1024,
-            getFloatTimeDomainData: (frame: Float32Array) => frame.fill(amplitude.value)
-          }),
-          createMediaStreamSource: () => ({ connect: () => undefined })
-        } as unknown as AudioContext
-      },
-      closeAudioContext: () => {
-        contexts[contexts.length - 1]!.closed = true
-      },
       createObjectURL: () => {
         const url = `blob:local/${urls.created.length}`
         urls.created.push(url)
@@ -116,7 +101,6 @@ function harness(amplitude = { value: 0.5 }, overrides: Partial<LocalCaptureOpti
     stream,
     track,
     recorders,
-    contexts,
     urls,
     getUserMedia,
     unsubscribeHidden,
@@ -158,11 +142,19 @@ describe('local capture controller', () => {
 
     const noConsent = await h.controller.start({ readiness: ready, consent: false })
     const online = await h.controller.start({
-      readiness: deriveMeetingAudioReadiness({ mode: 'online', mic: { state: 'heard', peak: 1 }, micOnlyConfirmed: true }),
+      readiness: deriveMeetingAudioReadiness({
+        mode: 'online',
+        mic: { state: 'heard', peak: 1 },
+        micOnlyConfirmed: true
+      }),
       consent: true
     })
     const unconfirmed = await h.controller.start({
-      readiness: deriveMeetingAudioReadiness({ mode: 'in-person', mic: { state: 'heard', peak: 1 }, micOnlyConfirmed: false }),
+      readiness: deriveMeetingAudioReadiness({
+        mode: 'in-person',
+        mic: { state: 'heard', peak: 1 },
+        micOnlyConfirmed: false
+      }),
       consent: true
     })
 
@@ -284,35 +276,37 @@ describe('local capture controller', () => {
     expect((await pending).error).toBe('not-mic-only')
     expect(track.stop).toHaveBeenCalled()
 
-    const capped = harness(undefined, { limits: { maxBytes: 250 } })
+    const capped = harness({ limits: { maxBytes: 250 } })
     await recording(capped)
     capped.recorder.chunk(200)
     capped.recorder.chunk(200)
     expect(capped.controller.getSnapshot()).toMatchObject({ status: 'stopping', stopReason: 'limit', bytes: 200 })
   })
 
-  it('warns after user-set silence and stops at the configured limit; no analyser without a policy', async () => {
-    const amplitude = { value: 0.5 }
-    const quiet = harness(amplitude)
-    await recording(quiet)
-    vi.advanceTimersByTime(10_000)
-    expect(quiet.contexts).toHaveLength(0)
-    quiet.controller.discard()
-
-    const h = harness(amplitude)
-    h.controller.setSilencePolicy({ warnAfterMs: 1000, stopAfterMs: 3000 })
+  it('a recorder error keeps nothing: buffered and late audio are dropped, no playback is offered', async () => {
+    const h = harness()
     await recording(h)
-    vi.advanceTimersByTime(500)
-    amplitude.value = 0
-    vi.advanceTimersByTime(1100)
-    expect(h.controller.getSnapshot().silence.warning).toBe(true)
-    amplitude.value = 0.5
-    vi.advanceTimersByTime(200)
-    expect(h.controller.getSnapshot().silence.warning).toBe(false)
-    amplitude.value = 0
-    vi.advanceTimersByTime(3200)
-    expect(h.controller.getSnapshot()).toMatchObject({ status: 'stopping', stopReason: 'silence' })
-    expect(h.contexts.every(context => context.closed)).toBe(true)
+    h.recorder.chunk(100)
+    h.recorder.fire('error')
+    // The recorder's own final flush and `stop` after the error cannot revive the take.
+    h.recorder.chunk(50)
+    h.recorder.fire('stop')
+
+    expect(h.track.stop).toHaveBeenCalled()
+    expect(h.urls.created).toEqual([])
+    expect(h.controller.getSnapshot()).toMatchObject({
+      status: 'error',
+      error: 'recorder-failed',
+      stopReason: 'recorder-error',
+      bytes: 0,
+      chunks: 0,
+      playbackUrl: null
+    })
+    // A fresh start is allowed again; nothing is waiting to be discarded.
+    const again = h.controller.start({ readiness: ready, consent: true })
+    expect(h.controller.getSnapshot().status).toBe('requesting')
+    h.controller.discard()
+    await again
   })
 
   it('dispose releases the mic, revokes playback and unsubscribes lifecycle', async () => {

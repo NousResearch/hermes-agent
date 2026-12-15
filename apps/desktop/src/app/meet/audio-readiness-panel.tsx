@@ -24,7 +24,7 @@ export interface MeetingAudioReadinessProps {
   systemAudio?: SystemAudioReport
   /** Per-key overrides on top of the active locale's `meetingAudioReadiness` catalog. */
   copy?: Partial<AudioReadinessCopy>
-  /** Mic to test; changing it stops a running check. */
+  /** Mic to test; changing it stops a running check and clears a passed one. */
   deviceId?: string
   /** Parent's sleep/lock signal (e.g. power monitor). True stops a running check. */
   suspended?: boolean
@@ -84,6 +84,13 @@ function useMicLevelCheck(props: MeetingAudioReadinessProps) {
     tokenRef.current = null
   }, [])
 
+  // The tested microphone may be gone: a running check is interrupted, a
+  // passed result no longer vouches for whatever Start would open.
+  const invalidate = useCallback(() => {
+    stop()
+    setMic(current => (current.state === 'heard' ? { state: 'idle', peak: 0 } : current))
+  }, [stop])
+
   const start = useCallback(() => {
     stop()
     setLevel(0)
@@ -125,10 +132,14 @@ function useMicLevelCheck(props: MeetingAudioReadinessProps) {
     []
   )
 
-  // Mode or device changed, or the machine is going to sleep: stop a running check.
+  // Mode changed or the machine is going to sleep: stop a running check.
   useEffect(() => {
     stop()
-  }, [props.mode, props.deviceId, stop])
+  }, [props.mode, stop])
+  // A different microphone was picked: the earlier result is not about it.
+  useEffect(() => {
+    invalidate()
+  }, [props.deviceId, invalidate])
   useEffect(() => {
     if (props.suspended) {
       stop()
@@ -143,13 +154,13 @@ function useMicLevelCheck(props: MeetingAudioReadinessProps) {
     }
     const devices = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices
     document.addEventListener('visibilitychange', onHidden)
-    devices?.addEventListener?.('devicechange', stop)
+    devices?.addEventListener?.('devicechange', invalidate)
 
     return () => {
       document.removeEventListener('visibilitychange', onHidden)
-      devices?.removeEventListener?.('devicechange', stop)
+      devices?.removeEventListener?.('devicechange', invalidate)
     }
-  }, [stop])
+  }, [stop, invalidate])
 
   return { mic, level, start, stop }
 }
@@ -162,7 +173,8 @@ export function MeetingAudioReadinessPanel(props: MeetingAudioReadinessProps) {
   const { mic, level, start, stop } = useMicLevelCheck(props)
   const [confirmed, setConfirmed] = useState(false)
 
-  // Consent is per test and per mode: a new test or a mode switch asks again.
+  // Consent is per test and per mode: a new test, a mode switch or a device
+  // change (which resets the mic result) asks again.
   useEffect(() => {
     setConfirmed(false)
   }, [mode, mic.state])

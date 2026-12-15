@@ -83,6 +83,35 @@ describe('MeetingAudioReadinessPanel', () => {
   })
 
   it.each([
+    [
+      'an OS device change',
+      () => {
+        act(() => {
+          navigator.mediaDevices.dispatchEvent(new Event('devicechange'))
+        })
+      }
+    ],
+    ['a new device id', (rig: ReturnType<typeof mount>) => rig.rerender({ deviceId: 'other' })]
+  ])('in-person: %s after a passed check drops the result and the mic-only confirmation', async (_label, change) => {
+    const devices = new EventTarget()
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: devices })
+
+    try {
+      const rig = mount({ mode: 'in-person' })
+      await testMic(rig)
+      fireEvent.click(screen.getByRole('checkbox'))
+      expect(rig.last()).toMatchObject({ overall: 'ready', canStart: true, micOnlyConfirmed: true })
+
+      change(rig)
+      expect(micState()).toBe('idle')
+      expect(rig.last()).toMatchObject({ overall: 'needs-mic-check', canStart: false, micOnlyConfirmed: false })
+      expect(screen.queryByRole('checkbox')).toBeNull()
+    } finally {
+      Reflect.deleteProperty(navigator, 'mediaDevices')
+    }
+  })
+
+  it.each([
     ['dismiss', (rig: ReturnType<typeof mount>) => fireEvent.click(screen.getByRole('button', { name: 'Close' }))],
     ['mode change', (rig: ReturnType<typeof mount>) => rig.rerender({ mode: 'in-person' })],
     ['device change', (rig: ReturnType<typeof mount>) => rig.rerender({ deviceId: 'other' })],

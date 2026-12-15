@@ -177,7 +177,9 @@ current.
 
 **"Which of these shows fits my evening?" (outing card):**
 1. Find events with `web_search` / venue pages; keep each result's URL.
-2. `timezone LAT LON` for the venue zone; `distance A --to B` for travel minutes.
+2. Verify the venue's IANA timezone (a UTC offset alone is insufficient). Use
+   `distance A --to B` for travel minutes from each preceding eligible event in
+   time order. Recheck travel whenever the preceding venue changes.
 3. Write a plan JSON (shape: `templates/outing-example.json`, a synthetic sample)
    and run `python ~/.hermes/skills/maps/scripts/outing_plan.py plan.json`
    (`--pick jazz,film` to try a combination, `--format json` for data).

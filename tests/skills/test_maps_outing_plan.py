@@ -38,6 +38,11 @@ def test_late_screening_and_unknown_runtime_are_flagged_not_guessed(tmp_path):
     assert any(n.startswith("CONFLICT UNKNOWN: comedy") for n in schedule["film"])
     assert any("ends after the window closes" in n for n in schedule["film"])
 
+    # Removing comedy also invalidates the travel estimate from comedy to the film.
+    subset = _run(tmp_path, plan, "--pick", "jazz,film")
+    assert "travel time unknown" in subset.stdout and "fits after jazz" not in subset.stdout
+    assert _run(tmp_path, plan, "--pick", "concert").returncode == 2
+
     md = _run(tmp_path, plan, "--pick", "jazz,film").stdout
     assert "DRAFT schedule: not sent, nothing booked" in md
     assert "reserv" not in md.replace("is not a reservation", "")

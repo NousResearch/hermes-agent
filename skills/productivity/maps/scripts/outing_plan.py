@@ -8,13 +8,13 @@ checks which showings fit an evening. It never searches, books, buys, holds or
 sends anything: the schedule it prints is an unsent draft.
 
 PLAN fields:
-  timezone            IANA zone of the venues (maps_client.py timezone LAT LON)
+  timezone            IANA zone of the venues, not just a UTC offset
   window              {"start": "YYYY-MM-DDTHH:MM", "end": ...}  local wall times
   default_buffer_min  minutes added between events (default 15)
   events[]            id, title, venue, start (local wall time), source_url,
                       optional: timezone, duration_min, end, ticket_url,
                       availability (available | sold_out; anything else = not stated),
-                      travel_min (minutes from the previous picked venue, e.g. from
+                      travel_min (minutes from the preceding eligible venue in time order, e.g. from
                       maps_client.py distance)
 
 Rules: an event without a source_url is listed but never scheduled. An unknown
@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -58,7 +60,7 @@ def _local(text, zone: ZoneInfo, where: str) -> tuple[datetime, list[str]]:
     except ValueError as exc:
         raise PlanError(f"{where}: expected local time YYYY-MM-DDTHH:MM, got {text!r}") from exc
     if naive.tzinfo is not None:
-        naive = naive.astimezone(zone).replace(tzinfo=None)
+        return naive.astimezone(zone), []
     early, late = naive.replace(tzinfo=zone, fold=0), naive.replace(tzinfo=zone, fold=1)
     flags = []
     if early.utcoffset() != late.utcoffset():
@@ -91,7 +93,7 @@ def _event(raw: dict, plan_zone: ZoneInfo, index: int) -> dict:
     elif raw.get("end"):
         end, end_flags = _local(raw["end"], zone, eid)
         flags += end_flags
-        if end <= start:
+        if end.astimezone(UTC) <= start.astimezone(UTC):
             raise PlanError(f"{eid}: end is not after start")
     if end is None:
         flags.append("runtime unknown: end time not given by source")
@@ -123,11 +125,11 @@ def _schedule(picked: list[dict], buffer_min: float, window: tuple[datetime, dat
     win_start, win_end = window
     for event in sorted(picked, key=lambda e: e["start"].astimezone(UTC)):
         notes = []
-        if event["start"] < win_start:
+        if event["start"].astimezone(UTC) < win_start.astimezone(UTC):
             notes.append("starts before the available window")
         if event["end"] is None:
             notes.append("cannot confirm it ends inside the window (runtime unknown)")
-        elif event["end"] > win_end:
+        elif event["end"].astimezone(UTC) > win_end.astimezone(UTC):
             notes.append(f"ends after the window closes ({_fmt(win_end, win_start)})")
         if previous is not None:
             travel = event["travel_min"]
@@ -140,6 +142,8 @@ def _schedule(picked: list[dict], buffer_min: float, window: tuple[datetime, dat
                 slack = (event["start"].astimezone(UTC) - ready).total_seconds() / 60
                 if slack < 0:
                     notes.append(f"CONFLICT: starts {-slack:g} min before you can arrive from {previous['id']} ({basis})")
+                elif travel is None:
+                    notes.append(f"CONFLICT UNKNOWN: travel time unknown from {previous['id']} ({buffer_min:g} min buffer)")
                 else:
                     notes.append(f"fits after {previous['id']} with {slack:g} min spare ({basis})")
         steps.append({"event": event, "notes": notes})
@@ -154,20 +158,32 @@ def build(plan: dict, pick: list[str] | None = None) -> dict:
         raise PlanError("plan: window.start and window.end are required")
     win_start, w1 = _local(window_raw["start"], plan_zone, "window.start")
     win_end, w2 = _local(window_raw["end"], plan_zone, "window.end")
-    if win_end <= win_start:
+    if win_end.astimezone(UTC) <= win_start.astimezone(UTC):
         raise PlanError("plan: window.end is not after window.start")
     events = [_event(raw, plan_zone, i) for i, raw in enumerate(plan.get("events") or [])]
     ids = {e["id"] for e in events}
+    if len(ids) != len(events):
+        raise PlanError("event ids must be unique")
     if pick:
         unknown = [p for p in pick if p not in ids]
         if unknown:
             raise PlanError(f"--pick names unknown event ids: {', '.join(unknown)}")
         chosen = [e for e in events if e["id"] in pick]
+        if any(e["sold_out"] for e in chosen):
+            raise PlanError("cannot schedule a sold-out event")
     else:
         chosen = [e for e in events if not e["sold_out"]]
     skipped = [e for e in chosen if not e["sourced"]]
     picked = [e for e in chosen if e["sourced"]]
+    # Travel belongs to a specific hop. A different predecessor needs a new estimate.
+    eligible = sorted((e for e in events if e["sourced"] and not e["sold_out"]), key=lambda e: e["start"].astimezone(UTC))
+    for prior, current in pairwise(eligible):
+        if prior not in picked:
+            current["travel_min"] = None
     buffer_min = float(plan.get("default_buffer_min", 15))
+    times = [buffer_min, *(e["travel_min"] for e in picked if e["travel_min"] is not None)]
+    if any(not math.isfinite(n) or n < 0 for n in times):
+        raise PlanError("travel and buffer minutes must be finite and nonnegative")
     return {
         "events": events,
         "window": (win_start, win_end),
@@ -237,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         plan = json.loads(args.plan.read_text(encoding="utf-8"))
         result = build(plan, [p.strip() for p in args.pick.split(",") if p.strip()] if args.pick else None)
-    except (OSError, json.JSONDecodeError, PlanError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, OverflowError, KeyError, TypeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     if args.format == "json":

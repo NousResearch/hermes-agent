@@ -12,12 +12,15 @@ _ORIGINAL_VISIBLE_SQL = (
 
 
 def display_copy_order_sql(alias: str) -> str:
-    """ORDER BY that puts the row shown for a display slot first among its *alias* rows: the live copy, then
-    the newest. A steer row whose content holds the turn's prompt (its words are only in the ``api_content``
+    """ORDER BY that puts the row shown for a display slot first among its *alias* rows: a copy carrying
+    visible content, then the live copy, then the newest. A blank copy (``''``/``'[]'`` after trimming,
+    the encoded shapes an empty content takes) never stands for a prose-bearing original sharing its
+    slot (#166351). A steer row whose content holds the turn's prompt (its words are only in the ``api_content``
     sidecar) comes after every other row: one stored before its sidecar was keyed shares the prompt's slot and
     never stands for it. The marker's lead is ASCII, so it reads the same in a JSON-encoded parts list."""
     return (f"CASE WHEN {alias}.display_kind = '{STEER_DISPLAY_KIND}' "
             f"THEN instr(COALESCE({alias}.content, ''), '{_STEER_MARKER_LEAD}') = 0 ELSE 0 END, "
+            f"CASE WHEN TRIM(COALESCE({alias}.content, '')) IN ('', '[]') THEN 1 ELSE 0 END, "
             f"{alias}.active DESC, {alias}.id DESC")
 
 

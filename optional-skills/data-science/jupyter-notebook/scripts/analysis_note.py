@@ -92,7 +92,7 @@ class Options:
             raise AnalysisError(f"params must have exactly the keys {sorted(fields)}")
         x, title, encoding = (_optional_str(params[k], k) for k in ("x", "title", "encoding"))
         y, na = _str_list(params["y"], "y"), _str_list(params["na"], "na")
-        if not x or not y or None in (title, encoding):
+        if not x or not y or title is None or encoding is None:
             raise AnalysisError("--x and at least one --y are required")
         if len(set(y)) != len(y):
             raise AnalysisError("--y columns must be distinct")

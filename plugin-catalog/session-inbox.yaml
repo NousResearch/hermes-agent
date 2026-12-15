@@ -2,18 +2,7 @@ name: session-inbox
 title: Session Inbox
 repo: https://github.com/didiermortier/hermes-session-inbox
 sha: 5de6f46260327d67f830be3b14f94f48b71f24e4
-description: >-
-  One flat list of sessions from every Hermes profile, like the inbox of a mail
-  app. "Ready for you" (needs you, done, due, pinned) stays on top; Working,
-  Scheduled, Earlier and Archived sit at the foot. Archive, pin, or park a
-  session with Later until a date, start a new session in any folder, and show
-  a project's own folder-icon.png on its rows. Disclosure: reads the session
-  list of every profile through the public Desktop SDK; pin and new session
-  write to Hermes; Archive is a mark kept in plugin storage (Hermes is not
-  changed). Folder pictures are read with ctx.files, only inside folders the
-  user grants, and only folder-icon.* files. Stores read, pin, archive and
-  Later marks in plugin storage. No raw Desktop bridge, no third-party
-  network, credentials, shell, background process, telemetry or self-updater.
+description: "One flat list of sessions from every Hermes profile, like the inbox of a mail app. \"Ready for you\" (needs you, done, due, pinned) stays on top; Working, Scheduled, Earlier and Archived sit at the foot. Archive, pin, or park a session with Later until a date, start a new session in any folder, and show a project's own folder-icon.png on its rows. Disclosure — reads the session list of every Hermes profile through the Desktop SDK; pin and new session write to Hermes, Archive and Later are marks kept in plugin storage, and un-archiving a session an older version archived calls Hermes' own archive action. Folder pictures are read only as folder-icon files inside folders the user grants; no third-party network, credentials, shell, background process or telemetry."
 maintainer: didiermortier
 tier: community
 category: desktop

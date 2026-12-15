@@ -824,6 +824,33 @@ const prPayload = (pr: GhPrNode, children = 0) => {
   }
 }
 
+// The PRs one aliased query answered: `b<i>` by branch, `n<i>` by number, and
+// `c<i>` the open-children count beside each `b<i>`.
+function branchPrsFrom(repository: Record<string, { nodes?: GhPrNode[]; totalCount?: number } & GhPrNode>) {
+  const prs: Array<ReturnType<typeof prPayload>> = []
+
+  for (const key of Object.keys(repository)) {
+    if (key.startsWith('c')) {
+      continue
+    }
+
+    // Asked for by number, so it's ours by construction — a fork PR can't
+    // be recovered from our own transcript. Asked for by branch, it has to
+    // prove it: fork PRs share our branch namespace, and a contributor's
+    // `main` is how a session on trunk ends up badged with a stranger's PR.
+    const pr = key.startsWith('n')
+      ? repository[key]
+      : (repository[key]?.nodes ?? []).find(node => node && !node.isCrossRepository)
+
+    if (pr?.headRefName) {
+      const children = key.startsWith('b') ? Number(repository[`c${key.slice(1)}`]?.totalCount) || 0 : 0
+      prs.push(prPayload(pr, children))
+    }
+  }
+
+  return prs
+}
+
 // The PR for each of the given branches, keyed by branch. Asks GitHub about the
 // branches we actually have sessions on rather than listing the repo's newest
 // PRs and hoping ours are in the page — on a busy repo they are not. One
@@ -876,26 +903,7 @@ async function reviewPrList(repoPath, ghBin, branches, numbers, gitBin?: string 
     }
 
     try {
-      const repository = JSON.parse(res.stdout)?.data?.repository ?? {}
-
-      for (const key of Object.keys(repository)) {
-        if (key.startsWith('c')) {
-          continue
-        }
-
-        // Asked for by number, so it's ours by construction — a fork PR can't
-        // be recovered from our own transcript. Asked for by branch, it has to
-        // prove it: fork PRs share our branch namespace, and a contributor's
-        // `main` is how a session on trunk ends up badged with a stranger's PR.
-        const pr = key.startsWith('n')
-          ? repository[key]
-          : (repository[key]?.nodes ?? []).find(node => node && !node.isCrossRepository)
-
-        if (pr?.headRefName) {
-          const children = key.startsWith('b') ? Number(repository[`c${key.slice(1)}`]?.totalCount) || 0 : 0
-          prs.push(prPayload(pr, children))
-        }
-      }
+      prs.push(...branchPrsFrom(JSON.parse(res.stdout)?.data?.repository ?? {}))
     } catch {
       // A malformed chunk drops its branches; the rest still resolve.
     }

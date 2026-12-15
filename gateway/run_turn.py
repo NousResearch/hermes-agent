@@ -1662,9 +1662,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         await _run_followup_processing_hook(_hook_adapter, _turn_event, "on_processing_start")
         # The re-baseline sits inside the try: a /stop landing on its DB await must still close the marker.
         try:
-            # The outer handler refreshes only after recursion. Re-baseline this session now so
-            # the coherence guard (#45966) won't mistake our own writes for another process's
-            # and rebuild the cached agent, losing the prompt prefix (#46237).
+            # Re-baseline now (the outer handler refreshes only after recursion): else the coherence guard (#45966) takes our own writes for another process's and rebuilds the cached agent (#46237).
             await self._refresh_agent_cache_message_count(session_key, session_id)
             if self._followup_superseded(session_key, run_generation, source, pending_event, pending):  # ty: ignore[missing-attribute]  # recheck after the hook and refresh awaits
                 return await _close_superseded_followup(_hook_adapter, _turn_event, result)

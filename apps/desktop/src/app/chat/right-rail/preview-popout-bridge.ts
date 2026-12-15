@@ -17,14 +17,7 @@
 
 import type { PreviewActAction, PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { previewTabIdsVisibleTo } from '@/store/preview'
-import {
-  bindAgentLease,
-  isPreviewTabHeld,
-  previewLeaseKey,
-  releaseAgentLease,
-  TAKEN_OVER_REASON,
-  trackAgentAction
-} from '@/store/preview-lease'
+import { bindAgentLease, previewLeaseKey, releaseAgentLease } from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { isBrowserWindow, windowBrowserTabId } from '@/store/windows'
 
@@ -302,31 +295,21 @@ async function runPopoutVaultOperation(payload: VaultPayload, signal?: AbortSign
   }
 
   if (operation === 'evaluate') {
-    const tabId = windowBrowserTabId() ?? ''
-
-    if (isPreviewTabHeld(tabId)) {
-      return { error: TAKEN_OVER_REASON, success: false }
-    }
-
-    // Taking control in this window stops a fill still waiting for the page.
-    const tracked = trackAgentAction(tabId, signal)
-
-    try {
-      return await evaluatePreviewVaultBinding({
-        ...scope,
-        expression,
-        // The chat window gated the session before forwarding; the binding's own
-        // document-pinned guard decides whether the page is still the right one.
-        isSessionActive: () => true,
-        // Carry the chat window's cancellation (F5): a Stop while this pop-out
-        // waits to acquire guest activity must abort before the fill reaches the
-        // page, not merely bump a revision after the await.
-        signal: tracked.signal,
-        target
-      })
-    } finally {
-      tracked.done()
-    }
+    // The binding refuses an agent fill on a tab the user holds here, and a
+    // takeover in this window stops one still waiting for the page; a user
+    // fill reaches the tab they picked (preview-vault.ts).
+    return evaluatePreviewVaultBinding({
+      ...scope,
+      expression,
+      // The chat window gated the session before forwarding; the binding's own
+      // document-pinned guard decides whether the page is still the right one.
+      isSessionActive: () => true,
+      // Carry the chat window's cancellation (F5): a Stop while this pop-out
+      // waits to acquire guest activity must abort before the fill reaches the
+      // page, not merely bump a revision after the await.
+      signal,
+      target
+    })
   }
 
   return { error: 'The preview vault operation is invalid.', success: false }

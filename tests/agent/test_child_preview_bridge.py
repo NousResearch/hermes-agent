@@ -68,7 +68,7 @@ def test_parallel_workers_take_turns_on_the_one_preview_pane():
             overlap.append(payload["ref"])
             return json.dumps({"ok": False})
         try:
-            threading.Event().wait(0.2)
+            threading.Event().wait(0.2)  # health: allow HX013 -- the held request IS the overlap window under test
             return json.dumps({"ok": True})
         finally:
             inside.release()

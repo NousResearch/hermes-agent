@@ -21,7 +21,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 from gateway.config import Platform
-from gateway.kanban_watchers_notifier import _KanbanNotification, _notifier_collect
+from gateway.kanban_watchers_notifier import TERMINAL_KINDS, _KanbanNotification, _notifier_collect
 from gateway.run import GatewayRunner
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
@@ -126,3 +126,29 @@ def test_event_probe_error_falls_back_to_delivery(tmp_path, monkeypatch):
     assert [message["chat_id"] for message in adapter.sent] == ["chat-1"]
 
 
+def test_has_unseen_notify_events_uses_non_heartbeat_partial_index(tmp_path):
+    db_path = tmp_path / "board.db"
+    kb.init_db(db_path)
+    with closing(kbc.connect(db_path)) as conn:
+        tid = kb.create_task(conn, title="hb probe", assignee="worker")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
+        with kb.write_txn(conn):
+            kb._append_event(conn, tid, "heartbeat")
+
+    captured = []
+    orig_scalar = kbn._read_notify_scalar
+
+    def _capture_scalar(path, query, params):
+        captured.append((query, list(params)))
+        return orig_scalar(path, query, params)
+
+    with patch.object(kbn, "_read_notify_scalar", side_effect=_capture_scalar):
+        assert kbn.has_unseen_notify_events(db_path=db_path, kinds=TERMINAL_KINDS) is False
+        assert kbn.has_unseen_notify_events(db_path=db_path, kinds=("heartbeat",)) is True
+        assert kbn.has_unseen_notify_events(db_path=db_path, kinds=None) is True
+        assert kbn.has_unseen_notify_events(db_path=db_path, kinds=()) is True
+
+    terminal_query, terminal_params = captured[0]
+    with closing(sqlite3.connect(db_path)) as conn:
+        plan_rows = conn.execute("EXPLAIN QUERY PLAN " + terminal_query, terminal_params).fetchall()
+    assert any("idx_events_non_heartbeat" in str(row[-1]) for row in plan_rows), plan_rows

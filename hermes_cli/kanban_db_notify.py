@@ -276,6 +276,9 @@ def has_unseen_notify_events(
     )
     kind_list = list(kinds) if kinds is not None else []
     if kind_list:
+        if "heartbeat" not in kind_list:
+            # Literal predicate lets SQLite match the partial index idx_events_non_heartbeat.
+            events += " AND e.kind != 'heartbeat'"
         events += f" AND e.kind IN ({','.join('?' * len(kind_list))})"
         params.extend(kind_list)
     clauses.append(f"EXISTS ({events})")

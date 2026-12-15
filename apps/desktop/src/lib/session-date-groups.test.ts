@@ -203,6 +203,20 @@ describe('groupEntriesByRecency', () => {
     expect(dividerKeys(rows)).toEqual(['m-2026-4'])
   })
 
+  it('re-evaluates the local day and week for each grouping of the same rows', () => {
+    const rows = [
+      entry(session('head', { last_active: at(2026, 5, 18, 23) })),
+      entry(session('wed', { last_active: at(2026, 5, 17, 10) })),
+      entry(session('sun', { last_active: at(2026, 5, 14, 10) }))
+    ]
+    const before = new Date(2026, 5, 19, 3, 59).getTime()
+    const after = new Date(2026, 5, 19, 4).getTime()
+
+    expect(dividerKeys(groupEntriesByRecency(rows, before, MONDAY))).toEqual(['yesterday', 'last-week'])
+    expect(dividerKeys(groupEntriesByRecency(rows, before, 0))).toEqual(['yesterday', 'this-week'])
+    expect(dividerKeys(groupEntriesByRecency(rows, after, MONDAY))).toEqual(['this-week', 'last-week'])
+  })
+
   it('falls back to started_at when last_active is missing', () => {
     const rows = group([
       entry(session('head', { last_active: at(2026, 5, 18, 11) })),

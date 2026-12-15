@@ -28,11 +28,12 @@ const focused = () => focus.storedId as WritableAtom<null | string>
 // A frame, then the task after its paint: whatever the receipt waits on has had its chance.
 const painted = () => new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)))
 
-// The main pane's chat surface, with the transcript viewport the switch mask hides.
+// The main pane's chat surface showing `a`'s rows, with the transcript viewport the switch mask hides.
 function mountMainSurface() {
   const surface = document.createElement('div')
   surface.setAttribute('data-chat-surface', '')
   surface.setAttribute('data-session-anchor', 'workspace')
+  surface.setAttribute('data-session-transcript', 'a')
   const viewport = document.createElement('div')
   viewport.setAttribute('data-slot', 'aui_thread-viewport')
   surface.append(viewport)

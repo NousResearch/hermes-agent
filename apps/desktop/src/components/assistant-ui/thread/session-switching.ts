@@ -22,6 +22,16 @@
  */
 export const SESSION_SWITCHING_ATTRIBUTE = 'data-session-switching'
 
+/**
+ * `data-session-transcript` — the stored session id whose transcript the chat
+ * surface shows, set only while it shows that transcript's rows (no session
+ * loader, no failed-resume error, not suppressed by an unproven warm-cache
+ * hold). Unlike the switching marker above it has no safety timer: a slow
+ * `session.activate` or transcript read keeps it off. Read receipts wait for
+ * it (`store/session-display.ts`), never for the styling marker alone.
+ */
+export const SESSION_TRANSCRIPT_ATTRIBUTE = 'data-session-transcript'
+
 /** Upper bound one holder can keep the marker set, whatever happens to its owner. */
 export const SESSION_SWITCHING_SAFETY_MS = 500
 

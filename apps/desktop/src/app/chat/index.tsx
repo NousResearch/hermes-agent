@@ -78,7 +78,7 @@ import { isRouteSessionMismatch, routeOwnerForPrimarySession } from './route-ses
 import { useRuntimeMessageRepository } from './runtime-repository'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { useSessionView } from './session-view'
-import { routedSessionIsLoading, threadLoadingState } from './thread-loading'
+import { routedSessionIsLoading, shownTranscriptSessionId, threadLoadingState } from './thread-loading'
 import {
   backfillOlderTranscriptPage,
   mergeOlderTranscriptPage,
@@ -655,6 +655,15 @@ const ChatViewContent = memo(function ChatViewContent({
 
   const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)
 
+  // Read receipts wait for this, not the runtime binding (store/session-display.ts).
+  const shownTranscript = shownTranscriptSessionId({
+    loadingSession,
+    messagesEmpty,
+    resumeExhausted,
+    routeSessionMismatch,
+    transcriptStoredSessionId
+  })
+
   const showChatBar = useShowChatBar({ resumeExhausted })
 
   const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
@@ -701,6 +710,7 @@ const ChatViewContent = memo(function ChatViewContent({
       data-composer-target={composerScope.target}
       data-guide-arrived={isPrimary && guideStarted ? '' : undefined}
       data-session-anchor={sessionAnchor}
+      data-session-transcript={shownTranscript}
       data-setup-chat={setupChat ? '' : undefined}
     >
       <Backdrop />

@@ -10,7 +10,10 @@
  */
 import { atom } from 'nanostores'
 
-import { SESSION_SWITCHING_ATTRIBUTE } from '@/components/assistant-ui/thread/session-switching'
+import {
+  SESSION_SWITCHING_ATTRIBUTE,
+  SESSION_TRANSCRIPT_ATTRIBUTE
+} from '@/components/assistant-ui/thread/session-switching'
 
 import { $activeConnectionId } from './connections'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
@@ -156,14 +159,23 @@ function focusedChatSurface(): HTMLElement | null {
   return null
 }
 
-/** Call `done` once `surface` has painted a frame with its transcript unmasked: the switch marker
- *  (`data-session-switching`, which hides the viewport while a landed transcript settles) is off, and
- *  a frame has been produced since (the rAF runs before that frame's paint, the task after it). A
- *  re-mask meanwhile waits for the next unmask. Returns its cancel. */
-function afterUnmaskedPaint(surface: HTMLElement, done: () => void): () => void {
+/** Does `surface` show one of `aliases`' transcript now? The pane says so itself
+ *  (`data-session-transcript`: its rows, not a loader, an error or a warm-cache hold) and the switch
+ *  marker (`data-session-switching`, which hides the viewport while a landed transcript settles and
+ *  expires on a timer whatever the load is doing) is off. */
+function surfaceShowsTranscript(surface: HTMLElement, aliases: readonly string[]): boolean {
+  const shown = surface.getAttribute(SESSION_TRANSCRIPT_ATTRIBUTE)
+
+  return !!shown && aliases.includes(shown) && !surface.hasAttribute(SESSION_SWITCHING_ATTRIBUTE)
+}
+
+/** Call `done` once `surface` has painted a frame showing the transcript (`showing`), and a frame has
+ *  been produced since (the rAF runs before that frame's paint, the task after it). A loader or
+ *  re-mask meanwhile waits for the next ready state. Returns its cancel. */
+function afterTranscriptPaint(surface: HTMLElement, showing: () => boolean, done: () => void): () => void {
   let frame = 0
   let timer: ReturnType<typeof setTimeout> | undefined
-  const masked = () => surface.hasAttribute(SESSION_SWITCHING_ATTRIBUTE)
+  const masked = () => !showing()
 
   const arm = () => {
     cancelAnimationFrame(frame)
@@ -184,7 +196,7 @@ function afterUnmaskedPaint(surface: HTMLElement, done: () => void): () => void 
   }
 
   const observer = new MutationObserver(arm)
-  observer.observe(surface, { attributeFilter: [SESSION_SWITCHING_ATTRIBUTE] })
+  observer.observe(surface, { attributeFilter: [SESSION_SWITCHING_ATTRIBUTE, SESSION_TRANSCRIPT_ATTRIBUTE] })
   arm()
 
   return () => {
@@ -256,8 +268,8 @@ function shownAsOwner(boundOwner: SessionOwnerScope, tile: null | SessionTile | 
 
 /** Run `then` once `storedId` is on screen (`isSessionDisplayed`); a warm cache or an already-open
  *  chat counts at once, but only in a window someone is viewing (a minimised or background window
- *  holds it, untimed, until viewed), and only once the chat surface showing it has painted a frame
- *  without its switch mask (`afterUnmaskedPaint`). An open that fails, is abandoned for another
+ *  holds it, untimed, until viewed), and only once the chat surface showing it says it shows this
+ *  transcript and has painted a frame with it (`afterTranscriptPaint`). An open that fails, is abandoned for another
  *  chat, or times out before its transcript loads never runs it,
  *  so a read receipt waits for the transcript instead of the click. One waiter per (purpose, id): the
  *  sidebar's own clear and the Inbox receipt wait side by side; returns its cancel. */
@@ -299,19 +311,22 @@ export function whenSessionDisplayed(
     painted = null
   }
 
-  // Bound and viewed is not yet seen: the surface still places the landed transcript behind its switch
-  // mask, and the receipt waits for the first frame that shows it.
+  // Bound and viewed is not yet seen: a warm-cache resume binds before `session.activate` and the
+  // transcript read prove its rows (the pane shows its loader meanwhile), and a landed transcript
+  // settles behind the switch mask. The receipt waits for the pane's own word that it shows this
+  // transcript, then the first frame painted with it.
   const firstPaintShown = (): boolean => {
     const surface = focusedChatSurface()
+    const showing = () => !!surface && surfaceShowsTranscript(surface, lineageAliases(storedId, $sessions.get()))
 
-    if (!surface || (painted === surface && !surface.hasAttribute(SESSION_SWITCHING_ATTRIBUTE))) {
+    if (!surface || (painted === surface && showing())) {
       return true
     }
 
     if (painting?.surface !== surface) {
       stopPainting()
       painting = {
-        stop: afterUnmaskedPaint(surface, () => {
+        stop: afterTranscriptPaint(surface, showing, () => {
           painting = null
           painted = surface
           check()

@@ -63,3 +63,26 @@ export function routedSessionIsLoading({
   // runtime is bound but messages are still suppressed.
   return !activeSessionId || knownHistory
 }
+
+/** The stored session whose transcript rows the surface shows now (`data-session-transcript`), or
+ *  undefined while it shows a loader, an exhausted-resume error, a route still swapping, or nothing
+ *  (an unproven warm-cache hold binds the runtime but keeps its rows suppressed, so they read empty). */
+export function shownTranscriptSessionId({
+  loadingSession,
+  messagesEmpty,
+  resumeExhausted,
+  routeSessionMismatch,
+  transcriptStoredSessionId
+}: {
+  loadingSession: boolean
+  messagesEmpty: boolean
+  resumeExhausted: boolean
+  routeSessionMismatch: boolean
+  transcriptStoredSessionId: null | string
+}): string | undefined {
+  if (loadingSession || messagesEmpty || resumeExhausted || routeSessionMismatch) {
+    return undefined
+  }
+
+  return transcriptStoredSessionId ?? undefined
+}

@@ -185,7 +185,6 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     # Input gate cache: reading lease.json per client message (a stat + read on the event loop for
     # every pointer move) is replaced by a decision refreshed on this process's on_change callback
     # and by a file re-read at most every _LEASE_REFRESH_S, so another process's takeover still lands.
-    # The same cache answers "may this viewer still see the screen?" before every frame is sent.
     allowed: dict[str, Any] = {"input": held["ever"], "withheld": False, "at": loop.time()}
 
     def _cut_off(reason: str) -> None:
@@ -242,9 +241,12 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
             chunk = await reader.read(_READ_CHUNK)
             if not chunk:
                 return
-            # A takeover made by another process (CLI, a second gateway client) reaches no callback here:
-            # the file re-read catches it before the next frame goes out.
-            if control_moved.is_set() or _fresh("withheld"):
+            # A takeover made by another process (CLI, a second gateway client) reaches no callback here,
+            # and the input gate's cache may be up to _LEASE_REFRESH_S old: screen access re-reads the
+            # lease (a few hundred bytes) before EVERY chunk, the first one (the banner, sent while the
+            # connection is still being set up) included, so nothing drawn after a takeover goes out.
+            _refresh_allowed()
+            if control_moved.is_set() or allowed["withheld"]:
                 _cut_off(_HUMAN_HAS_CONTROL)
                 return
             _stamp_activity()

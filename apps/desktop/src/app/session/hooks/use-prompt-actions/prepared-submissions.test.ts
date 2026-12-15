@@ -33,7 +33,7 @@ test('a browser journal read lists the storage keys once, however many stores it
   }
 
   await removePreparedSubmission('c', 'c')
-  const key = vi.spyOn(window.localStorage, 'key')
+  const key = vi.spyOn(Storage.prototype, 'key')
   expect((await readPreparedSubmission('a'))?.text).toBe('a')
   expect(await readPreparedSubmission('c')).toBeUndefined()
   expect(key).toHaveBeenCalledTimes(2 * window.localStorage.length)
@@ -98,4 +98,43 @@ test('tabs without Web Locks never share one slash command retry record', async 
   } finally {
     Reflect.deleteProperty(navigator, 'locks')
   }
+})
+
+test('handles QuotaExceededError by pruning spent/old entries, retrying once, and degrading gracefully', async () => {
+  vi.stubGlobal('hermesDesktop', undefined)
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+  // Add spent entries and valid entries
+  await writePreparedSubmission('key1', { id: 'id1', text: 'entry1', attachments: [], params: {}, owner: { connectionId: 'local', profile: 'default' } })
+  await removePreparedSubmission('key1', 'id1') // creates spent entry key
+
+  await writePreparedSubmission('key2', { id: 'id2', text: 'entry2', attachments: [], params: {}, owner: { connectionId: 'local', profile: 'default' } })
+
+  const origSetItem = Storage.prototype.setItem
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+
+  // Case 1: QuotaExceededError thrown on first setItem, succeeds on retry after pruning
+  let count = 0
+  setItemSpy.mockImplementation(function (this: Storage, key: string, val: string) {
+    count++
+    if (count === 1) {
+      const err = new DOMException('QuotaExceededError', 'QuotaExceededError')
+      throw err
+    }
+    return origSetItem.call(this, key, val)
+  })
+
+  await writePreparedSubmission('key3', { id: 'id3', text: 'entry3', attachments: [], params: {}, owner: { connectionId: 'local', profile: 'default' } })
+  expect(await readPreparedSubmission('key3')).toBeDefined()
+
+  // Case 2: QuotaExceededError thrown twice -> degrades gracefully without throwing
+  setItemSpy.mockImplementation(() => {
+    throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+  })
+
+  await expect(writePreparedSubmission('key4', { id: 'id4', text: 'entry4', attachments: [], params: {}, owner: { connectionId: 'local', profile: 'default' } })).resolves.not.toThrow()
+  expect(warnSpy).toHaveBeenCalledWith('[prepared-submissions] LocalStorage quota exceeded', expect.any(Object))
+
+  setItemSpy.mockRestore()
+  warnSpy.mockRestore()
 })

@@ -91,9 +91,63 @@ function readSpent(listed: string[], journal: Record<string, PreparedSubmission>
   return { ...readLegacySpent(), ...readPrefixed(SPENT_PREFIX, keys), ...Object.fromEntries(retired) }
 }
 
+function isQuotaError(error: unknown): boolean {
+  return (
+    (error as DOMException)?.name === 'QuotaExceededError' ||
+    (error as DOMException)?.code === 22 ||
+    String(error).includes('QuotaExceededError')
+  )
+}
+
+function prunePreparedSubmissions(): void {
+  const spentKeys: string[] = []
+  const entryKeys: string[] = []
+
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index)
+
+    if (!key?.startsWith('hermes.desktop.preparedSubmissions.')) { continue }
+
+    if (
+      key.startsWith(SPENT_PREFIX) ||
+      key.startsWith(LEGACY_RETIRED_PREFIX) ||
+      key === LEGACY_SPENT_KEY
+    ) {
+      spentKeys.push(key)
+    } else {
+      entryKeys.push(key)
+    }
+  }
+
+  for (const key of spentKeys) {
+    window.localStorage.removeItem(key)
+  }
+
+  if (entryKeys.length > 0) {
+    window.localStorage.removeItem(entryKeys[0])
+  }
+}
+
+function safeSetItem(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch (error) {
+    if (isQuotaError(error)) {
+      prunePreparedSubmissions()
+      try {
+        window.localStorage.setItem(key, value)
+      } catch (retryError) {
+        console.warn('[prepared-submissions] LocalStorage quota exceeded', retryError)
+      }
+    } else {
+      console.warn('[prepared-submissions] LocalStorage write failed', error)
+    }
+  }
+}
+
 function writeSpent(key: string, id: string | undefined): void {
   if (id !== undefined) {
-    window.localStorage.setItem(SPENT_PREFIX + key, id)
+    safeSetItem(SPENT_PREFIX + key, id)
 
     return
   }
@@ -104,7 +158,7 @@ function writeSpent(key: string, id: string | undefined): void {
   if (!(key in legacy)) { return }
   delete legacy[key]
 
-  if (Object.keys(legacy).length) { window.localStorage.setItem(LEGACY_SPENT_KEY, JSON.stringify(legacy)) }
+  if (Object.keys(legacy).length) { safeSetItem(LEGACY_SPENT_KEY, JSON.stringify(legacy)) }
   else { window.localStorage.removeItem(LEGACY_SPENT_KEY) }
 }
 
@@ -173,7 +227,7 @@ async function retireJournalEntry(key: string, id: string): Promise<void> {
   const legacy: Record<string, PreparedSubmission> = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || '{}')
 
   // Only the entry carrying this id: the blob may hold a different send an earlier-build tab wrote.
-  if (legacy[key]?.id === id) { window.localStorage.setItem(LEGACY_RETIRED_PREFIX + key, id) }
+  if (legacy[key]?.id === id) { safeSetItem(LEGACY_RETIRED_PREFIX + key, id) }
 }
 
 export function preparedSubmissionKey(
@@ -313,7 +367,7 @@ export async function writePreparedSubmission(key: string, entry: PreparedSubmis
 
   // Browser-only clients retain reload recovery, not a process-crash guarantee.
   // Native write failures never fall back here: sending requires their ACK.
-  window.localStorage.setItem(ENTRY_PREFIX + key, JSON.stringify(entry))
+  safeSetItem(ENTRY_PREFIX + key, JSON.stringify(entry))
   clearSpent(key)
 }
 

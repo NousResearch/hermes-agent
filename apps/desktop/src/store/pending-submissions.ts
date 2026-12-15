@@ -30,6 +30,57 @@ export interface PendingSnapshotFence {
 
 const entryKey = (session: string, id: string) => `${ENTRY_PREFIX}${JSON.stringify([session, id])}`
 
+function isQuotaError(error: unknown): boolean {
+  return (
+    (error as DOMException)?.name === 'QuotaExceededError' ||
+    (error as DOMException)?.code === 22 ||
+    String(error).includes('QuotaExceededError')
+  )
+}
+
+function prunePendingSubmissions(): void {
+  const retiredKeys: string[] = []
+  const otherKeys: string[] = []
+
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index)
+
+    if (!key?.startsWith(ENTRY_PREFIX)) { continue }
+    const entry = parse<null | PendingSubmission>(window.localStorage.getItem(key), null)
+
+    if (entry?.status === 'retired') {
+      retiredKeys.push(key)
+    } else {
+      otherKeys.push(key)
+    }
+  }
+
+  for (const key of retiredKeys) {
+    window.localStorage.removeItem(key)
+  }
+
+  if (otherKeys.length > 0) {
+    window.localStorage.removeItem(otherKeys[0])
+  }
+}
+
+function safeSetItem(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch (error) {
+    if (isQuotaError(error)) {
+      prunePendingSubmissions()
+      try {
+        window.localStorage.setItem(key, value)
+      } catch (retryError) {
+        console.warn('[pending-submissions] LocalStorage quota exceeded', retryError)
+      }
+    } else {
+      console.warn('[pending-submissions] LocalStorage write failed', error)
+    }
+  }
+}
+
 const parse = <T>(raw: null | string, fallback: T): T => {
   try {
     return raw ? (JSON.parse(raw) as T) : fallback
@@ -89,17 +140,17 @@ function writeEntries(session: string, before: Record<string, PendingSubmission>
   }
 
   for (const [id, entry] of Object.entries(after)) {
-    if (JSON.stringify(before[id]) !== JSON.stringify(entry)) { window.localStorage.setItem(entryKey(session, id), JSON.stringify(entry)) }
+    if (JSON.stringify(before[id]) !== JSON.stringify(entry)) { safeSetItem(entryKey(session, id), JSON.stringify(entry)) }
   }
 
   // Upgrade: once this session's entries live in v2 keys, drop its slice of the legacy blob.
   const legacy = parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, unknown>)
 
   if (session in legacy) {
-    for (const [id, entry] of Object.entries(after)) { window.localStorage.setItem(entryKey(session, id), JSON.stringify(entry)) }
+    for (const [id, entry] of Object.entries(after)) { safeSetItem(entryKey(session, id), JSON.stringify(entry)) }
     delete legacy[session]
 
-    if (Object.keys(legacy).length) { window.localStorage.setItem(LEGACY_KEY, JSON.stringify(legacy)) }
+    if (Object.keys(legacy).length) { safeSetItem(LEGACY_KEY, JSON.stringify(legacy)) }
     else { window.localStorage.removeItem(LEGACY_KEY) }
   }
 }
@@ -180,7 +231,7 @@ export function trackPendingSubmission(storedId: string, entry: PendingSubmissio
   }
 
   const held = readPendingSubmission(key, entry.id)
-  window.localStorage.setItem(entryKey(key, entry.id), JSON.stringify(mergeReceipt(held, entry)))
+  safeSetItem(entryKey(key, entry.id), JSON.stringify(mergeReceipt(held, entry)))
 }
 
 // Array.isArray narrows `unknown` to `any[]`; the helpers keep that wire shape.

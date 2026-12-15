@@ -295,3 +295,39 @@ it('tracking a submission reads its own record without enumerating other session
   })
   expect(readPendingSubmissions('late-root').next).toMatchObject({ status: 'queued' })
 })
+
+it('handles QuotaExceededError by pruning retired/old entries, retrying once, and degrading gracefully', () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+  // Track a retired entry and a queued entry
+  trackPendingSubmission('session1', { id: 'retired1', text: 'old', status: 'retired' })
+  trackPendingSubmission('session1', { id: 'active1', text: 'active', status: 'queued' })
+
+  const origSetItem = Storage.prototype.setItem
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+
+  // Case 1: QuotaExceededError thrown on first setItem, succeeds on retry after pruning
+  let count = 0
+  setItemSpy.mockImplementation(function (this: Storage, key: string, val: string) {
+    count++
+    if (count === 1) {
+      const err = new DOMException('QuotaExceededError', 'QuotaExceededError')
+      throw err
+    }
+    return origSetItem.call(this, key, val)
+  })
+
+  trackPendingSubmission('session1', { id: 'active2', text: 'new entry', status: 'queued' })
+  expect(readPendingSubmissions('session1').active2).toBeDefined()
+
+  // Case 2: QuotaExceededError thrown twice -> degrades gracefully without throwing
+  setItemSpy.mockImplementation(() => {
+    throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+  })
+
+  expect(() => trackPendingSubmission('session1', { id: 'active3', text: 'another entry', status: 'queued' })).not.toThrow()
+  expect(warnSpy).toHaveBeenCalledWith('[pending-submissions] LocalStorage quota exceeded', expect.any(Object))
+
+  setItemSpy.mockRestore()
+  warnSpy.mockRestore()
+})

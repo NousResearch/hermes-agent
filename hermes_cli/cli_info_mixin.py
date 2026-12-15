@@ -885,6 +885,7 @@ class CLIInfoMixin:
         from agent.prompt_cache_clock import render_prompt_cache_state
         if cache_state := render_prompt_cache_state(getattr(agent, "prompt_cache_warm_until", None)):
             print(f"  {t('cli.usage.label_prompt_cache'):<17} {cache_state}")
+        self._print_where_it_ran(agent)
 
         self._print_usage_account_blocks()
 
@@ -894,6 +895,23 @@ class CLIInfoMixin:
                 logging.getLogger(noisy).setLevel(logging.WARNING)
         else:
             logging.getLogger().setLevel(logging.INFO)
+
+    def _print_where_it_ran(self, agent) -> None:
+        """`/usage`'s "where this session ran" block: the gateway owner's receipt when the session lives
+        there (its agent did the work), else this process's own."""
+        from hermes_cli.gateway_side import connection_for
+        if (connection := connection_for(self)) is not None:
+            from hermes_cli.gateway_client import GatewayClientError
+            try:
+                lines = (connection.call("session.where_ran", session_id=self.session_id) or {}).get("lines") or []
+            except GatewayClientError:
+                return
+        else:
+            from agent.where_ran import agent_receipt_lines
+            lines = agent_receipt_lines(agent, self.conversation_history)
+        print()
+        for line in lines:
+            print(f"  {line}")
 
     def _local_account_limit_lines(self) -> list[str]:
         """This process's route's provider account limits: the live agent's, else the CLI's configured

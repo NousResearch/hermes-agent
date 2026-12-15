@@ -19,6 +19,7 @@ from agent.image_token_cost import calibrate_from_usage
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
+from agent.where_ran import note_model_call
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -168,6 +169,8 @@ def record_response_usage(
             agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
             api_timing_field(agent),
         )
+        note_model_call(agent.session_id or "", kind="planner", model=str(agent.model or ""),
+                        base_url=str(agent.base_url or ""), ok=True)
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
     canonical_usage = with_served_service_tier(
@@ -324,6 +327,9 @@ def record_response_usage(
             agent.session_estimated_cost_usd += _cost_delta
     agent.session_cost_status = cost_result.status
     agent.session_cost_source = cost_result.source
+    note_model_call(agent.session_id or "", kind="planner", model=str(_agg_cost_model or ""),
+                    base_url=str(_agg_cost_base_url or ""), ok=True, cost_usd=_cost_delta,
+                    cost_status=cost_result.status)
 
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose
     # accounting; gateway/session-store writes use absolute totals and safely overwrite

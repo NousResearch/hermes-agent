@@ -443,6 +443,25 @@ async def account_usage(connection, ref, params):
     return await asyncio.to_thread(fetch)
 
 
+async def where_ran(connection, ref, params):
+    """``session.where_ran {session_id}``: ``/usage``'s "where this session ran" block. The owner's agent did
+    the work, so its observations answer; the stored transcript says how much of it ran before this process
+    (that part is unrecorded, never assumed local)."""
+    from agent.where_ran import receipt_lines, session_receipt
+    from gateway.session_persistence import authority_persistence
+    await connection.authority.resolve(connection.actor, ref)
+    authority = connection.authority
+    agent = authority.agent(ref)
+    session_id = str(getattr(agent, "session_id", "") or ref.session_id)
+
+    def build():
+        store = authority_persistence(authority)
+        messages = [m.as_openai_message() for m in store.messages.read_conversation(session_id)]
+        rec = session_receipt(session_id, messages)
+        return {"lines": receipt_lines(rec), "verdict": rec.verdict.value}
+    return await asyncio.to_thread(build)
+
+
 async def stats(connection, ref, params):
     """``session.stats {session_id}``: the same dict ``session.usage`` carries."""
     from persistence.core.errors import AuthorityRefusal

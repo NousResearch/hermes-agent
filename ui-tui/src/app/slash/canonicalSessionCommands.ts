@@ -3,7 +3,7 @@
 // `session.mutate` rename / rewind (`gateway/session_mutations.py`), the committed admission
 // result (`prompt.receipt include_result`) and the frozen launch policy (`session.info`).
 
-import type { SessionAccountUsage, SessionStats } from '@hermes/shared/gateway-events'
+import type { SessionAccountUsage, SessionStats, SessionWhereRan } from '@hermes/shared/gateway-events'
 import type { RollbackListResponse } from '@hermes/shared/gateway-types'
 import { JsonRpcGatewayError } from '@hermes/shared/json-rpc-channel'
 import { CANONICAL_REASONING_EFFORTS } from '@hermes/shared/slash-input'
@@ -235,6 +235,7 @@ interface CommittedResult {
 }
 
 const NO_ROUTE: SessionAccountUsage = { lines: [], nous_lines: [], nous_route: false }
+const NOT_RECORDED: SessionWhereRan = { lines: [], verdict: 'unknown' }
 
 /** `/usage`: main's session totals panel. The owner's `session.stats` is the same session-cumulative
  * dict its `session.usage` ticks carry (`gateway/session_usage.py`), mapped onto main's `Usage` shape
@@ -247,6 +248,10 @@ export function canonicalUsage(ctx: SlashRunCtx) {
   const limits = ctx.gateway.gw
     .request<SessionAccountUsage>('session.account_usage', { session_id: sid })
     .catch((): SessionAccountUsage => NO_ROUTE)
+
+  const whereRan = ctx.gateway.gw
+    .request<SessionWhereRan>('session.where_ran', { session_id: sid })
+    .catch((): SessionWhereRan => NOT_RECORDED)
 
   void ctx.gateway.gw
     .request('session.stats', { session_id: sid })
@@ -262,6 +267,17 @@ export function canonicalUsage(ctx: SlashRunCtx) {
       } else {
         patchUiState(state => ({ ...state, usage: { ...state.usage, ...usage } }))
         ctx.transcript.panel(t('slashCmd.session.usage.usageTitle'), usageTotalsSections(usage))
+      }
+
+      // Where the work ran, rendered by the owner (an older owner without the method prints nothing).
+      const where = await whereRan
+
+      if (ctx.stale()) {
+        return
+      }
+
+      for (const line of where.lines) {
+        ctx.transcript.sys(line)
       }
 
       const account = await limits

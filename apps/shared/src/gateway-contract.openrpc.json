@@ -44971,6 +44971,49 @@
         "title": "SessionUsageResult",
         "type": "object"
       },
+      "SessionWhereRan": {
+        "additionalProperties": false,
+        "description": "``gateway/session_usage.py::where_ran``: ``/usage``'s \"where this session ran\" block, rendered by the\nowner (``agent/where_ran.py``) from what its agent observed, checked against the stored transcript.\n``verdict``: ``nothing`` / ``local`` / ``cloud`` / ``unknown``.",
+        "properties": {
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "verdict": {
+            "enum": [
+              "nothing",
+              "local",
+              "cloud",
+              "unknown"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lines",
+          "verdict"
+        ],
+        "title": "SessionWhereRan",
+        "type": "object"
+      },
+      "SessionWhereRanParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "SessionWhereRanParams",
+        "type": "object"
+      },
       "SessionWorkspaceMoveParams": {
         "additionalProperties": false,
         "properties": {
@@ -55546,6 +55589,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/StoredTranscriptResult"
+        }
+      }
+    },
+    {
+      "name": "session.where_ran",
+      "summary": "Where this session's model calls, side tasks, subagents and tools ran, with a local/cloud verdict.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionWhereRanParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionWhereRan"
         }
       }
     },

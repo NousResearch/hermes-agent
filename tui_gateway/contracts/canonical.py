@@ -344,6 +344,23 @@ canonical_method("session.account_usage", params=SessionAccountUsageParams, resu
                  doc="The /usage account blocks for this session's route: provider plan limits, then the Nous balance.")
 
 
+class SessionWhereRanParams(Params):
+    session_id: str
+
+
+class SessionWhereRan(Result):
+    """``gateway/session_usage.py::where_ran``: ``/usage``'s "where this session ran" block, rendered by the
+    owner (``agent/where_ran.py``) from what its agent observed, checked against the stored transcript.
+    ``verdict``: ``nothing`` / ``local`` / ``cloud`` / ``unknown``."""
+
+    lines: list[str]
+    verdict: Literal["nothing", "local", "cloud", "unknown"]
+
+
+canonical_method("session.where_ran", params=SessionWhereRanParams, result=SessionWhereRan,
+                 doc="Where this session's model calls, side tasks, subagents and tools ran, with a local/cloud verdict.")
+
+
 class RollbackSessionDiffParams(Params):
     session_id: str
     profile: str | None = None

@@ -132,7 +132,7 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
-                               'session.account_usage',
+                               'session.account_usage', 'session.where_ran',
                                'approval.respond', 'clarify.respond'})
 
 
@@ -350,9 +350,10 @@ class AuthorityConnection:
         handlers['session.prune'] = partial(prune, self)
         from gateway.session_prompt_history import handlers as prompt_history_handlers
         handlers.update(prompt_history_handlers(self))
-        from gateway.session_usage import account_usage, stats
+        from gateway.session_usage import account_usage, stats, where_ran
         handlers['session.stats'] = partial(stats, self)
         handlers['session.account_usage'] = partial(account_usage, self)
+        handlers['session.where_ran'] = partial(where_ran, self)
         from gateway.session_active_list import active_list
         handlers['session.active_list'] = partial(active_list, self)
         from gateway.session_viewer_automation import automation

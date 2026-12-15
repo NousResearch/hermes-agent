@@ -1,0 +1,323 @@
+"""Where a session's work actually ran: an observed receipt of model destinations and tool hosts.
+
+Each surface that does work for a session notes it here as it happens: the main loop's model calls
+(``turn_usage.record_response_usage`` on success, ``turn_api_error.handle_api_error`` on a failed
+attempt), auxiliary model calls (``auxiliary_hooks``), tool calls (``tool_executor``: the terminal
+backend a host tool ran on, or the kind of service a tool reaches) and the subagents a turn spawned
+(``subagents/results``). ``receipt`` rolls the session (plus its children) up into steps with a place
+(this computer / your network / cloud / unknown) and a charge, and ``receipt_lines`` renders them for
+``/usage``.
+
+The verdict never claims more than was observed: any cloud destination makes it a cloud run, and a
+step whose place is unknown, or work the transcript shows but this process did not see (turns run
+before a restart), keeps it from reading as local-only. A failed attempt is listed with no charge
+instead of an invented one. Hermes's own downloads (updates, installs, model catalogs) are not task
+egress and are not counted; neither is network traffic made by commands inside a terminal.
+
+The ledger is in memory, per process, keyed by session id and bounded (oldest sessions dropped).
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
+from enum import Enum
+from typing import Any, Iterable, Optional
+from urllib.parse import urlparse
+
+from agent.i18n import t
+from agent.model_metadata import is_local_endpoint
+
+__all__ = [
+    "HOST_TOOLS",
+    "Place",
+    "Receipt",
+    "Step",
+    "Verdict",
+    "agent_receipt_lines",
+    "link_child",
+    "note_model_call",
+    "note_tool_call",
+    "receipt",
+    "receipt_lines",
+    "session_receipt",
+]
+
+
+class Place(Enum):
+    DEVICE = "device"
+    NETWORK = "network"
+    CLOUD = "cloud"
+    UNKNOWN = "unknown"
+
+
+class Verdict(Enum):
+    NOTHING = "nothing"
+    LOCAL = "local"
+    CLOUD = "cloud"
+    UNKNOWN = "unknown"
+
+
+_MAX_SESSIONS = 256
+_LOOPBACK_NAMES = frozenset({"localhost", "0.0.0.0"})
+
+# Terminal backends by where their commands run; a backend missing here (plugins) is unknown.
+_BACKEND_PLACES = {
+    "local": Place.DEVICE, "docker": Place.DEVICE, "podman": Place.DEVICE, "singularity": Place.DEVICE,
+    "device": Place.DEVICE, "ssh": Place.UNKNOWN,
+    "modal": Place.CLOUD, "daytona": Place.CLOUD, "vercel_sandbox": Place.CLOUD,
+}
+# Tools that run on the session's terminal backend.
+HOST_TOOLS = frozenset({"terminal", "process", "execute_code", "read_file", "write_file", "patch", "search_files"})
+# Tools that only touch Hermes's own state in this process: no step of their own.
+_IN_PROCESS_TOOLS = frozenset({
+    "todo", "memory", "clarify", "session_search", "skill_view", "skills_list", "skill_manage", "delegate_task",
+})
+_WEB_PREFIXES = ("web_", "browser_")
+
+
+@dataclass
+class Step:
+    """One destination: ``kind`` is planner / auxiliary / subagent / tools / web / other; ``name`` the model
+    (or backend, or tool); ``host`` the endpoint host when known."""
+
+    kind: str
+    name: str
+    host: str
+    place: Place
+    task: str = ""
+    calls: int = 0
+    failed: int = 0
+    cost_usd: float = 0.0
+    included: bool = False
+
+
+@dataclass
+class _Ledger:
+    steps: OrderedDict[tuple, Step] = field(default_factory=OrderedDict)
+    children: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Receipt:
+    steps: tuple[Step, ...]
+    unrecorded_model_calls: int
+    unrecorded_tool_calls: int
+    verdict: Verdict
+
+
+_lock = threading.Lock()
+_ledgers: OrderedDict[str, _Ledger] = OrderedDict()
+
+
+def _ledger(session_id: str) -> _Ledger:
+    ledger = _ledgers.get(session_id)
+    if ledger is None:
+        ledger = _ledgers[session_id] = _Ledger()
+        while len(_ledgers) > _MAX_SESSIONS:
+            _ledgers.popitem(last=False)
+    else:
+        _ledgers.move_to_end(session_id)
+    return ledger
+
+
+def _host_of(base_url: str) -> str:
+    try:
+        return (urlparse(base_url if "://" in base_url else f"//{base_url}").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def endpoint_place(base_url: str) -> Place:
+    """Where a model endpoint is: this computer (loopback), your network (private, LAN, tailnet), cloud, or
+    unknown when no endpoint was recorded."""
+    host = _host_of(base_url or "")
+    if not host:
+        return Place.UNKNOWN
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return Place.DEVICE
+    except ValueError:
+        if host in _LOOPBACK_NAMES:
+            return Place.DEVICE
+    return Place.NETWORK if is_local_endpoint(base_url) else Place.CLOUD
+
+
+def note_model_call(
+    session_id: str, *, kind: str, model: str, base_url: str, ok: bool, task: str = "",
+    cost_usd: Optional[float] = None, cost_status: Optional[str] = None,
+) -> None:
+    """One model attempt for *session_id*: ``kind`` planner or auxiliary (``task`` names the side task).
+    A failed attempt adds no cost."""
+    if not session_id:
+        return
+    host = _host_of(base_url or "")
+    key = (kind, task, model or "", host)
+    with _lock:
+        steps = _ledger(session_id).steps
+        step = steps.get(key)
+        if step is None:
+            step = steps[key] = Step(kind=kind, name=model or "", host=host, place=endpoint_place(base_url), task=task)
+        if not ok:
+            step.failed += 1
+            return
+        step.calls += 1
+        if cost_usd:
+            step.cost_usd += float(cost_usd)
+        step.included = step.included or cost_status == "included"
+
+
+def tool_step(tool_name: str, backend: Optional[str]) -> Optional[tuple[str, str, Place]]:
+    """``(kind, name, place)`` for one tool call, or None for a tool that stays inside Hermes."""
+    if tool_name in _IN_PROCESS_TOOLS:
+        return None
+    if tool_name in HOST_TOOLS:
+        name = (backend or "").lower()
+        return ("tools", name, _BACKEND_PLACES.get(name, Place.UNKNOWN)) if name else ("tools", "", Place.UNKNOWN)
+    if tool_name.startswith(_WEB_PREFIXES):
+        return ("web", tool_name, Place.CLOUD)
+    return ("other", tool_name, Place.UNKNOWN)
+
+
+def note_tool_call(session_id: str, tool_name: str, backend: Optional[str] = None) -> None:
+    """One tool call for *session_id*; *backend* is the terminal backend a host tool ran on."""
+    if not session_id or (step := tool_step(tool_name, backend)) is None:
+        return
+    kind, name, place = step
+    with _lock:
+        steps = _ledger(session_id).steps
+        entry = steps.get((kind, "", name, ""))
+        if entry is None:
+            entry = steps[(kind, "", name, "")] = Step(kind=kind, name=name, host="", place=place)
+        entry.calls += 1
+
+
+def link_child(parent_session_id: str, child_session_id: str) -> None:
+    """A subagent session that ran for *parent_session_id*: its steps join the parent's receipt."""
+    if not parent_session_id or not child_session_id or parent_session_id == child_session_id:
+        return
+    with _lock:
+        children = _ledger(parent_session_id).children
+        if child_session_id not in children:
+            children.append(child_session_id)
+
+
+def _collect(session_id: str, kind_override: str = "", seen: Optional[set[str]] = None) -> list[Step]:
+    seen = seen if seen is not None else set()
+    if session_id in seen:
+        return []
+    seen.add(session_id)
+    ledger = _ledgers.get(session_id)
+    if ledger is None:
+        return []
+    out = [replace(s, kind=kind_override or s.kind) for s in ledger.steps.values()]
+    for child in ledger.children:
+        out += _collect(child, "subagent", seen)
+    return out
+
+
+def _verdict(steps: Iterable[Step], unrecorded: int) -> Verdict:
+    places = {s.place for s in steps}
+    if Place.CLOUD in places:
+        return Verdict.CLOUD
+    if not places and not unrecorded:
+        return Verdict.NOTHING
+    if Place.UNKNOWN in places or unrecorded:
+        return Verdict.UNKNOWN
+    return Verdict.LOCAL
+
+
+def receipt(session_id: str, *, transcript_model_calls: int = 0, transcript_tool_calls: int = 0) -> Receipt:
+    """The session's receipt. ``transcript_*`` are what the stored transcript holds (assistant replies,
+    tool results): anything beyond what this process observed ran unrecorded and counts as unknown."""
+    with _lock:
+        steps = _collect(session_id)
+        own = _ledgers.get(session_id)
+        own_steps = list(own.steps.values()) if own is not None else []
+    seen_model = sum(s.calls for s in own_steps if s.kind == "planner")
+    seen_tools = sum(s.calls for s in own_steps if s.kind in {"tools", "web", "other"})
+    model_gap = max(0, transcript_model_calls - seen_model)
+    tool_gap = max(0, transcript_tool_calls - seen_tools)
+    return Receipt(steps=tuple(steps), unrecorded_model_calls=model_gap, unrecorded_tool_calls=tool_gap,
+                   verdict=_verdict(steps, model_gap + tool_gap))
+
+
+_KIND_LABELS = {
+    "planner": "where_ran.kind_planner", "auxiliary": "where_ran.kind_auxiliary",
+    "subagent": "where_ran.kind_subagent", "tools": "where_ran.kind_tools",
+    "web": "where_ran.kind_web", "other": "where_ran.kind_other",
+}
+_PLACE_LABELS = {
+    Place.DEVICE: "where_ran.place_device", Place.NETWORK: "where_ran.place_network",
+    Place.CLOUD: "where_ran.place_cloud", Place.UNKNOWN: "where_ran.place_unknown",
+}
+_VERDICT_LABELS = {
+    Verdict.NOTHING: "where_ran.verdict_nothing", Verdict.LOCAL: "where_ran.verdict_local",
+    Verdict.CLOUD: "where_ran.verdict_cloud", Verdict.UNKNOWN: "where_ran.verdict_unknown",
+}
+
+
+def _what(step: Step) -> str:
+    if step.kind == "tools":
+        return t("where_ran.tools_on", backend=step.name) if step.name else t("where_ran.tools_unknown_backend")
+    name = f"{step.task}: {step.name}" if step.task else step.name
+    return f"{name} @ {step.host}" if step.host else name or "?"
+
+
+def _charge(step: Step) -> str:
+    if step.kind not in {"planner", "auxiliary", "subagent"} or not step.calls:
+        return ""
+    if step.cost_usd > 0:
+        return t("where_ran.charge_billed", cost=f"{step.cost_usd:.4f}")
+    if step.included:
+        return t("where_ran.charge_included")
+    if step.place in {Place.DEVICE, Place.NETWORK}:
+        return t("where_ran.charge_none")
+    return t("where_ran.charge_unknown")
+
+
+def _step_line(step: Step) -> str:
+    parts = [t(_PLACE_LABELS[step.place])]
+    if step.calls:
+        parts.append(t("where_ran.calls", count=step.calls))
+    if step.failed:
+        parts.append(t("where_ran.failed", count=step.failed))
+    if charge := _charge(step):
+        parts.append(charge)
+    return f"{t(_KIND_LABELS[step.kind]):<11} {_what(step)} · {' · '.join(parts)}"
+
+
+def receipt_lines(rec: Receipt) -> list[str]:
+    """``/usage``'s "where it ran" block for *rec*."""
+    lines = [t("where_ran.header"), "─" * 40]
+    lines += [_step_line(step) for step in rec.steps]
+    if rec.unrecorded_model_calls:
+        lines.append(t("where_ran.unrecorded_model", count=rec.unrecorded_model_calls))
+    if rec.unrecorded_tool_calls:
+        lines.append(t("where_ran.unrecorded_tools", count=rec.unrecorded_tool_calls))
+    lines.append(t(_VERDICT_LABELS[rec.verdict]))
+    lines.append(t("where_ran.not_counted"))
+    return lines
+
+
+def transcript_counts(messages: Iterable[Any]) -> tuple[int, int]:
+    """``(assistant replies, tool results)`` in a stored transcript."""
+    model = tools = 0
+    for msg in messages or ():
+        role = msg.get("role") if isinstance(msg, dict) else None
+        model += role == "assistant"
+        tools += role == "tool"
+    return model, tools
+
+
+def session_receipt(session_id: str, messages: Iterable[Any]) -> Receipt:
+    """*session_id*'s receipt checked against its transcript *messages*."""
+    model, tools = transcript_counts(messages)
+    return receipt(session_id, transcript_model_calls=model, transcript_tool_calls=tools)
+
+
+def agent_receipt_lines(agent: Any, messages: Iterable[Any]) -> list[str]:
+    """The block for a live agent's session, checked against its transcript."""
+    return receipt_lines(session_receipt(str(getattr(agent, "session_id", "") or ""), messages))

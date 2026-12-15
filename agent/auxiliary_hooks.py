@@ -17,6 +17,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from agent.codex_responses_adapter import extract_developer_prompt
+from agent.where_ran import note_model_call
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +243,12 @@ def _fire(name: str, **payload: Any) -> None:
                        name, payload.get("aux_task"), exc_info=True)
 
 
+def _note_aux_attempt(aux_task: str, model: str, client: Any, *, ok: bool) -> None:
+    """Note one auxiliary attempt on the receipt of the turn it runs under (turn-less work has none)."""
+    note_model_call(_parent_turn_identity()["session_id"], kind="auxiliary", task=aux_task, model=model,
+                    base_url=str(getattr(client, "base_url", "") or ""), ok=ok)
+
+
 def start_aux_call_hooks(**kw: Any) -> Optional[_AuxCallHooks]:
     """Fire ``pre_auxiliary_call`` for one attempt; the handle for :func:`finish_aux_call_hooks`,
     or None when nothing subscribes. For callers that drive the provider call themselves."""
@@ -284,8 +291,10 @@ def run_with_aux_hooks(
     try:
         response = call()
     except BaseException as exc:
+        _note_aux_attempt(aux_task, model, client, ok=False)
         finish_aux_call_hooks(hooks, error=exc)
         raise
+    _note_aux_attempt(aux_task, model, client, ok=True)
     if hooks is not None and normalized is not None:
         finish_aux_call_hooks(hooks, response, normalized=normalized(response))
     else:
@@ -303,8 +312,10 @@ async def arun_with_aux_hooks(
     try:
         response = await call()
     except BaseException as exc:
+        _note_aux_attempt(aux_task, model, client, ok=False)
         finish_aux_call_hooks(hooks, error=exc)
         raise
+    _note_aux_attempt(aux_task, model, client, ok=True)
     finish_aux_call_hooks(hooks, response=response)
     return response
 

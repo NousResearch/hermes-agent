@@ -290,6 +290,45 @@ _TRIGRAM_CHUNK_INSERT_SQL = (
 )
 
 
+# Legacy trigram layout (LEGACY_FTS_TRIGRAM_SQL): a content-only vtable whose triggers index every
+# messages row as one concatenated string. It has no tool_name column, so the statements above fail
+# on it ("table messages_fts_trigram has no column named tool_name"). Backfill with the same
+# projection and population as those triggers.
+_LEGACY_TRIGRAM_PROJECTION = (
+    f"CASE WHEN m.role = 'tool' THEN substr(COALESCE(m.content, ''), 1, {FTS_TOOL_CONTENT_PREFIX_CHARS}) "
+    "ELSE m.content END"
+)
+_LEGACY_TRIGRAM_CHUNK_INSERT_SQL = (
+    "INSERT INTO messages_fts_trigram(rowid, content) "
+    f"SELECT m.id, COALESCE({_LEGACY_TRIGRAM_PROJECTION}, '') "
+    "|| ' ' || COALESCE(m.tool_name, '') || ' ' || COALESCE(m.tool_calls, '') "
+    "FROM messages m WHERE m.id > ? AND m.id <= ?"
+)
+_LEGACY_TRIGRAM_BOUNDARY_SWEEP_SQL = (
+    "INSERT INTO messages_fts_trigram(rowid, content) "
+    f"SELECT m.id, COALESCE({_LEGACY_TRIGRAM_PROJECTION}, '') "
+    "|| ' ' || COALESCE(m.tool_name, '') || ' ' || COALESCE(m.tool_calls, '') "
+    "FROM messages m WHERE m.id > ? AND m.id <= ? "
+    "AND NOT EXISTS (SELECT 1 FROM messages_fts_trigram_docsize d WHERE d.id = m.id)"
+)
+
+
+def _trigram_declares_tool_name(conn) -> bool:
+    """True when the live trigram vtable has the current layout's tool_name column."""
+    return any(row[0] == "tool_name"
+               for row in conn.execute("SELECT name FROM pragma_table_info('messages_fts_trigram')"))
+
+
+def trigram_chunk_insert_sql(conn) -> str:
+    """Backfill INSERT for the trigram layout actually on disk (see the legacy note above)."""
+    return _TRIGRAM_CHUNK_INSERT_SQL if _trigram_declares_tool_name(conn) else _LEGACY_TRIGRAM_CHUNK_INSERT_SQL
+
+
+def trigram_boundary_sweep_sql(conn) -> str:
+    """Boundary-sweep INSERT for the trigram layout actually on disk."""
+    return _TRIGRAM_BOUNDARY_SWEEP_SQL if _trigram_declares_tool_name(conn) else _LEGACY_TRIGRAM_BOUNDARY_SWEEP_SQL
+
+
 def _backfill_progress(holder: StoreHolder, phase: str) -> Optional[_BackfillProgress]:
     """Messages at or below the rebuild high water, and how many of them the resume marker already
     covers (one scan per pass); None when the pass has nothing pending."""

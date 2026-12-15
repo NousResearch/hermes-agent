@@ -22,7 +22,7 @@ import { isBrowserWindow, windowBrowserTabId } from '@/store/windows'
 
 import { actOnActivePreview } from './preview-act'
 import { activePreviewNav } from './preview-nav'
-import { type PreviewReadOptions, type PreviewReadResult, readActivePreview } from './preview-reader'
+import { type PreviewReadAnswer, type PreviewReadOptions, readActivePreview } from './preview-reader'
 import { activePreviewScriptRunner } from './preview-script-runner'
 import {
   closePreviewVaultBinding,
@@ -69,7 +69,7 @@ type BridgeRequest = { id: string; tabIds?: string[] } & (
 
 type BridgeResponse =
   | { id: string; kind: 'act'; result: PreviewActResult }
-  | { id: string; kind: 'read'; result: PreviewReadResult | null }
+  | { id: string; kind: 'read'; result: PreviewReadAnswer | null }
   | { id: string; kind: 'vault'; result: VaultBridgeResult }
   | { id: string; kind: 'error'; error: string }
 
@@ -233,7 +233,7 @@ export function requestPopoutPreviewAct(payload: ActPayload, owner?: PreviewOwne
 export function requestPopoutPreviewRead(
   payload: PreviewReadOptions = {},
   owner?: PreviewOwner
-): Promise<PreviewReadResult | null> {
+): Promise<PreviewReadAnswer | null> {
   return askPopout({ id: nextId('read'), kind: 'read', payload, ...scopeFor(owner) }, READ_TIMEOUT_MS, response =>
     response.kind === 'read' ? response.result : undefined
   )

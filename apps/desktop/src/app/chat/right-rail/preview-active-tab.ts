@@ -14,6 +14,13 @@ import { $activeTreeGroup, $hoveredTreeGroup, $layoutTree } from '@/components/p
 import { $rightRailActiveTabId } from '@/store/layout'
 import { type PreviewTab, previewTabsFor } from '@/store/preview'
 import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import {
+  agentLeasedTabId,
+  bindAgentLease,
+  isPreviewTabHeld,
+  previewLeaseKey,
+  TAKEN_OVER_REASON
+} from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
 function tabIdFromPreviewPane(paneId: string | undefined): null | string {
@@ -69,8 +76,49 @@ export function resolveActivePreviewTab(tabs: readonly PreviewTab[] = previewTab
   return tabs.find(tab => tab.id === $rightRailActiveTabId.get()) ?? tabs[0] ?? null
 }
 
+const LEASED_TAB_CLOSED =
+  'The tab you were working in was closed. Open a page with open_preview to continue, or ask the user which tab to use.'
+
+const ALL_TABS_HELD = 'The user has taken control of the open preview tabs. Ask them to hand one back, or open a new page.'
+
+/** The tab an agent request acts on, or why it may not act. An agent request
+ *  (one naming its runtime) keeps the tab its turn first resolved — the
+ *  pointer moving elsewhere never redirects it, and a closed or taken-back
+ *  tab refuses rather than falling to a sibling. Tabs the user took control
+ *  of are never resolved fresh. Null = nothing open. */
+export function resolveAgentPreviewTab(
+  owner?: PreviewOwner
+): null | { refusal: string; tab?: undefined } | { refusal?: undefined; tab: PreviewTab } {
+  const tabs = previewTabsFor(owner)
+  const key = previewLeaseKey(owner)
+  const leased = agentLeasedTabId(key)
+
+  if (leased) {
+    const tab = tabs.find(candidate => candidate.id === leased)
+
+    if (!tab) {
+      return { refusal: LEASED_TAB_CLOSED }
+    }
+
+    return isPreviewTabHeld(tab.id) ? { refusal: TAKEN_OVER_REASON } : { tab }
+  }
+
+  const tab = resolveActivePreviewTab(tabs.filter(candidate => !isPreviewTabHeld(candidate.id)))
+
+  if (!tab) {
+    return tabs.length > 0 ? { refusal: ALL_TABS_HELD } : null
+  }
+
+  if (key) {
+    bindAgentLease(key, tab.id)
+  }
+
+  return { tab }
+}
+
 /** The active preview among the tabs `owner` (a stored id; null = a session
- *  with none yet; omitted = the focused session) may see. */
+ *  with none yet; omitted = the focused session) may see — for an agent
+ *  request, its leased tab (see `resolveAgentPreviewTab`). */
 export function activePreviewTabFor(owner?: PreviewOwner): null | PreviewTab {
-  return resolveActivePreviewTab(previewTabsFor(owner))
+  return resolveAgentPreviewTab(owner)?.tab ?? null
 }

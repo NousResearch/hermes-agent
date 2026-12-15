@@ -29,6 +29,7 @@ import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { $dirtyPreviewUrls } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
+import { forgetClosedPreviewTabs, isPreviewTabHeld } from './preview-lease'
 import {
   $pendingRuntimeByTab,
   $rotatedSessionIds,
@@ -1449,8 +1450,11 @@ export function openPreview(
   profile?: null | string,
   /** Explicit gateway connection owning `runtimeId` (e.g. a pooled background tile
    *  whose stored session id has not bound yet). */
-  ownerConnectionId?: null | string
-) {
+  ownerConnectionId?: null | string,
+  /** The Browser an agent's turn is already working in: its URL opens land
+   *  there rather than in whichever Browser the user is looking at. */
+  preferredBrowserTabId?: string
+): RightRailTabId {
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
   const owner = currentSessionId(requestedOwner)
@@ -1466,9 +1470,13 @@ export function openPreview(
     viewKey
   )
 
+  // A tab the user took control of is theirs: no open navigates it.
+  const reusableBrowsers = visible.filter(tab => !isPreviewTabHeld(tab.id))
+
   const existing =
     target.kind === 'url'
-      ? browserTabFor(visible, $rightRailActiveTabId.get())
+      ? (reusableBrowsers.find(tab => tab.id === preferredBrowserTabId && isBrowserTab(tab)) ??
+        browserTabFor(reusableBrowsers, $rightRailActiveTabId.get()))
       : target.kind === 'file'
         ? fileTabFor(visible, target)
         : current.find(tab => tab.id === previewTabId(target))
@@ -1526,6 +1534,8 @@ export function openPreview(
     selectRightRailTab(id)
     $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
   }, () => $layoutTree.get())
+
+  return id
 }
 
 /** Signaled by every explicit `openPreview` so `preview-tile.tsx` can surface
@@ -1675,6 +1685,8 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
   for (const tabId of tabIds) {
     forgetBrowserPage(tabId)
   }
+
+  forgetClosedPreviewTabs(tabIds)
 
   const closesActive = Boolean(activeId && tabIds.has(activeId))
 

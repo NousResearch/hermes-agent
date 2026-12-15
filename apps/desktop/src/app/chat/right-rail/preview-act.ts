@@ -29,8 +29,11 @@
 
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
+import { $browserPages } from '@/store/preview'
+import { handBackCheck, pageOrigin, trackAgentAction } from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
+import { resolveAgentPreviewTab } from './preview-active-tab'
 import {
   clearCharsBack,
   clickAt,
@@ -785,6 +788,42 @@ async function driveScroll(
 export async function actOnActivePreview(
   action: Omit<PreviewActAction, 'kind'> & { kind: string },
   signal?: AbortSignal,
+  owner?: PreviewOwner
+): Promise<PreviewActResult> {
+  const resolved = resolveAgentPreviewTab(owner)
+
+  if (!resolved) {
+    return { error: NOTHING_OPEN, success: false }
+  }
+
+  if (!resolved.tab) {
+    return { error: resolved.refusal, success: false }
+  }
+
+  const { tab } = resolved
+  const recheck = handBackCheck(
+    tab.id,
+    pageOrigin($browserPages.get()[tab.id]?.url ?? tab.target.url),
+    action.kind === 'elements'
+  )
+
+  if (recheck) {
+    return { error: recheck, success: false }
+  }
+
+  // Taking control of this tab stops the action at its next step.
+  const tracked = trackAgentAction(tab.id, signal)
+
+  try {
+    return await actOnResolvedPreview(action, tracked.signal, owner)
+  } finally {
+    tracked.done()
+  }
+}
+
+async function actOnResolvedPreview(
+  action: Omit<PreviewActAction, 'kind'> & { kind: string },
+  signal: AbortSignal,
   owner?: PreviewOwner
 ): Promise<PreviewActResult> {
   const nav = NAV_ACTIONS.find(verb => verb === action.kind)

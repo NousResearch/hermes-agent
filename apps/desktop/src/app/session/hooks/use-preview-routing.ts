@@ -14,6 +14,7 @@ import {
   renderedHtmlTarget,
   requestPreviewReload
 } from '@/store/preview'
+import { agentLeasedTabId, bindAgentLease } from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { $activeSessionId, $currentCwd } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -127,15 +128,24 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
               const ownerConnectionId =
                 runtimeOwner && typeof runtimeOwner === 'object' ? runtimeOwner.connectionId : undefined
 
-              openPreview(
+              const leaseKey = event.session_id || null
+
+              const opened = openPreview(
                 renderedHtmlTarget(trimmedLabel ? { ...reached, label: trimmedLabel } : reached),
                 previewOwnerForEvent(event.session_id),
                 // The runtime that ran the tool, should its stored id lag.
                 event.session_id || undefined,
                 // Its profile: another profile's pinned Browser is not its to navigate.
                 event.session_id ? previewScopeForRuntime(event.session_id) : undefined,
-                ownerConnectionId
+                ownerConnectionId,
+                // The Browser this turn already works in, not the one the user is reading.
+                agentLeasedTabId(leaseKey)
               )
+
+              // What the agent opened is what its next read and action act on.
+              if (leaseKey) {
+                bindAgentLease(leaseKey, opened)
+              }
             }
           )
         }

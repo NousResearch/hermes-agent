@@ -9,6 +9,7 @@ import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { noteSkillManageComplete } from '@/store/ia-sticking'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
+import { releaseAgentLease } from '@/store/preview-lease'
 import { recordPreviewArtifact, reofferPreviewArtifact } from '@/store/preview-status'
 import { $sessionStates, storedSessionIdForRuntimeId } from '@/store/session-states'
 import { setupBeatResult } from '@/store/setup-beat'
@@ -116,11 +117,13 @@ function toolMayAffectBackgroundProcesses(payload: GatewayEventContext['payload'
   return BACKGROUND_PROCESS_TOOLS.has(ran ?? '')
 }
 
-/** A finished turn retires its live tool progress even if a tool.complete went missing. Runs for every
- *  event (the dispatcher's finally), because message.complete is consumed by an earlier handler. */
+/** A finished turn retires its live tool progress even if a tool.complete went missing, and its
+ *  preview tab lease, so the next turn's first look follows the user again. Runs for every event (the
+ *  dispatcher's finally), because message.complete is consumed by an earlier handler. */
 export function retireTurnToolProgress(eventType: string, sessionId: string): void {
   if (eventType === 'message.complete' || eventType === 'error') {
     clearSessionToolProgress(sessionId)
+    releaseAgentLease(sessionId)
   }
 }
 

@@ -11,7 +11,7 @@ import { deferred } from '@/test/deferred'
 
 import { A, B, cleanupRevisionFenceState, resetRevisionFenceState } from './model-controls-revision-fence-harness'
 import { handleDeferredPickEvent } from './use-message-stream/gateway-event/deferred-pick'
-import { handleSessionInfoEvent } from './use-message-stream/gateway-event/session-info'
+import { handleSessionInfoEvent, handleSessionUpdatedEvent } from './use-message-stream/gateway-event/session-info'
 import type { GatewayEventContext } from './use-message-stream/gateway-event/types'
 import { useModelControls } from './use-model-controls'
 
@@ -87,10 +87,10 @@ function setup(sid: string) {
       pick = result.current.selectModel(B)
     })
   }
-  const settle = async (accepted: boolean, queued = false) => {
+  const settle = async (accepted: boolean, queued = false, revision?: number) => {
     await act(async () => {
       if (accepted) {
-        mutation.resolve({ deferred: queued })
+        mutation.resolve({ deferred: queued, revision })
       } else {
         mutation.reject(new Error('rejected'))
       }
@@ -168,7 +168,7 @@ it('keeps a pricing refetch from publishing pre-switch usage while rejection is 
   expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.23 }] })
 })
 
-function receipt(client: QueryClient, sid: string, payload: Record<string, unknown>, connectionId = 'source') {
+function receipt(client: QueryClient, sid: string, payload: Record<string, unknown>, connectionId = 'source', profile = 'beta') {
   const refusal = payload.status === 'refused'
   const ctx = {
     deps: {
@@ -176,11 +176,11 @@ function receipt(client: QueryClient, sid: string, payload: Record<string, unkno
       activeSessionIdRef: { current: 'other' },
       queryClient: client,
       sessionInterrupted: () => false,
-      sessionStateByRuntimeIdRef: { current: new Map([[sid, { ...B, revision: 7 }]]) },
+      sessionStateByRuntimeIdRef: { current: new Map([[sid, { ...B, modelRevision: 7, revision: 7 }]]) },
       updateSessionState: vi.fn(),
       scheduleSessionsRefresh: vi.fn()
     },
-    event: { connectionId, profile: 'beta', session_id: sid, type: refusal ? 'session.updated' : 'session.info' },
+    event: { connectionId, profile, session_id: sid, type: payload.operation ? 'session.updated' : 'session.info' },
     explicitSid: sid,
     fromActiveSource: () => false,
     isActiveEvent: false,
@@ -190,6 +190,8 @@ function receipt(client: QueryClient, sid: string, payload: Record<string, unkno
   act(() => {
     if (refusal) {
       handleDeferredPickEvent(ctx)
+    } else if (payload.operation) {
+      handleSessionUpdatedEvent(ctx)
     } else {
       handleSessionInfoEvent(ctx)
     }
@@ -231,4 +233,47 @@ it('refetches the committed route after refusal of the queued pick', async () =>
   expect(routeAllowance(h.current())).toBeUndefined()
   await act(async () => h.reads[1].resolve(catalog(A, 22)))
   expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.22 }] })
+})
+
+it.each([7, 8])('releases the exact queued catalog on canonical model commit at revision %i', async revision => {
+  const sid = `canonical-${revision}`
+  const h = setup(sid)
+  await act(async () => h.reads[0].resolve(catalog(A, 61)))
+  h.start()
+  await h.settle(true, true, 6)
+  const frame = { ...B, execution_generation: 2, operation: 'model', revision, session_id: sid }
+  // A model-only info may already have advanced modelRevision before the owner publishes the commit.
+  receipt(h.client, sid, { ...B, revision: 7 })
+  receipt(h.client, sid, { ...frame, revision: 6 })
+  receipt(h.client, sid, { ...frame, session_id: 'another' })
+  receipt(h.client, sid, { ...frame, status: 'deferred' })
+  receipt(h.client, sid, { ...frame, ...A })
+  receipt(h.client, sid, { ...frame, provider: A.provider })
+  receipt(h.client, sid, frame, 'different')
+  receipt(h.client, sid, frame, 'source', 'other')
+  expect(h.reads).toHaveLength(1)
+  expect(routeAllowance(h.current())).toBeUndefined()
+  receipt(h.client, sid, frame)
+  await waitFor(() => expect(h.reads).toHaveLength(2))
+  await act(async () => h.reads[1].resolve(catalog(B, 33)))
+  receipt(h.client, sid, frame)
+  receipt(h.client, sid, { running: true, revision })
+  expect(h.reads).toHaveLength(2)
+  expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.33 }] })
+})
+
+it('does not treat a replay at the deferred receipt revision as a new commit', async () => {
+  const sid = 'replayed'
+  const h = setup(sid)
+  await act(async () => h.reads[0].resolve(catalog(A, 61)))
+  h.start()
+  await h.settle(true, true, 7)
+  const frame = { ...B, operation: 'model', session_id: sid }
+  receipt(h.client, sid, { ...frame, revision: 7 })
+  expect(h.reads).toHaveLength(1)
+  expect(routeAllowance(h.current())).toBeUndefined()
+  receipt(h.client, sid, { ...frame, revision: 8 })
+  await waitFor(() => expect(h.reads).toHaveLength(2))
+  await act(async () => h.reads[1].resolve(catalog(B, 33)))
+  expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.33 }] })
 })

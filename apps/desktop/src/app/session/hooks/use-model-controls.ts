@@ -563,7 +563,11 @@ export function useModelControls({
           receipt
         })
         if (settlement.kind === 'reconcile' || (settlement.kind === 'keep' && settlement.superseded === false)) {
-          queueCatalogPick(queryClient.getQueryCache().find(catalog), result?.deferred ? selection : undefined)
+          queueCatalogPick(
+            queryClient.getQueryCache().find(catalog),
+            result?.deferred ? selection : undefined,
+            result?.revision ?? baseRevision
+          )
         }
         pending(hasPendingModelPick(pickKey))
 

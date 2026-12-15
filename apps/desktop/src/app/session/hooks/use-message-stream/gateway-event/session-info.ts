@@ -378,9 +378,10 @@ function applyCommittedModelUpdate(
     setCurrentReasoningEffort(nextEffort)
   }
 
-  if (routeChanged) {
+  if (!confirmCommittedCatalog(ctx, record, revision, knownState) && routeChanged) {
     void deps.queryClient.invalidateQueries({
-      queryKey: modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId)
+      exact: true,
+      queryKey: modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId, event.connectionId)
     })
   }
 }
@@ -401,6 +402,11 @@ function recordRedundantModelCommit(
     provider: typeof record.provider === 'string' ? record.provider : (knownState?.provider ?? ''),
     revision
   })
+  // The owner projects model-only session.info before it publishes session.updated
+  // at the SAME revision. The slice already changed, but the catalog is still held.
+  if (record.model === knownState?.model && record.provider === knownState?.provider) {
+    confirmCommittedCatalog(ctx, record, revision, knownState)
+  }
 }
 
 /** Committed canonical `session.updated` frames (refused/confirm stay in deferred-pick). */
@@ -481,13 +487,35 @@ function reconcileSessionInfoApprovalMode({
   }
 }
 
-/** session.info / session.usage / session.title. */
+function confirmCommittedCatalog(
+  ctx: GatewayEventContext,
+  record: Record<string, unknown>,
+  revision: number,
+  knownState: ClientSessionState | undefined
+) {
+  // Canonical model commits have no status. A running-only heartbeat cannot
+  // attest to a route, and a deferred receipt is not the commit.
+  if (
+    (record.status !== undefined && record.status !== 'applied') ||
+    !Number.isSafeInteger(revision) ||
+    revision < (knownState?.revision ?? 0) ||
+    !record.provider ||
+    record.session_id !== ctx.sessionId
+  ) {
+    return false
+  }
+  return confirmQueuedCatalog(ctx)
+}
+
 function refreshSessionCatalog(ctx: GatewayEventContext, holdModel: boolean, invalidateModelOptions: boolean) {
   const { deps: { queryClient, activeGatewayProfile }, explicitSid, sessionId, event } = ctx
   // A turn-end report can name the queued target while model.options still
   // serves the previous agent. Only a matching live report confirms it, even
   // when the session slice already shows the new model and has no delta.
-  if (!confirmQueuedCatalog(ctx, holdModel) && invalidateModelOptions) {
+  if (!holdModel && ctx.payload?.running === true && confirmQueuedCatalog(ctx)) {
+    return
+  }
+  if (invalidateModelOptions) {
     void queryClient.invalidateQueries({
       queryKey:
         explicitSid && sessionId
@@ -497,14 +525,14 @@ function refreshSessionCatalog(ctx: GatewayEventContext, holdModel: boolean, inv
   }
 }
 
-function confirmQueuedCatalog({ deps, event, explicitSid, payload, sessionId }: GatewayEventContext, holdModel: boolean) {
-  if (!explicitSid || !sessionId || holdModel || payload?.running !== true) {
+function confirmQueuedCatalog({ deps, event, explicitSid, payload, sessionId }: GatewayEventContext) {
+  if (!sessionId || explicitSid !== sessionId || !payload) {
     return false
   }
   const queryKey = modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId, event.connectionId)
   const filters = { queryKey, exact: true }
   const query = deps.queryClient.getQueryCache?.().find(filters)
-  if (!releaseCatalogPick(query, payload.model, payload.provider)) {
+  if (!releaseCatalogPick(query, payload.model, payload.provider, payload.revision)) {
     return false
   }
   void deps.queryClient.invalidateQueries(filters)

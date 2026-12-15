@@ -151,30 +151,34 @@ export function customDefaultSupersedesPick(pickProvider: string, defaultProvide
 // A pricing poll or remount can start a new read even after the original fetch was cancelled.
 // Keep the exact query's optimistic selection until the owning switch settles.
 const pendingCatalogs = new WeakSet<object>()
-const queuedCatalogs = new WeakMap<object, { model: string; provider: string }>()
+const queuedCatalogs = new WeakMap<object, { model: string; provider: string; after?: number }>()
 
 // A deferred receipt confirms the queue, not the active inference route.
 function catalogHeld(query: object) {
   return pendingCatalogs.has(query) || queuedCatalogs.has(query)
 }
 
-export function queueCatalogPick(query: object | undefined, pick?: { model: string; provider: string }) {
+export function queueCatalogPick(query: object | undefined, pick?: { model: string; provider: string }, after?: number) {
   if (!query) {
     return
   }
   if (pick) {
-    queuedCatalogs.set(query, { model: pick.model, provider: pick.provider })
+    queuedCatalogs.set(query, { model: pick.model, provider: pick.provider, after })
   } else {
     queuedCatalogs.delete(query)
   }
 }
 
-export function releaseCatalogPick(query: object | undefined, model: unknown, provider?: unknown) {
+export function releaseCatalogPick(query: object | undefined, model: unknown, provider?: unknown, revision?: number) {
   if (!query) {
     return false
   }
   const queued = queuedCatalogs.get(query)
   if (!queued || queued.model !== model || (provider && queued.provider !== provider)) {
+    return false
+  }
+  // A deferred receipt reports the current revision, not the future commit.
+  if (revision !== undefined && queued.after !== undefined && revision <= queued.after) {
     return false
   }
   return queuedCatalogs.delete(query)

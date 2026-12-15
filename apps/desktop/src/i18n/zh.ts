@@ -3493,6 +3493,7 @@ export const zhOverrides = {
       rollupNeedsYou: count => `${count} 个需要你`,
       rollupWorking: count => `${count} 个处理中`,
       rollupRunning: count => `${count} 个运行中`,
+      rollupUnread: count => `${count} 个未读`,
       handoffOrigin: platform => `从 ${platform} 转接`,
       ownedByProfile: profile => `配置档：${profile}`,
       renamed: '已重命名',

@@ -1,4 +1,4 @@
-import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
+import { type PortalGlyphState, PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
 import { type Translations, useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import type { CollapsedLiveSummary } from '@/store/session-dot-state'
@@ -6,6 +6,10 @@ import type { CollapsedLiveSummary } from '@/store/session-dot-state'
 import { PortalTypeLabel, type TypeLabelSegment } from './portal-type-label'
 
 type RowCopy = Translations['sidebar']['row']
+
+/** The roll-up's glyph: the loudest live turn, else the unread dot; null when there is nothing to say. */
+export const collapsedRollupGlyph = (summary: CollapsedLiveSummary): null | PortalGlyphState =>
+  summary.dominant ?? (summary.unread > 0 ? 'unread' : null)
 
 export function buildCollapsedRollupSegments(summary: CollapsedLiveSummary, r: RowCopy): TypeLabelSegment[] {
   const parts: TypeLabelSegment[] = []
@@ -20,6 +24,10 @@ export function buildCollapsedRollupSegments(summary: CollapsedLiveSummary, r: R
 
   if (summary.running > 0) {
     parts.push({ text: r.rollupRunning(summary.running), tone: 'brand' })
+  }
+
+  if (summary.unread > 0) {
+    parts.push({ text: r.rollupUnread(summary.unread), tone: 'primary' })
   }
 
   const joined: TypeLabelSegment[] = []
@@ -50,6 +58,10 @@ export function formatCollapsedRollupSpoken(summary: CollapsedLiveSummary, r: Ro
     parts.push(r.rollupRunning(summary.running))
   }
 
+  if (summary.unread > 0) {
+    parts.push(r.rollupUnread(summary.unread))
+  }
+
   return parts.join(', ')
 }
 
@@ -62,8 +74,9 @@ export interface PortalCollapsedRollupProps {
 
 export function PortalCollapsedRollup({ align = 'end', className, slotKey, summary }: PortalCollapsedRollupProps) {
   const { t } = useI18n()
+  const glyph = collapsedRollupGlyph(summary)
 
-  if (!summary.dominant) {
+  if (!glyph) {
     return null
   }
 
@@ -74,9 +87,9 @@ export function PortalCollapsedRollup({ align = 'end', className, slotKey, summa
       aria-hidden="true"
       className={cn('portal-collapsed-rollup', className)}
       data-slot="collapsed-live-rollup"
-      data-state={summary.dominant}
+      data-state={glyph}
     >
-      <PortalStatusGlyph state={summary.dominant} />
+      <PortalStatusGlyph state={glyph} />
       <PortalTypeLabel align={align} segments={segments} slotKey={slotKey} />
     </span>
   )

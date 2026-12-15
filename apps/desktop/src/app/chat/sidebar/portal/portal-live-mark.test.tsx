@@ -9,7 +9,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
-import { $connection, $gatewayState, $sessions } from '@/store/session'
+import { $connection, $gatewayState, $sessions, $unreadFinishedSessionIds } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $subagentsBySession } from '@/store/subagents'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -70,6 +70,7 @@ afterEach(() => {
   $portalProjectExpanded.set({})
   $sessions.set([])
   $subagentsBySession.set({})
+  $unreadFinishedSessionIds.set([])
   $fleetRoster.set(null)
   $connection.set(null)
   $gatewayState.set('idle')
@@ -216,6 +217,48 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     expect(expandedHeading.dataset.working).toBeUndefined()
     expect(expandedHeading.querySelector('.arc-border.arc-row')).toBeNull()
     expect(expandedHeading.querySelector('[data-slot="collapsed-live-rollup"]')).toBeNull()
+  })
+
+  it('counts finished unread chats on a collapsed agent card without marking it as working', () => {
+    const done = makeCwdSession('/repo', { connection_id: 'studio', id: 'agent-done', profile: 'default', title: 'Done' })
+    const idle = makeCwdSession('/repo', { connection_id: 'studio', id: 'agent-idle', profile: 'default', title: 'Idle' })
+
+    $sessions.set([done, idle])
+    $unreadFinishedSessionIds.set(['agent-done'])
+
+    const { container } = render(
+      <MemoryRouter>
+        <StableNavigateProvider>
+          <RootTooltipProvider>
+            <Groups
+              agents={{
+                agents: [STUDIO_AGENT],
+                owner: 'studio',
+                sessionsByAgent: new Map([[agentKey(STUDIO_AGENT), [done, idle]]])
+              }}
+              allSessions={[done, idle]}
+              expanded={{ [agentKey(STUDIO_AGENT)]: false }}
+              onNewAgent={noop}
+              onOpenAgent={noop}
+              onResumeSession={noop}
+              onToggle={noop}
+              pending={null}
+              query=""
+              renderSessions={() => null}
+              scrollRef={{ current: null }}
+            />
+          </RootTooltipProvider>
+        </StableNavigateProvider>
+      </MemoryRouter>
+    )
+
+    const heading = container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
+    const rollup = heading.querySelector<HTMLElement>('[data-slot="collapsed-live-rollup"]')!
+
+    expect(heading.dataset.working).toBeUndefined()
+    expect(rollup.dataset.state).toBe('unread')
+    expect(rollup.textContent).toBe('1 unread')
+    expect(within(heading).getByRole('button', { name: 'Hermes, 1 unread' })).toBeTruthy()
   })
 })
 

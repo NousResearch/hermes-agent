@@ -364,6 +364,7 @@ export const arChrome = {
       rollupNeedsYou: count => `${count} بانتظارك`,
       rollupWorking: count => `${count} قيد العمل`,
       rollupRunning: count => `${count} قيد التشغيل`,
+      rollupUnread: count => `${count} غير مقروءة`,
       finishedUnread: 'اكتملت وفيها جديد',
       hideTabBar: 'إخفاء شريط التبويبات',
       openInNewTab: 'فتح في تبويب جديد',

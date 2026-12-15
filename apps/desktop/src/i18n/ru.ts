@@ -2848,6 +2848,7 @@ export const ruOverrides = {
       rollupNeedsYou: count => `${count} ждёт вас`,
       rollupWorking: count => `${count} работает`,
       rollupRunning: count => `${count} в работе`,
+      rollupUnread: count => `непрочитанных: ${count}`,
       handoffOrigin: platform => `Передано из ${platform}`,
       ownedByProfile: profile => `Профиль: ${profile}`,
       renamed: 'Переименовано',

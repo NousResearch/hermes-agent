@@ -4044,6 +4044,7 @@ export const deOverrides = {
       rollupNeedsYou: count => `${count} braucht dich`,
       rollupWorking: count => `${count} arbeitet`,
       rollupRunning: count => `${count} aktiv`,
+      rollupUnread: count => `${count} ungelesen`,
       handoffOrigin: platform => `Übergeben von ${platform}`,
       ownedByProfile: profile => `Profil: ${profile}`,
       renamed: 'Umbenannt',

@@ -15,7 +15,12 @@ import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { $draftAgentProfile } from './focused-agent'
 import { $activeGatewayProfile } from './profile'
 import { stampSessionPrBranch } from './pull-requests'
-import { clearReviewComments, reconcileReviewComments, type ReviewCommentReader } from './review-comments'
+import {
+  bindReviewCommentsOwner,
+  clearReviewComments,
+  reconcileReviewComments,
+  type ReviewCommentReader
+} from './review-comments'
 import { $reviewTurnBase } from './review-turn-base'
 import {
   $reviewRevisions,
@@ -26,7 +31,14 @@ import {
   setReviewViewed,
   syncReviewViewed
 } from './review-viewed'
-import { $busy, $currentCwd, $selectedStoredSessionId, $sessions, rememberedSessionProfile } from './session'
+import {
+  $busy,
+  $currentCwd,
+  $selectedStoredSessionId,
+  $sessionOwnerHintsVersion,
+  $sessions,
+  rememberedSessionProfile
+} from './session'
 import { $focusedStoredSessionId } from './session-focus'
 import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
@@ -203,6 +215,18 @@ export function nextUnviewedReviewFile(): HermesReviewFile | null {
   return null
 }
 
+// The checkout the file list on screen was read for (null while it is cleared
+// for a load). Viewed marks are pruned only against a completed list of the
+// pane's own checkout: an empty loading list must not erase saved progress.
+let reviewFilesCwd: null | string = null
+
+function setReviewFiles(files: HermesReviewFile[], cwd: null | string): void {
+  reviewFilesCwd = cwd
+  $reviewFiles.set(files)
+}
+
+const loadedFor = (cwd: string): boolean => !$reviewLoading.get() && reviewFilesCwd === cwd
+
 function syncPaneViewed(
   files: HermesReviewFile[],
   ctx: { cwd: string; review: ReviewBridge },
@@ -245,7 +269,15 @@ export const $reviewScopeTarget = atom('main')
  *  while B is focused. An unsaved draft belongs to the agent it will be sent
  *  to (its route or pinned new-chat profile), not the window's agent. */
 export const $reviewOwnerProfile = computed(
-  [$reviewScopeTarget, $selectedStoredSessionId, $sessions, $activeGatewayProfile, $draftAgentProfile],
+  [
+    $reviewScopeTarget,
+    $selectedStoredSessionId,
+    $sessions,
+    $activeGatewayProfile,
+    $draftAgentProfile,
+    // A chat's owner hint can land after it is selected (rememberedSessionProfile reads it).
+    $sessionOwnerHintsVersion
+  ],
   (target, selected, sessions, activeProfile, draftProfile) => {
     const owner = target.startsWith('tile:') ? target.slice('tile:'.length) : selected
 
@@ -325,7 +357,7 @@ export async function refreshReview(): Promise<boolean> {
 
   if (!$reviewOpen.get() || !ctx) {
     if (ownsList()) {
-      $reviewFiles.set([])
+      setReviewFiles([], null)
       $reviewIsRepo.set(Boolean(ctx))
 
       // Critical: clear loading on the no-cwd / not-a-repo path too. It's set
@@ -355,7 +387,7 @@ export async function refreshReview(): Promise<boolean> {
     // .gitignored paths are already dropped upstream by `git status`.
     const files = result.files.filter(file => !isExcludedPath(file.path))
 
-    $reviewFiles.set(files)
+    setReviewFiles(files, cwd)
     void syncPaneViewed(files, ctx, ownsList)
 
     // Drop the selection if the file is gone (staged away, reverted) so the diff
@@ -378,7 +410,7 @@ export async function refreshReview(): Promise<boolean> {
     return true
   } catch {
     if (ownsList()) {
-      $reviewFiles.set([])
+      setReviewFiles([], null)
     }
 
     return ownsList()
@@ -493,7 +525,7 @@ export async function refreshShipInfo(): Promise<void> {
       shipInfoLastCheckedAt = Date.now()
 
       // The PR is now known: viewed marks move to (and are read from) its key.
-      if ($reviewOpen.get() && $reviewViewedKey.get() !== viewedKeysFor(ctx.cwd).key) {
+      if ($reviewOpen.get() && loadedFor(ctx.cwd) && $reviewViewedKey.get() !== viewedKeysFor(ctx.cwd).key) {
         void syncPaneViewed($reviewFiles.get(), ctx, () => repoCwd() === ctx.cwd)
       }
     }
@@ -925,13 +957,21 @@ $reviewDiff.subscribe(diff => {
   }
 })
 
+// Notes and the open draft follow the review they were written in: a new
+// owner (another chat in the main slot, another agent, repo or scope) puts
+// them aside and brings back that owner's own.
+computed(
+  [$reviewScopeTarget, $selectedStoredSessionId, $reviewOwnerProfile, $reviewScope, $reviewScopeCwd, $currentCwd],
+  () => reviewCommentOwner()
+).subscribe(bindReviewCommentsOwner)
+
 // The pane's chat changed agent (a draft switched profile, or was saved under
 // it): its marks move to that agent's key. A read still in flight for the old
 // key is dropped by syncPaneViewed's key check.
 $reviewOwnerProfile.subscribe(() => {
   const ctx = reviewCtx()
 
-  if (ctx && $reviewOpen.get() && $reviewViewedKey.get() !== viewedKeysFor(ctx.cwd).key) {
+  if (ctx && $reviewOpen.get() && loadedFor(ctx.cwd) && $reviewViewedKey.get() !== viewedKeysFor(ctx.cwd).key) {
     void syncPaneViewed($reviewFiles.get(), ctx, () => repoCwd() === ctx.cwd)
   }
 })
@@ -968,7 +1008,7 @@ function onReviewRepoMoved(): void {
 
   if ($reviewOpen.get()) {
     clearReviewSelection()
-    $reviewFiles.set([])
+    setReviewFiles([], null)
     $reviewLoading.set(true)
     scheduleReviewRefresh()
     void refreshShipInfo()

@@ -27,7 +27,7 @@ import {
   dropReviewViewedForProfile,
   migrateReviewViewedForProfile
 } from './review-viewed'
-import { $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import { $currentCwd, $selectedStoredSessionId, $sessions, setSessionOwnerHint } from './session'
 
 vi.mock('@/lib/oneshot', () => ({ requestOneShot: vi.fn() }))
 const checkout = vi.hoisted(() => ({ branch: 'feat/a', pr: null as null | number }))
@@ -289,6 +289,41 @@ describe('viewed marks follow the revision that was read', () => {
     openReview('/repo', 'main')
     await settle()
     expect([...$reviewViewedPaths.get()]).toEqual(['a.ts'])
+    expect(Object.keys($reviewViewedMarks.get()).map(key => key.split('\u001f')[0])).toEqual(['beta'])
+  })
+
+  it("keeps beta's marks across a move to alpha's checkout and back", async () => {
+    $sessions.set([
+      { id: 'A', profile: 'alpha' },
+      { id: 'B', profile: 'beta' }
+    ] as unknown as SessionInfo[])
+    stubRepo({ 'a.ts': { blobs: '1111111..aaaaaaa' } })
+    openReview('/repoB', 'tile:B')
+    await settle()
+    await markViewed('a.ts')
+    expect([...$reviewViewedPaths.get()]).toEqual(['a.ts'])
+
+    // The pane moves to alpha's checkout: its list is cleared while it loads.
+    $reviewScopeCwd.set('/repoA')
+    $reviewScopeTarget.set('tile:A')
+    await settle()
+    $reviewScopeCwd.set('/repoB')
+    $reviewScopeTarget.set('tile:B')
+    await settle()
+
+    expect([...$reviewViewedPaths.get()]).toEqual(['a.ts'])
+  })
+
+  it('moves the marks to the agent a late owner hint names', async () => {
+    stubRepo({ 'a.ts': { blobs: '1111111..aaaaaaa' } })
+    $selectedStoredSessionId.set('H')
+    openReview('/repo', 'main')
+    await settle()
+
+    setSessionOwnerHint('H', { connectionId: 'local', profile: 'beta' })
+    await settle()
+    await markViewed('a.ts')
+
     expect(Object.keys($reviewViewedMarks.get()).map(key => key.split('\u001f')[0])).toEqual(['beta'])
   })
 

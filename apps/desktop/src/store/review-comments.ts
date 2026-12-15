@@ -65,15 +65,43 @@ export function reviewCommentBatch(): ReviewComment[] {
  *  (with the open draft) for a later send. */
 export function removeSentReviewComments(ids: readonly string[]): void {
   const sent = new Set(ids)
-  const rest = $reviewComments.get().filter(comment => !sent.has(comment.id))
 
-  if (rest.length === 0) {
-    clearReviewComments()
+  // The open editor is not one of the sent notes: an unfinished comment stays.
+  $reviewComments.set($reviewComments.get().filter(comment => !sent.has(comment.id)))
+}
+
+// Notes and the open draft belong to one review owner (chat, agent, repo,
+// checkout, scope). When the pane's owner changes, the queue on screen is
+// put aside under its owner and the new owner's own queue (if any) comes
+// back, so a Send or Edit never hands one chat's notes to another.
+const parkedReviewComments = new Map<string, { comments: ReviewComment[]; draft: null | ReviewCommentDraft }>()
+let reviewCommentsOwner: null | string = null
+
+export function bindReviewCommentsOwner(owner: string): void {
+  if (reviewCommentsOwner === owner) {
+    return
+  }
+
+  // First owner seen: the notes on screen are its own.
+  if (reviewCommentsOwner === null) {
+    reviewCommentsOwner = owner
 
     return
   }
 
-  $reviewComments.set(rest)
+  const comments = $reviewComments.get()
+  const draft = $reviewCommentDraft.get()
+
+  if (comments.length > 0 || draft) {
+    parkedReviewComments.set(reviewCommentsOwner, { comments, draft })
+  }
+
+  reviewCommentsOwner = owner
+  const parked = parkedReviewComments.get(owner)
+
+  parkedReviewComments.delete(owner)
+  $reviewComments.set(parked?.comments ?? [])
+  $reviewCommentDraft.set(parked?.draft ?? null)
 }
 
 /** Drop every pending comment AND the open draft: both are anchored to the
@@ -274,4 +302,10 @@ export async function prepareReviewCommentHandoff(
   return batch.length > 0
     ? { ids: batch.map(comment => comment.id), prompt: formatReviewCommentsPrompt(batch), target: reader.target }
     : null
+}
+
+/** Forget every parked queue and the current owner (test isolation). */
+export function resetReviewCommentOwners(): void {
+  parkedReviewComments.clear()
+  reviewCommentsOwner = null
 }

@@ -6,7 +6,12 @@ import { requestComposerInsertAcked, requestComposerSubmit } from '@/app/chat/co
 import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { $reviewFiles, $reviewScopeCwd, $reviewScopeTarget, openReview } from '@/store/review'
-import { $reviewCommentDraft, $reviewComments, type ReviewComment } from '@/store/review-comments'
+import {
+  $reviewCommentDraft,
+  $reviewComments,
+  resetReviewCommentOwners,
+  type ReviewComment
+} from '@/store/review-comments'
 import { $currentCwd, $selectedStoredSessionId } from '@/store/session'
 
 import { ReviewComments } from './review-comments'
@@ -62,6 +67,7 @@ beforeEach(() => {
   $reviewFiles.set([])
   $reviewScopeTarget.set('main')
   $reviewCommentDraft.set(null)
+  resetReviewCommentOwners()
   $reviewComments.set([
     note('a', 'src/math.ts', 2, 'guard NaN'),
     note('b', 'docs/notes.md', 3, 'not yet'),
@@ -152,6 +158,9 @@ describe('sending a chosen subset of review notes', () => {
 
     expect(requestComposerSubmit).not.toHaveBeenCalled()
     expect(requestComposerInsertAcked).not.toHaveBeenCalled()
+    // B's pane shows B's (empty) queue; A's note is back when A is.
+    expect($reviewComments.get()).toEqual([])
+    $selectedStoredSessionId.set('A')
     expect($reviewComments.get().map(comment => comment.id)).toEqual(['a'])
     $selectedStoredSessionId.set(null)
   })
@@ -180,6 +189,56 @@ describe('sending a chosen subset of review notes', () => {
       ['a', false],
       ['c', false]
     ])
+  })
+
+  // Chat A's notes are queued, then the main slot moves to chat B BEFORE
+  // the click: B's pane shows B's (empty) queue, and A's notes come back
+  // when A is selected again.
+  it.each([
+    ['Send comments to Hermes', 'send'],
+    ['Edit in composer instead of sending', 'edit']
+  ])('%s after switching main chat A to B never carries A’s notes; A gets them back', async (label, _kind) => {
+    stubBridge(vi.fn(async () => ''))
+    $currentCwd.set('/repo')
+    $selectedStoredSessionId.set('A')
+    $reviewComments.set([note('a', 'src/math.ts', 2, 'only A')])
+    renderComments()
+
+    $selectedStoredSessionId.set('B')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect($reviewComments.get()).toEqual([])
+    $reviewComments.set([note('b', 'src/util.ts', 1, 'only B')])
+    await waitFor(() => expect(screen.getByRole('button', { name: label })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const sent = [
+      ...vi.mocked(requestComposerSubmit).mock.calls.map(call => call[0]),
+      ...vi.mocked(requestComposerInsertAcked).mock.calls.map(call => call[0])
+    ].join('\n')
+
+    expect(sent).toContain('only B')
+    expect(sent).not.toContain('only A')
+
+    $selectedStoredSessionId.set('A')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect($reviewComments.get().map(comment => comment.body)).toEqual(['only A'])
+    $selectedStoredSessionId.set(null)
+  })
+
+  it('keeps an unfinished comment open after every saved note is sent', async () => {
+    stubBridge(vi.fn(async () => ''))
+    $currentCwd.set('/repo')
+    $reviewComments.set([note('a', 'src/math.ts', 2, 'guard NaN')])
+    $reviewCommentDraft.set({ kind: 'add', line: 4, path: 'src/format.ts', side: 'new', snippet: 'line 4' })
+    renderComments()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send comments to Hermes' }))
+    await waitFor(() => expect(requestComposerSubmit).toHaveBeenCalledTimes(1))
+
+    expect($reviewComments.get()).toEqual([])
+    expect($reviewCommentDraft.get()?.path).toBe('src/format.ts')
   })
 
   it('sends nothing when every checked note was removed during the re-check', async () => {

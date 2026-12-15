@@ -7,7 +7,7 @@ requires_hermes: ">=1.0.4"
 maintainer: medking82
 tier: community
 category: desktop
-description: Preview follow-up prompts, ask for a second opinion and track native delegation in Hermes Desktop.
+description: "Preview follow-up prompts, ask for a second opinion and track native delegation in Hermes Desktop. Disclosure — Optional AI suggestions automatically send a filtered excerpt of each completed reply, and the manual advisor sends the two fields you type, to the Hermes auxiliary model you configure for Toolbox, which may be an external paid provider; the optional delegation guidance adds fixed instructions to your turns and tags completed delegate_task results, and new chats carry a random one-time identifier in the model-facing message."
 image: https://raw.githubusercontent.com/medking82/hermes-toolbox/809ec774cf4e253286e18151b9ebeb8116b81bd6/docs/hero.jpg
 screenshots:
   - https://raw.githubusercontent.com/medking82/hermes-toolbox/809ec774cf4e253286e18151b9ebeb8116b81bd6/docs/strip.png

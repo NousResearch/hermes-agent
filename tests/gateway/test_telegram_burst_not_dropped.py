@@ -11,10 +11,14 @@ from types import SimpleNamespace
 import pytest
 
 from agent.turn_failure_copy import FAILED_TURN_NOTICE
-from gateway.config import Platform
+from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
+from gateway.session_authority import initialize_session_authority
+from plugins.platforms.telegram.adapter import TelegramAdapter
+from tests.waiting import async_wait_until
 
 
 def _event(text: str) -> MessageEvent:
@@ -101,7 +105,10 @@ async def test_two_near_simultaneous_telegram_messages_are_not_dropped(monkeypat
     runner._release.set()
     await asyncio.wait_for(runner._first_holding.wait(), timeout=2)
     # The sibling must leave the claim window (queue, or wrongly start a second turn).
-    await asyncio.sleep(0.05)
+    await async_wait_until(
+        lambda: runner._adapter._pending_messages or len(runner._state["claims"]) == 2,
+        timeout=2, what="the sibling leaving the claim window",
+    )
     runner._state["other_done"].set()
     results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=2)
 
@@ -115,3 +122,61 @@ async def test_two_near_simultaneous_telegram_messages_are_not_dropped(monkeypat
     queued_text = getattr(queued, "text", None) or str(queued)
     assert {answers[0]["final_response"].removeprefix("answered:"), queued_text} == {"alpha", "beta"}
     assert FAILED_TURN_NOTICE not in queued_text
+
+
+@pytest.mark.asyncio
+async def test_queued_turn_that_loses_the_claim_to_a_wake_still_runs(tmp_path, monkeypatch):
+    """A FIFO row's turn and an internal wake both pass the idle check; the wake claims first."""
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111")
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="x"))
+    adapter.gateway_runner, runner.adapters = runner, {Platform.TELEGRAM: adapter}
+    await initialize_session_authority(runner, profile_id="default", instance_id="race")
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id="111", user_id="111", chat_type="dm")
+    gates = {"question": asyncio.Event(), "wake": asyncio.Event()}
+    waiting, turns = [], []
+    blocked, finish_wake = asyncio.Event(), asyncio.Event()
+    dispatch, is_running = runner._hm_dispatch_idle_commands, runner._is_session_running
+
+    async def held_dispatch(event, *args):
+        waiting.append(event.text)
+        await gates[event.text].wait()
+        return await dispatch(event, *args)
+
+    def seen_running(key):
+        running = is_running(key)
+        if running and gates["question"].is_set():
+            blocked.set()
+        return running
+
+    async def turn(event, *_args):
+        turns.append(event.text)
+        if event.text == "wake":
+            await finish_wake.wait()
+        return f"answered:{event.text}"
+
+    async def send(*_args, **_kwargs):
+        return SendResult(success=True, message_id="sent")
+
+    def message(text, **kwargs):
+        return MessageEvent(text=text, message_type=MessageType.TEXT, source=source, message_id=text, **kwargs)
+
+    monkeypatch.setattr(runner, "_hm_dispatch_idle_commands", held_dispatch)
+    monkeypatch.setattr(runner, "_is_session_running", seen_running)
+    monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
+    monkeypatch.setattr(adapter, "send", send)
+    try:
+        user = asyncio.create_task(runner._handle_message(message("question")))
+        await async_wait_until(lambda: waiting, timeout=10, what="the queued turn in the idle window")
+        await adapter.handle_message(message("wake", internal=True))
+        await async_wait_until(lambda: len(waiting) == 2, timeout=10, what="the wake in the idle window")
+        gates["wake"].set()
+        await async_wait_until(lambda: turns, timeout=10, what="the wake claiming the session")
+        gates["question"].set()
+        await asyncio.wait_for(blocked.wait(), timeout=10)
+        finish_wake.set()
+        assert await asyncio.wait_for(user, timeout=10) == "answered:question"
+        assert turns == ["wake", "question"]
+    finally:
+        runner.session_store.close_all_db_handles()

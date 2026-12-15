@@ -34,6 +34,8 @@ const localOnly = () =>
 test('the configured default is an ordinary editable connection', () => {
   const entry = bundledDefaultEntry()
 
+  assert.ok(entry)
+
   assert.equal(entry.id, BUNDLED_DEFAULT_ID)
   assert.equal(entry.url, 'http://10.0.0.5:9119')
   assert.equal(entry.kind, 'remote')

@@ -1,3 +1,4 @@
+// health: allow FILE_LINES -- desktop feature batch (download routing, preview extractor, connection recovery, attachment admission); main.ts is the existing chokepoint, extracting them is a follow-up
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
 import { createDownloadManager, isRehostableDownload } from './download-manager'
@@ -5583,6 +5584,7 @@ function decodedPathIfMissing(resolvedPath) {
   return decoded !== resolvedPath ? decoded : null
 }
 
+// health: allow CC -- adds the save-dialog download and original-open branches to the existing target resolver
 async function previewFileTarget(rawTarget, baseDir) {
   const raw = String(rawTarget || '').trim()
   const base = baseDir ? path.resolve(expandUserPath(baseDir)) : resolveHermesCwd()
@@ -9647,6 +9649,7 @@ function persistSshConnectionToken(profile, source, token, registryConnectionId 
 //   3. global remote (connection.json `mode: 'remote'`)
 // A null/empty profile resolves the env/global remote, so legacy callers and
 // the connection test (which pass no profile) are unchanged.
+// health: allow CC -- adds the registry-primary remote candidate branch (the pool reasons are in the inline comments)
 async function resolveRemoteBackend(
   profile,
   options: { forceRegistryPrimary?: boolean; poolKey?: string; primary?: boolean } = {}
@@ -14596,6 +14599,7 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
 
   return withoutInteractiveOauthLogin(() =>
     Promise.all(
+      // health: allow CC -- per-connection agent source enumeration walks local, ssh and remote shapes
       rosterConnections.map(async connection => {
         let sourceFailureDetail = ''
 

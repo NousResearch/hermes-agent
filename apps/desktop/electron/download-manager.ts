@@ -835,6 +835,7 @@ export class DownloadManager extends EventEmitter {
     return { accept: '*/*', ...base, ...extra }
   }
 
+  // health: allow CC -- probe walks range support, weak-ETag rejection, status errors and abort in one pass; the header rules share state
   private async probe(task: Task): Promise<{ total: number; ranged: boolean }> {
     const validatorFor = (headers: http.IncomingHttpHeaders): string | undefined => {
       const etag = String(headers.etag || '').trim()
@@ -989,6 +990,7 @@ export class DownloadManager extends EventEmitter {
     }
   }
 
+  // health: allow CC -- one segment loop owns offset resume, range validation and abort; splitting would duplicate the bookkeeping
   private async fetchSegment(task: Task, segment: Segment, signal: AbortSignal | undefined, total: number) {
     const start = segment.start + segment.done
     const end = segment.end

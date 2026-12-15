@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- billing identity: the extra lines are the custom-entry billing_provider handoff and its assignment; this orchestrator sits just under the main-line cap
 """Implementation of :meth:`AIAgent.__init__` as ``init_agent(agent, ...)``.
 
 ``init_agent`` is a thin, ordered orchestrator over ``_init_*`` / ``_build_*`` phase

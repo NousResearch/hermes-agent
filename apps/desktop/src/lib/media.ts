@@ -551,6 +551,7 @@ export interface GatewayFileOrigin {
 // the Webapp uses the browser's download manager. Neither path loads the file
 // through the capped data-URL preview endpoint. Every renderer gateway-file save
 // resolves its backend here.
+// health: allow CC -- now chooses between gateway card saves and the existing URL/local branches
 export async function downloadGatewayMediaFile(
   path: string,
   origin: GatewayFileOrigin = {}

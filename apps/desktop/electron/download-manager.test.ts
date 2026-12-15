@@ -76,6 +76,7 @@ async function sendBody(res: http.ServerResponse, buffer: Uint8Array) {
 }
 
 beforeAll(async () => {
+  // health: allow CC -- test HTTP fixture: one handler serves HEAD, range, redirect, auth and slow-body cases
   server = http.createServer(async (req: http.IncomingMessage, res: http.ServerResponse) => {
     if (req.headers['x-test-grant']) {
       grantedRequests += 1
@@ -240,7 +241,7 @@ async function unusedPort(): Promise<number> {
 async function waitFor(
   manager: DownloadManager,
   id: string,
-  predicate: (progress: ReturnType<DownloadManager['get']>) => boolean,
+  predicate: (progress: NonNullable<ReturnType<DownloadManager['get']>>) => boolean,
   timeoutMs = 20_000
 ) {
   const deadline = Date.now() + timeoutMs
@@ -372,7 +373,7 @@ describe('DownloadManager', () => {
 
     // Pause as soon as bytes land, so a real prefix is on disk.
     await waitFor(manager, started.id, progress => progress.receivedBytes > 512 * 1024)
-    manager.pause(started.id)
+    await manager.pause(started.id)
     const paused = await waitFor(manager, started.id, progress => progress.status === 'paused')
 
     expect(paused.receivedBytes).toBeGreaterThan(0)
@@ -400,7 +401,7 @@ describe('DownloadManager', () => {
 
     await waitFor(manager, started.id, progress => progress.receivedBytes > 256 * 1024)
     const target = manager.get(started.id)!.savePath
-    manager.cancel(started.id)
+    await manager.cancel(started.id)
     await waitFor(manager, started.id, progress => progress.status === 'canceled')
 
     expect(fs.existsSync(target)).toBe(false)

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- desktop attachment admission: accepts this install's own desktop session sources through the API door; module is already over target and the gate is minimal
 """Base platform adapter interface; every platform adapter inherits from BasePlatformAdapter."""
 
 import asyncio

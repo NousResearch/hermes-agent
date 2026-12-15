@@ -1,3 +1,4 @@
+// health: allow FILE_LINES -- preview surface: document extraction fallback and original-open were added to the existing preview component
 import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
@@ -887,6 +888,7 @@ function useInPlaceRenameReset(
   }, [filePath, reloadKey])
 }
 
+// health: allow CC FUNC_LINES -- preview surface: document extraction and original-open joined the existing preview component (over target on main)
 export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered, reloadKey, sessionId, target }: {
   autoReloadKey?: number
   onClose?: () => void
@@ -1010,6 +1012,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   useEffect(() => {
     let active = true
 
+    // health: allow CC -- load effect branches by preview kind (document extraction, text read, binary refusal)
     async function load() {
       if (blockedByTarget) {
         setState({ loading: false })

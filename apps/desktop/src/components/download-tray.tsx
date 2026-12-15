@@ -67,6 +67,7 @@ export function DownloadTray() {
   )
 }
 
+// health: allow CC -- one row renders the active/paused/failed/completed states and its actions; the states are mutually exclusive
 function DownloadRow({ row }: { row: ReturnType<typeof $downloads.get>[number] }) {
   const { t } = useI18n()
   const ratio = row.totalBytes > 0 ? Math.min(1, row.receivedBytes / row.totalBytes) : 0

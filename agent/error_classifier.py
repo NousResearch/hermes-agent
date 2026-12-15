@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- classifier table entry for the non-routable custom-provider billing error (5 lines over the 2000 cap)
 """API error classification for smart failover and recovery.
 
 A priority-ordered pipeline maps an API exception to a ``ClassifiedError``

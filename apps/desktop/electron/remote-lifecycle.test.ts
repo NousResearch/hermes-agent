@@ -1,3 +1,4 @@
+// health: allow FILE_LINES -- remote lifecycle suite: added coverage for registry primary remote candidates; test file already over both targets on main
 import assert from 'node:assert/strict'
 import { exec as execCallback, spawn } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'

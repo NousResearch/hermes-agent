@@ -7,7 +7,7 @@ the missing managed checkout (``<home>/hermes-agent``); any other link or wrappe
 touches services, PATH, the registry, or a launcher that still works.
 
 A stale launcher is removed only when the bundled CLI that replaces it is proven available:
-- Windows: this package's own app execution alias (never a versioned package folder);
+- Windows: the same command on PATH must resolve to this package's app execution alias;
 - macOS/Linux: the running payload's own executable launcher. The stale launcher is swapped for a
   link to it in one atomic rename, so the command never goes missing and a failed swap leaves the
   stale launcher in place as retry evidence.
@@ -46,9 +46,11 @@ def bundled_cli_unavailable_reason(platform: str, shim: Path) -> str | None:
     name = shim.name
     stem = name[: -len(shim.suffix)] if platform == "win32" and shim.suffix else name
     if platform == "win32":
+        from hermes_cli._launchers import _new_console_environment
         from hermes_cli.gateway_windows_store import _alias_name
         from hermes_platform.resolver.windows_package import (
             alias_present,
+            alias_replaces_command,
             app_execution_alias,
             package_full_name,
         )
@@ -57,15 +59,21 @@ def bundled_cli_unavailable_reason(platform: str, shim: Path) -> str | None:
         if not full_name:
             return "this Python does not run from an installed Hermes package, so no bundled CLI alias can be proven"
         try:
+            # Desktop may have inherited a different PATH than a newly opened terminal.
+            console = _new_console_environment()
             alias_name = _alias_name()
         except (ImportError, AttributeError, RuntimeError, ValueError, OSError) as exc:
-            return f"could not resolve this package's CLI alias name: {exc}"
+            return f"could not resolve this package's CLI alias for a new console: {exc}"
+        if not console:
+            return "could not determine the environment of a new Windows console"
         # The package declares one alias per payload launcher; the main CLI may carry a channel name.
-        alias = app_execution_alias(alias_name if stem.lower() == "hermes" else stem, full_name, os.environ)
+        alias = app_execution_alias(alias_name if stem.lower() == "hermes" else stem, full_name, console)
         if not alias:
             return "LOCALAPPDATA is not set, so this package's CLI alias cannot be located"
         if not alias_present(alias):
             return f"this package's CLI alias {alias} is off or missing, so nothing would replace {name}"
+        if not alias_replaces_command(str(shim), alias, console):
+            return f"cannot verify that {stem} on PATH would start this package after removing {name}"
         return None
 
     from hermes_cli._startup_fast import project_root_str

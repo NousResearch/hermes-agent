@@ -75,7 +75,31 @@ export function removeSentReviewComments(ids: readonly string[]): void {
 // changes, the queue on screen is put aside under its owner and the new
 // owner's own queue (if any) comes back, so a Send or Edit never hands one
 // chat's notes or words to another. `carry` keeps the queue on screen for
-// the same conversation under its new key (an unsaved chat's first save).
+// the same conversation under its new identity (an unsaved chat's first save).
+
+/** Which review a queue of notes belongs to. */
+export interface ReviewCommentOwner {
+  /** Composer target of the pane: 'main' or 'tile:<stored id>'. */
+  target: string
+  /** Stored id of the owning chat; '' while the main chat is an unsaved draft. */
+  chatId: string
+  /** The owning chat's agent (profile). */
+  profile: string
+  cwd: string
+  /** Checked-out branch: a branch switch is a new review. */
+  branch: string
+  scope: string
+}
+
+/** Map key for an owner (parked queues, in-flight read checks). */
+function ownerKey(owner: ReviewCommentOwner): string {
+  return JSON.stringify([owner.target, owner.chatId, owner.profile, owner.cwd, owner.branch, owner.scope])
+}
+
+export function sameReviewCommentOwner(a: ReviewCommentOwner, b: ReviewCommentOwner): boolean {
+  return ownerKey(a) === ownerKey(b)
+}
+
 interface ParkedReviewComments {
   comments: ReviewComment[]
   draft: null | ReviewCommentDraft
@@ -83,17 +107,50 @@ interface ParkedReviewComments {
 }
 
 const parkedReviewComments = new Map<string, ParkedReviewComments>()
-let reviewCommentsOwner: null | string = null
+let reviewCommentsOwner: null | ReviewCommentOwner = null
+// Stored id announced for the unsaved main chat being saved
+// (adoptDraftReviewComments); spent once that unsaved chat is left.
+let adoptingChatId: null | string = null
 
-export function bindReviewCommentsOwner(owner: string, carry = false): void {
-  if (reviewCommentsOwner === owner) {
+/** The new chat `stored` is the unsaved main draft, now saved: its queue
+ *  stays on screen when the pane's owner becomes that stored chat. */
+export function adoptDraftReviewComments(stored: string): void {
+  adoptingChatId = stored
+}
+
+// The unsaved main chat gained its announced stored id, nothing else about
+// the review changed (the agent may be settled by the save itself).
+function isFirstSave(prev: ReviewCommentOwner, next: ReviewCommentOwner): boolean {
+  return (
+    adoptingChatId !== null &&
+    prev.target === 'main' &&
+    next.target === 'main' &&
+    prev.chatId === '' &&
+    next.chatId === adoptingChatId &&
+    prev.cwd === next.cwd &&
+    prev.branch === next.branch &&
+    prev.scope === next.scope
+  )
+}
+
+export function bindReviewCommentsOwner(owner: ReviewCommentOwner): void {
+  const prev = reviewCommentsOwner
+
+  if (prev && sameReviewCommentOwner(prev, owner)) {
     return
   }
 
-  // First owner seen: the notes on screen are its own.
-  if (reviewCommentsOwner === null || carry) {
-    reviewCommentsOwner = owner
+  const carry = prev !== null && isFirstSave(prev, owner)
 
+  // The announcement is spent once the unsaved chat is left, saved or not.
+  if (prev?.chatId === '' && owner.chatId !== '') {
+    adoptingChatId = null
+  }
+
+  reviewCommentsOwner = owner
+
+  // First owner seen: the notes on screen are its own.
+  if (prev === null || carry) {
     return
   }
 
@@ -102,13 +159,13 @@ export function bindReviewCommentsOwner(owner: string, carry = false): void {
   const text = $reviewCommentDraftText.get()
 
   if (comments.length > 0 || draft) {
-    parkedReviewComments.set(reviewCommentsOwner, { comments, draft, text })
+    parkedReviewComments.set(ownerKey(prev), { comments, draft, text })
   }
 
-  reviewCommentsOwner = owner
-  const parked = parkedReviewComments.get(owner)
+  const key = ownerKey(owner)
+  const parked = parkedReviewComments.get(key)
 
-  parkedReviewComments.delete(owner)
+  parkedReviewComments.delete(key)
   $reviewComments.set(parked?.comments ?? [])
   $reviewCommentDraft.set(parked?.draft ?? null)
   $reviewCommentDraftText.set(parked?.draft ? parked.text : '')
@@ -243,7 +300,7 @@ export function reconcileReviewComments(path: string, diff: string): void {
 /** How the review store reads files for a re-check (`reviewCommentReader`). */
 export interface ReviewCommentReader {
   /** Identity of the review on screen: chat, repo, checkout, diff scope. */
-  owner: () => string
+  owner: () => ReviewCommentOwner
   /** The current diff of `path` ('' = it no longer differs), null when unreadable. */
   read: (path: string) => Promise<null | string>
   /** Composer target of the chat the review belongs to. */
@@ -274,7 +331,7 @@ export async function verifyReviewComments(reader: ReviewCommentReader): Promise
 
       if (diff === null) {
         unreadable.push(path)
-      } else if (reader.owner() === owner) {
+      } else if (sameReviewCommentOwner(reader.owner(), owner)) {
         reconcileReviewComments(path, diff)
       }
     })
@@ -314,7 +371,7 @@ export async function prepareReviewCommentHandoff(
 
   const unreadable = await verifyReviewComments(reader)
 
-  const batch = reader.owner() === owner ? $reviewComments.get().filter(comment => ids.has(comment.id)) : []
+  const batch = sameReviewCommentOwner(reader.owner(), owner) ? $reviewComments.get().filter(comment => ids.has(comment.id)) : []
   const blocked = unreadable.filter(path => batch.some(comment => comment.anchor && comment.path === path))
 
   if (blocked.length > 0) {
@@ -330,4 +387,5 @@ export async function prepareReviewCommentHandoff(
 export function resetReviewCommentOwners(): void {
   parkedReviewComments.clear()
   reviewCommentsOwner = null
+  adoptingChatId = null
 }

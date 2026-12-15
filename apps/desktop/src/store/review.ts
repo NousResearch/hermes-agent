@@ -19,6 +19,7 @@ import {
   bindReviewCommentsOwner,
   clearReviewComments,
   reconcileReviewComments,
+  type ReviewCommentOwner,
   type ReviewCommentReader
 } from './review-comments'
 import { $reviewTurnBase } from './review-turn-base'
@@ -122,13 +123,19 @@ export const $reviewDiffLoading = atom(false)
 
 /** Which review a comment hand-off belongs to: the pane's chat, repo,
  *  checkout and diff scope. */
-function reviewCommentOwner(): string {
+function reviewCommentOwner(): ReviewCommentOwner {
   const cwd = repoCwd() ?? ''
-  const branch = cwd ? (repoStatusForCwd(cwd).get()?.branch ?? '') : ''
 
   // The 'main' target is whichever chat is in the main slot: the chat id
   // (and, for a draft, its agent) tells two main chats in one checkout apart.
-  return [$reviewScopeTarget.get(), reviewOwnerChatId() ?? '', $reviewOwnerProfile.get(), cwd, branch, $reviewScope.get()].join('\0')
+  return {
+    target: $reviewScopeTarget.get(),
+    chatId: reviewOwnerChatId() ?? '',
+    profile: $reviewOwnerProfile.get(),
+    cwd,
+    branch: cwd ? (repoStatusForCwd(cwd).get()?.branch ?? '') : '',
+    scope: $reviewScope.get()
+  }
 }
 
 /** How the comment store re-reads a noted file: from the pane's repo and
@@ -959,30 +966,8 @@ $reviewDiff.subscribe(diff => {
 
 // Notes and the open draft follow the review they were written in: a new
 // owner (another chat in the main slot, another agent, repo, branch or
-// scope) puts them aside and brings back that owner's own.
-// An unsaved main chat that is being saved (adoptDraftReviewComments) is the
-// same conversation under its stored id: its queue stays on screen.
-let adoptingChatId: null | string = null
-let lastCommentsOwner: null | string[] = null
-
-/** The new chat `stored` is the unsaved main draft, now saved. */
-export function adoptDraftReviewComments(stored: string): void {
-  adoptingChatId = stored
-}
-
-// Owner key fields: target, chat, agent, cwd, branch, scope (reviewCommentOwner).
-function isFirstSave(prev: null | string[], next: string[]): boolean {
-  return (
-    !!adoptingChatId &&
-    !!prev &&
-    prev[0] === 'main' &&
-    next[0] === 'main' &&
-    prev[1] === '' &&
-    next[1] === adoptingChatId &&
-    [3, 4, 5].every(field => prev[field] === next[field])
-  )
-}
-
+// scope) puts them aside and brings back that owner's own
+// (review-comments.ts::bindReviewCommentsOwner).
 computed(
   [
     $reviewScopeTarget,
@@ -995,19 +980,7 @@ computed(
     $repoStatusByCwd
   ],
   () => reviewCommentOwner()
-).subscribe(owner => {
-  const next = owner.split('\0')
-  const prev = lastCommentsOwner
-  const carry = isFirstSave(prev, next)
-
-  // The announcement is spent once the unsaved chat is left, saved or not.
-  if (prev?.[1] === '' && next[1] !== '') {
-    adoptingChatId = null
-  }
-
-  lastCommentsOwner = next
-  bindReviewCommentsOwner(owner, carry)
-})
+).subscribe(bindReviewCommentsOwner)
 
 // The pane's chat changed agent (a draft switched profile, or was saved under
 // it): its marks move to that agent's key. A read still in flight for the old

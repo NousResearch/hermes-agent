@@ -1,7 +1,7 @@
 import { adoptDraftToolPanel } from '@/app/redesign/chat-tool-panel'
 import { announceNewSessionDraftKey } from '@/store/composer'
 import { adoptDraftPreviewTabs } from '@/store/preview'
-import { adoptDraftReviewComments } from '@/store/review'
+import { adoptDraftReviewComments } from '@/store/review-comments'
 
 /** A new chat takes over what its pre-session draft gathered, once the create returns its stored id. */
 export function adoptNewSessionDraft(stored: string): void {

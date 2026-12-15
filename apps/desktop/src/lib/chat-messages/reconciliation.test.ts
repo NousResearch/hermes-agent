@@ -712,3 +712,15 @@ it('pairs the newest eligible reply across id, text and reused tool ids after a 
   expect(merged.map(message => message.completedAt)).toEqual([1, 2, 3, 4, undefined])
   expect(merged[4]).toBe(refreshed[4])
 })
+
+it('reuses each local timing at most once when parts are reordered or repeated', () => {
+  const held = row('answer', 'assistant', '', {
+    parts: [textPart('opening', 1), textPart('x   y', 2), textPart('late', 3), textPart('x y', 4)]
+  })
+  const refreshed = row('answer', 'assistant', '', {
+    parts: ['opening', 'late', 'x y', 'x y', 'x y'].map(text => textPart(text, 5))
+  })
+  const merged = reconcileLocalAssistantTimeline([refreshed], [held])
+
+  expect(merged[0].parts.map(part => part.timestamp)).toEqual([1, 3, 2, 4, 5])
+})

@@ -262,6 +262,40 @@ const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
   return false
 }
 
+// Match the first unused part of each kind and value. The common aligned
+// prefix needs no index. Stack the remainder in reverse order on divergence,
+// so repeated reasoning, text and tool ids retain their original order.
+function indexTimelineParts(parts: ChatMessagePart[], start: number) {
+  const byType = {
+    'tool-call': new Map<string, ChatMessagePart[]>(),
+    reasoning: new Map<string, ChatMessagePart[]>(),
+    text: new Map<string, ChatMessagePart[]>()
+  }
+
+  function bucket(part: ChatMessagePart) {
+    if (part.type !== 'tool-call' && part.type !== 'text' && part.type !== 'reasoning') {
+      return undefined
+    }
+
+    const index = byType[part.type]
+    const key = part.type === 'tool-call' ? part.toolCallId : normalizedPartText(part)
+    let matches = index.get(key)
+
+    if (!matches) {
+      matches = []
+      index.set(key, matches)
+    }
+
+    return matches
+  }
+
+  for (let i = parts.length - 1; i >= start; i -= 1) {
+    bucket(parts[i])?.push(parts[i])
+  }
+
+  return (part: ChatMessagePart) => bucket(part)?.pop()
+}
+
 // A refresh can bring several pages of new replies. None advances the local
 // cursor, so scanning the local transcript again for each one is quadratic.
 // Index on the first mismatch only. Each list is ordered oldest to newest,
@@ -383,23 +417,27 @@ export function reconcileLocalAssistantTimeline(
       return memo
     }
 
-    const unusedLocalParts = new Set(local.parts.map((_, index) => index))
+    let takePart: ReturnType<typeof indexTimelineParts> | undefined
     let parts: ChatMessagePart[] | null = null
     let sameOccurrence: boolean | undefined
 
     for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
       const part = message.parts[partIndex]
 
-      const localIndex = local.parts.findIndex(
-        (candidate, index) => unusedLocalParts.has(index) && timelinePartMatch(part, candidate)
-      )
+      const aligned = local.parts[partIndex]
+      let localPart = aligned
 
-      if (localIndex === -1) {
-        continue
+      if (takePart || !aligned || !timelinePartMatch(part, aligned)) {
+        takePart ??= indexTimelineParts(local.parts, partIndex)
+        const match = takePart(part)
+
+        if (!match) {
+          continue
+        }
+
+        localPart = match
       }
 
-      unusedLocalParts.delete(localIndex)
-      const localPart = local.parts[localIndex]
       const completedAt = latestBoundary(part.completedAt, localPart.completedAt)
       const timestamp = earliestBoundary(part.timestamp, localPart.timestamp)
       // A background REST refresh sends 2 KB previews for long tool outputs;

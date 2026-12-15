@@ -60,20 +60,24 @@ describe('local-only gateway actions refuse a remote endpoint', () => {
     // attached that is a gone owner, never the local control socket.
     const descriptor = { baseUrl: remote.api_origin, gatewayEndpoint: remote }
 
-    await expect(nativeGatewayHttpHeaders(descriptor, `${remote.api_origin}/api/config`)).rejects.toThrow('Gateway ticket channel is closed')
+    await expect(nativeGatewayHttpHeaders(descriptor, `${remote.api_origin}/api/config`)).rejects.toThrow(
+      'Gateway ticket channel is closed'
+    )
   })
 
   test('a local dial never mints locally for a remote descriptor', async () => {
     const mint = vi.fn(async () => 'ticket')
 
-    await expect(localGatewayDial({
-      ensure: async () => ({ baseUrl: remote.api_origin, gatewayEndpoint: remote }),
-      forget: () => undefined,
-      launchHome: '/home/me/.hermes',
-      mint,
-      prepare: (_origin, ticket) => ticket,
-      profile: ''
-    })).rejects.toThrow('Gateway ticket channel is closed')
+    await expect(
+      localGatewayDial({
+        ensure: async () => ({ baseUrl: remote.api_origin, gatewayEndpoint: remote }),
+        forget: () => undefined,
+        launchHome: '/home/me/.hermes',
+        mint,
+        prepare: (_origin, ticket) => ticket,
+        profile: ''
+      })
+    ).rejects.toThrow('Gateway ticket channel is closed')
     expect(mint).not.toHaveBeenCalled()
   })
 

@@ -32,8 +32,7 @@ Pick the format, then read its reference with `skill_view` before working:
 
 Deeper notes: `references/revisions-and-comments.md` (Word review markup),
 `references/restructuring.md` (Excel reference shifting) and
-`references/research-handoff.md` (cited report → Word/PDF, and one fact
-table → brief, workbook and deck that agree).
+`references/research-handoff.md` (cited report → Word/PDF).
 
 - Not for `.doc`/`.ppt`/`.xls`: convert first with
   `soffice --headless --convert-to docx|pptx|xlsx old-file` when LibreOffice is installed.
@@ -110,7 +109,6 @@ the skill directory. Author JSON specs with `write_file`; read results with
 | Fill a template | `docx_template.py` | `pptx_from_template.py` | — |
 | Review / check | `docx_revisions.py`, `docx_comments.py`, `docx_validate.py` | `pptx_render.py` (slide PNGs) | `xlsx_recalc.py`, `xlsx_to_csv.py` |
 | Cited report → md/docx/pdf | `report_export.py` | — | — |
-| One fact table → all three | `handoff_pack.py build/check` | same | same |
 
 The per-format reference has the full flag table.
 
@@ -149,10 +147,6 @@ writing anything, and reopens each file to check its link targets:
 ```bash
 "$PY" scripts/report_export.py report.md --out-dir out/ --formats md,docx,pdf
 ```
-
-When one research prompt must yield a brief, a spreadsheet and a deck, put
-the figures in one fact table and build all three with `handoff_pack.py`;
-`references/research-handoff.md` has the recipe.
 
 ## Pitfalls
 

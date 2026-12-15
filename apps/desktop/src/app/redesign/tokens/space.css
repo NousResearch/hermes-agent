@@ -14,7 +14,7 @@
   /* The global rail ("Prod - Desktop" rail 16292:15233): no brand badge (its layer is hidden in every
      row), the destinations from 77px down and 15px apart, the developer rail's own start and rhythm
      (Figma draws 90 and 20; two rails of the same buttons then never share a row), clear of the
-     macOS traffic lights, which sit in the 60px band above; 44px buttons (a generous target around
+     macOS traffic lights, which sit in the 34px band above; 44px buttons (a generous target around
      the rail's 24px glyphs), the foot's 40px off the window floor. The band and the developer rail
      keep the 20px chrome glyph; only the global rail's destinations grew (DESIGN.md › Rail). */
   /* The global rail's destinations start clear of the macOS traffic lights, which the native window

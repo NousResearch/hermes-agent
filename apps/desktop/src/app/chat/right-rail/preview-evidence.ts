@@ -1,0 +1,277 @@
+/**
+ * PREVIEW EVIDENCE RECORDER — a plain, local walkthrough of the selected
+ * Browser tab for review: still frames on a fixed cadence, the step markers the
+ * user adds, and the source revision the tab was tested against.
+ *
+ * Privacy rules this module owns (the panel only renders them):
+ * - Explicit and bounded: nothing records until the user starts it, and every
+ *   recording stops itself at a frame, duration or byte cap.
+ * - Account entry pauses capture and fails closed. Before AND after every
+ *   frame the guest page is inspected; a visible password / one-time-code /
+ *   card field, a frame the page cannot see into, a changed page address, or
+ *   an inspection that does not answer cleanly all drop the frame.
+ * - Local only. Frames live in this window's memory; nothing here uploads,
+ *   attaches or writes them anywhere.
+ * - Cancel discards everything, including a capture still in flight.
+ */
+
+export const EVIDENCE_LIMITS = {
+  intervalMs: 1_000,
+  maxBytes: 48 * 1024 * 1024,
+  maxDurationMs: 120_000,
+  maxFrames: 120,
+  maxStepLabel: 140,
+  maxSteps: 50
+} as const
+
+export type EvidenceLimits = { [K in keyof typeof EVIDENCE_LIMITS]: number }
+
+export type EvidenceStatus = 'discarded' | 'idle' | 'paused' | 'recording' | 'stopped'
+
+export type EvidenceEndReason = 'guest-gone' | 'limit-bytes' | 'limit-duration' | 'limit-frames' | 'stopped'
+
+export interface EvidenceFrame {
+  at: number
+  dataUrl: string
+  url: string
+}
+
+export interface EvidenceStep {
+  at: number
+  /** Index of the next frame at the time of marking (the step's first frame). */
+  frame: number
+  label: string
+}
+
+export interface EvidenceSnapshot {
+  bytes: number
+  endReason: EvidenceEndReason | null
+  endedAt: number | null
+  frames: readonly EvidenceFrame[]
+  /** Frames withheld because the page showed account entry or could not be checked. */
+  heldBack: number
+  revision: null | string
+  startedAt: number | null
+  status: EvidenceStatus
+  steps: readonly EvidenceStep[]
+}
+
+/** What the recorder needs from the selected Browser tab's guest. */
+export interface EvidenceGuest {
+  /** PNG data URL of the visible page. */
+  capture: () => Promise<string>
+  /** Runs `EVIDENCE_ACCOUNT_ENTRY_PROBE` in the page; resolves its value. */
+  inspect: (code: string) => Promise<unknown>
+  /** The page address right now ('' when unknown). */
+  url: () => string
+}
+
+/**
+ * Guest-side check, built by concatenation (no template literal) so it stays
+ * a constant string. Reports whether any visible field asks for account
+ * secrets, and how many visible frames the page itself cannot inspect.
+ */
+export const EVIDENCE_ACCOUNT_ENTRY_PROBE =
+  '(() => {' +
+  'const visible = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);' +
+  ' return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" };' +
+  'const sensitive = Array.from(document.querySelectorAll(' +
+  '\'input[type="password" i], input[autocomplete~="current-password" i], input[autocomplete~="new-password" i],' +
+  ' input[autocomplete~="one-time-code" i], input[autocomplete^="cc-" i], input[autocomplete~="cc-number" i]\'' +
+  ')).some(visible);' +
+  'let opaqueFrames = 0;' +
+  'for (const frame of Array.from(document.querySelectorAll("iframe, frame, embed, object"))) {' +
+  ' if (!visible(frame)) continue;' +
+  ' try { const doc = frame.contentDocument; if (!doc) { opaqueFrames++; continue }' +
+  '  if (doc.querySelector(\'input[type="password" i], input[autocomplete~="one-time-code" i]\')) return { sensitive: true, opaqueFrames };' +
+  ' } catch { opaqueFrames++ } }' +
+  'return { sensitive, opaqueFrames, url: location.href };' +
+  '})()'
+
+/** True only for a clean answer: no account fields, no opaque frames, same page. */
+export function accountEntryClear(result: unknown, expectedUrl: string): boolean {
+  if (!result || typeof result !== 'object') {
+    return false
+  }
+
+  const probe = result as { opaqueFrames?: unknown; sensitive?: unknown; url?: unknown }
+
+  return (
+    probe.sensitive === false && probe.opaqueFrames === 0 && typeof probe.url === 'string' && probe.url === expectedUrl
+  )
+}
+
+export interface EvidenceRecorder {
+  cancel: () => void
+  mark: (label: string) => boolean
+  snapshot: () => EvidenceSnapshot
+  start: (revision: null | string) => void
+  stop: (reason?: EvidenceEndReason) => void
+  /** Take at most one frame; overlapping calls are ignored. */
+  tick: () => Promise<void>
+}
+
+export function createEvidenceRecorder(options: {
+  guest: EvidenceGuest
+  limits?: Partial<EvidenceLimits>
+  now?: () => number
+  onChange?: (snapshot: EvidenceSnapshot) => void
+}): EvidenceRecorder {
+  const limits = { ...EVIDENCE_LIMITS, ...options.limits }
+  const now = options.now ?? Date.now
+  let frames: EvidenceFrame[] = []
+  let steps: EvidenceStep[] = []
+  let bytes = 0
+  let heldBack = 0
+  let status: EvidenceStatus = 'idle'
+  let revision: null | string = null
+  let startedAt: null | number = null
+  let endedAt: null | number = null
+  let endReason: EvidenceEndReason | null = null
+  // Bumped by start/stop/cancel so a capture that resolves later is dropped.
+  let generation = 0
+  let inFlight = false
+
+  const snapshot = (): EvidenceSnapshot => ({
+    bytes,
+    endReason,
+    endedAt,
+    frames,
+    heldBack,
+    revision,
+    startedAt,
+    status,
+    steps
+  })
+
+  const changed = () => options.onChange?.(snapshot())
+  const live = () => status === 'recording' || status === 'paused'
+
+  const stop = (reason: EvidenceEndReason = 'stopped') => {
+    if (!live()) {
+      return
+    }
+
+    generation++
+    status = 'stopped'
+    endedAt = now()
+    endReason = reason
+    changed()
+  }
+
+  const clearForAccountEntry = async (url: string): Promise<boolean> => {
+    try {
+      return accountEntryClear(await options.guest.inspect(EVIDENCE_ACCOUNT_ENTRY_PROBE), url)
+    } catch {
+      return false
+    }
+  }
+
+  const tick = async () => {
+    if (!live() || inFlight) {
+      return
+    }
+
+    if (startedAt !== null && now() - startedAt >= limits.maxDurationMs) {
+      return stop('limit-duration')
+    }
+
+    const ticket = generation
+    const url = options.guest.url()
+    inFlight = true
+
+    try {
+      let dataUrl: null | string = null
+
+      if (url && (await clearForAccountEntry(url)) && ticket === generation) {
+        try {
+          dataUrl = await options.guest.capture()
+        } catch {
+          if (ticket === generation) {
+            return stop('guest-gone')
+          }
+        }
+
+        // The page could have shown a sign-in form while the bitmap was taken.
+        if (dataUrl && (ticket !== generation || options.guest.url() !== url || !(await clearForAccountEntry(url)))) {
+          dataUrl = null
+        }
+      }
+
+      if (ticket !== generation) {
+        return
+      }
+
+      if (!dataUrl) {
+        heldBack++
+        status = 'paused'
+
+        return changed()
+      }
+
+      if (bytes + dataUrl.length > limits.maxBytes) {
+        return stop('limit-bytes')
+      }
+
+      frames = [...frames, { at: now(), dataUrl, url }]
+      bytes += dataUrl.length
+      status = 'recording'
+
+      if (frames.length >= limits.maxFrames) {
+        return stop('limit-frames')
+      }
+
+      changed()
+    } finally {
+      if (ticket === generation || !live()) {
+        inFlight = false
+      }
+    }
+  }
+
+  return {
+    cancel: () => {
+      generation++
+      inFlight = false
+      frames = []
+      steps = []
+      bytes = 0
+      heldBack = 0
+      revision = null
+      startedAt = null
+      endedAt = null
+      endReason = null
+      status = 'discarded'
+      changed()
+    },
+    mark: label => {
+      const text = label.trim().slice(0, limits.maxStepLabel)
+
+      if (!live() || !text || steps.length >= limits.maxSteps) {
+        return false
+      }
+
+      steps = [...steps, { at: now(), frame: frames.length, label: text }]
+      changed()
+
+      return true
+    },
+    snapshot,
+    start: nextRevision => {
+      generation++
+      inFlight = false
+      frames = []
+      steps = []
+      bytes = 0
+      heldBack = 0
+      revision = nextRevision
+      startedAt = now()
+      endedAt = null
+      endReason = null
+      status = 'recording'
+      changed()
+    },
+    stop,
+    tick
+  }
+}

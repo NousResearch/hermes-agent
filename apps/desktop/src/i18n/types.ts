@@ -4137,6 +4137,27 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       restartFailed: string
       hideConsole: string
       showConsole: string
+      evidence: {
+        start: string
+        startHint: string
+        recording: (elapsed: string, frames: number) => string
+        paused: string
+        localOnly: string
+        stepPlaceholder: string
+        markStep: string
+        stop: string
+        cancel: string
+        revision: (revision: string) => string
+        revisionUnknown: string
+        heldBack: (count: number) => string
+        ended: (reason: 'guest-gone' | 'limit-bytes' | 'limit-duration' | 'limit-frames' | 'stopped') => string
+        frameOf: (index: number, total: number) => string
+        steps: string
+        noFrames: string
+        discard: string
+        recordAgain: string
+        replayTitle: string
+      }
       hideDevTools: string
       openDevTools: string
       goBack: string

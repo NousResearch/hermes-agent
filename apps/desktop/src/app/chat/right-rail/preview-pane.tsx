@@ -81,6 +81,7 @@ import {
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
+import { createPreviewEvidenceGuest, PreviewEvidencePanel } from './preview-evidence-panel'
 import { LocalFilePreview, PreviewEmptyState, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
@@ -1567,6 +1568,7 @@ export function PreviewPane({
             consoleState={consoleState}
             copy={copy}
             draftNote={draftNote}
+            evidenceWebview={webviewRef}
             isWebPreview={isWebPreview}
             loadError={loadError}
             onCancelDraft={() => void cancelAnnotateDraft()}
@@ -1594,6 +1596,7 @@ function PreviewAnnotateAndConsoleOverlays({
   consoleState,
   copy,
   draftNote,
+  evidenceWebview,
   isWebPreview,
   loadError,
   onCancelDraft,
@@ -1618,6 +1621,7 @@ function PreviewAnnotateAndConsoleOverlays({
   consoleState: ReturnType<typeof previewConsoleState>
   copy: ReturnType<typeof useI18n>['t']['preview']['web']
   draftNote: string
+  evidenceWebview: React.RefObject<PreviewWebview | null>
   isWebPreview: boolean
   loadError: unknown
   onCancelDraft: () => void
@@ -1648,6 +1652,9 @@ function PreviewAnnotateAndConsoleOverlays({
           saveLabel={copy.saveComment}
           title={copy.commentTitle(annotate.stack.nextNumber)}
         />
+      ) : null}
+      {usesWebview && isWebPreview && !loadError && !annotate.mode ? (
+        <PreviewEvidencePanel guest={() => createPreviewEvidenceGuest(evidenceWebview.current)} />
       ) : null}
       {portal && annotate.mode && isWebPreview && !loadError ? (
         <PortalAnnotatePill

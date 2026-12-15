@@ -266,8 +266,14 @@ A turn a person asked for merges, publishes and pushes with no prompt: an attend
 session, or a turn a Kanban wake, a background process or a delegation result started), when its
 `cron_mode`/`unattended_mode` is `deny`, refuses these instead:
 
-- `gh pr merge`
-- `gh release create` / `gh release delete`, and `gh release edit` (its own rule key)
+- `gh pr merge`, `gh pr comment`, `gh pr create`/`gh pr new`, `gh pr edit`, `gh pr close`, `gh pr reopen`, `gh pr review`, `gh pr ready`
+- `gh release create`/`gh release new`, `gh release delete`, and `gh release edit` (its own rule key)
+- `gh issue create`/`gh issue new`, `gh issue comment`, `gh issue edit`, `gh issue close`, `gh issue reopen`, `gh issue delete`, `gh issue transfer`
+- `gh repo edit`, `gh repo delete`, `gh repo archive`, `gh repo rename`
+- `gh label create`, `gh label delete`, `gh label edit`
+- `gh secret set`, `gh secret delete`/`gh secret remove`, `gh variable set`, `gh variable delete`/`gh variable remove`
+- `gh gist create`/`gh gist new`, `gh gist edit`, `gh gist delete`
+- `gh workflow run`, `gh run rerun`, `gh run cancel`
 - `gh api` writes: `-X`/`--method` POST, PUT, PATCH or DELETE, field flags (`-f`/`-F`/`--input`) on a REST endpoint, and GraphQL mutations
 - `git push` to `main` or `master` (including `HEAD:main`, `+main`, `:main` and `--delete main`), `git push --all` and `--mirror`, past any git global options (`git --git-dir=<repo>/.git push origin main`)
 

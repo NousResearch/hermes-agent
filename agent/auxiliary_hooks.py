@@ -98,7 +98,7 @@ class _AuxCallHooks:
     """Fires the pre/post pair for one provider attempt; the base payload is built once."""
 
     def __init__(
-        self, *, aux_task: str, metadata: dict[str, Any], client: Any, kwargs: dict[str, Any],
+        self, *, aux_task: str, metadata: dict[str, Any], base_url: str, kwargs: dict[str, Any],
         provider: str, model: str, api_mode: str, streaming: bool,
     ) -> None:
         self.streaming = streaming
@@ -112,7 +112,7 @@ class _AuxCallHooks:
             api_call_count=int(metadata.get("retry_count") or 0) + 1,
             model=model,
             provider=provider,
-            base_url=str(getattr(client, "base_url", "") or ""),
+            base_url=base_url,
             api_mode=api_mode,
             streaming=streaming,
             started_at=self.started_at,
@@ -245,11 +245,12 @@ def _fire(name: str, **payload: Any) -> None:
 def start_aux_call_hooks(**kw: Any) -> Optional[_AuxCallHooks]:
     """Fire ``pre_auxiliary_call`` for one attempt; the handle for :func:`finish_aux_call_hooks`,
     or None when nothing subscribes. For callers that drive the provider call themselves."""
-    _note_attempt_route(getattr(kw.get("client"), "base_url", ""))  # even with no hook subscribed
-    if not (_has_hook(PRE_AUXILIARY_CALL) or _has_hook(POST_AUXILIARY_CALL)):
-        return None
     try:
-        hooks = _AuxCallHooks(**kw)
+        base_url = str(getattr(kw.pop("client", None), "base_url", "") or "")
+        _note_attempt_route(base_url)  # even with no hook subscribed
+        if not (_has_hook(PRE_AUXILIARY_CALL) or _has_hook(POST_AUXILIARY_CALL)):
+            return None
+        hooks = _AuxCallHooks(base_url=base_url, **kw)
         hooks.pre()
     except Exception:
         logger.warning("pre_auxiliary_call payload build failed; continuing", exc_info=True)

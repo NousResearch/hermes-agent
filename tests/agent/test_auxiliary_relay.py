@@ -1,6 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 pytest.importorskip("nemo_relay")
@@ -723,7 +724,7 @@ def test_auxiliary_logical_route_class_is_the_final_attempts_endpoint(relay_turn
     welcome = _aux_attempts(_ProviderStatusError(429, "Rate limit exceeded"))
     welcome.base_url = "https://welcome-api.nousresearch.com/v1"
     portal = _aux_attempts("ok")
-    portal.base_url = endpoint
+    portal.base_url = httpx.URL(endpoint)  # SDK clients do not expose a plain string.
 
     @auxiliary_client._relay_auxiliary_call
     def run(task):

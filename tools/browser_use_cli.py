@@ -841,10 +841,21 @@ def _take_real_profile_note(route_key: str) -> dict:
     return {"real_profile_unavailable": _real_profile_fallback[route_key]}
 
 
+_CODE_HINT = ("Pass Python that uses the pre-imported helpers, e.g. "
+              "new_tab(\"https://example.com\") then print(page_info()).")
+
+
+def _only_comments(code: str) -> bool:
+    """True when every line is blank or a comment: no such line can open a string, so none is code."""
+    return all(line.strip()[:1] in ("", "#") for line in code.splitlines())
+
+
 def _no_code_error(code: str) -> Optional[str]:
     if not code or not code.strip():
-        return ("No code provided. Pass Python that uses the pre-imported helpers, e.g. "
-                "new_tab(\"https://example.com\") then print(page_info()).")
+        return "No code provided. " + _CODE_HINT
+    # The step-label comment alone runs nothing yet would report success with empty output (#170333).
+    if _only_comments(code):
+        return "`code` holds only comments, so nothing would run. " + _CODE_HINT
     return None
 
 

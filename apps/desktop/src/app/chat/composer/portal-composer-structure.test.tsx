@@ -278,6 +278,7 @@ describe('portal composer live dictation transcript (HADESK-621)', () => {
     view.rerender(<DictatingComposer status="transcribing" />)
     expect(pending()?.getAttribute('role')).toBe('status')
     expect(pending()?.textContent).toBe('Transcribing')
+    expect(pending()?.querySelector('svg.animate-spin')).toBeTruthy()
     expect(view.container.querySelector("[data-slot='portal-mic-waveform']")).toBeNull()
     expect(screen.getByRole('button', { name: 'Dictate' }).hasAttribute('disabled')).toBe(true)
 

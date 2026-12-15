@@ -6,6 +6,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
+import { iconSize, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { isFreshDraftScope } from '@/store/composer'
 import { $interfaceMode } from '@/store/interface-mode'
@@ -30,15 +31,23 @@ import { usePortalAnnouncements } from './use-portal-announcements'
 import { usePortalComposerExpanded } from './use-portal-composer-grown'
 import { usePortalVoiceMetrics } from './use-portal-voice-metrics'
 
-
+/** Dictation's words while it streams, then a spinner + "Transcribing" until the final transcript
+ *  lands in the draft. The status region stays mounted so screen readers hear it appear. */
 function DictationFeedback({ dictation }: Pick<PortalComposerProps, 'dictation'>) {
   const { t } = useI18n()
-  const { status, activity } = dictation
+  const { activity, status } = dictation
+  const pending = status === 'transcribing'
+
   return (
-    <div className="portal-dictation-feedback" data-pending={status === 'transcribing' || undefined}>
+    <div className="portal-dictation-feedback" data-pending={pending ? '' : undefined}>
       {status !== 'idle' && <PortalDictationTranscript live={status === 'recording'} partial={activity.partial} />}
       <div className="portal-dictation-pending" data-slot="portal-dictation-pending" role="status">
-        {status === 'transcribing' ? t.composer.transcribing : null}
+        {pending && (
+          <>
+            <Loader2 aria-hidden className={cn('animate-spin', iconSize.sm)} />
+            {t.composer.transcribing}
+          </>
+        )}
       </div>
     </div>
   )

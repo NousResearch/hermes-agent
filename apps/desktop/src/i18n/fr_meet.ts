@@ -38,6 +38,7 @@ export const frMeet = {
   settingRemote: 'Quelqu’un participe à distance',
   settingUnsure: 'Pas sûr',
   consentLabel: 'Toutes les personnes présentes ont accepté la prise de notes',
+  recordingConsentLabel: 'Toutes les personnes présentes ont accepté l’enregistrement audio et la prise de notes',
   refusal: {
     notInRoom: 'Seules les notes en présentiel démarrent ici. Rien ne démarre à distance ou en cas de doute.',
     noConsent: 'Confirmez que tout le monde a accepté avant de commencer.',

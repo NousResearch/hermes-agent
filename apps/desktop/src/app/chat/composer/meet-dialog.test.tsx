@@ -17,19 +17,16 @@ import { $activeProfile } from '@/store/profile'
 
 import { MeetDialog } from './meet-dialog'
 
-// The readiness card's own behaviour is tested beside it; here a press on
-// "Test microphone" reports a heard mic that may start.
-vi.mock('@/app/meet/audio-readiness-panel', async () => {
-  const { useEffect } = await import('react')
+// Exercise the actual panel, mode change and mic-only confirmation. Only
+// the physical level check is synthetic.
+vi.mock('@/app/meet/audio-readiness', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  startMicLevelCheck: ({ onState }: { onState: (state: string, peak: number) => void }) => {
+    onState('heard', 0.2)
 
-  return {
-    MeetingAudioReadinessPanel: ({ onReadinessChange }: { onReadinessChange: (r: unknown) => void }) => {
-      useEffect(() => onReadinessChange({ canStart: true, mic: { state: 'heard', peak: 0.2 } }), [onReadinessChange])
-
-      return <div aria-label="Meeting audio" />
-    }
+    return { abort: vi.fn(), done: Promise.resolve() }
   }
-})
+}))
 
 /** Synthetic in-memory recorder: no device, no network. */
 function syntheticRecorder() {
@@ -179,6 +176,27 @@ describe('MeetDialog', () => {
     expect(q('[data-meet-owner-locked]')).not.toBeNull()
   })
 
+  it('allows a mic check before the room choice but requires fresh mic-only confirmation', async () => {
+    const rig = syntheticRecorder()
+
+    registerMeetRecorder(() => rig.controller)
+    renderDialog()
+    await settleInventory()
+    fireEvent.click(radio('local-mic'))
+    fireEvent.click(button('Test microphone'))
+    fireEvent.click(button('Test microphone'))
+    expect(screen.getByText(/Not ready: only your side/)).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('Everyone is here in the room'))
+    fireEvent.click(screen.getByText(/Capture from my microphone only/))
+    expect(button('Start recording and notes').disabled).toBe(true)
+    fireEvent.click(screen.getByText(/Everyone present has agreed to audio recording/))
+    expect(button('Start recording and notes').disabled).toBe(false)
+    fireEvent.click(screen.getByLabelText('Someone joins remotely'))
+    fireEvent.click(screen.getByLabelText('Everyone is here in the room'))
+    expect(button('Start recording and notes').disabled).toBe(true)
+    expect(rig.calls).toEqual([])
+  })
+
   it('records in memory only after in-room, consent and a passed mic check; card controls, receipt, dismiss cleanup', async () => {
     const rig = syntheticRecorder()
 
@@ -197,6 +215,9 @@ describe('MeetDialog', () => {
     expect(button('Start recording and notes').disabled).toBe(true)
 
     fireEvent.click(button('Test microphone'))
+    fireEvent.click(button('Test microphone'))
+    expect(button('Start recording and notes').disabled).toBe(true)
+    fireEvent.click(screen.getByText(/Capture from my microphone only/))
     expect(button('Start recording and notes').disabled).toBe(false)
     // Nothing auto-starts on readiness: only the explicit press.
     expect(rig.calls).toEqual([])

@@ -38,6 +38,7 @@ export const deMeet = {
   settingRemote: 'Jemand ist remote dabei',
   settingUnsure: 'Nicht sicher',
   consentLabel: 'Alle Anwesenden sind mit Notizen einverstanden',
+  recordingConsentLabel: 'Alle Anwesenden haben der Tonaufnahme und dem Mitschreiben zugestimmt',
   refusal: {
     notInRoom: 'Hier starten nur Notizen vor Ort. Bei Remote- oder unklaren Situationen startet nichts.',
     noConsent: 'Bestätige vor dem Start, dass alle zugestimmt haben.',

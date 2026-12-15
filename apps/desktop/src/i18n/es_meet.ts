@@ -38,6 +38,7 @@ export const esMeet = {
   settingRemote: 'Alguien se une a distancia',
   settingUnsure: 'No estoy seguro',
   consentLabel: 'Todos los presentes aceptaron que se tomen notas',
+  recordingConsentLabel: 'Todas las personas presentes han aceptado que se grabe el audio y se tomen notas',
   refusal: {
     notInRoom: 'Aquí solo empiezan notas presenciales. Nada empieza en situaciones remotas o poco claras.',
     noConsent: 'Confirma que todos aceptaron antes de empezar.',

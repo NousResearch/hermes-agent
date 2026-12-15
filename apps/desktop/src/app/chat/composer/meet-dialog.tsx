@@ -231,6 +231,8 @@ function NotesView({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
  * transcription is unavailable: a working mic is reported apart from whether
  * any recorder may run. Remounted per owner by its parent.
  */
+const NO_SYSTEM_AUDIO = { state: 'unavailable' } as const
+
 function MicTest({
   m,
   recordingOffReason,
@@ -255,7 +257,6 @@ function MicTest({
 
   return (
     <div className="flex flex-col gap-1.5">
-      {/* `copy` is left to the parent catalog integration; English fallback until then. */}
       <MeetingAudioReadinessPanel
         mode={setting === 'in-room' ? 'in-person' : 'online'}
         onDismiss={() => {
@@ -267,7 +268,7 @@ function MicTest({
           setHeard(readiness.mic.state === 'heard')
           onReadiness(readiness)
         }}
-        systemAudio={{ state: 'unavailable' }}
+        systemAudio={NO_SYSTEM_AUDIO}
       />
       {heard && recordingOffReason ? (
         <p className="text-muted-foreground text-xs" data-meet-mic-works-recording-off role="status">
@@ -297,7 +298,7 @@ function MeetSetup({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
   const [consent, setConsent] = useState<MeetConsentSnapshot | null>(null)
   const [readiness, setReadiness] = useState<MeetingAudioReadiness | null>(null)
   const row = rows.find(r => r.id === mode)
-  const audioReady = readiness?.canStart === true
+  const audioReady = readiness?.mode === 'in-person' && readiness.micOnlyConfirmed && readiness.canStart
   const refusal = meetStartRefusal({ audioReady, consent, current: { owner: ownerKey, row }, setting })
   // An unanswered setting is not a refusal yet; remote/unsure is.
   const showRefusal = refusal && (setting !== null || consent !== null)
@@ -321,7 +322,16 @@ function MeetSetup({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
           />
         ))}
       </div>
-      <SettingChoice m={m} onChange={setSetting} value={setting} />
+      <SettingChoice
+        m={m}
+        onChange={next => {
+          setSetting(next)
+          if (mode === 'local-mic') {
+            setConsent(null)
+          }
+        }}
+        value={setting}
+      />
       <MicTest m={m} onReadiness={setReadiness} recordingOffReason={recordingOffReason} setting={setting} />
       <label className="flex items-center gap-2 text-sm">
         <Checkbox
@@ -330,7 +340,7 @@ function MeetSetup({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
             setConsent(checked === true ? { owner: ownerKey, mode, provider: row?.provider ?? null } : null)
           }
         />
-        {m.consentLabel}
+        {mode === 'local-mic' ? m.recordingConsentLabel : m.consentLabel}
       </label>
       {showRefusal ? (
         <p className="text-destructive text-xs" data-meet-refusal={refusal} role="alert">

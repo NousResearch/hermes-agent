@@ -37,6 +37,7 @@ export const zhMeet = {
   settingRemote: '有人远程加入',
   settingUnsure: '不确定',
   consentLabel: '在场所有人都同意记录笔记',
+  recordingConsentLabel: '在场所有人均已同意录音和记笔记',
   refusal: {
     notInRoom: '这里只能开始面对面的笔记。远程或不明确的情况不会开始任何内容。',
     noConsent: '开始前请确认所有人都已同意。',

@@ -38,6 +38,7 @@ export const jaMeet = {
   settingRemote: 'リモート参加者がいます',
   settingUnsure: 'わからない',
   consentLabel: 'その場の全員がメモを取ることに同意しました',
+  recordingConsentLabel: '参加者全員が録音とメモの作成に同意しています',
   refusal: {
     notInRoom: 'ここで開始できるのは対面のメモだけです。リモートや不明な状況では何も開始しません。',
     noConsent: '開始する前に全員の同意を確認してください。',

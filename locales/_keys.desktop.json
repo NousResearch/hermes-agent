@@ -2259,6 +2259,7 @@
     "meet.recording.stopCause.silence",
     "meet.recording.stopCause.sleep",
     "meet.recording.stopCause.user",
+    "meet.recordingConsentLabel",
     "meet.refusal.audioNotReady",
     "meet.refusal.modeUnavailable",
     "meet.refusal.noConsent",

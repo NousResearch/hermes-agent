@@ -38,6 +38,7 @@ export const enMeet: MeetCopy = {
   settingRemote: 'Someone joins remotely',
   settingUnsure: 'Not sure',
   consentLabel: 'Everyone present has agreed to notes being taken',
+  recordingConsentLabel: 'Everyone present has agreed to audio recording and note-taking',
   refusal: {
     notInRoom: 'Only in-person notes start here. Nothing starts for remote or unclear setups.',
     noConsent: 'Confirm that everyone agreed before starting.',

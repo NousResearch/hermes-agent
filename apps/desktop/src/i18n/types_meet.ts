@@ -36,6 +36,7 @@ export interface MeetCopy {
   settingRemote: string
   settingUnsure: string
   consentLabel: string
+  recordingConsentLabel: string
   refusal: {
     notInRoom: string
     noConsent: string

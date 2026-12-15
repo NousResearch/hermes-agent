@@ -174,9 +174,16 @@ python3 "$NOTE" sales.csv --x region --y revenue --agg sum \
   pass `--x-kind date` to order by date or `--x-kind category` to keep file
   order on purpose.
 - `--rows START:END` picks 1-based data rows; the range lands in the note.
+- A selected column whose header appears more than once is refused; rename
+  the duplicates first.
+- Values are written exactly as computed (no rounding). Output Desktop would
+  show as raw JSON instead of a chart (body over 64 KiB, a note, unit or file
+  name over 500 characters, counted the way Desktop counts them) is refused
+  and no receipt is written: filter, aggregate or chart fewer series.
 - The run receipt (`./analysis-runs/<run>.json`, or `--receipt PATH`) holds
-  the input hash, options and counts, never code or cell values. The same
-  input and options give the same run ID and identical output.
+  the input hash, options and counts, never code or cell values (x labels
+  included). The same input and options give the same run ID and identical
+  output.
 - Before reusing a chart, run `python3 "$NOTE" sales.csv --verify <receipt>`:
   `stale` (exit 3) means the CSV was edited since the run.
 

@@ -70,3 +70,38 @@ def test_out_of_order_date_axis_is_refused_until_ordered(tmp_path):
     bad = _run(tmp_path, "sales.csv", "--x", "region", "--y", "revenue", "--agg", "sum",
                "--type", "line", "--x-kind", "date")
     assert bad.returncode == 2 and "not ISO dates" in bad.stderr
+
+
+def test_values_kept_exact_receipt_has_no_cells_and_repeated_headers_refused(tmp_path):
+    (tmp_path / "m.csv").write_text("label,v,w,w\nalice@example.com,1e-12,1,2\n"
+                                    "bob@example.com,0.1234567890123,3,4\n", encoding="utf-8")
+    ok = _run(tmp_path, "m.csv", "--x", "label", "--y", "v", "--receipt", "r.json")
+    assert ok.returncode == 0, ok.stderr
+    assert json.loads(ok.stdout)["series"][0]["values"] == [1e-12, 0.1234567890123]
+    receipt_text = (tmp_path / "r.json").read_text(encoding="utf-8-sig")
+    assert "alice@example.com" not in receipt_text and "bob@" not in receipt_text
+    assert json.loads(receipt_text)["output_sha256"] == hashlib.sha256(ok.stdout.rstrip("\n").encode()).hexdigest()
+    dup = _run(tmp_path, "m.csv", "--x", "label", "--y", "w", "--receipt", "d.json")
+    assert dup.returncode == 2 and "'w' appears 2 times" in dup.stderr
+    assert not (tmp_path / "d.json").exists()
+
+
+def test_body_over_desktop_limit_is_refused_and_bad_receipt_is_input_error(tmp_path):
+    cols = [f"s{i}" for i in range(7)]
+    rows = [",".join([f"r{n:03d}", *(f"{123456789012.345 + n + i}" for i in range(7))]) for n in range(500)]
+    (tmp_path / "big.csv").write_text(",".join(["k", *cols]) + "\n" + "\n".join(rows) + "\n", encoding="utf-8")
+    args = ["big.csv", "--x", "k", *(a for c in cols for a in ("--y", c)), "--receipt", "big.json"]
+    big = _run(tmp_path, *args)
+    assert big.returncode == 2 and "65536" in big.stderr and not (tmp_path / "big.json").exists()
+
+    # Emoji count once per code point in Python but twice in the UTF-16 length Desktop measures.
+    wide = "".join(f"{n:03d}" + "\U0001F600" * 54 + f",{n}\n" for n in range(500))
+    (tmp_path / "wide.csv").write_text("k,v\n" + wide, encoding="utf-8")
+    refused = _run(tmp_path, "wide.csv", "--x", "k", "--y", "v", "--receipt", "w.json")
+    assert refused.returncode == 2 and "UTF-16" in refused.stderr, refused.stderr
+
+    (tmp_path / "m.csv").write_text("k,v\na,1\n", encoding="utf-8")
+    (tmp_path / "bad.json").write_text(json.dumps({"run": "x", "input": {"sha256": hashlib.sha256(
+        b"k,v\na,1\n").hexdigest()}, "params": {"x": "k", "y": "v", "agg": "median"}}), encoding="utf-8")
+    bad = _run(tmp_path, "m.csv", "--verify", "bad.json")
+    assert bad.returncode == 2 and "Traceback" not in bad.stderr and "receipt" in bad.stderr, bad.stderr

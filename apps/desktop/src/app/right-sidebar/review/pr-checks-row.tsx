@@ -25,7 +25,13 @@ const LOOK: Record<PrChecksState, StateLook> = {
   failing: { icon: 'error', text: (c, s) => c.failing(s.failed.length, s.total), tone: 'text-(--ui-red)' },
   none: { icon: 'circle-slash', text: c => c.none, tone: 'text-(--ui-text-tertiary)' },
   outdated: { icon: 'history', text: (c, s) => c.outdated(s.headShort), tone: 'text-(--ui-text-tertiary)' },
-  passing: { icon: 'pass', text: (c, s) => c.passing(s.total), tone: 'text-(--ui-green)' },
+  incomplete: { icon: 'question', text: c => c.incomplete, tone: 'text-(--ui-text-tertiary)' },
+  skipped: { icon: 'circle-slash', text: (c, s) => c.counts(0, s.total), tone: 'text-(--ui-text-tertiary)' },
+  passing: {
+    icon: 'pass',
+    text: (c, s) => s.passed === s.total ? c.passing(s.total) : c.counts(s.passed, s.total - s.passed),
+    tone: 'text-(--ui-green)'
+  },
   pending: {
     icon: 'loading',
     spinning: true,

@@ -38,6 +38,8 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 export const jaOverrides = {
   prChecks: {
     pr: n => `PR #${n}`,
+    incomplete: '一覧が不完全な可能性があります。PR を確認してください。',
+    counts: (p, s) => `成功 ${p} 件 · スキップまたは中立 ${s} 件`,
     passing: total => `${total} 件のチェックすべてに成功`,
     failing: (failed, total) => `${total} 件中 ${failed} 件のチェックが失敗`,
     pending: (pending, total) => `${total} 件中 ${pending} 件のチェックを実行中`,

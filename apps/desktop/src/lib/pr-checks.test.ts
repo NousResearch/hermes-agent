@@ -57,6 +57,9 @@ describe('summarizePrChecks', () => {
     expect(summarizePrChecks(info(green, { ghReady: false }))?.state).toBe('unknown')
     expect(summarizePrChecks(info(green, { prLookupFailed: true }))?.state).toBe('unknown')
     expect(summarizePrChecks(info(null))?.state).toBe('unknown')
+    expect(summarizePrChecks(info(green, { localSha: '' }))?.state).toBe('unknown')
+    expect(summarizePrChecks(info(Array(100).fill(green[0])))?.state).toBe('incomplete')
+    expect(summarizePrChecks(info([run('docs', 'COMPLETED', 'SKIPPED')]))?.state).toBe('skipped')
     // The PR head on GitHub is not the local HEAD (unpushed commit, or behind the remote).
     expect(summarizePrChecks(info(green, { localSha: 'b'.repeat(40) }))).toMatchObject({
       headShort: 'aaaaaaa',

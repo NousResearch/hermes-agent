@@ -46,6 +46,8 @@ export const frOverrides = {
   },
   prChecks: {
     pr: n => `PR #${n}`,
+    incomplete: 'Liste potentiellement incomplète. Consultez la PR.',
+    counts: (p, s) => `${p} réussis · ${s} ignorés ou neutres`,
     passing: total => (total === 1 ? '1 vérification réussie' : `Les ${total} vérifications ont réussi`),
     failing: (failed, total) => `${failed} vérifications sur ${total} ont échoué`,
     pending: (pending, total) => `${pending} vérifications sur ${total} en cours`,

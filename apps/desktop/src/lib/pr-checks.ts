@@ -5,7 +5,7 @@ export type PrCheckBucket = 'fail' | 'pass' | 'pending' | 'skipped'
 /** What the ship bar can honestly say about the branch's PR checks.
  *  - `unknown`: gh could not answer (signed out, offline, older backend) — never shown as green.
  *  - `outdated`: GitHub's PR head is not the local HEAD, so its checks describe another commit. */
-export type PrChecksState = 'failing' | 'none' | 'outdated' | 'passing' | 'pending' | 'unknown'
+export type PrChecksState = 'failing' | 'none' | 'outdated' | 'passing' | 'pending' | 'unknown' | 'incomplete' | 'skipped'
 
 export interface PrCheckRow {
   bucket: PrCheckBucket
@@ -74,12 +74,21 @@ export function summarizePrChecks(info: HermesReviewShipInfo): null | PrChecksSu
   const counts = { failed, headShort, passed, pending, total: rows.length }
 
   // Checks for a commit the checkout has moved past (or not reached) say nothing about HEAD.
-  if (info.localSha && pr.headSha && info.localSha !== pr.headSha) {
+  if (!info.localSha || !pr.headSha) {
+    return { ...UNKNOWN, headShort }
+  }
+
+  if (info.localSha !== pr.headSha) {
     return { ...counts, state: 'outdated' }
   }
 
   const state: PrChecksState =
     rows.length === 0 ? 'none' : failed.length > 0 ? 'failing' : pending > 0 ? 'pending' : 'passing'
 
-  return { ...counts, state }
+  // Both transports cap the rollup at 100. A later failure may be missing.
+  if (state === 'passing' && rows.length >= 100) {
+    return { ...counts, state: 'incomplete' }
+  }
+
+  return { ...counts, state: state === 'passing' && !passed ? 'skipped' : state }
 }

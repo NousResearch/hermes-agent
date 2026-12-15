@@ -19,6 +19,8 @@ import { zhHantSettings } from './zh-hant_settings'
 export const zhHantOverrides = {
   prChecks: {
     pr: n => `PR #${n}`,
+    incomplete: '檢查清單可能不完整，請查看 PR。',
+    counts: (p, s) => `通過 ${p} 項 · 略過或中立 ${s} 項`,
     passing: total => `全部 ${total} 項檢查已通過`,
     failing: (failed, total) => `${total} 項檢查中有 ${failed} 項失敗`,
     pending: (pending, total) => `${total} 項檢查中有 ${pending} 項正在執行`,

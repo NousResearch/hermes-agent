@@ -3,6 +3,8 @@ export interface PrChecksCopy {
   /** Accessible name of the row's PR link, e.g. `PR #42`. */
   pr: (n: number) => string
   passing: (total: number) => string
+  incomplete: string
+  counts: (passed: number, skipped: number) => string
   failing: (failed: number, total: number) => string
   pending: (pending: number, total: number) => string
   none: string

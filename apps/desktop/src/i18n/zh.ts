@@ -37,6 +37,8 @@ import { zhUpdateWait } from './zh_update_wait'
 export const zhOverrides = {
   prChecks: {
     pr: n => `PR #${n}`,
+    incomplete: '检查列表可能不完整，请查看 PR。',
+    counts: (p, s) => `通过 ${p} 项 · 跳过或中立 ${s} 项`,
     passing: total => `全部 ${total} 项检查已通过`,
     failing: (failed, total) => `${total} 项检查中有 ${failed} 项失败`,
     pending: (pending, total) => `${total} 项检查中有 ${pending} 项正在运行`,

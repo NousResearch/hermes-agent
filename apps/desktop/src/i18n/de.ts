@@ -46,6 +46,8 @@ export const deOverrides = {
   },
   prChecks: {
     pr: n => `PR #${n}`,
+    incomplete: 'Liste eventuell unvollständig. PR prüfen.',
+    counts: (p, s) => `${p} bestanden · ${s} übersprungen oder neutral`,
     passing: total => (total === 1 ? '1 Check bestanden' : `Alle ${total} Checks bestanden`),
     failing: (failed, total) => `${failed} von ${total} Checks fehlgeschlagen`,
     pending: (pending, total) => `${pending} von ${total} Checks laufen`,

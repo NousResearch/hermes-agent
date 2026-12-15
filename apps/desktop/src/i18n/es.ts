@@ -46,6 +46,8 @@ export const esOverrides = {
   },
   prChecks: {
     pr: n => `PR #${n}`,
+    incomplete: 'La lista puede estar incompleta. Revisa el PR.',
+    counts: (p, s) => `${p} superadas · ${s} omitidas o neutras`,
     passing: total => (total === 1 ? '1 comprobación superada' : `Las ${total} comprobaciones se superaron`),
     failing: (failed, total) => `${failed} de ${total} comprobaciones fallaron`,
     pending: (pending, total) => `${pending} de ${total} comprobaciones en curso`,

@@ -36,6 +36,8 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 export const ruOverrides = {
   prChecks: {
     pr: n => `PR #${n}`,
+    incomplete: 'Список может быть неполным. Проверьте PR.',
+    counts: (p, s) => `Успешно: ${p} · пропущено или нейтрально: ${s}`,
     passing: total => `Все проверки пройдены: ${total}`,
     failing: (failed, total) => `Не пройдено проверок: ${failed} из ${total}`,
     pending: (pending, total) => `Выполняется проверок: ${pending} из ${total}`,

@@ -18,6 +18,8 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 export const arOverrides = {
   prChecks: {
     pr: n => `طلب الدمج #${n}`,
+    incomplete: 'قد تكون القائمة غير مكتملة. راجع طلب السحب.',
+    counts: (p, s) => `${p} ناجحة · ${s} متخطاة أو محايدة`,
     passing: total => `نجحت جميع الفحوصات (${total})`,
     failing: (failed, total) => `فشل ${failed} من ${total} فحوصات`,
     pending: (pending, total) => `${pending} من ${total} فحوصات قيد التشغيل`,

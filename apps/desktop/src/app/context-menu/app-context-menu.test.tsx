@@ -380,10 +380,34 @@ describe('AppContextMenu', () => {
     $shellChoice.set(true)
 
     const disposers = [
-      registry.register({ area: 'panes', data: { placement: 'main', uncloseable: true }, id: 'workspace', render: () => null, title: 'Chat' }),
-      registry.register({ area: 'panes', data: { uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' }),
-      registry.register({ area: 'panes', data: { placement: 'main' }, id: 'plugin-a', render: () => null, title: 'Plugin A' }),
-      registry.register({ area: 'panes', data: { placement: 'main' }, id: 'plugin-b', render: () => null, title: 'Plugin B' })
+      registry.register({
+        area: 'panes',
+        data: { placement: 'main', uncloseable: true },
+        id: 'workspace',
+        render: () => null,
+        title: 'Chat'
+      }),
+      registry.register({
+        area: 'panes',
+        data: { uncloseable: true },
+        id: OVERVIEW_PANE_ID,
+        render: () => null,
+        title: 'Overview'
+      }),
+      registry.register({
+        area: 'panes',
+        data: { placement: 'main' },
+        id: 'plugin-a',
+        render: () => null,
+        title: 'Plugin A'
+      }),
+      registry.register({
+        area: 'panes',
+        data: { placement: 'main' },
+        id: 'plugin-b',
+        render: () => null,
+        title: 'Plugin B'
+      })
     ]
 
     try {
@@ -573,7 +597,9 @@ describe('AppContextMenu', () => {
 
   it('copies images via native bridge in Electron and via browser clipboard in Webapp', async () => {
     const contextMenuCopyImage = vi.fn().mockResolvedValue(undefined)
-    installBridge({ contextMenuCopyImage: contextMenuCopyImage as unknown as Window['hermesDesktop']['contextMenuCopyImage'] })
+    installBridge({
+      contextMenuCopyImage: contextMenuCopyImage as unknown as Window['hermesDesktop']['contextMenuCopyImage']
+    })
     mountMenu()
     const host = attach('<img src="https://example.com/pic.png" alt="pic">')
 

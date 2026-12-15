@@ -1,8 +1,9 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
-import { $approvalModes, approvalModeForProfile } from '@/store/approval-mode'
+import { $approvalModes, approvalModeForOwner } from '@/store/approval-mode'
 import { $desktopOnboarding, consumePendingCredentialWarning } from '@/store/onboarding'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -72,8 +73,8 @@ describe('applyRuntimeInfo approval mode', () => {
   it('reconciles session.info against the gateway profile', () => {
     applyRuntimeInfo({ approval_mode: 'smart', desktop_contract: 3 })
 
-    expect(approvalModeForProfile('work')).toBe('smart')
-    expect(approvalModeForProfile('default')).toBe('smart')
+    expect(approvalModeForOwner({ profile: 'work' })).toBe('smart')
+    expect(approvalModeForOwner({ profile: 'default' })).toBe('smart')
   })
 })
 
@@ -2470,9 +2471,7 @@ describe('applyStoredSessionPreviewRuntimeInfo does not persist the preview', ()
     setCurrentProvider('anthropic')
   })
 
-  afterEach(() => {
-    localStorage.clear()
-  })
+  afterEach(() => localStorage.clear())
 
   // The preview is provisional: it paints while session.resume is still in
   // flight. An abandoned resume never repairs the selection afterwards, so a

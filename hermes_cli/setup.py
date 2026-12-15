@@ -30,7 +30,9 @@ from hermes_cli.secret_prompt import masked_secret_prompt
 
 logger = logging.getLogger(__name__)
 
-PROJECT_ROOT = Path(__file__).parent.parent.resolve()
+from hermes_cli._startup_fast import project_root_str
+
+PROJECT_ROOT = Path(project_root_str())
 
 _DOCS_BASE = "https://hermes-agent.nousresearch.com/docs"
 _BRACKETED_PASTE_PATTERN = re.compile(r"\x1b\[\s*200~|\x1b\[\s*201~")
@@ -266,11 +268,10 @@ def _curses_prompt_choice(question: str, choices: list, default: int = 0, descri
 def prompt_choice(question: str, choices: list, default: int = 0, description: str | None = None) -> int:
     """Prompt for a choice from a list with arrow key navigation. Escape cancels an active setup
     wizard; outside setup it keeps the default (the curses component owns its own numbered
-    fallback, so a cancel result must never open another prompt). Ctrl+C exits the wizard."""
+    fallback, so a cancel result must never open another prompt). Ctrl+C exits the wizard.
+    Only a cancel reports a skip: Enter on the highlighted default row is a deliberate choice."""
     idx = _curses_prompt_choice(question, choices, default, description=description)
     if idx < 0:
-        return default
-    if idx == default:
         _info("  Skipped (keeping current)", None)
         return default
     print()
@@ -536,12 +537,16 @@ def setup_telemetry(config: dict):
           "counts, update and install results and timing (with a fixed-list reason",
           "and the stage when one fails; a fresh install is noted on this machine and",
           "counted only once you opt in), crashes,",
-          "startup and reply speed, messaging-platform health, how Hermes gets used",
+          "startup and reply speed, messaging-platform health, Desktop machine",
+          "connections by type, how they sign in and start up, and whether",
+          "connecting works, how Hermes gets used",
           "(agent accuracy and efficiency, active time per surface, which features and",
           "settings are used or switched off, provider setup outcomes), and coarse",
           "machine facts (RAM range, GPU type, version age and channel, updates behind,",
-          "local model server yes/no). Never prompts, files, paths, setting values or",
-          "error text.")
+          "local model server yes/no), and which settings differ from their defaults, by",
+          "name (for an on/off setting the name shows which way it is set, and a setting",
+          "left at a value an older Hermes shipped is marked as such). Never prompts,",
+          "files, paths, error text or any other setting value.")
     _info(*_SEND_CONSENT_EXPLAINER)
     # The answer is written to config.yaml here, not by the caller's later save: that save strips
     # values equal to the defaults, so a "no" would vanish and every surface would ask again.
@@ -659,11 +664,10 @@ def _run_full_setup(config: dict, hermes_home, *, is_existing: bool, imported_fr
         _step("tools", "Tools", lambda: setup_tools(config, first_install=not is_existing))])
 
 
-# First-time mode picker: (menu label, setup_quick runner name) — None falls through to Full Setup.
+# First-time "How do you want to power Hermes?" rows after the model choices (setup_quick
+# ``first_run_power_rows``): (menu label, setup_quick runner name); None = Full Setup.
 _FIRST_TIME_MODES = (
-    ("Quick Setup (Nous Portal) — free OAuth login, no API keys, model + tools (recommended)",
-     "_run_first_time_quick_setup"),
-    ("Full setup — configure every provider, tool & option yourself (bring your own keys)", None),
+    ("Full setup — walk through every provider, tool & option yourself", None),
     ("Blank Slate — everything off except the bare minimum; opt in to each capability", "_run_blank_slate_setup"),
 )
 
@@ -702,10 +706,11 @@ def _run_setup_wizard_impl(args):
         _run_setup_section(config, section)
         return
 
-    # Existing installation == a provider is configured
+    # Existing installation == a provider is configured (a claimed welcome trial counts)
+    from hermes_cli import anon_auth
     from hermes_cli.auth import get_active_provider
     is_existing = bool(get_env_value("OPENROUTER_API_KEY") or get_env_value("OPENAI_BASE_URL")
-                       or get_active_provider() is not None)
+                       or get_active_provider() is not None or anon_auth.free_inference_active())
     _print_banner("│             ☤ Hermes Agent Setup Wizard                │",
                   "├─────────────────────────────────────────────────────────┤",
                   "│  Let's configure your Hermes Agent installation.       │",
@@ -734,14 +739,19 @@ def _run_setup_wizard_impl(args):
         # outside this dict (the import from another process), so reload it.
         imported_from = offer_agent_import(hermes_home)
         config = load_config()
-        setup_mode = prompt_choice("How would you like to set up Hermes?", [label for label, _ in _FIRST_TIME_MODES], 0)
-        label, runner = _FIRST_TIME_MODES[setup_mode]
+        from hermes_cli import setup_quick
+        power = setup_quick.first_run_power_rows(config, imported_from)
+        labels = [label for _key, label in power] + [label for label, _ in _FIRST_TIME_MODES]
+        pick = prompt_choice("How do you want to power Hermes?", labels, 0)
+        if pick < len(power):
+            key = power[pick][0]
+            _run_setup_steps([(labels[pick], lambda: setup_quick._run_first_time_quick_setup(
+                config, hermes_home, is_existing, key))])
+            _record_setup_completed(config)
+            return
+        label, runner = _FIRST_TIME_MODES[pick - len(power)]
         if runner is not None:
-            from hermes_cli import setup_quick
-            # Quick Setup offers to keep a model the import brought (Full setup acknowledges it below).
-            run_args = (config, hermes_home, is_existing) + (
-                (imported_from,) if runner == "_run_first_time_quick_setup" else ())
-            _run_setup_steps([(label, lambda: getattr(setup_quick, runner)(*run_args))])
+            _run_setup_steps([(label, lambda: getattr(setup_quick, runner)(config, hermes_home, is_existing))])
             _record_setup_completed(config)
             return
     _run_full_setup(config, hermes_home, is_existing=is_existing, imported_from=imported_from)

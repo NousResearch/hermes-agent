@@ -6,8 +6,14 @@ import {
   dismissBackgroundProcess,
   reconcileBackgroundProcesses
 } from './composer-status'
-import { $liveWorkRoster, setLiveWorkRosterSource } from './live-work-roster'
+import {
+  $liveWorkRoster,
+  $liveWorkRosterRoutes,
+  setLiveWorkRosterRoutes,
+  setLiveWorkRosterSource
+} from './live-work-roster'
 import { $delegatingSessionIds } from './session-dot-state'
+import { $sessionSubagentSummaryById } from './session-subagent-summary'
 import { $subagentsBySession, type SubagentProgress } from './subagents'
 
 const child = (status: SubagentProgress['status'], updatedAt: number) =>
@@ -17,6 +23,7 @@ afterEach(() => {
   vi.clearAllTimers()
   vi.useRealTimers()
   $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
   $subagentsBySession.set({})
   $backgroundStatusBySession.set({})
 })
@@ -87,5 +94,137 @@ describe('backend roster feeds rows no mounted tile speaks for', () => {
 
     expect($backgroundStatusBySession.get().pane?.map(item => item.id)).toEqual(['p2'])
     expect($backgroundRunningSessionIds.get()).toContain('pane')
+  })
+
+  it('never leaks another source label or count while the owning source is pending or failed', () => {
+    setLiveWorkRosterRoutes({ 'source-a': ['shared'], 'source-b': ['other-b'] })
+    setLiveWorkRosterSource(
+      'source-b',
+      [
+        {
+          background: 1,
+          session_id: 'shared',
+          subagents: 1,
+          tasks: [{ goal: 'Secret B task', started_at: 10, status: 'running', subagent_id: 'b1' }]
+        }
+      ],
+      1_000,
+      ['other-b']
+    )
+
+    expect($sessionSubagentSummaryById.get().shared).toBeUndefined()
+    expect($delegatingSessionIds.get()).not.toContain('shared')
+    expect($backgroundRunningSessionIds.get()).not.toContain('shared')
+  })
+
+  it('ignores stale reply covers from a former owner after a row moves to a new route', () => {
+    setLiveWorkRosterRoutes({ 'source-a': ['moved'], 'source-b': ['still-b'] })
+    // Late reply from B still carries its pre-reassignment covers list containing 'moved'.
+    setLiveWorkRosterSource(
+      'source-b',
+      [
+        {
+          background: 1,
+          session_id: 'moved',
+          subagents: 1,
+          tasks: [{ goal: 'Old B label', started_at: 10, status: 'running', subagent_id: 'b1' }]
+        }
+      ],
+      1_000,
+      ['moved', 'still-b']
+    )
+
+    expect($sessionSubagentSummaryById.get().moved).toBeUndefined()
+    expect($delegatingSessionIds.get()).not.toContain('moved')
+    expect($backgroundRunningSessionIds.get()).not.toContain('moved')
+  })
+
+  it('keeps an idle owning source idle for both subagents and background even if another source reports a colliding id', () => {
+    setLiveWorkRosterRoutes({ 'source-a': ['shared'], 'source-b': ['other-b'] })
+    setLiveWorkRosterSource('source-a', [], 1_000, ['shared'])
+    setLiveWorkRosterSource(
+      'source-b',
+      [
+        {
+          background: 1,
+          session_id: 'shared',
+          subagents: 2,
+          tasks: [{ goal: 'Foreign B label', started_at: 10, status: 'running', subagent_id: 'b1' }]
+        }
+      ],
+      1_000,
+      ['other-b']
+    )
+
+    expect($sessionSubagentSummaryById.get().shared).toBeUndefined()
+    expect($delegatingSessionIds.get()).not.toContain('shared')
+    expect($backgroundRunningSessionIds.get()).not.toContain('shared')
+  })
+
+  it('withholds both task labels and counts whenever multiple current routes claim the same stored id', () => {
+    setLiveWorkRosterRoutes({ 'source-a': ['dup'], 'source-b': ['dup'] })
+    // Source A is still pending (or idle); only source B replied.
+    setLiveWorkRosterSource(
+      'source-b',
+      [
+        {
+          background: 1,
+          session_id: 'dup',
+          subagents: 1,
+          tasks: [{ goal: 'Ambiguous label', started_at: 10, status: 'running', subagent_id: 'b1' }]
+        }
+      ],
+      1_000,
+      ['dup']
+    )
+
+    expect($sessionSubagentSummaryById.get().dup).toBeUndefined()
+    expect($delegatingSessionIds.get()).not.toContain('dup')
+    expect($backgroundRunningSessionIds.get()).not.toContain('dup')
+  })
+
+  it('ignores a late empty idle reply from a former owner after a row moves to a new route', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+    reconcileBackgroundProcesses('reassigned', [{ command: 'sleep', session_id: 'p1', status: 'running' }])
+    $subagentsBySession.set({ reassigned: [child('running', 1_000)] })
+    setLiveWorkRosterRoutes({ 'source-a': ['reassigned'], 'source-b': ['other-b'] })
+
+    // Former owner B delivers a late empty reply with its pre-reassignment covers containing 'reassigned'.
+    setLiveWorkRosterSource('source-b', [], 2_000, ['reassigned', 'other-b'])
+
+    expect($backgroundRunningSessionIds.get()).toContain('reassigned')
+    expect($delegatingSessionIds.get()).toContain('reassigned')
+    expect($sessionSubagentSummaryById.get().reassigned?.activeCount).toBe(1)
+  })
+
+  it('hydrates owned rows with tasks in multi-source setups while keeping unowned rows count-only', () => {
+    setLiveWorkRosterRoutes({ 'primary:default': ['owned-a'], 'remote::bot2': ['owned-b'] })
+    setLiveWorkRosterSource(
+      'primary:default',
+      [
+        {
+          background: 1,
+          session_id: 'owned-a',
+          subagents: 1,
+          tasks: [{ goal: 'Primary task', started_at: 10, status: 'running', subagent_id: 'p1' }]
+        },
+        {
+          background: 0,
+          session_id: 'unowned-row',
+          subagents: 2,
+          tasks: [{ goal: 'Unowned task', started_at: 20, status: 'running', subagent_id: 'u1' }]
+        }
+      ],
+      1_000,
+      ['owned-a']
+    )
+
+    expect($sessionSubagentSummaryById.get()['owned-a']).toEqual({
+      activeCount: 1,
+      tasks: [{ goal: 'Primary task', id: 'p1', startedAt: 10_000, status: 'running' }]
+    })
+    expect($backgroundRunningSessionIds.get()).toContain('owned-a')
+    expect($sessionSubagentSummaryById.get()['unowned-row']).toEqual({ activeCount: 2, tasks: [] })
   })
 })

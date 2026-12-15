@@ -8,7 +8,9 @@ import { captureDestination, type SubmissionDestination } from '../app/submissio
 import { $uiState, getUiState, patchUiState } from '../app/uiStore.js'
 import { t } from '../i18n/runtime.js'
 import {
+  isPendingInputUnsaved,
   loadPendingInputs,
+  markPendingInputUnsaved,
   pendingDestinationKey,
   pendingInputOwner,
   pendingInputRevision,
@@ -102,6 +104,38 @@ function nextQueueCreatedAt(floor = 0): number {
   return lastCreatedAt
 }
 
+// Rebuild a queue from its records on disk, reusing the in-memory copies. A record missing from
+// disk was removed by another client and drops out, unless its id is still unsaved (its save
+// failed, so it never had a record): that item stays. A later save or remove clears the id.
+// Rows from disk keep the disk's order (another client may have restamped them with /queue
+// move); each unsaved row goes before the first record stamped after it.
+function rebuildQueue(loaded: QueueItem[], previous: QueueItem[]): QueueItem[] {
+  const retained = new Map(previous.map(item => [item.submissionId, item]))
+  const items = loaded.map(item => retained.get(item.submissionId) ?? item)
+  const onDisk = new Set(items.map(item => item.submissionId))
+
+  const kept = previous
+    .filter(item => !onDisk.has(item.submissionId) && isPendingInputUnsaved(item.submissionId))
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+
+  if (!kept.length) {
+    return items
+  }
+
+  const merged: QueueItem[] = []
+  let next = 0
+
+  items.forEach((item, index) => {
+    while (next < kept.length && (kept[next]!.createdAt ?? 0) < (loaded[index]!.createdAt ?? 0)) {
+      merged.push(kept[next++]!)
+    }
+
+    merged.push(item)
+  })
+
+  return [...merged, ...kept.slice(next)]
+}
+
 // `gw` owns server-queued rows: the authority's pending fanout is rendered
 // after this client's unconfirmed local items, and deleting/editing one goes
 // through `prompt.cancel` — the next fanout, not a local splice, retires it.
@@ -132,8 +166,7 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
         }
       }
 
-      const retained = new Map([...target.items, ...source.items].map(item => [item.submissionId, item]))
-      target.items = loadPendingInputs(owner).map(item => retained.get(item.submissionId) ?? item)
+      target.items = rebuildQueue(loadPendingInputs(owner), [...target.items, ...source.items])
 
       if (edited) {
         target.edit = target.items.indexOf(edited)
@@ -159,9 +192,8 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
     }
 
     if (queue.revision !== pendingInputRevision) {
-      const retained = new Map(queue.items.map(item => [item.submissionId, item]))
       const edited = queue.edit === null ? undefined : queue.items[queue.edit]
-      queue.items = loadPendingInputs(destination).map(item => retained.get(item.submissionId) ?? item)
+      queue.items = rebuildQueue(loadPendingInputs(destination), queue.items)
       queue.edit = edited ? queue.items.indexOf(edited) : null
       queue.revision = pendingInputRevision
     }
@@ -171,10 +203,28 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
     if (unbound.current.items.length) {
       const offset = queue.items.length
 
+      let failure: Error | undefined
+
       for (const item of unbound.current.items) {
         item.destination = destination
-        savePendingInput(item)
+        // Marked before the save: its rename clears the mark, so a later directory sync error
+        // does not hold a published row that another client may send and remove.
+        markPendingInputUnsaved(item.submissionId)
+
+        try {
+          savePendingInput(item)
+        } catch (error) {
+          failure ??= error as Error
+        }
+
         queue.items.push(item)
+      }
+
+      // This can run during render: keep the items in memory and report after it.
+      if (failure) {
+        const { message } = failure
+
+        queueMicrotask(() => patchUiState({ status: t('canonical.queue.notSavedQueueKept', message) }))
       }
 
       if (unbound.current.edit !== null) {
@@ -472,8 +522,35 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
         return undefined
       }
 
+      // New text is a new input. The original's record goes first: a failed removal throws with
+      // the row in place and nothing sent. Once its unlink succeeds the original stays in memory,
+      // marked unsaved even if the directory sync then fails, until the replacement's claim
+      // journals it, so a refused claim loses nothing.
       if (previous && previous.submissionId !== item.submissionId) {
-        removePendingInput(previous)
+        queue.items.splice(i, 0, previous)
+        removePendingInput(previous, true)
+        // The replacement's rename clears this mark. If claim throws after it (a directory sync
+        // error), the published replacement still takes the original's place, unconfirmed like a
+        // cold load, because the composer keeps the draft.
+        item.submissionId ??= randomUUID()
+        markPendingInputUnsaved(item.submissionId)
+
+        try {
+          claim(queue, item)
+        } catch (error) {
+          if (!isPendingInputUnsaved(item.submissionId)) {
+            item.failed = true
+            queue.items.splice(queue.items.indexOf(previous), 1, item)
+            syncQueue()
+          }
+
+          throw error
+        }
+
+        queue.items.splice(queue.items.indexOf(previous), 1, item)
+        syncQueue()
+
+        return item
       }
 
       queue.items.splice(i, 0, item)

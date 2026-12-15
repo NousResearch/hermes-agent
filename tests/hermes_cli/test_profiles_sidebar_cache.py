@@ -172,6 +172,57 @@ class SidebarCacheTests(unittest.TestCase):
 
         self.assertEqual(inspect.signature(wrapped), inspect.signature(scan))
 
+    def test_db_fingerprint_treats_empty_wal_like_absent_wal(self):
+        with tempfile.TemporaryDirectory() as root:
+            db_path = Path(root) / "state.db"
+            wal_path = Path(f"{db_path}-wal")
+            db_path.write_bytes(b"db-v1")
+
+            absent_fp = profiles._sidebar_db_fingerprint(db_path)
+            wal_path.write_bytes(b"")
+            empty_fp = profiles._sidebar_db_fingerprint(db_path)
+            wal_path.write_bytes(b"wal-frame")
+            non_empty_fp = profiles._sidebar_db_fingerprint(db_path)
+            wal_path.write_bytes(b"")
+            truncated_fp = profiles._sidebar_db_fingerprint(db_path)
+
+            self.assertEqual(absent_fp, empty_fp)
+            self.assertNotEqual(empty_fp, non_empty_fp)
+            self.assertEqual(truncated_fp, absent_fp)
+
+    def test_fingerprint_mismatch_outside_lock_does_not_evict_fresh_entry(self):
+        fp_sequence = iter(("v2", "v2", "v1", "v2"))
+        calls = 0
+
+        @profiles._sidebar_singleflight_cache(fingerprint=lambda _args: next(fp_sequence))
+        def scan():
+            nonlocal calls
+            calls += 1
+            return {"generation": calls}
+
+        self.assertEqual(scan(), {"generation": 1})
+        self.assertEqual(scan(), {"generation": 1})
+        self.assertEqual(calls, 1)
+
+    def test_fingerprint_mismatch_evicts_stale_entry_even_when_refresh_errors(self):
+        current_fp = "v1"
+        calls = 0
+
+        @profiles._sidebar_singleflight_cache(fingerprint=lambda _args: current_fp)
+        def scan():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                return {"errors": [{"profile": "default", "error": "busy"}], "rows": []}
+            return {"errors": [], "rows": [calls]}
+
+        self.assertEqual(scan()["rows"], [1])
+        current_fp = "v2"
+        self.assertEqual(scan()["errors"][0]["error"], "busy")
+        current_fp = "v1"
+        self.assertEqual(scan()["rows"], [3])
+        self.assertEqual(calls, 3)
+
 
 
 if __name__ == "__main__":

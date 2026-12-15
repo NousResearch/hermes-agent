@@ -1,0 +1,29 @@
+name: postyard
+title: Postyard
+repo: https://github.com/postyard-mail/hermes-plugin
+sha: afda7a0054a832916ef251f03b700bedf74e026f
+version: "0.1.0"
+description: "Reads a Postyard mailbox on your own domain and writes reply drafts that a person reviews in their mail app. Draft-only by default: it asks for a read_draft API key limited to the domains you choose, and Postyard's server refuses to send with that key. Disclosure — network calls to api.postyard.dev only (or the base_url you set), with a fixed `postyard-hermes/<version>` User-Agent; reads subjects, people, bodies and attachment names of the mailboxes the key allows, and passes them to the model; writes drafts and marks messages handled; never downloads, edits, deletes or trashes mail. The postyard_send_draft tool is hidden until the user sets enable_send, needs a key that may send, and asks for Hermes approval for each draft; no background process, no telemetry, no files written; the API key is read with the profile-scoped secret reader."
+maintainer: postyard-mail
+tier: community
+category: tools
+requires_hermes: ">=0.23.5"
+docs_url: https://postyard.dev
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - postyard_status
+    - postyard_list_mailboxes
+    - postyard_list_conversations
+    - postyard_get_conversation
+    - postyard_get_message
+    - postyard_create_draft
+    - postyard_create_reply_draft
+    - postyard_mark_handled
+    - postyard_send_draft
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env:
+    - POSTYARD_API_KEY

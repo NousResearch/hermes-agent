@@ -2,16 +2,29 @@ import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { ErrorBanner } from '@/components/ui/error-state'
-import { checkDiscordBot, type DiscordBotCheckResponse, type MessagingPlatformInfo } from '@/hermes'
+import {
+  checkDiscordBot,
+  type DiscordBotCheckResponse,
+  type MessagingPlatformInfo,
+  type ProfileScope,
+  profileScopeKey
+} from '@/hermes'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { ExternalLink } from '@/lib/icons'
 
 import { routerErrorText } from './router-error-text'
 
+// A new or cleared token remounts the check, so a result never outlives the bot it describes.
+export function discordCheckKey(platform: MessagingPlatformInfo, scopeProfile: ProfileScope | undefined): string {
+  const token = platform.env_vars.find(field => field.key === 'DISCORD_BOT_TOKEN')
+
+  return `${profileScopeKey(scopeProfile)}:${token?.is_set ? (token.redacted_value ?? 'set') : ''}`
+}
+
 export interface DiscordBotCheckProps {
   platform: MessagingPlatformInfo
-  scopeProfile: string | undefined
+  scopeProfile: ProfileScope | undefined
 }
 
 export function DiscordBotCheck({ platform, scopeProfile }: DiscordBotCheckProps) {

@@ -1,0 +1,25 @@
+name: hermes-gameshelf
+repo: https://github.com/KeyArgo/hermes-game-center
+sha: bd98769be0e1f779ea36331340df2b5252eecf7b
+title: Game Center
+description: "Real board and card games inside Hermes: chess, go, checkers, connect four, reversi, gomoku, hex, breakthrough, sea battle, blackjack and slots, each with its own rules engine and a referee that refuses an illegal move and records it. Play the built-in computer at four levels, a friend on the same screen, or your own Hermes model through the games_play tool. Disclosure — writes only its own plugin data folder, plus one account file in your Downloads folder when you press Save my account file; local play makes no network calls, and chess analysis uses a Stockfish binary from your PATH (run with your environment) when one is installed. Online play is off until you turn it on; then it talks to https://games.hermesnet.xyz (run by the author, changeable via lobby_url), keeps one lobby connection open while it is on so friends can see you, and sends the chosen display name, a recovery key at sign-in, and match moves. The optional pet gallery reads the public https://petdex.dev manifest only while it is open. No telemetry, no self-updater."
+maintainer: KeyArgo
+tier: community
+category: general
+requires_hermes: ">=0.23.0"
+version: "1.0.1"
+docs_url: https://github.com/KeyArgo/hermes-game-center/blob/bd98769be0e1f779ea36331340df2b5252eecf7b/README.md
+screenshots:
+  - https://raw.githubusercontent.com/KeyArgo/hermes-game-center/bd98769be0e1f779ea36331340df2b5252eecf7b/screenshots/game-center-home.png
+  - https://raw.githubusercontent.com/KeyArgo/hermes-game-center/bd98769be0e1f779ea36331340df2b5252eecf7b/screenshots/chess-in-play.png
+  - https://raw.githubusercontent.com/KeyArgo/hermes-game-center/bd98769be0e1f779ea36331340df2b5252eecf7b/screenshots/referee-refusal.png
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools:
+    - games_play
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+    - post_api_request
+  provides_middleware: []
+  requires_env: []

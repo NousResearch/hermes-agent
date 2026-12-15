@@ -2284,7 +2284,7 @@ Three escape hatches bypass the interactive prompt — any one is sufficient:
 
 Only a foreground `hermes chat` (or `hermes rl`) ever asks. The gateway, cron, `hermes mcp-serve --tools` (the mcp-serve plugin), `hermes acp` and CI never prompt, even when stdin looks like a terminal (a hidden console from a Windows login-item launcher does), so they need one of these three or an allowlist entry. Otherwise a newly-added hook stays un-registered and a warning names the agent's allowlist file it is missing from (`profiles/<name>/shell-hooks-allowlist.json` for a non-default agent). `hermes gateway run --accept-hooks` (like `HERMES_ACCEPT_HOOKS=1` on the gateway) approves the hooks of every agent that gateway serves, including hooks added after it started.
 
-**Script edits are silently trusted.** The allowlist keys on the exact command string, not the script's hash, so editing the script on disk does not invalidate consent. `hermes hooks doctor` flags mtime drift so you can spot edits and decide whether to re-approve.
+**Script edits are silently trusted for event hooks.** The allowlist keys on the exact command string, so editing the script on disk does not invalidate consent for an event hook. `hermes hooks doctor` flags mtime drift so you can spot edits and decide whether to re-approve. Each approval also records the script's SHA-256 (`script_sha256_at_approval`); [project setup tasks](#project-setup-tasks) refuse to run when it no longer matches.
 
 #### Manual allowlisting
 
@@ -2311,6 +2311,43 @@ The command string must match the configured hook command exactly. A path-keyed 
 | `hermes hooks test <event> [--for-tool X] [--payload-file F]` | Fire every matching hook against a synthetic payload and print the parsed response |
 | `hermes hooks revoke <command>` | Remove every allowlist entry matching `<command>` (a running gateway stops running it within about 30 seconds) |
 | `hermes hooks doctor` | For every configured hook: check exec bit, allowlist status, mtime drift, JSON output validity, and rough execution time |
+| `hermes hooks setup [--phase P] [--project DIR] [--plan] [--json] [--accept-hooks]` | Prepare a project: run its approved [project setup tasks](#project-setup-tasks) once, with no model turn |
+
+### Project setup tasks
+
+Preparing a checkout (installing dependencies, generating files, seeding a local database) is a job you run on purpose, not something an agent turn should trigger. Declare those commands under `hooks.project_setup` in your agent's `config.yaml` and run them with `hermes hooks setup`:
+
+```yaml
+hooks:
+  project_setup:
+    - command: "~/.hermes/agent-hooks/setup-webapp.sh"
+      project: "~/code/webapp"   # Optional; only this checkout. Omit to offer it to every project.
+      phase: init                # Optional; default "init". Any name, e.g. "maintenance".
+      timeout: 600               # Optional; seconds, default 300, capped at 3600.
+```
+
+```bash
+cd ~/code/webapp
+hermes hooks setup --plan         # which tasks match, and whether each is approved; runs nothing
+hermes hooks setup                # run them; asks at the terminal for any task not yet approved
+hermes hooks setup --json         # machine-readable status, never prompts
+hermes hooks setup --phase maintenance
+```
+
+- **Selection.** The project is the git checkout (main or linked worktree) containing `--project` (default: the current directory), or that directory when it is not in a checkout. A task runs when its `phase` equals `--phase` and its `project`, if set, is that checkout's root.
+- **Execution.** Each selected task runs once, in config order, with the project root as its working directory and the [shell-hook stdin payload](#json-wire-protocol) (`hook_event_name: "project_setup"`, `cwd` = the project root, `extra.phase`, `extra.project_root`). No agent is built, no session is created and no model is called.
+- **Consent.** Tasks come only from your `config.yaml`; nothing in the repository can add or approve one. A task runs only when its `(project_setup, command)` pair is in the allowlist **and** the script's content hash matches the one recorded at approval. An edited script reports `changed` and must be approved again: at the terminal prompt, or with `--accept-hooks` / `HERMES_ACCEPT_HOOKS=1` / `hooks_auto_accept: true`. `--json` never prompts.
+- **Status.** The run stops at the first task that is not approved or does not exit 0 (later tasks report `skipped`). Overall `status` is `ready` only when every selected task exited 0:
+
+| `status` | Meaning | Exit code |
+|----------|---------|-----------|
+| `ready` | Every selected task ran and exited 0 | 0 |
+| `no_tasks` | No task matches this project and phase | 0 |
+| `plan` | `--plan`: nothing was run or approved | 0 |
+| `failed` | A task exited non-zero, timed out, or could not start | 1 |
+| `needs_consent` | A task was never approved, or its script changed since approval | 2 |
+
+Per-task rows carry `command`, `status` (`ok`, `failed`, `timed_out`, `error`, `needs_consent`, `changed`, `skipped`), `returncode`, `elapsed_seconds`, `timeout`, and the tail of `stdout` / `stderr`. Project setup tasks are never registered as event hooks, so they cannot fire inside a session.
 
 ### Security
 

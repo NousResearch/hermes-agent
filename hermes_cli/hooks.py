@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -11,7 +12,7 @@ def hooks_command(args) -> None:
     """Entry point for ``hermes hooks`` — dispatches to the requested action."""
     sub = getattr(args, "hooks_action", None)
     if not sub:
-        print("Usage: hermes hooks {list|test|revoke|doctor}")
+        print("Usage: hermes hooks {list|test|revoke|doctor|setup}")
         print("Run 'hermes hooks --help' for details.")
         return
     handler = _ACTIONS.get(sub)
@@ -27,12 +28,22 @@ def hooks_command(args) -> None:
 
 def _cmd_list(_args) -> None:
     from hermes_cli.config import load_config
-    from agent import outbound_webhooks, shell_hooks
+    from agent import outbound_webhooks, project_setup, shell_hooks
 
     cfg = load_config()
     specs = shell_hooks.iter_configured_hooks(cfg)
     outbound = outbound_webhooks.iter_configured_targets(cfg)
+    setup_tasks = project_setup.configured_tasks(cfg)
+    if setup_tasks:
+        print(f"Project setup tasks ({len(setup_tasks)}, run by `hermes hooks setup`):\n")
+        for task in setup_tasks:
+            scope = task.project or "any project"
+            print(f"    - {task.command} (phase={task.phase}, {scope}, timeout={task.timeout}s, "
+                  f"{_CONSENT_LABEL[project_setup.consent_state(task)]})")
+        print()
 
+    if not specs and not outbound and setup_tasks:
+        return
     if not specs and not outbound:
         print("No shell hooks or outbound webhooks configured in ~/.hermes/config.yaml.")
         print("See `hermes hooks --help` or")
@@ -359,9 +370,64 @@ def _doctor_one(spec, shell_hooks) -> int:
     return problems
 
 
+# ---------------------------------------------------------------------------
+# setup
+# ---------------------------------------------------------------------------
+
+# Exit status per overall result: only ``ready`` (and an empty selection) is success.
+_SETUP_EXIT = {"ready": 0, "no_tasks": 0, "plan": 0, "failed": 1, "needs_consent": 2}
+_CONSENT_LABEL = {"approved": "approved", "needs_consent": "needs consent",
+                  "changed": "script changed since approval: needs consent again"}
+
+
+def _cmd_setup(args) -> None:
+    from hermes_cli.config import load_config
+    from agent import project_setup, shell_hooks
+
+    cfg = load_config()
+    root = project_setup.project_root(args.project)
+    tasks = project_setup.select_tasks(project_setup.configured_tasks(cfg), phase=args.phase, root=root)
+    if args.plan:
+        report = project_setup.plan(tasks, root=root, phase=args.phase)
+    else:
+        accept = shell_hooks._resolve_effective_accept(cfg, bool(getattr(args, "accept_hooks", False)))
+        report = project_setup.run_setup(tasks, root=root, phase=args.phase, accept=accept,
+                                         interactive=not args.json and sys.stdin.isatty())
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        _print_setup_report(report)
+    raise SystemExit(_SETUP_EXIT[report["status"]])
+
+
+def _print_setup_report(report: dict[str, Any]) -> None:
+    print(f"Project: {report['project_root']}  (phase: {report['phase']})")
+    if not report["tasks"]:
+        print("No hooks.project_setup tasks match this project and phase.")
+        return
+    for row in report["tasks"]:
+        if report["status"] == "plan":
+            print(f"  - {row['command']}  (timeout={row['timeout']}s, {_CONSENT_LABEL[row['consent']]})")
+            continue
+        detail = {"ok": f"exit=0 in {row.get('elapsed_seconds')}s",
+                  "failed": f"exit={row.get('returncode')} in {row.get('elapsed_seconds')}s",
+                  "timed_out": f"timed out after {row.get('timeout')}s",
+                  "error": str(row.get("error")),
+                  }.get(row["status"], _CONSENT_LABEL.get(row["status"], row["status"]))
+        print(f"  {'✓' if row['status'] == 'ok' else '✗'} {row['command']}: {detail}")
+        tail = (row.get("stderr") or row.get("stdout") or "").strip()
+        if row["status"] in {"failed", "timed_out", "error"} and tail:
+            print(f"      {_truncate(tail, 400)}")
+    verdict = {"plan": "Plan only: nothing was run.", "ready": "Project ready.",
+               "failed": "Setup failed: project is NOT ready.",
+               "needs_consent": "Setup stopped: approve the task (run at a terminal, or pass --accept-hooks)."}
+    print(verdict[report["status"]])
+
+
 _ACTIONS = {
     "list": _cmd_list, "ls": _cmd_list,
     "test": _cmd_test,
     "revoke": _cmd_revoke, "remove": _cmd_revoke, "rm": _cmd_revoke,
     "doctor": _cmd_doctor,
+    "setup": _cmd_setup,
 }

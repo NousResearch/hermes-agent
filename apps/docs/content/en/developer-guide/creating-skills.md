@@ -395,6 +395,16 @@ Hermes can *propose* automations and let you accept them with one tap, instead o
 
 Accepting a suggestion calls the same `cron.jobs.create_job` the `cronjob_manage` tool uses — there is no second job engine. Suggestions **never** auto-create jobs; acceptance is always explicit. Dismissed suggestions latch by a stable key so the same proposal is never re-offered. The pending list is capped so it never becomes a nag wall.
 
+### One-off steps
+
+Not every good suggestion is a schedule. A **step** suggestion (`cron.suggestions.add_step_suggestion`, `kind: "step"`) carries a draft message instead of a job spec, and optionally the goal it serves (`goal: {"title", "session_id"}`). The catalog ships one: **Plan what to pack**.
+
+- `/suggestions accept N` on a step opens its draft: in the CLI it lands in your input line, editable and unsent; on messaging platforms the reply shows it to copy. Clearing it cancels. Nothing runs until you send it.
+- A step never reaches `create_job`. Opening it marks it accepted once, so a second accept (a double click, another surface) reports "already open" and opens nothing.
+- Dismissing a step latches it like any other suggestion.
+
+On Desktop, the empty chat shows the focused agent's pending suggestions under the greeting, three at a time (**Show all** reveals the rest). **Open draft** puts a step's draft in the message box, **Schedule** creates an automation, and **Dismiss** hides it in that agent only. The cards read and decide through `GET /api/cron/suggestions` and `POST /api/cron/suggestions/{id}/accept|dismiss`, each scoped by `?profile=`.
+
 The **important-mail monitor** catalog entry is the poll→classify→surface pattern: it scores inbox items with a cheap classifier model (`auxiliary.monitor` in `config.yaml`) and delivers only the ones above an urgency threshold, staying silent otherwise.
 
 ## Publishing Skills

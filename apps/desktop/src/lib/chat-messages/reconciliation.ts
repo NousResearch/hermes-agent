@@ -262,6 +262,64 @@ const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
   return false
 }
 
+// A refresh can bring several pages of new replies. None advances the local
+// cursor, so scanning the local transcript again for each one is quadratic.
+// Index on the first mismatch only. Each list is ordered oldest to newest,
+// and a row passed by the backwards cursor can never become eligible again.
+function indexAssistantTimeline(messages: ChatMessage[], end: number) {
+  const ids = new Map<string, number[]>()
+  const calls = new Map<string, number[]>()
+  const texts = new Map<string, number[]>()
+
+  function add(index: Map<string, number[]>, key: string, position: number) {
+    const positions = index.get(key)
+
+    if (positions) {
+      positions.push(position)
+    } else {
+      index.set(key, [position])
+    }
+  }
+
+  for (let i = 0; i <= end; i += 1) {
+    const message = messages[i]
+    add(ids, message.id, i)
+
+    for (const part of message.parts) {
+      if (part.type === 'tool-call') {
+        add(calls, part.toolCallId, i)
+      }
+    }
+
+    const text = normalizedTimelineText(message)
+
+    if (text) {
+      add(texts, text, i)
+    }
+  }
+
+  return (message: ChatMessage, cursor: number) => {
+    function latest(positions: number[] | undefined) {
+      while (positions?.length && positions[positions.length - 1] > cursor) {
+        positions.pop()
+      }
+
+      return positions?.at(-1) ?? -1
+    }
+
+    // Newest wins across all three predicates, even when an older id is exact.
+    let best = Math.max(latest(ids.get(message.id)), latest(texts.get(normalizedTimelineText(message))))
+
+    for (const part of message.parts) {
+      if (part.type === 'tool-call') {
+        best = Math.max(best, latest(calls.get(part.toolCallId)))
+      }
+    }
+
+    return best
+  }
+}
+
 // Last merge per (stored row, view row). The live path reconciles every flush;
 // a row whose stored object and view counterpart are unchanged (or whose view
 // row is our own previous merge — the merge is idempotent) must come back as
@@ -279,6 +337,7 @@ export function reconcileLocalAssistantTimeline(
   const localAssistants = currentMessages.filter(message => message.role === 'assistant' && !message.hidden)
   const matches = new Map<number, ChatMessage>()
   let localCursor = localAssistants.length - 1
+  let lookup: ReturnType<typeof indexAssistantTimeline> | undefined
 
   for (let nextIndex = nextMessages.length - 1; nextIndex >= 0; nextIndex -= 1) {
     const message = nextMessages[nextIndex]
@@ -287,16 +346,25 @@ export function reconcileLocalAssistantTimeline(
       continue
     }
 
-    for (let localIndex = localCursor; localIndex >= 0; localIndex -= 1) {
-      const local = localAssistants[localIndex]
-
-      if (assistantTimelineMatch(message, local)) {
-        matches.set(nextIndex, local)
-        localCursor = localIndex - 1
-
-        break
-      }
+    if (localCursor < 0) {
+      break
     }
+
+    const local = localAssistants[localCursor]
+
+    if (message.id !== local.id && (lookup || !assistantTimelineMatch(message, local))) {
+      lookup ??= indexAssistantTimeline(localAssistants, localCursor)
+      const match = lookup(message, localCursor)
+
+      if (match < 0) {
+        continue
+      }
+
+      localCursor = match
+    }
+
+    matches.set(nextIndex, localAssistants[localCursor])
+    localCursor -= 1
   }
 
   return nextMessages.map((message, messageIndex) => {

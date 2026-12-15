@@ -688,3 +688,27 @@ it('carries a local full tool result only into the turn that produced it, never 
     expect(toolResult(refreshed[1])?.resultTruncated).toBe(true)
   }
 })
+
+it('pairs the newest eligible reply across id, text and reused tool ids after a gap', () => {
+  const tool = { type: 'tool-call', toolCallId: 'read', toolName: 'read_file', args: {}, argsText: '{}' } as const
+  const held = [
+    row('exact', 'assistant', 'first', { completedAt: 1 }),
+    row('older', 'assistant', 'same answer', { completedAt: 2 }),
+    row('call', 'assistant', '', { completedAt: 3, parts: [tool] }),
+    row('newer', 'assistant', 'same  answer', { completedAt: 4 }),
+    row('hidden', 'assistant', 'same answer', { completedAt: 5, hidden: true }),
+    row('other', 'assistant', 'unrelated', { completedAt: 6 })
+  ]
+  const refreshed = [
+    row('exact', 'assistant', 'different'),
+    row('one', 'assistant', 'same answer'),
+    row('two', 'assistant', '', { parts: [tool, textPart('same answer')] }),
+    row('exact', 'assistant', 'same answer'),
+    row('new', 'assistant', 'another reply')
+  ]
+
+  const merged = reconcileLocalAssistantTimeline(refreshed, held)
+
+  expect(merged.map(message => message.completedAt)).toEqual([1, 2, 3, 4, undefined])
+  expect(merged[4]).toBe(refreshed[4])
+})

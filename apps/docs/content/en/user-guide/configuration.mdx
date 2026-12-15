@@ -2383,7 +2383,7 @@ Hermes detects when the agent is stuck in an unproductive tool-calling loop — 
 
 When an identical call passes its `hard_stop_after` threshold, Hermes **steers** the model on every platform. It refuses the replay and returns the attempt count with guidance to change approach or answer. A finite `agent.max_turns` limits how long the model can keep trying.
 
-**Dispatched Kanban workers** can run with unlimited turns. If three consecutive tool rounds each consist solely of the same refused replay, the worker ends that attempt with a failure. The dispatcher releases the slot and applies the card's normal retry policy. A different call or a mixed batch resets the streak. Polls that actually run do not count. This limit applies independently of `hard_stop_enabled`.
+**Dispatched Kanban workers** can run with unlimited turns. If three consecutive tool rounds each consist solely of the same refused replay, the worker ends that attempt with a failure. The dispatcher releases the slot and applies the card's normal retry policy. A different call or a mixed batch resets the streak. For example, alternating between two refused search queries never reaches this three-round limit. Polls that actually run do not count. This limit applies independently of `hard_stop_enabled`.
 
 `hard_stop_enabled` governs the `same_tool_failure` halt for a tool failing with *different* arguments. Interactive CLI, TUI, Desktop, and ACP sessions keep it off because a person can intervene. Unattended gateway and cron sessions enable it by default.
 

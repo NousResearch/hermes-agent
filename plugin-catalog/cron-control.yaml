@@ -1,0 +1,33 @@
+name: cron-control
+repo: https://github.com/metamindedu/hermes-cron-control
+sha: 74cb4d4798e29e13671b2acf613d72fcd0a043c1
+subdir: ""
+description: "Windows Hermes Desktop dashboard for all same-user local profiles' cron jobs, with operational issues, results inbox, untreated/handled follow-up queue, explicit session-resolution/manual handled provenance, per-signal operational acknowledgement and native notification preferences. The UI is English-first with a Korean toggle; AI prompts and stored status/reason text follow the selected page language. Disclosure — reads cron jobs.json, executions.db, bounded saved Markdown run documents and Hermes state.db (read-only) through the local default Gateway. Explicit dashboard actions can create/edit, pause, resume, run, stop or delete selected jobs and save cron.model / cron.model_provider in a profile's config.yaml. Follow-up triage is on by default: when global AI is on and the job is not opted out, bounded agent excerpts or structured summaries, including eligible successful self-attested no-agent stdout, are sent to the default profile's cron model route (cron.model / cron.model_provider, falling back to the main route when blank) and can incur provider costs; AI diagnosis uses the main/fallback route. It adds about 1,500 characters of guidance to new cron sessions where it is active, asking them to append a cron-control-followup JSON block to final responses. Review chats are normal default-profile chats started only by an operator click; diagnosis changes require approval. No telemetry, credential-store access, new port or startup program."
+maintainer: NewMetaW
+tier: community
+category: desktop
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/metamindedu/hermes-cron-control#readme
+version: "0.8.2"
+title: "Cron Control"
+platforms: [windows]
+readme: true
+screenshots:
+- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/74cb4d4798e29e13671b2acf613d72fcd0a043c1/docs/cron-control.png
+capabilities:
+  provides_tools:
+  - cron_control_review
+  provides_hooks:
+  - pre_tool_call
+  provides_middleware: []
+  requires_env: []
+known_issues:
+- "Windows-only; requires a running local default Gateway and plugins.isolation: in_process (the default). Under host isolation the public job/config route handlers are unavailable to the plugin host, so writes fail closed."
+- "Job and cron-default mutations use public dashboard routes; production code no longer imports private cron/session/authentication helpers. Public route handlers and plugin runtime helpers remain compatibility surfaces; validate against the target host."
+- "Tools and hooks register only in the default profile; loading the entry under another profile may report declared capabilities as not registered."
+- "One-shot retry is not offered because Hermes currently has no public re-arm route; use the native scheduled-jobs screen for that operation."
+- "AI diagnosis and triage can incur provider costs, including classification of no-agent stdout. Automatic triage follows cron.model / cron.model_provider (main fallback when blank); AI diagnosis and diagnosis sessions follow the main/fallback route. Global AI OFF is the master and per-job AI OFF is the opt-out. Producer guidance only reaches cron sessions in profiles where the plugin is admitted and active; no_agent producers must emit the common format themselves."
+- "Script markers are self-attestation, not independent execution proof. Review session creation and first submission are non-atomic; consent changes cannot retract a brief already in flight. Publication is not proof of resident Gateway adoption."
+- "Cron producer guidance adds about 1,500 characters (bounded to 4,000) to new cron sessions where the plugin is active, without a separate guidance switch. Final responses/deliveries may append a cron-control-followup JSON block unless SILENT or exact-output requirements take priority. Disabling the plugin removes its guidance."
+- Result review sessions can resolve only cases created with a stored evidence basis; pre-0.7.0 cases and changed evidence require the manual handled button. Session end is not a resolution signal.
+- Operational issue acknowledgement is a local review record; it never changes job health, delivery, jobs.json or result handled state. A new failure occurrence/count/category or overdue time reopens the signal.

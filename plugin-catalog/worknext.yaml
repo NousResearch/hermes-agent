@@ -1,0 +1,24 @@
+name: worknext
+title: WorkNext
+repo: https://github.com/Heybe-ai/worknext-mcp
+sha: 1c3eff7a5f3958e4bf119e02b49d714fc8f341a8
+subdir: hermes
+description: >-
+  Run a Daily WorkNext Review in Hermes to see what to do first, who needs an answer, and what is overdue across
+  Gmail, Slack, and Google Calendar. The plugin needs a WorkNext trial or plan and connects to
+  https://worknext.tech/mcp. Hermes handles OAuth and asks for per-tool approval. WorkNext returns task data that
+  Hermes may send to the selected model provider. The bundled review uses three read tools with the standard
+  permission. The hosted service can also change items or save links when those tools are exposed, and sending
+  messages, creating files or changing meetings requires a separate WorkNext permission.
+maintainer: csarigoz
+tier: community
+category: tools
+requires_hermes: ">=1.0.1"
+docs_url: https://github.com/Heybe-ai/worknext-mcp/tree/1c3eff7a5f3958e4bf119e02b49d714fc8f341a8/hermes#readme
+version: "0.1.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

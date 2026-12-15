@@ -1,15 +1,15 @@
 name: kiro-provider
 repo: https://github.com/anpicasso/hermes-kiro-provider
-sha: f1869e15208a686dc61d33f2c8666edcdb9abb02
+sha: 95896130887d4541e703691ab05d210a2d0d7cc5
 subdir: provider
-image: https://raw.githubusercontent.com/anpicasso/hermes-kiro-provider/f1869e15208a686dc61d33f2c8666edcdb9abb02/docs/banner.png
-description: "Native Kiro model provider over HTTPS, with control-plane REST calls routed to the account region, and AWS Builder ID / IAM Identity Center / Google / GitHub device login. Disclosure — dynamically registers an AWS OIDC public client named `hermes-kiro` during AWS login; Google/GitHub login uses Kiro's device flow at prod.us-east-1.auth.desktop.kiro.dev and its /refreshToken endpoint. Stores OAuth grants in Hermes' profile-scoped auth.json credential pool; prompts, tool schemas/results and base64 images are sent to the account's Kiro runtime endpoint. Claude and GPT catalog models declare vision, open-weight families and unknown model ids stay text-only."
+image: https://raw.githubusercontent.com/anpicasso/hermes-kiro-provider/95896130887d4541e703691ab05d210a2d0d7cc5/docs/banner.png
+description: "Native Kiro model provider over HTTPS, with control-plane REST calls routed to the account region, and AWS Builder ID / IAM Identity Center / Google / GitHub device login. Disclosure — dynamically registers an AWS OIDC public client named `hermes-kiro` during AWS login; Google/GitHub login uses Kiro's device flow at prod.us-east-1.auth.desktop.kiro.dev and its /refreshToken endpoint. Every Kiro request presents the Kiro IDE's client identity (aws-sdk-js / KiroIDE-1.4.215 User-Agent and x-amz-user-agent headers with a machine id hashed from the login's client id or access token) to pass Kiro's client-version check. Stores OAuth grants in Hermes' profile-scoped auth.json credential pool; prompts, tool schemas/results and base64 images are sent to the account's Kiro runtime endpoint. Claude and GPT catalog models declare vision, open-weight families and unknown model ids stay text-only."
 maintainer: anpicasso
 tier: community
 category: models
 requires_hermes: ">=0.23.1"
 docs_url: https://github.com/anpicasso/hermes-kiro-provider#readme
-version: "1.2.1"
+version: "1.2.2"
 platforms: []
 capabilities:
   provides_tools: []

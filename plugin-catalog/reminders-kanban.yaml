@@ -1,19 +1,20 @@
 name: reminders-kanban
-title: "Reminders Kanban"
-version: "0.1.0-beta.4"
+title: "Apple Reminders Kanban"
+version: "0.1.0-beta.6"
 repo: https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin
-sha: cc4c7784d6976c3cd6d6ed0879356557ad451481
+sha: bb4d89f179c4afd8e1e3f8400bafd47753087fe3
 subdir: plugin
-description: "Apple Reminders as a Kanban board in Hermes Desktop: pick lists, move cards between To do, Ready for Agent, In progress, Needs you and Done, and edit titles, notes, due dates, priorities and lists, saved back to Reminders, and delegate reminders to Hermes for a reviewed result. Experimental macOS preview. Disclosure — on an explicit Set up Reminders access click it compiles a small Swift EventKit helper from the plugin's own source with the local Xcode Command Line Tools (offering xcode-select --install when missing), creates a per-user self-signed code-signing certificate with /usr/bin/openssl, imports it into the login keychain and trusts it for code signing only (user domain, no system trust or Gatekeeper change), and signs the helper with it; the helper reads and writes the Apple Reminders lists the user selects, after the macOS Reminders consent prompt; setup files live in ~/Library/Application Support/reminders-kanban and the build in ~/Library/Caches/reminders-kanban; while enabled in a running gateway a background pass runs every five seconds; each delegated run is a Hermes scheduled job named 'Reminders: <task>' that the plugin creates through the public cronjob tool and removes when the run ends, running unattended on the profile's main model under approvals.cron_mode; the plugin registers two tools, reminders_kanban_finish and reminders_kanban_ask, which only accept a call from the job it started for that run; an explicit task-link setup action reads local Tailscale status and can set only dashboard.public_url through the Hermes CLI or add a private Tailscale Serve route; undo retains only the previous URL, not a config copy; helper and setup subprocesses receive a minimal environment without inherited provider credentials; no third-party network calls, telemetry or self-update; uses public Hermes plugin interfaces only."
+description: "Turn Apple Reminders lists into a Kanban board. Delegate a reminder to Hermes, answer questions in its chat, and review the result before checking it off in Apple Reminders. Experimental macOS preview. On explicit setup, the plugin builds a Swift EventKit helper with the local Xcode Command Line Tools, offers xcode-select --install if needed, creates a per-user code-signing certificate with openssl when needed, imports it into the login keychain, and trusts it for user-domain code signing. After macOS consent, the helper reads and writes the selected Reminders lists. Setup uses ~/Library/Application Support/reminders-kanban and ~/Library/Caches/reminders-kanban. A background pass runs every five seconds while the owning runtime is active. Delegated work runs in the profile's Hermes chats with its model provider and unattended approval settings. A chat hook and tool middleware handle questions, replies, and reviewed results for board tasks. The board reads task chat history and can preview files a task hands back from the host Mac. Desktop can relay signed pickup settings between connected Macs. Optional task-link setup reads local Tailscale status and can set dashboard.public_url through the Hermes CLI or add a private Tailscale Serve route. Task-link setup can check the dashboard address you supply. The plugin itself makes no third-party network calls. Hermes handles model-provider requests. Setup and helper subprocesses receive a minimal environment without inherited provider credentials. No telemetry or self-update. Disclosure — on explicit setup it builds a Swift EventKit helper with the local Xcode Command Line Tools (offering xcode-select --install if needed), creates a per-user self-signed code-signing certificate with openssl, imports it into the login keychain and trusts it for user-domain code signing only; after the macOS Reminders consent prompt the helper reads and writes the selected Reminders lists; setup files live in ~/Library/Application Support/reminders-kanban and ~/Library/Caches/reminders-kanban; a background pass runs every five seconds while the owning runtime is active; delegated reminders run as Hermes chats in the profile with its model provider and unattended approval settings; a pre_llm_call hook and tool_execution middleware handle questions, replies and reviewed results for board tasks; the board reads task chat history and can preview files a task hands back from the host Mac; Desktop can relay signed pickup settings between connected Macs; optional task-link setup reads local Tailscale status, can set dashboard.public_url through the Hermes CLI or add a private Tailscale Serve route, and can check the dashboard address you supply; setup and helper subprocesses get a minimal environment without inherited provider credentials; no third-party network calls, telemetry or self-update."
 maintainer: nicolasdmolina
 tier: community
 category: desktop
-requires_hermes: ">=0.23.1"
+requires_hermes: ">=0.23.3"
 platforms:
   - macos
-docs_url: https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin/blob/cc4c7784d6976c3cd6d6ed0879356557ad451481/docs/installation.md
+docs_url: https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin/blob/bb4d89f179c4afd8e1e3f8400bafd47753087fe3/docs/installation.md
+image: https://raw.githubusercontent.com/nicolasdmolina/hermes-reminders-kanban-plugin/bb4d89f179c4afd8e1e3f8400bafd47753087fe3/docs/media/marketplace-banner.png
 screenshots:
-  - https://raw.githubusercontent.com/nicolasdmolina/hermes-reminders-kanban-plugin/cc4c7784d6976c3cd6d6ed0879356557ad451481/docs/media/board.png
+  - https://raw.githubusercontent.com/nicolasdmolina/hermes-reminders-kanban-plugin/bb4d89f179c4afd8e1e3f8400bafd47753087fe3/docs/media/board.png
 readme: true
 known_issues:
   - "Needs Xcode Command Line Tools and macOS Reminders permission."
@@ -22,6 +23,8 @@ capabilities:
   provides_tools:
     - reminders_kanban_finish
     - reminders_kanban_ask
-  provides_hooks: []
-  provides_middleware: []
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware:
+    - tool_execution
   requires_env: []

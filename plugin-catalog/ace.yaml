@@ -8,6 +8,7 @@ tier: community
 category: tools
 docs_url: https://www.acemarketmap.com/connect/
 version: "1.0.1"
+image: https://raw.githubusercontent.com/ace-market-map/ace-agent/cb89f18c09800f1409419318a51ba04ef6505fb8/assets/banner.png
 platforms: []
 capabilities:
   provides_tools: []

@@ -65,8 +65,37 @@ const MAX_SHEETS = 8
 const MAX_SHEET_ROWS = 500
 const MAX_SHEET_COLUMNS = 64
 const MAX_SLIDES = 80
+/** Largest container the pane reads at all; bigger files get an explicit
+ *  "too large" fallback instead of a stalled renderer. */
+export const DOCUMENT_PREVIEW_MAX_BYTES = 16 * 1024 * 1024
+/** Zip-bomb guard: the sum of the parts we inflate. */
+const MAX_UNCOMPRESSED_BYTES = 96 * 1024 * 1024
+const MAX_ANCHORS = 4000
+const OLE_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]
+
+/** Why a container could not be rendered; the pane picks its fallback copy from this. */
+export type DocumentPreviewFailure = 'corrupt' | 'encrypted' | 'legacy' | 'too-large' | 'unsupported'
+
+/** A stable handle on a rendered object, mirrored on the DOM as `data-anchor`.
+ *  Paragraph ids prefer Word's own `w14:paraId`, which survives edits. */
+export interface DocumentAnchor {
+  id: string
+  kind: 'paragraph' | 'sheet' | 'slide' | 'table'
+  label: string
+}
+
+/** Active or remote content the preview saw and deliberately did not run or fetch. */
+export interface DocumentActiveContent {
+  embeddedObjects: number
+  externalLinks: number
+  macros: boolean
+}
+
+type RenderedBody = Omit<DocumentPreviewRender, 'activeContent'>
 
 export interface DocumentPreviewRender {
+  activeContent: DocumentActiveContent
+  anchors: DocumentAnchor[]
   html: string
   /** True when sheets/rows were clipped to keep the pane responsive. */
   truncated: boolean
@@ -92,11 +121,72 @@ export function isLegacyDocumentPath(value: string): boolean {
 /** Reasons shown in the pane; kept technical and short on purpose. */
 export class DocumentPreviewError extends Error {
   readonly reason: string
+  readonly failure: DocumentPreviewFailure
 
-  constructor(reason: string) {
+  constructor(reason: string, failure: DocumentPreviewFailure = 'corrupt') {
     super(reason)
     this.name = 'DocumentPreviewError'
     this.reason = reason
+    this.failure = failure
+  }
+}
+
+function hasOleSignature(bytes: Uint8Array): boolean {
+  return bytes.length >= OLE_MAGIC.length && OLE_MAGIC.every((value, index) => bytes[index] === value)
+}
+
+/** Password-protected OOXML is an OLE compound file whose directory names an
+ *  `EncryptedPackage` stream (UTF-16LE); it is never a ZIP. */
+function isEncryptedOoxml(bytes: Uint8Array): boolean {
+  const needle = Array.from('EncryptedPackage').flatMap(char => [char.charCodeAt(0), 0])
+  const limit = Math.min(bytes.length, 4 * 1024 * 1024) - needle.length
+
+  outer: for (let index = 0; index <= limit; index += 1) {
+    for (let offset = 0; offset < needle.length; offset += 1) {
+      if (bytes[index + offset] !== needle[offset]) {
+        continue outer
+      }
+    }
+
+    return true
+  }
+
+  return false
+}
+
+function wantedPart(name: string): boolean {
+  return (
+    name === '[Content_Types].xml' ||
+    name === 'content.xml' ||
+    name === 'word/document.xml' ||
+    name === 'word/styles.xml' ||
+    name === 'xl/workbook.xml' ||
+    name === 'xl/sharedStrings.xml' ||
+    name === 'xl/styles.xml' ||
+    name === 'ppt/presentation.xml' ||
+    name.endsWith('.rels') ||
+    /^word\/media\//.test(name) ||
+    /^xl\/worksheets\/[^/]+\.xml$/.test(name) ||
+    /^ppt\/slides\/[^/]+\.xml$/.test(name)
+  )
+}
+
+/** Count what the preview refuses to execute or fetch: VBA projects, OLE/ActiveX
+ *  embeddings and every `TargetMode="External"` relationship (remote images,
+ *  linked templates, hyperlinks). The renderer drops all of them. */
+function scanActiveContent(names: string[], zip: Record<string, Uint8Array>): DocumentActiveContent {
+  let externalLinks = 0
+
+  for (const [name, bytes] of Object.entries(zip)) {
+    if (name.endsWith('.rels')) {
+      externalLinks += (strFromU8(bytes).match(/TargetMode\s*=\s*["']External["']/gi) ?? []).length
+    }
+  }
+
+  return {
+    embeddedObjects: names.filter(name => /(?:^|\/)(?:embeddings|activeX)\/[^/]+$/i.test(name)).length,
+    externalLinks,
+    macros: names.some(name => /(?:^|\/)vbaProject\.bin$/i.test(name) || /^Basic\//.test(name))
   }
 }
 
@@ -105,32 +195,57 @@ export function renderDocumentPreview(bytes: Uint8Array, path: string): Document
 
   if (LEGACY_DOCUMENT_EXTENSIONS.has(ext)) {
     throw new DocumentPreviewError(
-      `Legacy ${ext} (Office 97-2003) files are not XML — open the file in its editor or save it as ${legacySibling(ext)}.`
+      `Legacy ${ext} (Office 97-2003) files are not XML — open the file in its editor or save it as ${legacySibling(ext)}.`,
+      'legacy'
     )
   }
 
   if (!DOCUMENT_EXTENSIONS.has(ext)) {
-    throw new DocumentPreviewError(`No inline renderer for ${ext || 'this file type'}.`)
+    throw new DocumentPreviewError(`No inline renderer for ${ext || 'this file type'}.`, 'unsupported')
   }
 
+  if (bytes.byteLength > DOCUMENT_PREVIEW_MAX_BYTES) {
+    throw new DocumentPreviewError(
+      `${ext.toUpperCase()} is larger than the ${DOCUMENT_PREVIEW_MAX_BYTES / (1024 * 1024)} MB inline preview limit.`,
+      'too-large'
+    )
+  }
+
+  if (hasOleSignature(bytes)) {
+    if (isEncryptedOoxml(bytes)) {
+      throw new DocumentPreviewError(
+        `This ${ext} is password-protected. Hermes does not decrypt documents for preview — open it in its editor.`,
+        'encrypted'
+      )
+    }
+
+    throw new DocumentPreviewError(
+      `This file uses the Office 97-2003 binary format despite its ${ext} name — open it in its editor or re-save it as ${ext}.`,
+      'legacy'
+    )
+  }
+
+  const names: string[] = []
+  let inflated = 0
   let zip: Record<string, Uint8Array>
 
   try {
     zip = unzipSync(bytes, {
-      filter: file =>
-        !file.name.endsWith('/') &&
-        (file.name === '[Content_Types].xml' ||
-          file.name === 'content.xml' ||
-          file.name === 'word/document.xml' ||
-          file.name === 'word/_rels/document.xml.rels' ||
-          file.name === 'word/styles.xml' ||
-          file.name === 'xl/workbook.xml' ||
-          file.name === 'xl/_rels/workbook.xml.rels' ||
-          file.name === 'xl/sharedStrings.xml' ||
-          file.name === 'xl/styles.xml' ||
-          /^word\/media\//.test(file.name) ||
-          /^xl\/worksheets\/[^/]+\.xml$/.test(file.name) ||
-          /^ppt\/slides\/[^/]+\.xml$/.test(file.name))
+      filter: file => {
+        if (file.name.endsWith('/')) {
+          return false
+        }
+
+        names.push(file.name)
+
+        if (!wantedPart(file.name)) {
+          return false
+        }
+
+        inflated += file.originalSize
+        // Declared sizes can lie; fflate still bounds output to the declared size.
+        return inflated <= MAX_UNCOMPRESSED_BYTES
+      }
     })
   } catch {
     throw new DocumentPreviewError(
@@ -138,8 +253,22 @@ export function renderDocumentPreview(bytes: Uint8Array, path: string): Document
     )
   }
 
+  if (inflated > MAX_UNCOMPRESSED_BYTES) {
+    throw new DocumentPreviewError(
+      `${ext.toUpperCase()} expands past the ${MAX_UNCOMPRESSED_BYTES / (1024 * 1024)} MB inline preview limit.`,
+      'too-large'
+    )
+  }
+
+  const activeContent = scanActiveContent(names, zip)
+  const rendered = renderContainer(zip, ext)
+
+  return { ...rendered, activeContent }
+}
+
+function renderContainer(zip: Record<string, Uint8Array>, ext: string): RenderedBody {
   if (typeof zip['content.xml'] !== 'undefined') {
-    return renderOpenDocument(zip, ext)
+    return { anchors: [], ...renderOpenDocument(zip, ext) }
   }
 
   if (typeof zip['word/document.xml'] !== 'undefined') {
@@ -157,6 +286,14 @@ export function renderDocumentPreview(bytes: Uint8Array, path: string): Document
   }
 
   throw new DocumentPreviewError(`Unrecognised ${ext.toUpperCase()} package — no document part found.`)
+}
+
+function pushAnchor(anchors: DocumentAnchor[], anchor: DocumentAnchor): string {
+  if (anchors.length < MAX_ANCHORS) {
+    anchors.push({ ...anchor, label: anchor.label.replace(/\s+/g, ' ').trim().slice(0, 80) })
+  }
+
+  return ` data-anchor="${escapeHtml(anchor.id)}"`
 }
 
 function legacySibling(ext: string): string {
@@ -187,11 +324,7 @@ function parseXmlPart(source: string, part: string): Document {
 }
 
 function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
 function childElements(parent: Element | null | undefined): Element[] {
@@ -215,9 +348,7 @@ function descendantsNamed(parent: Element | null | undefined, name: string, ns?:
     return []
   }
 
-  return Array.from(parent.getElementsByTagNameNS('*', name)).filter(
-    node => !ns || ns.has(node.namespaceURI ?? '')
-  )
+  return Array.from(parent.getElementsByTagNameNS('*', name)).filter(node => !ns || ns.has(node.namespaceURI ?? ''))
 }
 
 function attrValue(element: Element | null | undefined, name: string): string {
@@ -308,11 +439,14 @@ function readRelationships(zip: Record<string, Uint8Array>, part: string, base: 
 // ---------------------------------------------------------------------------
 
 interface DocxContext {
+  anchors: DocumentAnchor[]
   images: Map<string, string>
   imageBudget: number
+  paragraphs: number
+  tables: number
 }
 
-function renderWordDocument(zip: Record<string, Uint8Array>): DocumentPreviewRender {
+function renderWordDocument(zip: Record<string, Uint8Array>): RenderedBody {
   const source = zip['word/document.xml']
 
   if (!source) {
@@ -322,12 +456,15 @@ function renderWordDocument(zip: Record<string, Uint8Array>): DocumentPreviewRen
   const document = parseXmlPart(strFromU8(source), 'word/document.xml')
   const body = firstNamed(document.documentElement, 'body', W_NS) ?? document.documentElement
   const context: DocxContext = {
+    anchors: [],
     imageBudget: MAX_IMAGES_BYTES,
-    images: docxImages(zip)
+    images: docxImages(zip),
+    paragraphs: 0,
+    tables: 0
   }
   const blocks = renderDocxBlocks(body, context)
 
-  return { html: blocks, truncated: false }
+  return { anchors: context.anchors, html: blocks, truncated: false }
 }
 
 function docxImages(zip: Record<string, Uint8Array>): Map<string, string> {
@@ -362,9 +499,7 @@ function renderDocxBlocks(container: Element, context: DocxContext): string {
       return
     }
 
-    out.push(
-      `<ul${list.level > 0 ? ` class="doc-list-${Math.min(list.level, 3)}"` : ''}>${list.items.join('')}</ul>`
-    )
+    out.push(`<ul${list.level > 0 ? ` class="doc-list-${Math.min(list.level, 3)}"` : ''}>${list.items.join('')}</ul>`)
     list.items = []
     list.open = false
   }
@@ -396,7 +531,8 @@ function renderDocxBlocks(container: Element, context: DocxContext): string {
 
       list.level = numbered
       list.open = true
-      list.items.push(`<li>${renderDocxParagraphBody(child, context)}</li>`)
+      const body = renderDocxParagraphBody(child, context)
+      list.items.push(`<li${docxParagraphAnchor(child, body, context)}>${body}</li>`)
       continue
     }
 
@@ -407,6 +543,20 @@ function renderDocxBlocks(container: Element, context: DocxContext): string {
   flushList()
 
   return out.filter(Boolean).join('')
+}
+
+/** `p<N>` counts every paragraph in document order (tables included); Word's
+ *  `w14:paraId`, when present, rides along as a stable id across edits. */
+function docxParagraphAnchor(paragraph: Element, body: string, context: DocxContext): string {
+  context.paragraphs += 1
+  const paraId = paragraph.getAttributeNS('http://schemas.microsoft.com/office/word/2010/wordml', 'paraId') ?? ''
+  const attribute = pushAnchor(context.anchors, {
+    id: `p${context.paragraphs}`,
+    kind: 'paragraph',
+    label: body.replace(/<[^>]*>/g, '')
+  })
+
+  return /^[0-9A-Fa-f]{8}$/.test(paraId) ? `${attribute} data-para-id="${paraId.toUpperCase()}"` : attribute
 }
 
 function docxListLevel(paragraph: Element): number {
@@ -455,9 +605,10 @@ function renderDocxParagraph(paragraph: Element, context: DocxContext): string {
   const styleId = attrValue(properties ? firstNamed(properties, 'pStyle', W_NS) : undefined, 'val')
   const level = docxHeadingLevel(styleId)
   const body = renderDocxParagraphBody(paragraph, context)
+  const anchor = docxParagraphAnchor(paragraph, body, context)
 
   if (!body.trim() && !body.includes('<img')) {
-    return '<p class="doc-empty"></p>'
+    return `<p class="doc-empty"${anchor}></p>`
   }
 
   const classes: string[] = []
@@ -477,10 +628,10 @@ function renderDocxParagraph(paragraph: Element, context: DocxContext): string {
   const classAttribute = classes.length > 0 ? ` class="${classes.join(' ')}"` : ''
 
   if (level > 0) {
-    return `<h${level}${classAttribute}${style}>${body}</h${level}>`
+    return `<h${level}${classAttribute}${style}${anchor}>${body}</h${level}>`
   }
 
-  return `<p${classAttribute}${style}>${body}</p>`
+  return `<p${classAttribute}${style}${anchor}>${body}</p>`
 }
 
 function renderDocxParagraphBody(paragraph: Element, context: DocxContext): string {
@@ -598,6 +749,12 @@ function docxImageFor(relId: string, context: DocxContext): string {
 }
 
 function renderDocxTable(table: Element, context: DocxContext): string {
+  context.tables += 1
+  const anchor = pushAnchor(context.anchors, {
+    id: `t${context.tables}`,
+    kind: 'table',
+    label: `Table ${context.tables}`
+  })
   const rows = childrenNamed(table, 'tr', W_NS)
   const head: string[] = []
   const body: string[] = []
@@ -623,7 +780,7 @@ function renderDocxTable(table: Element, context: DocxContext): string {
 
   const thead = head.length > 0 ? `<thead>${head.join('')}</thead>` : ''
 
-  return `<table class="doc-table">${thead}<tbody>${body.join('')}</tbody></table>`
+  return `<table class="doc-table"${anchor}>${thead}<tbody>${body.join('')}</tbody></table>`
 }
 
 // ---------------------------------------------------------------------------
@@ -677,7 +834,10 @@ function isDateFormat(formatId: number, styles: SpreadsheetStyles): boolean {
   }
 
   // Drop literals and locale blocks: only the token region decides.
-  const tokens = code.replace(/"[^"]*"/g, '').replace(/\[[^\]]*\]/g, '')
+  const tokens = code
+    .replace(/"[^"]*"/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/[\\_*]./g, '')
 
   return /[ymdhs]/i.test(tokens) && !/[#0]/.test(tokens.replace(/[ymdhs]/gi, ''))
 }
@@ -734,7 +894,7 @@ function readSharedStrings(zip: Record<string, Uint8Array>): string[] {
   )
 }
 
-function renderSpreadsheet(zip: Record<string, Uint8Array>): DocumentPreviewRender {
+function renderSpreadsheet(zip: Record<string, Uint8Array>): RenderedBody {
   const workbookSource = zip['xl/workbook.xml']
 
   if (!workbookSource) {
@@ -747,6 +907,7 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): DocumentPreviewRend
   const styles = readSpreadsheetStyles(zip)
   const sheets = descendantsNamed(workbook.documentElement, 'sheet')
   const out: string[] = []
+  const anchors: DocumentAnchor[] = []
   let truncated = false
 
   for (const sheet of sheets.slice(0, MAX_SHEETS)) {
@@ -766,7 +927,7 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): DocumentPreviewRend
 
     for (const row of rows.slice(0, MAX_SHEET_ROWS)) {
       const cells = descendantsNamed(row, 'c')
-      const values: Array<{ html: string; numeric: boolean }> = []
+      const values: Array<{ html: string; numeric: boolean; ref: string }> = []
 
       for (const cell of cells) {
         const index = columnIndex(cell.getAttribute('r') ?? '')
@@ -777,7 +938,7 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): DocumentPreviewRend
         }
 
         columns = Math.max(columns, index + 1)
-        values[index] = renderCell(cell, sharedStrings, styles)
+        values[index] = { ...renderCell(cell, sharedStrings, styles), ref: cell.getAttribute('r') ?? '' }
       }
 
       const rowNumber = escapeHtml(row.getAttribute('r') ?? '')
@@ -788,7 +949,11 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): DocumentPreviewRend
           return '<td></td>'
         }
 
-        return value.numeric ? `<td class="doc-number">${value.html}</td>` : `<td>${value.html}</td>`
+        const cellRef = /^[A-Z]{1,3}[0-9]{1,7}$/i.test(value.ref) ? ` data-cell="${value.ref.toUpperCase()}"` : ''
+
+        return value.numeric
+          ? `<td class="doc-number"${cellRef}>${value.html}</td>`
+          : `<td${cellRef}>${value.html}</td>`
       })
 
       rendered.push(`<tr><th class="doc-rownum">${rowNumber}</th>${cellsHtml.join('')}</tr>`)
@@ -798,8 +963,14 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): DocumentPreviewRend
       truncated = true
     }
 
+    const anchor = pushAnchor(anchors, {
+      id: `sheet${sheets.indexOf(sheet) + 1}`,
+      kind: 'sheet',
+      label: sheet.getAttribute('name') ?? 'Sheet'
+    })
+
     out.push(
-      `<section class="doc-sheet"><h2>${name}</h2><table class="doc-table doc-spreadsheet"><tbody>${rendered.join('')}</tbody></table></section>`
+      `<section class="doc-sheet"${anchor} data-sheet-name="${name}"><h2>${name}</h2><table class="doc-table doc-spreadsheet"><tbody>${rendered.join('')}</tbody></table></section>`
     )
   }
 
@@ -811,7 +982,7 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): DocumentPreviewRend
     throw new DocumentPreviewError('This workbook has no readable worksheet.')
   }
 
-  return { html: out.join(''), truncated }
+  return { anchors, html: out.join(''), truncated }
 }
 
 function renderCell(
@@ -869,27 +1040,28 @@ function renderCell(
 // PresentationML (.pptx)
 // ---------------------------------------------------------------------------
 
-function renderPresentation(zip: Record<string, Uint8Array>, slides: string[]): DocumentPreviewRender {
-  const ordered = [...slides].sort((left, right) => slideNumber(left) - slideNumber(right))
+function renderPresentation(zip: Record<string, Uint8Array>, slides: string[]): RenderedBody {
+  const ordered = presentationOrder(zip, slides)
   const out: string[] = []
+  const anchors: DocumentAnchor[] = []
   let truncated = false
 
-  for (const part of ordered.slice(0, MAX_SLIDES)) {
+  ordered.slice(0, MAX_SLIDES).forEach((part, position) => {
     const document = parseXmlPart(strFromU8(zip[part]), part)
-    const index = slideNumber(part)
+    const index = position + 1
     const blocks: string[] = []
+    let title = ''
 
     for (const shape of descendantsNamed(document.documentElement, 'sp')) {
       const placeholder = descendantsNamed(shape, 'ph')[0]
       const placeholderType = (placeholder?.getAttribute('type') ?? '').toLowerCase()
       const isTitle = placeholderType === 'title' || placeholderType === 'ctrtitle'
+      const shapeId = descendantsNamed(shape, 'cNvPr')[0]?.getAttribute('id') ?? ''
+      const shapeAttribute = /^\d+$/.test(shapeId) ? ` data-shape-id="${shapeId}"` : ''
       const paragraphs = descendantsNamed(shape, 'p', A_NS)
 
       for (const paragraph of paragraphs) {
-        const text = descendantsNamed(paragraph, 't', A_NS)
-          .map(node => node.textContent ?? '')
-          .join('')
-          .trim()
+        const text = slideParagraphText(paragraph)
 
         if (!text) {
           continue
@@ -897,46 +1069,92 @@ function renderPresentation(zip: Record<string, Uint8Array>, slides: string[]): 
 
         const properties = firstNamed(paragraph, 'pPr', A_NS)
         const level = Number(attrValue(properties, 'lvl') || '0') || 0
-        const bullet = properties ? descendantsNamed(properties, 'buChar').length + descendantsNamed(properties, 'buAutoNum').length : 0
+        const bullet = properties
+          ? descendantsNamed(properties, 'buChar').length + descendantsNamed(properties, 'buAutoNum').length
+          : 0
 
         if (isTitle) {
-          blocks.push(`<h2>${escapeHtml(text)}</h2>`)
+          title ||= text
+          blocks.push(`<h2${shapeAttribute}>${escapeHtml(text)}</h2>`)
         } else if (bullet > 0 || level > 0) {
-          blocks.push(`<p class="doc-bullet" style="padding-left:${level * 1.25}em">${escapeHtml(text)}</p>`)
+          blocks.push(
+            `<p class="doc-bullet" style="padding-left:${level * 1.25}em"${shapeAttribute}>${escapeHtml(text)}</p>`
+          )
         } else {
-          blocks.push(`<p>${escapeHtml(text)}</p>`)
+          blocks.push(`<p${shapeAttribute}>${escapeHtml(text)}</p>`)
         }
       }
+    }
 
-      for (const table of descendantsNamed(shape, 'tbl', A_NS)) {
+    for (const frame of descendantsNamed(document.documentElement, 'graphicFrame')) {
+      const shapeId = descendantsNamed(frame, 'cNvPr')[0]?.getAttribute('id') ?? ''
+      const shapeAttribute = /^\d+$/.test(shapeId) ? ` data-shape-id="${shapeId}"` : ''
+
+      for (const table of descendantsNamed(frame, 'tbl', A_NS)) {
         const rows = descendantsNamed(table, 'tr', A_NS).map(row => {
-          const cells = descendantsNamed(row, 'tc', A_NS).map(cell =>
-            `<td>${escapeHtml(
-              descendantsNamed(cell, 't', A_NS)
-                .map(node => node.textContent ?? '')
-                .join('')
-            )}</td>`
+          const cells = descendantsNamed(row, 'tc', A_NS).map(
+            cell => `<td>${escapeHtml(descendantsNamed(cell, 'p', A_NS).map(slideParagraphText).join('\n'))}</td>`
           )
 
           return `<tr>${cells.join('')}</tr>`
         })
 
         if (rows.length > 0) {
-          blocks.push(`<table class="doc-table"><tbody>${rows.join('')}</tbody></table>`)
+          blocks.push(`<table class="doc-table"${shapeAttribute}><tbody>${rows.join('')}</tbody></table>`)
         }
       }
     }
 
+    const anchor = pushAnchor(anchors, { id: `slide${index}`, kind: 'slide', label: title || `Slide ${index}` })
+
     out.push(
-      `<section class="doc-slide"><div class="doc-slide-label">#${index}</div>${blocks.join('') || '<p class="doc-empty"></p>'}</section>`
+      `<section class="doc-slide"${anchor} data-slide-part="${escapeHtml(part)}"><div class="doc-slide-label">#${index}</div>${blocks.join('') || '<p class="doc-empty"></p>'}</section>`
     )
-  }
+  })
 
   if (ordered.length > MAX_SLIDES) {
     truncated = true
   }
 
-  return { html: out.join(''), truncated }
+  return { anchors, html: out.join(''), truncated }
+}
+
+/** Runs joined in order; `a:br` is a line break, not glue between two words. */
+function slideParagraphText(paragraph: Element): string {
+  let text = ''
+
+  for (const child of childElements(paragraph)) {
+    if (child.localName === 'br') {
+      text += '\n'
+    } else if (child.localName === 'r' || child.localName === 'fld') {
+      text += descendantsNamed(child, 't', A_NS)
+        .map(node => node.textContent ?? '')
+        .join('')
+    }
+  }
+
+  return text.trim()
+}
+
+/** Slide order is `ppt/presentation.xml`'s `sldIdLst`, not part-file numbering
+ *  (reordering a deck in PowerPoint keeps `slide7.xml` as slide 2). Hidden or
+ *  unlisted parts fall back to file order after the listed ones. */
+function presentationOrder(zip: Record<string, Uint8Array>, slides: string[]): string[] {
+  const byNumber = [...slides].sort((left, right) => slideNumber(left) - slideNumber(right))
+  const source = zip['ppt/presentation.xml']
+
+  if (!source) {
+    return byNumber
+  }
+
+  const relationships = readRelationships(zip, 'ppt/_rels/presentation.xml.rels', 'ppt/presentation.xml')
+  const presentation = parseXmlPart(strFromU8(source), 'ppt/presentation.xml')
+  const listed = descendantsNamed(presentation.documentElement, 'sldId')
+    .map(node => relationships.get(relAttribute(node, 'id')) ?? '')
+    .filter(part => slides.includes(part))
+  const seen = new Set(listed)
+
+  return [...listed, ...byNumber.filter(part => !seen.has(part))]
 }
 
 function slideNumber(part: string): number {
@@ -951,7 +1169,7 @@ const ODF_OFFICE_NS = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0'
 const ODF_TEXT_NS = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0'
 const ODF_TABLE_NS = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0'
 
-function renderOpenDocument(zip: Record<string, Uint8Array>, ext: string): DocumentPreviewRender {
+function renderOpenDocument(zip: Record<string, Uint8Array>, ext: string): Omit<RenderedBody, 'anchors'> {
   const document = parseXmlPart(strFromU8(zip['content.xml']), 'content.xml')
   const body = descendantsNamed(document.documentElement, 'body', new Set([ODF_OFFICE_NS]))[0]
 
@@ -1056,7 +1274,9 @@ function renderOdfText(node: Element): string {
           break
         case 'span':
           parts.push(
-            child.getAttributeNS(ODF_TEXT_NS, 'style-name')?.toLowerCase().includes('bold') ? `<strong>${renderOdfText(child)}</strong>` : renderOdfText(child)
+            child.getAttributeNS(ODF_TEXT_NS, 'style-name')?.toLowerCase().includes('bold')
+              ? `<strong>${renderOdfText(child)}</strong>`
+              : renderOdfText(child)
           )
           break
         case 'a':
@@ -1134,14 +1354,20 @@ function renderOdfSpreadsheet(root: Element): string {
         const html = (text || value) !== '' ? text || escapeHtml(value) : ''
 
         for (let repeatIndex = 0; repeatIndex < repeat; repeatIndex += 1) {
-          cells.push(valueType === 'float' || valueType === 'currency' || valueType === 'percentage' ? `<td class="doc-number">${html}</td>` : `<td>${html}</td>`)
+          cells.push(
+            valueType === 'float' || valueType === 'currency' || valueType === 'percentage'
+              ? `<td class="doc-number">${html}</td>`
+              : `<td>${html}</td>`
+          )
         }
       }
 
       return `<tr><th class="doc-rownum">${index + 1}</th>${cells.join('')}</tr>`
     })
 
-    out.push(`<section class="doc-sheet"><h2>${name}</h2><table class="doc-table doc-spreadsheet"><tbody>${rendered.join('')}</tbody></table></section>`)
+    out.push(
+      `<section class="doc-sheet"><h2>${name}</h2><table class="doc-table doc-spreadsheet"><tbody>${rendered.join('')}</tbody></table></section>`
+    )
   }
 
   if (out.length === 0) {
@@ -1165,7 +1391,9 @@ function renderOdfPresentation(root: Element): string {
     const blocks: string[] = []
     collectOdfBlocks(page, blocks, '.odp')
 
-    out.push(`<section class="doc-slide"><div class="doc-slide-label">${escapeHtml(name)}</div>${blocks.join('')}</section>`)
+    out.push(
+      `<section class="doc-slide"><div class="doc-slide-label">${escapeHtml(name)}</div>${blocks.join('')}</section>`
+    )
   }
 
   return out.join('')

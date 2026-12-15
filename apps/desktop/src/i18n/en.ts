@@ -4718,6 +4718,17 @@ export const en: Translations = {
     largeTitle: 'This file is large',
     largeBody: (label, size) => `${label} is ${size}. Hermes will only show the first 512 KB.`,
     previewAnyway: 'Preview anyway',
+    documentApproximate: 'Approximate local preview, read-only',
+    documentMacrosBlocked: 'Macros not run',
+    documentExternalBlocked: count => `${count} external ${count === 1 ? 'link' : 'links'} not fetched`,
+    documentEmbedsBlocked: count => `${count} embedded ${count === 1 ? 'object' : 'objects'} not opened`,
+    documentTruncated: 'Large file: only the first sheets, rows and slides are shown',
+    documentEncryptedTitle: 'Password-protected document',
+    documentEncryptedBody: label =>
+      `${label} is encrypted. Hermes does not decrypt files for preview; open it in its own editor.`,
+    documentTooLargeTitle: 'Too large to preview',
+    documentTooLargeBody: (label, limit) =>
+      `${label} is over the ${limit} inline preview limit. Open it in its own editor, or ask Hermes to read it.`,
     truncated: 'Showing first 512 KB.',
     noInlineTitle: 'No inline preview',
     noInlineBody: mimeType => `${mimeType || 'This file type'} can still be attached as context.`,

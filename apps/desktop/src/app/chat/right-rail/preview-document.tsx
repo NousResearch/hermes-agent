@@ -1,7 +1,7 @@
 import DOMPurify from 'dompurify'
 import { useMemo } from 'react'
 
-import { DOCUMENT_PREVIEW_CLASS } from '@/lib/document-preview'
+import { DOCUMENT_PREVIEW_CLASS, type DocumentActiveContent } from '@/lib/document-preview'
 
 /**
  * Renders the HTML fragment produced by `renderDocumentPreview`. The fragment is
@@ -40,6 +40,36 @@ const ALLOWED_TAGS = [
 ]
 
 const ALLOWED_ATTR = ['alt', 'class', 'colspan', 'rowspan', 'src', 'style']
+
+// The only `data-*` attributes that survive: stable handles on paragraphs,
+// slides, shapes, sheets and cells that later selection/anchoring work reads.
+const ANCHOR_ATTR = new Set([
+  'data-anchor',
+  'data-cell',
+  'data-para-id',
+  'data-shape-id',
+  'data-sheet-name',
+  'data-slide-part'
+])
+
+let purifier: ReturnType<typeof DOMPurify> | null = null
+
+/** Own DOMPurify instance so the anchor hook never leaks into other sanitizers. */
+function documentPurifier(): ReturnType<typeof DOMPurify> {
+  if (!purifier) {
+    purifier = DOMPurify(window)
+    purifier.addHook('uponSanitizeAttribute', (_node, data) => {
+      if (data.attrName.startsWith('data-') && !ANCHOR_ATTR.has(data.attrName)) {
+        data.keepAttr = false
+      }
+    })
+  }
+
+  return purifier
+}
+
+/** Only inline `data:` images may load: a preview never reaches the network. */
+const LOCAL_URI = /^data:image\/(?:bmp|gif|jpeg|png|webp);base64,/i
 
 const DOCUMENT_CSS = `
 .${DOCUMENT_PREVIEW_CLASS} {
@@ -164,34 +194,53 @@ const DOCUMENT_CSS = `
 }
 `
 
+export function sanitizeDocumentHtml(html: string): string {
+  return documentPurifier().sanitize(html, {
+    ALLOWED_ATTR,
+    ALLOWED_TAGS,
+    ALLOWED_URI_REGEXP: LOCAL_URI,
+    ALLOW_DATA_ATTR: true,
+    FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'link']
+  })
+}
+
+export interface DocumentNoticeLabels {
+  approximate: string
+  embeds: (count: number) => string
+  external: (count: number) => string
+  macros: string
+  truncated: string
+}
+
 export function DocumentPreviewBody({
+  activeContent,
   html,
-  truncated,
-  truncatedLabel
+  labels,
+  truncated
 }: {
+  activeContent?: DocumentActiveContent
   html: string
+  labels: DocumentNoticeLabels
   truncated?: boolean
-  truncatedLabel?: string
 }) {
-  const clean = useMemo(
-    () =>
-      DOMPurify.sanitize(html, {
-        ALLOWED_ATTR,
-        ALLOWED_TAGS,
-        ALLOW_DATA_ATTR: false,
-        FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'link']
-      }),
-    [html]
-  )
+  const clean = useMemo(() => sanitizeDocumentHtml(html), [html])
+  const notices = [
+    labels.approximate,
+    activeContent?.macros ? labels.macros : '',
+    activeContent?.externalLinks ? labels.external(activeContent.externalLinks) : '',
+    activeContent?.embeddedObjects ? labels.embeds(activeContent.embeddedObjects) : '',
+    truncated ? labels.truncated : ''
+  ].filter(Boolean)
 
   return (
     <div className="h-full w-full overflow-auto">
       <style>{DOCUMENT_CSS}</style>
-      {truncated && truncatedLabel && (
-        <div className="border-b border-border/60 bg-muted/35 px-3 py-1.5 text-[0.68rem] text-muted-foreground">
-          {truncatedLabel}
-        </div>
-      )}
+      <div
+        className="border-b border-border/60 bg-muted/35 px-3 py-1.5 text-[0.68rem] text-muted-foreground"
+        data-slot="document-preview-notice"
+      >
+        {notices.join(' · ')}
+      </div>
       <div className={DOCUMENT_PREVIEW_CLASS}>
         <div className="doc-page" dangerouslySetInnerHTML={{ __html: clean }} />
       </div>

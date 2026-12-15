@@ -4089,6 +4089,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     largeTitle: string
     largeBody: (label: string, size: string) => string
     previewAnyway: string
+    documentApproximate: string
+    documentMacrosBlocked: string
+    documentExternalBlocked: (count: number) => string
+    documentEmbedsBlocked: (count: number) => string
+    documentTruncated: string
+    documentEncryptedTitle: string
+    documentEncryptedBody: (label: string) => string
+    documentTooLargeTitle: string
+    documentTooLargeBody: (label: string, limit: string) => string
     truncated: string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string

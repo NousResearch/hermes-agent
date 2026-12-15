@@ -25,6 +25,9 @@ function docx(body: string, extra: Record<string, string | Uint8Array> = {}) {
   return zipSync(parts)
 }
 
+/** Markup shape without the stable `data-*` anchor handles. */
+const withoutAnchors = (html: string) => html.replace(/ data-[a-z-]+="[^"]*"/g, '')
+
 describe('isDocumentPreviewPath', () => {
   it('claims Office and ODF containers, including legacy OLE files', () => {
     expect(isDocumentPreviewPath('C:\\plans\\audit.docx')).toBe(true)
@@ -53,11 +56,11 @@ describe('renderDocumentPreview — docx', () => {
     )
 
     expect(html.truncated).toBe(false)
-    expect(html.html).toContain("<h2>Plan d'action</h2>")
-    expect(html.html).toContain('Bonjour <strong>monde</strong>')
-    expect(html.html).toContain('<ul><li>un</li><li>deux</li></ul>')
-    expect(html.html).toContain('<thead><tr><th><p>Recommandation</p></th><th><p>Échéance</p></th></tr></thead>')
-    expect(html.html).toContain('<td><p>Clôture</p></td>')
+    expect(withoutAnchors(html.html)).toContain("<h2>Plan d'action</h2>")
+    expect(withoutAnchors(html.html)).toContain('Bonjour <strong>monde</strong>')
+    expect(withoutAnchors(html.html)).toContain('<ul><li>un</li><li>deux</li></ul>')
+    expect(withoutAnchors(html.html)).toContain('<thead><tr><th><p>Recommandation</p></th><th><p>Échéance</p></th></tr></thead>')
+    expect(withoutAnchors(html.html)).toContain('<td><p>Clôture</p></td>')
   })
 
   it('escapes markup coming from the document text', () => {
@@ -66,7 +69,7 @@ describe('renderDocumentPreview — docx', () => {
       '/tmp/x.docx'
     )
 
-    expect(html.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(withoutAnchors(html.html)).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
     expect(html.html).not.toContain('<script>')
   })
 
@@ -82,8 +85,8 @@ describe('renderDocumentPreview — docx', () => {
 
     const html = renderDocumentPreview(withMedia, '/tmp/logo.docx')
 
-    expect(html.html).toContain('class="doc-image"')
-    expect(html.html).toContain('src="data:image/png;base64,')
+    expect(withoutAnchors(html.html)).toContain('class="doc-image"')
+    expect(withoutAnchors(html.html)).toContain('src="data:image/png;base64,')
   })
 
   it('answers legacy OLE files with a readable reason, not a binary wall', () => {
@@ -119,12 +122,12 @@ describe('renderDocumentPreview — xlsx', () => {
   it('renders sheets as tables with numbers and formatted dates', () => {
     const html = renderDocumentPreview(workbook(), '/tmp/resultat.xlsx')
 
-    expect(html.html).toContain('<h2>Compte de résultat</h2>')
-    expect(html.html).toContain('<th class="doc-rownum">1</th>')
-    expect(html.html).toContain('Charges')
-    expect(html.html).toContain('<td class="doc-number">1234.5</td>')
+    expect(withoutAnchors(html.html)).toContain('<h2>Compte de résultat</h2>')
+    expect(withoutAnchors(html.html)).toContain('<th class="doc-rownum">1</th>')
+    expect(withoutAnchors(html.html)).toContain('Charges')
+    expect(withoutAnchors(html.html)).toContain('<td class="doc-number">1234.5</td>')
     // Serial 46000 is 2025-12-09 in the 1900 date system.
-    expect(html.html).toContain('<td class="doc-number">2025-12-09</td>')
+    expect(withoutAnchors(html.html)).toContain('<td class="doc-number">2025-12-09</td>')
   })
 })
 
@@ -138,9 +141,9 @@ describe('renderDocumentPreview — pptx', () => {
 
     const html = renderDocumentPreview(zip, '/tmp/revue.pptx')
 
-    expect(html.html).toContain('<h2>Revue 2026</h2>')
-    expect(html.html).toContain('class="doc-bullet"')
-    expect(html.html).toContain('Premier point')
+    expect(withoutAnchors(html.html)).toContain('<h2>Revue 2026</h2>')
+    expect(withoutAnchors(html.html)).toContain('class="doc-bullet"')
+    expect(withoutAnchors(html.html)).toContain('Premier point')
   })
 })
 
@@ -154,10 +157,10 @@ describe('renderDocumentPreview — odt', () => {
 
     const html = renderDocumentPreview(zip, '/tmp/synthese.odt')
 
-    expect(html.html).toContain('<h2>Synthèse</h2>')
-    expect(html.html).toContain('<p>Texte simple</p>')
-    expect(html.html).toContain('<caption>Chiffres</caption>')
-    expect(html.html).toContain('<td><p>CA</p></td>')
+    expect(withoutAnchors(html.html)).toContain('<h2>Synthèse</h2>')
+    expect(withoutAnchors(html.html)).toContain('<p>Texte simple</p>')
+    expect(withoutAnchors(html.html)).toContain('<caption>Chiffres</caption>')
+    expect(withoutAnchors(html.html)).toContain('<td><p>CA</p></td>')
   })
 })
 

@@ -33,7 +33,13 @@ import {
   readDesktopFileText,
   writeDesktopFileText
 } from '@/lib/desktop-fs'
-import { renderDocumentPreview } from '@/lib/document-preview'
+import {
+  DOCUMENT_PREVIEW_MAX_BYTES,
+  type DocumentActiveContent,
+  DocumentPreviewError,
+  type DocumentPreviewFailure,
+  renderDocumentPreview
+} from '@/lib/document-preview'
 import { ExternalLink } from '@/lib/external-link'
 import { Check, Pencil, X } from '@/lib/icons'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
@@ -182,6 +188,9 @@ interface LocalPreviewState {
   /** Rendered Office/ODF fragment (`previewKind === 'document'`). */
   documentHtml?: string
   documentTruncated?: boolean
+  documentActiveContent?: DocumentActiveContent
+  /** Set when the container cannot be shown: drives the explicit fallback card. */
+  documentFailure?: DocumentPreviewFailure
   /** Working-tree-vs-HEAD unified diff, when the file has uncommitted changes. */
   diff?: string
   error?: string
@@ -1073,13 +1082,37 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
       try {
         if (isDocument) {
-          // Office/ODF parts are ZIP archives: read the container, then let the
-          // renderer unpack and turn its XML into an HTML fragment.
-          const dataUrl = await resolveBinaryPreviewDataUrl(filePath, undefined, true, sessionId)
-          const rendered = renderDocumentPreview(dataUrlToBytes(dataUrl), filePath)
+          // Office/ODF parts are ZIP archives: read the container locally, then
+          // let the renderer unpack and turn its XML into an HTML fragment. No
+          // macro, embedded object or external relationship is run or fetched.
+          if ((target.byteSize ?? 0) > DOCUMENT_PREVIEW_MAX_BYTES) {
+            if (active) {
+              setState({ documentFailure: 'too-large', loading: false })
+            }
 
-          if (active) {
-            setState({ documentHtml: rendered.html, documentTruncated: rendered.truncated, loading: false })
+            return
+          }
+
+          try {
+            const dataUrl = await resolveBinaryPreviewDataUrl(filePath, undefined, true, sessionId)
+            const rendered = renderDocumentPreview(dataUrlToBytes(dataUrl), filePath)
+
+            if (active) {
+              setState({
+                documentActiveContent: rendered.activeContent,
+                documentHtml: rendered.html,
+                documentTruncated: rendered.truncated,
+                loading: false
+              })
+            }
+          } catch (error) {
+            if (!(error instanceof DocumentPreviewError) || !['encrypted', 'too-large'].includes(error.failure)) {
+              throw error
+            }
+
+            if (active) {
+              setState({ documentFailure: error.failure, loading: false })
+            }
           }
 
           return
@@ -1167,6 +1200,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     reloadKey,
     selfReload,
     sessionId,
+    target.byteSize,
     target.dataUrl,
     target.language,
     target.url
@@ -1422,12 +1456,39 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     return <PreviewEmptyState body={pdfError} primaryAction={closeAction} title={t.preview.unavailable} />
   }
 
+  if (isDocument && state.documentFailure === 'encrypted') {
+    return (
+      <PreviewEmptyState
+        body={t.preview.documentEncryptedBody(target.label)}
+        primaryAction={closeAction}
+        title={t.preview.documentEncryptedTitle}
+      />
+    )
+  }
+
+  if (isDocument && state.documentFailure === 'too-large') {
+    return (
+      <PreviewEmptyState
+        body={t.preview.documentTooLargeBody(target.label, formatBytes(DOCUMENT_PREVIEW_MAX_BYTES))}
+        primaryAction={closeAction}
+        title={t.preview.documentTooLargeTitle}
+      />
+    )
+  }
+
   if (isDocument && state.documentHtml !== undefined) {
     return (
       <DocumentPreviewBody
+        activeContent={state.documentActiveContent}
         html={state.documentHtml}
+        labels={{
+          approximate: t.preview.documentApproximate,
+          embeds: t.preview.documentEmbedsBlocked,
+          external: t.preview.documentExternalBlocked,
+          macros: t.preview.documentMacrosBlocked,
+          truncated: t.preview.documentTruncated
+        }}
         truncated={state.documentTruncated}
-        truncatedLabel={t.preview.truncated}
       />
     )
   }

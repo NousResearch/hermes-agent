@@ -156,6 +156,20 @@ def test_wan_30_audio_toggle_uses_family_key_and_start_image_url():
     assert _build_payload(FAL_FAMILIES["veo3.1"], image_url=None, **kw)["generate_audio"] is True
 
 
+def test_pixverse_v7_payload_matches_live_schema():
+    """PixVerse V7 (pixverse/v7/*): audio toggle is `generate_audio_switch`, integer duration clamped to 3..60, "2K"
+    reaches the lowercase "2k" enum, `seed` kept, no `negative_prompt`, and i2v drops aspect_ratio."""
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload, _normalize_family_key
+
+    kw = dict(prompt="x", duration=90, aspect_ratio="21:9", resolution="2K", negative_prompt="blurry", audio=True, seed=7)
+    fam = FAL_FAMILIES["pixverse-v7"]
+    t2v = _build_payload(fam, image_url=None, **kw)
+    assert t2v == {"prompt": "x", "seed": 7, "aspect_ratio": "21:9", "resolution": "2k", "duration": 60, "generate_audio_switch": True}
+    i2v = _build_payload(fam, image_url="https://i.png", **kw)
+    assert i2v["image_url"] == "https://i.png" and "aspect_ratio" not in i2v and "generate_audio" not in i2v
+    assert _normalize_family_key("pixverse/v7/image-to-video") == "pixverse-v7"
+
+
 def test_wan_27_payload_matches_live_schema():
     """Wan 2.7 (fal-ai/wan/v2.7/*): integer duration clamped to 2..15, aspect_ratio on t2v only,
     seed + negative_prompt on both, and no audio toggle key (audio is auto-generated)."""

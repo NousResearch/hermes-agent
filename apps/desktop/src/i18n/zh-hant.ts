@@ -182,7 +182,14 @@ export const zhHantOverrides = {
     stripBody: '僅限計數，絕不包含你的訊息或檔案。',
     stripReaskBody: '再次詢問：舊版本可能在你看到此問題之前就已儲存了「不用了」。',
     stripChoices: { share: '與 Nous 分享', off: '不用了' },
-    stripDetails: '詳細資訊'
+    stripDetails: '詳細資訊',
+    hostedReceipt: {
+      title: '要將首次回覆告知 Nous Portal 嗎？',
+      body:
+        '如果你允許，此分頁會告知 Portal 一次你的代理程式已回覆。Portal 會透過登入 Cookie 將此事件關聯到你的 Nous 帳號。不會分享聊天內容。此選項與使用統計無關。',
+      allow: '允許',
+      decline: '不用了'
+    }
   },
   firstRun: zhHantFirstRun,
   inbox: zhHantInbox,

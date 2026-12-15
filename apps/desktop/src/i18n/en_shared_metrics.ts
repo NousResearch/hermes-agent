@@ -26,5 +26,12 @@ export const enSharedMetrics: Translations['sharedMetrics'] = {
   stripBody: 'Counts only. Never your messages or files.',
   stripReaskBody: 'Asking once more: an earlier version could save “No thanks” before you saw this.',
   stripChoices: { share: 'Share with Nous', off: 'No thanks' },
-  stripDetails: 'Details'
+  stripDetails: 'Details',
+  hostedReceipt: {
+    title: 'Tell Nous Portal about your first reply?',
+    body:
+      'If you allow it, this tab tells Portal once that your agent replied. Portal uses its sign-in cookie to link that event to your Nous account. No chat content is shared. This is separate from usage statistics.',
+    allow: 'Allow',
+    decline: 'No thanks'
+  }
 }

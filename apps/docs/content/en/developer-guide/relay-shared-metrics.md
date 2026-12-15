@@ -1055,6 +1055,49 @@ together; the next consented session creates a new identity. Disabling shared
 metrics stops new collection but does not silently delete previously collected
 local state.
 
+#### Hosted Webapp first-reply receipt
+
+This is not part of shared metrics. It has its own opt-in, and turning shared
+metrics on never allows it. A hosted agent's Webapp can tell Portal once that a
+launch Portal started got its first successful answer. The rules:
+
+- **Off by default:** only a Webapp bundle built with
+  `VITE_HOSTED_FIRST_REPLY_RECEIPT=1` acts on the marker. Any other build strips
+  `hermes_launch` from the address bar and does nothing else.
+
+- **Where it applies:** only a browser tab on
+  `https://<single-label>.agents.nousresearch.com` that Portal opened with the
+  query marker `hermes_launch=1`. Portal adds the marker only when its
+  first-use funnel is on. Self-hosted and local Webapps, native Desktop and
+  other hosts never ask and never send.
+- **Launch marker:** at boot the Webapp removes `hermes_launch` from the
+  address bar with `history.replaceState`. Other parameters and the app route
+  stay the same. The tab is armed in `sessionStorage` with only an expiry time,
+  at most 24 hours ahead. With Global Privacy Control or Do Not Track
+  (`DNT: 1`) the tab is never armed.
+- **Which replies count:** only a turn submitted from this tab. Its admission id
+  must come back from this tab's own `prompt.submit`. A completion that arrives
+  before that receipt is held until the receipt comes in. Cron jobs, messaging,
+  other tabs and turns with no admission id never count. The turn must finish
+  with status `complete` and a nonempty answer, so errors, stops and empty
+  replies don't count. Loading history doesn't count either.
+- **Permission:** anyone can type the marker into a URL, so it doesn't count as
+  permission. On the first counted reply the tab shows a localized notice. It
+  explains that Portal links the receipt to the user's Nous account through
+  Portal's sign-in cookie, and offers **Allow** or **No thanks** (default off).
+  Only **Allow** sends. **No thanks** or dismissing the notice disarms the tab:
+  nothing is sent and it doesn't ask again. The answer is not stored outside
+  the tab.
+- **Request:** one CORS-simple `POST` to
+  `https://portal.nousresearch.com/api/first-use/reply`. The browser adds the
+  tab's `Origin`. The body is always the `text/plain` string `first_reply`.
+  `credentials: 'include'` sends Portal's own cookies, so Portal can identify
+  the account from its HttpOnly cookie. The request also uses
+  `referrerPolicy: 'no-referrer'` and `redirect: 'error'`. It has no message
+  content and no session, account or device ID in the body. Portal answers
+  `204` and allows only valid hosted origins, with an exact
+  `Access-Control-Allow-Origin` and credentials. Failures are ignored.
+
 ## Smoke Test
 
 Run a real Hermes CLI turn against the deterministic local model server:

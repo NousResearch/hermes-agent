@@ -25,5 +25,12 @@ export const jaSharedMetrics = {
   stripReaskBody:
     '改めてお尋ねします：以前のバージョンでは、この質問が表示される前に「今はしない」が保存されることがありました。',
   stripChoices: { share: 'Nous と共有', off: '今はしない' },
-  stripDetails: '詳細'
+  stripDetails: '詳細',
+  hostedReceipt: {
+    title: '最初の返信を Nous Portal に知らせますか？',
+    body:
+      '許可すると、このタブはエージェントが返信したことを Portal に一度だけ知らせます。Portal はサインイン Cookie を使って、このイベントをあなたの Nous アカウントに紐付けます。チャットの内容は共有されません。利用統計とは別の設定です。',
+    allow: '許可',
+    decline: '許可しない'
+  }
 }

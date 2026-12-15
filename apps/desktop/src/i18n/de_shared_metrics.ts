@@ -28,5 +28,12 @@ export const deSharedMetrics = {
   stripReaskBody:
     'Wir fragen noch einmal: Eine frühere Version konnte „Nein danke“ speichern, bevor Sie diese Frage gesehen haben.',
   stripChoices: { share: 'Mit Nous teilen', off: 'Nein danke' },
-  stripDetails: 'Details'
+  stripDetails: 'Details',
+  hostedReceipt: {
+    title: 'Nous Portal über deine erste Antwort informieren?',
+    body:
+      'Wenn du zustimmst, meldet dieser Tab Portal einmalig, dass dein Agent geantwortet hat. Portal ordnet das Ereignis über sein Anmelde-Cookie deinem Nous-Konto zu. Chatinhalte werden nicht geteilt. Diese Entscheidung ist unabhängig von der Nutzungsstatistik.',
+    allow: 'Erlauben',
+    decline: 'Nein danke'
+  }
 }

@@ -28,5 +28,12 @@ export const esSharedMetrics = {
   stripReaskBody:
     'Te lo preguntamos de nuevo: una versión anterior podía guardar «No, gracias» antes de que vieras esta pregunta.',
   stripChoices: { share: 'Compartir con Nous', off: 'No, gracias' },
-  stripDetails: 'Detalles'
+  stripDetails: 'Detalles',
+  hostedReceipt: {
+    title: '¿Avisar a Nous Portal de tu primera respuesta?',
+    body:
+      'Si lo permites, esta pestaña avisará una vez a Portal de que tu agente respondió. Portal vinculará el evento a tu cuenta de Nous mediante su cookie de inicio de sesión. No se comparte el contenido del chat. Es independiente de las estadísticas de uso.',
+    allow: 'Permitir',
+    decline: 'No, gracias'
+  }
 }

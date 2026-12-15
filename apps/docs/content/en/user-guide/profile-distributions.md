@@ -28,6 +28,8 @@ Pick an **export file** when you just want someone to have your setup right now,
 
 The two aren't exclusive. Plenty of authors dogfood an agent, `/export` it to a colleague for a second opinion, then publish it as a distribution once it's worth versioning.
 
+To share just one scheduled routine rather than a whole agent, use `hermes cron share` instead: see [Sharing one routine with someone else](./features/cron.md#sharing-one-routine-with-someone-else).
+
 ## What this means
 
 Before distributions, sharing a Hermes agent meant sending someone:

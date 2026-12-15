@@ -417,6 +417,45 @@ Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run
 the job. It is not a security boundary against an operator who can run jobs.
 
+## Sharing one routine with someone else
+
+To give a colleague one routine you have tuned, without handing over your whole agent
+([distributions](../profile-distributions.md) package every job, plus the agent's config), write it to
+a file:
+
+```bash
+hermes cron share <job> -o weekly-digest.routine.yaml    # '-o -' prints it instead
+```
+
+The file is plain YAML (`format: hermes-routine`, `version: 1`) that you can read before sending. It
+carries what the routine does: name, prompt, schedule, its pinned `timezone`, repeat count,
+`grace_minutes`, catch-up, response wrapping and reasoning effort. Under `requires:` it declares what
+the routine needs: skills, toolsets, and the model/provider it runs on. It never carries anything that
+binds the routine to you: delivery and failure-notice targets, the chat it was created from, its
+workdir, pre-run/monitor scripts and interpreter, a custom `base_url`, chained jobs (`context_from`),
+or any run history. `withheld:` lists which of those your job had. Credential-shaped text in the
+prompt (API keys, `user:password@` in URLs) is masked, as is your home directory path, and
+`redacted:` says where. A script-only (`--no-agent`) job cannot be shared, because its script stays
+on your machine.
+
+The recipient previews it, then imports it:
+
+```bash
+hermes cron import-shared weekly-digest.routine.yaml --preview
+hermes cron import-shared weekly-digest.routine.yaml --deliver telegram
+```
+
+`--preview` prints the whole prompt, the schedule and zone, the declared needs, skills that are not
+installed in this profile, and what the sender left out, and changes nothing. The import adds a
+**new, paused** job through the normal create path (the prompt is scanned like any other new job);
+it delivers to `local` unless you pass `--deliver`. Resume it with `hermes cron resume <id>` once you
+have read it.
+
+A declared model is kept only when its provider is set up in your profile. Otherwise the preview
+and the import stop (exit code 2) until you choose: `--model`/`--provider` for a model you have, or
+`--default-model` for this profile's default. The file is a snapshot: the sender's later edits do not
+reach your copy, and yours do not reach theirs.
+
 ## Agent-managed scheduling (cron jobs that manage cron jobs)
 
 By default, agents launched *by* the scheduler cannot use the `cronjob_manage` tool —

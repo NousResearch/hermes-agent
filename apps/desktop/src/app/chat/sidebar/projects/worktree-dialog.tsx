@@ -33,13 +33,13 @@ import {
   $worktreeDialog,
   closeWorktreeDialog,
   listRepoBranches,
-  previewWorktreeInputs,
   projectIdForCwd,
   projectRootCwd,
   requestStartWorkSession,
   startWorkInRepo,
   switchBranchInRepo
 } from '@/store/projects'
+import { previewWorktreeInputs } from '@/store/worktree-inputs'
 
 import { BaseBranchPicker } from './base-branch-picker'
 import { WorktreeIncludePreview } from './worktree-include-preview'

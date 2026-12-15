@@ -10,12 +10,7 @@ import {
   projectOwnerBySessionId,
   type SidebarProjectTree
 } from '@/app/chat/sidebar/projects/workspace-groups'
-import type {
-  HermesGitBaseBranch,
-  HermesGitBranch,
-  HermesWorktreeAddOptions,
-  HermesWorktreeInclude
-} from '@/global'
+import type { HermesGitBaseBranch, HermesGitBranch, HermesWorktreeAddOptions } from '@/global'
 import { getHermesConfig, hermesApi, type HermesGateway, type SessionInfo } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { isDesktopFsRemoteMode, writeDesktopFileText } from '@/lib/desktop-fs'
@@ -81,6 +76,7 @@ export const $projects = atom<ProjectInfo[]>([])
 // existing import path keeps working — projects.ts remains its only writer.
 import { pickProjectFolder, pickProjectFolders } from './project-folder-picker'
 import { $projectTree } from './project-tree'
+import { notifyWorktreeInputs } from './worktree-inputs'
 import { confirmLowDiskRetry, worktreeLowDiskOf } from './worktree-low-disk'
 export { $projectTree }
 export { pickProjectFolder, pickProjectFolders }
@@ -1749,40 +1745,6 @@ export async function startWorkInRepo(
   notifyWorktreeInputs(result.includes)
 
   return { branch: result.branch, path: result.path }
-}
-
-// The `.worktreeinclude` candidates a new worktree of `repoPath` would get, for
-// the New worktree dialog. Empty when there is nothing to preview or the repo
-// lives on another gateway (that backend has no preview; it still holds
-// credential-like files back).
-export async function previewWorktreeInputs(repoPath: string, owner?: GitOwnerRoute): Promise<HermesWorktreeInclude[]> {
-  const preview = owner ? undefined : desktopGit()?.worktreeIncludePreview
-
-  if (!preview || !repoPath) {
-    return []
-  }
-
-  try {
-    return await preview(repoPath)
-  } catch {
-    return []
-  }
-}
-
-// The new tree is a valid checkout but may lack the ignored inputs its tests
-// need (`.worktreeinclude`): say which are absent and which were held back.
-function notifyWorktreeInputs(includes?: HermesWorktreeInclude[]): void {
-  const paths = (action: HermesWorktreeInclude['action']) =>
-    (includes ?? []).filter(item => item.action === action).map(item => item.path)
-
-  for (const [key, list] of [
-    ['sidebar.projects.worktreeInputsMissing', paths('missing')],
-    ['sidebar.projects.worktreeInputsReview', paths('review')]
-  ] as const) {
-    if (list.length) {
-      notify({ kind: 'warning', message: translateNow(key, list.join(', ')) })
-    }
-  }
 }
 
 // Branches for the composer's "convert a branch into a worktree" picker: the

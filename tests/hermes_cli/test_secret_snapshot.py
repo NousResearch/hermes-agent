@@ -278,12 +278,18 @@ def test_the_readers_follow_an_earlier_assignment_of_a_name_assigned_twice(home,
     assert current_profile_secret_snapshot().values["OPENAI_API_KEY"] == "old"
 
 
-def test_a_credential_is_read_as_the_load_leaves_it_without_copy_paste_non_ascii(home):
-    (home.parent / "managed" / ".env").write_text("MANAGED_API_KEY=sk-ab\u200bcd\nLABEL=caf\u00e9\n", encoding="utf-8")
+def test_a_credential_is_read_as_the_load_leaves_it_without_copy_paste_non_ascii():
+    values = {"MANAGED_API_KEY": "sk-ab\u200bcd", "LABEL": "caf\u00e9"}
 
-    snap = build_profile_secret_snapshot(home, process_home=False)
+    read = [prefer_profile_value(k, values, lambda _k: None) for k in ("MANAGED_API_KEY", "LABEL")]
 
-    assert (snap.values["MANAGED_API_KEY"], snap.values["LABEL"]) == ("sk-abcd", "caf\u00e9")
+    assert read == ["sk-abcd", "caf\u00e9"]
+
+
+def test_a_scope_keeps_a_source_value_as_hydrated(home, monkeypatch):
+    _sources(monkeypatch, home, {"DEMO_API_KEY": "cl\u00e9-\u5bc6"}, override=False)
+
+    assert build_profile_secret_snapshot(home, process_home=False).values["DEMO_API_KEY"] == "cl\u00e9-\u5bc6"
 
 
 def test_the_reader_still_notes_the_profiles_redaction_policy(home, monkeypatch):

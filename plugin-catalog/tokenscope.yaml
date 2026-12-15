@@ -1,6 +1,6 @@
 name: tokenscope
 repo: https://github.com/bdaly3412/tokenscope
-sha: b0a53def704e5d737730fbee0e7acafa3c5b77e9
+sha: 5d71fb7c1f08852d7e08d8f4fba5d21152606cc9
 title: TokenScope
 description: >-
   Local-first profiler for AI agent token usage, context waste and cache behaviour. After each model
@@ -17,10 +17,13 @@ description: >-
   prompt or response text, under `<profile home>/tokenscope/` (seven days by default, 64 MiB cap;
   kept when the plugin is disabled or removed). A writer thread runs from load to unload. Reads
   Hermes `state.db` and session files read-only; Claude Code transcripts only with `ingest
-  claude-code`. Context alert (pre_llm_call, on for the default profile's top-level chats, `alert
-  off` stops it): at 120K/150K prompt tokens, or 60K after an idle hour, adds one note to the user
-  message asking the agent to tell you and write a handoff in the working folder with its own
-  tools; with `--auto-file on` (off by default) a short-lived daemon thread writes
+  claude-code`. Dashboard and Desktop reports cover only the active profile (ledger, session
+  metadata, cached reports); a combined view is a separate explicit choice that works only for
+  profiles the host lists in `TOKENSCOPE_COMBINED_PROFILES`. Context alert (pre_llm_call, on for
+  the default profile's top-level chats, including gateway chats, not only local interactive
+  sessions; `alert off` stops it): at 120K/150K prompt tokens, or 60K after an idle hour, adds one note to the user
+  message asking the agent to tell you and write a handoff (`.hermes-handoff/LATEST.md`) in the working
+  folder with its own tools, which in a gateway chat means the folder that chat runs in; with `--auto-file on` (off by default) a short-lived daemon thread writes
   `.hermes-handoff/auto-*.md` there (date, branch, recent file names; reads `.git` files, never
   runs git) and adds the folder to `.git/info/exclude`. pre_api_request is registered only after
   `cachebust on` (off by default); it then stores an HMAC key and keyed digests of request
@@ -37,9 +40,9 @@ version: "0.8.1"
 docs_url: https://github.com/bdaly3412/tokenscope#readme
 readme: true
 screenshots:
-  - https://raw.githubusercontent.com/bdaly3412/tokenscope/b0a53def704e5d737730fbee0e7acafa3c5b77e9/docs/img/catalog/synthetic-dashboard-overview.png
-  - https://raw.githubusercontent.com/bdaly3412/tokenscope/b0a53def704e5d737730fbee0e7acafa3c5b77e9/docs/img/catalog/synthetic-dashboard-tool-waste.png
-  - https://raw.githubusercontent.com/bdaly3412/tokenscope/b0a53def704e5d737730fbee0e7acafa3c5b77e9/docs/img/catalog/synthetic-cli-profile.png
+  - https://raw.githubusercontent.com/bdaly3412/tokenscope/5d71fb7c1f08852d7e08d8f4fba5d21152606cc9/docs/img/catalog/synthetic-dashboard-overview.png
+  - https://raw.githubusercontent.com/bdaly3412/tokenscope/5d71fb7c1f08852d7e08d8f4fba5d21152606cc9/docs/img/catalog/synthetic-dashboard-tool-waste.png
+  - https://raw.githubusercontent.com/bdaly3412/tokenscope/5d71fb7c1f08852d7e08d8f4fba5d21152606cc9/docs/img/catalog/synthetic-cli-profile.png
 platforms: []
 known_issues:
   - "Restart the gateway (or reopen Hermes) after installing so the hooks load."

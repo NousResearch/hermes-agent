@@ -1,0 +1,198 @@
+"""Large fan-outs run in a rolling window (delegation.max_tasks_per_call), stop launching at a spend ceiling
+(delegation.max_cost_usd_per_call), and a ``fail_fast`` call cancels only the failed task's own delivery group."""
+
+from __future__ import annotations
+
+import json
+import threading
+from unittest.mock import MagicMock
+
+import pytest
+
+import agent.subagents.spawn as dt
+
+_CREDS = {"model": "m", "provider": None, "base_url": None, "api_key": None, "api_mode": None, "command": None,
+          "args": None}
+
+
+class _Child:
+    """A built child with the legacy ``interrupt`` ABI, so a stop request is observable."""
+
+    def __init__(self, task_index):
+        self._delegate_role = "leaf"
+        self._subagent_id = f"sa-{task_index}"
+        self._interrupt_requested = False
+        self.stopped = threading.Event()
+        self.model = "m"
+
+    def interrupt(self, message=None):
+        self._interrupt_requested = True
+        self.stopped.set()
+
+    def get_activity_summary(self):
+        return {"api_call_count": 0, "current_tool": None, "last_activity_ts": 0}
+
+
+def _parent():
+    parent = MagicMock()
+    parent._delegate_depth = 0
+    parent.session_id = "waves-parent"
+    parent._interrupt_requested = False
+    parent._active_children = []
+    parent._active_children_lock = threading.Lock()
+    return parent
+
+
+def _install(monkeypatch, config, run):
+    monkeypatch.setattr("agent.subagents.config._load_config", lambda: dict(config))
+    monkeypatch.setattr(dt, "_build_child_agent", lambda **kw: _Child(kw["task_index"]))
+    monkeypatch.setattr(dt, "_run_single_child", run)
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: _CREDS)
+
+
+def _entry(i, status="completed", cost=0.0, **extra):
+    return {"task_index": i, "status": status, "summary": f"item {i}", "api_calls": 1, "duration_seconds": 0.1,
+            "_child_role": "leaf", "_child_cost_usd": cost, **extra}
+
+
+def _tasks(n, **extra):
+    return [{"goal": f"Process manifest item number {i}", "key": f"item-{i}", **extra} for i in range(n)]
+
+
+def test_nine_items_run_two_at_a_time_and_return_in_input_order(monkeypatch):
+    """Nine items at concurrency two, the later of each running pair finishing first: never a third child at
+    once, every item runs, and the outcomes come back in input order carrying their keys."""
+    cond = threading.Condition()
+    running, released, finished, peak = set(), set(), [], [0]
+    release = [threading.Event() for _ in range(9)]
+
+    def run(task_index, goal, child=None, parent_agent=None, **kw):
+        with cond:
+            running.add(task_index)
+            peak[0] = max(peak[0], len(running))
+            cond.notify_all()
+        assert release[task_index].wait(30)
+        with cond:
+            running.discard(task_index)
+            finished.append(task_index)
+            cond.notify_all()
+        return _entry(task_index)
+
+    def controller():
+        for _ in range(9):
+            with cond:
+                assert cond.wait_for(lambda: len(running - released) >= min(2, 9 - len(released)), timeout=30)
+                pick = max(running - released)
+                released.add(pick)
+            release[pick].set()
+
+    _install(monkeypatch, {"max_concurrent_children": 2, "max_tasks_per_call": 9}, run)
+    ctl = threading.Thread(target=controller, daemon=True)
+    ctl.start()
+    result = json.loads(dt.delegate_task(tasks=_tasks(9), parent_agent=_parent()))
+    ctl.join(5)
+
+    assert "error" not in result, result
+    assert peak[0] == 2
+    assert finished != sorted(finished)  # the window really finished out of order
+    assert [r["task_index"] for r in result["results"]] == list(range(9))
+    assert [r["key"] for r in result["results"]] == [f"item-{i}" for i in range(9)]
+    assert {r["status"] for r in result["results"]} == {"completed"}
+
+
+def test_manifest_refuses_duplicate_keys_and_lists_past_the_ceiling(monkeypatch):
+    calls = []
+    _install(monkeypatch, {"max_concurrent_children": 2, "max_tasks_per_call": 4},
+             lambda task_index, **kw: calls.append(task_index) or _entry(task_index))
+    tasks = _tasks(3)
+    tasks[2]["key"] = "item-0"
+    dup = json.loads(dt.delegate_task(tasks=tasks, parent_agent=_parent()))
+    assert "'item-0'" in dup["error"] and "tasks 0 and 2" in dup["error"]
+    over = json.loads(dt.delegate_task(tasks=_tasks(5), parent_agent=_parent()))
+    assert "max_tasks_per_call is 4" in over["error"]
+    assert calls == []  # nothing was launched for either refused call
+
+
+def test_spend_ceiling_stops_launching_queued_items_with_a_receipt_each(monkeypatch):
+    launched = []
+
+    def run(task_index, **kw):
+        launched.append(task_index)
+        return _entry(task_index, cost=0.3)
+
+    _install(monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 5, "max_cost_usd_per_call": 0.5}, run)
+    result = json.loads(dt.delegate_task(tasks=_tasks(5), parent_agent=_parent()))
+
+    assert launched == [0, 1]
+    by_index = {r["task_index"]: r for r in result["results"]}
+    assert [by_index[i]["status"] for i in range(5)] == ["completed", "completed", "cancelled", "cancelled", "cancelled"]
+    for i in (2, 3, 4):
+        assert by_index[i]["not_started"] is True and by_index[i]["key"] == f"item-{i}"
+        assert "max_cost_usd_per_call" in by_index[i]["error"]
+
+
+def test_fail_fast_preserves_finished_work_stops_the_writers_and_names_the_trigger(monkeypatch):
+    """Concurrency 3: item 0 completes (item 3 takes its slot), item 2 and 3 are mid-write, item 1 fails, item 4
+    is queued. 0 is kept, 2 and 3 are asked to stop, 4 never starts, and the result names item 1."""
+    item0_done, writing = threading.Event(), {2: threading.Event(), 3: threading.Event()}
+    launched = []
+
+    def run(task_index, goal, child=None, parent_agent=None, **kw):
+        launched.append(task_index)
+        if task_index == 0:
+            item0_done.set()
+            return _entry(0)
+        if task_index == 1:
+            assert item0_done.wait(30) and writing[2].wait(30) and writing[3].wait(30)
+            return _entry(1, status="failed", error="tests failed")
+        writing[task_index].set()
+        assert child.stopped.wait(30), f"item {task_index} was never asked to stop"
+        return _entry(task_index, status="interrupted", error="stopped")
+
+    _install(monkeypatch, {"max_concurrent_children": 3, "max_tasks_per_call": 5}, run)
+    result = json.loads(dt.delegate_task(tasks=_tasks(5), fail_fast=True, parent_agent=_parent()))
+
+    by_index = {r["task_index"]: r for r in result["results"]}
+    assert by_index[0]["status"] == "completed" and "cancel_requested_by" not in by_index[0]
+    assert by_index[1]["status"] == "failed"
+    assert by_index[2]["cancel_requested_by"] == 1 and by_index[3]["cancel_requested_by"] == 1
+    assert by_index[4]["status"] == "cancelled" and by_index[4]["not_started"] is True
+    assert 4 not in launched
+    assert result["fail_fast"]["trigger_task_index"] == 1 and result["fail_fast"]["trigger_key"] == "item-1"
+
+
+def test_fail_fast_leaves_other_delivery_groups_running(monkeypatch):
+    from tests.tools.test_async_delegation import _drain_one
+
+    gates = {i: threading.Event() for i in range(4)}
+
+    def run(task_index, goal, child=None, parent_agent=None, **kw):
+        if task_index == 0:
+            return _entry(0, status="failed", error="build broke")
+        assert gates[task_index].wait(30)
+        return _entry(task_index)
+
+    # Concurrency 1: item 1 (build) and both docs items are queued when item 0 fails.
+    _install(monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 4, "independent_completions": True},
+             run)
+    tasks = _tasks(4)
+    for t in tasks[:2]:
+        t["group"] = "build"
+    for t in tasks[2:]:
+        t["group"] = "docs"
+    handle = json.loads(dt.delegate_task(tasks=tasks, fail_fast=True, background=True, parent_agent=_parent()))
+    assert handle["status"] == "dispatched", handle
+
+    build = _drain_one(timeout=30)
+    assert build["group"] == "build"
+    statuses = {r["task_index"]: r["status"] for r in build["results"]}
+    assert statuses == {0: "failed", 1: "cancelled"}
+    gates[2].set()
+    gates[3].set()
+    docs = _drain_one(timeout=30)
+    assert docs["group"] == "docs" and {r["status"] for r in docs["results"]} == {"completed"}
+
+
+@pytest.fixture(autouse=True)
+def _no_live_transcripts(monkeypatch):
+    monkeypatch.setattr("agent.subagents.live_log.create_live_transcripts", lambda *a, **k: (None, [], []))

@@ -1314,6 +1314,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reasoning_effort": "",
         # Max parallel children per batch AND concurrent background units (async beyond it runs sync). Floor 1.
         "max_concurrent_children": 10,
+        # Longest `tasks` list per call; past max_concurrent_children the rest queue (0 = max_concurrent_children,
+        # longer lists refused). Queued children stop starting once the call's finished ones spent
+        # max_cost_usd_per_call (0 = no ceiling).
+        "max_tasks_per_call": 0,
+        "max_cost_usd_per_call": 0,
         "prefix_stagger_seconds": 0,  # max s siblings wait for the 1st child's 1st chunk (not a stagger); 0 = off
         # Background fan-outs return as ONE message when the whole call finishes. true = each task
         # (or `group`) returns on its own as it finishes — more new turns for the orchestrator.

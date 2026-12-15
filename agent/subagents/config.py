@@ -112,6 +112,25 @@ def _get_max_concurrent_children() -> int:
         )
     return result
 
+def _get_max_tasks_per_call() -> int:
+    """delegation.max_tasks_per_call: the longest ``tasks`` list one call may carry. Unset or 0 (the default) keeps it
+    equal to max_concurrent_children, so a longer list is refused; a larger value queues the rest, run at most
+    max_concurrent_children at a time (agent/subagents/waves.py). Never below max_concurrent_children."""
+    max_children = _get_max_concurrent_children()
+    return max(max_children, _knob(
+        "max_tasks_per_call", lambda v: max(0, int(v)), 0,
+        "delegation.max_tasks_per_call=%r is not a valid integer; a call may list max_concurrent_children tasks",
+    ))
+
+def _get_max_cost_usd_per_call() -> Optional[float]:
+    """delegation.max_cost_usd_per_call: once one call's finished children have spent this much (their estimated
+    cost), its children still waiting for a slot are not started. Unset or <= 0 (the default) = no ceiling."""
+    cap = _knob(
+        "max_cost_usd_per_call", float, 0.0,
+        "delegation.max_cost_usd_per_call=%r is not a number; no spend ceiling applies",
+    )
+    return cap if cap > 0 else None
+
 def _get_independent_completions() -> bool:
     """delegation.independent_completions (bool, default False): split a background call into per-task / per-group
     completion messages that land as each finishes. Off = one consolidated message when the whole call is done."""

@@ -1,0 +1,138 @@
+"""Call-wide launch control for one ``delegate_task`` call: a rolling window, a spend ceiling and fail-fast groups.
+
+A call may list more tasks than ``delegation.max_concurrent_children`` when ``delegation.max_tasks_per_call`` allows
+it. Every child is built up front, but it only starts once the call has a free slot, so at most
+``max_concurrent_children`` of the call's children run at once, across every completion unit the call was split into
+(units run on their own executors, so the bound has to live here, not in an executor). Waiting children are granted
+slots lowest task index first, so a manifest launches in its own order.
+
+Two things can stop a waiting child from ever starting, and its result entry then says so (``status: cancelled``,
+``not_started: true``):
+
+- the call's settled children have spent ``delegation.max_cost_usd_per_call`` (running children finish; nothing new
+  starts), or
+- ``fail_fast`` was set and a task in the same delivery group failed: the group's queued children are cancelled first,
+  then its running children are asked to stop (their entries carry ``cancel_requested_by``). Children that already
+  finished keep their results, and other groups of the call keep running.
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Any, Callable, Hashable, Optional
+
+from agent.subagents.auto_resume import waiting_on_resume
+from agent.subagents.child_run import _fabricated_entry, _signal_child_stop
+from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
+
+_POLL_S = 0.5  # re-check a waiting child's own stop and the parent's at least this often
+
+
+def _stop_requested(agent: Any) -> bool:
+    return agent is not None and getattr(agent, "_interrupt_requested", False) is True
+
+
+class WaveGate:
+    """Slots, spend and fail-fast state shared by every unit of one call."""
+
+    def __init__(self, task_list: list[dict[str, Any]], agents: list[Any], limit: int, cost_cap: Optional[float],
+                 fail_fast: bool) -> None:
+        self.task_list, self.agents, self.limit = task_list, agents, limit
+        self.cost_cap, self.fail_fast = cost_cap, fail_fast
+        self._cond = threading.Condition()
+        self._waiting: set[int] = set()
+        self._running: dict[Hashable, dict[int, Any]] = {}
+        self._spent = 0.0
+        self._triggers: dict[Hashable, dict[str, Any]] = {}
+        self._stop_requested_by: dict[int, int] = {}
+
+    @classmethod
+    def for_call(cls, task_list: list[dict[str, Any]], children: list[tuple], max_children: int,
+                 cost_cap: Optional[float], fail_fast: bool) -> Optional[WaveGate]:
+        """A gate when the call needs one (more children than slots, a spend ceiling, or fail-fast); else None, and
+        the call runs exactly as before."""
+        if len(children) <= max_children and cost_cap is None and not fail_fast:
+            return None
+        return cls(task_list, [c for _, _, c in children], max_children, cost_cap, fail_fast)
+
+    @property
+    def queues(self) -> bool:
+        return len(self.agents) > self.limit
+
+    def _skip_reason(self, unit: Hashable) -> Optional[str]:
+        trigger = self._triggers.get(unit)
+        if trigger is not None:
+            return (f"Not started: task {trigger['trigger_task_index']} in this group failed and the call set "
+                    "fail_fast, so the rest of the group was cancelled.")
+        if self.cost_cap is not None and self._spent >= self.cost_cap:
+            return (f"Not started: this call's finished subagents spent ${self._spent:.2f}, which reached "
+                    f"delegation.max_cost_usd_per_call (${self.cost_cap:.2f}).")
+        return None
+
+    def _acquire(self, unit: Hashable, i: int, child: Any, parent: Any) -> Optional[str]:
+        """Wait for a slot; ``None`` once the child may start, else why it never will."""
+        with self._cond:
+            self._waiting.add(i)
+            try:
+                while True:
+                    why = self._skip_reason(unit)
+                    if why is None and (_stop_requested(child) or _stop_requested(parent)):
+                        why = "Stopped before it started: it was still waiting for a free slot."
+                    if why is not None:
+                        return why
+                    busy = sum(len(r) for r in self._running.values())
+                    if busy < self.limit and i == min(self._waiting):
+                        self._running.setdefault(unit, {})[i] = child
+                        return None
+                    self._cond.wait(_POLL_S)
+            finally:
+                self._waiting.discard(i)
+                self._cond.notify_all()
+
+    def _finish(self, unit: Hashable, i: int, entry: dict[str, Any]) -> list[Any]:
+        """Free the slot and account the entry; returns the running siblings a fail-fast trigger must stop."""
+        to_stop: list[Any] = []
+        with self._cond:
+            running = self._running.get(unit, {})
+            running.pop(i, None)
+            cost = entry.get("_child_cost_usd")
+            if isinstance(cost, (int, float)):
+                self._spent += float(cost)
+            if i in self._stop_requested_by:
+                entry["cancel_requested_by"] = self._stop_requested_by[i]
+            elif (self.fail_fast and unit not in self._triggers
+                  and entry.get("status") in SUBAGENT_FAILURE_STATUSES and not waiting_on_resume(entry)):
+                # A child promised an automatic resume has not failed yet: it reports once, later.
+                task = self.task_list[i] if i < len(self.task_list) else {}
+                self._triggers[unit] = {
+                    "trigger_task_index": i, "trigger_status": entry.get("status"),
+                    **({"trigger_key": task["key"]} if task.get("key") else {}),
+                    "trigger_goal": str(task.get("goal", ""))[:120],
+                }
+                for j, sibling in running.items():
+                    self._stop_requested_by[j] = i
+                    to_stop.append(sibling)
+            self._cond.notify_all()
+        return to_stop
+
+    def run(self, unit: Hashable, i: int, child: Any, start: Callable[[], dict[str, Any]], *,
+            parent: Any, release_unstarted: Callable[[Any], None]) -> dict[str, Any]:
+        """Start the child when the call has room for it, or return the entry saying why it never started."""
+        why = self._acquire(unit, i, child, parent)
+        if why is not None:
+            release_unstarted(child)
+            return {**_fabricated_entry(i, "cancelled", why, child), "not_started": True}
+        entry: dict[str, Any] = {}
+        try:
+            entry = start()
+        finally:
+            to_stop = self._finish(unit, i, entry if isinstance(entry, dict) else {})
+            # Queued work in the group is already refused (the trigger is recorded); now stop the writers.
+            for sibling in to_stop:
+                _signal_child_stop(sibling, "A task in this group failed and the call set fail_fast",
+                                   tool_reason="delegation group cancelled after a failure")
+        return entry
+
+    def trigger_for(self, unit: Hashable) -> Optional[dict[str, Any]]:
+        with self._cond:
+            return self._triggers.get(unit)

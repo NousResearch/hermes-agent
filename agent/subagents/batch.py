@@ -23,6 +23,7 @@ from agent.subagents.progress import (
 )
 from agent.subagents.registry import _capture_gateway_steer_authority
 from agent.subagents.results import _finalize_child_results
+from agent.subagents.waves import WaveGate
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -58,6 +59,14 @@ class _Batch:
     # The delegation.auto_resume scheduler's continue: refused instead of run inline when it cannot detach (its
     # caller is not a turn, so a joined result would never reach the parent).
     detached_only: bool = False
+    # Call-wide rolling window / spend ceiling / fail-fast state (agent.subagents.waves); shared by every unit
+    # ``replace()`` carves from this batch. None = the call fits its slots and runs exactly as before.
+    waves: Optional[WaveGate] = None
+
+    @property
+    def unit_key(self) -> tuple:
+        """This unit's identity inside the call's wave gate (its fail-fast scope): its task indexes."""
+        return tuple(i for i, _, _ in self.children)
 
     def owner_kwargs(self) -> dict[str, Any]:
         """Steer/stop authority of the originating session, passed to every child run."""
@@ -149,6 +158,16 @@ def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, i: int, t
     _release_unstarted_child(batch, child)
     return _fabricated_entry(i, "interrupted", "Stopped while waiting for the batch's shared prompt cache", child)
 
+def _run_waved(batch: _Batch, run: Any, honor_parent_interrupt: bool, i: int, task: dict[str, Any],
+               child: Any) -> dict[str, Any]:
+    """``run`` once the call's wave gate gives the child a slot (or the entry saying why it never started)."""
+    assert batch.waves is not None
+    return batch.waves.run(
+        batch.unit_key, i, child, lambda: run(i, task, child),
+        parent=batch.parent_agent if honor_parent_interrupt else None,
+        release_unstarted=partial(_release_unstarted_child, batch),
+    )
+
 def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interrupt: bool) -> None:
     """Run the batch's children in parallel, appending entries to ``results`` (sorted by task_index on return, one
     completion line printed per child). Polls futures with a short ``wait()`` timeout instead of ``as_completed()``
@@ -186,6 +205,8 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
         from agent.subagents.prefix_gate import PrefixCacheGate
         gate = PrefixCacheGate.for_children(batch.children, _get_prefix_stagger_seconds())
         run = batch.run_child if gate is None else partial(_run_gated, batch, gate, honor_parent_interrupt)
+        if batch.waves is not None:
+            run = partial(_run_waved, batch, run, honor_parent_interrupt)
         futures = {executor.submit(contextvars.copy_context().run, run, i, t, child): i for i, t, child in batch.children}
         pending = set(futures)
         while pending:
@@ -201,10 +222,12 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
                 delivery = _record_finished_child(batch, entry, honor_parent_interrupt)
                 _report_child_done(parent_agent, spinner_ref, entry, _tag, task_labels, n_tasks, n_here - len(results))
                 if (not honor_parent_interrupt and batch.unit_id and entry.get("status") in SUBAGENT_FAILURE_STATUSES
-                        and delivery != "dropped" and len(results) < n_here and not _waiting_on_resume(entry)):
+                        and delivery != "dropped" and len(results) < n_here and not _waiting_on_resume(entry)
+                        and (batch.waves is None or batch.waves.trigger_for(batch.unit_key) is None)):
                     # Detached unit, a sibling is still running: tell the parent NOW, not when the last one finishes.
                     # Non-durable and separate from the unit's final result (which is still delivered once). A child
-                    # promised an automatic resume is not failed: it reports once, later (auto_resume).
+                    # promised an automatic resume is not failed: it reports once, later (auto_resume). A fail-fast
+                    # group is already cancelling the rest, so its own result is about to land instead.
                     with _quiet("task failure notice failed", exc_info=True):
                         from agent.subagents.background import push_task_failure_notice
                         _i = entry.get("task_index", -1)
@@ -228,7 +251,9 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     from agent.subagents.live_log import update_manifest_statuses
     results: list = []
     if len(batch.children) == 1:
-        results.append(batch.run_child(*batch.children[0]))
+        run_one = batch.run_child if batch.waves is None else partial(_run_waved, batch, batch.run_child,
+                                                                        honor_parent_interrupt)
+        results.append(run_one(*batch.children[0]))
         # A one-child unit has no join to wait on, but everything after the child returns — host-owned finalize,
         # transcript, manifest, then the durable write — is still owner-lifetime: record before any of it (#116000).
         _record_finished_child(batch, results[-1], honor_parent_interrupt)
@@ -252,6 +277,10 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     if batch.refused:
         results.extend(batch.refused)
         results.sort(key=lambda r: r["task_index"])
+    for entry in results:  # each outcome carries the caller's manifest key next to its stable task_index
+        _idx = entry.get("task_index")
+        if isinstance(_idx, int) and 0 <= _idx < len(batch.task_list) and batch.task_list[_idx].get("key"):
+            entry["key"] = batch.task_list[_idx]["key"]
     update_manifest_statuses(batch.live_deleg_id, results, home=batch.live_home)
     finish_delegation_unit(batch.task_list, results, background=not honor_parent_interrupt)
 
@@ -270,6 +299,9 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
         combined["live_transcripts"] = unit_paths
     if batch.group is not None:
         combined["group"] = batch.group
+    trigger = batch.waves.trigger_for(batch.unit_key) if batch.waves is not None else None
+    if trigger is not None:
+        combined["fail_fast"] = trigger
     return combined
 
 _SYNC_FALLBACK_NOTES = {
@@ -396,6 +428,10 @@ _BACKGROUND_NOTES = {
         "children, action='steer' with subagent_id + message to redirect one, action='stop' with subagent_id to end "
         "one early."
     ),
+    "queued": (
+        "At most {limit} of these run at once; the rest wait and start in task order as slots free. Results keep "
+        "task order."
+    ),
     "live_transcripts_hint": (
         "Each subagent streams a human-readable transcript of its operations to the file listed above (append-only, "
         "one per task). Read or `tail -f` these paths at any time to watch a child work while it runs."
@@ -422,6 +458,9 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
         payload["control_hint"] = _BACKGROUND_NOTES["control_hint"]
     if batch.refused:
         payload["refused"] = batch.refused
+    if batch.waves is not None and batch.waves.queues:
+        payload["max_running"] = batch.waves.limit
+        payload["queue_note"] = _BACKGROUND_NOTES["queued"].format(limit=batch.waves.limit)
     if batch.live_paths:
         payload["live_transcripts"] = list(batch.live_paths)
         payload["live_transcripts_hint"] = _BACKGROUND_NOTES["live_transcripts_hint"]
@@ -448,6 +487,8 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
     """Hand ONE unit to the async registry; the runner joins on that unit's children only."""
     from agent.subagents.background import dispatch_async_delegation_batch
     child_agents = [c for (_, _, c) in unit.children]
+    # A unit whose children wait for the call's slots is alive while any child of the call is: sample them all.
+    progress_agents = unit.waves.agents if unit.waves is not None and unit.waves.queues else child_agents
 
     def _interrupt():
         for c in child_agents:
@@ -467,7 +508,7 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         task_transcripts={str(i): str(unit.live_writers[i].path) for i, _, _ in unit.children
                           if i < len(unit.live_writers) and unit.live_writers[i] is not None
                           and unit.live_writers[i].path is not None},
-        progress_fn=lambda: _batch_progress_token(child_agents), **routing,
+        progress_fn=lambda: _batch_progress_token(progress_agents), **routing,
     )
 
 def _restore_parent_cancellation(unit: _Batch) -> None:

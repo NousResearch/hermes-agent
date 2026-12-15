@@ -36,6 +36,7 @@ import {
   type ArtifactRecord,
   matchesArtifactFacets
 } from '../artifacts/artifact-utils'
+import { BriefingsStrip } from '../artifacts/briefings-strip'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
@@ -466,19 +467,28 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     </>
   )
 
+  // Briefing series sit above All and Files, built from the same facet-filtered rows, so a picked
+  // format or origin narrows them too; a search shows plain matches instead.
+  const briefings = (tab === 'all' || tab === 'file') && !query && (
+    <BriefingsStrip artifacts={items} className="library-section" onOpen={openItem} />
+  )
+
   const body = (
-    <LibraryBody
-      chats={chats}
-      images={images}
-      onOpenChat={openChat}
-      onOpenImage={openPreview}
-      onOpenItem={openItem}
-      onPage={next => setPages(current => ({ ...current, [tab]: next }))}
-      onTab={selectTab}
-      page={page}
-      rows={rows}
-      tab={tab}
-    />
+    <>
+      {briefings}
+      <LibraryBody
+        chats={chats}
+        images={images}
+        onOpenChat={openChat}
+        onOpenImage={openPreview}
+        onOpenItem={openItem}
+        onPage={next => setPages(current => ({ ...current, [tab]: next }))}
+        onTab={selectTab}
+        page={page}
+        rows={rows}
+        tab={tab}
+      />
+    </>
   )
 
   const viewImage =

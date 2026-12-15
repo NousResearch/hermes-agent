@@ -30,10 +30,16 @@ interface BriefingsStripProps {
   artifacts: readonly ArtifactRecord[]
   onOpen: (record: ArtifactRecord) => Promise<void> | void
   available?: (record: ArtifactRecord) => Promise<boolean>
+  className?: string
 }
 
 /** Each declared briefing series with its current edition and the editions it replaced. */
-export function BriefingsStrip({ artifacts, onOpen, available = briefingEditionAvailable }: BriefingsStripProps) {
+export function BriefingsStrip({
+  artifacts,
+  className,
+  onOpen,
+  available = briefingEditionAvailable
+}: BriefingsStripProps) {
   const series = useMemo(() => resolveBriefingSeries(artifacts), [artifacts])
   const copy = useBriefingsCopy()
 
@@ -42,7 +48,11 @@ export function BriefingsStrip({ artifacts, onOpen, available = briefingEditionA
   }
 
   return (
-    <section aria-label={copy.title} className="flex flex-col gap-1.5" data-testid="briefings-strip">
+    <section
+      aria-label={copy.title}
+      className={className ? `flex flex-col gap-1.5 ${className}` : 'flex flex-col gap-1.5'}
+      data-testid="briefings-strip"
+    >
       <div className="text-[0.625rem] uppercase tracking-[0.08em] text-(--ui-text-tertiary)">{copy.title}</div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-2">
         {series.map(entry => (

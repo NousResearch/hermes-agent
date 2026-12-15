@@ -60,8 +60,8 @@ these shortcuts preserve each destination's current agent and machine scope. The
 stays visible when sessions are hidden. Sessions appear only in Chats; other global pages
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
-The classic Artifacts page collects recurring reports under **Briefings**, one card per series and
-profile. A file joins a series only when the tool that wrote it says so in its result, next to the
+The Library (and the classic Artifacts page) collects recurring reports under **Briefings**, one
+card per series and profile, above the All and Files lists. A file joins a series only when the tool that wrote it says so in its result, next to the
 path: `"report": {"series": "Morning brief", "supersedes": "<previous edition's path>"}` (add
 `"status": "failed"` for a failed run). The current edition follows those `supersedes` links, not
 file times, so a failed run or a newer unrelated file never replaces the last good one; older

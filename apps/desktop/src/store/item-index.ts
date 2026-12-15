@@ -644,8 +644,11 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
  *  after the origin is picked, so an upload never hides agent output written to the same path. */
 export function ownerItems(snapshot: ItemIndexSnapshot, origin: ArtifactOriginFilter = 'any'): ArtifactRecord[] {
   const seen = new Set<string>()
+  // A later plain mention of a declared edition must not strip its briefing declaration: the newest
+  // declaration of each file rides on whichever row the collapse keeps.
+  const declared = new Map<string, { at: number; report: NonNullable<ArtifactRecord['report']> }>()
 
-  return Object.values(snapshot.chats)
+  const rows = Object.values(snapshot.chats)
     .flatMap(chat =>
       chat.items
         .filter(item => origin === 'any' || artifactOrigin(item) === origin)
@@ -657,6 +660,16 @@ export function ownerItems(snapshot: ItemIndexSnapshot, origin: ArtifactOriginFi
         })
     )
     .sort((left, right) => right.item.timestamp - left.item.timestamp)
+
+  for (const { item, key } of rows) {
+    const held = declared.get(key)
+
+    if (item.report && (!held || item.timestamp > held.at)) {
+      declared.set(key, { at: item.timestamp, report: item.report })
+    }
+  }
+
+  return rows
     .filter(({ key }) => {
       const fresh = !seen.has(key)
 
@@ -664,7 +677,11 @@ export function ownerItems(snapshot: ItemIndexSnapshot, origin: ArtifactOriginFi
 
       return fresh
     })
-    .map(({ item }) => item)
+    .map(({ item, key }) => {
+      const report = declared.get(key)?.report
+
+      return report && item.report !== report && artifactOrigin(item) === 'generated' ? { ...item, report } : item
+    })
 }
 
 export function _resetItemIndexForTests(): void {

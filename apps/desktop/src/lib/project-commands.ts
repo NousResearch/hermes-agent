@@ -130,6 +130,12 @@ export function parseProjectCommands(source: string, platform: string): ParsedPr
   return result
 }
 
+/** The worktree's folder name: how menus, tabs and the review name a worktree. */
+export const worktreeName = (root: string) => root.split(/[\\/]/).filter(Boolean).pop() || root
+
+/** Where a command runs, as shown to the user: `<worktree>/<folder>`. */
+export const projectCommandWhere = (root: string, folder: string) => `${worktreeName(root)}/${folder}`
+
 /** Absolute folder a command runs in, using the root's own separator. */
 export function projectCommandCwd(root: string, folder: string): string {
   if (!folder) {

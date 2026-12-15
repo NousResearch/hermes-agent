@@ -5,7 +5,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import type { ProjectCommandsCopy } from '@/i18n/types_project_commands'
-import type { ProjectCommand } from '@/lib/project-commands'
+import { type ProjectCommand, projectCommandWhere, worktreeName } from '@/lib/project-commands'
 import { $currentCwd } from '@/store/session'
 
 import {
@@ -18,8 +18,6 @@ import {
   runProjectCommand
 } from './project-commands'
 import { $defaultTerminalGateway, runsElsewhere } from './terminal-gateway'
-
-const basename = (root: string) => root.split(/[\\/]/).filter(Boolean).pop() || root
 
 const shortWhen = (at: number) => new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' }).format(at)
 
@@ -76,7 +74,7 @@ function CommandRow({ command, cwd, root }: { command: ProjectCommand; cwd: stri
       <span className="flex min-w-0 flex-col">
         <span className="truncate">{command.label}</span>
         <span className="truncate text-(--ui-text-tertiary)" data-slot="project-command-where">
-          {`./${command.cwd}`}
+          {projectCommandWhere(root, command.cwd)}
           {env.length ? ` · ${env.join(', ')}` : ''}
         </span>
         <span
@@ -110,7 +108,7 @@ export function ProjectCommandItems({
   return (
     <>
       {separated && <DropdownMenuSeparator />}
-      <DropdownMenuLabel data-slot="project-commands-heading">{copy.heading(basename(file.root))}</DropdownMenuLabel>
+      <DropdownMenuLabel data-slot="project-commands-heading">{copy.heading(worktreeName(file.root))}</DropdownMenuLabel>
       {problem ? (
         <DropdownMenuItem data-slot="project-commands-problem" disabled>
           <Codicon name="warning" />

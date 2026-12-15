@@ -3,7 +3,14 @@ import { atom } from 'nanostores'
 import type { HermesProjectCommandsFile, HermesTerminalExit } from '@/global'
 import { runtimeTranslations } from '@/i18n'
 import type { ProjectCommandsCopy } from '@/i18n/types_project_commands'
-import { type ParsedProjectCommands, parseProjectCommands, type ProjectCommand, projectCommandCwd } from '@/lib/project-commands'
+import {
+  type ParsedProjectCommands,
+  parseProjectCommands,
+  type ProjectCommand,
+  projectCommandCwd,
+  projectCommandWhere,
+  worktreeName
+} from '@/lib/project-commands'
 import { readKey, writeKey } from '@/lib/storage'
 import { confirm } from '@/store/confirm'
 import { notify } from '@/store/notifications'
@@ -102,12 +109,12 @@ export async function readProjectCommands(cwd: string): Promise<null | ProjectCo
   return { ...parsed, file, trust: file.sha256 ? projectCommandsTrust(file.project, file.sha256) : 'new' }
 }
 
-function reviewLine(command: ProjectCommand, copy: ProjectCommandsCopy): string {
+function reviewLine(command: ProjectCommand, root: string, copy: ProjectCommandsCopy): string {
   const env = Object.entries(command.env).map(([name, value]) => `${name}=${value}`)
 
   return [
     `$ ${command.command}`,
-    `${copy.folder}: ./${command.cwd}`,
+    `${copy.folder}: ${projectCommandWhere(root, command.cwd)}`,
     `${copy.environment}: ${env.join(', ') || copy.none}`,
     `${copy.platforms}: ${command.platforms.join(', ') || copy.allPlatforms}`
   ].join('\n')
@@ -123,11 +130,13 @@ export async function reviewProjectCommands(state: ProjectCommandsState): Promis
 
   const copy = runtimeTranslations().rightSidebar.projectCommands
   const intro = state.trust === 'changed' ? copy.reviewChangedIntro : copy.reviewIntro
+  // Named by worktree, never by absolute path: the dialog may be on screen or in a screenshot.
+  const shown = projectCommandWhere(file.root, '.hermes/commands.json')
 
   const ok = await confirm({
     confirmLabel: copy.trust,
-    description: state.skipped ? `${intro(file.file)} ${copy.skipped(state.skipped)}` : intro(file.file),
-    details: state.commands.map(command => ({ label: command.label, value: reviewLine(command, copy) })),
+    description: state.skipped ? `${intro(shown)} ${copy.skipped(state.skipped)}` : intro(shown),
+    details: state.commands.map(command => ({ label: command.label, value: reviewLine(command, file.root, copy) })),
     title: copy.reviewTitle
   })
 
@@ -170,7 +179,8 @@ export async function runProjectCommand(cwd: string, picked: ProjectCommand): Pr
   createRunTerminal(projectCommandCwd(state.file.root, reviewed.cwd), {
     command: reviewed.command,
     env: reviewed.env,
-    label: reviewed.label,
+    // Two worktrees' runs of one command sit side by side: the tab says which is which.
+    label: `${reviewed.label} · ${worktreeName(state.file.root)}`,
     resultKey: projectCommandResultKey(state.file.root, reviewed.id)
   })
   setTerminalTakeover(true)

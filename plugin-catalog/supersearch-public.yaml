@@ -1,0 +1,17 @@
+name: supersearch-public
+title: SuperSearch Public Research
+repo: https://github.com/hermes-labs-ai/supersearch
+sha: dc0686e365287221899a59b9ccf72ffc7f513cff
+subdir: integrations/hermes-agent
+version: "0.13.0"
+description: "Search public web, Hacker News, and arXiv under one deadline and report results and source coverage. Disclosure — the skill has Hermes run the third-party `supersearch` CLI (`uvx --from hermes-supersearch==0.13.0`) on your machine through the terminal tool; on first use uvx downloads it and its unpinned dependencies from PyPI. Query text goes to public web search providers selected by DDGS, the Hacker News Algolia API and the arXiv API. SuperSearch may cache public web queries and results as JSON under ~/.supersearch/cache by default, shared across Hermes profiles. Keep private data out of queries."
+maintainer: roli-lpci (Hermes Labs, independent of Nous Research)
+tier: community
+category: web
+docs_url: https://github.com/hermes-labs-ai/supersearch/blob/dc0686e365287221899a59b9ccf72ffc7f513cff/integrations/hermes-agent/README.md
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

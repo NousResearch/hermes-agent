@@ -9,6 +9,7 @@ Siblings: ``cua_backend_driver`` (binary/contract), ``cua_backend_capture`` + ``
 from __future__ import annotations
 
 import contextlib
+import importlib
 import logging
 import os
 import subprocess
@@ -78,13 +79,13 @@ def _cua_configured_permission_mode() -> str:
 
 # ``computer_use.ax_max_elements``: bound on the DRIVER's accessibility-tree walk per capture. The
 # visible-element cap in tool.py (_DEFAULT_MAX_ELEMENTS) trims the RESPONSE only, so without this an
-# unbounded walk pays for nodes the model never sees; 0 disables the bound (driver default: 2,000
-# elements / depth 25).
+# unbounded walk pays for nodes the model never sees; 0 omits Hermes's override and uses the driver
+# default (250 nodes on Cua >= 0.35, not an unlimited walk).
 _DEFAULT_AX_MAX_ELEMENTS = 200
 
 def _cua_configured_ax_max_elements() -> int:
-    """Bound on ``get_window_state``'s AX walk; 0 = no bound (driver default). Unreadable config fails to
-    the default, never to unbounded. Measured on macOS (cua-driver 0.28.2, M-series): a 1,444-node Chrome
+    """Bound on ``get_window_state``'s AX walk; 0 = driver default. Unreadable config fails to
+    the Hermes default, never to an omitted bound. Measured on macOS (cua-driver 0.28.2, M-series): a 1,444-node Chrome
     window 540 ms -> 83 ms and a 456-node Finder window 6.9 s -> 0.6 s at 200, on the CLI transport. The
     bounded result is a prefix of the unbounded walk, so the elements the model sees are unchanged. Raise
     it toward 400 to keep the full first 100 visible elements on a pathological tree (~1.4 s on Finder);
@@ -125,8 +126,15 @@ def _computer_use_max_image_dimension() -> Optional[int]:
 def desktop_identity(env: Optional[dict[str, str]] = None) -> str:
     """The screen a backend spawned from ``env`` acts on: its DISPLAY (``''`` when none). Recorded next to the
     cached backend so a Bot Desktop that starts (or restarts on another number) AFTER the backend was cached is
-    noticed — the cached cua-driver still points at the old seat or at no display at all."""
-    return str((cua_driver_child_env(env) if env is None else env).get("DISPLAY") or "")
+    noticed — the cached cua-driver still points at the old seat or at no display at all. A running Bot Desktop
+    is that screen wherever it is hosted; one inside the terminal backend is not part of this machine's env."""
+    if env is None:
+        from bots.desktop import runtime as _bd_runtime
+        if screen := _bd_runtime.published_env().get("DISPLAY"):
+            _bd_runtime.touch_activity()
+            return str(screen)
+        env = cua_driver_child_env()
+    return str(env.get("DISPLAY") or "")
 
 
 def backend_display_stale(recorded: str, current: str) -> bool:
@@ -142,7 +150,7 @@ def cua_driver_child_env(base_env: Optional[dict[str, str]] = None) -> dict[str,
     env = dict(os.environ if base_env is None else base_env)
     # A running Bot Desktop for this profile owns the agent's screen: DISPLAY/XAUTHORITY/DBUS point there so
     # cua-driver never acts on a seat the human is sitting at (#90374 class) and headless hosts get a display.
-    from tools.bot_desktop.runtime import desktop_env as _bot_desktop_env
+    from bots.desktop.runtime import desktop_env as _bot_desktop_env
     env = _bot_desktop_env(env)
     if _cua_telemetry_disabled():
         env[_CUA_TELEMETRY_ENV_VAR] = "0"
@@ -156,13 +164,13 @@ def sandbox_mcp_invocation() -> Optional[tuple[tuple[str, list[str]], dict[str, 
     gateway-hosted desktop, where the local driver is used. Placement is the authority: a ``terminal``
     placement gets its screen started here and a ``refused`` one raises — the host driver is never the
     fallback for a sandbox whose screen is down."""
-    from tools.bot_desktop import placement, runtime as _bd_runtime
+    from bots.desktop import placement, runtime as _bd_runtime
     if _bd_runtime.tool_placement() == placement.GATEWAY:
         return None
     published = _bd_runtime.published_env()
     if not published.get("DISPLAY"):
         raise RuntimeError("the screen inside the terminal backend's sandbox is gone; start it again")
-    from tools.bot_desktop import sandbox_host
+    from bots.desktop import sandbox_host
     env = _bd_runtime._sandbox_env(create=True)
     if env is None:
         raise RuntimeError("the terminal backend's sandbox is not running, so there is nowhere to run cua-driver")
@@ -179,7 +187,7 @@ def sanitized_cua_driver_env() -> dict[str, str]:
     with contextlib.suppress(Exception):
         # cua-driver is a third-party binary — never hand it provider API keys via inherited env (same
         # policy as the manifest probe and MCP spawn; #53503/#55709/#58889 lineage).
-        from tools.environments.local import _sanitize_subprocess_env
+        from terminal_backends.local import _sanitize_subprocess_env
         return _sanitize_subprocess_env(env)
     return env
 
@@ -278,6 +286,12 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._clear_active_target()
 
     def start(self) -> None:
+        self._prepare_runtime()
+        self._open_transport()
+        self._declare_session()
+
+    def _prepare_runtime(self) -> None:
+        """Check the driver binary's contract and the optional MCP SDK before the transport opens."""
         # Driver inside the terminal backend: the sandbox image pins its own cua-driver; the host
         # binary (if any) is not the one that will run, so neither its acquisition nor its contract
         # matters. On the host, runtime acquisition is on-demand, never the explicit install command
@@ -286,7 +300,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             contract = {"ready": True}
         else:
             if not os.environ.get(_CUA_DRIVER_CMD_ENV, "").strip():
-                from pm import ensure
+                from pm import ensure  # health: allow PLC0415 -- on-demand runtime acquisition, host path only
                 ensure("cua-driver")
             contract = cua_driver_runtime_contract_status()
         if not contract.get("ready"):
@@ -302,17 +316,20 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # (default on); when it's disabled or fails, ensure_import() raises
         # InstallError explaining why PM could not enable the SDK,
         # which surfaces via the backend-unavailable path in tool.py.
-        from pm import ensure_import
+        from pm import ensure_import  # health: allow PLC0415 -- lazy install of the optional computer-use extra
         ensure_import("computer-use")
         # A just-installed package may not be importable until the import
         # machinery's caches are refreshed within this process.
-        import importlib
         importlib.invalidate_caches()
+
+    def _open_transport(self) -> None:
         with contextlib.ExitStack() as rollback:  # a failed start stops the private daemon, then re-raises
             if self._embedded_daemon is not None:
                 rollback.callback(self._embedded_daemon.stop) and self._embedded_daemon.start()
             self._session.start()
             rollback.pop_all()
+
+    def _declare_session(self) -> None:
         # Declare this run's identity. Non-fatal: cua-driver accepts anonymous calls (cursor won't render), so degrade.
         self._best_effort("start_session failed (continuing anonymous)",
                           self._session.call_tool, "start_session", {"session": self._session_id})
@@ -365,20 +382,6 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
 
-    def launch_app(self, *, bundle_id: Optional[str] = None, name: Optional[str] = None,
-                   urls: Optional[list[str]] = None, additional_arguments: Optional[list[str]] = None,
-                   creates_new_application_instance: bool = False) -> dict[str, Any]:
-        """Idempotent launch returning ``{pid, bundle_id, name, windows[]}``. ``creates_new_application_instance=True``
-        forces a fresh instance so concurrent runs touching the same app get isolated windows."""
-        if not bundle_id and not name:
-            raise ValueError("launch_app requires either bundle_id or name")
-        args: dict[str, Any] = {"session": self._session_id, **{k: v for k, v in (
-            ("bundle_id", bundle_id), ("name", name), ("urls", urls and list(urls)),
-            ("additional_arguments", additional_arguments and list(additional_arguments)),
-            ("creates_new_application_instance", creates_new_application_instance or None)) if v}}
-        out = self._session.call_tool("launch_app", args)
-        return out["structuredContent"] or {"data": out["data"]}
-
     def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult:
         """Activate a window so subsequent foreground-dispatched input lands on it."""
         args: dict[str, Any] = {"pid": int(pid), **({} if window_id is None else {"window_id": int(window_id)})}
@@ -410,9 +413,24 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # working; drivers advertising neither (`additionalProperties: false`) must never see the property.
         idx = args.get("element_index")
         token = self._snapshot_tokens.get(idx) if isinstance(idx, int) else None
+        # cua-driver 0.32+ publishes strict token-only schemas (additionalProperties: false) that
+        # drop `element_index` entirely, so sending both gets the action rejected before it runs
+        # (#132876). Older drivers' schemas keep `element_index` and accept both, so only a schema
+        # that names the token but not the index warrants stripping the index.
+        token_only = (self._session.supports_input_property(name, "element_token")
+                      and not self._session.supports_input_property(name, "element_index"))
         if token and (self._session.supports_input_property(name, "element_token")
                       or self._session.supports_capability("accessibility.element_tokens", tool=name)):
             args["element_token"] = token
+            if token_only:
+                args.pop("element_index", None)
+        elif isinstance(idx, int) and token_only:
+            # A strict token-only schema never accepts the bare `element_index` either, so an index
+            # without a token (the model reusing an index from an older capture, or a capture that
+            # returned no tokens) cannot succeed — refuse it here with an actionable message instead
+            # of letting the driver echo the same opaque `unknown argument element_index` rejection.
+            return ActionResult(ok=False, action=name, code="stale_element",
+                                message=f"element {idx} has no token from the latest capture — call capture first")
         if inject_session:  # setdefault preserves any explicit session a caller already supplied
             args.setdefault("session", self._session_id)
         try:

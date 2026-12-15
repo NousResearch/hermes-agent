@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from tools import bot_mode_probe
+from bots import roster_probe as bot_mode_probe
 
 
 @pytest.fixture

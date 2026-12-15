@@ -4,7 +4,7 @@ The ``RelayAdapter`` delegates all wire I/O to a ``RelayTransport``. The gateway
 dials OUT to the connector, so production is a WebSocket client (``ws_transport.py``)
 and tests use an in-memory stub (``tests/gateway/relay/stub_connector.py``). This
 module defines the protocol surface only. May change without a deprecation cycle
-until >=2 Class-1 platforms validate it. See website/docs/developer-guide/relay-connector-contract.md.
+until >=2 Class-1 platforms validate it. See apps/docs/content/en/developer-guide/relay-connector-contract.md.
 """
 
 from __future__ import annotations
@@ -24,6 +24,13 @@ InboundHandler = Callable[[MessageEvent], Awaitable[Optional["asyncio.Task[None]
 # ws_transport imports FROM this module; ``buffer_id`` (§5.3 buffered flip) is
 # acked by the handler after durable handoff.
 PassthroughHandler = Callable[[Any, Optional[str]], Awaitable[None]]
+
+
+class RelayCredentialsMissing(ConnectionError):
+    """The connector requires per-gateway credentials and this gateway holds none yet.
+
+    Raised by ``connect()``/``handshake()`` instead of dialing again: only provisioning
+    can change the connector's answer, and the gateway re-provisions on its own."""
 
 
 @runtime_checkable

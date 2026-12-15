@@ -124,8 +124,8 @@ function PreferenceImportDialog({ onClose, profile: requested }: { onClose: () =
     try {
       const preview = await previewPreferenceImport(target, text)
       setStep({ choices: preview.candidates.map(defaultChoice), kind: 'pick', preview })
-    } catch {
-      setError(p.previewFailed)
+    } catch (err) {
+      setError(err instanceof Error && err.message ? `${p.previewFailed} ${err.message}` : p.previewFailed)
     } finally {
       setBusy(false)
     }

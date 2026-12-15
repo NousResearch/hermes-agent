@@ -5,14 +5,14 @@ title: UniFi Network Insights
 repo: https://github.com/ragnarok22/hermes-unifi
 maintainer: ragnarok22
 tier: community
-category: desktop
+category: tools
 requires_hermes: '>=0.23.6'
-description: Ask Hermes who is connected, check Wi-Fi retries and spot slow uplinks in UniFi Network. Includes a read-only dashboard for Desktop and Webapp. Use 12 tools locally or through UniFi Site Manager. The local key goes only to the configured console and the cloud key to api.ui.com. Device names, client names and identifiers can reach the model. IP and MAC fields are off by default. No telemetry or background polling.
+description: Ask Hermes in the CLI or chat who’s on your UniFi network, which devices are offline and why Wi-Fi might be slow. Use 12 read-only tools or explore the dashboard in Desktop and Webapp. The local API key goes only to your configured console and the Site Manager key to api.ui.com. Names, IDs and metrics can reach the model. IP and MAC fields are off by default. No telemetry or background polling.
 docs_url: https://github.com/ragnarok22/hermes-unifi/blob/c59eb41355df03f03e830d625ae0702fd8189566/README.md#setup
 image: https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/marketplace-cover.webp
 screenshots:
-- https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/overview.webp
 - https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/troubleshooting.webp
+- https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/overview.webp
 - https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/clients.webp
 - https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/devices.webp
 - https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/device-statistics.webp

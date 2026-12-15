@@ -152,12 +152,7 @@ import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
-import {
-  type FreshSessionDraftOptions,
-  normalizeNewChatWorkspaceTarget,
-  revealWorkspaceOnFreshDraft,
-  seedFreshDraftStarter
-} from './fresh-draft-options'
+import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
@@ -482,8 +477,6 @@ export function useSessionActions({
       if (draftOptions.rotateFreshDraftKey !== false) {
         rotateFreshDraftKey()
       }
-
-      seedFreshDraftStarter(draftOptions)
 
       resetViewSync()
       busyRef.current = false

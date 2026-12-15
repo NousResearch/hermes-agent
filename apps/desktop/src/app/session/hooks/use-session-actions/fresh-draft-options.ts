@@ -10,8 +10,6 @@ export interface FreshSessionDraftOptions {
   /** Cold reload re-attaches `/` behind a restored stacked tab without fronting `workspace`. */
   revealWorkspace?: boolean
   rotateFreshDraftKey?: boolean
-  /** Words the new chat's composer opens on, saved as its own draft and never sent. */
-  starter?: string
   /** `/new <name>`: the title the draft's session takes on its first send. */
   title?: string
   workspaceTarget?: NewChatWorkspaceTarget
@@ -29,7 +27,7 @@ export function normalizeNewChatWorkspaceTarget(target: NewChatWorkspaceTarget):
 
 /** Save the request's starter as the draft of the chat this request just opened (the current fresh
  *  key, named by the request itself, never a later one), unless words are already saved there. */
-export function seedFreshDraftStarter(options: FreshSessionDraftOptions): void {
+export function seedFreshDraftStarter(options: { starter?: string }): void {
   const key = $freshDraftKey.get()
 
   if (options.starter && !takeSessionDraft(key).text.trim()) {

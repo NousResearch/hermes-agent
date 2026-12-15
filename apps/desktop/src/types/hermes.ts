@@ -1912,6 +1912,45 @@ export interface MemoryStatusResponse {
   builtin_files: { memory: number; user: number }
 }
 
+/** How the server classified one pasted line (`agent/preference_import.py::Kind`). */
+export type PreferenceImportKind = 'action' | 'conflict' | 'duplicate' | 'new' | 'refused'
+
+export interface PreferenceImportCandidate {
+  text: string
+  kind: PreferenceImportKind
+  /** The saved USER.md / MEMORY.md entry a duplicate or conflict points at. */
+  existing: null | string
+  /** Why a refused line can't be saved: `unsafe` (threat scan) or `too_long`. */
+  reason: '' | 'too_long' | 'unsafe'
+  selected: boolean
+}
+
+export interface PreferenceImportUsage {
+  used: number
+  limit: number
+}
+
+/** `POST /api/memory/import/preview` — nothing is written. */
+export interface PreferenceImportPreviewResponse {
+  candidates: PreferenceImportCandidate[]
+  usage: PreferenceImportUsage
+  user_profile_enabled: boolean
+}
+
+export type PreferenceImportResolution = 'add' | 'replace'
+
+/** `POST /api/memory/import/apply` — the selection, re-checked and written (or staged) as one batch. */
+export interface PreferenceImportApplyResponse {
+  ok: boolean
+  added: number
+  replaced: number
+  skipped: { duplicate: string[]; refused: string[] }
+  staged: boolean
+  pending_id?: string
+  error?: string
+  usage: PreferenceImportUsage
+}
+
 /** `GET /api/curator` — background skill-curator status. */
 export interface CuratorStatusResponse {
   enabled: boolean

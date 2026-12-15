@@ -35,6 +35,7 @@ import { enPersonalities } from './en_personalities'
 import { enPluginPreviewAccess } from './en_plugin_preview_access'
 import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
+import { enPreferenceImport } from './en_preference_import'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enReportExport } from './en_report_export'
@@ -1202,6 +1203,7 @@ export const en: Translations = {
     uninstallSection: enUninstallSection,
     backup: enBackupTransfer,
     memoryLayers: enMemoryLayers,
+    preferenceImport: enPreferenceImport,
     personalities: enPersonalities,
     customEndpoints: {
       active: 'Active',

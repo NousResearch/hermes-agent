@@ -13,6 +13,9 @@ import type {
   MemoryProviderConfig,
   MemoryProviderOAuthStatus,
   MemoryStatusResponse,
+  PreferenceImportApplyResponse,
+  PreferenceImportPreviewResponse,
+  PreferenceImportResolution,
   UpdateActiveWorkResponse
 } from '@/types/hermes'
 
@@ -110,6 +113,29 @@ export function getMemoryStatus(profile?: ProfileScope): Promise<MemoryStatusRes
   })
 }
 
+/** Preferences pasted from another assistant: `profile` is the agent whose USER.md receives them,
+ *  named in the body (the routes refuse an unnamed target) and used as the request scope. */
+export function previewPreferenceImport(profile: string, text: string): Promise<PreferenceImportPreviewResponse> {
+  return hermesApi<PreferenceImportPreviewResponse>({
+    ...profileScoped(profile),
+    path: '/api/memory/import/preview',
+    method: 'POST',
+    body: { profile, text }
+  })
+}
+
+export function applyPreferenceImport(
+  profile: string,
+  facts: { text: string; resolution: PreferenceImportResolution }[]
+): Promise<PreferenceImportApplyResponse> {
+  return hermesApi<PreferenceImportApplyResponse>({
+    ...profileScoped(profile),
+    path: '/api/memory/import/apply',
+    method: 'POST',
+    body: { profile, facts }
+  })
+}
+
 export function resetMemory(target: 'all' | 'memory' | 'user'): Promise<{ ok: boolean; deleted: string[] }> {
   return hermesApi<{ ok: boolean; deleted: string[] }>({
     ...profileScoped(),
@@ -191,9 +217,10 @@ export function getUpdateActiveWork(owner?: ResolvedOwner): Promise<UpdateActive
     : hermesApi<UpdateActiveWorkResponse>({ ...profileScoped(), ...request })
 }
 
-export function cancelHermesUpdate(
-  options?: { owner?: ResolvedOwner; actionId?: string }
-): Promise<CancelUpdateResponse> {
+export function cancelHermesUpdate(options?: {
+  owner?: ResolvedOwner
+  actionId?: string
+}): Promise<CancelUpdateResponse> {
   const owner = options?.owner
   const actionId = options?.actionId
   const request = {

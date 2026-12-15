@@ -43,6 +43,7 @@ import type {
   PluginUpdateAllTranslations,
   PluginUpdateTranslations
 } from './types_plugin_update'
+import type { PreferenceImportTranslations } from './types_preference_import'
 import type { SidebarProjectsTranslations } from './types_projects'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
@@ -1014,6 +1015,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     uninstallSection: UninstallSectionTranslations
     backup: BackupTransferTranslations
     memoryLayers: MemoryLayersTranslations
+    preferenceImport: PreferenceImportTranslations
     personalities: PersonalitiesTranslations
     customEndpoints: {
       active: string

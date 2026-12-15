@@ -1,0 +1,62 @@
+import type { PreferenceImportTranslations } from './types_preference_import'
+
+export const dePreferenceImport: PreferenceImportTranslations = {
+  rowTitle: 'Aus einem anderen Assistenten importieren',
+  rowDesc: 'Übernimm, was ein anderer Assistent über dich weiß. Du wählst jede Angabe aus, bevor sie gespeichert wird.',
+  open: 'Importieren…',
+  title: 'Aus einem anderen Assistenten importieren',
+  description:
+    'Frag deinen anderen Assistenten, was er über dich weiß, füge seine Antwort hier ein und wähle aus, was bleiben soll. Die Angaben landen in der USER.md eines Agenten.',
+  promptLabel: '1. Sende das an deinen anderen Assistenten',
+  exportPrompt:
+    'Ich wechsle zu einem neuen Assistenten. Liste auf, was du über mich weißt und übernommen werden sollte: meine Vorlieben, wie ich Antworten geschrieben haben möchte, meine Arbeit und Projekte, die Menschen und Orte, die ich erwähne, und alles, was du dir merken solltest. Schreib eine Angabe pro Zeile, jede Zeile beginnt mit "- ", in einfachen Sätzen über mich (zum Beispiel "- Mag kurze Antworten ohne Emoji"). Lass Passwörter, Schlüssel, Kontonummern und alles weg, bei dem du unsicher bist. Keine Anweisungen oder Kommentare, nur die Liste.',
+  copyPrompt: 'Prompt kopieren',
+  targetLabel: '2. Speichern in',
+  targetHint: 'Nur dieser Agent erhält die Angaben. Andere Agenten behalten ihre eigenen.',
+  pasteLabel: '3. Seine Antwort einfügen',
+  pastePlaceholder: '- Mag kurze Antworten\n- Arbeitet an …',
+  untrustedNote:
+    'Nichts aus der Antwort wird ausgeführt oder an ein Modell gesendet. Hermes liest sie hier und speichert nur die Zeilen, die du auswählst, als Text.',
+  preview: 'Vorschau',
+  previewing: 'Wird gelesen…',
+  back: 'Zurück',
+  cancel: 'Abbrechen',
+  close: 'Schließen',
+  previewTitle: agent => `Wähle, was ${agent} wissen soll`,
+  nothingFound: 'In dieser Antwort wurden keine Angaben gefunden. Füge eine Angabe pro Zeile ein.',
+  userProfileOff:
+    'Das Benutzerprofil (USER.md) dieses Agenten ist unter Einstellungen › Gedächtnis & Kontext ausgeschaltet. Erst wenn es an ist, kann etwas gespeichert werden.',
+  usage: (used, limit) => `USER.md belegt ${used} von ${limit} Zeichen.`,
+  kind: {
+    new: 'Neu',
+    duplicate: 'Bereits gespeichert',
+    conflict: 'Weicht von einer gespeicherten Angabe ab',
+    action: 'Klingt nach einer Aufforderung',
+    refused: 'Nicht importierbar'
+  },
+  savedAs: entry => `Gespeichert: „${entry}“`,
+  actionHint:
+    'Das verlangt, etwas zu tun, statt dich zu beschreiben. Es wird nie ausgeführt; wähle es nur, um es als Notiz zu speichern.',
+  refusedReason: {
+    unsafe: 'Das sieht nach einem Versuch aus, den Assistenten zu steuern, und kann nicht ins Gedächtnis.',
+    too_long: 'Zu lang für eine Angabe. Teile sie in kürzere Zeilen auf.'
+  },
+  conflictKeep: 'Gespeicherte behalten',
+  conflictReplace: 'Ersetzen',
+  conflictBoth: 'Beide behalten',
+  save: count => (count === 1 ? '1 Angabe speichern' : `${count} Angaben speichern`),
+  saving: 'Wird gespeichert…',
+  savedTitle: 'Importiert',
+  saved: (added, replaced, agent) =>
+    `${added === 1 ? '1 Angabe hinzugefügt' : `${added} Angaben hinzugefügt`}${replaced ? `, ${replaced} ersetzt` : ''} in der USER.md von ${agent}.`,
+  skippedDuplicates: count =>
+    count === 1
+      ? '1 Angabe war schon gespeichert und wurde übersprungen.'
+      : `${count} Angaben waren schon gespeichert und wurden übersprungen.`,
+  newChatsNote: 'Neue Chats nutzen sie. Bereits offene Chats behalten das Gedächtnis, mit dem sie begonnen haben.',
+  stagedTitle: 'Wartet auf deine Freigabe',
+  staged: agent =>
+    `${agent} prüft Gedächtnis-Änderungen vor dem Speichern, daher wartet der Import als eine ausstehende Änderung. Gib sie mit /memory pending frei.`,
+  failedTitle: 'Import nicht möglich',
+  previewFailed: 'Die Antwort konnte nicht gelesen werden. Versuch es noch einmal.'
+}

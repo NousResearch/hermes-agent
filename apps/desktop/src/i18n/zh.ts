@@ -27,6 +27,7 @@ import { zhPersonalities } from './zh_personalities'
 import { zhPluginPreviewAccess } from './zh_plugin_preview_access'
 import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
+import { zhPreferenceImport } from './zh_preference_import'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
 import { zhReportExport } from './zh_report_export'
@@ -553,6 +554,7 @@ export const zhOverrides = {
 
   settings: {
     memoryLayers: zhMemoryLayers,
+    preferenceImport: zhPreferenceImport,
     personalities: zhPersonalities,
     subpages: {
       appearanceTheme: '主题',

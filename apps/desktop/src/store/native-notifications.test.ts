@@ -6,12 +6,15 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $gateway } from './gateway'
 import { setHapticsMuted } from './haptics'
 import {
+  __resetTrackedDesktopChatSessionsForTests,
   clearPluginNotifyHandlers,
   dispatchNativeNotification,
   dispatchPluginNativeNotification,
   invokePluginNotifyAction,
   invokePluginNotifyActivate,
+  isTrackedDesktopChatSession,
   NATIVE_NOTIFICATION_KINDS,
+  noteDesktopChatSession,
   respondToApprovalAction,
   sendTestNativeNotification,
   setNativeNotifyEnabled,
@@ -20,7 +23,7 @@ import {
 import { __resetNativeNotifyBaselineForTests, markNativeNotifyBaseline } from './notify-baseline'
 import { $approvalRequest, APPROVAL_RESPOND_REQUEST_TIMEOUT_MS, clearAllPrompts, setApprovalRequest } from './prompts'
 import { markSessionGone, resetBackgroundPollingGuard } from './runtime-gone'
-import { setActiveSessionId } from './session'
+import { $sessions, setActiveSessionId } from './session'
 import { dropSessionState, publishSessionState } from './session-states'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
@@ -53,13 +56,17 @@ beforeEach(() => {
   }
 
   setActiveSessionId(null)
+  $sessions.set([])
   resetBackgroundPollingGuard()
   setWindowState({ focused: false, hidden: true })
   __resetNativeNotifyBaselineForTests()
+  __resetTrackedDesktopChatSessionsForTests()
 })
 
 afterEach(() => {
   clearPluginNotifyHandlers()
+  __resetTrackedDesktopChatSessionsForTests()
+  $sessions.set([])
 
   if (initialHermesDesktop) {
     desktopWindow.hermesDesktop = initialHermesDesktop
@@ -112,6 +119,86 @@ describe('dispatchNativeNotification focus gating', () => {
     setActiveSessionId('on-screen')
     dispatchNativeNotification({ kind: 'turnDone', sessionId: 'busy-bot-session', title: 'done' })
     expect(notify).not.toHaveBeenCalled()
+  })
+
+  it('fires turnDone and turnError for a tracked non-active Desktop chat while unfocused with session label in title', () => {
+    const bgSession = freshSession()
+    publishSessionState(bgSession, createClientSessionState('durable-bg'))
+    $sessions.set([{ id: 'durable-bg', title: 'Refactor presence' } as never])
+
+    try {
+      setActiveSessionId('on-screen')
+      noteDesktopChatSession(bgSession)
+      setWindowState({ focused: false, hidden: false })
+
+      expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: bgSession, title: 'Hermes finished' })).toBe(true)
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          focusSessionId: 'durable-bg',
+          kind: 'turnDone',
+          sessionId: bgSession,
+          title: 'Hermes finished — Refactor presence'
+        })
+      )
+
+      expect(dispatchNativeNotification({ kind: 'turnError', sessionId: bgSession, title: 'Turn failed' })).toBe(true)
+      expect(notify).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: 'turnError',
+          sessionId: bgSession,
+          title: 'Turn failed — Refactor presence'
+        })
+      )
+    } finally {
+      dropSessionState(bgSession)
+    }
+  })
+
+  it('keeps the active session title format unchanged for turnDone', () => {
+    const active = freshSession()
+    publishSessionState(active, createClientSessionState('durable-active'))
+    $sessions.set([{ id: 'durable-active', title: 'Current chat' } as never])
+
+    try {
+      setActiveSessionId(active)
+      noteDesktopChatSession(active)
+      setWindowState({ focused: false, hidden: false })
+
+      dispatchNativeNotification({ kind: 'turnDone', sessionId: active, title: 'Hermes finished' })
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Hermes finished' }))
+    } finally {
+      dropSessionState(active)
+    }
+  })
+
+  it('suppresses a tracked non-active Desktop chat turnDone while the window is focused', () => {
+    const bgSession = freshSession()
+    setActiveSessionId('on-screen')
+    noteDesktopChatSession(bgSession)
+    setWindowState({ focused: true, hidden: false })
+
+    dispatchNativeNotification({ kind: 'turnDone', sessionId: bgSession, title: 'done' })
+    expect(notify).not.toHaveBeenCalled()
+  })
+
+  it('bounds tracked Desktop chat sessions using LRU eviction and ignores blank ids', () => {
+    noteDesktopChatSession(null)
+    noteDesktopChatSession('   ')
+
+    for (let i = 0; i < 105; i += 1) {
+      noteDesktopChatSession(`tracked-${i}`)
+    }
+
+    expect(isTrackedDesktopChatSession('tracked-0')).toBe(false)
+    expect(isTrackedDesktopChatSession('tracked-4')).toBe(false)
+    expect(isTrackedDesktopChatSession('tracked-5')).toBe(true)
+    expect(isTrackedDesktopChatSession('tracked-104')).toBe(true)
+
+    // Refreshing tracked-5 protects it from the next eviction.
+    noteDesktopChatSession('tracked-5')
+    noteDesktopChatSession('tracked-105')
+    expect(isTrackedDesktopChatSession('tracked-5')).toBe(true)
+    expect(isTrackedDesktopChatSession('tracked-6')).toBe(false)
   })
 
   it('fires an attention notification for an off-screen session even when focused', () => {

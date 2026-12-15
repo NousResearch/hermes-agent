@@ -3,15 +3,17 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
+import { $portalSidebarStyle, setPortalSidebarStyle } from '@/store/portal-sidebar-style'
 import { $shellChoice } from '@/store/shell-variant'
-import { ThemeProvider } from '@/themes/context'
+import { type ThemeContextValue, ThemeProvider, useTheme } from '@/themes/context'
 
 import { AppearanceOverview } from './appearance-overview'
+import { appearanceOverviewCopy } from './appearance-overview-copy'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 
 const STORAGE_KEY = 'hermes.desktop.chat-text-scale.v1'
@@ -95,5 +97,88 @@ describe('Appearance overview text size', () => {
     expect(CSS).toMatch(/@container \(max-width: 36rem\) \{[\s\S]*?\.appearance-text-size-row/)
     expect(CSS).toMatch(/\.appearance-text-size-row[\s\S]*?grid-template-columns: minmax\(0, 1fr\)/)
     expect(CSS).toMatch(/\.appearance-text-size-row[\s\S]*?justify-self: stretch/)
+  })
+})
+
+describe('Appearance overview sidebar view', () => {
+  afterEach(() => setPortalSidebarStyle('cards'))
+
+  it('picks the sidebar look from its pictures, and the line under the title follows the one pointed at', () => {
+    const view = renderOverview()
+    const row = view.container.querySelector<HTMLElement>(`[id="${settingElementId(SETTING_IDS.appearance.sidebarStyle)}"]`)!
+    const line = (text: string) => within(row).queryByText(text)
+
+    expect(within(row).getByRole('radio', { name: 'Default' })).toHaveProperty('checked', true)
+    expect(line('Spacious cards, best if you run a few agents on one device.')).not.toBeNull()
+
+    fireEvent.click(within(row).getByRole('radio', { name: 'Compact' }))
+    expect($portalSidebarStyle.get()).toBe('slim')
+
+    const extra = within(row).getByText('Extra compact').closest('label')!
+    fireEvent.pointerEnter(extra)
+    expect(line('Maximum density to fit as many chats on screen as possible.')).not.toBeNull()
+
+    fireEvent.pointerLeave(extra.parentElement!)
+    expect(line('Slimmer rows that still leave comfortable breathing room.')).not.toBeNull()
+
+    fireEvent.click(within(row).getByRole('radio', { name: 'Extra compact' }))
+    expect($portalSidebarStyle.get()).toBe('rows')
+  })
+})
+
+describe('Appearance overview artwork on a custom skin', () => {
+  let theme: ThemeContextValue | null = null
+
+  afterEach(() => {
+    act(() => theme?.setTheme('portal'))
+    theme = null
+  })
+
+  it('keeps the artwork picker and toggle disabled, then re-enables both when Portal returns', () => {
+    function Harness() {
+      theme = useTheme()
+
+      return (
+        <AppearanceOverview
+          advanced={<div>Advanced</div>}
+          search={{ isSearching: false, query: '', results: [], setQuery: vi.fn() }}
+        />
+      )
+    }
+
+    const { container } = render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient()}>
+          <ThemeProvider>
+            <Harness />
+          </ThemeProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    const copy = appearanceOverviewCopy('en')
+
+    act(() => theme?.setTheme('noir'))
+
+    const gallery = container.querySelector<HTMLFieldSetElement>('.discovery-artworks')!
+    const radios = Array.from(gallery.querySelectorAll<HTMLInputElement>('input[type="radio"]'))
+    const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.artwork))!
+    const artworkSwitch = within(row).getByRole('switch', { name: copy.artwork }) as HTMLButtonElement
+
+    expect(theme?.themeName).toBe('noir')
+    expect(gallery.disabled).toBe(true)
+    expect(radios.length).toBeGreaterThan(0)
+    expect(radios.every(radio => radio.disabled)).toBe(true)
+    expect(artworkSwitch.disabled).toBe(true)
+    expect(within(row).getByText(copy.artworkDisabledNote)).not.toBeNull()
+
+    const switches = within(container).getAllByRole('button', { name: copy.switchToPortal })
+
+    expect(switches).toHaveLength(2)
+    fireEvent.click(switches[0])
+
+    expect(theme?.themeName).toBe('portal')
+    expect(gallery.disabled).toBe(false)
+    expect(radios.every(radio => !radio.disabled)).toBe(true)
+    expect(artworkSwitch.disabled).toBe(false)
   })
 })

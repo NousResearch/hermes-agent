@@ -131,7 +131,7 @@ function requestDeadline(timeoutMs: number | undefined): number {
 export type GatewaySessionWire = 'canonical' | 'legacy'
 
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'launcher' | 'mode'>
+export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */
@@ -443,11 +443,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return desktopClientIdentity()
   }
 
-  /** Never to This device's own gateway: its tools already run here. */
+  /** Never to This device's own gateway: its tools already run here. Names that machine's agents set Off. */
   protected override userDevice(): null | Promise<null | UserDeviceDeclaration> {
     const target = this.dialTarget()
 
-    return target && reachesOtherMachine(target) ? deviceDeclaration() : null
+    return target && reachesOtherMachine(target) ? deviceDeclaration(target.connectionId ?? null) : null
   }
 
   /** The session wire this connection negotiated; null until its readiness settles. */
@@ -584,6 +584,16 @@ export class HermesGateway extends JsonRpcGatewayClient {
       if (profile !== 'default') {
         params = { ...params, profile }
       }
+    } else if (params.profile === undefined && typeof sid === 'string') {
+      // A shared remote socket is dialed for one profile, but a dashboard/OAuth grant binds it to
+      // the launch profile: an unpinned session RPC (a cold or first post-reconnect resume) would
+      // miss in the launch store with `not_found`, so name the profile this socket was dialed for.
+      const target = this.dialTarget()
+      const scope = target?.sharedRemote ? target.profile?.trim() : ''
+
+      if (scope) {
+        params = { ...params, profile: scope }
+      }
     }
 
     if (typeof sid === 'string' && ['session.resume', 'session.activate'].includes(method)) {
@@ -624,7 +634,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     params = this.routeCanonicalParams(method, params)
 
-    params = await this.attachForRequest(method, params, deadline, signal)
+    // Attached already (every turn after a chat's first): no await, so the frame leaves in the
+    // caller's task instead of behind the render its optimistic UI just scheduled.
+    params = this.needsAttach(method, params)
+      ? await this.attachForRequest(method, params, deadline, signal)
+      : this.attachedParams(method, params)
     this.requireConnectionGeneration(generation)
     // The attach may have identified the named launch profile behind an
     // implicit route. Its revision and generation are cached under that owner.
@@ -769,6 +783,30 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // Resume the session (and, for branch-like methods, its parent) on THIS socket before a
   // method that needs an authority subscription here. Returns the params to send: a session
   // named by a transcript segment is addressed by the owner id its resume returned.
+  private attachParent(method: string, params: Record<string, unknown>): unknown {
+    return PARENT_ATTACH_REQUIRED.has(method) ? (params.parent_session_id ?? params.session_id ?? params.session_key) : null
+  }
+
+  private needsAttach(method: string, params: Record<string, unknown>): boolean {
+    const sid = typeof params.session_id === 'string' ? params.session_id : null
+    const parent = this.attachParent(method, params)
+
+    return Boolean(
+      (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) ||
+        (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile))
+    )
+  }
+
+  // A session named by a transcript segment is addressed by the owner id its resume returned.
+  private attachedParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
+    const sid = typeof params.session_id === 'string' ? params.session_id : null
+
+    const owner =
+      sid && ATTACH_REQUIRED.has(method) ? this.resumedAs.get(canonicalSessionKey(sid, params.profile)) : undefined
+
+    return owner ? { ...params, session_id: owner } : params
+  }
+
   private async attachForRequest(
     method: string,
     params: Record<string, unknown>,
@@ -794,18 +832,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
       await resume(sid)
     }
 
-    const parent = PARENT_ATTACH_REQUIRED.has(method)
-      ? (params.parent_session_id ?? params.session_id ?? params.session_key)
-      : null
+    const parent = this.attachParent(method, params)
 
     if (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile)) {
       await resume(parent)
     }
 
-    const owner =
-      sid && ATTACH_REQUIRED.has(method) ? this.resumedAs.get(canonicalSessionKey(sid, params.profile)) : undefined
-
-    return owner ? { ...params, session_id: owner } : params
+    return this.attachedParams(method, params)
   }
 
   private adoptAttachedSnapshot(
@@ -1370,7 +1403,7 @@ export function sessionFileOwnerScope(id: string): { connectionId?: string; prof
 
   const connectionId = String(owner.connectionId ?? '').trim()
 
-  return connectionId && connectionId !== (ambientOwnerConnectionId() ?? 'local')
+  return connectionId && connectionId !== ambientOwnerConnectionId()
     ? { connectionId, profile }
     : { profile }
 }

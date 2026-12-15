@@ -44,8 +44,10 @@ from openai.types.responses import (
     ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
     ResponseOutputMessage,
+    ResponseOutputRefusal,
     ResponseOutputText,
     ResponseReasoningItem,
+    ResponseRefusalDeltaEvent,
     ResponseTextDeltaEvent,
     ResponseUsage,
 )
@@ -84,7 +86,14 @@ class FunctionCall:
     args: dict[str, Any] | str = field(default_factory=dict)
 
 
-Item = Reasoning | Message | FunctionCall
+@dataclass
+class Refusal:
+    """An assistant ``message`` whose only content is a ``refusal`` part (streamed as refusal deltas)."""
+
+    text: str
+
+
+Item = Reasoning | Message | FunctionCall | Refusal
 
 
 @dataclass
@@ -215,6 +224,10 @@ def _built_item(item: Item, idx: int) -> Any:
         summary = [Summary(text=item.summary, type="summary_text")] if item.summary else []
         return ResponseReasoningItem(id=f"rs_{idx}_{uuid.uuid4().hex[:8]}", summary=summary, type="reasoning",
                                      encrypted_content=item.encrypted)
+    if isinstance(item, Refusal):
+        return ResponseOutputMessage(
+            id=f"msg_{idx}_{uuid.uuid4().hex[:8]}", role="assistant", status="completed", type="message",
+            content=[ResponseOutputRefusal(refusal=item.text, type="refusal")])
     if isinstance(item, Message):
         return ResponseOutputMessage(
             id=f"msg_{idx}_{uuid.uuid4().hex[:8]}", role="assistant", status="completed", type="message",
@@ -234,7 +247,10 @@ def _item_events(built: Any, idx: int, seq: _Seq) -> list[Any]:
         opening = built
     events.append(ResponseOutputItemAddedEvent(item=opening, output_index=idx, sequence_number=seq(),
                                                type="response.output_item.added"))
-    if isinstance(built, ResponseOutputMessage):
+    if isinstance(built, ResponseOutputMessage) and isinstance(built.content[0], ResponseOutputRefusal):
+        events.append(ResponseRefusalDeltaEvent(content_index=0, delta=built.content[0].refusal, item_id=built.id,
+                                                output_index=idx, sequence_number=seq(), type="response.refusal.delta"))
+    elif isinstance(built, ResponseOutputMessage):
         text = built.content[0].text
         for i in range(0, len(text), 16):
             events.append(ResponseTextDeltaEvent(content_index=0, delta=text[i:i + 16], item_id=built.id, logprobs=[],

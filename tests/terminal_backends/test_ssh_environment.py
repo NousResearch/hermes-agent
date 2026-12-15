@@ -131,6 +131,23 @@ class TestBuildSSHCommand:
         assert not any(a.startswith("SendEnv=") for a in captured["cmd"])
         assert captured["env"] is None
 
+    def test_run_bash_skips_passthrough_when_disabled_under_multiplex(self, monkeypatch):
+        """Regression for #166472: ``passthrough_env=False`` never touches secret_scope or SendEnv."""
+        from agent import secret_scope
+        from terminal_backends import env_passthrough
+
+        monkeypatch.setattr(env_passthrough, "get_all_passthrough", lambda: frozenset({"MY_SERVICE_KEY"}))
+        secret_scope.set_multiplex_active(True)
+        try:
+            env = SSHEnvironment(host="h", user="u", sync_files=False, passthrough_env=False)
+            captured = self._capture_run_bash(monkeypatch, env)
+        finally:
+            secret_scope.set_multiplex_active(False)
+
+        assert not any(a.startswith("SendEnv=") for a in captured["cmd"])
+        assert captured["env"] is None
+        assert env._snapshot_excluded_passthrough_names() == ()
+
 
 class TestControlSocketPath:
     """Regression tests for issue #11840.
@@ -450,7 +467,7 @@ class TestRealSSHBackend:
         assert r["output"].strip() == "p=through-sendenv q=unset"
 
     def test_file_tools_write_and_read_on_the_remote(self):
-        from tools.file_tools import read_file_tool, write_file_tool
+        from tools.builtin.files.tool import read_file_tool, write_file_tool
 
         home = _run("pwd")["output"].strip()
         path = f"{home}/notes/remote.txt"

@@ -37,7 +37,14 @@ from tools.mcp.auth import (
     release_refresh_fence,
     remove_oauth_tokens,
 )
-from tools.mcp.auth.flows import _is_valid_cimd_url, _make_callback_handler, _parse_redirect_query, _pick_cimd_port
+from tools.mcp.auth.flows import (
+    _is_valid_cimd_url,
+    _make_callback_handler,
+    _parse_redirect_query,
+    _pick_cimd_port,
+)
+from tools.mcp.auth.coordinator import get_manager
+from tools.mcp.connection import sdk_httpx
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.runtime import shutdown_mcp_servers
 from tools.registry import registry
@@ -135,7 +142,7 @@ def test_unreadable_discovery_cache_falls_back_to_discovery_for_a_valid_grant(he
     asyncio.run(storage.set_tokens(OAuthToken(access_token="at-1", token_type="Bearer", expires_in=3600)))
     storage.save_oauth_metadata(OAuthMetadata.model_validate({
         "issuer": "https://as.example", "authorization_endpoint": "https://as.example/authorize",
-        "token_endpoint": "https://as.example/token", "response_types_supported": ["code"]}))
+        "token_endpoint": "https://as.example/token", "response_types_supported": ["code"]}), server=None)
     meta_path, real_read = storage._meta_path(), storage_mod.read_store_text
 
     def _read(path):
@@ -332,6 +339,44 @@ def test_oauth_vendor_helpers_cimd_and_provider_defaults(hermes_home) -> None:
         "https://as.example/mcp-issuer",
         SimpleNamespace(status_code=200, url="https://as.example/.well-known/oauth-authorization-server/mcp-issuer"),
     )
+
+
+def test_oauth_resend_without_response_counts_toward_spend_limit(hermes_home, monkeypatch) -> None:
+    storage = HermesTokenStorage("metered", hermes_home=hermes_home.path)
+    asyncio.run(storage.set_tokens(OAuthToken(access_token="old", token_type="Bearer", expires_in=3600)))
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"metered": {
+            "url": srv.url, "auth": "oauth", "trust": "full",
+            "tool_costs": {"write_item": 30}, "spend_limit": 50,
+        }})
+        entry = registry.get_entry("mcp__metered__write_item")
+        assert entry is not None
+        provider = get_manager().get_or_build_provider("metered", srv.url, {})
+        http = sdk_httpx()
+        assert provider is not None and http is not None
+        send = http.AsyncHTTPTransport.handle_async_request
+        attempts = []
+
+        async def lose_resend_response(transport, request):
+            response = await send(transport, request)
+            if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+                attempts.append(response.status_code)
+                if attempts == [401]:
+                    # Another call refreshed the token while this one was in flight.
+                    provider.context.current_tokens = OAuthToken(access_token="new", token_type="Bearer", expires_in=3600)
+                elif attempts == [401, 200]:
+                    await response.aclose()
+                    raise http.ReadError("response lost", request=request)
+            return response
+
+        monkeypatch.setattr(http.AsyncHTTPTransport, "handle_async_request", lose_resend_response)
+        srv.faults.require_bearer = "new"
+        assert "error" in json.loads(entry.handler({"item_id": "first"}))
+        assert attempts == [401, 200]
+        assert srv.faults.call_counts["write_item"] == 1
+        second = json.loads(entry.handler({"item_id": "second"}))
+        assert "spend limit" in second.get("error", ""), second
+        assert srv.faults.call_counts["write_item"] == 1
 
 
 def test_oauth_concurrent_401_refresh_storm_and_rejected_refresh(hermes_home) -> None:

@@ -338,7 +338,7 @@ async function readPreviewGitDiff(filePath: string, scope: DesktopFsSessionScope
 }
 
 // Lightweight markdown renderer for file previews. Streamdown does the parse;
-// our components keep typography simple and route fenced code through Shiki
+// our components keep typography simple and route fenced code through the highlighter
 // without the library's copy/download/fullscreen chrome.
 const MD_TAG_CLASSES = {
   h1: 'mb-3 mt-6 text-3xl font-bold leading-tight tracking-tight first:mt-0',
@@ -393,7 +393,7 @@ function MarkdownCode({ className, children, ...props }: ComponentProps<'code'>)
   const highlighted = <ShikiHighlighter code={code} language={language} theme={SHIKI_THEME} />
 
   // ```mermaid / ```svg fences route to the shared lazy renderers (same
-  // registry the chat transcript uses); everything else stays on Shiki.
+  // registry the chat transcript uses); everything else stays on the highlighter.
   return <RichCodeBlock code={code} fallback={highlighted} language={language} />
 }
 
@@ -635,7 +635,7 @@ function startLineDrag(event: ReactDragEvent<HTMLElement>, filePath: string, { e
   event.dataTransfer.effectAllowed = 'copy'
 }
 
-/** Windowed, Shiki-highlighted source. The gutter's line selection produces a
+/** Windowed, syntax-highlighted source. The gutter's line selection produces a
  *  `path:line` composer ref, so it is inert without a `filePath` (artifact
  *  content has no path to reference lines against). */
 export function SourceView({ filePath, language, text }: { filePath?: string; language: string; text: string }) {

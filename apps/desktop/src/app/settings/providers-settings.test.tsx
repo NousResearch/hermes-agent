@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
@@ -9,6 +10,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import type { EnvVarInfo, OAuthProvider, ProfileInfo } from '@/types/hermes'
 
 const listOAuthProviders = vi.fn()
+const listCliLoginAccounts = vi.fn()
 const disconnectOAuthProvider = vi.fn()
 const deleteEnvVar = vi.fn()
 const getEnvVars = vi.fn()
@@ -32,6 +34,7 @@ vi.mock(import('@/hermes'), async importOriginal => ({
   deleteEnvVar: (...args: unknown[]) => deleteEnvVar(...args),
   disconnectOAuthProvider: (...args: unknown[]) => disconnectOAuthProvider(...args),
   getEnvVars: (...args: unknown[]) => getEnvVars(...args),
+  listCliLoginAccounts: (...args: unknown[]) => listCliLoginAccounts(...args),
   listOAuthProviders: (...args: unknown[]) => listOAuthProviders(...args),
   revealEnvVar: (...args: unknown[]) => revealEnvVar(...args),
   setEnvVar: (...args: unknown[]) => setEnvVar(...args)
@@ -119,10 +122,10 @@ async function renderProvidersSettings() {
   let result: ReturnType<typeof render>
   await act(async () => {
     result = render(
-      <>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
         <ConfirmHost />
-      </>
+      </QueryClientProvider>
     )
   })
 
@@ -166,6 +169,21 @@ describe('ProvidersSettings', () => {
       $activeGatewayProfile.set('default')
       $profiles.set([])
     }
+  })
+
+  it("keeps a not-connected CLI provider's signed-out accounts, each with its own Sign in again", async () => {
+    // Every pooled account signed out: the provider is no longer connected, yet each account still needs its repair.
+    const claude = provider('claude-cli', false, { cli_login: { accounts: true }, flow: 'external', name: 'Claude' })
+    listOAuthProviders.mockResolvedValue({ providers: [provider('nous', true), claude] })
+    listCliLoginAccounts.mockResolvedValue({
+      accounts: [{ can_sign_in: true, id: 'acc001', label: 'work@example.com', reset_at: null, state: 'signed_out' }],
+      provider: 'claude-cli'
+    })
+    await renderProvidersSettings()
+    fireEvent.click(await screen.findByRole('button', { name: /Connect another provider/ }))
+    expect(await screen.findByText('work@example.com')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }))
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('claude-cli', 'default', 'acc001')
   })
 
   it('uses the settings target for account reads, removal and sign-in', async () => {
@@ -277,14 +295,7 @@ describe('ProvidersSettings', () => {
 
     try {
       const { container } = await act(async () =>
-        render(
-          <ProvidersSettings
-            onClose={vi.fn()}
-            onViewChange={onViewChange}
-            showViewSwitcher
-            view="accounts"
-          />
-        )
+        render(<ProvidersSettings onClose={vi.fn()} onViewChange={onViewChange} showViewSwitcher view="accounts" />)
       )
 
       expect(await screen.findByText('Nous Portal')).toBeTruthy()

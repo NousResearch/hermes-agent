@@ -247,6 +247,19 @@ describe('preview store', () => {
     expect($previewTarget.get()?.renderMode).toBe('preview')
   })
 
+  it('keeps another session’s HTML source choice separate when reopening a document', () => {
+    const target = fileTarget('/work/draft.html')
+    const card = (id: string) => openPreview({ ...target, documentScope: { sessionId: id } }, id)
+    card('a')
+    setPreviewRenderMode(previewTabId(target, 'a'), 'source')
+    card('b')
+    card('a')
+    expect($previewTabs.get().map(tab => [tab.sessionId, tab.target.renderMode])).toEqual([
+      ['a', 'source'],
+      ['b', 'preview']
+    ])
+  })
+
   it('renders an agent hand-over of an HTML file even when its tab sits in Source', () => {
     const target = fileTarget('/work/handed.html')
 

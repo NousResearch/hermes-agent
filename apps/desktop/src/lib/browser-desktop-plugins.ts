@@ -10,6 +10,7 @@ type DesktopPreviewWatchBridge = Pick<
 
 type DesktopPluginsBridge = Pick<
   Window['hermesDesktop'],
+  | 'adoptDesktopHalf'
   | 'desktopPluginsRoot'
   | 'getPluginWsUrl'
   | 'readDir'
@@ -69,6 +70,15 @@ export function createBrowserDesktopPluginsBridge({
     })
 
   return {
+    adoptDesktopHalf: async ({ name, profile }) => {
+      const { published } = await api<{ published: string[] }>({
+        body: { name, profile },
+        method: 'POST',
+        path: '/api/desktop-plugins/adopt'
+      })
+
+      return { published, refused: [] }
+    },
     desktopPluginsRoot: async () => {
       root = (await api<{ root: string }>({ path: '/api/desktop-plugins/root' })).root
 

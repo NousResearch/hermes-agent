@@ -163,7 +163,11 @@ export type GroupMember = Pick<
   | 'sourceScoped'
   | 'targetProfile'
   | 'title'
->
+> & {
+  /** Copied in from another Desktop's room mirror: its connection fields are
+   *  that Desktop's names for its connections, never this one's. */
+  mirrored?: boolean
+}
 
 export type AttachmentKind = 'file' | 'image' | 'pdf'
 

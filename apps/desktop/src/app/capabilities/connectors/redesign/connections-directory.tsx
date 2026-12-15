@@ -5,13 +5,14 @@ import { memo, type ReactNode, useDeferredValue, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ConnectorLogo } from '@/components/ui/connector-logo'
+import { useI18n } from '@/i18n'
 import { connectorIconUrl } from '@/lib/connector-tools'
 import { cn } from '@/lib/utils'
 
 import { PageStickyControls } from '../../../page-search-shell'
 import { PageCard, PageSection } from '../../../redesign/page-section'
 import { cardKey } from '../derive'
-import type { ConnectorCardModel } from '../types'
+import type { ConnectorCardModel, ConnectorState } from '../types'
 
 import { type ConnectionsCopy, useConnectionsCopy } from './connections-copy'
 import { ConnectionsToolbar } from './connections-filter'
@@ -22,6 +23,19 @@ import {
   groupCardsForMainPage
 } from './filter-logic'
 import { cardCtaKind, categoryOfCard, type ConnectionCategoryId, type ConnectionInterfaceMode } from './taxonomy'
+
+/** One status dot and label line per local MCP server, as the classic directory draws it. The tone
+ *  picks a Portal status token in CSS; the label comes from the connector vocabulary the app drawer
+ *  already uses, so both surfaces name a state the same way. */
+const STATUS_TONE = {
+  available: 'idle',
+  broken: 'error',
+  connected: 'online',
+  connecting: 'waiting',
+  expired: 'expired',
+  off: 'idle',
+  unknown: 'idle'
+} satisfies Record<ConnectorState, string>
 
 export interface ConnectorAppRowProps {
   busy: boolean
@@ -40,11 +54,19 @@ export const ConnectorAppRow = memo(function ConnectorAppRow({
   onPrefetch
 }: ConnectorAppRowProps) {
   const copy = useConnectionsCopy()
+  const { t } = useI18n()
   const kind = cardCtaKind(card)
   const category = categoryOfCard(card)
   const description =
     card.description?.trim() || (category === 'other' ? copy.sections.other : copy.categories[category].subtitle)
   const label = busy ? copy.card.waiting : copy.card[kind]
+  // A local MCP server's live state, the one thing the classic card could tell at a glance. Hosted
+  // apps keep their account summary in the drawer: their row has no probe behind it.
+  const status = card.residency === 'local' ? t.connectorsPage.card.state[card.stateWord] : null
+  const reason =
+    card.residency === 'local' && card.reason
+      ? (card.reason.text ?? t.connectorsPage.card.reason[card.reason.key])
+      : undefined
 
   return (
     <div className="conn-app-row" onMouseEnter={() => onPrefetch?.(card)}>
@@ -65,8 +87,24 @@ export const ConnectorAppRow = memo(function ConnectorAppRow({
           />
         </span>
         <span className="conn-app-text">
-          <span className="conn-app-name">{card.name}</span>
-          <span className="conn-app-desc">{description}</span>
+          <span className="conn-app-head">
+            <span className="conn-app-name">{card.name}</span>
+            {status === null ? null : (
+              <span
+                className="conn-app-status"
+                data-slot="connection-status"
+                data-state={card.state}
+                data-tone={STATUS_TONE[card.state]}
+                title={reason ?? status}
+              >
+                <span aria-hidden className="conn-app-status-dot" />
+                <span className="conn-app-status-text">{status}</span>
+              </span>
+            )}
+          </span>
+          <span className={cn('conn-app-desc', reason !== undefined && 'is-reason')} title={reason}>
+            {reason ?? description}
+          </span>
         </span>
       </button>
       <Button

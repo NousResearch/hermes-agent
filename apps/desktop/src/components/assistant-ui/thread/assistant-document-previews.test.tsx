@@ -1,14 +1,18 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { EditorView } from '@codemirror/view'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+import { $apiRequestScope, setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import { LocalFilePreview } from '@/app/chat/right-rail/preview-file'
+import { PreviewPane } from '@/app/chat/right-rail/preview-pane'
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
+import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { toChatMessages, upsertToolPart } from '@/lib/chat-messages'
 import { toRuntimeMessage } from '@/lib/chat-runtime'
-import { $previewTabs } from '@/store/preview'
+import { setPrimaryGatewayConnection } from '@/store/gateway'
+import { $previewTabs, setPreviewRenderMode } from '@/store/preview'
 import { $connection, $sessions } from '@/store/session'
 import { recordSessionEventScope } from '@/store/session-states'
 import type { SessionInfo, SessionMessage } from '@/types/hermes'
@@ -16,6 +20,8 @@ import type { SessionInfo, SessionMessage } from '@/types/hermes'
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime, userMessage } from '../test-utils'
 
 import { Thread } from '.'
+
+vi.mock('@/app/chat/right-rail/real-profile-consent-dialog', () => ({ RealProfileConsentDialog: () => null }))
 
 const path = 'C:/workspace/field notes/architecture.md'
 const firstWrite = { bytes_written: 14, files_modified: [path], resolved_path: path }
@@ -142,6 +148,215 @@ it('opens a single-file HTML edit from its saved destination', async () => {
   )
 })
 
+it('reopens the original HTML document in the same guest after following a link', async () => {
+  const card = render(<PreviewAttachment document target="C:/workspace/report.html" />)
+  const open = card.getByRole('button', { name: 'Open preview' })
+  fireEvent.click(open)
+  await waitFor(() => expect($previewTabs.get()).toHaveLength(1))
+  const tab = $previewTabs.get()[0]!
+  const pane = render(<PreviewPane tabId={tab.id} target={tab.target} />)
+  const guest = pane.container.querySelector('webview')!
+  const loadURL = vi.fn(async () => undefined)
+  Object.assign(guest, { loadURL })
+  act(() => {
+    guest.dispatchEvent(Object.assign(new Event('did-navigate'), { url: 'file:///C:/workspace/other.html' }))
+  })
+
+  for (let clicks = 1; clicks <= 2; clicks++) {
+    const previous = $previewTabs.get()[0]!.target
+    fireEvent.click(open)
+    await waitFor(() => expect($previewTabs.get()[0]!.target).not.toBe(previous))
+    expect($previewTabs.get()).toHaveLength(1)
+    pane.rerender(<PreviewPane tabId={tab.id} target={$previewTabs.get()[0]!.target} />)
+    expect(pane.container.querySelector('webview')).toBe(guest)
+    expect(loadURL).toHaveBeenCalledTimes(clicks)
+    expect(loadURL).toHaveBeenLastCalledWith(tab.target.url)
+    act(() => {
+      guest.dispatchEvent(Object.assign(new Event('did-navigate'), { url: tab.target.url }))
+    })
+  }
+})
+
+it('returns to the document when a previous address was queued before the guest attached', async () => {
+  const target = {
+    documentScope: {},
+    kind: 'file',
+    label: 'report.html',
+    previewKind: 'html',
+    source: '/work/report.html',
+    url: 'file:///work/report.html'
+  } as const
+  const pane = render(<PreviewPane tabId="early-doc" target={target} />)
+  const guest = await waitFor(() => {
+    const element = pane.container.querySelector('webview')
+    expect(element).toBeTruthy()
+    return element!
+  })
+  const address = pane.getByRole('textbox', { name: 'Address' })
+  const early = vi.fn(() => {
+    throw new Error('guest not attached')
+  })
+  Object.assign(guest, { loadURL: early })
+  await act(async () => {
+    fireEvent.change(address, { target: { value: 'https://example.com/other' } })
+    fireEvent.keyDown(address, { key: 'Enter' })
+  })
+  expect(early).toHaveBeenCalledWith('https://example.com/other')
+  pane.rerender(<PreviewPane tabId="early-doc" target={{ ...target, documentScope: {} }} />)
+  const attached = vi.fn(async () => undefined)
+  Object.assign(guest, { loadURL: attached })
+  act(() => void guest.dispatchEvent(new Event('dom-ready')))
+  expect(attached.mock.calls).toEqual([[target.url]])
+})
+
+it.each([
+  ['card', false],
+  ['address', false],
+  ['card', true],
+  ['address', true]
+] as const)('lets a later %s win before dom-ready (guest replaced: %s)', async (last, replace) => {
+  const target = {
+    documentScope: {},
+    kind: 'file',
+    label: 'report.html',
+    previewKind: 'html',
+    source: '/work/report.html',
+    url: 'file:///work/report.html'
+  } as const
+  const pane = render(<PreviewPane tabId={replace ? 'original-doc' : 'interleaved-doc'} target={target} />)
+  const original = pane.container.querySelector('webview')!
+  if (replace) {
+    await pane.findByRole('textbox', { name: 'Address' })
+    // Changing the pane's tab rebuilds the guest without changing its URL.
+    pane.rerender(<PreviewPane tabId="interleaved-doc" target={target} />)
+  }
+  const guest = pane.container.querySelector('webview')!
+  expect(guest !== original).toBe(replace)
+  const address = await pane.findByRole('textbox', { name: 'Address' })
+  const other = 'https://example.com/other'
+  const loaded: string[] = []
+  let ready = false
+  Object.assign(guest, {
+    loadURL: (url: string) => {
+      if (!ready) {
+        throw new Error('guest not attached')
+      }
+      loaded.push(url)
+      return Promise.resolve()
+    }
+  })
+  const reopen = () => pane.rerender(<PreviewPane tabId="interleaved-doc" target={{ ...target, documentScope: {} }} />)
+  const navigate = () => {
+    fireEvent.change(address, { target: { value: other } })
+    fireEvent.keyDown(address, { key: 'Enter' })
+  }
+  await act(async () => (last === 'card' ? navigate() : reopen()))
+  ready = true
+  await act(async () => (last === 'card' ? reopen() : navigate()))
+  act(() => void guest.dispatchEvent(new Event('dom-ready')))
+  expect(loaded).toEqual([last === 'card' ? target.url : other])
+})
+
+it('retains an unsaved HTML draft when another session reads the same path', async () => {
+  const html = 'C:/workspace/report.html'
+  const desktop = window.hermesDesktop
+  const sessions = $sessions.get()
+  const dimensions = Object.getOwnPropertyDescriptors(Range.prototype)
+  const ids = ['first-doc', 'second-doc']
+  const tab = (id: string) => $previewTabs.get().find(item => item.sessionId === id)!
+  const view = (id: string) => <PreviewPane sessionId={id} tabId={tab(id).id} target={tab(id).target} />
+  const card = (id: string) => (
+    <SessionViewProvider
+      value={{ ...PRIMARY_SESSION_VIEW, $storedId: atom(id), $transcriptStoredId: atom(id), $runtimeId: atom(null) }}
+    >
+      <PreviewAttachment document target={html} />
+    </SessionViewProvider>
+  )
+  try {
+    Object.defineProperties(Range.prototype, {
+      getClientRects: { configurable: true, value: () => [] },
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
+    })
+    window.hermesDesktop = {
+      ...desktop,
+      readFileText: async () => ({ path: html, language: 'html', text: '<p>Saved</p>', byteSize: 12 })
+    } as typeof desktop
+    $sessions.set(ids.map(id => ({ id, connection_id: 'local', profile: 'default' }) as SessionInfo))
+    const cards = render(card('first-doc'))
+    async function openSource(id: string) {
+      cards.rerender(card(id))
+      fireEvent.click(within(cards.container).getByRole('button', { name: 'Open preview' }))
+      await waitFor(() => expect(tab(id)).toBeDefined())
+      act(() => setPreviewRenderMode(tab(id).id, 'source'))
+      return render(view(id))
+    }
+    const first = await openSource('first-doc')
+    fireEvent.click(await first.findByRole('button', { name: 'Edit' }))
+    const editor = EditorView.findFromDOM(first.container.querySelector('.cm-content')!)!
+    act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'unsaved' } }))
+    const second = await openSource('second-doc')
+    await within(second.container).findByRole('button', { name: 'Edit' })
+    cards.rerender(card('first-doc'))
+    const before = tab('first-doc').target
+    fireEvent.click(within(cards.container).getByRole('button', { name: 'Open preview' }))
+    await waitFor(() => expect(tab('first-doc').target).not.toBe(before))
+    first.rerender(view('first-doc'))
+    expect(tab('first-doc').target.renderMode).toBe('source')
+    expect(EditorView.findFromDOM(first.container.querySelector('.cm-content')!)?.state.doc.toString()).toBe('unsaved')
+  } finally {
+    cleanup()
+    window.hermesDesktop = desktop
+    $sessions.set(sessions)
+    for (const key of ['getClientRects', 'getBoundingClientRect']) {
+      if (dimensions[key]) {
+        Object.defineProperty(Range.prototype, key, dimensions[key])
+      } else {
+        Reflect.deleteProperty(Range.prototype, key)
+      }
+    }
+  }
+})
+
+it('reads a profile-only history card from its primary even while another gateway is in front', async () => {
+  const sid = 'history-only'
+  const desktop = window.hermesDesktop
+  const sessions = $sessions.get()
+  const requestScope = $apiRequestScope.get()
+  const api = vi.fn(async (request: HermesApiRequest) => ({ path, text: `# ${request.connectionId}`, language: 'markdown' }))
+  window.hermesDesktop = { ...desktop, api } as unknown as typeof desktop
+  setPrimaryGatewayConnection({ connectionId: 'tower', mode: 'remote' })
+  $apiRequestScope.set({ connectionId: 'spark', profile: 'default' })
+  $sessions.set([{ id: sid, profile: 'default' } as SessionInfo])
+  try {
+    render(
+      <SessionViewProvider
+        value={{ ...PRIMARY_SESSION_VIEW, $storedId: atom(sid), $transcriptStoredId: atom(sid), $runtimeId: atom(null) }}
+      >
+        <PreviewAttachment document target={path} />
+      </SessionViewProvider>
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Open preview' }))
+    await waitFor(() => expect($previewTabs.get()).toHaveLength(1))
+    const tab = $previewTabs.get()[0]!
+    const pane = render(<LocalFilePreview reloadKey={0} sessionId={tab.sessionId} target={tab.target} />)
+    expect(await screen.findByRole('heading', { name: 'tower' })).toBeTruthy()
+    pane.rerender(<LocalFilePreview reloadKey={1} sessionId={tab.sessionId} target={tab.target} />)
+    await waitFor(() => expect(api.mock.calls.filter(([request]) => request.path.startsWith('/api/fs/'))).toHaveLength(3))
+    const reads = api.mock.calls.map(([request]) => request).filter(request => request.path.startsWith('/api/fs/'))
+    expect(reads).toHaveLength(3)
+    for (const request of reads) {
+      expect(request).toMatchObject({ connectionId: 'tower', profile: 'default' })
+      expect(request.path).toBe(`/api/fs/read-text?path=${encodeURIComponent(path)}&session_id=${sid}`)
+    }
+  } finally {
+    cleanup()
+    window.hermesDesktop = desktop
+    $sessions.set(sessions)
+    setPrimaryGatewayConnection(null)
+    $apiRequestScope.set(requestScope)
+  }
+})
+
 it('keeps rendered Markdown visible when an edited document has a Git diff', async () => {
   const desktop = window.hermesDesktop
   const diff =
@@ -245,7 +460,9 @@ it('opens a document on the connection and profile that own the displayed turn',
       <LocalFilePreview reloadKey={2} sessionId={sid} target={{ ...tab.target, documentScope: undefined }} />
     )
     expect(await screen.findByRole('button', { name: 'DIFF' })).toBeTruthy()
-    const attachmentRequests = api.mock.calls.map(([request]) => request)
+    const attachmentRequests = api.mock.calls
+      .map(([request]) => request)
+      .filter(request => request.path.startsWith('/api/fs/') || request.path.startsWith('/api/git/'))
     expect(attachmentRequests.map(request => request.path.split('?')[0])).toEqual([
       '/api/fs/read-text',
       '/api/fs/git-root',

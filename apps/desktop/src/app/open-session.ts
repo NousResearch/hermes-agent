@@ -17,6 +17,7 @@
 import type { WorkspaceMode } from '@/contrib/types'
 import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
 import { $activeSessionId, $selectedStoredSessionId, markSessionRead, requestSessionResume } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import type { SessionProfileRoute } from '@/store/session-request-router'
@@ -33,10 +34,11 @@ import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { canOpenSessionWindow, openSessionInNewWindow } from '@/store/windows'
 
 import { $workspaceIsPage, sessionRoute } from './routes'
+import { noteSessionVisit } from './shell/session-history'
 
 export type OpenSessionIntent = 'in-place' | 'main' | 'stack' | 'tab' | 'window'
 
-export type OpenSessionNavigate = (to: string, options?: { replace?: boolean }) => void
+export type OpenSessionNavigate = (to: string, options?: { replace?: boolean; state?: unknown }) => void
 
 export interface OpenSessionWorkspaceScope {
   ownerRoute?: SessionProfileRoute
@@ -112,7 +114,9 @@ export function openSessionFromPicker(
 
 /**
  * @param navigate Required for `in-place` (route into main when not on screen).
- *   `tab` / `window` ignore it — pass a no-op when you don't have a router handle.
+ *   `tab` / `window` route nothing themselves, and their state-only visit entry
+ *   is recorded through the window's live router navigator
+ *   (`useSessionHistoryReplay`), so a caller outside the router may pass a no-op.
  */
 function navigateToMainSession(
   storedSessionId: string,
@@ -186,6 +190,11 @@ export function openSession(
   // A chat opened in this window: the launch restore must not close it.
   noteUserSessionOpen()
 
+  // A tab focus does not change the route, so it leaves no entry of its own.
+  // Capture the chat the window was working in: only an open that moves that
+  // focus is a visit worth recording (`noteSessionVisit` skips a re-select).
+  const focusBefore = $focusedStoredSessionId.get()
+
   if (resolved === 'main') {
     // Canonical relationship chats explicitly own the main workspace. Route
     // even when the session is already open as a tile; resumeSession removes
@@ -220,6 +229,8 @@ export function openSession(
     const focused = focusOpenSession(storedSessionId, workspaceScope)
 
     if (focused) {
+      noteSessionVisit(navigate, storedSessionId, workspaceScope, { before: focusBefore, focused })
+
       navigateToMainSession(
         storedSessionId,
         navigate,
@@ -238,12 +249,15 @@ export function openSession(
       spendBlankDraft &&
       reuseBlankDraftTile(storedSessionId, workspaceScope)
     ) {
+      noteSessionVisit(navigate, storedSessionId, workspaceScope, { before: focusBefore, focused: 'tile' })
+
       return
     }
 
     openSessionTile(storedSessionId, 'center', undefined, undefined, workspaceScope)
 
     focusOpenSession(storedSessionId, workspaceScope)
+    noteSessionVisit(navigate, storedSessionId, workspaceScope, { before: focusBefore, focused: 'tile' })
 
     return
   }
@@ -253,6 +267,8 @@ export function openSession(
   // `'main'` hit still has to route back: fronting the workspace tab alone
   // leaves the page showing.
   const focused = focusOpenSession(storedSessionId, workspaceScope)
+
+  noteSessionVisit(navigate, storedSessionId, workspaceScope, { before: focusBefore, focused })
 
   navigateToMainSession(
     storedSessionId,

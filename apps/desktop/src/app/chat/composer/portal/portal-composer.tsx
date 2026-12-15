@@ -1,10 +1,13 @@
-import { useAuiState } from '@assistant-ui/react'
+import { useAui, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
+import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { isFreshDraftScope } from '@/store/composer'
 import { $interfaceMode } from '@/store/interface-mode'
 
 import { AttachmentList } from '../attachments'
@@ -15,8 +18,9 @@ import { type ComposerScope, useComposerScope } from '../scope'
 
 import { PortalPrimaryActions } from './portal-actions'
 import { PortalAttachMenu } from './portal-attach-menu'
-import { PortalDictationStrip } from './portal-dictation-strip'
+import { PortalDictationTranscript } from './portal-dictation-transcript'
 import { PortalMicButton } from './portal-mic-button'
+import { PortalLiveWords } from './portal-mic-waveform'
 import { PortalMoreMenu } from './portal-more-menu'
 import { PortalPlaceholder, useCyclingPlaceholder } from './portal-placeholder'
 import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
@@ -32,22 +36,51 @@ function composerView(state: {
   attachments: number
   composing: boolean
   dictating: boolean
-  empty: boolean
+  hasTypedChar: boolean
   queued: boolean
 }) {
   return {
-    showAttachments: state.attachments > 0 && !state.dictating,
-    // An IME keeps its preedit in the editor before committing it to composer
-    // state, so `empty` stays true the whole time; the cycling headline must
-    // not paint over that text (#164399).
-    showPlaceholder: state.empty && !state.dictating && !state.composing,
-    showQueued: state.queued && !state.dictating
+    // Dictation keeps the whole card: chips, the queued line and every control stay put.
+    showAttachments: state.attachments > 0,
+    // Any typed character takes the hint down, a space included, as in the classic editor
+    // (`markEditorEmptiness`); only line breaks, which the editor's scaffolding can leave in an
+    // emptied draft, keep it. An IME keeps its preedit in the editor before committing it to
+    // composer state, so the text stays empty the whole time; the cycling headline must not
+    // paint over that text either (#164399).
+    showPlaceholder: !state.hasTypedChar && !state.dictating && !state.composing,
+    showQueued: state.queued
   }
 }
 
 /** The chat's actual owner: a Bot chat's scope names it even while the active profile differs. */
 function composerOwner(scope: ComposerScope, profile?: null | string) {
   return { connectionId: scope.connectionId ?? null, profile: scope.profile || profile }
+}
+
+/** Rotate starter phrases only on an untouched, idle, fresh empty chat (main or new tab/split). */
+function placeholderStopped(state: {
+  attachments: number
+  busy: boolean
+  conversationActive: boolean
+  dictating: boolean
+  empty: boolean
+  messagesEmpty: boolean
+  scopeKey: string
+  touched: boolean
+}): boolean {
+  const freshScope =
+    state.scopeKey === 'new' || isFreshDraftScope(state.scopeKey) || sessionCreatedThisRun(state.scopeKey)
+  const freshChat = state.messagesEmpty && freshScope
+
+  return (
+    !freshChat ||
+    state.touched ||
+    !state.empty ||
+    state.attachments > 0 ||
+    state.dictating ||
+    state.conversationActive ||
+    state.busy
+  )
 }
 
 /**
@@ -97,10 +130,21 @@ export function PortalComposer(props: PortalComposerProps) {
   const advanced = useStore($interfaceMode) === 'advanced'
   const scope = useComposerScope()
   const { connectionId: effectiveConnectionId, profile: effectiveProfile } = composerOwner(scope, profile)
-  const text = useAuiState(selector => selector.composer.text)
+  const aui = useAui()
+  // Subscribe only to the empty/non-empty boolean edge instead of full `composer.text` so typing
+  // characters 2..N never re-renders the entire Portal composer card chrome.
   // A stray newline is not a draft: the editor's own scaffolding (and a Shift+Enter the person
   // then undid) must not keep the dictation card in its two-row shape.
-  const empty = text.trim().length === 0
+  const empty = useAuiState(selector => selector.composer.text.trim().length === 0)
+  const hasTypedChar = useAuiState(selector => /[^\r\n]/.test(selector.composer.text))
+  // Subscribe to the per-session boolean atom instead of assistant-ui's thread selector so
+  // streaming deltas (~30/s) and keystrokes never run a Proxy snapshot check here.
+  const messagesEmpty = useStore(useSessionView().$messagesEmpty)
+  // Track live draft length only while transcribing so idle typing never re-renders the card.
+  const transcribingDraftLength = useAuiState(selector =>
+    dictation.status === 'transcribing' ? selector.composer.text.length : -1
+  )
+  const getDraftLength = useCallback(() => aui.composer().getState().text.length, [aui])
   const grown = usePortalComposerGrown(editorRef, attachments.length)
   const agent = useAgentName(effectiveProfile, effectiveConnectionId)
   const [touched, setTouched] = useState(false)
@@ -128,21 +172,33 @@ export function PortalComposer(props: PortalComposerProps) {
     conversationActive: conversation.active,
     conversationMuted: conversation.muted,
     conversationStatus: conversation.status,
-    draftText: text,
+    getDraftLength,
+    transcribingDraftLength,
     voiceStatus: dictation.status
   })
 
   const queued = queuedPrompts[0]
-  const view = composerView({ attachments: attachments.length, composing, dictating, empty, queued: Boolean(queued) })
+  const view = composerView({ attachments: attachments.length, composing, dictating, hasTypedChar, queued: Boolean(queued) })
   const placeholder = useCyclingPlaceholder({
     agent,
     scopeKey,
-    stopped: touched || !empty || attachments.length > 0 || dictating || conversation.active || busy
+    stopped: placeholderStopped({
+      attachments: attachments.length,
+      busy,
+      conversationActive: conversation.active,
+      dictating,
+      empty,
+      messagesEmpty,
+      scopeKey,
+      touched
+    })
   })
 
   if (conversation.active) {
     return (
       <div className="portal-composer-body" data-slot="portal-composer-body" data-voice-active>
+        {/* What the caller is saying, until the chat shows it (a "You said" line or their prompt). */}
+        <PortalLiveWords wordsStore={conversation.wordsStore} />
         <PortalVoiceStrip
           connectionId={effectiveConnectionId}
           conversation={conversation}
@@ -171,10 +227,7 @@ export function PortalComposer(props: PortalComposerProps) {
       {view.showAttachments && (
         <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} portal />
       )}
-      {/* The dictation strip IS the card's row: `+` and the tool lane stand down (Yuna's
-          prototype hides `.add` and `.tools` in both dictating modes). */}
-      {!dictating && (
-        <div className="portal-composer-add flex items-center" data-slot="composer-leading-actions">
+      <div className="portal-composer-add flex items-center" data-slot="composer-leading-actions">
           <PortalAttachMenu
             advanced={advanced}
             disabled={disabled}
@@ -187,7 +240,6 @@ export function PortalComposer(props: PortalComposerProps) {
           />
           <ContribSlot area={COMPOSER_AREAS.leading} />
         </div>
-      )}
       <div
         className={cn('portal-composer-field')}
         onInputCapture={() => setTouched(true)}
@@ -197,7 +249,11 @@ export function PortalComposer(props: PortalComposerProps) {
         {input}
         {view.showPlaceholder && <PortalPlaceholder {...placeholder} />}
       </div>
-      {!dictating && (
+      {/* Dictation on: the words stream in under the draft as they are spoken, and stay until the
+          transcript takes their place in it (dictation off). Every control stays where it was. */}
+      {dictating && (
+        <PortalDictationTranscript live={dictation.status === 'recording'} partial={dictation.activity.partial} />
+      )}
         <div className="portal-composer-tools" data-slot="composer-tools">
           {!hideModelPill && (
             <div className="portal-composer-model" data-slot="portal-composer-model-slot">
@@ -209,7 +265,15 @@ export function PortalComposer(props: PortalComposerProps) {
               of its own instead of stranding Send under it. */}
           <div className="portal-composer-actions">
             <div className="portal-composer-voice" data-slot="portal-composer-voice">
-              <PortalMicButton disabled={disabled} onDictate={() => { setTouched(true); onDictate() }} status={dictation.status} />
+              <PortalMicButton
+                disabled={disabled}
+                levelStore={dictation.activity.levelStore}
+                onDictate={() => {
+                  setTouched(true)
+                  onDictate()
+                }}
+                status={dictation.status}
+              />
               <PortalVoiceOptionsMenu
                 autoSpeak={autoSpeak}
                 disabled={disabled}
@@ -246,18 +310,6 @@ export function PortalComposer(props: PortalComposerProps) {
             </div>
           </div>
         </div>
-      )}
-      {dictating && (
-        <PortalDictationStrip
-          activity={dictation.activity}
-          cancel={() => {
-            announce(c.dictationCanceled)
-            dictation.cancel()
-          }}
-          onStop={dictation.stop}
-          onStopAndSend={dictation.stopAndSend}
-        />
-      )}
       <ContribSlot area={COMPOSER_AREAS.bottom} />
       {region}
     </div>

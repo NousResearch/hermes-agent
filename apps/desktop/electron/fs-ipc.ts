@@ -13,6 +13,7 @@ import { PLUGIN_CATALOG_NAME_RE } from '../../shared/src/desktop-plugin-files'
 import { realSaveTarget, writeTextFileSafe } from './atomic-text-write'
 import { platformDefaultHermesHome } from './data-paths'
 import {
+  adoptDesktopHalf,
   DESKTOP_PLUGINS_DIR,
   ensureDir,
   migrateProfileScopedDesktopPlugins,
@@ -55,6 +56,10 @@ export function registerFsIpc({
     // App windows only: preview guests and webviews never hear about grants.
     broadcastChange: change => {
       for (const window of BrowserWindow.getAllWindows()) {
+        if (window.isDestroyed() || window.webContents.isDestroyed()) {
+          continue
+        }
+
         window.webContents.send('hermes:pluginFiles:changed', change)
       }
     },
@@ -165,6 +170,20 @@ export function registerFsIpc({
     const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
 
     return reconcileDesktopHalvesReport(hermesHome, root, isLaunchedProfile)
+  })
+
+  // "Use vX in the app": make the app's one copy of a package the desktop half from that agent's
+  // installed package. The user's explicit pick; later reconciles keep following it.
+  ipcMain.handle('hermes:fs:adoptDesktopHalf', async (_event, payload) => {
+    const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
+
+    return adoptDesktopHalf(
+      hermesHome,
+      root,
+      String(payload?.profile ?? ''),
+      String(payload?.name ?? ''),
+      isLaunchedProfile
+    )
   })
 
   // The LOCAL logs root (`<HERMES_HOME>/logs`, profile-aware) — the error

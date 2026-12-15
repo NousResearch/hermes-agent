@@ -1,19 +1,19 @@
 name: hermes-kanban-capacity
 title: Kanban Capacity
 repo: https://github.com/rhgo1749/hermes-kanban-capacity
-sha: e43047f11c4053c2f2b9232efe3a9e24e960fcc6
-description: "Kanban worker capacity dashboard with three tabs — Capacity (saved-vs-effective caps, restart_required labelling), a read-only Usage token report sharing the /kanban-usage engine, and Settings (whitelist-guarded edits of kanban.* worker limits through Hermes' canonical config writer; the caps are top-level Core kanban keys, not plugin settings) — plus the zero-LLM-turn /kanban-usage gateway command, a bounded read-only usage engine, and its report tool/skill. Disclosure — the dashboard Settings tab edits whitelisted kanban.* worker limits in config.yaml through Hermes' config writer; the usage report (the /kanban-usage command, the kanban_usage_summary tool and the dashboard Usage tab) reads every profile's kanban and session databases read-only; /kanban-usage --reset stores a usage watermark under plugin-data."
+sha: 4ce4cc4c14bd05b085c83330250d42512271d658
+description: "Kanban worker capacity surface with three views — Capacity (saved-vs-effective caps with regime-aware restart labelling, pool usage and enforcement status), a read-only Usage token report sharing the /kanban-usage engine, and Settings (whitelist-guarded edits of kanban.* worker limits through Hermes' canonical config writer; the caps are top-level Core kanban keys, not plugin settings) — rendered natively in the Webapp/Desktop shell as an opt-in plugin half (Hermes >= 1.0) and as a legacy dashboard tab on older cores (>= 0.23.5), plus the zero-LLM-turn /kanban-usage gateway command, a bounded read-only usage engine, and its report tool/skill. Disclosure — the Settings view edits whitelisted kanban.* worker limits in config.yaml through Hermes' config writer; the usage report (the /kanban-usage command, the kanban_usage_summary tool and the Usage view) reads every profile's kanban and session databases read-only; /kanban-usage --reset stores a usage watermark under plugin-data."
 maintainer: rhgo1749
 tier: community
 category: web
 requires_hermes: ">=0.23.5"
-version: "0.11.3"
-docs_url: https://github.com/rhgo1749/hermes-kanban-capacity/blob/e43047f11c4053c2f2b9232efe3a9e24e960fcc6/README.md
+version: "0.12.3"
+docs_url: https://github.com/rhgo1749/hermes-kanban-capacity/blob/4ce4cc4c14bd05b085c83330250d42512271d658/README.md
 screenshots:
-  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/e43047f11c4053c2f2b9232efe3a9e24e960fcc6/docs/images/dashboard.png
-  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/e43047f11c4053c2f2b9232efe3a9e24e960fcc6/docs/images/dashboard-usage.png
-  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/e43047f11c4053c2f2b9232efe3a9e24e960fcc6/docs/images/dashboard-settings.png
-  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/e43047f11c4053c2f2b9232efe3a9e24e960fcc6/docs/images/dashboard-mobile.png
+  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/4ce4cc4c14bd05b085c83330250d42512271d658/docs/images/webapp-capacity.png
+  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/4ce4cc4c14bd05b085c83330250d42512271d658/docs/images/webapp-usage.png
+  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/4ce4cc4c14bd05b085c83330250d42512271d658/docs/images/webapp-settings.png
+  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/4ce4cc4c14bd05b085c83330250d42512271d658/docs/images/webapp-mobile.png
 readme: true
 capabilities:
   provides_tools:

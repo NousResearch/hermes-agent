@@ -18,6 +18,8 @@ import threading
 from collections.abc import Collection
 from pathlib import Path
 
+from hermes_constants import profile_layout_name, profile_layout_root
+
 _PROTOCOL_HEADING = "## Messaging other agents"
 # The legacy section through the next H2 heading (or EOF), plus the blank lines before it.
 _LEGACY_PROTOCOL_RE = re.compile(r"\n*" + re.escape(_PROTOCOL_HEADING) + r"[ \t]*\n.*?(?=\n## |\Z)", re.DOTALL)
@@ -63,11 +65,11 @@ def _swallow(fn, default):
 
 def _hermes_root(home: Path) -> Path:
     """Root ~/.hermes for both the default profile and named profiles."""
-    return home.parent.parent if home.parent.name == "profiles" else home
+    return profile_layout_root(home)
 
 
 def _profile_name(home: Path) -> str:
-    return home.name if home.parent.name == "profiles" else "default"
+    return profile_layout_name(home) or "default"
 
 
 def _handle(name: str, names: Collection[str]) -> str:

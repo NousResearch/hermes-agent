@@ -10,9 +10,10 @@ import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { downloadGatewayMediaFile } from '@/lib/media'
 import { previewName } from '@/lib/preview-targets'
+import { primaryConnectionForProfile } from '@/store/gateway-shared-route'
 import { notifyError } from '@/store/notifications'
-import { $previewTabSources, closePreviewForSource, openPreview, renderedHtmlTarget } from '@/store/preview'
-import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
+import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/preview'
+import { assertSessionOwnerResolved, SessionOwnerResolutionError } from '@/store/session-owner-resolution'
 import { isSessionOwnerRoute } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
 
@@ -58,8 +59,15 @@ function documentPreviewOwner(storedId: string | null, runtimeId: string | null)
   assertSessionOwnerResolved(owner, { method: 'preview.open', sessionId })
   const route = isSessionOwnerRoute(owner) ? owner : undefined
   const profile = route?.profile ?? (typeof owner === 'string' ? owner : desktopFsProfile())
+  // A history row may only name a profile. It belongs to that profile's
+  // primary, even when the foreground gateway serves a profile of the same name.
+  const primary = typeof owner === 'string' ? primaryConnectionForProfile(owner) : null
+  const active = getApiRequestConnection()
+  if (typeof owner === 'string' && !primary && active && active !== LOCAL_CONNECTION_ID) {
+    throw new SessionOwnerResolutionError(sessionId ?? '', 'preview.open')
+  }
   const fallbackConnection = isDesktopFsRemoteMode() ? undefined : LOCAL_CONNECTION_ID
-  const connectionId = route?.connectionId ?? getApiRequestConnection() ?? fallbackConnection
+  const connectionId = route?.connectionId ?? primary ?? active ?? fallbackConnection
   return {
     connectionId,
     profile,
@@ -217,7 +225,7 @@ export function PreviewAttachment({ document = false, target }: PreviewAttachmen
 
       if (owner) {
         openPreview(
-          { ...renderedHtmlTarget(preview), documentScope: owner.scope },
+          { ...preview, documentScope: owner.scope },
           requestedOwner,
           runtimeId,
           owner.profile,

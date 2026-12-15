@@ -21,7 +21,9 @@ _POLL_S = 0.05
 
 
 def _route_key(child: Any) -> tuple:
-    return tuple(getattr(child, attr, None) for attr in ("provider", "base_url", "model", "api_mode"))
+    toolsets = getattr(child, "enabled_toolsets", None)
+    ts_key = tuple(toolsets) if isinstance(toolsets, (list, tuple)) else None
+    return (*tuple(getattr(child, attr, None) for attr in ("provider", "base_url", "model", "api_mode")), ts_key)
 
 
 def _caches_prompts(child: Any) -> bool:

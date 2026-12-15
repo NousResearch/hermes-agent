@@ -264,6 +264,8 @@ def _build_child_agent(
     if route_toolsets is not None:
         allowed = _expand_parent_toolsets(set(child_toolsets))
         child_toolsets = [name for name in route_toolsets if name in allowed]
+        if effective_role == "orchestrator" and "delegation" not in _expand_parent_toolsets(set(child_toolsets)):
+            effective_role = "leaf"
     child_prompt = _build_child_system_prompt(
         workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,

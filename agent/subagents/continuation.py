@@ -193,7 +193,8 @@ def _start(
             [{"goal": spec["goal"], "context": spec.get("context")}], [None], [route], top_role="leaf",
             max_iterations=delegate_tool_config._get_max_iterations(), parent_agent=parent_agent,
             live_deleg_id=live_id, live_writers=writers,
-            rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
+            rebuild=[{"toolsets": spec.get("toolsets") if isinstance(spec.get("toolsets"), list) else None,
+                      "model": spec.get("model") or route.creds["model"],
                       "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint")}],
         )
         if err:

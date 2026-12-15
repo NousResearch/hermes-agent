@@ -137,7 +137,7 @@ def _invoke_tool(home, cfg: dict, args: dict, tool_name: str = "video_generate")
 
 @pytest.mark.parametrize("source", ["model", "fal", "env"])
 @pytest.mark.parametrize("selected,expected", [
-    ("happy-wan", None),
+    ("not-a-real-family", None),
     ("bytedance/seedance-2.0/mini/text-to-video", "seedance-2.0-mini"),
     ("  ", "pixverse-v6"),
 ])

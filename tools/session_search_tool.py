@@ -26,7 +26,7 @@ from agent.project_recall import outside_scope, recall_membership, recall_scope
 from agent.redact import redact_derived_text
 from hermes_cli import profiles as profiles_mod
 from hermes_cli.projects_db import recall_only_projects
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, hermes_home_key
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView
@@ -821,9 +821,8 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
     return reader
 
 
-def _is_other_profile(profile: Optional[str]) -> bool:
+def _is_other_profile(profile: str) -> bool:
     """True when ``profile`` names a store other than the caller's own (its own name selects its own store)."""
-    from hermes_constants import hermes_home_key
     target = profiles_mod.get_profile_dir(profiles_mod.normalize_profile_name(profile))
     return hermes_home_key(target) != hermes_home_key(get_hermes_home())
 
@@ -1101,7 +1100,7 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             persistence = _quiet(_open_own, None, "session store unavailable for session_search")
             if persistence is None:
                 return tool_error(format_session_db_unavailable(), success=False)
-        other = profile if profile_store is not None and _quiet(lambda: _is_other_profile(profile), True,
+        other = profile if profile_store is not None and _quiet(lambda: _is_other_profile(str(profile)), True,
                                                                  "profile home comparison failed") else None
         scope = _recall_boundary(persistence, current_session_id, other)
         if isinstance(scope, str):

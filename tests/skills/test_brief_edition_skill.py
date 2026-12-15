@@ -433,7 +433,7 @@ print("LIVE_CHECK_OK: Real API call succeeded.")
 """
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="staged gws is a #! script")
+@pytest.mark.platforms("posix")  # the staged gws is a #! script
 def test_google_replay_needs_the_same_account_and_the_grant_the_brief_reads_with(tmp_path):
     fx = Fixture(tmp_path)
     gw = tmp_path / ".hermes/skills/productivity/google-workspace/scripts"

@@ -4,7 +4,7 @@ export interface SuggestionOffersCopy {
   title: string
   /** A one-off step's line: it opens a draft and never runs by itself. */
   stepLine: string
-  /** An automation's line, with its schedule as stored. */
+  /** An automation's line, with its schedule in words. */
   jobLine: (schedule: string) => string
   /** Under a step its producer tied to a goal. */
   forGoal: (goal: string) => string

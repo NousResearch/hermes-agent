@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
-import { VISIBLE_OFFER_LIMIT, visibleOffers } from '@/lib/suggestion-offers'
+import { offerSchedule, VISIBLE_OFFER_LIMIT, visibleOffers } from '@/lib/suggestion-offers'
 import { $focusedAgentOwner } from '@/store/focused-agent'
 import {
   $offerTombstones,
@@ -17,6 +17,8 @@ import {
 import type { CronSuggestion } from '@/types/cron'
 
 import { type ComposerTarget, requestComposerFocus, requestComposerInsert } from '../chat/composer/focus'
+import { describeSchedule } from '../routines/routine-schedule'
+import { useRoutinesCopy } from '../routines/routines-copy'
 
 interface SuggestionOffersProps {
   /** The composer an opened step's draft lands in, unsent. */
@@ -31,7 +33,10 @@ interface SuggestionOffersProps {
  * when it cannot be read.
  */
 export function SuggestionOffers({ target }: SuggestionOffersProps) {
-  const copy = useI18n().t.suggestionOffers
+  const { locale, t } = useI18n()
+  const copy = t.suggestionOffers
+  const routines = useRoutinesCopy()
+  const words = { copy: routines, dayName: (day: string) => t.cron.days[day] ?? day, locale }
   const owner = useStore($focusedAgentOwner)
   const state = useStore($suggestionOffers)
   const hidden = useStore($offerTombstones)
@@ -44,9 +49,18 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
   useEffect(() => {
     setNotice('')
 
-    if (profile !== undefined) {
-      void refreshSuggestionOffers({ connectionId, profile })
+    if (profile === undefined) {
+      return
     }
+
+    // Offers arrive in the background (an installed blueprint, a review): read again when the
+    // window comes back, not only when the agent changes.
+    const refresh = () => void refreshSuggestionOffers({ connectionId, profile })
+
+    refresh()
+    window.addEventListener('focus', refresh)
+
+    return () => window.removeEventListener('focus', refresh)
   }, [connectionId, profile])
 
   if (!owner || state.owner !== offerOwnerKey(owner) || state.status !== 'ready') {
@@ -99,7 +113,9 @@ export function SuggestionOffers({ target }: SuggestionOffersProps) {
                     <span className="discovery-welcome-place-text">
                       <span className="discovery-welcome-place-name">{offer.title}</span>
                       <span className="discovery-welcome-place-line">
-                        {step ? copy.stepLine : copy.jobLine(offer.job_spec?.schedule ?? '')}
+                        {step
+                          ? copy.stepLine
+                          : copy.jobLine(describeSchedule(offerSchedule(offer.job_spec?.schedule), words))}
                       </span>
                       {offer.goal?.title && (
                         <span className="discovery-welcome-place-line">{copy.forGoal(offer.goal.title)}</span>

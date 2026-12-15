@@ -1,4 +1,4 @@
-import type { CronSuggestion } from '@/types/cron'
+import type { CronJobSchedule, CronSuggestion } from '@/types/cron'
 
 /** How many offers the empty chat shows at once; the rest wait behind "Show all". */
 export const VISIBLE_OFFER_LIMIT = 3
@@ -41,4 +41,21 @@ export function visibleOffers(
   }
 
   return { shown: eligible.slice(0, Math.max(0, limit)), total: eligible.length }
+}
+
+const CRON_FIELDS = /^\S+(\s+\S+){4}$/
+const EVERY = /^every\s+(\d+)\s*([mhd])$/i
+const UNIT_MINUTES: Record<string, number> = { d: 1440, h: 60, m: 1 }
+
+/** An automation offer's stored schedule string as the schedule shape routines are described from,
+ *  so a card reads "Every day at 8:00 AM" rather than its cron expression. */
+export function offerSchedule(raw: string | undefined): CronJobSchedule {
+  const text = (raw ?? '').trim()
+  const every = EVERY.exec(text)
+
+  if (every) {
+    return { kind: 'interval', minutes: Number(every[1]) * UNIT_MINUTES[every[2].toLowerCase()] }
+  }
+
+  return CRON_FIELDS.test(text) ? { expr: text, kind: 'cron' } : { display: text }
 }

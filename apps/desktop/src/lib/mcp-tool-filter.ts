@@ -25,16 +25,71 @@ export function readToolsFilter(server: ServerConfig | null | undefined): McpToo
   return { exclude: asNames(tools.exclude), include: asNames(tools.include) }
 }
 
+const isGlob = (entry: string) => /[*?[]/.test(entry)
+
+// Python's fnmatch.translate, case-sensitive: `*`, `?`, `[seq]`, `[!seq]`; an unclosed `[` is literal.
+function globToRegExp(glob: string): RegExp {
+  let out = ''
+
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i]
+
+    if (ch === '*') {
+      out += '[\\s\\S]*'
+    } else if (ch === '?') {
+      out += '[\\s\\S]'
+    } else if (ch === '[') {
+      let j = i + 1
+
+      if (glob[j] === '!') {
+        j++
+      }
+
+      if (glob[j] === ']') {
+        j++
+      }
+
+      while (j < glob.length && glob[j] !== ']') {
+        j++
+      }
+
+      if (j >= glob.length) {
+        out += '\\['
+      } else {
+        let body = glob.slice(i + 1, j).replace(/\\/g, '\\\\')
+
+        if (body.startsWith('!')) {
+          body = `^${body.slice(1)}`
+        } else if (body.startsWith('^')) {
+          body = `\\${body}`
+        }
+
+        out += `[${body}]`
+        i = j
+      }
+    } else {
+      out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    }
+  }
+
+  return new RegExp(`^(?:${out})$`)
+}
+
+/** Same rule as `tools/mcp/schema.py::matches_name_filter`: exact names, or `*`/`?`/`[` globs (case-sensitive). */
+export function matchesNameFilter(name: string, entries: readonly string[] | undefined): boolean {
+  return (entries ?? []).some(entry => entry === name || (isGlob(entry) && globToRegExp(entry).test(name)))
+}
+
 export function isToolEnabled(server: ServerConfig | null | undefined, name: string): boolean {
   const { exclude, include } = readToolsFilter(server)
 
   // An explicit `include` (even []) is a whitelist — the runtime registers nothing for `[]`
   // (tools/mcp/registration.py), so the desktop must not show every tool as enabled (#12865).
   if (include !== undefined) {
-    return include.includes(name)
+    return matchesNameFilter(name, include)
   }
 
-  return !exclude?.includes(name)
+  return !matchesNameFilter(name, exclude)
 }
 
 // Toggle one tool, preserving the config's mode (include if the key is present, even empty, else
@@ -76,15 +131,21 @@ export function setDisabledTools(
   mode?: ToolsFilterMode
 ) {
   const { exclude, include } = readToolsFilter(server)
-  const off = new Set(disabled)
+  // A discovered tool a stored exclude glob blocks stays off whatever the caller passed: rewriting the
+  // denylist as an allowlist must not turn on what `delete_*` kept off.
+  const allowlist = mode === undefined ? include !== undefined : mode === 'include'
+  const globs = allowlist && include === undefined ? (exclude ?? []).filter(isGlob) : []
+  const off = new Set([...disabled, ...discovered.filter(name => matchesNameFilter(name, globs))])
   const seen = new Set(discovered)
   const tools = { ...toolsObject(server) }
   const kept = (stored: string[] | undefined) => (stored ?? []).filter(name => !seen.has(name))
-  const allowlist = mode === undefined ? include !== undefined : mode === 'include'
 
   if (allowlist) {
     delete tools.exclude
-    tools.include = [...discovered.filter(name => !off.has(name)), ...kept(include)]
+    // An include entry that covers a discovered tool is replaced by the explicit on-set; keeping a glob
+    // like `read_*` would turn back on a `read_x` the user just switched off.
+    const extra = kept(include).filter(entry => !discovered.some(name => matchesNameFilter(name, [entry])))
+    tools.include = [...discovered.filter(name => !off.has(name)), ...extra]
   } else {
     delete tools.include
 

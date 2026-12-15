@@ -119,6 +119,41 @@ describe('setDisabledTools', () => {
   })
 })
 
+describe('glob filters', () => {
+  // Same tools the backend's matches_name_filter (fnmatchcase) allows; the mode switch must not widen them.
+  const discovered = ['read_x', 'delete_x', 'delete[1]', 'tag_x']
+
+  it('reads exclude/include globs the way the backend registers them', () => {
+    const server = { tools: { exclude: ['delete_*', 't?g_[!y]'] } }
+
+    expect(discovered.filter(name => isToolEnabled(server, name))).toEqual(['read_x', 'delete[1]'])
+    expect(isToolEnabled({ tools: { include: ['read_*'] } }, 'read_x')).toBe(true)
+    expect(isToolEnabled({ tools: { include: ['read_*'] } }, 'Read_x')).toBe(false)
+    expect(isToolEnabled({ tools: { exclude: ['delete[1'] } }, 'delete[1')).toBe(false)
+  })
+
+  it('switching to an allowlist keeps tools a personal glob blocked off', () => {
+    const server = { tools: { exclude: ['delete_*'] } }
+    const next = setDisabledTools(server, [], ['read_x', 'delete_x'], 'include')
+
+    expect(next).toEqual({ tools: { include: ['read_x'] } })
+    expect(isToolEnabled(next, 'delete_x')).toBe(false)
+  })
+
+  it('an allowlist glob does not turn back on a tool the user switched off', () => {
+    const next = setDisabledTools({ tools: { include: ['read_*', 'export_*'] } }, ['read_y'], ['read_x', 'read_y'])
+
+    expect(next).toEqual({ tools: { include: ['read_x', 'export_*'] } })
+    expect(isToolEnabled(next, 'read_y')).toBe(false)
+  })
+
+  it('keeps a denylist glob when rewriting the denylist', () => {
+    expect(setDisabledTools({ tools: { exclude: ['delete_*'] } }, ['tag_x'], discovered)).toEqual({
+      tools: { exclude: ['tag_x', 'delete_*'] }
+    })
+  })
+})
+
 describe('countEnabledTools', () => {
   it('counts enabled tools out of a discovered list', () => {
     const server = { tools: { exclude: ['b'] } }

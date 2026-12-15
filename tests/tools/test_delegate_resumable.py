@@ -145,9 +145,8 @@ def test_both_stops_keep_partial_output_but_only_a_child_stop_delivers_it(stop):
         def run_conversation(user_message, **rest):
             started.set()
             release.wait(10)
-            if not interrupted.is_set():  # released without a stop: finish normally, never as interrupted
+            if not interrupted.is_set():
                 return ok(user_message, **rest)
-            ok(user_message, **rest)
             return {"final_response": "Operation interrupted.", "interrupted": True, "completed": False,
                     "messages": [{"role": "user", "content": user_message},
                                  {"role": "assistant", "content": "partial finding"},
@@ -167,8 +166,8 @@ def test_both_stops_keep_partial_output_but_only_a_child_stop_delivers_it(stop):
             out = json.loads(delegate_task(tasks=[{"goal": "long job"}], background=True, parent_agent=parent))
             sid, unit = out["subagent_ids"][0], out["delegation_id"]
             assert started.wait(10)
-            assert _db_rows(parent)[sid][0] == "running"  # durably registered before the stop
-            if stop == "session":  # the gateway's /stop fan-out
+            assert _db_rows(parent)[sid][0] == "running"
+            if stop == "session":
                 assert background.interrupt_for_session(parent_session_id=parent.session_id,
                                                         reason="stop_command") == 1
             else:
@@ -177,7 +176,6 @@ def test_both_stops_keep_partial_output_but_only_a_child_stop_delivers_it(stop):
             assert interrupted.wait(10), "the stop never reached the child"
         finally:
             release.set()
-            # Live until its completion is queued (finalizing included).
             wait_until(lambda: not background.has_live_for_session(parent_session_id=parent.session_id),
                        what="the unit to finish")
         events = list(completions.queue)
@@ -192,7 +190,7 @@ def test_both_stops_keep_partial_output_but_only_a_child_stop_delivers_it(stop):
     else:
         assert [e["delegation_id"] for e in events] == [unit], events
         assert events[0]["results"][0]["summary"] == "partial finding"
-        assert stored["delivery_state"] == "pending"  # not acknowledged yet
+        assert stored["delivery_state"] == "pending"
         assert background.restore_undelivered_completions(replayed) == 1
         assert replayed.get_nowait()["delegation_id"] == unit
 

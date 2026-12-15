@@ -1,18 +1,19 @@
 """A paused save whose response is lost after the backend committed it (TIME-016 failure path).
 
 Needs a run prepared so that each leg serves a second agent ``ops`` and its backend drops the
-create response right after the commit: a rig-only plugin wraps the REST create and exits the
-process once a job named ``…dropcommit…`` is stored, so the app sees a reset connection, exactly
-as if the network dropped after the write. The app re-ensures its gateway by itself.
+first create response right after the commit: a rig-only plugin wraps the router's
+``_create_cron_job_sync(*args, **kwargs)`` and exits after storing a ``…dropcommit…`` job.
+Persist a marker per name before exiting so the restarted backend serves the retry normally.
+The app sees a reset connection and re-ensures its gateway by itself.
 
 Per leg: New routine for agent ``ops``, Blank, Custom ``* * * * *`` (due within the minute), then
 Save paused when the footer has it (head) or Create routine (main). Records the error the sheet
 kept, the one stored copy, and, after waiting past the due minute with the ticker alive, whether
-the routine fired. Then reloads the window, reopens that same routine from the list under its
+the routine fired. Retries Save paused in that same sheet, then reloads and reopens it under its
 agent, and on a staged leg presses Resume and waits for its first real fire::
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/routine_save_paused_recovery.py \\
-        --expect "head.copies=1" --expect "head.fired_before_resume=false" \\
+        --expect "head.copies=1" --expect "head.fired_before_resume=false" --expect "head.retry_same_id=true" \\
         --expect "head.reopened_same_id=true" --expect "head.fired_after_resume=true" \\
         --expect "main.fired_before_resume=true"
 """
@@ -83,6 +84,16 @@ def wait_until(leg, deadline: float, what: str, done=None) -> object:
         caption(leg, "")
 
 
+def verify_retry(leg, token: str, original_id: str) -> None:
+    stored = jobs(leg, token) or []
+    leg.record("copies_after_retry", len(stored))
+    same = len(stored) == 1 and stored[0]["id"] == original_id and stored[0]["profile"] == AGENT
+    leg.record("retry_same_id", str(same).lower())
+    if not same or stored[0]["state"] != "paused" or stored[0]["enabled"] or stored[0]["next_run_at"] is not None:
+        raise AssertionError(f"expected only the original paused {AGENT} routine after retry: {stored}")
+    leg.shot("retried")
+
+
 def reload_window(leg) -> None:
     leg.eval("window.__rigReload = 1; location.reload()")
     gone = "(() => { try { return !window.__rigReload } catch (e) { return false } })()"
@@ -148,9 +159,11 @@ def run(leg) -> None:
     leg.record("runs_before_resume", leg.eval(RUNS % (json.dumps(job["id"]), json.dumps(job["profile"]))))
     leg.record("ticker_heartbeat_age_s", after["heartbeat"])
 
-    # Recovery: leave the failed sheet, refresh, reopen the same routine under its agent.
-    leg.click("Cancel")
-    leg.wait_for("!document.querySelector('[role=dialog]')", 20, "the sheet to close")
+    # Retry the actual failed submission before refreshing. Main has only an armed create.
+    leg.click("Save paused" if staged else "Cancel")
+    leg.wait_for("!document.querySelector('[role=dialog]')", 60, "the sheet to close")
+    if staged:
+        verify_retry(leg, token, job["id"])
     reload_window(leg)
     leg.goto("/cron")
     leg.dismiss_first_run()

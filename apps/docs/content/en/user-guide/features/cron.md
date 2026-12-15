@@ -395,10 +395,20 @@ Omit `--paused` to retain normal enabled creation. `--paused-reason` requires
 The same `paused` boolean and optional `paused_reason` string are accepted by
 `cron.jobs.create_job`, the cron management tool's `create` action, the gateway
 `POST /api/jobs`, and the dashboard `POST /api/cron/jobs`. Resume schedules the next
-future run. In the desktop app, the new-routine sheet's **Save paused** button sends
-the same `paused: true` in its one create request, then opens the routine's page so you
-can check it and press **Resume** when it is ready; if the save fails, the sheet stays
-open with your draft. Pausing prevents automatic fires, not operator overrides: existing
+future run.
+
+In the desktop app, choose **Save paused** to review the routine before pressing
+**Resume**. Desktop sends `paused: true` to `POST /api/cron/jobs/paused/{draft_id}`
+with the selected profile. An older server without that route cannot create the
+routine. Desktop never falls back to an enabled save.
+
+If the response is lost, retry **Save paused** in the same sheet on the same machine.
+Pressing Enter also retries paused. An unchanged retry opens the original routine.
+If you changed the draft after the server saved it, open the saved routine in
+**Routines** to edit it instead. Closing the sheet and starting a new routine
+creates a new draft, so check the list first.
+
+Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run
 the job. It is not a security boundary against an operator who can run jobs.
 

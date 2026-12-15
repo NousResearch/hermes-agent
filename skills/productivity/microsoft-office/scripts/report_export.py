@@ -17,8 +17,8 @@ Citations ``[n]`` become superscript links to the matching Sources entry,
 each Sources entry and every inline ``[text](url)`` stays a clickable
 external hyperlink, tables stay tables. A citation with no Sources entry
 stops the export (exit 2) because the snapshot is not self-consistent.
-Images ``![alt](path)`` are embedded in Word and PDF and copied beside the
-Markdown copy when they are PNG/JPEG/GIF/BMP files in the report's folder
+Images ``![alt](path)`` are decoded with Pillow before publication, embedded
+in Word and PDF and copied beside the Markdown copy when they are PNG/JPEG/GIF/BMP files in the report's folder
 (``--base-dir``); a URL, ``../`` path, other type or missing file stops the
 export (exit 2) before anything is written. ``--plan`` lists every file an
 export publishes without opening images or writing files. If --out-dir already
@@ -56,9 +56,6 @@ from report_md import missing_sources, parse_inline, parse_report, raw_link_targ
 FORMATS = ("md", "docx", "pdf")
 #: Images Word embeds as they are; anything else is refused before writing.
 IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
-#: The first bytes each image type must start with: a renamed text file is not a picture.
-_IMAGE_MAGIC = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",),
-                ".gif": (b"GIF87a", b"GIF89a"), ".bmp": (b"BM",)}
 _MAX_IMAGE_WIDTH_EMU = 5486400  # 6 in: the body width of a default Word page
 
 
@@ -365,27 +362,72 @@ def _image_file_problem(base_dir, parts):
     return None
 
 
+# Limit each private copy and its cumulative decode work, including animation.
+_MAX_CHART_BYTES = 32 * 1024 * 1024
+_MAX_CHART_PIXELS = 25_000_000
+_MAX_CHART_FRAMES = 256
+
+
+def _check_chart_end(path, kind):
+    # Some decoders accept a missing trailer once all pixels are available.
+    size = path.stat().st_size
+    with path.open("rb") as fh:
+        head = fh.read(6)
+        fh.seek(max(0, size - 12))
+        tail = fh.read(12)
+    if ((kind == "PNG" and not tail.endswith(b"IEND\xae\x42\x60\x82"))
+            or (kind == "GIF" and not tail.endswith(b";"))
+            or (kind in ("JPG", "JPEG") and b"\xff\xd9" not in tail)
+            or (kind == "BMP" and int.from_bytes(head[2:6], "little") != size)):
+        raise ValueError(f"{path.name}: incomplete {kind} image")
+
+
+def _decode_chart(path):
+    # Pillow ships with Hermes and the documents environment. Text-only exports
+    # should still work in a standalone interpreter without it.
+    try:
+        from PIL import Image, ImageSequence
+    except ImportError as exc:
+        raise ValueError(f"{path.name}: image export requires Pillow") from exc
+    kind = path.suffix[1:].upper()
+    formats = ("JPEG" if kind == "JPG" else kind,)
+    try:
+        # verify() checks PNG chunk checksums, not the compressed pixels. It
+        # invalidates the decoder, so reopen this same private file for load().
+        with Image.open(path, formats=formats) as image:
+            _check_chart_end(path, kind)
+            image.verify()
+        pixels = 0
+        with Image.open(path, formats=formats) as image:
+            for number, frame in enumerate(ImageSequence.Iterator(image), 1):
+                pixels += frame.width * frame.height
+                if pixels > _MAX_CHART_PIXELS or number > _MAX_CHART_FRAMES:
+                    raise ValueError(f"{path.name}: chart exceeds pixel or frame limit")
+                frame.load()
+    except (Image.DecompressionBombError, OSError, SyntaxError, EOFError) as exc:
+        raise ValueError(f"{path.name}: is not a {kind} image or has corrupt image data") from exc
+
+
 def _snapshot_image(src, dst):
     # All writers consume this private copy, not a second read of a live chart.
     st = src.lstat()
     with src.open("rb") as fh:
         if not stat.S_ISREG(st.st_mode) or not os.path.samestat(st, os.fstat(fh.fileno())):
             raise ValueError(f"{src.name}: image changed while opening")
-        head = fh.read(32)
-        ext = src.suffix.lower()
-        if not head.startswith(_IMAGE_MAGIC[ext]):
-            raise ValueError(f"{src.name}: is not a {ext[1:].upper()} image")
-        fh.seek(max(0, st.st_size - 12))
-        tail = fh.read(12)
-        if (len(head) < 16 or (ext == ".png" and (head[12:16] != b"IHDR" or b"IEND" not in tail))
-                or (ext in (".jpg", ".jpeg") and b"\xff\xd9" not in tail)
-                or (ext == ".gif" and not tail.endswith(b";"))
-                or (ext == ".bmp" and int.from_bytes(head[2:6], "little") != st.st_size)):
-            raise ValueError(f"{src.name}: incomplete {ext[1:].upper()} image")
+        if st.st_size > _MAX_CHART_BYTES:
+            raise ValueError(f"{src.name}: chart exceeds the file size limit")
         dst.parent.mkdir(parents=True, exist_ok=True)
-        fh.seek(0)
         with dst.open("xb") as copy:
-            shutil.copyfileobj(fh, copy)
+            remaining = st.st_size
+            while remaining:
+                chunk = fh.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    raise ValueError(f"{src.name}: chart changed while copying")
+                copy.write(chunk)
+                remaining -= len(chunk)
+            if fh.read(1):
+                raise ValueError(f"{src.name}: chart changed while copying")
+    _decode_chart(dst)
 
 
 def planned_files(report, stem, ready):

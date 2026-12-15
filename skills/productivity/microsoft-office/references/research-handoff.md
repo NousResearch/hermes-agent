@@ -24,6 +24,8 @@ footnote definitions `[^n]: URL — title` work too).
   as needed; they become superscript links to the same entry. Fenced and
   inline code is literal. Use pipe tables, inline `[label](https://...)`
   links and local `![chart](charts/plot.png)` images (PNG/JPEG/GIF/BMP).
+  Each chart must decode with Pillow (included in the documents environment):
+  up to 32 MiB, 256 frames and 25 million pixels summed across frames.
   No remote images, symlinks, parent traversal or reference-style links.
 - All formats use one snapshot and private copies of its images. Word and
   PDF are reopened to check links, chart counts and evidence quotes from

@@ -294,3 +294,54 @@ def test_broken_optional_import_still_publishes_only_selected_available_formats(
     code, result = run(tmp_path, REPORT)
     assert code == 0 and set(result['outputs']) == {'md'}
     assert result['unavailable_codes'] == {'docx': 'python_docx_missing', 'pdf': 'needs_word'}
+
+
+def test_chart_with_valid_chunks_but_broken_pixels_never_publishes(tmp_path):
+    import struct
+    import zlib
+    graph = tmp_path / 'graph.png'
+    _png(graph)
+    data = bytearray(graph.read_bytes())
+    start = data.index(b'IDAT')
+    end = start + 4 + int.from_bytes(data[start - 4:start], 'big')
+    data[start + 4] = 0  # break the zlib stream but retain a valid chunk CRC
+    data[end:end + 4] = struct.pack('>I', zlib.crc32(data[start:end]))
+    graph.write_bytes(data)
+    for formats in ('md', 'md,docx,pdf'):
+        code, result = run(tmp_path, '![Graph](graph.png)', '--formats', formats)
+        assert code == 2 and 'graph.png' in result['error'], result
+        assert not (tmp_path / 'out').exists()
+
+
+def test_chart_budget_and_all_supported_formats(tmp_path, monkeypatch):
+    import report_export
+    from PIL import Image
+    names = ['graph.' + ext for ext in ('png', 'gif', 'bmp', 'jpeg', 'jpg')]
+    for name in names:
+        Image.new('RGB', (16, 16), 'blue').save(tmp_path / name)
+    code, result = run(tmp_path, ' '.join(f'![chart]({name})' for name in names), '--formats', 'md,docx')
+    assert code == 0 and result['outputs']['docx']['images'] == len(names), result
+    monkeypatch.setattr(report_export, '_MAX_CHART_PIXELS', 255)
+    with pytest.raises(ValueError, match='pixel'):
+        report_export._snapshot_image(tmp_path / names[0], tmp_path / 'bounded.png')
+
+
+def test_chart_frame_and_byte_limits_and_truncated_streams(tmp_path, monkeypatch):
+    import report_export
+    from PIL import Image
+    frame = Image.new('RGB', (10, 10), 'blue')
+    for ext in ('gif', 'png'):
+        graph = tmp_path / ('chart.' + ext)
+        frame.save(graph)
+        graph.write_bytes(graph.read_bytes()[:-1])
+        with pytest.raises(ValueError, match='incomplete'):
+            report_export._snapshot_image(graph, tmp_path / ('copy.' + ext))
+    gif = tmp_path / 'chart.gif'
+    frame.save(gif, save_all=True, append_images=[Image.new('RGB', frame.size, 'red')])
+    monkeypatch.setattr(report_export, '_MAX_CHART_FRAMES', 1)
+    with pytest.raises(ValueError, match='frame'):
+        report_export._snapshot_image(gif, tmp_path / 'two.gif')
+    monkeypatch.setattr(report_export, '_MAX_CHART_BYTES', gif.stat().st_size - 1)
+    with pytest.raises(ValueError, match='size'):
+        report_export._snapshot_image(gif, tmp_path / 'large.gif')
+    assert not (tmp_path / 'large.gif').exists()

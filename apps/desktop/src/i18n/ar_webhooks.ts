@@ -18,6 +18,11 @@ export const arWebhooks: Pick<WebhooksCopy, 'routine'> = {
     incomingTitle: 'خطافات الويب الواردة',
     incomingPaused: 'متوقف مؤقتًا: تُحجب أحداث خطافات الويب هذه ولا تُشغَّل.',
     allEvents: 'كل الأحداث',
-    routeOff: 'متوقف'
+    routeOff: 'متوقف',
+    listFailed: 'تعذّر تحميل القائمة.',
+    routineUnsupported: 'حدّث Hermes على هذا الجهاز لاستخدام هذا.',
+    bindingRefused: (name: string) =>
+      `حفظ Hermes على هذا الجهاز ${name} دون ذلك الهدف، لذا تم إيقافه. حدّث Hermes ثم حاول مرة أخرى.`,
+    incomingFailed: 'تعذّر تحميل خطافات الويب الواردة.'
   }
 }

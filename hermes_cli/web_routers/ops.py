@@ -168,6 +168,9 @@ async def list_webhooks(profile: Optional[str] = None):
         return {
             "enabled": wh._is_webhook_enabled(),
             "base_url": base_url,
+            # Capability: a create with ``cron_job`` binds the route to that routine. Older
+            # backends omit this and silently save a plain agent route, so clients gate on it.
+            "cron_job_routes": True,
             "subscriptions": [
                 _webhook_route_summary(name, route, base_url)
                 for name, route in wh._load_subscriptions().items()

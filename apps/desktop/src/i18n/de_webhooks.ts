@@ -90,6 +90,11 @@ export const deWebhooks: WebhooksCopy = {
     incomingTitle: 'Eingehende Webhooks',
     incomingPaused: 'Pausiert: Ereignisse dieser Webhooks werden unterdrückt, nicht ausgeführt.',
     allEvents: 'Alle Ereignisse',
-    routeOff: 'Aus'
+    routeOff: 'Aus',
+    listFailed: 'Die Liste konnte nicht geladen werden.',
+    routineUnsupported: 'Aktualisiere Hermes auf diesem Rechner, um dies zu nutzen.',
+    bindingRefused: (name: string) =>
+      `Hermes auf diesem Rechner hat ${name} ohne dieses Ziel gespeichert, daher wurde er ausgeschaltet. Aktualisiere Hermes und versuche es erneut.`,
+    incomingFailed: 'Eingehende Webhooks konnten nicht geladen werden.'
   }
 }

@@ -90,6 +90,11 @@ export const esWebhooks: WebhooksCopy = {
     incomingTitle: 'Webhooks entrantes',
     incomingPaused: 'En pausa: los eventos de estos webhooks se suprimen, no se ejecutan.',
     allEvents: 'Todos los eventos',
-    routeOff: 'Desactivado'
+    routeOff: 'Desactivado',
+    listFailed: 'No se pudo cargar la lista.',
+    routineUnsupported: 'Actualiza Hermes en este equipo para usar esto.',
+    bindingRefused: (name: string) =>
+      `Hermes en este equipo guardó ${name} sin ese destino, así que se desactivó. Actualiza Hermes e inténtalo de nuevo.`,
+    incomingFailed: 'No se pudieron cargar los webhooks entrantes.'
   }
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { CronJob, WebhookRoute } from '@/hermes'
@@ -8,6 +8,8 @@ import type { CronJob, WebhookRoute } from '@/hermes'
 const getWebhooks = vi.hoisted(() => vi.fn())
 
 vi.mock('@/hermes', () => ({ getWebhooks: (scope: unknown) => getWebhooks(scope) }))
+
+import { WEBHOOKS_QUERY_ROOT } from '../webhooks/webhook-queries'
 
 import type { RoutineSource } from './routine-source'
 import { RoutineWebhooks } from './routine-webhooks'
@@ -36,9 +38,7 @@ const source = {
   scopeFor: (job: CronJob) => ({ connectionId: null, profile: job.profile ?? null })
 } as unknown as RoutineSource
 
-function renderFor(job: CronJob) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-
+function renderFor(job: CronJob, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={client}>
       <RoutineWebhooks job={job} source={source} />
@@ -86,5 +86,29 @@ describe('RoutineWebhooks', () => {
 
     await waitFor(() => expect(getWebhooks).toHaveBeenCalledTimes(2))
     expect(container.textContent).toBe('')
+  })
+
+  it('re-reads after a webhook write anywhere invalidates the webhook lists', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } })
+    getWebhooks.mockResolvedValue({ enabled: true, subscriptions: [] })
+    const { container } = renderFor({ enabled: true, id: 'job-1', name: 'Triage', profile: 'ops' }, client)
+    await waitFor(() => expect(getWebhooks).toHaveBeenCalledTimes(1))
+    expect(container.textContent).toBe('')
+
+    // The Webhooks page invalidates its own lists after a create; this view must follow.
+    getWebhooks.mockResolvedValue({ enabled: true, subscriptions: [route('github-push', 'job-1')] })
+    await client.invalidateQueries({ queryKey: WEBHOOKS_QUERY_ROOT })
+
+    expect(await screen.findByText('github-push')).toBeTruthy()
+  })
+
+  it('says the read failed, with Retry, instead of showing nothing', async () => {
+    getWebhooks.mockRejectedValueOnce(new Error('boom'))
+    renderFor({ enabled: true, id: 'job-1', name: 'Triage', profile: 'ops' })
+
+    expect(await screen.findByText(/couldn.t load/i)).toBeTruthy()
+    getWebhooks.mockResolvedValue({ enabled: true, subscriptions: [route('github-push', 'job-1')] })
+    fireEvent.click(screen.getByRole('button', { name: /^retry$/i }))
+    expect(await screen.findByText('github-push')).toBeTruthy()
   })
 })

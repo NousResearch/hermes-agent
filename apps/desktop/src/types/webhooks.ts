@@ -25,6 +25,9 @@ export type WebhookSignature = 'generic' | 'github' | 'gitlab' | 'linear'
 
 export interface WebhooksResponse {
   base_url: string
+  /** True when this backend binds a route to a routine (`cron_job`). Absent on older backends, which
+   *  drop the field and save a plain agent route. */
+  cron_job_routes?: boolean
   enabled: boolean
   subscriptions: WebhookRoute[]
 }

@@ -70,7 +70,11 @@ def test_two_routes_bind_one_routine_by_stable_id(setup):
         assert stored[name]["cron_job"] == own["id"]
         assert stored[name]["deliver"] == "log" and stored[name]["skills"] == []
         assert stored[name]["prompt"] == "Event: {action}"
-    listed = {s["name"]: s["cron_job"] for s in client.get("/api/webhooks").json()["subscriptions"]}
+    listing = client.get("/api/webhooks").json()
+    # Desktop offers a routine destination only once the list confirms the binding is honoured;
+    # an older backend omits this and would save a plain agent route instead.
+    assert listing["cron_job_routes"] is True
+    listed = {s["name"]: s["cron_job"] for s in listing["subscriptions"]}
     assert listed == {"github-push": own["id"], "sentry-alert": own["id"]}
 
     # A name is not a stable id: renaming the routine must never retarget the route.

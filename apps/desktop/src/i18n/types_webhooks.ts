@@ -84,4 +84,11 @@ export interface WebhookRoutineCopy {
   incomingPaused: string
   allEvents: string
   routeOff: string
+  /** A read behind a picker or pane failed (not the same as an empty list). */
+  listFailed: string
+  /** The backend never confirmed it honours a routine target, so the option stays off. */
+  routineUnsupported: string
+  /** The backend answered a routine create without the binding; the saved route was turned off. */
+  bindingRefused: (name: string) => string
+  incomingFailed: string
 }

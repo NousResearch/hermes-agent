@@ -18,6 +18,11 @@ export const jaWebhooks: Pick<WebhooksCopy, 'routine'> = {
     incomingTitle: '受信Webhook',
     incomingPaused: '一時停止中：これらのWebhookからのイベントは実行されず、抑止されます。',
     allEvents: 'すべてのイベント',
-    routeOff: 'オフ'
+    routeOff: 'オフ',
+    listFailed: '一覧を読み込めませんでした。',
+    routineUnsupported: 'この機能を使うには、このマシンの Hermes を更新してください。',
+    bindingRefused: (name: string) =>
+      `このマシンの Hermes は ${name} をその対象なしで保存したため、オフにしました。Hermes を更新してもう一度お試しください。`,
+    incomingFailed: '受信 Webhook を読み込めませんでした。'
   }
 }

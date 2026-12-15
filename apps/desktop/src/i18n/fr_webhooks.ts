@@ -90,6 +90,11 @@ export const frWebhooks: WebhooksCopy = {
     incomingTitle: 'Webhooks entrants',
     incomingPaused: 'En pause : les événements de ces webhooks sont ignorés, pas exécutés.',
     allEvents: 'Tous les événements',
-    routeOff: 'Désactivé'
+    routeOff: 'Désactivé',
+    listFailed: 'Impossible de charger la liste.',
+    routineUnsupported: 'Mettez à jour Hermes sur cette machine pour utiliser ceci.',
+    bindingRefused: (name: string) =>
+      `Hermes sur cette machine a enregistré ${name} sans cette cible ; il a donc été désactivé. Mettez à jour Hermes et réessayez.`,
+    incomingFailed: 'Impossible de charger les webhooks entrants.'
   }
 }

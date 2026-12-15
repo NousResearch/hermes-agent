@@ -40,7 +40,8 @@ import {
 import { routineTitle } from '../routines/routine-model'
 
 import { CopyValueRow } from './copy-value-row'
-import { CreateWebhookDialog, useProfileRoutines } from './create-webhook-dialog'
+import { CreateWebhookDialog, type ProfileRoutines, useProfileRoutines } from './create-webhook-dialog'
+import { WEBHOOKS_QUERY_ROOT } from './webhook-queries'
 
 interface WebhooksViewProps {
   onClose: () => void
@@ -66,7 +67,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   const w = t.webhooks
   const frame = usePageFrameCopy()
   const queryClient = useQueryClient()
-  const queryKey = useMemo(() => ['webhooks', backendProfile] as const, [backendProfile])
+  const queryKey = useMemo(() => [...WEBHOOKS_QUERY_ROOT, backendProfile] as const, [backendProfile])
   const ownerActive = useRef(true)
 
   // StrictMode rehearses this effect as mount → cleanup → mount; setting the
@@ -118,21 +119,22 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   const routines = useProfileRoutines(
     backendProfile,
     subscriptions.some(sub => sub.cron_job)
-  ).data
+  )
 
   // Pull fresh backend truth into the cache. `silent` swallows the error toast
   // for post-mutation reconciles (the mutation already reported success/failure).
   const reload = useCallback(
     async (silent = false) => {
       try {
-        await queryClient.invalidateQueries({ queryKey })
+        // Every webhook list (this page and each routine's Incoming webhooks) re-reads after a write.
+        await queryClient.invalidateQueries({ queryKey: WEBHOOKS_QUERY_ROOT })
       } catch (err) {
         if (!silent && ownerActive.current) {
           notifyError(err, w.loadFailed)
         }
       }
     },
-    [queryClient, queryKey, w.loadFailed]
+    [queryClient, w.loadFailed]
   )
 
   useRefreshHotkey(() => void refetch())
@@ -391,6 +393,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         onClose={() => setCreateOpen(false)}
         onCreated={() => void reload(true)}
         open={createOpen}
+        routineRoutesSupported={data?.cron_job_routes === true}
       />
 
       <ConfirmDialog
@@ -416,15 +419,29 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   )
 }
 
-function WebhookDetail({ routines, sub }: { routines?: readonly CronJob[]; sub: WebhookRoute }) {
+/** The routine a route runs, as the detail row names it: only a successful read may call it missing. */
+function routineTargetLabel(routines: ProfileRoutines, routineId: string, t: ReturnType<typeof useI18n>['t']): string {
+  if (routines.isError) {
+    return t.webhooks.routine.listFailed
+  }
+
+  if (!routines.data) {
+    return t.common.loading
+  }
+
+  const routine = routines.data.find((job: CronJob) => job.id === routineId)
+
+  return routine ? routineTitle(routine) : t.webhooks.routine.missingRoutine(routineId)
+}
+
+function WebhookDetail({ routines, sub }: { routines: ProfileRoutines; sub: WebhookRoute }) {
   const { t } = useI18n()
   const w = t.webhooks
   const routineId = sub.cron_job
-  const routine = routineId ? routines?.find(job => job.id === routineId) : undefined
 
   // A route that runs a routine has no delivery of its own: the routine's applies.
   const target = routineId
-    ? { label: w.routine.runsRoutine, value: routine ? routineTitle(routine) : w.routine.missingRoutine(routineId) }
+    ? { label: w.routine.runsRoutine, value: routineTargetLabel(routines, routineId, t) }
     : { label: w.fieldDeliver, value: w.deliverOptions[sub.deliver] ?? sub.deliver }
 
   return (
@@ -467,6 +484,11 @@ function WebhookDetail({ routines, sub }: { routines?: readonly CronJob[]; sub: 
               : [])
           ]}
         />
+        {routineId && routines.isError && (
+          <Button onClick={() => void routines.refetch()} size="xs" variant="secondary">
+            {t.common.retry}
+          </Button>
+        )}
 
         <CopyValueRow copyLabel={w.copy} value={sub.url} />
       </header>

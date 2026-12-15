@@ -83,7 +83,7 @@ beforeEach(() => {
   Element.prototype.releasePointerCapture = vi.fn()
 
   $activeGatewayProfile.set('alpha')
-  mocks.getWebhooks.mockImplementation(() => Promise.resolve({ enabled: true, subscriptions: [] }))
+  mocks.getWebhooks.mockImplementation(() => Promise.resolve({ cron_job_routes: true, enabled: true, subscriptions: [] }))
   mocks.enableWebhooks.mockResolvedValue({ restart_started: true })
   mocks.deleteWebhook.mockResolvedValue({ ok: true })
   mocks.setWebhookEnabled.mockResolvedValue({ enabled: true, name: 'hook', ok: true })
@@ -191,7 +191,12 @@ const RUNS_ROUTINE = /^runs (routine|scheduled job)$/i
 
 describe('WebhooksView existing routine destination', () => {
   it('runs the chosen routine by id and hides the fields a routine ignores', async () => {
-    mocks.createWebhook.mockResolvedValue({ secret: 's', url: 'https://alpha.example/hook' })
+    mocks.createWebhook.mockResolvedValue({
+      cron_job: 'job-triage',
+      name: 'push-hook',
+      secret: 's',
+      url: 'https://alpha.example/hook'
+    })
     renderView()
 
     fireEvent.click(await screen.findByRole('button', { name: /new subscription/i }))
@@ -228,6 +233,7 @@ describe('WebhooksView existing routine destination', () => {
 
   it('names the routine a route runs instead of a delivery target', async () => {
     mocks.getWebhooks.mockResolvedValue({
+      cron_job_routes: true,
       enabled: true,
       subscriptions: [
         {
@@ -252,5 +258,88 @@ describe('WebhooksView existing routine destination', () => {
     expect(await screen.findByText(RUNS_ROUTINE)).toBeTruthy()
     expect(await screen.findByText('Triage')).toBeTruthy()
     expect(screen.queryByText('Deliver to')).toBeNull()
+  })
+
+  it('does not offer a routine on a backend that never confirmed routine routes', async () => {
+    // An older backend answers the list without the capability and would save a plain agent route.
+    mocks.getWebhooks.mockResolvedValue({ enabled: true, subscriptions: [] })
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: /new subscription/i }))
+    fireEvent.click(screen.getByRole('combobox', { name: /when an event arrives/i }))
+    const option = await screen.findByRole('option', { name: ROUTINE_OPTION })
+    expect(option.getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByText(/update hermes/i)).toBeTruthy()
+  })
+
+  it('turns off a route the backend saved without the routine binding', async () => {
+    mocks.createWebhook.mockResolvedValue({
+      cron_job: null,
+      name: 'push-hook',
+      secret: 'unbound-secret',
+      url: 'https://alpha.example/hook'
+    })
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: /new subscription/i }))
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'push-hook' } })
+    fireEvent.click(screen.getByRole('combobox', { name: /when an event arrives/i }))
+    fireEvent.click(screen.getByRole('option', { name: ROUTINE_OPTION }))
+    const picker = screen.getByRole('combobox', { name: ROUTINE_FIELD }) as HTMLButtonElement
+    await waitFor(() => expect(picker.disabled).toBe(false))
+    fireEvent.click(picker)
+    fireEvent.click(await screen.findByRole('option', { name: 'Triage' }))
+    fireEvent.click(screen.getByRole('button', { name: /^create$/i }))
+
+    await waitFor(() => expect(mocks.setWebhookEnabled).toHaveBeenCalledWith('push-hook', false, 'alpha'))
+    expect(screen.queryByText('unbound-secret')).toBeNull()
+    expect(mocks.notify).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'success' }))
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'error' }))
+  })
+
+  it('tells a failed routine read apart from none, and retries it', async () => {
+    mocks.getCronJobs.mockRejectedValueOnce(new Error('boom'))
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: /new subscription/i }))
+    fireEvent.click(screen.getByRole('combobox', { name: /when an event arrives/i }))
+    fireEvent.click(screen.getByRole('option', { name: ROUTINE_OPTION }))
+
+    expect(await screen.findByText(/couldn.t load/i)).toBeTruthy()
+    expect(screen.queryByText(/no (routines|scheduled jobs) yet/i)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^retry$/i }))
+
+    const picker = screen.getByRole('combobox', { name: ROUTINE_FIELD }) as HTMLButtonElement
+    await waitFor(() => expect(picker.disabled).toBe(false))
+    expect(screen.queryByText(/couldn.t load/i)).toBeNull()
+  })
+
+  it('does not call a routine missing when its read failed', async () => {
+    mocks.getCronJobs.mockRejectedValue(new Error('boom'))
+    mocks.getWebhooks.mockResolvedValue({
+      cron_job_routes: true,
+      enabled: true,
+      subscriptions: [
+        {
+          created_at: null,
+          cron_job: 'job-triage',
+          deliver: 'log',
+          deliver_only: false,
+          description: '',
+          enabled: true,
+          events: [],
+          name: 'push-hook',
+          prompt: '',
+          secret_set: true,
+          signature: 'generic',
+          skills: [],
+          url: 'http://127.0.0.1:8644/webhooks/push-hook'
+        }
+      ]
+    })
+    renderView()
+
+    expect(await screen.findByText(/couldn.t load/i)).toBeTruthy()
+    expect(screen.queryByText(/missing/i)).toBeNull()
   })
 })

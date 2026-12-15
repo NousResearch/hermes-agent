@@ -18,6 +18,11 @@ export const zhHantWebhooks: Pick<WebhooksCopy, 'routine'> = {
     incomingTitle: '傳入 Webhook',
     incomingPaused: '已暫停：來自這些 Webhook 的事件會被抑制，不會執行。',
     allEvents: '所有事件',
-    routeOff: '關閉'
+    routeOff: '關閉',
+    listFailed: '無法載入清單。',
+    routineUnsupported: '請更新此機器上的 Hermes 以使用此功能。',
+    bindingRefused: (name: string) =>
+      `此機器上的 Hermes 儲存 ${name} 時未包含該目標，因此已將其關閉。請更新 Hermes 後重試。`,
+    incomingFailed: '無法載入傳入的 Webhook。'
   }
 }

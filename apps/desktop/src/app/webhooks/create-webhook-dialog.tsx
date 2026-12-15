@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { useCallback, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -15,7 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { createWebhook, type CronJob, getCronJobs, type WebhookSignature } from '@/hermes'
+import { createWebhook, type CronJob, getCronJobs, setWebhookEnabled, type WebhookSignature } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { notify, notifyError } from '@/store/notifications'
 
@@ -23,6 +23,7 @@ import { routineTitle } from '../routines/routine-model'
 import { ListRow } from '../settings/primitives'
 
 import { CopyValueRow } from './copy-value-row'
+import { WEBHOOK_ROUTINES_QUERY_ROOT } from './webhook-queries'
 
 const DELIVER_OPTIONS: readonly string[] = ['log', 'telegram', 'discord', 'slack', 'email', 'github_comment']
 const SIGNATURE_OPTIONS: readonly WebhookSignature[] = ['generic', 'github', 'gitlab', 'linear']
@@ -36,17 +37,23 @@ const splitList = (value: string) =>
     .map(item => item.trim())
     .filter(Boolean)
 
-/** The profile's routines, the targets a route may run. Shared by the dialog and the detail pane. */
-export function useProfileRoutines(backendProfile: string, enabled: boolean) {
+export type ProfileRoutines = UseQueryResult<CronJob[]>
+
+/** The profile's routines, the targets a route may run. Shared by the dialog and the detail pane, which
+ *  keep its status: a pending or failed read is never shown as "no routines". */
+export function useProfileRoutines(backendProfile: string, enabled: boolean): ProfileRoutines {
   return useQuery<CronJob[]>({
     enabled,
     queryFn: () => getCronJobs(backendProfile),
-    queryKey: ['webhook-routines', backendProfile]
+    queryKey: [...WEBHOOK_ROUTINES_QUERY_ROOT, backendProfile]
   })
 }
 
 interface CreateWebhookDialogProps {
   backendProfile: string
+  /** The backend's webhook list confirmed it binds a route to a routine. An older one drops the
+   *  binding and saves a plain agent route, so the routine destination stays off until then. */
+  routineRoutesSupported: boolean
   open: boolean
   onClose: () => void
   /** False once the profile owner unmounted: a late completion must not paint or toast. */
@@ -54,7 +61,14 @@ interface CreateWebhookDialogProps {
   onCreated: () => void
 }
 
-export function CreateWebhookDialog({ backendProfile, isActive, onClose, onCreated, open }: CreateWebhookDialogProps) {
+export function CreateWebhookDialog({
+  backendProfile,
+  isActive,
+  onClose,
+  onCreated,
+  open,
+  routineRoutesSupported
+}: CreateWebhookDialogProps) {
   const { t } = useI18n()
   const w = t.webhooks
   const r = w.routine
@@ -72,9 +86,18 @@ export function CreateWebhookDialog({ backendProfile, isActive, onClose, onCreat
   const [creating, setCreating] = useState(false)
   const [created, setCreated] = useState<{ secret: string; url: string } | null>(null)
 
-  const routines = useProfileRoutines(backendProfile, open)
+  const routines = useProfileRoutines(backendProfile, open && routineRoutesSupported)
   const routineList = routines.data ?? []
-  const toRoutine = destination === 'routine'
+  const toRoutine = routineRoutesSupported && destination === 'routine'
+
+  // Loading, failed and empty are different answers; only a successful empty read says "none yet".
+  const routinePlaceholder = routines.isError
+    ? r.listFailed
+    : routines.isPending
+      ? t.common.loading
+      : routineList.length
+        ? r.routinePlaceholder
+        : r.noRoutines
 
   const resetForm = useCallback(() => {
     setName('')
@@ -140,6 +163,21 @@ export function CreateWebhookDialog({ backendProfile, isActive, onClose, onCreat
       )
 
       if (!isActive()) {
+        return
+      }
+
+      // An older backend ignores cron_job and saves a plain agent route, which would start a separate
+      // agent on every event. Never leave that enabled: turn it off and say so.
+      if (toRoutine && res.cron_job !== routineId) {
+        try {
+          await setWebhookEnabled(res.name || name.trim(), false, backendProfile)
+        } finally {
+          if (isActive()) {
+            notify({ kind: 'error', message: r.bindingRefused(res.name || name.trim()) })
+            onCreated()
+          }
+        }
+
         return
       }
 
@@ -229,7 +267,9 @@ export function CreateWebhookDialog({ backendProfile, isActive, onClose, onCreat
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="agent">{r.destinationAgent}</SelectItem>
-                    <SelectItem value="routine">{r.destinationRoutine}</SelectItem>
+                    <SelectItem disabled={!routineRoutesSupported} value="routine">
+                      {r.destinationRoutine}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </Field>
@@ -237,7 +277,7 @@ export function CreateWebhookDialog({ backendProfile, isActive, onClose, onCreat
                 <Field htmlFor="webhook-routine" label={r.routine}>
                   <Select disabled={!routineList.length} onValueChange={setRoutineId} value={routineId}>
                     <SelectTrigger className="h-9 rounded-md" id="webhook-routine">
-                      <SelectValue placeholder={routineList.length ? r.routinePlaceholder : r.noRoutines} />
+                      <SelectValue placeholder={routinePlaceholder} />
                     </SelectTrigger>
                     <SelectContent>
                       {routineList.map(job => (
@@ -250,6 +290,19 @@ export function CreateWebhookDialog({ backendProfile, isActive, onClose, onCreat
                 </Field>
               )}
             </div>
+            {!routineRoutesSupported && <FieldHint>{r.routineUnsupported}</FieldHint>}
+            {/* The picker's placeholder already says the read failed; this is the way back. */}
+            {toRoutine && routines.isError && (
+              <Button
+                className="justify-self-start"
+                onClick={() => void routines.refetch()}
+                size="xs"
+                type="button"
+                variant="secondary"
+              >
+                {t.common.retry}
+              </Button>
+            )}
             {toRoutine && <FieldHint>{r.routineHint}</FieldHint>}
 
             <Field htmlFor="webhook-prompt" label={toRoutine ? r.eventContext : w.fieldPrompt}>

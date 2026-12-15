@@ -88,6 +88,11 @@ export const zhWebhooks: WebhooksCopy = {
     incomingTitle: '传入 Webhook',
     incomingPaused: '已暂停：来自这些 Webhook 的事件会被抑制，不会运行。',
     allEvents: '所有事件',
-    routeOff: '关闭'
+    routeOff: '关闭',
+    listFailed: '无法加载列表。',
+    routineUnsupported: '请更新此机器上的 Hermes 以使用此功能。',
+    bindingRefused: (name: string) =>
+      `此机器上的 Hermes 保存 ${name} 时未包含该目标，因此已将其关闭。请更新 Hermes 后重试。`,
+    incomingFailed: '无法加载传入的 Webhook。'
   }
 }

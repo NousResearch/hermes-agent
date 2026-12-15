@@ -89,6 +89,11 @@ export const ruWebhooks: WebhooksCopy = {
     incomingTitle: 'Входящие вебхуки',
     incomingPaused: 'Пауза: события этих вебхуков подавляются и не запускаются.',
     allEvents: 'Все события',
-    routeOff: 'Выкл.'
+    routeOff: 'Выкл.',
+    listFailed: 'Не удалось загрузить список.',
+    routineUnsupported: 'Обновите Hermes на этом компьютере, чтобы использовать это.',
+    bindingRefused: (name: string) =>
+      `Hermes на этом компьютере сохранил ${name} без этой цели, поэтому он отключён. Обновите Hermes и попробуйте снова.`,
+    incomingFailed: 'Не удалось загрузить входящие вебхуки.'
   }
 }

@@ -89,6 +89,11 @@ export const enWebhooks: WebhooksCopy = {
     incomingTitle: 'Incoming webhooks',
     incomingPaused: 'Paused: events from these webhooks are suppressed, not run.',
     allEvents: 'All events',
-    routeOff: 'Off'
+    routeOff: 'Off',
+    listFailed: "Couldn't load the list.",
+    routineUnsupported: 'Update Hermes to use this.',
+    bindingRefused: (name: string) =>
+      `Hermes saved ${name} without that target, so it was turned off. Update Hermes and try again.`,
+    incomingFailed: "Couldn't load incoming webhooks."
   }
 }

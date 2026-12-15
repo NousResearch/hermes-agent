@@ -61,6 +61,34 @@ describe('inline citations resolved against the reply Sources list', () => {
       expect(output).toContain('Claim.[9]')
       expect(collectCitationSources(text).get('9')).toBeNull()
     }
+
+    // A whole Sources block inside indented code is a sample, not this reply's list.
+    const codeHeader = ['Claim.[1]', '', '    ## Sources', '    [1] https://example.org/code'].join('\n')
+
+    expect(collectCitationSources(codeHeader).size).toBe(0)
+    expect(citationHrefs(preprocessMarkdown(codeHeader))).toEqual([])
+  })
+
+  it('keeps a Sources list inside a longer fence and indented code samples out of citations', () => {
+    // A ```` example holding a ``` line, a Sources header and an entry: all code.
+    const nested = [
+      'Outside claim A.[1]',
+      '',
+      '````markdown',
+      '```',
+      '## Sources',
+      '[1] https://example.com/code-only',
+      '````'
+    ].join('\n')
+
+    expect(collectCitationSources(nested).size).toBe(0)
+    expect(citationHrefs(preprocessMarkdown(nested))).toEqual([])
+
+    const sample = ['Claim.[1]', '', '    items[1] = 2', '', '## Sources', '', '[1] https://example.com/a'].join('\n')
+    const output = preprocessMarkdown(sample)
+
+    expect(citationHrefs(output)).toEqual(['#cite/1'])
+    expect(output).toContain('    items[1] = 2')
   })
 
   it('reads only an id from a hand-written citation href, never an address', () => {

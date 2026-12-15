@@ -389,6 +389,31 @@ function indexTimelineParts(parts: ChatMessagePart[], start: number, canMatch: (
   return (part: ChatMessagePart) => bucket(part)?.pop()
 }
 
+function timelinePartMatcher(parts: ChatMessagePart[], canMatch: (part: ChatMessagePart) => boolean) {
+  let lookup: ReturnType<typeof indexTimelineParts> | undefined
+
+  return (part: ChatMessagePart, index: number) => {
+    const aligned = parts[index]
+
+    if (!canMatch(part)) {
+      // A part of another kind at this position stays available to a later one.
+      if (aligned && aligned.type !== part.type) {
+        lookup ??= indexTimelineParts(parts, index, canMatch)
+      }
+
+      return undefined
+    }
+
+    if (!lookup && aligned && timelinePartMatch(part, aligned)) {
+      return aligned
+    }
+
+    lookup ??= indexTimelineParts(parts, index, canMatch)
+
+    return lookup(part)
+  }
+}
+
 // A refresh can bring several pages of new replies. None advances the local
 // cursor, so scanning the local transcript again for each one is quadratic.
 // Index on the first mismatch only. Each list is ordered oldest to newest,
@@ -530,34 +555,17 @@ export function reconcileLocalAssistantTimeline(
       return memo
     }
 
-    let takePart: ReturnType<typeof indexTimelineParts> | undefined
+    // Text/reasoning parts only receive timing stamps from `local`. When no
+    // local part of the same kind can improve any stored part's timing (the
+    // steady state on every live streaming delta), skip the regex-backed text
+    // comparison against the growing tail.
+    const takePart = timelinePartMatcher(local.parts, createTimingImproveChecker(message.parts, local.parts))
     let parts: ChatMessagePart[] | null = null
     let sameOccurrence: boolean | undefined
-    const canImproveTiming = createTimingImproveChecker(message.parts, local.parts)
 
     for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
       const part = message.parts[partIndex]
-
-      const aligned = local.parts[partIndex]
-
-      // Text/reasoning parts only receive timing stamps from `local`. When no
-      // local part of the same kind can improve any stored part's timing (the
-      // steady state on every live streaming delta), skip the regex-backed text
-      // comparison against the growing tail.
-      if (!canImproveTiming(part)) {
-        // A part of another kind at this position stays available to a later one.
-        if (aligned && aligned.type !== part.type) {
-          takePart ??= indexTimelineParts(local.parts, partIndex, canImproveTiming)
-        }
-
-        continue
-      }
-
-      if (takePart || !aligned || !timelinePartMatch(part, aligned)) {
-        takePart ??= indexTimelineParts(local.parts, partIndex, canImproveTiming)
-      }
-
-      const localPart = takePart ? takePart(part) : aligned
+      const localPart = takePart(part, partIndex)
 
       if (!localPart) {
         continue

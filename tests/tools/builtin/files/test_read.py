@@ -30,6 +30,22 @@ def _bind_local(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
 
 
+def test_cell_can_follow_line_pages_without_skipping_or_looping(monkeypatch, tmp_path):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "array.json"
+    path.write_text(json.dumps(list(range(7)), indent=2), encoding="utf-8")
+    assert "next_offset" not in _j(read_file_tool(str(path), limit=3))
+    chunks = []
+    pos = 1
+    with file_tools_read_tracking.programmatic_file_read():
+        while pos:
+            page = _j(read_file_tool(str(path), offset=pos, limit=3))
+            chunks.append(page["text"])
+            pos = page.get("next_offset")
+            assert not pos or pos == 1 + 3 * len(chunks) <= 9
+    assert json.loads("\n".join(chunks)) == list(range(7))
+
+
 @settings(max_examples=12)
 @given(
     lines=st.lists(st.text(alphabet="abcdefghij012345 ", min_size=0, max_size=24), min_size=1, max_size=25),

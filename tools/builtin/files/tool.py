@@ -545,7 +545,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         redacted = result_dict["content"] != rendered
     else:
         redacted = False
-    result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read()))
+    result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read(),
+                                       offset=offset, limit=limit, total_lines=total_lines))
     if (offset == 1 and not result_dict["truncated"] and not redacted
             and not truncated_lines and not result_dict.get("truncated_lines")):
         # SQLite gets UNKNOWN: hashing opens and closes a descriptor, which drops this
@@ -772,7 +773,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                 unredacted, file_read=True, secret_file=_is_secret_file_arg(resolved_str))
             redacted = result.content != unredacted
             result_dict["content"] = result.content
-        result_dict.update(cell_read_fields(result.content, is_programmatic_read()))
+        result_dict.update(cell_read_fields(result.content, is_programmatic_read(),
+                                           offset=offset, limit=limit, total_lines=result.total_lines))
 
         if result.content:
             conflicts = count_conflict_blocks(result.content)

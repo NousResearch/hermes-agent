@@ -8,12 +8,7 @@ description: >-
   tickets with search, filters and a detail drawer, dependency graph, agent
   workload and activity timeline. One package ships a Desktop page that follows
   the active gateway connection and a GET-only Python API over SQLite read-only
-  connections. Disclosure: reads kanban.db files under the active Hermes root
-  locally; no network calls, telemetry, stored credentials or files written;
-  background work is limited to React Query polling while the page is open.
-  The backend imports hermes_cli.kanban_db and hermes_cli.kanban_db_boards for
-  board resolution, reported by hermes plugins validate as a private-core-import
-  warning.
+  connections. Disclosure — read-only: reads every Hermes Kanban board database (tasks, comments, runs, events and attachments metadata) through read-only SQLite connections and shows it in a Desktop page; it writes no files and makes no network calls, and it polls every 5 seconds only while the page is open.
 maintainer: kovashikawa
 tier: community
 category: desktop

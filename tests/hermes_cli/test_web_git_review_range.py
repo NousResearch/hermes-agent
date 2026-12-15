@@ -89,6 +89,13 @@ def test_a_chosen_base_resolves_to_its_merge_base_and_never_falls_back(repo):
     moved = web_git.review_resolve_target(str(repo), "release/1.2", "mergeBase")
     assert moved["target"] != pinned["target"] and moved["sha"] == pinned["sha"]
 
-    for ref, mode in (("no-such-branch", "mergeBase"), ("--all", "commit"), ("main", "sideways")):
-        with pytest.raises(RuntimeError):
-            web_git.review_resolve_target(str(repo), ref, mode)
+    refusals = {
+        ("no-such-branch", "mergeBase"): "unknown",
+        ("--all", "commit"): "invalid",
+        ("main", "sideways"): "invalid",
+    }
+    for (ref, mode), error in refusals.items():
+        assert web_git.review_resolve_target(str(repo), ref, mode) == {"error": error}
+    _git(repo, "checkout", "-q", "--orphan", "unrelated")
+    _git(repo, "commit", "-qm", "unrelated root", "--allow-empty")
+    assert web_git.review_resolve_target(str(repo), "feature", "mergeBase") == {"error": "unrelated"}

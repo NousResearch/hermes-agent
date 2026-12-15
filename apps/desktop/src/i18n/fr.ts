@@ -29,6 +29,7 @@ import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
 import { frReportExport } from './fr_report_export'
+import { frReviewCompare } from './fr_review_compare'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
@@ -4509,6 +4510,7 @@ export const frOverrides = {
       scopeUncommitted: 'Non validé',
       scopeBranch: 'Branche',
       scopeLastTurn: 'Dernier tour',
+      compare: frReviewCompare,
       pinnedTo: title => `Épinglé à ${title}`,
       pinnedToOtherChat: 'Épinglé à une autre discussion',
       commit: 'Valider',

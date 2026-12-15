@@ -375,8 +375,15 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
   }
 
   const { git } = read
+  // A pinned range is validated before the read: a malformed one throws rather
+  // than silently listing some other comparison.
+  const ends = scope === 'range' ? rangeEnds(baseRef) : null
 
   try {
+    if (ends) {
+      return await rangeList(git, cwd, ends)
+    }
+
     if (scope === 'branch' || scope === 'lastTurn') {
       const base = scope === 'branch' ? await branchBase(git) : baseRef
 
@@ -488,6 +495,10 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
 
   if (scope === 'lastTurn') {
     return baseRef ? safe([baseRef, '--', filePath]) : ''
+  }
+
+  if (scope === 'range') {
+    return safe([...rangeEnds(baseRef), '--', filePath])
   }
 
   if (staged) {
@@ -613,6 +624,202 @@ async function reviewRevParse(repoPath, ref, gitBin) {
   } catch {
     return null
   }
+}
+
+// ── Pinned ranges (a past turn, a chosen base) ──────────────────────────────
+
+// A full object id (SHA-1 or SHA-256). A range names both ends by id, so a moved
+// branch or a later commit can never change what a pinned comparison shows.
+const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+// A snapshot copies untracked files into the object store; past these bounds it
+// is skipped (that turn reads as unavailable) rather than writing a dataset or a
+// dependency tree.
+const SNAPSHOT_UNTRACKED_CAP = 2_000
+const SNAPSHOT_FILE_MAX_BYTES = 10 * 1024 * 1024
+const TARGET_MODES = new Set(['commit', 'mergeBase'])
+let snapshotSeq = 0
+
+/** `<id>..<id>` or `<id>..HEAD` → [base, head]; anything else throws, never guessed. */
+function rangeEnds(spec: unknown): [string, string] {
+  const [base = '', head = '', ...rest] = String(spec ?? '').split('..')
+
+  if (rest.length > 0 || !OBJECT_ID.test(base) || !(head === 'HEAD' || OBJECT_ID.test(head))) {
+    throw new Error('Invalid review range')
+  }
+
+  return [base, head]
+}
+
+/** Every id still names a tree-ish here (a pruned snapshot or a foreign id does not). */
+async function objectsPresent(git, ids: string[]): Promise<boolean> {
+  for (const id of ids) {
+    const present = await git.raw(['cat-file', '-e', `${id}^{tree}`]).then(
+      () => true,
+      () => false
+    )
+
+    if (!present) {
+      return false
+    }
+  }
+
+  return true
+}
+
+async function rangeList(git, cwd, [base, head]: [string, string]) {
+  if (!(await objectsPresent(git, [base, head]))) {
+    return { files: [], base: null, unavailable: 'missing' as const }
+  }
+
+  const summary = await git.diffSummary([base, head])
+
+  const files = summary.files.slice(0, REVIEW_FILE_CAP).map(file => ({
+    path: resolveRenamePath(file.file),
+    added: 'insertions' in file ? file.insertions : 0,
+    removed: 'deletions' in file ? file.deletions : 0,
+    status: 'M',
+    staged: false
+  }))
+
+  files.sort((a, b) => a.path.localeCompare(b.path))
+  await fillUntrackedCounts(cwd, files)
+
+  return { files, base }
+}
+
+/** Pathspecs keeping oversized untracked files out of a snapshot; null when there are too many
+ *  untracked files to snapshot at all. */
+async function snapshotExcludes(root: string, untracked: string[]): Promise<null | string[]> {
+  if (untracked.length > SNAPSHOT_UNTRACKED_CAP) {
+    return null
+  }
+
+  const big: string[] = []
+
+  for (const rel of untracked) {
+    const size = await fs.stat(path.join(root, rel)).then(
+      stat => stat.size,
+      () => 0
+    )
+
+    if (size > SNAPSHOT_FILE_MAX_BYTES) {
+      big.push(`:(exclude,literal)${rel}`)
+    }
+  }
+
+  return big
+}
+
+// Name the working tree as it is now (tracked + untracked, .gitignore honoured)
+// without touching the user's index, refs or files: a private copy of the index
+// under the git dir stages it and `write-tree` returns the tree id. Nothing
+// references the tree, so git's own gc prunes it on its schedule and a range over
+// it then reads as unavailable. Runs at turn edges (not on a user action), so it
+// takes the automatic-read env: the repository's filters and hooks stay off.
+async function reviewSnapshot(repoPath, gitBin): Promise<null | { head: null | string; tree: string }> {
+  if (gitBin === null) {
+    return null
+  }
+
+  let cwd
+
+  try {
+    cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review snapshot' })
+  } catch {
+    return null
+  }
+
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return null
+  }
+
+  const bin = gitBin || 'git'
+
+  const run = (args: string[], at: string, extra: NodeJS.ProcessEnv = {}) =>
+    execGit(bin, readGitArgs(args), { cwd: at, env: { ...read.env, ...extra }, timeoutMs: 30_000 })
+
+  const root = (await run(['rev-parse', '--show-toplevel'], cwd)).stdout.trim()
+  const index = root
+    ? (await run(['rev-parse', '--path-format=absolute', '--git-path', 'index'], root)).stdout.trim()
+    : ''
+
+  if (!root || !index) {
+    return null
+  }
+
+  const listed = await run(['ls-files', '--others', '--exclude-standard', '-z'], root)
+  const excludes = listed.code === 0 ? await snapshotExcludes(root, listed.stdout.split('\0').filter(Boolean)) : null
+
+  if (!excludes) {
+    return null
+  }
+
+  const scratch = `${index}.hermes-review-${process.pid}-${(snapshotSeq += 1)}`
+
+  try {
+    await fs.copyFile(index, scratch).catch(error => {
+      // An unborn repository has no index yet; the private one starts empty.
+      if (error?.code !== 'ENOENT') {
+        throw error
+      }
+    })
+
+    if ((await run(['add', '-A', '--', ':/', ...excludes], root, { GIT_INDEX_FILE: scratch })).code !== 0) {
+      return null
+    }
+
+    const written = await run(['write-tree'], root, { GIT_INDEX_FILE: scratch })
+    const tree = written.stdout.trim()
+
+    if (written.code !== 0 || !OBJECT_ID.test(tree)) {
+      return null
+    }
+
+    const head = await run(['rev-parse', '--verify', '--quiet', 'HEAD'], root)
+
+    return { head: head.code === 0 ? head.stdout.trim() || null : null, tree }
+  } catch {
+    return null
+  } finally {
+    await fs.rm(scratch, { force: true }).catch(() => undefined)
+  }
+}
+
+// Resolve a user-chosen comparison target to an immutable commit id: 'mergeBase'
+// is the merge base of HEAD and the ref (a release branch's real fork point),
+// 'commit' is the ref itself. A refusal is data the pane words in the user's
+// language; there is never a fallback to another base.
+async function reviewResolveTarget(repoPath, ref, mode, gitBin) {
+  const name = String(ref ?? '').trim()
+
+  if (!TARGET_MODES.has(mode) || !name || name.startsWith('-')) {
+    return { error: 'invalid' as const }
+  }
+
+  const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review target' })
+  const read = await readGitFor(cwd, requireGit(gitBin))
+
+  if (!read) {
+    return { error: 'unknown' as const }
+  }
+
+  const line = (args: string[]) =>
+    read.git.raw(args).then(
+      out => String(out).trim(),
+      () => ''
+    )
+
+  const target = await line(['rev-parse', '--verify', '--quiet', '--end-of-options', `${name}^{commit}`])
+
+  if (!target) {
+    return { error: 'unknown' as const }
+  }
+
+  const sha = mode === 'commit' ? target : await line(['merge-base', 'HEAD', target])
+
+  return sha ? { mode, ref: name, sha, target } : { error: 'unrelated' as const }
 }
 
 // Commit the working tree. Mirrors VS Code: if nothing is staged, stage
@@ -1013,9 +1220,11 @@ export {
   reviewList,
   reviewPrList,
   reviewPush,
+  reviewResolveTarget,
   reviewRevert,
   reviewRevParse,
   reviewShipInfo,
+  reviewSnapshot,
   reviewStage,
   reviewUnstage
 }

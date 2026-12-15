@@ -1,0 +1,166 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { ClientSessionState } from '@/app/types'
+
+import {
+  $reviewOpen,
+  $reviewScope,
+  $reviewScopeCwd,
+  adoptMovedReviewTarget,
+  clearReviewPin,
+  pinReviewRange,
+  pinReviewTarget,
+  refreshReview
+} from './review'
+import {
+  $reviewPin,
+  $reviewPinDrift,
+  $reviewPinUnavailable,
+  $reviewTurnRecords,
+  settledTurnsIn,
+  turnPin
+} from './review-range'
+import { $currentCwd } from './session'
+import { $sessionStates } from './session-states'
+
+vi.mock('@/lib/oneshot', () => ({ requestOneShot: vi.fn() }))
+vi.mock('./coding-status', () => ({ refreshRepoStatus: vi.fn(), repoStatusForCwd: () => ({ get: () => null }) }))
+
+const tree = (n: number) => String(n).repeat(40)
+const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+
+type Stub = Record<string, ReturnType<typeof vi.fn>>
+
+function stubReview(over: Stub = {}): Stub {
+  const review: Stub = {
+    list: vi.fn(async () => ({ base: null, files: [] })),
+    diff: vi.fn(async () => ''),
+    revParse: vi.fn(async () => null),
+    shipInfo: vi.fn(async () => ({ ghReady: false, pr: null })),
+    ...over
+  }
+
+  ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = { git: { review } }
+
+  return review
+}
+
+const state = (busy: boolean, prompt: string, cwd = '/repo'): ClientSessionState =>
+  ({
+    busy,
+    cwd,
+    messages: [{ id: `u-${prompt}`, parts: [{ text: prompt, type: 'text' }], role: 'user' }]
+  }) as unknown as ClientSessionState
+
+/** Play one turn on runtime `rt`: busy rises (start snapshot), then settles (end snapshot). */
+async function playTurn(prompt: string) {
+  $sessionStates.set({ rt: state(true, prompt) })
+  await flush()
+  $sessionStates.set({ rt: state(false, prompt) })
+  await flush()
+  await flush()
+}
+
+beforeEach(() => {
+  $reviewOpen.set(true)
+  $reviewScope.set('uncommitted')
+  $reviewScopeCwd.set(null)
+  $currentCwd.set('/repo')
+  $sessionStates.set({})
+  $reviewTurnRecords.set([])
+  clearReviewPin()
+})
+
+afterEach(() => {
+  delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+})
+
+describe('a past turn', () => {
+  it('pins exactly that turn after later turns ran, and says so when its snapshot is gone', async () => {
+    // Trees advance one per snapshot; 4→5 is an edit made outside the agent between turns two and three.
+    const trees = [1, 2, 2, 3, 5, 6, 6, 7, 7, 8].map(tree)
+    const heads = ['h1', 'h1', 'h1', 'h2', 'h2', 'h2', 'h2', 'h2', 'h2', 'h2']
+    let shot = 0
+    const review = stubReview({ snapshot: vi.fn(async () => ({ head: heads[shot], tree: trees[shot++] })) })
+
+    for (const prompt of ['one', 'two', 'three', 'four', 'five']) {
+      await playTurn(prompt)
+    }
+
+    const turns = settledTurnsIn('/repo', $reviewTurnRecords.get())
+    expect(turns.map(record => record.prompt)).toEqual(['five', 'four', 'three', 'two', 'one'])
+
+    const two = turnPin(turns[3], $reviewTurnRecords.get())
+    expect(two).toMatchObject({ base: tree(2), head: tree(3), startHead: 'h1', endHead: 'h2', changedBefore: false })
+    expect(turnPin(turns[2], $reviewTurnRecords.get())?.changedBefore).toBe(true)
+
+    review.list.mockResolvedValueOnce({
+      base: tree(2),
+      files: [{ added: 1, path: 'turn2.py', removed: 0, staged: false, status: 'M' }]
+    })
+    pinReviewRange(two!)
+    await flush()
+
+    expect($reviewScope.get()).toBe('range')
+    expect(review.list).toHaveBeenLastCalledWith('/repo', 'range', `${tree(2)}..${tree(3)}`)
+    expect($reviewPinUnavailable.get()).toBe(false)
+
+    review.list.mockResolvedValueOnce({ base: null, files: [], unavailable: 'missing' })
+    await refreshReview()
+    expect($reviewPinUnavailable.get()).toBe(true)
+
+    clearReviewPin()
+    expect($reviewScope.get()).toBe('uncommitted')
+    expect($reviewPin.get()).toBeNull()
+  })
+
+  it('keeps a turn whose snapshot failed listed as not recorded instead of guessing its range', async () => {
+    stubReview({ snapshot: vi.fn(async () => null) })
+    await playTurn('huge untracked tree')
+
+    const [record] = settledTurnsIn('/repo', $reviewTurnRecords.get())
+    expect(record?.prompt).toBe('huge untracked tree')
+    expect(turnPin(record!, $reviewTurnRecords.get())).toBeNull()
+  })
+})
+
+describe('a chosen base', () => {
+  it('pins the resolved id, discloses a moved ref without changing the comparison, and refuses unknown refs', async () => {
+    const review = stubReview({
+      resolveTarget: vi
+        .fn()
+        .mockResolvedValueOnce({ error: 'unknown' })
+        .mockResolvedValueOnce({ mode: 'mergeBase', ref: 'release/1.2', sha: tree(1), target: tree(2) })
+        .mockResolvedValue({ mode: 'mergeBase', ref: 'release/1.2', sha: tree(3), target: tree(4) })
+    })
+
+    expect(await pinReviewTarget('nope', 'mergeBase')).toBe('unknown')
+    expect($reviewScope.get()).toBe('uncommitted')
+    expect($reviewPin.get()).toBeNull()
+
+    expect(await pinReviewTarget('release/1.2', 'mergeBase')).toBeNull()
+    await flush()
+    expect(review.list).toHaveBeenLastCalledWith('/repo', 'range', `${tree(1)}..HEAD`)
+    expect($reviewPinDrift.get()).toEqual({ gone: false, sha: tree(3), target: tree(4) })
+    expect($reviewPin.get()).toMatchObject({ base: tree(1), target: tree(2) })
+
+    adoptMovedReviewTarget()
+    await flush()
+    expect($reviewPin.get()).toMatchObject({ base: tree(3), target: tree(4) })
+    expect(review.list).toHaveBeenLastCalledWith('/repo', 'range', `${tree(3)}..HEAD`)
+  })
+
+  it('never follows the pane to another repository', async () => {
+    stubReview({
+      resolveTarget: vi.fn(async () => ({ mode: 'commit', ref: 'v1', sha: tree(1), target: tree(1) }))
+    })
+
+    await pinReviewTarget('v1', 'commit')
+    expect($reviewScope.get()).toBe('range')
+
+    $currentCwd.set('/other-repo')
+    expect($reviewPin.get()).toBeNull()
+    expect($reviewScope.get()).toBe('uncommitted')
+  })
+})

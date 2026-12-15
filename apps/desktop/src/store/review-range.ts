@@ -1,0 +1,156 @@
+import { atom } from 'nanostores'
+
+import type { HermesReviewSnapshot, HermesReviewTargetMode } from '@/global'
+import { desktopGit } from '@/lib/desktop-git'
+
+// Pinned Review comparisons: one past turn, or the work since a chosen base.
+//
+// A turn is bounded by two snapshots of its repository's working tree (tracked +
+// untracked), taken when the turn starts and when it settles. Each snapshot is a
+// git tree id written without touching the user's index, refs or files, so the
+// range shows exactly that turn's interval — its mid-turn commits and its
+// uncommitted edits, nothing from the turns before or after. Nothing references
+// those trees, so git's own gc eventually prunes them; Review then says the range
+// is unavailable instead of showing anything else. The record list is bounded and
+// lives only in this window (a reload starts it empty).
+//
+// A chosen base resolves to an immutable commit id when it is picked; the ref is
+// re-resolved on every refresh only to DISCLOSE that it moved, never to change the
+// pinned comparison behind the user's back.
+
+/** Turns kept per window, across every repository (oldest dropped first). */
+export const MAX_REVIEW_TURN_RECORDS = 40
+const PROMPT_LABEL_CHARS = 80
+
+export interface ReviewTurnRecord {
+  id: string
+  cwd: string
+  /** The prompt that started the turn, trimmed for a one-line label. */
+  prompt: string
+  startedAt: number
+  /** Null when the start could not be snapshotted (off a repo, past the bounds). */
+  start: HermesReviewSnapshot | null
+  /** Undefined while the turn runs; null when the settle snapshot failed. */
+  end?: HermesReviewSnapshot | null
+}
+
+interface PinBase {
+  cwd: string
+  /** Immutable ends: a tree or commit id, and an id or HEAD. */
+  base: string
+  head: string
+}
+
+export interface ReviewTurnPin extends PinBase {
+  kind: 'turn'
+  turnId: string
+  prompt: string
+  /** HEAD at the turn's start and settle; different when it committed mid-turn. */
+  startHead: null | string
+  endHead: null | string
+  /** The tree changed between the previous turn's settle and this turn's start:
+   *  another writer (the user, another tool) edited files in between. Those edits
+   *  are NOT in this range. */
+  changedBefore: boolean
+}
+
+export interface ReviewTargetPin extends PinBase {
+  kind: 'target'
+  ref: string
+  mode: HermesReviewTargetMode
+  /** The commit the ref named when it was pinned. */
+  target: string
+}
+
+export type ReviewPin = ReviewTargetPin | ReviewTurnPin
+
+/** What a re-resolve of a pinned ref found: it moved (and maybe its merge base did), or it is gone. */
+export type ReviewPinDrift = { gone: true } | { gone: false; sha: string; target: string }
+
+export const $reviewTurnRecords = atom<ReviewTurnRecord[]>([])
+export const $reviewPin = atom<null | ReviewPin>(null)
+/** The pinned range's objects are gone (git pruned a snapshot): nothing is listed in its place. */
+export const $reviewPinUnavailable = atom(false)
+export const $reviewPinDrift = atom<null | ReviewPinDrift>(null)
+
+export const reviewPinSpec = (pin: ReviewPin): string => `${pin.base}..${pin.head}`
+
+const openTurnByRuntime = new Map<string, string>()
+const startByTurn = new Map<string, Promise<void>>()
+let turnSeq = 0
+
+function patchTurn(id: string, patch: Partial<ReviewTurnRecord>): void {
+  $reviewTurnRecords.set($reviewTurnRecords.get().map(record => (record.id === id ? { ...record, ...patch } : record)))
+}
+
+async function snapshotOf(cwd: string): Promise<HermesReviewSnapshot | null> {
+  try {
+    return (await desktopGit()?.review?.snapshot?.(cwd)) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** A turn started in `cwd`: open its record and snapshot the tree it starts from. */
+export function beginReviewTurn(runtimeId: string, cwd: string, prompt: string): void {
+  const id = `turn-${(turnSeq += 1)}`
+  const label = prompt.replace(/\s+/g, ' ').trim().slice(0, PROMPT_LABEL_CHARS)
+  const kept = $reviewTurnRecords.get().slice(-(MAX_REVIEW_TURN_RECORDS - 1))
+
+  openTurnByRuntime.set(runtimeId, id)
+  $reviewTurnRecords.set([...kept, { cwd, id, prompt: label, start: null, startedAt: Date.now() }])
+  startByTurn.set(
+    id,
+    snapshotOf(cwd).then(start => patchTurn(id, { start }))
+  )
+}
+
+/** The runtime's turn settled: snapshot where it ended (after its start snapshot, never before). */
+export function endReviewTurn(runtimeId: string): Promise<void> {
+  const id = openTurnByRuntime.get(runtimeId)
+  const record = id ? $reviewTurnRecords.get().find(candidate => candidate.id === id) : undefined
+
+  openTurnByRuntime.delete(runtimeId)
+
+  if (!id || !record) {
+    return Promise.resolve()
+  }
+
+  const started = startByTurn.get(id) ?? Promise.resolve()
+
+  startByTurn.delete(id)
+
+  return started.then(async () => patchTurn(id, { end: await snapshotOf(record.cwd) }))
+}
+
+/** A settled turn's pin, or null when either end was not recorded. `changedBefore` compares its
+ *  start with the previous recorded turn in the same repository. */
+export function turnPin(record: ReviewTurnRecord, records: readonly ReviewTurnRecord[]): null | ReviewTurnPin {
+  if (!record.start || !record.end) {
+    return null
+  }
+
+  const index = records.findIndex(candidate => candidate.id === record.id)
+
+  const previous = records
+    .slice(0, Math.max(index, 0))
+    .reverse()
+    .find(candidate => candidate.cwd === record.cwd && candidate.end)
+
+  return {
+    base: record.start.tree,
+    changedBefore: Boolean(previous?.end && previous.end.tree !== record.start.tree),
+    cwd: record.cwd,
+    endHead: record.end.head,
+    head: record.end.tree,
+    kind: 'turn',
+    prompt: record.prompt,
+    startHead: record.start.head,
+    turnId: record.id
+  }
+}
+
+/** Settled turns recorded in `cwd`, newest first (running turns are not reviewable yet). */
+export function settledTurnsIn(cwd: null | string, records: readonly ReviewTurnRecord[]): ReviewTurnRecord[] {
+  return cwd ? records.filter(record => record.cwd === cwd && record.end !== undefined).reverse() : []
+}

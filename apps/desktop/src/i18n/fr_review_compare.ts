@@ -1,0 +1,36 @@
+import type { ReviewCompareCopy } from './types_review_compare'
+
+export const frReviewCompare: ReviewCompareCopy = {
+  menu: 'Comparer…',
+  pastTurns: 'Tours précédents',
+  noTurns: 'Aucun tour enregistré dans ce dossier pour l’instant',
+  turnNotRecorded: prompt => `${prompt} (non enregistré)`,
+  untitledTurn: 'Tour sans message',
+  chooseBase: 'Branche, tag ou commit…',
+  refLabel: 'Comparer avec',
+  refPlaceholder: 'release/1.2, v2.0 ou un commit',
+  modeMergeBase: 'Là où cette branche s’en est séparée',
+  modeCommit: 'Ce commit exact',
+  compare: 'Comparer',
+  cancel: 'Annuler',
+  errorInvalid: 'Saisissez un nom de branche, de tag ou de commit.',
+  errorUnknown: ref => `Aucune branche, aucun tag ni commit nommé ${ref}.`,
+  errorUnrelated: ref => `${ref} ne partage aucun historique avec cette branche.`,
+  pinnedTurn: prompt => `Tour : ${prompt}`,
+  pinnedTarget: (ref, sha) => `Depuis ${ref} (${sha})`,
+  range: (base, head) => `${base} → ${head}`,
+  readOnly: 'Lecture seule',
+  committedDuringTurn: 'Inclut les commits faits pendant ce tour.',
+  changedBeforeTurn:
+    'Des fichiers ont été modifiés hors de l’agent avant ce tour ; ces modifications ne sont pas affichées.',
+  movedSameBase: (ref, target) => `${ref} pointe maintenant vers ${target} ; la base de comparaison ne change pas.`,
+  movedNewBase: (ref, sha) => `${ref} a bougé ; sa base serait maintenant ${sha}. La base épinglée reste affichée.`,
+  refGone: ref => `${ref} ne se résout plus. La base épinglée reste affichée.`,
+  useNewBase: 'Utiliser la nouvelle base',
+  unavailable:
+    'Cette plage n’est plus disponible : git a supprimé son instantané. Rien d’autre n’est affiché à sa place.',
+  clear: 'Effacer la comparaison',
+  askReview: 'Demander une revue à l’agent',
+  askReviewPrompt: (repo, base, head, what) =>
+    `Relis ${what} dans ${repo} : les modifications de ${base} à ${head} (git diff ${base} ${head}). Lecture seule : ne modifie aucun fichier. Critères : `
+}

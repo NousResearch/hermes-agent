@@ -378,17 +378,17 @@ def review_snapshot(cwd: str) -> dict | None:
 def review_resolve_target(cwd: str, ref: str, mode: str) -> dict:
     """Resolve a user-chosen comparison target to an immutable commit id: ``mergeBase`` is the
     merge base of HEAD and ``ref`` (a release branch's real fork point), ``commit`` is ``ref``
-    itself. An unknown ref or mode raises; there is no fallback to another base."""
+    itself. A refusal is data (``{"error": "invalid" | "unknown" | "unrelated"}``) the pane words
+    in the user's language; there is never a fallback to another base."""
     name = (ref or "").strip()
-    if mode not in _TARGET_MODES or not name:
-        raise RuntimeError("Choose a branch, tag or commit to compare with")
-    target = _git_line(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options",
-                             f"{_revision_arg(name)}^{{commit}}"])
+    if mode not in _TARGET_MODES or not name or name.startswith("-"):
+        return {"error": "invalid"}
+    target = _git_line(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}"])
     if not target:
-        raise RuntimeError(f"No branch, tag or commit named {name}")
+        return {"error": "unknown"}
     sha = target if mode == "commit" else _git_line(cwd, ["merge-base", "HEAD", target])
     if not sha:
-        raise RuntimeError(f"{name} shares no history with HEAD")
+        return {"error": "unrelated"}
     return {"ref": name, "mode": mode, "target": target, "sha": sha}
 
 

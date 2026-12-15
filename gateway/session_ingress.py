@@ -567,8 +567,18 @@ async def deliver_response(adapter, event, session_key, response):
     nothing to send, or at least one send that succeeded)."""
     from gateway.platforms.base import _thread_metadata_for_event, _mark_notify_metadata
     from gateway.profile_scope_prefetch import prefetched_delivery_scopes
+    from gateway.display_config import client_input_delivery_allowed
     text, ttl = adapter._unwrap_ephemeral(response)
     if not text:
+        return True
+    # A client-submitted turn (a prompt from the operator's own console against this chat's session)
+    # is that console's conversation: posting the answer here would show it to everyone in the chat.
+    # ``display.client_input_delivery: false`` keeps it on the submitting surface — the turn ran, and
+    # the answer is persisted and displayed there.
+    if getattr(event, "_hermes_client_submission", False) and not client_input_delivery_allowed(
+            event.source):
+        logger.info(
+            "client-submitted turn: answer kept off the chat lane (display.client_input_delivery)")
         return True
     # A Grok Voice hand-off the voice model already spoke: its text stays out of the channel unless
     # mirrored, attachments still go (``_process_message_background``'s rule).

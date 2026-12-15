@@ -2503,6 +2503,7 @@ display:
   focus_view: false       # CLI focus view (/verbose focus) — reduced output, display-only
   platforms: {}           # Per-platform display overrides (see below)
   interim_assistant_messages: true  # Gateway: send natural mid-turn assistant updates as separate messages
+  client_input_delivery: true  # Gateway: post a turn submitted from the operator's own console into the chat its session is bound to (false = keep that answer on the console)
   suppress_warning_notifications: false  # Opt-in: hide automatic warning/diagnostic notices, incl. the silence-marker notice (see messaging guide)
   show_commentary: true   # Codex models: deliver commentary-channel progress narration as visible mid-turn updates
   skin: default           # Built-in or custom CLI skin (see user-guide/features/skins)
@@ -2718,6 +2719,26 @@ Signal is listed as a valid platform key because the setting can be saved per pl
 `interim_assistant_messages` is gateway-only. When enabled, Hermes sends completed mid-turn assistant updates as separate chat messages. This is independent from `tool_progress` and does not require gateway streaming. When disabled, text the model writes in the same message as a `clarify` question is still sent just before the question. The question waits up to 15 seconds in total for that send; a send that is still running after that does not hold the question back, so on a very slow connection the choices can arrive before the end of their explanation.
 
 `show_commentary` (default `true`) controls Codex Responses models' commentary channel — the polished progress narration these models produce alongside their private reasoning. When enabled, each completed commentary message is delivered as a visible mid-turn update (on the gateway this also requires `interim_assistant_messages`). Set it to `false` if the extra narration annoys you: commentary then falls back to the reasoning channel and is only shown when `show_reasoning` is enabled.
+
+### Turns submitted from your own console
+
+A session is bound to a chat, but you can also drive it from your own console: a prompt typed into Hermes Desktop, or sent by a WebSocket viewer, lands on that same session. `display.client_input_delivery` decides where its answer goes.
+
+```yaml
+display:
+  client_input_delivery: true   # post console-submitted turns into the session's chat (default)
+```
+
+With the default `true`, the answer is posted to the chat the session belongs to as well as shown on the console. Set it to `false` (globally, or under `display.platforms.<platform>`) to keep such an answer only on the console that asked. The turn still runs, still persists to the session, and still shows in the console's transcript — it just does not appear in the chat, and no tool progress, mid-turn interim message, or live status line for it is posted there either.
+
+This matters when the chat has other people in it: a prompt you typed at your desk is your conversation, not theirs. Turns that arrive as chat messages are unaffected — they answer in the chat as always. A surface that is not a chat lane at all (CLI/TUI, the API server, a webhook) always receives its answer; there the client is the reader.
+
+```yaml
+display:
+  platforms:
+    discord:
+      client_input_delivery: false   # my desktop prompts on a Discord-bound session stay on my desktop
+```
 
 ## Privacy
 

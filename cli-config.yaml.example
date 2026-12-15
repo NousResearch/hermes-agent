@@ -2062,6 +2062,17 @@ display:
   #   false: Only keep/send the final response
   # interim_assistant_messages: true
 
+  # Turns submitted from your own console (Hermes Desktop, a WebSocket viewer)
+  # against a session bound to a chat: where does the answer go?
+  #   true:  Post it into that chat as well (default)
+  #   false: Keep it on the console that asked. The turn still runs, persists,
+  #          and shows there; the chat gets no answer, no tool progress, no
+  #          mid-turn update and no live status line. Chat messages themselves
+  #          are unaffected, and non-chat surfaces (CLI, API server, webhook)
+  #          always deliver.
+  # Set under display.platforms.<platform> to keep it to one chat lane.
+  # client_input_delivery: true
+
   # Opt-in: hide automatic warning/diagnostic notifications (compression, retry
   # and fallback notices, credit/subagent failure lines, inactivity and watchdog
   # stalls, media-delivery fallbacks, cron failure alerts) on this surface. Also

@@ -1020,7 +1020,8 @@ class PromptCacheWarmer:
         from agent.usage_pricing import CanonicalUsage, estimate_usage_cost
 
         agent = self.agent
-        route = dict(provider=agent.provider, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""))
+        route: dict[str, Any] = dict(provider=agent.provider, base_url=agent.base_url,
+                                     api_key=getattr(agent, "api_key", ""))
         cap = replay_output_cap(agent.model)
         refresh = CanonicalUsage(input_tokens=uncached_tokens, output_tokens=cap, cache_read_tokens=cached_tokens)
         miss = (CanonicalUsage(input_tokens=uncached_tokens, output_tokens=cap, cache_write_tokens=cached_tokens)

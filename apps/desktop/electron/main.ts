@@ -618,7 +618,7 @@ import { installSystemCaTrust } from './system-ca'
 import { terminalGatewayTarget } from './terminal-gateway-target'
 import { registerTerminalIpc } from './terminal-ipc'
 import { applyTitleBarOverlay, isHexColor, nativeOverlayWidth, titleBarOverlayOptions } from './titlebar-overlay-width'
-import { requireTransferRoute } from './transfer-destination'
+import { checkRouteTransferSource, requireTransferRoute, routeTransferSource } from './transfer-destination'
 import {
   applyWindowsBackdrop,
   defaultTranslucencyState,
@@ -11466,8 +11466,12 @@ const minimizeToTray = createMinimizeToTray({
 })
 registerLocalGatewayService({ log: rememberLog, resolveBackend: resolveHermesBackend, cwd: resolveHermesCwd, home: HERMES_HOME,
   parentEnv: () => profileBackendParentEnv({ hermesHome: HERMES_HOME, profile: 'default' }), routeFor: id => windowConnectionRoutes.get(id),
-  remoteRouteFor: profile => resolveDesktopRemoteRoute({ config: readDesktopConnectionConfig(), profile: profile ?? primaryProfileKey(),
-    env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, registry: readDesktopConnectionsRegistry() }) })
+  remoteRouteFor })
+
+function remoteRouteFor(profile) {
+  return resolveDesktopRemoteRoute({ config: readDesktopConnectionConfig(), profile: profile ?? primaryProfileKey(),
+    env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, registry: readDesktopConnectionsRegistry() })
+}
 
 function focusWindow(win) {
   if (!win || win.isDestroyed()) {
@@ -13680,6 +13684,7 @@ ipcMain.handle('hermes:local-backend:probe', async () => {
 
   return { bootstrapNeeded: backend?.kind === 'bootstrap-needed' }
 })
+ipcMain.handle('hermes:transfer-source', async (_event, profile) => routeTransferSource(remoteRouteFor(profile)))
 ipcMain.handle('hermes:connection-config:get', async (_event, profile) =>
   sanitizeDesktopConnectionConfig(readDesktopConnectionConfig(), profile)
 )
@@ -15172,7 +15177,10 @@ async function handleHermesApiRequest(request) {
 
 // Every request the launched-profile host does not answer itself.
 async function forwardHermesApiRequest(request, registryConnectionId) {
-  requireTransferRoute(request?.expectedTransferUrl ?? request?.expectedTransferSource, registryConnectionId)
+  requireTransferRoute(request?.expectedTransferUrl, registryConnectionId)
+  if (!registryConnectionId) {
+    checkRouteTransferSource(request?.expectedTransferSource, remoteRouteFor(request?.profile))
+  }
   if (registryConnectionId) {
     if (isAllProfilesSessionListRequest(request?.method, request?.path)) {
       const aggregate = await interceptSessionRequestForRemote(request, registryConnectionId)

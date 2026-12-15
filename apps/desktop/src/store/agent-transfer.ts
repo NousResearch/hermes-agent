@@ -177,9 +177,15 @@ async function validateDestination(target: TransferEndpoint, expected: string) {
   }
 }
 
-async function validateSource(id: string, expected?: SourceDial) {
-  const current = await savedSource(id)
-  if (expected && current.identity !== expected.identity) {
+// With no saved connection, main resolves the profile's route itself, and checks it again at dispatch.
+async function routedSource(profile?: null | string): Promise<SourceDial | undefined> {
+  const identity = await window.hermesDesktop?.transferSource?.(profile ?? null)
+  return identity === undefined ? undefined : { identity }
+}
+
+async function validateSource(id: null | string, profile: null | string | undefined, expected?: SourceDial) {
+  const current = id ? await savedSource(id) : await routedSource(profile)
+  if (expected && current?.identity !== expected.identity) {
     throw new TransferSourceChanged()
   }
   return current
@@ -200,7 +206,7 @@ function boundRequest(operation: Operation, target: TransferEndpoint): TransferR
     if (owner === target) {
       await validateDestination(target, destination)
     } else if (operation.sourceDial && operation.owner.connectionId) {
-      await validateSource(operation.owner.connectionId, operation.sourceDial)
+      await validateSource(operation.owner.connectionId, operation.owner.profile, operation.sourceDial)
     }
     operation.controller.signal.throwIfAborted()
     const source = currentAttempt(operation.controller)![1].source
@@ -238,8 +244,8 @@ async function run(flow: Flow, previous?: TransferStatus) {
 
   try {
     const id = flow.owner.connectionId
-    if (id && id !== 'local') {
-      const current = await validateSource(id, flow.sourceDial)
+    if (id !== 'local') {
+      const current = await validateSource(id, flow.owner.profile, flow.sourceDial)
       controller.signal.throwIfAborted()
       operation = { ...operation, sourceDial: current }
       publish(operation, operation.status)

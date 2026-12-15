@@ -6,7 +6,12 @@ import { $agentTransfers, $busyTransferTargets, checkRestore, pauseRestore, retr
 
 import { unwrapCloudSignInIpc } from '../../../shared/src/cloud-signin-ipc'
 import { withCloudSignInSentinel } from '../../electron/cloud-auth-errors'
-import { checkTransferDestination, checkTransferSource } from '../../electron/transfer-destination'
+import {
+  checkRouteTransferSource,
+  checkTransferDestination,
+  checkTransferSource,
+  routeTransferSource
+} from '../../electron/transfer-destination'
 
 import {
   base64Bytes,
@@ -332,6 +337,46 @@ it.each(['unchanged', 'host edited at chunk dispatch'])('pins a confirmed SSH so
     startTransfer(source, agent)
     await vi.runAllTimersAsync()
     expect(read).not.toContain('two.example')
+    expect(current().status.kind).toBe(mode === 'unchanged' ? 'done' : 'failed')
+    expect(backend.calls.some(({ req }) => req.path === '/api/ops/transfer/restore')).toBe(mode === 'unchanged')
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    $agentTransfers.set({})
+    vi.mocked(transferRequest).mockReset()
+  }
+})
+
+// A profile-specific remote with no saved connection: main resolves its route, so the pin is that route.
+it.each(['unchanged', 'remote edited at chunk dispatch'])('pins a source without a saved connection at dispatch: %s', async mode => {
+  const route = { kind: 'remote', url: 'https://one.example' }
+  const destination = savedGateway()
+  vi.stubGlobal('window', {
+    hermesDesktop: {
+      connections: { list: async () => ({ connections: [destination] }) },
+      transferSource: async () => routeTransferSource(route)
+    }
+  })
+  const current = () => $agentTransfers.get()[transferKey(SOURCE)]
+  const backend = fakeBackends(new Uint8Array(2))
+  const read: string[] = []
+  const dispatch = withCloudSignInSentinel(async (owner: TransferEndpoint, req: HermesApiRequest) => {
+    if (owner !== SOURCE && owner.connectionId !== null) {
+      return backend.request(owner, req)
+    }
+    if (mode !== 'unchanged' && req.path.includes('/backup/chunk')) {
+      route.url = 'https://two.example'
+    }
+    checkRouteTransferSource(req.expectedTransferSource, route)
+    read.push(route.url)
+    return backend.request(SOURCE, req)
+  })
+  vi.mocked(transferRequest).mockImplementation((owner, req) => dispatch(owner, req).then(unwrapCloudSignInIpc))
+  vi.useFakeTimers()
+  try {
+    startTransfer(SOURCE, agent)
+    await vi.runAllTimersAsync()
+    expect(read).not.toContain('https://two.example')
     expect(current().status.kind).toBe(mode === 'unchanged' ? 'done' : 'failed')
     expect(backend.calls.some(({ req }) => req.path === '/api/ops/transfer/restore')).toBe(mode === 'unchanged')
   } finally {

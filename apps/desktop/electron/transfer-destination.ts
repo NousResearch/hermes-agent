@@ -46,3 +46,23 @@ export function checkTransferSource(expected: string | undefined, row?: SshSourc
     throw new TransferDestinationMismatch()
   }
 }
+
+interface ResolvedSourceRoute {
+  kind: string
+  ssh?: Omit<SshSourceRow, 'kind'>
+  url?: string
+}
+
+// A source with no saved connection is whatever its profile resolves to now; null is this computer.
+export function routeTransferSource(route: null | ResolvedSourceRoute) {
+  if (!route) {
+    return 'local'
+  }
+  return route.kind === 'ssh' ? sshTransferSource({ ...route.ssh, kind: 'ssh' }) : transferDestination(route.url)
+}
+
+export function checkRouteTransferSource(expected: string | undefined, route: null | ResolvedSourceRoute) {
+  if (expected !== undefined && routeTransferSource(route) !== expected) {
+    throw new TransferDestinationMismatch()
+  }
+}

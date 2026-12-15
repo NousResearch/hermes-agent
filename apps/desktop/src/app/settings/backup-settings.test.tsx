@@ -222,7 +222,8 @@ describe('Transfer to Hermes Cloud', () => {
     runTransfer(source, AGENT)
     runTransfer(other, AGENT)
     runTransfer(other, { ...AGENT, id: 'reassigned', dashboardUrl: 'https://AGENT-1.cloud.example///' })
-    expect(mocks.connectCloudAgent).toHaveBeenCalledOnce()
+    // The source's route is read first; the other two were refused before that, synchronously.
+    await waitFor(() => expect(mocks.connectCloudAgent).toHaveBeenCalledOnce())
     runTransfer(other, { ...AGENT, id: 'two', dashboardUrl: 'https://two.cloud.example' })
     await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledOnce())
     connecting.resolve('cloud-conn')

@@ -536,20 +536,18 @@ def session_handoff(session_id: str, profile: Optional[str]) -> dict:
     serving the Webapp (its ``webapp-handoff`` verb): ``{available: True, url, expires_in_seconds}``.
     The link opens the chat only through the Webapp's own sign-in. Else ``{available: False,
     reason}``: ``off`` (no Webapp), ``local_only`` (served to this computer only) or
-    ``unavailable`` (the gateway serves no Webapp now, or is older than this verb)."""
+    ``unavailable`` (the gateway serves no Webapp now, or is older than this verb).
+
+    The running listener decides (``gateway run --listen`` serves a Webapp the saved config leaves
+    off); the config only tells ``off`` from ``unavailable`` when no gateway answers."""
     from gateway.webapp_listener import webapp_settings
     from hermes_cli.webapp_launcher import GatewayUnreachable, _control
 
     home = gateway_home()
-    mode = _mode(webapp_settings(home))
-    if mode is None:
-        return {"available": False, "reason": "off"}
-    if mode == "local":
-        return {"available": False, "reason": "local_only"}
     try:
         response = _control(home, "webapp-handoff", {"session_id": session_id, "profile": profile})
     except GatewayUnreachable:
-        return {"available": False, "reason": "unavailable"}
+        return {"available": False, "reason": "unavailable" if webapp_settings(home).enabled else "off"}
     if not response.get("ok"):
         return {"available": False, "reason": "unavailable", "detail": str(response.get("error") or "")}
     return dict(response["result"])

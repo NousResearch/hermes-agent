@@ -515,6 +515,19 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
         return sign_in_address(home, getattr(web.app.state, "bound_host", ""), urlsplit(status["url"]).port,
                                resolve_public_url(web.app.state))
 
+    def handoff_origin(status, web):
+        """Where another device opens this Webapp: :func:`sign_in_origin`, else on a bind to every
+        interface with a password provider this machine's LAN address (password sign-in returns to
+        no registered callback, so any address the phone reaches works), else the listener's own URL."""
+        address = sign_in_origin(status, web)[0]
+        if address is None and _is_wildcard(getattr(web.app.state, "bound_host", "")):
+            from hermes_cli.dashboard_auth import list_session_providers
+            from hermes_cli.webapp_access import lan_address
+            lan = lan_address()
+            if lan and any(getattr(p, "supports_password", False) for p in list_session_providers()):
+                address = bind_origin(lan, urlsplit(status["url"]).port)
+        return address or status["url"]
+
     def webapp_handoff(params, _peer):
         """A short-lived link that opens one chat on this Webapp from another device, through its
         normal sign-in (``web_routers.webapp.mint_session_handoff``). A Webapp without the sign-in
@@ -527,10 +540,17 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
             raise ValueError("session_id must name a chat")
         if profile is not None and not (isinstance(profile, str) and PROFILE_ID_RE.match(profile)):
             raise ValueError("profile must be a profile name")
-        status, web = serving()
+        if runner.webapp_status["state"] == "off":
+            return {"available": False, "reason": "off"}
+        try:
+            status, web = serving()
+        except RuntimeError as exc:
+            return {"available": False, "reason": "unavailable", "detail": str(exc)}
+        if missing := _bundle_missing(web):  # sign-in would end on a 404 (as webapp-launch refuses)
+            return {"available": False, "reason": "unavailable", "detail": f"The Webapp is unavailable: {missing}"}
         if private_launch(web.app.state):
             return {"available": False, "reason": "local_only"}
-        address = sign_in_origin(status, web)[0] or status["url"]
+        address = handoff_origin(status, web)
         if _is_loopback(urlsplit(address).hostname or ""):
             return {"available": False, "reason": "local_only"}
         handle = mint_session_handoff(web.app.state, session_id, profile)

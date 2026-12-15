@@ -23,19 +23,27 @@ gated = gated_sign_out.gated
 SESSION = "20261214_101500_ab12cd"
 
 
-def _verb(tmp_path, web, params):
-    """Ask the gateway serving *web* for ``webapp-handoff`` over its control socket."""
+def _ask(tmp_path, web, url=WEBAPP):
+    """A gateway serving *web* at *url*, asked over its control socket: ``ask(verb, params)``."""
     from gateway.control_socket import GatewayControlServer
     from gateway.webapp_listener import register_control_verbs
 
     home = tmp_path / ".hermes"
     runner = SimpleNamespace(
         session_control_server=GatewayControlServer(home),
-        webapp_status={"state": "serving", "url": WEBAPP, "reason": None},
+        webapp_status={"state": "serving", "url": url, "reason": None},
         session_api=SimpleNamespace(app=SimpleNamespace(web=web)))
     register_control_verbs(runner, home)
-    raw = json.dumps({"protocol": 1, "verb": "webapp-handoff", "id": 1, "params": params}).encode()
-    return json.loads(runner.session_control_server.handle_request_line(raw, "same-user"))
+
+    def ask(verb, params=None):
+        raw = json.dumps({"protocol": 1, "verb": verb, "id": 1, "params": params or {}}).encode()
+        return json.loads(runner.session_control_server.handle_request_line(raw, "same-user"))
+    return ask
+
+
+def _verb(tmp_path, web, params, url=WEBAPP):
+    """Ask the gateway serving *web* for ``webapp-handoff`` over its control socket."""
+    return _ask(tmp_path, web, url)("webapp-handoff", params)
 
 
 def test_a_handoff_link_opens_the_chat_only_after_sign_in_and_only_until_it_expires(
@@ -79,11 +87,11 @@ def test_a_handoff_link_opens_the_chat_only_after_sign_in_and_only_until_it_expi
 
 @pytest.mark.parametrize(("webapp", "reason"), [
     ({"enabled": False}, "off"),
-    ({"enabled": True}, "local_only"),
+    ({"enabled": True}, "unavailable"),
 ])
-def test_desktop_is_told_why_a_chat_cannot_be_opened_elsewhere(monkeypatch, webapp, reason):
-    """The pane's request: with the Webapp off, or served to this computer only, Desktop gets the
-    reason it explains, read from the config, without asking a gateway."""
+def test_with_no_gateway_answering_desktop_is_told_why(monkeypatch, webapp, reason):
+    """The pane's request when no gateway answers: the saved config only tells "off" from "not
+    serving right now"."""
     from hermes_cli.config import load_config, save_config
     from tests.hermes_cli.native_gateway_client import native_desktop_client
 
@@ -93,6 +101,88 @@ def test_desktop_is_told_why_a_chat_cannot_be_opened_elsewhere(monkeypatch, weba
     answer = client.post("/api/webapp-access/handoff", json={"session_id": SESSION})
     assert answer.status_code == 200, answer.text
     assert answer.json() == {"available": False, "reason": reason}
+
+
+def test_the_running_webapp_decides_even_when_the_saved_config_says_off(gated, tmp_path, monkeypatch):
+    """``gateway run --listen`` serves the Webapp with ``webapp.enabled: false`` saved: the running
+    listener, not the config, decides whether there is a link."""
+    from hermes_cli import webapp_access, webapp_launcher
+    from hermes_cli.config import load_config, save_config
+
+    save_config({**load_config(), "webapp": {"enabled": False, "host": "127.0.0.1"}})
+    ask = _ask(tmp_path, gated.server)
+    monkeypatch.setattr(webapp_launcher, "_control", lambda _home, verb, params=None: ask(verb, params))
+
+    answer = webapp_access.session_handoff(SESSION, None)
+    assert answer["available"] is True, answer
+    assert answer["url"].startswith(f"{WEBAPP}/webapp/continue/")
+
+
+def test_a_password_webapp_on_every_interface_links_to_this_machines_lan_address(gated, tmp_path, monkeypatch):
+    """Bound to 0.0.0.0 with no Nous registration, password sign-in needs no callback address: the
+    link names this machine's LAN address, which a phone reaches, not the loopback one."""
+    from hermes_cli import webapp_access
+
+    monkeypatch.setattr(gated.server.app.state, "bound_host", "0.0.0.0")
+    monkeypatch.setattr(webapp_access, "lan_address", lambda: "192.0.2.20")
+
+    answer = _verb(tmp_path, gated.server, {"session_id": SESSION}, url="http://127.0.0.1:9120")
+    assert answer["ok"], answer
+    assert answer["result"]["available"] is True
+    assert answer["result"]["url"].startswith("http://192.0.2.20:9120/webapp/continue/")
+
+
+def test_an_oauth_only_webapp_on_every_interface_without_a_registration_stays_local(gated, tmp_path, monkeypatch):
+    """OAuth sign-in returns only to the address it was set up for: with no LAN registration, a LAN
+    address would send the phone through a sign-in that cannot finish."""
+    from hermes_cli import webapp_access
+    from hermes_cli.dashboard_auth import clear_providers, register_provider
+    from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
+
+    clear_providers()
+    register_provider(StubAuthProvider())
+    monkeypatch.setattr(gated.server.app.state, "bound_host", "0.0.0.0")
+    monkeypatch.setattr(webapp_access, "lan_address", lambda: "192.0.2.20")
+
+    answer = _verb(tmp_path, gated.server, {"session_id": SESSION}, url="http://127.0.0.1:9120")
+    assert answer["result"] == {"available": False, "reason": "local_only"}
+
+
+def test_no_link_while_the_webapp_bundle_is_missing(gated, tmp_path, monkeypatch):
+    """A listener still marked serving without its built page would send the phone through sign-in
+    to a 404: Desktop is told the Webapp is unavailable instead, as ``webapp-launch`` refuses."""
+    empty = tmp_path / "no-bundle"
+    empty.mkdir()
+    monkeypatch.setattr(gated.server.app.state, "web_dist", empty, raising=False)
+    minted = dict(getattr(gated.server.app.state, "webapp_handoffs", {}))
+
+    answer = _verb(tmp_path, gated.server, {"session_id": SESSION})
+    assert answer["ok"], answer
+    assert answer["result"]["available"] is False and answer["result"]["reason"] == "unavailable"
+    assert getattr(gated.server.app.state, "webapp_handoffs", {}) == minted  # no link minted
+
+
+def test_signing_out_ends_every_handoff_link_even_after_signing_in_again(gated, tmp_path):
+    from tests.hermes_cli.test_webapp_gated_sign_out import _sign_in_with_password
+
+    ask = _ask(tmp_path, gated.server)
+    paths = []
+    for _ in range(2):
+        answer = ask("webapp-handoff", {"session_id": SESSION})
+        assert answer["ok"], answer
+        paths.append(answer["result"]["url"].removeprefix(WEBAPP))
+
+    browser = gated.browser()
+    _sign_in_with_password(browser)
+    assert browser.get(paths[0], follow_redirects=False).status_code == 303
+
+    assert ask("webapp-sign-out")["ok"]
+    # Signed in again, so the gate lets the browser through and the link itself is what refuses.
+    _sign_in_with_password(browser)
+    for path in paths:
+        old = browser.get(path, follow_redirects=False)
+        assert old.status_code == 410
+        assert "location" not in old.headers and SESSION not in old.text
 
 
 def test_a_webapp_other_devices_cannot_reach_gets_the_reason_instead_of_a_link(tmp_path, monkeypatch):

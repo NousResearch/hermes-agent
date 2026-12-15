@@ -3,7 +3,6 @@ import {
   type ComponentProps,
   type Dispatch,
   type DragEvent,
-  Fragment,
   type PointerEvent,
   type ReactNode,
   type RefObject,
@@ -878,36 +877,30 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
             return null
           }
 
-          // One device: its agents ARE the list, so no device row stands between them and the
-          // section heading. The wrapper stays a plain flex column so cards keep the same inset.
-          if (singleDevice) {
-            return (
-              <Fragment key={JSON.stringify(['gateway', machineKey])}>
-                {renderMachineContent(connectionId, machineKey, group, total, true)}
-              </Fragment>
-            )
-          }
-
           const gatewayId = JSON.stringify(['gateway', machineKey])
           const legacyLocalId = machineKey === 'local' ? JSON.stringify(['gateway', null]) : null
           const expandedOpen = props.expanded[gatewayId] ?? (legacyLocalId ? props.expanded[legacyLocalId] : undefined)
-          const open = Boolean(query) || (expandedOpen ?? true)
+          // A lone device's agents ARE the list: keep the SAME keyed wrapper and disclosure mounted
+          // across a 1 ↔ 2 machine flip, only dropping the row that would fold it. Adding a saved
+          // remote must not remount the agent cards (an unfinished project rename would be wiped).
+          const open = singleDevice || Boolean(query) || (expandedOpen ?? true)
           const machine = props.newAgent.find(offer => machineOrderKey(offer.connectionId) === machineKey)!
           const machineIndex = machineKeys.indexOf(machineKey)
-          const machineDragging = dragMachine === machineKey
-          const machineDropHover = dragOverMachine === machineKey && !machineDragging
+          // A lone device has no row to grab or fold, so drag state belongs to a fleet only.
+          const machineDragging = !singleDevice && dragMachine === machineKey
+          const machineDropHover = !singleDevice && dragOverMachine === machineKey && !machineDragging
 
           return (
             <div
               className={cn(DROP_TARGET, machineDragging && DRAGGING)}
               data-drop-hover={machineDropHover ? 'true' : undefined}
               data-open={open}
-              data-slot="gateway-group"
-              draggable={armedMachine === machineKey}
-              key={JSON.stringify(['gateway', machineKey])}
+              data-slot={singleDevice ? undefined : 'gateway-group'}
+              draggable={!singleDevice && armedMachine === machineKey}
+              key={gatewayId}
               onDragEnd={() => {
                 const origin = machineDragOrigin.current
-                const foldsRow = !query && Boolean(origin?.dragging && origin.travelled <= MACHINE_CLICK_SLOP)
+                const foldsRow = !singleDevice && !query && Boolean(origin?.dragging && origin.travelled <= MACHINE_CLICK_SLOP)
 
                 machineDragOrigin.current = null
                 setArmedMachine(null)
@@ -1009,16 +1002,18 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                 setArmedMachine(current => (current === machineKey ? null : current))
               }}
             >
-              <SimplifiedGatewayHeader
-                agentCount={listedAgentCounts.get(machineKey) ?? 0}
-                machine={machine}
-                moveDownDisabled={machineIndex >= machineKeys.length - 1}
-                moveUpDisabled={machineIndex <= 0}
-                onMove={machineKeys.length > 1 ? delta => moveMachine(machineKey, delta) : undefined}
-                onNewAgent={props.onNewAgent}
-                onToggle={query ? undefined : () => props.onToggle(gatewayId, open)}
-                open={open}
-              />
+              {!singleDevice && (
+                <SimplifiedGatewayHeader
+                  agentCount={listedAgentCounts.get(machineKey) ?? 0}
+                  machine={machine}
+                  moveDownDisabled={machineIndex >= machineKeys.length - 1}
+                  moveUpDisabled={machineIndex <= 0}
+                  onMove={machineKeys.length > 1 ? delta => moveMachine(machineKey, delta) : undefined}
+                  onNewAgent={props.onNewAgent}
+                  onToggle={query ? undefined : () => props.onToggle(gatewayId, open)}
+                  open={open}
+                />
+              )}
               <PortalDisclosure
                 className="portal-machine-agents-clip"
                 open={open}

@@ -93,7 +93,8 @@ function groupsTree(
   query = '',
   sessionsByAgent: Map<string, SessionInfo[]> = new Map(),
   owner: null | string = 'studio',
-  filtering = false
+  filtering = false,
+  renderSessions: Parameters<typeof PortalAgentGroups>[0]['renderSessions'] = () => null
 ) {
   return (
     <MemoryRouter>
@@ -111,7 +112,7 @@ function groupsTree(
             onToggle={onToggle}
             pending={null}
             query={query}
-            renderSessions={() => null}
+            renderSessions={renderSessions}
             scrollRef={{ current: null }}
           />
         </RootTooltipProvider>
@@ -1264,6 +1265,55 @@ it('keeps device rows when more than one machine is registered', () => {
   expect(screen.getByRole('group', { name: 'Lab box' })).toBeTruthy()
   expect(globalThis.document.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(2)
   expect(screen.getAllByRole('button', { name: en.shell.gatewayMenu.collapseAgentsFor('Studio') }).length).toBeGreaterThan(0)
+})
+
+it('HADESK-501: adding a saved device keeps an unfinished project rename alive', () => {
+  // The lone-device list renders the agent cards directly. Adding a second machine brings the
+  // device rows back; the cards must stay the same DOM subtree instead of remounting (which would
+  // throw away the draft a user is typing into a project's inline rename).
+  $fleetRoster.set(null)
+  $connectionsRegistry.set(null)
+  profile.$profiles.set([{ name: 'default' }] as never)
+
+  function DraftProject() {
+    const [name, setName] = useState('')
+
+    return (
+      <input
+        aria-label="Project name"
+        className="portal-session-row"
+        onChange={event => setName(event.target.value)}
+        value={name}
+      />
+    )
+  }
+
+  const single = agent('studio', 'default', 'This device')
+  const remote = agent('lab', 'ops', 'Lab box')
+  const view = render(
+    groupsTree([single], {}, () => {}, '', new Map(), 'studio', false, () => <DraftProject />)
+  )
+  const draft = screen.getByRole('textbox', { name: 'Project name' })
+
+  fireEvent.change(draft, { target: { value: 'Draft name' } })
+  expect(view.container.querySelector('[data-slot="gateway-heading"]')).toBeNull()
+
+  // A saved remote joins the fleet: the device rows appear, the draft must not.
+  act(() => {
+    $fleetRoster.set({
+      agents: [installed('studio', 'default'), installed('lab', 'ops')],
+      sources: [source('studio'), source('lab')]
+    } as never)
+  })
+  view.rerender(groupsTree([single, remote], {}, () => {}, '', new Map(), 'studio', false, () => <DraftProject />))
+
+  expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(2)
+  const drafts = screen.getAllByRole('textbox', { name: 'Project name' })
+  expect(drafts).toHaveLength(2)
+  // Same input node, same typed draft — the first agent's card was not unmounted.
+  expect(drafts[0]).toBe(draft)
+  expect(draft.isConnected).toBe(true)
+  expect((draft as HTMLInputElement).value).toBe('Draft name')
 })
 
 it('HADESK-436: reopening a machine keeps each agent open or closed and its selected chat intact', () => {

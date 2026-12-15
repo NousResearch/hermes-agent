@@ -13,6 +13,7 @@ pub mod store;
 
 pub use models::{
     CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, SearchHit,
+    SessionStop,
 };
 pub use schema::SCHEMA_VERSION;
 pub use store::StateStore;
@@ -340,6 +341,192 @@ mod tests {
         assert_eq!(retained, 1);
     }
 
+    fn seed_v3_database(database: &std::path::Path) {
+        let connection = test_result(Connection::open(database));
+        test_result(connection.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version(version) VALUES (1), (2), (3);
+             CREATE TABLE sessions (
+                 id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 platform TEXT NOT NULL,
+                 provider TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 cwd TEXT NOT NULL,
+                 parent_session_id TEXT NULL,
+                 input_tokens INTEGER NOT NULL DEFAULT 0,
+                 output_tokens INTEGER NOT NULL DEFAULT 0,
+                 cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                 cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                 reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                 message_count INTEGER NOT NULL DEFAULT 0,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             CREATE INDEX idx_sessions_updated_at ON sessions(updated_at DESC, id DESC);
+             CREATE TABLE messages (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 seq INTEGER NOT NULL,
+                 role TEXT NOT NULL,
+                 content TEXT NOT NULL,
+                 reasoning TEXT NULL,
+                 tool_calls_json TEXT NULL,
+                 tool_call_id TEXT NULL,
+                 tool_name TEXT NULL,
+                 created_at TEXT NOT NULL
+             );
+             CREATE VIRTUAL TABLE messages_fts USING fts5(
+                 session_id UNINDEXED,
+                 content,
+                 tokenize='porter unicode61'
+             );
+             CREATE TABLE session_compressions (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 before_count INTEGER NOT NULL,
+                 after_count INTEGER NOT NULL,
+                 summary_note TEXT NOT NULL,
+                 created_at TEXT NOT NULL
+             );
+             CREATE TABLE memories (
+                 id TEXT PRIMARY KEY,
+                 scope TEXT NOT NULL,
+                 key TEXT NOT NULL,
+                 content TEXT NOT NULL,
+                 tags_json TEXT NOT NULL,
+                 updated_at TEXT NOT NULL,
+                 UNIQUE(scope, key)
+             );
+             CREATE TABLE cron_jobs (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 schedule TEXT NOT NULL,
+                 prompt TEXT NOT NULL,
+                 platform TEXT NOT NULL,
+                 target TEXT NULL,
+                 enabled INTEGER NOT NULL DEFAULT 1,
+                 next_run_at TEXT NULL,
+                 last_run_at TEXT NULL,
+                 last_status TEXT NULL,
+                 created_at TEXT NOT NULL,
+                 schedule_generation INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE cron_runs (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 job_id TEXT NOT NULL REFERENCES cron_jobs(id) ON DELETE CASCADE,
+                 started_at TEXT NOT NULL,
+                 finished_at TEXT NULL,
+                 status TEXT NOT NULL,
+                 summary TEXT NOT NULL
+             );
+             INSERT INTO sessions(
+                 id, title, platform, provider, model, cwd, created_at, updated_at
+             ) VALUES
+                 ('v3-migrated', 'Migrated v3', 'cli', 'openai', 'gpt-test', '/workspace', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                 ('v3-kept', 'Kept v3', 'cli', 'openai', 'gpt-test', '/workspace', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z');
+             INSERT INTO cron_jobs(
+                 id, name, schedule, prompt, platform, enabled, created_at, schedule_generation
+             ) VALUES (
+                 'v3-cron', 'v3 job', '*/5 * * * *', 'check', 'cli', 1, '2026-01-01T00:00:00Z', 7
+             );",
+        ));
+        let pre_stops_table: i64 = test_result(connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_stops'",
+            [],
+            |row| row.get(0),
+        ));
+        assert_eq!(pre_stops_table, 0);
+    }
+
+    #[test]
+    fn schema_v3_upgrades_to_v4_and_cascades_session_stops_on_delete() {
+        let directory = test_result(tempdir());
+        let database = directory.path().join("v3-upgrade.db");
+        seed_v3_database(&database);
+
+        let store = test_result(StateStore::open(&database));
+        let migrated_id = SessionId("v3-migrated".to_owned());
+        let kept_id = SessionId("v3-kept".to_owned());
+        let migrated = test_result(store.get_session(&migrated_id));
+        assert_eq!(
+            migrated.as_ref().map(|session| session.title.as_str()),
+            Some("Migrated v3")
+        );
+        let kept = test_result(store.get_session(&kept_id));
+        assert_eq!(
+            kept.as_ref().map(|session| session.title.as_str()),
+            Some("Kept v3")
+        );
+        let cron_job = test_result(store.get_cron_job("v3-cron"));
+        assert_eq!(
+            cron_job.as_ref().map(|job| job.name.as_str()),
+            Some("v3 job")
+        );
+        drop(store);
+
+        let connection = test_result(Connection::open(&database));
+        let version: i64 = test_result(connection.query_row(
+            "SELECT MAX(version) FROM schema_version",
+            [],
+            |row| row.get(0),
+        ));
+        let stops_table: i64 = test_result(connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_stops'",
+            [],
+            |row| row.get(0),
+        ));
+        let generation: i64 = test_result(connection.query_row(
+            "SELECT schedule_generation FROM cron_jobs WHERE id = 'v3-cron'",
+            [],
+            |row| row.get(0),
+        ));
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(stops_table, 1);
+        assert_eq!(generation, 7);
+        drop(connection);
+
+        // Reopen a second time to verify v4 migration idempotency.
+        let store = test_result(StateStore::open(&database));
+        let connection = test_result(Connection::open(&database));
+        let version_rows: i64 =
+            test_result(
+                connection.query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0)),
+            );
+        assert_eq!(version_rows, SCHEMA_VERSION);
+        drop(connection);
+
+        // Exercise stop/query/clear on the migrated session.
+        let stop = test_result(store.stop_session(&migrated_id, "migrated-stop"));
+        assert_eq!(stop.reason, "migrated-stop");
+        assert_eq!(test_result(store.session_stop(&migrated_id)), Some(stop));
+        assert!(test_result(store.clear_session_stop(&migrated_id)));
+        assert!(test_result(store.session_stop(&migrated_id)).is_none());
+
+        // Verify delete_session removes the corresponding session_stops row via ON DELETE CASCADE.
+        let _ = test_result(store.stop_session(&migrated_id, "stop-before-delete"));
+        let kept_stop = test_result(store.stop_session(&kept_id, "kept-stop"));
+        assert!(test_result(store.delete_session(&migrated_id)));
+        assert!(test_result(store.session_stop(&migrated_id)).is_none());
+        assert_eq!(test_result(store.session_stop(&kept_id)), Some(kept_stop));
+        drop(store);
+
+        let connection = test_result(Connection::open(&database));
+        let remaining_migrated_stops: i64 = test_result(connection.query_row(
+            "SELECT COUNT(*) FROM session_stops WHERE session_id = 'v3-migrated'",
+            [],
+            |row| row.get(0),
+        ));
+        let remaining_kept_stops: i64 = test_result(connection.query_row(
+            "SELECT COUNT(*) FROM session_stops WHERE session_id = 'v3-kept'",
+            [],
+            |row| row.get(0),
+        ));
+        assert_eq!(remaining_migrated_stops, 0);
+        assert_eq!(remaining_kept_stops, 1);
+    }
+
     #[test]
     fn large_profiles_use_indexed_recent_pages_without_losing_old_writes() {
         const SESSION_COUNT: i64 = 10_001;
@@ -432,6 +619,45 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["child-a", "child-b"]
         );
+    }
+
+    #[test]
+    fn session_stop_is_durable_first_write_wins_and_scoped() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("stops.db");
+        let parent = test_session("stopped-parent");
+        let sibling = test_session("independent-parent");
+        let store = StateStore::open(&database).unwrap();
+        store.create_session(&parent).unwrap();
+        store.create_session(&sibling).unwrap();
+
+        let first = store.stop_session(&parent.id, " stop-command ").unwrap();
+        let original_updated_at = store.get_session(&parent.id).unwrap().unwrap().updated_at;
+        let repeated = store
+            .stop_session(&parent.id, "later-close-with-retries-enabled")
+            .unwrap();
+        assert_eq!(repeated, first);
+        assert_eq!(first.reason, "stop-command");
+        assert_eq!(
+            store.get_session(&parent.id).unwrap().unwrap().updated_at,
+            original_updated_at
+        );
+        assert!(store.session_stop(&sibling.id).unwrap().is_none());
+        assert!(store.stop_session(&sibling.id, "  ").is_err());
+        assert!(store.stop_session(&parent.id, "").is_err());
+        assert!(
+            store
+                .stop_session(&SessionId("missing".to_owned()), "stop")
+                .is_err()
+        );
+        drop(store);
+
+        let store = StateStore::open(&database).unwrap();
+        assert_eq!(store.session_stop(&parent.id).unwrap(), Some(first));
+        assert!(store.clear_session_stop(&parent.id).unwrap());
+        assert!(!store.clear_session_stop(&parent.id).unwrap());
+        assert!(store.session_stop(&parent.id).unwrap().is_none());
+        assert!(store.session_stop(&sibling.id).unwrap().is_none());
     }
 
     #[test]

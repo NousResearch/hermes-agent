@@ -17,7 +17,8 @@ use crate::adapters::{
     TELEGRAM_PLATFORM, TelegramAdapter, TelegramIncomingMessage, TelegramUpdate,
 };
 use crate::server::{
-    GatewayAgent, GatewayApprovalBroker, TurnControls, run_controlled_turn_with_broker,
+    GatewayAgent, GatewayApprovalBroker, TurnControls, cancel_session,
+    run_controlled_turn_with_broker,
 };
 
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
@@ -378,6 +379,9 @@ impl TelegramPoller {
                     return self.adapter.send_chunked(chat_id, HELP_TEXT).await;
                 }
                 "status" if argument.is_empty() => return self.send_status(&session_id).await,
+                "stop" if argument.is_empty() => {
+                    return self.stop_session_turn(&session_id, chat_id).await;
+                }
                 "new" if argument.is_empty() => return self.reset_session(&session_id).await,
                 "approve" | "deny" if !argument.is_empty() => {
                     return self.resolve_approval(chat_id, operator, argument).await;
@@ -415,9 +419,25 @@ impl TelegramPoller {
             .await
     }
 
+    async fn stop_session_turn(&self, session_id: &SessionId, chat_id: &str) -> HermesResult<()> {
+        let stopped_result = cancel_session(&self.agent, &self.controls, session_id);
+        let denied = self.approval_broker.deny_for_session(session_id.as_str());
+        let stopped = stopped_result?;
+        self.adapter
+            .send_chunked(
+                chat_id,
+                if stopped || denied {
+                    "Active turn stopped."
+                } else {
+                    "No active turn is running."
+                },
+            )
+            .await
+    }
+
     async fn reset_session(&self, session_id: &SessionId) -> HermesResult<()> {
         let chat = session_chat_id(session_id)?;
-        self.controls.cancel(session_id);
+        cancel_session(&self.agent, &self.controls, session_id)?;
         let _ = self.approval_broker.deny_for_session(session_id.as_str());
         let chat_mutex = self.chat_lock(chat);
         let _guard = chat_mutex.lock().await;
@@ -531,7 +551,7 @@ impl TelegramPoller {
     }
 }
 
-const HELP_TEXT: &str = "Hermes operator commands:\n/start, /help — this help\n/status — readiness and session status\n/new — reset this chat's conversation\n/pair <code> — redeem a single-use pairing code\n/approve <id> — approve one pending tool action\n/deny <id> — deny one pending tool action\n\nSend any other text to run a Hermes turn.";
+const HELP_TEXT: &str = "Hermes operator commands:\n/start, /help — this help\n/status — readiness and session status\n/stop — stop the active turn\n/new — reset this chat's conversation\n/pair <code> — redeem a single-use pairing code\n/approve <id> — approve one pending tool action\n/deny <id> — deny one pending tool action\n\nSend any other text to run a Hermes turn.";
 
 fn command(text: &str) -> Option<(&str, &str)> {
     let trimmed = text.trim();
@@ -556,7 +576,7 @@ fn command(text: &str) -> Option<(&str, &str)> {
 fn is_operator_name(operator: &str) -> bool {
     matches!(
         operator,
-        "start" | "help" | "status" | "new" | "pair" | "approve" | "deny"
+        "start" | "help" | "status" | "stop" | "new" | "pair" | "approve" | "deny"
     )
 }
 
@@ -1180,6 +1200,158 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_runs_out_of_band_to_cancel_active_turn_in_poller_loop() {
+        let (release_first, _release_receiver) = watch::channel(false);
+        let agent = Arc::new(FifoAgent {
+            prompts: Arc::new(Mutex::new(Vec::new())),
+            release_first,
+        });
+        let prompts = Arc::clone(&agent.prompts);
+        let fixture = Fixture::with_agent("42", "", agent).await;
+        fixture.api.push_update(&update(40, 42, 7, "first"));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let poller = Arc::clone(&fixture.poller);
+        let run = tokio::spawn(async move { poller.run(shutdown_rx).await });
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while prompts.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Queue a follow-up turn and /stop together while "first" is still blocked.
+        // /stop must bypass the per-chat queue and interrupt "first" out-of-band.
+        fixture.api.updates.lock().unwrap().push_back(json!([
+            update(41, 42, 7, "second"),
+            update(42, 42, 7, "/stop")
+        ]));
+
+        wait_for_texts(&fixture.api, 3).await;
+        let texts = fixture.api.sent_texts();
+        assert!(texts.iter().any(|text| text == "Active turn stopped."));
+        assert!(texts.iter().any(|text| text == "second"));
+        assert!(!texts.iter().any(|text| text == "first"));
+        assert_eq!(*prompts.lock().unwrap(), vec!["first", "second"]);
+
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), run)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_denies_parked_turn_preserves_session_and_enforces_authorization() {
+        let broker = Arc::new(GatewayApprovalBroker::new());
+        let denied = Arc::new(AtomicBool::new(false));
+        let agent = Arc::new(ParkingApprovalAgent {
+            broker: Arc::clone(&broker),
+            denied: Arc::clone(&denied),
+        });
+        let fixture = Fixture::with_agent_and_broker("42", "7", agent, broker).await;
+        let session_id = SessionId("telegram-7".to_owned());
+        let now = chrono::Utc::now();
+        let session = hermes_core::SessionMetadata {
+            id: session_id.clone(),
+            title: "Telegram chat".to_owned(),
+            platform: TELEGRAM_PLATFORM.to_owned(),
+            provider: "mock".to_owned(),
+            model: "mock-model".to_owned(),
+            cwd: "/workspace".to_owned(),
+            parent_session_id: None,
+            usage: hermes_core::TokenUsage::default(),
+            message_count: 0,
+            created_at: now,
+            updated_at: now,
+        };
+        fixture.store.create_session(&session).unwrap();
+        fixture
+            .store
+            .append_message(&session_id, &hermes_core::Message::user("keep transcript"))
+            .unwrap();
+
+        let poller = Arc::clone(&fixture.poller);
+        let turn = tokio::spawn(async move {
+            poller
+                .process_update(&update(50, 42, 7, "needs approval"))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while fixture.broker.pending_count() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Unauthorized sender and disallowed chat cannot stop the active turn.
+        fixture
+            .poller
+            .process_update(&update(51, 99, 7, "/stop"))
+            .await
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&update(52, 42, 8, "/stop"))
+            .await
+            .unwrap();
+        assert_eq!(fixture.broker.pending_count(), 1);
+        assert_eq!(fixture.api.sent_texts().len(), 0);
+
+        // Unexpected arguments fail closed as an invalid operator command.
+        fixture
+            .poller
+            .process_update(&update(53, 42, 7, "/stop extra"))
+            .await
+            .unwrap();
+        assert_eq!(fixture.broker.pending_count(), 1);
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec!["Invalid operator command. Use /help for usage."]
+        );
+
+        // Authorized /stop cancels the parked turn and preserves the session.
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            fixture.poller.process_update(&update(54, 42, 7, "/stop")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), turn)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(denied.load(Ordering::SeqCst));
+        assert_eq!(fixture.broker.pending_count(), 0);
+        assert!(
+            fixture
+                .api
+                .sent_texts()
+                .iter()
+                .any(|text| text == "Active turn stopped.")
+        );
+        let messages = fixture.store.load_messages(&session_id).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "keep transcript");
+
+        // Stopping an idle chat reports that no active turn is running.
+        fixture
+            .poller
+            .process_update(&update(55, 42, 7, "/stop"))
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.api.sent_texts().last().map(String::as_str),
+            Some("No active turn is running.")
+        );
     }
 
     #[tokio::test]

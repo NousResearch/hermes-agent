@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::models::{
     CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, SearchHit,
+    SessionStop,
 };
 use crate::schema;
 
@@ -254,6 +255,79 @@ impl StateStore {
             .query_map(params![parent.as_str()], session_from_row)
             .storage()?;
         rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// Commit a first-write-wins stop marker for one existing parent session.
+    ///
+    /// The insert and read share one immediate transaction. Repeated stops keep
+    /// the original reason and timestamp, and this method never changes the
+    /// session's transcript revision (`updated_at`).
+    pub fn stop_session(&self, id: &SessionId, reason: &str) -> HermesResult<SessionStop> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(HermesError::Validation(
+                "session stop reason must not be empty".to_owned(),
+            ));
+        }
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .storage()?;
+        if !exists {
+            return Err(HermesError::NotFound(format!("session {id}")));
+        }
+        transaction
+            .execute(
+                "INSERT INTO session_stops (session_id, reason, stopped_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(session_id) DO NOTHING",
+                params![id.as_str(), reason, encode_time(Utc::now())],
+            )
+            .storage()?;
+        let stop = transaction
+            .query_row(
+                "SELECT session_id, reason, stopped_at FROM session_stops WHERE session_id = ?1",
+                params![id.as_str()],
+                session_stop_from_row,
+            )
+            .storage()?;
+        transaction.commit().storage()?;
+        Ok(stop)
+    }
+
+    /// Read the durable stop marker for a session, if one is present.
+    pub fn session_stop(&self, id: &SessionId) -> HermesResult<Option<SessionStop>> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT session_id, reason, stopped_at FROM session_stops WHERE session_id = ?1",
+                params![id.as_str()],
+                session_stop_from_row,
+            )
+            .optional()
+            .storage()
+    }
+
+    /// Clear a stop only when an explicit new turn is admitted.
+    ///
+    /// Returns whether a marker was removed. Existing delegation cancellation
+    /// tokens are independent of this admission reset and remain cancelled.
+    pub fn clear_session_stop(&self, id: &SessionId) -> HermesResult<bool> {
+        let connection = self.lock()?;
+        let changed = connection
+            .execute(
+                "DELETE FROM session_stops WHERE session_id = ?1",
+                params![id.as_str()],
+            )
+            .storage()?;
+        Ok(changed > 0)
     }
 
     /// Rename a session, returning `false` when no matching session exists.
@@ -1007,6 +1081,14 @@ impl StateStore {
             HermesError::Storage("state database connection mutex is poisoned".to_owned())
         })
     }
+}
+
+fn session_stop_from_row(row: &Row<'_>) -> rusqlite::Result<SessionStop> {
+    Ok(SessionStop {
+        session_id: SessionId(row.get(0)?),
+        reason: row.get(1)?,
+        stopped_at: column_time(row, 2)?,
+    })
 }
 
 fn session_from_row(row: &Row<'_>) -> rusqlite::Result<SessionMetadata> {

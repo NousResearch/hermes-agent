@@ -35,7 +35,7 @@ use hermes_tools::trait_def::{SubagentCallback, ToolContext, ToolResult};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::compressor::ContextCompressor;
-use crate::delegate::SubagentSpec;
+use crate::delegate::{DelegateRegistry, DelegationStop, DeliveryGate, SubagentSpec};
 use crate::interceptor::{
     AllowAllApprovalHandler, ApprovalHandler, ApprovalRequest, ToolInterceptor,
 };
@@ -114,6 +114,8 @@ pub struct AgentInner {
     events: broadcast::Sender<AgentEvent>,
     /// Per-session live event subscribers for multi-session transports.
     session_events: Mutex<HashMap<SessionId, Vec<mpsc::UnboundedSender<AgentEvent>>>>,
+    /// Live delegated-child lineage and parent-delivery synchronization.
+    delegations: Arc<DelegateRegistry>,
     /// Pending session-scoped `/steer` instructions for the active turn.
     steer_queue: Mutex<HashMap<SessionId, Vec<String>>>,
     /// Backward-compatible global fallback steering queue.
@@ -122,6 +124,11 @@ pub struct AgentInner {
     trajectory: Mutex<Option<TrajectoryWriter>>,
     /// Runtime-switchable provider model identifier.
     model: RwLock<String>,
+}
+
+struct TurnEntryGate {
+    gate: Arc<DeliveryGate>,
+    stop_epoch: u64,
 }
 
 /// Orchestrates prompt-stable agent turns over a provider, tools, and state store.
@@ -212,6 +219,7 @@ impl AIAgent {
                 turn_observers: RwLock::new(Vec::new()),
                 events,
                 session_events: Mutex::new(HashMap::new()),
+                delegations: Arc::new(DelegateRegistry::default()),
                 steer_queue: Mutex::new(HashMap::new()),
                 global_steers: Mutex::new(Vec::new()),
                 trajectory: Mutex::new(trajectory),
@@ -489,6 +497,35 @@ impl AIAgent {
         &self.store
     }
 
+    /// Stop new delegation admission for a parent and interrupt its live descendants.
+    ///
+    /// The durable stop commits and advances the parent's stop epoch before
+    /// descendant interruption while holding the parent's delivery gate.
+    /// Repeated calls preserve the first stop reason; descendant tokens
+    /// independently retain their own first cancellation.
+    pub fn stop_session(
+        &self,
+        parent_session_id: &SessionId,
+        reason: &str,
+    ) -> HermesResult<DelegationStop> {
+        let delivery_gate = self.delegations.delivery_gate(parent_session_id);
+        let _delivery = delivery_gate.lock();
+        let stop = self.store.stop_session(parent_session_id, reason)?;
+        delivery_gate.bump_stop_epoch();
+        let interrupted_children = self
+            .delegations
+            .cancel_for_parent(parent_session_id, &stop.reason);
+        Ok(DelegationStop {
+            stop,
+            interrupted_children,
+        })
+    }
+
+    /// Borrow the live delegation registry used by child admission and delivery.
+    pub(crate) fn delegations(&self) -> &Arc<DelegateRegistry> {
+        &self.delegations
+    }
+
     /// Emit a live agent event to global subscribers and exclusively to
     /// per-session subscribers registered for `session_id`.
     pub(crate) fn emit_for_session(&self, session_id: &SessionId, event: AgentEvent) {
@@ -538,6 +575,11 @@ impl AIAgent {
         max_delegation_depth: usize,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HermesResult<TurnOutcome>> + Send + 'a>>
     {
+        let entry_gate = (delegation_depth == 0).then(|| {
+            let gate = self.delegations.delivery_gate(session_id);
+            let stop_epoch = gate.stop_epoch();
+            TurnEntryGate { gate, stop_epoch }
+        });
         Box::pin(async move {
             if delegation_depth == 0 {
                 match current_turn_trace() {
@@ -550,6 +592,7 @@ impl AIAgent {
                             delegation_depth,
                             max_delegation_depth,
                             Some(existing),
+                            entry_gate,
                         )
                         .await
                     }
@@ -562,6 +605,7 @@ impl AIAgent {
                             delegation_depth,
                             max_delegation_depth,
                             None,
+                            entry_gate,
                         ))
                         .await
                     }
@@ -578,6 +622,7 @@ impl AIAgent {
                                 delegation_depth,
                                 max_delegation_depth,
                                 Some(trace),
+                                entry_gate,
                             ),
                         )
                         .await
@@ -592,12 +637,14 @@ impl AIAgent {
                     delegation_depth,
                     max_delegation_depth,
                     None,
+                    entry_gate,
                 ))
                 .await
             }
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_turn_scoped(
         &self,
         session_id: &SessionId,
@@ -607,6 +654,7 @@ impl AIAgent {
         delegation_depth: usize,
         max_delegation_depth: usize,
         trace: Option<TurnTrace>,
+        entry_gate: Option<TurnEntryGate>,
     ) -> HermesResult<TurnOutcome> {
         let provider_turn = ProviderTurnTracker::new();
         scope_provider_turn(
@@ -620,6 +668,7 @@ impl AIAgent {
                 max_delegation_depth,
                 trace,
                 provider_turn,
+                entry_gate,
             )),
         )
         .await
@@ -636,6 +685,7 @@ impl AIAgent {
         max_delegation_depth: usize,
         trace: Option<TurnTrace>,
         provider_turn: ProviderTurnTracker,
+        entry_gate: Option<TurnEntryGate>,
     ) -> HermesResult<TurnOutcome> {
         let turn_observers = self.turn_observer_snapshot();
         let turn_number = if turn_observers.is_empty() {
@@ -664,6 +714,7 @@ impl AIAgent {
                 delegation_depth,
                 max_delegation_depth,
                 trace,
+                entry_gate,
             )
             .await;
         if let Err(error) = &result {
@@ -685,7 +736,7 @@ impl AIAgent {
     }
 
     /// Execute the body of one turn, emitting failure events from the wrapper.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn run_turn_inner(
         &self,
         session_id: &SessionId,
@@ -695,8 +746,22 @@ impl AIAgent {
         delegation_depth: usize,
         max_delegation_depth: usize,
         trace: Option<TurnTrace>,
+        entry_gate: Option<TurnEntryGate>,
     ) -> HermesResult<TurnOutcome> {
         Self::ensure_not_cancelled(&cancel)?;
+        if let Some(entry_gate) = entry_gate {
+            // A new explicit turn opens fresh delegation admission only when no
+            // stop raced between turn entry and initialization. Older tokens
+            // stay cancelled and cannot deliver into this turn.
+            let _delivery = entry_gate.gate.lock();
+            Self::ensure_not_cancelled(&cancel)?;
+            if entry_gate.gate.stop_epoch() != entry_gate.stop_epoch {
+                return Err(HermesError::Cancelled(
+                    "session stopped before turn initialized".to_owned(),
+                ));
+            }
+            self.store.clear_session_stop(session_id)?;
+        }
         let max_iterations = max_iterations.max(1);
         let session_load_started = Instant::now();
         let session = self
@@ -801,8 +866,8 @@ impl AIAgent {
                 )
                 .await;
                 let (tool_message, ok) = match executed {
-                    Ok(pair) => pair,
-                    Err(error) => {
+                    Ok(Ok(pair)) => pair,
+                    Ok(Err(error)) | Err(error) => {
                         self.persist_cancelled_tool_calls(
                             session_id,
                             &mut messages,
@@ -1315,7 +1380,7 @@ impl AIAgent {
         delegation_depth: usize,
         max_delegation_depth: usize,
         cancel: watch::Receiver<bool>,
-    ) -> (Message, bool) {
+    ) -> HermesResult<(Message, bool)> {
         let started = Instant::now();
         let summary = self.redacted_preview(&call.arguments.to_string(), 240);
         self.emit_for_session(
@@ -1350,6 +1415,11 @@ impl AIAgent {
 
         let result = match outcome {
             Ok(result) => result,
+            Err(error @ HermesError::Cancelled(_)) => {
+                // A stopped delegation must not turn its retained late outcome
+                // into a successful parent tool result and another model call.
+                return Err(error);
+            }
             Err(error) => ToolResult::err(error.to_string()),
         };
         for interceptor in &self.interceptors {
@@ -1370,7 +1440,7 @@ impl AIAgent {
             },
         );
         let message = Message::tool_result(call.id.clone(), call.name.clone(), output);
-        (message, ok)
+        Ok((message, ok))
     }
 
     /// Apply approval policy and then run the registry tool.

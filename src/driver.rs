@@ -262,6 +262,13 @@ impl TuiDriver for AgentTuiDriver {
 
     fn cancel(&self) -> DriverFuture<'_, ()> {
         Box::pin(async move {
+            let session_id = self.active_session.read().await.clone();
+            if let Err(error) = self
+                .agent
+                .stop_session(&session_id, "session stop requested")
+            {
+                tracing::warn!(%error, "session stop could not be made durable");
+            }
             self.cancel_tx.send_replace(true);
             let _ = self
                 .event_tx

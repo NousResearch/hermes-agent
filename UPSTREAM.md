@@ -2,9 +2,46 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `47e38e56c7577e7a414bbebc291956b081c4dfe2`
+Pinned commit: `4bc73b8827f4b39545197f9ab421311d75ee30a0`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `4bc73b8827`
+
+The tables below account for all 21 non-merge commits in `47e38e56c7577e7a414bbebc291956b081c4dfe2..4bc73b8827f4b39545197f9ab421311d75ee30a0`. The intervening `47e38e56c7..48e11bbb61b` range contains 15 Electron Desktop, Python Relay/web-router, plugin-catalog, and docs-deployment commits with no corresponding Rust subsystem. The following `48e11bbb61b..4bc73b8827` range contains five delegation/session-stop production changes and one delegation regression-test correction, whose Rust-applicable lifecycle behavior is ported below.
+
+### Non-Rust Desktop, plugin-catalog, Relay & docs commits (15 commits)
+
+| Upstream commit | Disposition | Why no Rust port applies |
+|---|---|---|
+| `4db990235d022b71d11e9a8d535753408c766d03` | N/A | Deploys the upstream Hermes docs application to Vercel and changes that app's workflow documentation/monitoring. This pure-Rust workspace has no Vercel docs application or matching docs-search deployment workflow. |
+| `b1393b0983b8f4c2f8a3c05c1fd95b5bb629f72f` | N/A | Changes Electron Desktop right-rail rendering so a full remote HTML report still opens after a Preview action. The local `web/` dashboard has no Electron right-rail Preview pane or HTML preview store. |
+| `fa795989a830232312a3cd04c13b135ff7c0147c` | N/A | Retains large reports in Electron's Source/Preview switcher; that Desktop preview component and its large-report DOM state do not exist here. |
+| `44ac380e290af2cf14e5f0890ce6516f547749a0` | N/A | Retains the last complete HTML preview after a failed Desktop file-watch refresh. There is no Electron preview-file watcher or replacement-preview fallback in Rust. |
+| `d2789a4bb91d0e3c5cdb68adc04bb0f714b93950` | N/A | Fixes a scheduled Telegram DM's username lookup in upstream's Python Relay cold cache. Rust has outbound Telegram adapters keyed by concrete chat IDs, but no Python Relay scheduler/routing adapter or cold username cache. |
+| `fd8184dcb8682edd43db6104d008d28e44fd027f` | N/A | Bumps NeoCore 0.3.13 in upstream's Desktop plugin catalog; no NeoCore package or Desktop catalog entry exists in this workspace. |
+| `371e2c8fc08303ed1f7fecbecd81245b3579dcaa` | N/A | Updates the same absent NeoCore Desktop catalog entry to 0.3.14. Native Rust plugin manifests are not this plugin catalog. |
+| `08742534b6f049ccd71293163e0ac83e1cd2c975` | N/A | Updates NeoCore to 0.4.4 in that same absent Desktop plugin catalog. |
+| `6f53c291f7a402db814606705969b16a3efe1682` | N/A | Adds 0gm-memory 0.1.1 to the upstream Desktop plugin catalog. There is no 0GM-CMSA package or Desktop catalog card in this pure-Rust workspace. |
+| `d83985d182ee8bac472407d8047483bee48ee2c0` | N/A | Re-pins the absent 0gm-memory Desktop catalog entry to upstream's 0.1.1 merge commit. |
+| `5c6304aa97ce0753fc734d3cc04e97ef1d9f0e32` | N/A | Pins claude-subscription-directsdk 0.5.5 for Desktop sign-in/accounts; Rust has no Desktop subscription plugin catalog or account-sign-in integration of that kind. |
+| `a7ad5e05931543f95c5d540eedf3e082ba990379` | N/A | Re-pins the same absent Claude subscription Desktop plugin to its merge commit. |
+| `e47564f49a9e3b7a70b481f1dffae88ebb33fc7d` | N/A | Re-pins the same absent Claude subscription Desktop plugin for its follow-up account fix. |
+| `75f5a84bdf6b436726d7c18499fea0cfda174ec4` | N/A | Refreshes Electron Quick Entry's enumerated windows after a failed native capture. Rust has no X11 Quick Entry window picker or capture lifecycle. |
+| `48e11bbb61befc7fc5bdba5a11c6aaa40d6d15b9` | N/A | Requires a fresh Enter key after Electron Quick Entry capture/refocus. No shared Desktop composer, auto-repeat key guard, or native Quick Entry surface exists here. |
+
+### Delegation and session-stop commits (6 commits)
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `3eaf73debd3723bf2c5d946c81f82f7bdfb77d00` | Ported | `AIAgent::stop_session` commits the durable stop while holding the parent's delivery gate before cancelling registered children; gateway `cancel_session` invokes lineage stop before `TurnControls::cancel`. Delegation admission, lineage registration, and the running notice are serialized with stop, so a child which starts first is visible to interruption and a stop which commits first refuses admission. `lineage_stop_commits_before_live_root_cancellation` pins the transport order. |
+| `672e1c1dcaef4d7a5f265d9df34add8aeb098e15` | Ported (regression semantics) | Upstream's test-only correction needs no separate production delta here. `session_stop_retains_interrupted_children_without_late_parent_notices` proves the child is already inside its pending tool before parent cancellation and exercises both ordinary cancellation and immediate future abort; the nested test independently proves actual transitive interruption. |
+| `65d9ddc81fc4ac385b080f45ccda0a32b7ede3f9` | Ported | `DelegateCancelToken` retains the first cancellation across repeated writes. `AIAgent::stop_session` interrupts registered parent/child lineage without rewriting completed sessions. Late stopped outcomes return typed `HermesError::Cancelled`; `delegate_task` propagates that error and `execute_tool_call` no longer converts it into a successful parent tool result or another model call. Rust has no automatic-resume scheduler which could restart such a child. |
+| `58a6f9d255bc100f9023a656e955e11b053c1ef9` | Ported | Schema v4 adds durable `session_stops`. `StateStore::stop_session` performs first-write-wins insertion and readback in one immediate transaction without changing session `updated_at`; repeats preserve reason and timestamp across reopen, independently of any retry policy. Old delegation tokens remain stopped even when an explicit new turn clears admission. `session_stop_is_durable_first_write_wins_and_scoped` and the token regression cover this behavior. |
+| `32609941d714e8617ab3f07018a162feeb87f718` | Ported | Parent delivery is gated on both token-local and durable stop state, with a second check under the stop/delivery mutex. Late completed/failed notices return cancellation rather than waking the parent. `SubagentRunGuard` retains interrupted child evidence on normal return and future drop, while successful child transcripts remain unchanged. There is no `auto_resume`, `waiting_to_resume`, or replay-parent payload in the Rust model to project or scrub. |
+| `4bc73b8827f4b39545197f9ab421311d75ee30a0` | Ported (evidence semantics); recovery counter N/A | `delegate_task` produces its parent tool result only after the child turn/transcript has settled; stopped delivery is dropped rather than issued as an early notice. `parent_stop_preserves_completed_and_interrupted_child_evidence` proves one verbatim completed result and one interrupted result both survive a partial parent stop, with no waiting/retry relabeling. Upstream's durable multi-child unit JSON, stale boot-plan merge, and numeric `done/len` boot-recovery counter have no counterpart because this synchronous Rust lifecycle has no background-unit recovery ledger; no unused counter or replay store is invented. |
+
+`DelegateRegistration` is generation-owned and removes only its own exact child on every exit. Registration, stop, and terminal publication share per-parent delivery gates with weak-entry reclamation and a monotonic stop epoch so racing stops cannot be wiped by root-turn initialization; parent stops traverse live descendants transitively and ancestor stops gate descendant admission and delivery. A new root turn started after a stop clears only the durable admission marker; it never resets old child tokens. WebSocket, ACP, webhook, Telegram `/stop` and `/new`, and TUI cancellation all use the same lineage-before-live ordering, and live cancellation is still attempted if a durable write reports an error. No Cargo manifest, lockfile, dependency, or automatic-retry setting was added.
 
 ## Synchronization through `47e38e56c7`
 

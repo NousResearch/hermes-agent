@@ -411,6 +411,11 @@ pub(crate) trait GatewayAgent: Send + Sync {
         Ok(())
     }
 
+    /// Stop delegation admission and interrupt children for one parent session.
+    fn stop_session(&self, _session_id: &SessionId, _reason: &str) -> HermesResult<usize> {
+        Ok(0)
+    }
+
     /// Queue a mid-turn steering instruction for an active session.
     fn steer(&self, _session_id: &SessionId, _text: &str) {}
 
@@ -478,6 +483,10 @@ impl GatewayAgent for AIAgent {
 
     async fn create_session(&self, session_id: &SessionId, platform: &str) -> HermesResult<()> {
         AIAgent::ensure_session(self, session_id, platform).map(|_| ())
+    }
+
+    fn stop_session(&self, session_id: &SessionId, reason: &str) -> HermesResult<usize> {
+        AIAgent::stop_session(self, session_id, reason).map(|report| report.interrupted_children)
     }
 
     fn steer(&self, session_id: &SessionId, text: &str) {
@@ -594,6 +603,25 @@ impl TurnControls {
             .ok()
             .and_then(|mut steering| steering.remove(session_id))
             .unwrap_or_default()
+    }
+}
+
+/// Commit lineage cancellation before signalling the live root turn.
+///
+/// Live cancellation is attempted even when the durable write fails. Returning
+/// the original error lets RPC callers report that durability was not proven
+/// without allowing the running turn and its children to continue.
+pub(crate) fn cancel_session(
+    agent: &Arc<dyn GatewayAgent>,
+    controls: &TurnControls,
+    session_id: &SessionId,
+) -> HermesResult<bool> {
+    let lineage = agent.stop_session(session_id, "session stop requested");
+    let active = controls.cancel(session_id);
+    match lineage {
+        Ok(children) => Ok(active || children > 0),
+        Err(HermesError::NotFound(_)) => Ok(active),
+        Err(error) => Err(error),
     }
 }
 
@@ -733,7 +761,9 @@ async fn run_controlled_turn_traced(
 ) -> HermesResult<TurnOutput> {
     match control_action(&prompt) {
         ControlAction::Stop => {
-            controls.cancel(&session_id);
+            if let Err(error) = cancel_session(&agent, &controls, &session_id) {
+                tracing::warn!(%error, "session stop could not be made durable");
+            }
             return Err(HermesError::Cancelled(
                 "turn stopped by control command".to_owned(),
             ));
@@ -1710,9 +1740,10 @@ async fn handle_ws_request(
             Err(error) => Err(error),
         },
         "turn.cancel" => match required_ws_session(&params) {
-            Ok(session_id) => Ok(
-                json!({ "session_id": session_id, "cancelled": state.controls.cancel(&session_id) }),
-            ),
+            Ok(session_id) => match cancel_session(&state.agent, &state.controls, &session_id) {
+                Ok(cancelled) => Ok(json!({ "session_id": session_id, "cancelled": cancelled })),
+                Err(error) => Err((-32603, error.to_string())),
+            },
             Err(error) => Err(error),
         },
         "approval.respond" => {
@@ -2263,10 +2294,13 @@ async fn dispatch_webhook_message(
     let session_id = webhook_session(platform, sender_id);
     match control_action(&text) {
         ControlAction::Stop => {
-            return Ok((
-                StatusCode::OK,
-                json!({ "session_id": session_id, "cancelled": state.controls.cancel(&session_id) }),
-            ));
+            return match cancel_session(&state.agent, &state.controls, &session_id) {
+                Ok(cancelled) => Ok((
+                    StatusCode::OK,
+                    json!({ "session_id": session_id, "cancelled": cancelled }),
+                )),
+                Err(error) => Err(hermes_error(&error)),
+            };
         }
         ControlAction::Approve(choice) => {
             let resolved = state
@@ -2663,7 +2697,82 @@ pub(crate) fn build_router_for_test_with_options(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod turn_control_tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
     use super::*;
+
+    #[derive(Default)]
+    struct StopAwareAgent {
+        missing: bool,
+        stops: AtomicUsize,
+        root_was_active_during_lineage_stop: AtomicBool,
+        cancel: Mutex<Option<watch::Receiver<bool>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl GatewayAgent for StopAwareAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            _events: Option<mpsc::UnboundedSender<AgentEvent>>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<TurnOutput> {
+            Ok(TurnOutput {
+                content: String::new(),
+                usage: TokenUsage::default(),
+            })
+        }
+
+        fn stop_session(&self, session_id: &SessionId, _reason: &str) -> HermesResult<usize> {
+            if self.missing {
+                return Err(HermesError::NotFound(format!("session {session_id}")));
+            }
+            let root_was_active = self
+                .cancel
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|cancel| *cancel.borrow());
+            self.root_was_active_during_lineage_stop
+                .store(root_was_active, Ordering::SeqCst);
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn lineage_stop_commits_before_live_root_cancellation() {
+        let controls = Arc::new(TurnControls::default());
+        let session_id = SessionId("ordered-stop".to_owned());
+        let (cancel, active) = controls.begin(session_id.clone()).unwrap();
+        let agent = Arc::new(StopAwareAgent::default());
+        *agent.cancel.lock().unwrap() = Some(cancel.clone());
+        let backend: Arc<dyn GatewayAgent> = agent.clone();
+
+        assert!(cancel_session(&backend, &controls, &session_id).unwrap());
+        assert!(
+            !agent
+                .root_was_active_during_lineage_stop
+                .load(Ordering::SeqCst)
+        );
+        assert_eq!(agent.stops.load(Ordering::SeqCst), 1);
+        assert!(*cancel.borrow());
+        drop(active);
+    }
+
+    #[test]
+    fn cancelling_a_missing_session_preserves_the_legacy_no_op_result() {
+        let controls = Arc::new(TurnControls::default());
+        let agent = Arc::new(StopAwareAgent {
+            missing: true,
+            ..StopAwareAgent::default()
+        });
+        let backend: Arc<dyn GatewayAgent> = agent;
+        assert!(
+            !cancel_session(&backend, &controls, &SessionId("not-created".to_owned()),).unwrap()
+        );
+    }
 
     #[test]
     fn stale_active_turn_drop_preserves_the_newer_generation() {

@@ -8,6 +8,21 @@ use chrono::{DateTime, Utc};
 use hermes_core::SessionId;
 use serde::{Deserialize, Serialize};
 
+/// A durable, first-write-wins stop marker for one parent session.
+///
+/// Starting a new turn explicitly clears this admission marker. Cancellation
+/// tokens held by older delegations remain stopped, so late outcomes cannot be
+/// delivered into that new turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionStop {
+    /// Parent session whose current delegations were stopped.
+    pub session_id: SessionId,
+    /// First recorded stop reason.
+    pub reason: String,
+    /// Time at which the first stop was committed (UTC).
+    pub stopped_at: DateTime<Utc>,
+}
+
 /// A full-text session search result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchHit {

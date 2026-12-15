@@ -16,7 +16,9 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use crate::server::{GatewayAgent, TurnControls, redact_json_value, run_controlled_turn_prebooked};
+use crate::server::{
+    GatewayAgent, TurnControls, cancel_session, redact_json_value, run_controlled_turn_prebooked,
+};
 use crate::stream::ReplySegmentTracker;
 
 /// Serve Agent Client Protocol JSON-RPC over arbitrary asynchronous I/O.
@@ -275,7 +277,17 @@ async fn handle_request(
         }
         "session/cancel" => {
             if let Some(raw_id) = params.get("sessionId").and_then(Value::as_str) {
-                controls.cancel(&SessionId(raw_id.to_owned()));
+                let session_id = SessionId(raw_id.to_owned());
+                if let Err(error) = cancel_session(agent, controls, &session_id) {
+                    return has_response_id.then(|| {
+                        rpc_error(
+                            response_id,
+                            -32603,
+                            "Agent session cancellation failed",
+                            Some(json!(error.to_string())),
+                        )
+                    });
+                }
             }
             has_response_id.then(|| rpc_result(response_id, json!({})))
         }

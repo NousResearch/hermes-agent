@@ -15,7 +15,9 @@ pub mod prompt;
 pub mod trajectory;
 
 pub use compressor::{CompressionOutcome, ContextCompressor};
-pub use delegate::{IntoSessionId, SubagentOutcome, SubagentSpec, run_subagent};
+pub use delegate::{
+    DelegateCancelToken, DelegationStop, IntoSessionId, SubagentOutcome, SubagentSpec, run_subagent,
+};
 pub use engine::{AIAgent, AgentConfig, TurnOutcome};
 pub use hermes_providers::diagnostics::{
     FirstOutputKind, TurnTrace, TurnTraceGuard, current_turn_trace, scope_turn_trace,
@@ -1178,6 +1180,23 @@ mod tests {
 
     // ------------------------------------------------------------- subagents
 
+    #[test]
+    fn delegate_cancel_token_preserves_first_stop_across_repeated_writes() {
+        let token = DelegateCancelToken::new();
+        let receiver = token.subscribe();
+        assert!(!token.is_cancelled());
+        assert!(!*receiver.borrow());
+        assert!(token.cancel("stop-command"));
+        assert!(!token.cancel("later-close-with-retries-enabled"));
+        assert!(token.is_cancelled());
+        assert!(*receiver.borrow());
+        assert_eq!(token.stop_reason().as_deref(), Some("stop-command"));
+
+        // Clearing durable admission for a new turn never resets the old token.
+        assert!(!token.cancel("new-turn"));
+        assert_eq!(token.stop_reason().as_deref(), Some("stop-command"));
+    }
+
     #[tokio::test]
     async fn subagent_delegation_creates_lineage_and_events() {
         let harness = TestHarness::new(
@@ -1301,6 +1320,575 @@ mod tests {
         assert!(child_messages.iter().any(|message| {
             message.role == Role::Assistant && message.content.contains("failed")
         }));
+    }
+
+    #[tokio::test]
+    async fn session_stop_retains_interrupted_children_without_late_parent_notices() {
+        for abort_delegation in [false, true] {
+            let call_id = format!("pending-{abort_delegation}");
+            let harness = TestHarness::new(
+                base_config(),
+                128_000,
+                vec![tool_response(tool_call(
+                    &call_id,
+                    "pending_tool",
+                    serde_json::json!({"mode": abort_delegation}),
+                ))],
+                vec![Arc::new(PendingTool) as Arc<dyn Tool>],
+                Arc::new(AllowAllApprovalHandler),
+            );
+            let parent = harness.agent.new_session("Stopped parent", "cli").unwrap();
+            let independent = harness
+                .agent
+                .new_session("Independent parent", "cli")
+                .unwrap();
+            let mut receiver = harness.agent.subscribe();
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            let child_task = tokio::spawn(run_subagent(
+                Arc::clone(&harness.agent),
+                parent.id.clone(),
+                SubagentSpec {
+                    role: format!("child-{abort_delegation}"),
+                    prompt: "hold the child open".to_owned(),
+                    max_iterations: 2,
+                },
+                0,
+                2,
+                cancel_rx,
+            ));
+            timeout(Duration::from_secs(2), async {
+                loop {
+                    match receiver.recv().await {
+                        Ok(AgentEvent::ToolStarted {
+                            call_id: started, ..
+                        }) if started == call_id => {
+                            break;
+                        }
+                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            panic!("event stream closed before the child tool started")
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            let _ = cancel_tx;
+            let _ = drain_events(&mut receiver);
+
+            let stopped = harness
+                .agent
+                .stop_session(&parent.id, "stop-command")
+                .unwrap();
+            assert_eq!(stopped.interrupted_children, 1);
+            let repeated = harness
+                .agent
+                .stop_session(&parent.id, "later-close-with-retries-enabled")
+                .unwrap();
+            assert_eq!(repeated.stop, stopped.stop);
+            assert_eq!(repeated.interrupted_children, 0);
+            assert_eq!(stopped.stop.reason, "stop-command");
+            assert!(
+                harness
+                    .store
+                    .session_stop(&independent.id)
+                    .unwrap()
+                    .is_none()
+            );
+
+            if abort_delegation {
+                child_task.abort();
+                assert!(child_task.await.unwrap_err().is_cancelled());
+            } else {
+                let error = timeout(Duration::from_secs(2), child_task)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap_err();
+                assert!(matches!(error, HermesError::Cancelled(_)));
+            }
+
+            let children = harness.store.list_child_sessions(&parent.id).unwrap();
+            assert_eq!(children.len(), 1);
+            let messages = harness.store.load_messages(&children[0].id).unwrap();
+            assert!(messages.iter().any(|message| {
+                message.role == Role::Tool
+                    && (message.content.contains("cancelled")
+                        || message.content.contains("interrupted"))
+            }));
+            assert!(messages.iter().any(|message| {
+                message.role == Role::Assistant && message.content.contains("Subagent turn failed")
+            }));
+            assert_alternation(&messages);
+            assert!(!drain_events(&mut receiver).iter().any(|event| matches!(
+                event,
+                AgentEvent::SubagentUpdated { state, .. } if state == "completed" || state == "failed"
+            )));
+            assert_eq!(
+                harness
+                    .store
+                    .session_stop(&parent.id)
+                    .unwrap()
+                    .unwrap()
+                    .reason,
+                "stop-command"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stopped_parent_refuses_new_delegation_without_calling_provider() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![final_response("must not run")],
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let parent = harness.agent.new_session("Admission stop", "cli").unwrap();
+        harness
+            .agent
+            .stop_session(&parent.id, "stop-command")
+            .unwrap();
+        let error = run_subagent(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            SubagentSpec {
+                role: "late retry".to_owned(),
+                prompt: "must not start".to_owned(),
+                max_iterations: 1,
+            },
+            0,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)));
+        assert!(harness.provider.recorded_requests().is_empty());
+        assert!(
+            harness
+                .store
+                .list_child_sessions(&parent.id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn parent_stop_cascades_through_nested_delegation_lineage() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "delegate-grandchild",
+                    "delegate_task",
+                    serde_json::json!({"task": "hold the grandchild", "role": "nested"}),
+                )),
+                tool_response(tool_call(
+                    "pending-grandchild",
+                    "pending_tool",
+                    serde_json::json!({"nested": true}),
+                )),
+            ],
+            vec![
+                Arc::new(DelegateTaskTool::new()) as Arc<dyn Tool>,
+                Arc::new(PendingTool) as Arc<dyn Tool>,
+            ],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let parent = harness.agent.new_session("Nested parent", "cli").unwrap();
+        let mut receiver = harness.agent.subscribe();
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let child_task = tokio::spawn(run_subagent(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            SubagentSpec {
+                role: "child".to_owned(),
+                prompt: "delegate to the grandchild".to_owned(),
+                max_iterations: 3,
+            },
+            0,
+            3,
+            cancel_rx,
+        ));
+        timeout(Duration::from_secs(2), async {
+            loop {
+                match receiver.recv().await {
+                    Ok(AgentEvent::ToolStarted { call_id, .. })
+                        if call_id == "pending-grandchild" =>
+                    {
+                        break;
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        panic!("event stream closed before the grandchild started")
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let _ = cancel_tx;
+        let _ = drain_events(&mut receiver);
+
+        let stopped = harness
+            .agent
+            .stop_session(&parent.id, "stop-command")
+            .unwrap();
+        assert_eq!(stopped.interrupted_children, 2);
+        let error = timeout(Duration::from_secs(2), child_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)));
+
+        let children = harness.store.list_child_sessions(&parent.id).unwrap();
+        assert_eq!(children.len(), 1);
+        let grandchildren = harness.store.list_child_sessions(&children[0].id).unwrap();
+        assert_eq!(grandchildren.len(), 1);
+        for session in children.iter().chain(&grandchildren) {
+            let messages = harness.store.load_messages(&session.id).unwrap();
+            assert!(messages.iter().any(|message| {
+                message.role == Role::Assistant && message.content.contains("Subagent turn failed")
+            }));
+            assert_alternation(&messages);
+        }
+        assert!(!drain_events(&mut receiver).iter().any(|event| matches!(
+            event,
+            AgentEvent::SubagentUpdated { state, .. } if state == "completed" || state == "failed"
+        )));
+    }
+
+    #[tokio::test]
+    async fn parent_stop_preserves_completed_and_interrupted_child_evidence() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                final_response("completed evidence remains verbatim"),
+                tool_response(tool_call(
+                    "pending-partial",
+                    "pending_tool",
+                    serde_json::json!({"partial": true}),
+                )),
+            ],
+            vec![Arc::new(PendingTool) as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let parent = harness.agent.new_session("Partial parent", "cli").unwrap();
+        let completed = run_subagent(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            SubagentSpec {
+                role: "completed".to_owned(),
+                prompt: "finish first".to_owned(),
+                max_iterations: 1,
+            },
+            0,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap();
+        assert!(completed.ok);
+
+        let mut receiver = harness.agent.subscribe();
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let interrupted = tokio::spawn(run_subagent(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            SubagentSpec {
+                role: "interrupted".to_owned(),
+                prompt: "hold second".to_owned(),
+                max_iterations: 1,
+            },
+            0,
+            2,
+            cancel_rx,
+        ));
+        timeout(Duration::from_secs(2), async {
+            loop {
+                match receiver.recv().await {
+                    Ok(AgentEvent::ToolStarted { call_id, .. }) if call_id == "pending-partial" => {
+                        break;
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        panic!("event stream closed before the second child started")
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let _ = cancel_tx;
+        harness
+            .agent
+            .stop_session(&parent.id, "stop-command")
+            .unwrap();
+        let error = timeout(Duration::from_secs(2), interrupted)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)));
+
+        let children = harness.store.list_child_sessions(&parent.id).unwrap();
+        assert_eq!(children.len(), 2);
+        let completed_messages = harness
+            .store
+            .load_messages(&completed.child_session_id)
+            .unwrap();
+        assert!(completed_messages.iter().any(|message| {
+            message.role == Role::Assistant
+                && message.content == "completed evidence remains verbatim"
+        }));
+        assert!(!completed_messages.iter().any(|message| {
+            message.content.contains("waiting_to_resume")
+                || message.content.contains("Subagent turn failed")
+        }));
+        let interrupted_id = children
+            .iter()
+            .find(|child| child.id != completed.child_session_id)
+            .map(|child| child.id.clone())
+            .unwrap();
+        let interrupted_messages = harness.store.load_messages(&interrupted_id).unwrap();
+        assert!(interrupted_messages.iter().any(|message| {
+            message.role == Role::Assistant && message.content.contains("Subagent turn failed")
+        }));
+    }
+
+    #[tokio::test]
+    async fn stop_session_during_turn_entry_is_not_wiped_while_later_turn_clears_stop() {
+        struct StopOnFirstEntry {
+            agent: AIAgent,
+            session_id: SessionId,
+            armed: std::sync::atomic::AtomicBool,
+        }
+
+        impl TurnObserver for StopOnFirstEntry {
+            fn on_turn_start(&self, info: &TurnStartInfo) {
+                if info.session_id == self.session_id && self.armed.swap(false, Ordering::SeqCst) {
+                    let _ = self
+                        .agent
+                        .stop_session(&self.session_id, "stop-during-entry")
+                        .unwrap();
+                }
+            }
+        }
+
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                final_response("later turn succeeded"),
+                final_response("fresh delegation succeeded"),
+            ],
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session = harness.agent.new_session("Raced entry", "cli").unwrap();
+        harness.agent.add_turn_observer(Arc::new(StopOnFirstEntry {
+            agent: (*harness.agent).clone(),
+            session_id: session.id.clone(),
+            armed: std::sync::atomic::AtomicBool::new(true),
+        }));
+
+        // Even with a still-false cancel watch, a stop committed between turn
+        // entry and clear_session_stop must fail closed and stay durable.
+        let error = harness
+            .agent
+            .run_turn(&session.id, "raced turn", watch::channel(false).1)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)));
+        let stored_stop = harness.store.session_stop(&session.id).unwrap().unwrap();
+        assert_eq!(stored_stop.reason, "stop-during-entry");
+        assert!(harness.provider.recorded_requests().is_empty());
+
+        let refused = run_subagent(
+            Arc::clone(&harness.agent),
+            session.id.clone(),
+            SubagentSpec {
+                role: "blocked".to_owned(),
+                prompt: "must stay blocked".to_owned(),
+                max_iterations: 1,
+            },
+            0,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(refused, HermesError::Cancelled(_)));
+
+        // A brand-new user turn started after stop_session cleanly clears the
+        // durable stop and restores delegation admission.
+        let outcome = harness
+            .agent
+            .run_turn(
+                &session.id,
+                "fresh turn after stop",
+                watch::channel(false).1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_response, "later turn succeeded");
+        assert!(harness.store.session_stop(&session.id).unwrap().is_none());
+
+        let child = run_subagent(
+            Arc::clone(&harness.agent),
+            session.id.clone(),
+            SubagentSpec {
+                role: "restored".to_owned(),
+                prompt: "delegation works again".to_owned(),
+                max_iterations: 1,
+            },
+            0,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap();
+        assert!(child.ok);
+        assert_eq!(child.summary, "fresh delegation succeeded");
+    }
+
+    #[tokio::test]
+    async fn parent_stop_directly_cancels_concurrent_independent_grandchild() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "pending-child",
+                    "pending_tool",
+                    serde_json::json!({"level": "child"}),
+                )),
+                tool_response(tool_call(
+                    "pending-grandchild",
+                    "pending_tool",
+                    serde_json::json!({"level": "grandchild"}),
+                )),
+            ],
+            vec![Arc::new(PendingTool) as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let parent = harness.agent.new_session("Root parent", "cli").unwrap();
+        let mut receiver = harness.agent.subscribe();
+        let (child_cancel_tx, child_cancel_rx) = watch::channel(false);
+        let child_task = tokio::spawn(run_subagent(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            SubagentSpec {
+                role: "child".to_owned(),
+                prompt: "hold child".to_owned(),
+                max_iterations: 2,
+            },
+            0,
+            3,
+            child_cancel_rx,
+        ));
+        timeout(Duration::from_secs(2), async {
+            loop {
+                match receiver.recv().await {
+                    Ok(AgentEvent::ToolStarted { call_id, .. }) if call_id == "pending-child" => {
+                        break;
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        panic!("event stream closed before child started")
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let child_id = harness.store.list_child_sessions(&parent.id).unwrap()[0]
+            .id
+            .clone();
+
+        // Spawn a concurrent grandchild directly through run_subagent with an
+        // independent cancel channel unrelated to child_cancel_tx.
+        let (grandchild_cancel_tx, grandchild_cancel_rx) = watch::channel(false);
+        let grandchild_task = tokio::spawn(run_subagent(
+            Arc::clone(&harness.agent),
+            child_id.clone(),
+            SubagentSpec {
+                role: "grandchild".to_owned(),
+                prompt: "hold grandchild".to_owned(),
+                max_iterations: 2,
+            },
+            1,
+            3,
+            grandchild_cancel_rx,
+        ));
+        timeout(Duration::from_secs(2), async {
+            loop {
+                match receiver.recv().await {
+                    Ok(AgentEvent::ToolStarted { call_id, .. })
+                        if call_id == "pending-grandchild" =>
+                    {
+                        break;
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        panic!("event stream closed before grandchild started")
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let _ = (child_cancel_tx, grandchild_cancel_tx);
+        let _ = drain_events(&mut receiver);
+
+        let stopped = harness
+            .agent
+            .stop_session(&parent.id, "stop-command")
+            .unwrap();
+        assert_eq!(stopped.interrupted_children, 2);
+
+        let child_err = timeout(Duration::from_secs(2), child_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        let grandchild_err = timeout(Duration::from_secs(2), grandchild_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(child_err, HermesError::Cancelled(_)));
+        assert!(matches!(grandchild_err, HermesError::Cancelled(_)));
+        assert!(!drain_events(&mut receiver).iter().any(|event| matches!(
+            event,
+            AgentEvent::SubagentUpdated { state, .. } if state == "completed" || state == "failed"
+        )));
+
+        // Ancestor stop also blocks fresh grandchild admission under the child.
+        let refused = run_subagent(
+            Arc::clone(&harness.agent),
+            child_id.clone(),
+            SubagentSpec {
+                role: "late-grandchild".to_owned(),
+                prompt: "must not admit".to_owned(),
+                max_iterations: 1,
+            },
+            1,
+            3,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(refused, HermesError::Cancelled(_)));
+        assert_eq!(
+            harness.store.list_child_sessions(&child_id).unwrap().len(),
+            1
+        );
     }
 
     // ------------------------------------------------------------ trajectory

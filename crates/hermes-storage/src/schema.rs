@@ -8,7 +8,7 @@ use hermes_core::{HermesError, HermesResult};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 /// Current on-disk SQLite schema version.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const PRAGMAS: &str = "
 PRAGMA busy_timeout = 5000;
@@ -62,6 +62,12 @@ CREATE TABLE IF NOT EXISTS session_compressions (
     after_count INTEGER NOT NULL,
     summary_note TEXT NOT NULL,
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_stops (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    stopped_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS memories (
@@ -142,6 +148,14 @@ const MIGRATION_V3: &str = "
 ALTER TABLE cron_jobs ADD COLUMN schedule_generation INTEGER NOT NULL DEFAULT 0;
 ";
 
+const MIGRATION_V4: &str = "
+CREATE TABLE IF NOT EXISTS session_stops (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    stopped_at TEXT NOT NULL
+);
+";
+
 /// Configure connection-local pragmas and apply pending schema migrations.
 ///
 /// The schema-version check is repeated inside an immediate transaction so two
@@ -195,6 +209,16 @@ pub(crate) fn initialize(conn: &mut Connection) -> HermesResult<()> {
         tx.execute(
             "INSERT INTO schema_version(version) VALUES (?1)",
             params![3],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 4 {
+        tx.execute_batch(MIGRATION_V4)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![4],
         )
         .map_err(|error| HermesError::Storage(error.to_string()))?;
     }

@@ -14,12 +14,12 @@ description: "通过 Telegram、Discord、Slack、WhatsApp、Signal、SMS、Emai
 
 | 平台 | 语音 | 图片 | 文件 | 线程 | 表情反应 | 输入提示 | 流式输出 |
 |----------|:-----:|:------:|:-----:|:-------:|:---------:|:------:|:---------:|
-| Telegram | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| Telegram | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Discord | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Slack | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Google Chat | — | ✅ | ✅ | ✅ | — | ✅ | — |
+| Google Chat | — | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | WhatsApp | — | ✅ | ✅ | — | — | ✅ | ✅ |
-| Signal | — | ✅ | ✅ | — | — | ✅ | ✅ |
+| Signal | — | ✅ | ✅ | — | — | ✅ | — |
 | SMS | — | — | — | — | — | — | — |
 | Email | — | ✅ | ✅ | ✅ | — | — | — |
 | Home Assistant（插件） | — | — | — | — | — | — | — |
@@ -27,9 +27,9 @@ description: "通过 Telegram、Discord、Slack、WhatsApp、Signal、SMS、Emai
 | Matrix | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | DingTalk（Labs 插件） | — | ✅ | ✅ | — | ✅ | — | ✅ |
 | Feishu/Lark（插件） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| WeCom（官方插件） | ✅ | ✅ | ✅ | — | — | — | — |
-| WeCom Callback（官方插件） | — | — | — | — | — | — | — |
-| Weixin（插件） | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
+| WeCom（Labs 插件） | ✅ | ✅ | ✅ | — | — | — | — |
+| WeCom Callback（Labs 插件） | — | — | — | — | — | — | — |
+| Weixin（插件） | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | BlueBubbles | — | ✅ | ✅ | — | ✅ | ✅ | — |
 | QQ（插件） | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | Yuanbao（Labs 插件） | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
@@ -439,8 +439,8 @@ launchd plist 是静态的——如果你在配置网关后安装了新工具（
 | Matrix | `hermes-matrix` | 完整工具，包括终端 |
 | DingTalk（Labs 插件） | `hermes-dingtalk` | 完整工具，包括终端，由 `dingtalk` Hermes Labs 插件提供 |
 | Feishu/Lark（插件） | `hermes-feishu` | 完整工具 + 官方 `feishu` 插件提供的 `feishu_doc` / `feishu_drive` 文档评论工具 |
-| WeCom（官方插件） | `hermes-wecom` | 完整工具，包括终端，由 `wecom` 插件提供 |
-| WeCom Callback（官方插件） | `hermes-wecom-callback` | 完整工具，包括终端，由 `wecom` 插件提供 |
+| WeCom（Labs 插件） | `hermes-wecom` | 完整工具，包括终端，由 `wecom` 插件提供 |
+| WeCom Callback（Labs 插件） | `hermes-wecom-callback` | 完整工具，包括终端，由 `wecom` 插件提供 |
 | Weixin（插件） | `hermes-weixin` | 完整工具，包括终端，由官方 `weixin` 插件提供（默认安装） |
 | BlueBubbles | `hermes-bluebubbles` | 完整工具，包括终端 |
 | QQBot（插件） | `hermes-qqbot` | 完整工具，包括终端，由默认安装的官方 `qqbot` 插件提供 |
@@ -563,8 +563,8 @@ display:
 - [Matrix 配置](matrix.md)
 - [DingTalk](dingtalk.md)（Hermes Labs 插件）
 - [Feishu/Lark](feishu.md)（官方插件）
-- [WeCom](wecom.md)（官方插件）
-- [WeCom Callback](wecom-callback.md)（官方插件）
+- [WeCom](wecom.md)（Labs 插件）
+- [WeCom Callback](wecom-callback.md)（Labs 插件）
 - [Weixin（微信）](weixin.md)（官方插件，默认安装）
 - [BlueBubbles 配置（iMessage）](bluebubbles.md)
 - [QQ Bot](qqbot.md)（官方插件，默认安装）

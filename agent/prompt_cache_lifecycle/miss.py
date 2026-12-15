@@ -21,7 +21,8 @@ the previous answered request and the result is folded into a :class:`MissLedger
 Expiry is never blamed without the clock's own proof, and an unreported cache is never counted as a
 miss. A subagent keeps its own ledger and also folds its misses into its root chat's ``children``
 tally. An agent rebuilt for the same session id (compaction, model switch) picks up its predecessor's
-ledger. Keep-alive replies do not come through here: they move the clock's deadline, not this ledger.
+ledger; a detached fork sharing that id (background review, ``/btw``) keeps a private one, so its requests
+never replace the chat's in-flight facts or move the chat's baseline. Keep-alive replies do not come through here: they move the clock's deadline, not this ledger.
 Nothing here reads or stores prompt text, and it runs whether or not telemetry is enabled.
 """
 
@@ -136,11 +137,17 @@ def _session_key(agent: Any) -> Optional[tuple[str, str]]:
     return (str(get_hermes_home()), session_id) if session_id else None
 
 
+def _detached_fork(agent: Any) -> bool:
+    """A Hermes-owned fork that borrows the chat's session id but persists nothing (background review,
+    ``/btw``, plugin side runs): its requests are not the chat's."""
+    return bool(getattr(agent, "_persist_disabled", False))
+
+
 def _ledger(agent: Any) -> MissLedger:
     ledger = getattr(agent, _ATTR, None)
     if isinstance(ledger, MissLedger):
         return ledger
-    key = _session_key(agent)
+    key = None if _detached_fork(agent) else _session_key(agent)
     with _BY_SESSION_LOCK:
         ledger = _BY_SESSION.get(key) if key else None
         if ledger is None:
@@ -223,23 +230,28 @@ def _clock_facts(agent: Any, now: float) -> tuple[Optional[str], bool]:
     return None, window.confidence in (PROVEN, DECLARED) and cache_certainly_cold(window, now=now)
 
 
-def observe_request(agent: Any, api_kwargs: Any) -> None:
-    """Remember one primary request's cache facts until its reply comes back. Never raises."""
+def observe_request(agent: Any, api_kwargs: Any) -> Optional[tuple]:
+    """Remember one primary request's cache facts until its reply comes back; returns the request's
+    content-free piece digests so another observer can reuse them instead of hashing the prompt again.
+    Never raises (None when the request could not be observed)."""
     try:
         if not isinstance(api_kwargs, dict):
-            return
+            return None
         from agent.prompt_cache_clock import _compression_count
         from agent.prompt_cache_lifecycle.divergence import request_pieces
 
         now = time.time()
         clock_reason, expired = _clock_facts(agent, now)
+        pieces = request_pieces(api_kwargs)
         _ledger(agent).in_flight = RequestFacts(
-            pieces=request_pieces(api_kwargs), effort=request_effort(api_kwargs),
+            pieces=pieces, effort=request_effort(api_kwargs),
             thinking=request_thinking(api_kwargs), sent_at=now, clock_reason=clock_reason, clock_expired=expired,
             session_id=str(getattr(agent, "session_id", "") or ""), rewrites=_compression_count(agent),
             scope=_scope(agent), cache_key=request_cache_key(api_kwargs))
+        return pieces
     except Exception:
         logger.debug("prompt-cache miss: request not observed", exc_info=True)
+        return None
 
 
 def _cause(previous: RequestFacts, current: RequestFacts) -> tuple[str, str, str]:
@@ -286,7 +298,9 @@ def classify(ledger: MissLedger, current: RequestFacts, *, read: int, write: Opt
     if not reported:
         ledger.observed = "unreported"
         return None  # the baseline stays the last reply that reported its cache
-    ledger.answered, ledger.answered_cached = current, read + (write or 0)
+    # What the next request can read: with no write counter only the read is known, so an earlier, larger
+    # baseline stands (a cold reply after a warm one must not reset it, or the next cold one reads "first").
+    ledger.answered, ledger.answered_cached = current, read + write if write is not None else max(read, cached)
     if previous is None or cached <= 0:
         ledger.observed = "first"
         return None
@@ -349,7 +363,7 @@ def miss_payload(agent: Any) -> Optional[dict[str, Any]]:
         return None
     ledger = getattr(agent, _ATTR, None)
     if not isinstance(ledger, MissLedger):
-        key = _session_key(agent)
+        key = None if _detached_fork(agent) else _session_key(agent)
         with _BY_SESSION_LOCK:
             ledger = _BY_SESSION.get(key) if key else None
     return ledger.payload() if isinstance(ledger, MissLedger) else None
@@ -372,8 +386,10 @@ def render_miss_line(payload: Any) -> Optional[str]:
 def _render_own(payload: dict, t: Any) -> str:
     if payload.get("observed") == "unreported":
         return t("gateway.context.cache_miss_unreported")
-    counts = t("gateway.context.cache_miss_counts", expected=int(payload.get("expected") or 0),
-               surprises=int(payload.get("surprises") or 0), written=f"{int(payload.get('written_tokens') or 0):,}",
+    unknown = int(payload.get("writes_unknown") or 0)
+    counts = t("gateway.context.cache_miss_counts_writes_unknown" if unknown else "gateway.context.cache_miss_counts",
+               expected=int(payload.get("expected") or 0), surprises=int(payload.get("surprises") or 0),
+               written=f"{int(payload.get('written_tokens') or 0):,}", unknown=unknown,
                recached=f"{int(payload.get('recached_tokens') or 0):,}")
     last = payload.get("last")
     if not isinstance(last, dict):

@@ -163,6 +163,10 @@ def record_response_usage(
         _note_usage_less = getattr(compressor, "note_usage_less_response", None)
         if callable(_note_usage_less):
             _note_usage_less()
+        # The request was answered: its cache reading is "unreported", never the previous reply's verdict.
+        from agent.prompt_cache_lifecycle.miss import observe_response as observe_cache_miss_response
+        from agent.prompt_cache_clock import response_upstream
+        observe_cache_miss_response(agent, None, upstream=response_upstream(response))
         logger.info(
             "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable%s",
             agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,

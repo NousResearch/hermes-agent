@@ -203,6 +203,30 @@ async def test_a_sqlite_failure_keeps_the_wire_error_and_logs_its_cause(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_a_full_disk_is_named_beside_the_retryable_wire_error(tmp_path):
+    """``storage_unavailable`` alone made the CLI blame the model connection. The reason stays (clients
+    retry on it); ``cause`` tells them what to say."""
+    db = storage_handle(tmp_path)
+    try:
+        epoch = db.runtime.begin_epoch(instance_id='test')
+        authority = SessionAuthority(SimpleNamespace(), profile_id='test', instance_id='test',
+                                     persistence=db, epoch=epoch)
+
+        class Connection(AuthorityConnection):
+            def handlers(self):
+                async def write(ref, params):
+                    raise sqlite3.OperationalError('database or disk is full')
+                return {'session.full_disk_probe': write}
+
+        connection = Connection(authority, object(), {'user_id': 'human'})
+        reply = await connection.dispatch({'id': 9, 'method': 'session.full_disk_probe', 'params': {}})
+        assert reply['error'] == {'code': 5001, 'message': 'storage_unavailable',
+                                  'data': {'reason': 'storage_unavailable', 'cause': 'disk_full'}}
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
 async def test_a_retrying_client_cannot_flood_the_log_with_storage_failures(tmp_path, caplog):
     """Clients retry on ``storage_unavailable``: each failure keeps one short line, the traceback comes
     once per method and error class, and a client-sized ``session_id`` is never copied whole."""

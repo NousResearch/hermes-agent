@@ -142,7 +142,11 @@ export const libTextEn = {
     // domain/attachments.ts — the composer token an attached image renders as.
     attachments: {
       /** {0} = 1-based image index; must stay inside `[[ … ]]` (PASTE_SNIPPET_RE) */
-      imageToken: (index: string) => `[[ Image ${index} ]]`
+      imageToken: (index: string) => `[[ Image ${index} ]]`,
+      /** {0} = the audio file's name; must stay inside `[[ … ]]` (PASTE_SNIPPET_RE) */
+      audioToken: (name: string) => `[[ Audio: ${name} ]]`,
+      /** {0} = the video's file name; must stay inside `[[ … ]]` (PASTE_SNIPPET_RE) */
+      videoToken: (name: string) => `[[ Video: ${name} ]]`
     },
 
     // hooks/useCompletion.ts — the placeholder row when the completer RPC fails.

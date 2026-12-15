@@ -23,7 +23,7 @@ from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
 from agent.agent_init_session import agent_interface
-from agent.prompt_builder import steer_user_row
+from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
@@ -529,7 +529,7 @@ def _recover_auth_failure(agent, pool, **kwargs):
     return recover_auth_failure(agent, pool, **kwargs)
 
 
-def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap, model):
+def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap, model, base_url):
     # Already-exhausted credential: rotate immediately. Avoids the "cancel-between-429s" trap where
     # the local has_retried_429 resets per prompt and retries forever.
     current_entry = None
@@ -548,7 +548,7 @@ def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, c
             current_last_status,
         )
         return (True, False) if rotate_and_swap(429, "rate limit, pre-exhausted") else (False, True)
-    if not has_retried_429 and not first_429_rotates(error_context, pool, current_entry, model):
+    if not has_retried_429 and not first_429_rotates(error_context, pool, current_entry, model, base_url):
         return False, True
     return (True, False) if rotate_and_swap(429, "rate limit") else (False, True)
 
@@ -663,7 +663,7 @@ def recover_with_credential_pool(
     if effective_reason == FailoverReason.rate_limit:
         return _recover_rate_limit(
             pool, has_retried_429=has_retried_429, error_context=error_context, model=getattr(agent, "model", None),
-            api_key_hint=api_key_hint, credential_id=credential_id, rotate_and_swap=_rotate_and_swap,
+            api_key_hint=api_key_hint, credential_id=credential_id, rotate_and_swap=_rotate_and_swap, base_url=getattr(agent, "base_url", None),
         )
     if effective_reason == FailoverReason.model_entitlement:
         # The pool benches (credential, model) only and hands back the next entry that is not
@@ -3144,7 +3144,7 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         # user message (which persists like any other user turn).
         _requeue_pending_steer(agent, steer_text)
         return
-    messages.append(steer_user_row(steer_text))
+    messages.append(spoken_steer_row(agent, steer_text))
     _ra().logger.info(
         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),

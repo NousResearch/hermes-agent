@@ -45,12 +45,22 @@ def _pause(mgr, arg, render):
     )
 
 
+# Most turns one ``/goal continue <N>`` round may grant.
+_MAX_CONTINUE_TURNS = 1000
+
+
 def _resume(mgr, arg, render):
-    state = mgr.resume()
+    """``/goal resume|continue [N]``: a fresh round of N turns (default: the goal's own budget)."""
+    turns = int(arg) if arg else None
+    if turns is not None and not 1 <= turns <= _MAX_CONTINUE_TURNS:
+        return GoalCommandResult(render("gateway.goal.continue_range", "/goal continue: N must be 1-{max} turns.",
+                                        max=_MAX_CONTINUE_TURNS), error=True)
+    state = mgr.resume(max_turns=turns)
     if state is None:
         return GoalCommandResult(render("gateway.goal.no_resume", "No goal to resume."))
-    return GoalCommandResult(render("gateway.goal.resumed", "▶ Goal resumed: {goal}", goal=state.goal),
-                             prompt=mgr.next_continuation_prompt())
+    resumed = render("gateway.goal.resumed", "▶ Goal resumed: {goal}", goal=state.goal)
+    budget = render("gateway.goal.round_budget", "{turns} more turns before it pauses again.", turns=state.max_turns)
+    return GoalCommandResult(f"{resumed}\n{budget}", prompt=mgr.next_continuation_prompt())
 
 
 def _clear(mgr, arg, render):
@@ -155,6 +165,8 @@ _EXACT_HANDLERS = {
 # `/goal resume last goal` resumes instead of silently replacing the goal text.
 # clear/stop/done stay out — guessing wrong would end a goal the user meant to keep.
 _BARE_CONTROL_VERBS = frozenset({"resume", "continue", "unpause", "pause", "status", "show", "unwait", "subgoals"})
+_RESUME_VERBS = frozenset({"resume", "continue", "unpause"})
+_TURN_COUNT = re.compile(r"[+-]?\d+")
 # First words that make a command goal control (the gateway busy path dispatches these).
 _CONTROL_FIRST_WORDS = _BARE_CONTROL_VERBS | {"wait", "gate", *_SUBGOAL_HANDLERS}
 
@@ -260,6 +272,9 @@ def dispatch_goal_command(
                         render=render, progress=progress)
         if handler := _EXACT_HANDLERS.get(arg.lower()):
             return handler(mgr, "", render)
+        # A count, signed or not, is a count: `continue -1` is refused, never a bare resume.
+        if verb in _RESUME_VERBS and _TURN_COUNT.fullmatch(rest):
+            return _resume(mgr, rest, render)
         if verb in _BARE_CONTROL_VERBS:
             return _bare_control(mgr, verb, rest, render)
         if verb == "wait":

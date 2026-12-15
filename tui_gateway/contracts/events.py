@@ -329,6 +329,9 @@ class MessageCompletePayload(Payload):
     persisted_turn: PersistedTurn | None = None
     #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
     paused: bool | None = None
+    #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
+    #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
+    unsaved: str | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")
@@ -954,6 +957,8 @@ event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch 
 event("skills.changed", ChangeSignalPayload,
       doc="A skill root moved (installed/removed elsewhere); refetch commands.catalog from the gateway.")
 event("bot_relay.outbox.pending", ChangeSignalPayload, doc="A bot-relay outbox envelope is queued; drain it.")
+event("model_catalog.changed", ChangeSignalPayload,
+      doc="A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options.")
 
 
 # ── groups.changed (names the rooms that moved) ──────────────────────────────────────────────

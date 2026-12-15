@@ -2,6 +2,8 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { RICH_INPUT_SLOT } from '../rich-editor'
+
 import { usePortalComposerGrown } from './use-portal-composer-grown'
 
 const LINE = 20
@@ -11,6 +13,8 @@ const SINGLE_ROW = 200
 function makeEditor(text: string, scrollHeight: number) {
   const editor = window.document.createElement('div')
 
+  // The real editor carries this slot; the composer's plain-text serializer keys off it.
+  editor.dataset.slot = RICH_INPUT_SLOT
   editor.textContent = text
   Object.defineProperty(editor, 'clientWidth', { configurable: true, value: SINGLE_ROW })
   Object.defineProperty(editor, 'scrollHeight', { configurable: true, value: scrollHeight })
@@ -104,6 +108,66 @@ describe('usePortalComposerGrown', () => {
 
     act(() => typeInto(editor, 'short\nexplicit', LINE))
 
+    expect(result.current).toBe(true)
+  })
+
+  it('keeps a short Shift+Enter draft grown: the line break is a <br>, not a newline character', () => {
+    const editor = makeEditor('x'.repeat(40), LINE * 2)
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(true)
+
+    // What the contenteditable actually holds after Shift+Enter. `textContent` is 'shortexplicit'
+    // (130px, under 200 − 24), so a text-only newline check collapses the row; the two lines then
+    // overflow the single row and it grows again, forever.
+    act(() => {
+      editor.innerHTML = 'short<br>explicit'
+      Object.defineProperty(editor, 'scrollHeight', { configurable: true, value: LINE * 2 })
+      editor.dispatchEvent(new Event('input'))
+    })
+
+    expect(result.current).toBe(true)
+  })
+
+  it('collapses a short one-line draft left with a single trailing <br>', () => {
+    const editor = makeEditor('x'.repeat(40), LINE * 2)
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(true)
+
+    // Deleting the second line back leaves `short<br>`: still one painted line.
+    act(() => {
+      editor.innerHTML = 'short<br>'
+      Object.defineProperty(editor, 'scrollHeight', { configurable: true, value: LINE })
+      editor.dispatchEvent(new Event('input'))
+    })
+
+    expect(result.current).toBe(false)
+  })
+
+  it('a width measured while dictating (the field spans the whole card) never becomes the 1-row width', () => {
+    const card = window.document.createElement('div')
+    const editor = makeEditor('', LINE)
+
+    card.appendChild(editor)
+    window.document.body.appendChild(card)
+
+    const { result } = mount(editor)
+
+    // Dictation: the body is a full-width column, and the transcript lands while it still is.
+    act(() => {
+      card.dataset.dictating = ''
+      Object.defineProperty(editor, 'clientWidth', { configurable: true, value: 600 })
+      typeInto(editor, 'y'.repeat(40), LINE * 2)
+    })
+    expect(result.current).toBe(true)
+
+    // Dictation over, back in the narrow track: 400px of text still does not fit 200px.
+    act(() => {
+      delete card.dataset.dictating
+      Object.defineProperty(editor, 'clientWidth', { configurable: true, value: SINGLE_ROW })
+      editor.dispatchEvent(new Event('input'))
+    })
     expect(result.current).toBe(true)
   })
 

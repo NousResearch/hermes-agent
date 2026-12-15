@@ -182,6 +182,17 @@ def _home_thread_from_source(source) -> Optional[str]:
     return None if synthetic else str(thread_id)
 
 
+
+def _local_audio_status_lines(source) -> list[str]:
+    """``/voice status`` from a local TUI/Desktop session: this host's microphone/speaker and the
+    PortAudio device list (``voice.input_device`` / ``voice.output_device``). Chat platforms never
+    get it: their users are not at this machine."""
+    if getattr(source, "platform", None) != Platform.LOCAL:
+        return []
+    from speech.voice.mode import _describe_audio_devices
+    devices = _describe_audio_devices()
+    return ["", *devices] if devices else []
+
 class GatewaySlashCommandsMixin(
     GatewayLoginCommandsMixin,
     GatewayModelCommandsMixin,
@@ -879,6 +890,8 @@ class GatewaySlashCommandsMixin(
                 for m in info["members"]:
                     status = t("gateway.voice.speaking") if m.get("is_speaking") else ""
                     lines.append(t("gateway.voice.status_member", name=m['display_name'], status=status))
+            # Off-loop: the probe can install the audio extra (blocking pm sync).
+            lines += await asyncio.to_thread(_local_audio_status_lines, event.source)
             return "\n".join(lines)
 
         # Toggle: off → on, on/all → off
@@ -1272,12 +1285,11 @@ class GatewaySlashCommandsMixin(
         """Handle /reload mcp — reconnect MCP servers and rebuild the cached agent. Reloading
         invalidates the provider prompt cache (tool schemas live in the system prompt), so it routes
         through slash-confirm; "Always Approve" persists ``approvals.mcp_reload_confirm: false``."""
+        from approval.slash_confirm import MCP_RELOAD_GATE, gate_on, mcp_reload_opt_out
         session_key = self._session_key_for_source(event.source)
         # Read the gate fresh from disk so a prior "always" click takes effect on the next
         # invocation without restarting the gateway.
-        user_config = self._read_user_config()
-        approvals = user_config.get("approvals") if isinstance(user_config, dict) else None
-        if isinstance(approvals, dict) and not approvals.get("mcp_reload_confirm", True):
+        if not gate_on(self._read_user_config(), MCP_RELOAD_GATE):
             return await self._execute_mcp_reload(event)
         # Route through slash-confirm. The primitive sends the prompt and stores the resume handler;
         # the button/text response triggers ``_resolve_slash_confirm`` which invokes the handler
@@ -1285,21 +1297,14 @@ class GatewaySlashCommandsMixin(
         async def _on_confirm(choice: str) -> Optional[str]:
             if choice == "cancel":
                 return t("gateway.reload_mcp.cancelled")
-            if choice == "always":
-                # Persist the opt-out and run the reload.
-                try:
-                    from cli import save_config_value
-                    save_config_value("approvals.mcp_reload_confirm", False)
-                    logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
-                except Exception as exc:
-                    logger.warning("Failed to persist mcp_reload_confirm=false: %s", exc)
-            # once / always → run the reload
+            # once / always → run the reload; ``always`` then saves the opt-out, as on the RPC transports.
             result = await self._execute_mcp_reload(event)
-            if choice == "always":
-                return f"{result}\n\n" + t("gateway.reload_mcp.always_followup")
-            return result
+            saved, line = mcp_reload_opt_out(choice)
+            if saved:
+                logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
+            return f"{result}\n\n{line}" if line else result
         return await self._request_slash_confirm(
-            event=event, command="reload", title="/reload mcp",
+            event=event, command="reload mcp", title="/reload mcp",
             message=t("gateway.reload_mcp.confirm_prompt"), handler=_on_confirm)
 
     async def _handle_reload_skills_command(self, event: MessageEvent) -> str:

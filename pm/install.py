@@ -535,7 +535,11 @@ def _install(
             previous_entry = store.entry(f".previous-{'stage-' if facts is None else ''}{entry_name}")
             _settle_previous_entry_naming_lockout(package, store, entry, previous_entry, previous, target)
             _reclaim_set_aside(store)
-            if (not _fresh_copy
+            source_digest = (
+                (copy_from[0].get(package.name) or {}).get("digest") if copy_from is not None else None
+            )
+            digest_stale = bool(source_digest) and (previous or {}).get("digest") != source_digest
+            if (not _fresh_copy and not digest_stale
                     and _entry_current(package, lockfile, selected_facts, store, entry, previous, version, pin, target)):
                 if facts is not None:
                     # A hit on another pin's history row re-selects it: build admission and the

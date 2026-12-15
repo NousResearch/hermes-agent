@@ -42,7 +42,7 @@ def _connector_entry(name: str, connector: str, slug: str, schema: dict[str, Any
     description = str(schema.get("description") or "")
     from tools.connectors.gateway.files import model_parameters
 
-    parameters = model_parameters(name, schema.get("input_schema"))
+    parameters = model_parameters(name, schema.get("input_schema"), schema.get("file_downloadable"))
     tool_def = {"type": "function", "function": {
         "name": name, "description": description, "parameters": parameters}}
     text = f"{connector} {slug.replace('_', ' ')} {description}"

@@ -267,6 +267,8 @@ def load_plugin_module(module_name: str, plugin_dir: Path, *, parents: tuple[str
         if refusal:
             logger.warning("%s", refusal)
             return None
+        from hermes_cli.plugins_loader import adopt_published_for
+        adopt_published_for(plugin_dir)
     # _new_module publishes a package shell before executing it so sibling relative
     # imports work. Serialize the complete load so another thread cannot observe
     # that half-built shell as a loaded plugin.

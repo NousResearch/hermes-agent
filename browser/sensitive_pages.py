@@ -21,8 +21,10 @@ user answers, so a call never runs on a page the answer did not cover. Any other
 stays withheld. Output captured before the handback is never released.
 
 A withheld call removes only what it wrote: workspace files new since the call started, the appended
-part of a workspace file it grew, and the screenshots its own process saved (each logged per call).
-Earlier files, screenshots any other call saves meanwhile, and the harness's socket and pid stay.
+part of a workspace file it grew, and the screenshots its own process saved (each logged per call with
+a digest of its bytes, and deleted only while the file still holds those bytes). Earlier files, a
+screenshot a failed capture never replaced, screenshots any other call saves meanwhile (also over the
+same path), and the harness's socket and pid stay.
 Links, named pipes and other special entries are never opened or removed.
 """
 
@@ -426,14 +428,41 @@ def _candidates(roots: list[str]) -> list[str]:
     return [p for root in filter(None, roots) for p in _walk(root)]
 
 
-def read_shots_log(log_path: Optional[str]) -> list[str]:
-    """Screenshots this call's own process saved (``tools/browser_use_shot.py`` logs each path before
-    writing it), so a withheld call never touches another call's screenshots in the shared temp dir."""
+def read_shots_log(log_path: Optional[str]) -> list[dict[str, str]]:
+    """Screenshots this call's own process saved (``tools/browser_use_shot.py`` logs where, which bytes and
+    its temp file before writing), so a withheld call never touches another call's screenshots in the
+    shared temp dir. Malformed lines are skipped."""
+    entries: list[dict[str, str]] = []
     if not log_path:
-        return []
+        return entries
     with contextlib.suppress(OSError):
-        return [line for line in Path(log_path).read_text(encoding="utf-8-sig", errors="replace").splitlines() if line]
-    return []
+        for line in Path(log_path).read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            with contextlib.suppress(ValueError):
+                entry = json.loads(line)
+                if isinstance(entry, dict) and all(isinstance(entry.get(k), str) for k in ("path", "tmp", "sha256")):
+                    entries.append(entry)
+    return entries
+
+
+def _discard_shots(shots: list[dict[str, str]]) -> tuple[list[str], set[str]]:
+    """Delete the logged screenshots that still hold the bytes this call saved there, and the call's own
+    unfinished temp files. A path that kept its earlier bytes (the capture failed) or that another call has
+    since overwritten is left alone. Returns the removed names and every logged path."""
+    removed, owned = [], {}
+    for entry in shots:
+        path, tmp = entry["path"], entry["tmp"]
+        owned.setdefault(path, set()).add(entry["sha256"])
+        name = os.path.basename(tmp)
+        if (os.path.dirname(tmp) == os.path.dirname(path) and name.startswith(".shot-") and name.endswith(".tmp")
+                and _regular(tmp)):
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+    for path, digests in owned.items():
+        with contextlib.suppress(OSError):
+            if (st := _regular(path)) and _digest(path, st.st_size) in digests:
+                os.unlink(path)
+                removed.append(Path(path).name)
+    return removed, set(owned)
 
 
 def _undo_write(path: str, prior: Optional[tuple[int, int, str]]) -> Optional[str]:
@@ -453,18 +482,19 @@ def _undo_write(path: str, prior: Optional[tuple[int, int, str]]) -> Optional[st
 
 
 def _discard_outputs(stdout: str, started: float, before: Snapshot, roots: list[str],
-                     shots: list[str]) -> list[str]:
+                     shots: list[dict[str, str]]) -> list[str]:
     """Delete what the withheld call wrote (see the module doc). Returns the names, never their contents."""
     removed = []
     for path in _candidates(roots):
         with contextlib.suppress(OSError):
             if name := _undo_write(path, before.get(path)):
                 removed.append(name)
-    # Screenshots the call's process logged, and any image path it printed that was written during the call.
-    printed = [p for p in _IMAGE_PATH_RE.findall(stdout or "") if p not in before]
-    for path in dict.fromkeys(shots + printed):
+    # Screenshots the call's process logged, and any other image path it printed that was written during it.
+    shot_names, logged = _discard_shots(shots)
+    removed += shot_names
+    for path in dict.fromkeys(p for p in _IMAGE_PATH_RE.findall(stdout or "") if p not in before and p not in logged):
         with contextlib.suppress(OSError):
-            if (st := _regular(path)) and (path in shots or st.st_mtime >= started):
+            if (st := _regular(path)) and st.st_mtime >= started:
                 os.unlink(path)
                 removed.append(Path(path).name)
     return removed

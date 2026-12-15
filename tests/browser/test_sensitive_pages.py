@@ -80,9 +80,11 @@ def _exec(tmp_path, verdicts, stdout="SECRET-ON-PAGE", *, ws=WS, raises=None):
 
 
 def _shoot(log, path):
-    """What the call's own capture_screenshot does: log the path, then write it."""
+    """What the call's own capture_screenshot does: log the path and its bytes' digest, then write it."""
+    import hashlib
     with open(log, "a") as f:
-        f.write(f"{path}\n")
+        f.write(json.dumps({"path": str(path), "tmp": str(path.parent / ".shot-x.tmp"),
+                            "sha256": hashlib.sha256(b"png").hexdigest()}) + "\n")
     path.write_bytes(b"png")
 
 
@@ -153,7 +155,61 @@ def test_withheld_call_spares_files_it_did_not_write(tmp_path, shield):
     assert not (shots / "shot.png").exists()
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX")
+def test_withheld_call_removes_only_screenshot_bytes_it_wrote(tmp_path, shield, monkeypatch):
+    """The real capture_screenshot: a capture that failed leaves the earlier shot.png untouched, and a
+    screenshot another call wrote over this call's protected one afterwards survives the discard."""
+    import base64
+    from tools import browser_use_shot as bus
+
+    shot, log = tmp_path / "shot.png", tmp_path / "shots.log"
+    shot.write_bytes(b"earlier screenshot")
+    monkeypatch.setenv(bus.SHOTS_LOG_ENV, str(log))
+    replies: list = []
+
+    def cdp(method, **_kw):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return {"data": base64.b64encode(reply).decode()}
+
+    capture = bus.make_capture_screenshot(cdp, lambda: {"targetId": "T"})
+
+    def withheld(run):
+        _Watch.verdicts = [sp.ShieldVerdict(), sp.ShieldVerdict(sensitive=[LOGIN])]
+        shield.append("decline")
+        result = sp.guard_exec({"BU_CDP_URL": WS}, "t", time.time(), run, discard_roots=[], shots_log=str(log))
+        assert result["code"] == "sensitive_page_withheld"
+        log.unlink(missing_ok=True)
+
+    def failed_capture():
+        replies.extend([TimeoutError(), TimeoutError()])
+        with pytest.raises(RuntimeError):
+            capture(str(shot))
+        raise subprocess.TimeoutExpired("cli", 1)
+
+    withheld(failed_capture)
+    assert shot.read_bytes() == b"earlier screenshot"
+
+    def overwritten_by_another_call():
+        replies.append(b"PROTECTED")
+        capture(str(shot))
+        assert shot.read_bytes() == b"PROTECTED"
+        shot.write_bytes(b"another call's screenshot")
+        return {"proc": subprocess.CompletedProcess([], 0, str(shot), "")}
+
+    withheld(overwritten_by_another_call)
+    assert shot.read_bytes() == b"another call's screenshot"
+
+    def kept():
+        replies.append(b"PROTECTED")
+        capture(str(shot))
+        return {"proc": subprocess.CompletedProcess([], 0, "", "")}
+
+    withheld(kept)
+    assert not shot.exists() and not list(tmp_path.glob(".shot-*"))
+
+
+@pytest.mark.platforms("posix")
 def test_workspace_named_pipe_never_stalls_a_call(tmp_path):
     """A named pipe (or a link to one) in the workspace is skipped, never opened: opening it would block
     before the call even starts, beyond the reach of its timeout."""

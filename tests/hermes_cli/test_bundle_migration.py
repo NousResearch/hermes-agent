@@ -1247,7 +1247,8 @@ def test_installer_desktop_output_allows_switch_but_never_checkout_deletion(
     root = home / "hermes-agent"
     head = _init_source_repo(root)
     (root / ".git" / "info" / "exclude").write_text(
-        ".hermes/\napps/desktop/release/\n.hermes-bootstrap-complete\ninstall-stamp.json\n.bytecode-fingerprint\n",
+        ".hermes/\napps/desktop/release/\n.hermes-bootstrap-complete\ninstall-stamp.json\n.bytecode-fingerprint\n"
+        "hermes_cli/web_dist/\napps/desktop/dist-webapp/\n",
         encoding="utf-8",
     )
     local = root / ".hermes" / "bin"
@@ -1278,6 +1279,23 @@ def test_installer_desktop_output_allows_switch_but_never_checkout_deletion(
     assert state.safe_to_switch and not state.safe_to_delete
     assert source_stamp.write_source_stamp(root)
     (root / ".bytecode-fingerprint").write_text(f"git:refs/heads/main:{head}", encoding="utf-8")
+    for product, path in (("web", "hermes_cli/web_dist"), ("webapp", "apps/desktop/dist-webapp")):
+        output = root / path
+        (output / "assets").mkdir(parents=True)
+        (output / "assets" / "bundle.js").write_bytes(b"ready")
+        (output / "index.html").write_bytes(b"<html></html>")
+        (output / ".hermes-product").write_bytes(b"hermes-frontend-product-v1\n")
+        assert not inspect().safe_to_switch
+        # recordProduct() from scripts/build/freshness.mjs on the two files above.
+        receipt_data = {
+            "schema": 1, "product": product,
+            "outputHash": "13265124561f6a0d178d5de322bf8aa19055dc5c7ac99344ac10f1c113859010",
+        }
+        (output / "hermes-build.json").write_text(json.dumps(receipt_data), encoding="utf-8")
+        assert inspect().safe_to_switch
+        (output / "assets" / "bundle.js").write_bytes(b"edited")
+        assert not inspect().safe_to_switch
+        (output / "assets" / "bundle.js").write_bytes(b"ready")
     for mismatch in ({"dirty": True}, {"commit": "0" * 40}):
         stamp.write_text(json.dumps({**built, **mismatch}), encoding="utf-8")
         assert not inspect().safe_to_switch

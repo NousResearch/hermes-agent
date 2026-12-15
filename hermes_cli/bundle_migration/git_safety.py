@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing, suppress
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -428,6 +429,45 @@ def _installer_desktop_output(root: Path, release: Path, commit: str) -> bool:
     return any(_regular_output(root, path) for path in binaries) and _matches_bootstrap_stamp(root, resources, commit)
 
 
+def _intact_frontend(root: Path, output: Path, product: str) -> bool:
+    """Check the compiler receipt without executing scripts from the source checkout."""
+    marker = output / ".hermes-product"
+    receipt = output / "hermes-build.json"
+    if not all(_regular_output(root, path) for path in (marker, receipt, output / "index.html")):
+        return False
+    if marker.read_bytes() != b"hermes-frontend-product-v1\n":
+        return False
+    saved = json.loads(receipt.read_text(encoding="utf-8"))
+    if not isinstance(saved, dict) or saved.get("schema") != 1 or saved.get("product") != product:
+        return False
+
+    # scripts/build/freshness.mjs outputHash: sorted pre-order, NUL-delimited.
+    # Browser outputs have no native binaries; require intact bytes throughout.
+    def children(directory: Path) -> list[Path]:
+        # Array.sort() on the publisher's side orders UTF-16 code units.
+        return sorted(directory.iterdir(), key=lambda p: p.name.encode("utf-16-be"), reverse=True)
+
+    digest = hashlib.sha256()
+    pending = children(output)
+    while pending:
+        path = pending.pop()
+        if path in (marker, receipt) or path.name in {".DS_Store", ".localized", "Thumbs.db", "Desktop.ini"}:
+            continue
+        if _is_link_or_junction(path):
+            return False
+        digest.update(path.relative_to(output).as_posix().encode() + b"\0")
+        if path.is_dir():
+            digest.update(b"directory\0")
+            pending.extend(children(path))
+        elif path.is_file():
+            with path.open("rb") as stream:
+                hashlib.file_digest(stream, lambda: digest)
+            digest.update(b"\0")
+        else:
+            return False
+    return digest.hexdigest() == saved.get("outputHash")
+
+
 def _only_installer_outputs(root: Path, status: str, commit: str | None, branch: str | None) -> bool:
     """Allow verified installer artifacts for handoff only, never for deletion."""
     from hermes_cli.source_stamp import BOOTSTRAP_RECEIPT
@@ -437,7 +477,9 @@ def _only_installer_outputs(root: Path, status: str, commit: str | None, branch:
         if line.startswith("!! ") and not _is_disposable_ignored_path(line[3:])
     }
     release = "apps/desktop/release"
-    if ".hermes" not in ignored or ignored - {".hermes", release, "install-stamp.json", ".bytecode-fingerprint"}:
+    frontends = {"hermes_cli/web_dist": "web", "apps/desktop/dist-webapp": "webapp"}
+    known = {".hermes", release, "install-stamp.json", ".bytecode-fingerprint", *frontends}
+    if ".hermes" not in ignored or ignored - known:
         return False
     local = root / ".hermes"
     commands = local / "bin"
@@ -461,7 +503,9 @@ def _only_installer_outputs(root: Path, status: str, commit: str | None, branch:
             ref = f"refs/heads/{branch}" if branch else "HEAD"
             if not _regular_output(root, fingerprint) or fingerprint.read_text(encoding="utf-8") != f"git:{ref}:{commit}":
                 return False
-        return release not in ignored or _installer_desktop_output(root, root / release, commit)
+        if release in ignored and not _installer_desktop_output(root, root / release, commit):
+            return False
+        return all(_intact_frontend(root, root / path, frontends[path]) for path in ignored.intersection(frontends))
     except (OSError, ValueError):
         return False
 

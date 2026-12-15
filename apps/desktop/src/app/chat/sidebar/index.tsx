@@ -7,7 +7,6 @@ import { useLocation } from 'react-router'
 
 import { PlatformAvatar } from '@/app/messaging/platform-icon'
 import { useSidebarDisplayScope } from '@/app/session/hooks/bot-mode-fetch-scope'
-import { WorktreeHandoffDialog } from '@/app/shell/worktree-handoff-dialog'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -522,10 +521,7 @@ export function ChatSidebar({
   // Archived rows are excluded from the sessions query, so Archived is a view of
   // its own set rather than a filter over this one — a flat list of archived
   // rows, no project tree, no date or status dividers.
-  const { filterRows, hideMessaging, isHiddenRow, visibleMessagingSessions } = useClassicMessagingFilter(
-    messagingSessions,
-    displayScope
-  )
+  const { filterRows, hideMessaging, isHiddenRow, visibleMessagingSessions } = useClassicMessagingFilter(messagingSessions, displayScope)
 
   const scopedSessions = useMemo(() => {
     const pool = showArchived ? archivedSessions : sessions
@@ -604,12 +600,7 @@ export function ChatSidebar({
   // Index sessions by every id a pin might be stored under — recents, cron,
   // messaging, AND project shelf rows (so pinned chats beyond page 1 resolve).
   const sessionByAnyId = useMemo(
-    () =>
-      buildSessionByAnyId(
-        mergeWithProjectShelf(visibleSessions, projectTree, hideMessaging),
-        visibleCronSessions,
-        visibleMessagingSessions
-      ),
+    () => buildSessionByAnyId(mergeWithProjectShelf(visibleSessions, projectTree, hideMessaging), visibleCronSessions, visibleMessagingSessions),
     [visibleSessions, projectTree, hideMessaging, visibleCronSessions, visibleMessagingSessions]
   )
 
@@ -622,23 +613,10 @@ export function ChatSidebar({
       resolvePinnedSessions(
         pinnedSessionIds,
         sessionByAnyId,
-        [
-          ...mergeWithProjectShelf(visibleSessions, projectTree, hideMessaging),
-          ...cronSessions,
-          ...visibleMessagingSessions
-        ],
+        [...mergeWithProjectShelf(visibleSessions, projectTree, hideMessaging), ...cronSessions, ...visibleMessagingSessions],
         unconfirmedPinWrites
       ),
-    [
-      pinnedSessionIds,
-      sessionByAnyId,
-      visibleSessions,
-      projectTree,
-      hideMessaging,
-      cronSessions,
-      visibleMessagingSessions,
-      unconfirmedPinWrites
-    ]
+    [pinnedSessionIds, sessionByAnyId, visibleSessions, projectTree, hideMessaging, cronSessions, visibleMessagingSessions, unconfirmedPinWrites]
   )
 
   // Every id a pin is reachable under: the raw stored ids, plus BOTH identities
@@ -676,8 +654,7 @@ export function ChatSidebar({
   // anything the active filters exclude, so filtering works the same whether
   // you're looking at the flat list or the lanes.
   const isHiddenFromProjects = useCallback(
-    (session: SessionInfo) =>
-      isHiddenRow(session) || isPinnedSession(session) || (filtersNarrow && !sessionMatchesFilters(session)),
+    (session: SessionInfo) => isHiddenRow(session) || isPinnedSession(session) || (filtersNarrow && !sessionMatchesFilters(session)),
     [isHiddenRow, isPinnedSession, filtersNarrow, sessionMatchesFilters]
   )
 
@@ -994,18 +971,8 @@ export function ChatSidebar({
 
   // Entering a project lazily hydrates its full lanes (repo -> lane -> sessions)
   // from the backend — same grouping/ids as the overview, just with rows.
-  const entered = useEnteredProjectSessions(
-    enteredProjectId,
-    gatewayReady,
-    projectTree,
-    `${activeConnectionId}:${profileScope}`
-  )
-  const {
-    project: enteredProjectTree,
-    failed: projectLoadFailed,
-    loading: projectLoading,
-    retry: retryProject
-  } = entered
+  const entered = useEnteredProjectSessions(enteredProjectId, gatewayReady, projectTree, `${activeConnectionId}:${profileScope}`)
+  const { project: enteredProjectTree, failed: projectLoadFailed, loading: projectLoading, retry: retryProject } = entered
 
   // Prefer the hydrated tree; fall back to the overview node (empty lanes) while
   // the drill-in fetch is in flight, so the header/structure render immediately.
@@ -2004,7 +1971,6 @@ export function ChatSidebar({
       <ProjectDialog />
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}
       <WorktreeDialog />
-      <WorktreeHandoffDialog />
     </Sidebar>
   )
 }

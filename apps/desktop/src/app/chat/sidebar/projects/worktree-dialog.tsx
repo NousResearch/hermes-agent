@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
+import { WorktreeHandoffDialog } from '@/app/shell/worktree-handoff-dialog'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -76,6 +77,16 @@ const branchActionLabel = (branch: HermesGitBranch, copy: BranchActionCopy) => {
  * - Convert mode: check an existing branch out into a worktree
  */
 export function WorktreeDialog() {
+  // The hand-off dialog shares this single mount.
+  return (
+    <>
+      <NewWorktreeDialog />
+      <WorktreeHandoffDialog />
+    </>
+  )
+}
+
+function NewWorktreeDialog() {
   const { t } = useI18n()
   const p = t.sidebar.projects
   const state = useStore($worktreeDialog)

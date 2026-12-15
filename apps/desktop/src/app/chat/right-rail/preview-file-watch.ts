@@ -147,20 +147,22 @@ function useFullHtml(target: PreviewTarget, key: string, enabled: boolean, reloa
 
     let active = true
 
+    const accept = (document: string | null) => {
+      if (active) {
+        // As with inline HTML, a failed refresh keeps this file's last good
+        // document. Never reuse it across files, sessions or connections.
+        setSnapshot(previous => (!document && previous?.key === key ? previous : { key, document }))
+      }
+    }
+
     void readDesktopFileText(target.path || target.source, { sessionId }, true)
       .then(result => {
-        if (active) {
-          // An older gateway ignores full_html and sends only the first 512 KiB.
-          const valid = !result.truncated && !result.binary && result.mimeType === 'text/html'
+        // An older gateway ignores full_html and sends only the first 512 KiB.
+        const valid = !result.truncated && !result.binary && result.mimeType === 'text/html'
 
-          setSnapshot({ key, document: valid ? sanitizeRemoteHtml(result.text) : null })
-        }
+        accept(active && valid ? sanitizeRemoteHtml(result.text) : null)
       })
-      .catch(() => {
-        if (active) {
-          setSnapshot({ key, document: null })
-        }
-      })
+      .catch(() => accept(null))
 
     return () => {
       active = false

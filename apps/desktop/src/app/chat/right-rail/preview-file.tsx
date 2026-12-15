@@ -21,6 +21,7 @@ import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-window'
 import { LazyShiki as ShikiHighlighter } from '@/components/chat/shiki-highlighter'
 import { PageLoader } from '@/components/page-loader'
+import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
 import {
@@ -37,7 +38,7 @@ import { ExternalLink } from '@/lib/external-link'
 import { Check, Pencil, X } from '@/lib/icons'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { isComposerChord } from '@/lib/keybinds/chords'
-import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
+import { normalizeOrLocalPreviewTarget, sanitizeRemoteHtml } from '@/lib/local-preview'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { normalizeFilePreviewMath } from '@/lib/markdown-preprocess'
 import {
@@ -903,6 +904,89 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
   )
 }
 
+// A remote HTML file over the inline transfer limit arrives as a transient
+// source fallback. Keep its full document out of tab storage and the editor.
+function LargeHtmlPreview({ filePath, label, sessionId, size, showSource }: {
+  filePath: string
+  label: string
+  sessionId?: string
+  size: string
+  showSource: () => void
+}) {
+  const { t } = useI18n()
+  const [document, setDocument] = useState<string>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string>()
+
+  async function load() {
+    setLoading(true)
+    try {
+      const result = await readDesktopFileText(filePath, { sessionId }, true)
+
+      // Older gateways ignore full_html. Never render their partial document.
+      if (result.truncated || result.binary || result.mimeType !== 'text/html') {
+        setError(t.preview.largeBody(label, size))
+      } else {
+        setDocument(sanitizeRemoteHtml(result.text))
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  if (loading) {
+    return <PageLoader label={t.preview.loading} />
+  }
+
+  if (document) {
+    return <PreviewDocumentFrame className="absolute inset-0 size-full border-0 bg-white" referrerPolicy="no-referrer" sandbox="" srcDoc={document} title={label} />
+  }
+
+  return (
+    <PreviewEmptyState
+      body={error || `${label} · ${size}`}
+      primaryAction={{ label: t.preview.previewAnyway, onClick: () => void load() }}
+      secondaryAction={{ label: t.preview.source, onClick: showSource }}
+      title={error ? t.preview.unavailable : t.preview.largeTitle}
+      tone="warning"
+    />
+  )
+}
+
+function FilePreviewWarning({ target, state, sessionId, showSource }: {
+  target: PreviewTarget
+  state: LocalPreviewState
+  sessionId?: string
+  showSource: () => void
+}) {
+  const { t } = useI18n()
+  const binary = target.binary || state.binary
+  const size = target.byteSize || state.byteSize
+
+  if (!binary && target.previewKind === 'html' && target.transient && !target.dataUrl) {
+    return (
+      <LargeHtmlPreview
+        filePath={filePathForTarget(target)}
+        label={target.label}
+        sessionId={sessionId}
+        showSource={showSource}
+        size={formatBytes(size)}
+      />
+    )
+  }
+
+  return (
+    <PreviewEmptyState
+      body={binary ? t.preview.binaryBody(target.label) : t.preview.largeBody(target.label, formatBytes(size))}
+      primaryAction={{ label: t.preview.previewAnyway, onClick: showSource }}
+      title={binary ? t.preview.binaryTitle : t.preview.largeTitle}
+      tone="warning"
+    />
+  )
+}
+
 export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered, reloadKey, sessionId, target }: {
   autoReloadKey?: number
   onClose?: () => void
@@ -1344,15 +1428,13 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     !forcePreview &&
     (target.binary || target.large || state.binary || (state.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES)
   ) {
-    const binary = target.binary || state.binary
-    const size = target.byteSize || state.byteSize
-
     return (
-      <PreviewEmptyState
-        body={binary ? t.preview.binaryBody(target.label) : t.preview.largeBody(target.label, formatBytes(size))}
-        primaryAction={{ label: t.preview.previewAnyway, onClick: () => setForcePreview(true) }}
-        title={binary ? t.preview.binaryTitle : t.preview.largeTitle}
-        tone="warning"
+      <FilePreviewWarning
+        key={JSON.stringify([fsCacheKey, sessionId, filePath, reloadKey, selfReload])}
+        sessionId={sessionId}
+        showSource={() => setForcePreview(true)}
+        state={state}
+        target={target}
       />
     )
   }

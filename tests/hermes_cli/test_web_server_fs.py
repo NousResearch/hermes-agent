@@ -726,6 +726,17 @@ def test_fs_read_text_decodes_double_encoded_non_ascii_path(client, tmp_path):
     assert body["text"] == "hello"
 
 
+def test_full_html_preview_requires_opt_in(client, tmp_path):
+    target = tmp_path / "gallery.html"
+    html = "<html><!--" + "x" * (512 * 1024) + "--><p>last image</p></html>"
+    target.write_text(html)
+    params = {"path": str(target)}
+    sample = client.get("/api/fs/read-text", params=params).json()
+    assert sample["truncated"] and "last image" not in sample["text"]
+    full = client.get("/api/fs/read-text", params={**params, "full_html": "true"}).json()
+    assert not full["truncated"] and full["text"] == html
+
+
 def test_fs_read_text_keeps_literal_percent_filename_verbatim(client, tmp_path):
     target = tmp_path / "50%25off.md"
     target.write_text("literal percent name")

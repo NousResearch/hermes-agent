@@ -68,13 +68,13 @@ class TestDynamicParamGating(unittest.TestCase):
         self.assertIn("cannot edit", schema["description"])
 
     def test_edit_model_advertises_edit_args_with_cap(self):
-        # The FAL cap counts image_url too, so the reference array holds one less than the cap.
+        # References alone may fill the cap; the description states the combined limit with image_url.
         for model in (self._edit_multi_ref(), "google/nano-banana-3"):
             schema = self._schema_for(model)
             props = schema["parameters"]["properties"]
             cap = int(FAL_MODELS[model]["max_reference_images"])
             self.assertIn("image_url", props)
-            self.assertEqual(props["reference_image_urls"]["maxItems"], cap - 1)
+            self.assertEqual(props["reference_image_urls"]["maxItems"], cap)
             self.assertIn(f"At most {cap} images in total", props["reference_image_urls"]["description"])
 
     def test_fal_always_advertises_upscale(self):

@@ -20,7 +20,7 @@ import abc
 import logging
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agent import provider_media
 from agent.provider_base import CatalogProviderBase
@@ -200,6 +200,23 @@ def save_url_video(
         headers=headers, require_known_content_type=require_video_content_type,
         trusted_origin=trusted_origin,
     )
+
+
+def prepare_media_batch(items: list[tuple[str, str]], *, managed: bool, task_id: Optional[str] = None,
+                        check: Optional[Callable[[list[Any]], None]] = None) -> list[str]:
+    """Media inputs of one job, any mix of kinds (``[(value, "image" | "video" | "audio"), ...]``), as URLs FAL can
+    fetch, in input order. Local paths and ``data:`` URLs go through Hermes' guarded resolver, are staged, and are
+    published (managed CDN or direct fal storage) only after EVERY item validates; ``http(s)`` URLs pass through.
+
+    ``check(staged)``, when given, sees every staged local item (``.index``, ``.kind``, ``.mime``, ``.read()``) after
+    validation and before anything is published, and may raise ``ValueError`` to refuse the batch. Errors are
+    ``ValueError`` with a model-safe message.
+    """
+    from tools.fal_media_inputs import deliver_staged_media, stage_media_batch
+    with stage_media_batch(items, task_id=task_id) as batch:
+        if check is not None:
+            check(sorted(batch.staged.values(), key=lambda item: item.index))
+        return deliver_staged_media(batch, managed=managed)
 
 
 def success_response(

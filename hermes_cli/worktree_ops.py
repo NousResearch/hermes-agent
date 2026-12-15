@@ -380,7 +380,7 @@ def _copy_worktree_includes(repo_root: str, wt_path: Path, approve_sensitive=Non
     """Copy files / symlink directories listed in ``.worktreeinclude`` -> the executed plan."""
     try:
         plan = plan_worktree_includes(repo_root, wt_path, approve_sensitive)
-    except Exception as e:
+    except (OSError, ValueError) as e:
         logger.debug("Error planning .worktreeinclude entries: %s", e)
         return []
     for item in plan:

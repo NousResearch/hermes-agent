@@ -380,17 +380,18 @@ def _execution_contains(
     return finish is None or started_at <= finish + grace_seconds
 
 
-# A cancelled or missed attempt's ``error`` is its reason ("job removed while running",
-# "missed ×3 (...)"), the row's whole point — show it like a failure's.
-_LABELS_WITH_REASON = frozenset({"FAILED", "CANCELLED", "MISSED"})
-# Terminal attempts that carry a real outcome (``unknown`` is an owner that vanished).
-_OUTCOME_STATES = ("completed", "failed", "cancelled", "missed")
+# A cancelled, missed or interrupted attempt's ``error`` is its reason ("job removed while running",
+# "missed ×3 (...)", "...whether side effects ran is unknown"), the row's whole point — show it like
+# a failure's.
+_LABELS_WITH_REASON = frozenset({"FAILED", "CANCELLED", "MISSED", "UNKNOWN"})
+# Terminal attempts run history shows. ``unknown`` is an attempt whose owner died before writing a
+# verdict: it may have acted, so it stays visible (with its transcript when one exists) instead of
+# vanishing, and the ledger never retries it.
+_OUTCOME_STATES = ("completed", "failed", "cancelled", "missed", "unknown")
 
 
 def _execution_status_title(status: str, error: str, fallback: str) -> str:
     label = (status or "").replace("_", " ").upper()
-    if label == "UNKNOWN":
-        return fallback
     if not label:
         return fallback
     return f"{label} · {error}" if (label in _LABELS_WITH_REASON and error) else f"{label} · {fallback}"

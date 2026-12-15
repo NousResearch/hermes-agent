@@ -20,6 +20,7 @@ from typing import Any, Iterator, Mapping, Optional
 from agent.delegation_provider import (
     RESERVED_TASK_PARAMETERS, ROUTE_KEYS, DelegationProvider, DelegationRouteError,
 )
+from tools.p0_dispatch_guard import check_route as _p0_check_route
 
 logger = logging.getLogger("tools.delegate_tool")  # log-record parity with the origin module
 
@@ -326,6 +327,15 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
         try:
             route = _route_one(provider, declared, i, task, config)
             _check_backend_effort(i, route, config)
+            # P0 admission: a P0 lane (or a P0 parent delegating onto one) must
+            # resolve to an explicit safe lane/route before any child is built.
+            # The guard is inert unless p0_policy.runtime_guardrail is
+            # enforced_pre_dispatch, so live/config builds without it are unchanged.
+            guard = _p0_check_route(config, route, parent_agent, tool=None)
+            if not guard.get("allowed"):
+                routes.append(TaskRoute({}, {}, backend=provider.name,
+                                        error=f"P0 dispatch guard: {guard.get('reason', 'denied')}"))
+                continue
             routes.append(_route_to_task_route(route, parent_agent, cache, config, provider.name))
         except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
             routes.append(TaskRoute({}, {}, backend=provider.name, error=str(exc)))

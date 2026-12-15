@@ -55,7 +55,11 @@ function useOwnNousBilling(enabled: boolean): BillingStateResponse | undefined {
     staleTime: 30_000
   })
 
-  return query.data?.ok ? query.data.data : undefined
+  // A successful RPC can carry a failed portal read. Neither that nor a failed
+  // refetch establishes the current account's cap or credit preference.
+  const state = query.data?.ok ? query.data.data : undefined
+
+  return query.isError || state?.error || state?.logged_in === false ? undefined : state
 }
 
 function roleLabel(copy: Copy, role: string): string {

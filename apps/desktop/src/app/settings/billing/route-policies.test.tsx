@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -169,6 +169,18 @@ describe('RoutePolicies', () => {
     expect(screen.getByRole('button', { name: /Manage at claude\.ai/ })).toBeTruthy()
     expect(screen.getAllByText('Not billed').length).toBeGreaterThan(0)
     expect(requestGateway).toHaveBeenCalledWith('billing.route_policies', {})
+  })
+
+  it('distinguishes an unreachable billing service from an account reporting no cap', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderPolicies(cap('$50.00'), client)
+    expect(await screen.findByText('Monthly cap $50.00 ($1.00 spent)')).toBeTruthy()
+
+    answer(ROUTES, { error: 'offline', logged_in: true, monthly_cap: null, ok: true })
+    await act(() => client.invalidateQueries({ queryKey: ['billing', 'state'] }))
+    await waitFor(() => expect(screen.getAllByText('Your Nous credit balance and monthly cap (not loaded)')).toHaveLength(2))
+    expect(screen.queryByText(/No monthly cap reported/)).toBeNull()
+    expect(screen.queryByText(/Monthly cap \$50/)).toBeNull()
   })
 
   it('never invents a Keep going value or a cap it cannot read', async () => {

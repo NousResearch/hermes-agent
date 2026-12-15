@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from hermes_constants import get_hermes_home
-from tools.mcp_dashboard_oauth import DashboardOAuthFlow
+from tools.mcp.auth.flows import DashboardOAuthFlow
 from tui_gateway import mcp_oauth_sessions as sessions
 
 

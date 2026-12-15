@@ -14,7 +14,7 @@ from gateway.config import Platform
 from gateway.session import SessionSource
 from hermes_constants import get_hermes_home
 from tools.connectors import mcp, mcp_oauth
-from tools.mcp_dashboard_oauth import DashboardOAuthFlow
+from tools.mcp.auth.flows import DashboardOAuthFlow
 
 
 class PushAdapter:
@@ -108,7 +108,10 @@ async def test_wake_route_without_parent_skips_classification(route_rig):
 @pytest.mark.parametrize("transition", ["unchanged", "new", "compression"])
 async def test_wake_route_authority_preserves_captured_session(tmp_path, monkeypatch, caplog, transition):
     from gateway.platforms.event import MessageEvent
-    from hermes_state_runtime import list_session_admissions
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence_assembly import close_stores_under
+    from tests.fixtures.storage_seed import seed_messages
     from tests.gateway.test_automation_compression_media import _admit_human, _discord_owner
 
     runner, adapter, authority, source = await _discord_owner(tmp_path, monkeypatch)
@@ -130,11 +133,12 @@ async def test_wake_route_authority_preserves_captured_session(tmp_path, monkeyp
                 await _admit_human(runner, authority, MessageEvent(
                     text="new conversation", source=source, message_id="new-human"))
             elif transition == "compression":
-                authority.db.append_message(parent, "user", "human")
+                seed_messages(authority.persistence, parent, {"role": "user", "content": "human"})
                 child = parent + "-tip"
-                authority.db.publish_compression_child(
-                    parent_session_id=parent, child_session_id=child, source="discord",
-                    messages=[{"role": "user", "content": "summary"}], require_compression_lease=False)
+                authority.persistence.lineage.publish_compression_child(
+                    parent, CompressionChild(session_id=child, source="discord"),
+                    [NewMessage.from_live({"role": "user", "content": "summary"})],
+                    require_compression_lease=False)
                 assert runner.session_store.advance_compression_session(key, parent, child) is not None
             return result
 
@@ -143,16 +147,16 @@ async def test_wake_route_authority_preserves_captured_session(tmp_path, monkeyp
                                         producer="mcp-sign-in-wake")
         assert accepted is (transition != "new")
         owner = authority.logical_owner(runner.session_store.peek_session_id(key))
-        rows = list_session_admissions(authority.db, session_id=owner, pending_only=False)
+        rows = authority.persistence.admissions.list(session_id=owner, pending_only=False)
         if transition == "new":
-            assert [row["payload"]["text"] for row in rows] == ["new conversation"]
-            assert len(list_session_admissions(authority.db, session_id=parent, pending_only=False)) == 1
+            assert [row.payload["text"] for row in rows] == ["new conversation"]
+            assert len(authority.persistence.admissions.list(session_id=parent, pending_only=False)) == 1
             assert "admission_conflict" in caplog.text
         else:
             assert owner == parent
-            assert [row["payload"]["text"] for row in rows] == ["human", "reports connected"]
+            assert [row.payload["text"] for row in rows] == ["human", "reports connected"]
     finally:
-        authority.db.close()
+        close_stores_under(authority.persistence.scope.profile_dir)
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@
 Fable 5.1 via Nous and prints per-call cache hit ratios from agent.log. ~10 calls, well under $1.
 Arm A = current code. Arm B = HERMES_KEEP_ALL_THINKING=1 monkeypatch of _manage_thinking_signatures
 that passes thinking blocks back unchanged for the Nous/Anthropic route."""
-import os, sys, re, tempfile, time, subprocess, json
+import os, sys, re, tempfile, time, json
 # LIVE: real provider calls (cents). Usage: python cache_prefix_live.py <repo_root> <A|B>
 os.environ.setdefault("HERMES_HOME", os.path.expanduser("~/.hermes"))
 sys.path.insert(0, sys.argv[1])
@@ -40,7 +40,9 @@ t0 = time.time()
 r = ag.run_conversation(task)
 print("final:", (r.get("final_response") or "")[:80], "| wall", round(time.time() - t0, 1), "s")
 time.sleep(1)
-log = subprocess.run(f"grep -h '\\[{sid}\\]' ~/.hermes/logs/agent.log | grep 'API call #'", shell=True, capture_output=True, check=False).stdout.decode("utf-8", "replace")
+from hermes_constants import get_hermes_home  # expands ~ and $VARS the way agent logging does
+with open(get_hermes_home() / "logs" / "agent.log", encoding="utf-8", errors="replace") as fh:
+    log = "".join(line for line in fh if f"[{sid}]" in line and "API call #" in line)
 rows = re.findall(r"API call #(\d+): .*in=(\d+) out=(\d+) .*cache=(\d+)/(\d+) \((\d+)%\)", log)
 tot_in = tot_c = 0
 for n, i, o, c, ct, p in rows:

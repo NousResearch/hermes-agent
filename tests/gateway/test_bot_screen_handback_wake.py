@@ -39,7 +39,7 @@ async def test_local_handback_queues_behind_running_turn_without_interrupt(tmp_p
         if agent is not None:
             monkeypatch.setattr(agent, "interrupt", lambda *a, **k: interrupted.append(True))
         assert await wake_route(gateway.runner, route, NOTICE, lambda: True, producer="bot-screen-handback")
-        assert [row["status"] for row in gateway.rows(authority, ref.session_id)] == ["started", "queued"]
+        assert [row.status for row in gateway.rows(authority, ref.session_id)] == ["started", "queued"]
         assert [turn.text for turn in gateway.turns] == ["finish the task"]
         assert not interrupted
         gateway.gate.set()
@@ -58,18 +58,23 @@ async def test_local_handback_pin_refuses_new_and_follows_compression(tmp_path, 
     try:
         parent = ref.session_id
         if transition == "new":
-            row = authority.db.get_session(parent)
+            row = authority.persistence.sessions.get(parent)
             reply = await desktop.dispatch({"id": 1, "method": "session.mutate", "params": {
                 "session_id": parent, "request_id": "new", "operation": "reset", "payload": {},
-                "expected_revision": row["runtime_revision"], "expected_generation": row["runtime_generation"]}})
+                "expected_revision": row.runtime_revision, "expected_generation": row.runtime_generation}})
             assert "result" in reply, reply
             assert reply["result"]["target_session_id"] != parent
         else:
-            authority.db.append_message(parent, "user", "earlier task")
+            from persistence.conversation.lineage import CompressionChild
+            from persistence.conversation.messages import NewMessage
+            from tests.fixtures.storage_seed import seed_messages
+
+            seed_messages(authority.persistence, parent, {"role": "user", "content": "earlier task"})
             child = parent + "-tip"
-            authority.db.publish_compression_child(
-                parent_session_id=parent, child_session_id=child, source="local",
-                messages=[{"role": "user", "content": "summary"}], require_compression_lease=False)
+            authority.persistence.lineage.publish_compression_child(
+                parent, CompressionChild(session_id=child, source="local"),
+                [NewMessage.from_live({"role": "user", "content": "summary"})],
+                require_compression_lease=False)
             assert gateway.runner.session_store.advance_compression_session(route["session_key"], parent, child)
         accepted = await wake_route(gateway.runner, route, NOTICE, lambda: True, producer="bot-screen-handback")
         assert accepted is (transition == "compression")

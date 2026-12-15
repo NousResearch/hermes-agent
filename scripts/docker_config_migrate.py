@@ -14,9 +14,11 @@ from hermes_cli.config import (
     migrate_config,
 )
 from hermes_cli.config_version_stamp import check_config_version, read_config_version_stamp, stamp_missing_config
+from hermes_cli.config_backend import user_config_ignored
 from hermes_cli.config_backups import backup_config, list_config_backups
 from hermes_cli.config_migrations import (
     SUPPORT_FLOOR_VERSION,
+    migration_due,
     support_floor_message,
 )
 from utils import env_var_enabled
@@ -47,6 +49,9 @@ def main() -> int:
     if env_var_enabled("HERMES_SKIP_CONFIG_MIGRATION"):
         print("[config-migrate] HERMES_SKIP_CONFIG_MIGRATION is set; skipping config migration")
         return 0
+    if user_config_ignored():  # its config writes are refused: the migration waits for a normal start
+        print("[config-migrate] config.yaml is ignored (HERMES_IGNORE_USER_CONFIG=1); skipping config migration")
+        return 0
 
     # Strict read: malformed YAML or a non-mapping root is left alone with a warning and the
     # boot continues, instead of running the backup/migrate dance that migrate_config() would
@@ -59,7 +64,7 @@ def main() -> int:
         print(f"[config-migrate] WARNING: {exc}; leaving config.yaml untouched", file=sys.stderr)
         return 0
     current_ver = 0 if stamp is None else stamp
-    if current_ver >= latest_ver:
+    if not migration_due(current_ver, latest_ver):
         return 0
 
     # Below the auto-migration support floor: migrate_config() refuses (and
@@ -77,12 +82,11 @@ def main() -> int:
 
     backups = _backup_existing((get_config_path(), get_env_path()))
     backup_text = ", ".join(str(path) for path in backups.values()) if backups else "none"
-    print(
-        f"[config-migrate] Migrating config schema {current_ver} -> {latest_ver}; "
-        f"backups: {backup_text}"
-    )
+    action = (f"Migrating config schema {current_ver} -> {latest_ver}" if current_ver < latest_ver
+              else f"Applying stamp-independent config steps at v{current_ver}")
+    print(f"[config-migrate] {action}; backups: {backup_text}")
     try:
-        migrate_config(interactive=False, quiet=False)
+        results = migrate_config(interactive=False, quiet=False) or {}
     except Exception:
         restored = _restore_backups(backups)
         if restored:
@@ -93,6 +97,12 @@ def main() -> int:
         raise
 
     post_ver, _ = check_config_version()
+    failed = results.get("failed_step")
+    if failed is not None:
+        # The steps before it stay; the next container start retries the rest.
+        print(f"[config-migrate] WARNING: migration stopped at v{failed}; kept {current_ver} -> {post_ver}",
+              file=sys.stderr)
+        return 0
     if post_ver < latest_ver:
         restored = _restore_backups(backups)
         restored_text = ", ".join(str(path) for path in restored) if restored else "none"

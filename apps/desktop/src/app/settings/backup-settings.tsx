@@ -376,7 +376,9 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
             ...(orphan ? [{ label: copy.cancel, onClick: backToAgents }] : []),
             { label: t.shell.gatewayMenu.checkAgain, onClick: () => void checkRestore(pending), primary: true }
           ]}
-          body={phase.error.cause instanceof TransferTargetChanged ? `${t.prompts.reconnect}: ${phase.agent.name}` : copy.stepRestore(phase.agent.name)}
+          body={phase.error.cause instanceof TransferTargetChanged
+            ? `${copy.restoreUnknown}\n\n${t.prompts.reconnect}: ${phase.agent.name}`
+            : copy.restoreUnknown}
           title={t.shell.gatewayMenu.machineStatus(phase.agent.name, t.shell.statusbar.unknown)}
         />
       ),
@@ -439,7 +441,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
       }
       const partial = phase.action === 'transfer' && operation.points.get(phase.agent.id)
       const changed = requiresConfirmation(operation)
-      const message = changed ? copy.startAgain : phase.error instanceof TransferTargetChanged
+      const message = changed ? copy.sourceChanged : phase.error instanceof TransferTargetChanged
         ? `${t.prompts.reconnect}: ${phase.agent.name}`
         : transferErrorMessage(phase.error)
       return (

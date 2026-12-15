@@ -14,6 +14,7 @@ import {
   retryTransfer,
   startTransfer as runTransfer,
   transferKey,
+  TransferSourceChanged,
   undoAgentTransfer
 } from '@/store/agent-transfer'
 import type * as Connections from '@/store/connections'
@@ -165,6 +166,19 @@ describe('Transfer to Hermes Cloud', () => {
     renderPage()
     expect(await screen.findByRole('button', { name: 'Check again' })).toBeTruthy()
     expect(screen.getByText('Agent One status: unknown')).toBeTruthy()
+    expect(screen.getByText(/stays reserved.*Check again/)).toBeTruthy()
+    expect(screen.queryByText('Restoring on Agent One')).toBeNull()
+  })
+
+  it('explains why a changed source needs fresh confirmation on remount', async () => {
+    mocks.transferAgent.mockRejectedValueOnce(new TransferSourceChanged())
+    const page = renderPage()
+    await startTransfer()
+    await screen.findByRole('button', { name: 'Start again' })
+    page.unmount()
+    renderPage()
+    expect(screen.getByText(/source address.*confirm/i)).toBeTruthy()
+    expect(screen.getAllByText('Start again')).toHaveLength(1)
   })
 
   it('reserves the same target across sources during connection but lets another target run', async () => {

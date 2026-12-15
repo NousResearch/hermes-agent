@@ -376,6 +376,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       }
 
       await markSessionUnread(row, value)
+      search.saveUnread(row, value)
       await props.onRetrySessions()
     } catch (error) {
       notifyError(error, t.errors.genericFailure)

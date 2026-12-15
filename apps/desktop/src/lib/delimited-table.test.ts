@@ -5,8 +5,12 @@ import { buildTypedTable, parseDelimited, sortTableRows, tableDelimiterForPath }
 describe('delimited table', () => {
   it('maps .csv/.tsv paths to their delimiter and nothing else', () => {
     expect(tableDelimiterForPath('/a/b.CSV')).toBe(',')
-    expect(tableDelimiterForPath('x.tsv?v=1')).toBe('\t')
+    expect(tableDelimiterForPath('https://example.org/x.tsv?v=1')).toBe('\t')
     expect(tableDelimiterForPath('x.txt')).toBeNull()
+    expect(tableDelimiterForPath('/data/q#2.csv')).toBe(',')
+    expect(tableDelimiterForPath('/data/a.csv#v2.txt')).toBeNull()
+    expect(tableDelimiterForPath('x.constructor')).toBeNull()
+    expect(tableDelimiterForPath('x.__proto__')).toBeNull()
   })
 
   it('keeps an unquoted empty field missing and a quoted empty field as empty text', () => {

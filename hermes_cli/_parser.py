@@ -381,6 +381,45 @@ class HermesArgumentParser(argparse.ArgumentParser):
             self.exit(2, "\n".join(lines) + "\n")
         super()._check_value(action, value)
 
+    def parse_args(self, args=None, namespace=None):
+        """Stock ``parse_args``, plus the closest real flag for each mistyped one.
+
+        argparse reports every leftover token from the root parser as ``unrecognized arguments``,
+        so ``hermes chat --modle x`` never learns which command it was in. Walk *args* down the
+        subcommand path it took and match each unknown ``--flag`` against the flags of the
+        parsers on that path.
+        """
+        argv = sys.argv[1:] if args is None else list(args)
+        parsed, extras = self.parse_known_args(argv, namespace)
+        if extras:
+            message = f"unrecognized arguments: {' '.join(extras)}"
+            hints = _flag_suggestions(self, argv, extras)
+            self.error(message + ("\n" + "\n".join(hints) if hints else ""))
+        return parsed
+
+
+def _flag_suggestions(parser: argparse.ArgumentParser, argv: list, extras: list) -> list:
+    """``Did you mean`` lines for each unknown flag in *extras*, matched against the flags of
+    every parser on the subcommand path *argv* selects (root first, so global flags count)."""
+    current = parser
+    flags = set(current._option_string_actions)
+    for token in argv:
+        sub = next((a for a in current._actions if isinstance(a, argparse._SubParsersAction)), None)
+        if sub is not None and token in sub.choices:
+            current = sub.choices[token]
+            flags.update(current._option_string_actions)
+    prog = current.prog
+    long_flags = [f for f in flags if f.startswith("--")]
+    hints = []
+    for token in dict.fromkeys(extras):
+        name = token.split("=", 1)[0]
+        if not name.startswith("--") or name in flags:
+            continue
+        close = difflib.get_close_matches(name, long_flags, n=3, cutoff=0.75)
+        if close:
+            hints.append(f"'{name}' is not a `{prog}` flag. Did you mean: {', '.join(close)}?")
+    return hints
+
 
 def build_top_level_parser():
     """Build the top-level parser, the subparsers action, and the ``chat`` subparser.

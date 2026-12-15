@@ -39,6 +39,12 @@ def test_nested_group_typo_names_the_group_and_suggests():
     assert "'stat' is not a `hermes gateway` command" in text
     assert "Did you mean:" in text and "status" in text
 
+def test_mistyped_flag_suggests_closest_flag_of_the_command_it_was_in():
+    text = _parse_error(["chat", "--modle=x", "--no-such-thing"])
+    assert "unrecognized arguments: --modle=x --no-such-thing" in text
+    assert "'--modle' is not a `hermes chat` flag. Did you mean: --model?" in text
+    assert "--no-such-thing' is not" not in text
+
 def test_invalid_profile_flag_value_explains_rule_and_exits(monkeypatch):
     from hermes_cli import main as _main
 

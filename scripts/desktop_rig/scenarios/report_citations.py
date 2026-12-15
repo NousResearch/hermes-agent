@@ -181,12 +181,22 @@ def report_reader(leg, rec) -> None:
         snap(leg, "outline-expanded")
 
     findings = """[...document.querySelectorAll('[data-slot="report-outline"] button')]
-        .filter(b => b.innerText.trim() === 'Findings')[1]"""
-    press(leg, rec, findings)
+        .filter(b => b.innerText.trim() === 'Findings')[%d]"""
+    reads = """Object.fromEntries([...document.querySelectorAll('[data-slot="report-evidence"] [data-citation-id]')]
+        .map(e => [e.dataset.citationId, [...e.querySelectorAll('[data-slot="report-retrievals"]')]
+          .map(r => [...r.querySelectorAll('[data-retrieval-status]')].map(c => c.dataset.retrievalStatus
+            + (c.dataset.quoteFound ? '+quote' : '')).join(',') || r.dataset.state || '')]))"""
+    # First Findings cites [1], whose page read failed in this chat.
+    press(leg, rec, findings % 0)
+    rec.hold(1.0)
+    leg.record("first_evidence_reads", leg.eval(reads))
+    snap(leg, "evidence-failed-read")
+    press(leg, rec, findings % 1)
     rec.hold(1.0)
     leg.record("jumped_heading", leg.eval("document.activeElement?.id ?? null"))
     leg.record("evidence_ids", leg.eval("""[...document.querySelectorAll('[data-slot="report-evidence"] [data-citation-id]')]
         .map(e => e.dataset.citationId)"""))
+    leg.record("evidence_reads", leg.eval(reads))
     snap(leg, "outline-jump")
 
     # Scroll the report away, then return to the exact paragraph citing source 3.

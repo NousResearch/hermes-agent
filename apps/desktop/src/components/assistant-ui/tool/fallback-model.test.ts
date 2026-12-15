@@ -650,6 +650,8 @@ describe('connector call outcomes', () => {
     expect([unknown.status, unknown.outcomeLabel]).toEqual(['warning', 'Outcome unknown'])
     expect(notSent.detail).toMatch(/^Nothing was changed in the app\./)
     expect(unknown.detail).toMatch(/^No answer came back, so this may already have happened/)
+    // Hosted tools carry no read-only flag, so the check is asked for only when the call changes something.
+    expect(unknown.detail).toMatch(/If it changes something there, check before trying again\./)
     expect(buildToolView(failure('failed'), '').outcomeLabel).toBeUndefined()
     expect(buildToolView(part({ result: { error: 'boom' }, toolName: 'terminal' }), '').outcomeLabel).toBeUndefined()
   })

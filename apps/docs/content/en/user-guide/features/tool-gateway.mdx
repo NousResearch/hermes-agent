@@ -165,12 +165,12 @@ A failed connector call says where it stopped, in the `outcome` field of its err
 
 | `outcome` | What happened | What changed in the app | Desktop row |
 |---|---|---|---|
-| `not_sent` | Hermes or the gateway refused the call before the app was asked: the tool is turned off, the account is not connected, the sign-in was rejected, or a file input was not allowed. | Nothing. | Red, "Not sent" |
+| `not_sent` | Hermes or the gateway refused the call before the app was asked: connectors are off in this session, a plugin hook or policy blocked it, the tool is turned off, the account is not connected, the sign-in was rejected, or a file input was not allowed. | Nothing. | Red, "Not sent" |
 | `failed` | The app answered with an error. | Nothing it reported. | Red |
 | `unknown` | No answer came back (a dropped connection, a timeout, a gateway failure). | Maybe. The call may have run. | Amber, "Outcome unknown" |
-| `confirmed` | The app ran the call; only saving its output on this computer failed. | Yes. | Amber, "Ran, output not saved" |
+| `confirmed` | The app ran the call; only saving its output on this computer failed. | Depends on the tool; the call completed. | Amber, "Ran, output not saved" |
 
-For `unknown` the error also carries a `next_step` telling the agent not to repeat a call that changes data and to read the target back first, instead of sending a second email or making the same edit twice. Hermes itself retries a lost reply only once, under the same request key, which the gateway answers with the first attempt's result instead of running the call again.
+For `unknown` the error also carries a `next_step` telling the agent not to repeat a call that changes data and to read the target back first, instead of sending a second email or making the same edit twice. Hermes itself retries a lost reply only once, under the same request key, which the gateway answers with the first attempt's result instead of running the call again. If that retry is refused (for example, the sign-in expired in between), the call stays `unknown`: the refusal says nothing about the first attempt. A read changes nothing, so the Desktop row only asks you to check the app when the call changes something there.
 
 ---
 

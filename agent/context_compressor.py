@@ -31,7 +31,8 @@ from agent.auxiliary_client import (
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
-from agent.context_compressor_prellm import PreLlmSkipMixin
+from agent.context_compressor_gain import summary_no_gain_reason
+from agent.context_compressor_prellm import PreLlmSkipMixin, _is_hygiene_preagent_only_cooldown
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
 from agent.context_compressor_prune import (
     ProactivePruneMixin, delegate_stub, stub_arguments, terminal_stub, tool_output_text,
@@ -154,22 +155,6 @@ _SUMMARY_PERMANENT_QUOTA_MARKERS: tuple[str, ...] = (
 _SUMMARY_MISSING_CREDENTIAL_MARKERS: tuple[str, ...] = (
     "no api key was found", "no api key found", "no credentials were found",
 )
-
-_HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS: tuple[str, ...] = (
-    "session hygiene compression timed out", "hygiene compression deferred: turn-hold budget expired",
-)
-
-
-def _is_hygiene_preagent_only_cooldown(error: object) -> bool:
-    """Return True for a cooldown that belongs only to pre-agent hygiene.
-    Hygiene watchdog timeouts / turn-hold deferrals are not evidence of an auxiliary-model failure and
-    must never block the in-agent compressor.
-
-    See #74136, #86972.
-    """
-    text = str(error or "").strip().casefold()
-    return any(marker in text for marker in _HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS)
-
 
 def _response_finish_reason(response: Any) -> str:
     """Lowercased ``choices[0].finish_reason`` of a dict- or object-shaped response; ``""`` when unreadable."""
@@ -5055,6 +5040,14 @@ Write only the summary body. Do not include any preamble or prefix."""
             summary = self._fallback_summary_for_window(
                 telemetry, turns_to_summarize, compress_end - compress_start, feasibility_skip,
             )
+        # A rewrite that reclaims nothing is not progress: it breaks the prompt-cache prefix, bills the
+        # summary call, and re-arms the gate. Refuse before Phase 4 so no archive is left behind.
+        gain_refusal = summary_no_gain_reason(
+            messages, canonical_messages, compress_start, compress_end, summary, pruned_count,
+        )
+        if gain_refusal is not None:
+            self._structural_no_op_result(telemetry, "no_gain", gain_refusal, n_messages)
+            return canonical_messages
         # Phase 4: the summary exists, so archive what the compaction drops or shortens, then assemble.
         messages, pruned_count = self._commit_window(canonical_messages, plan, pruned_count, compress_start, compress_end)
         compressed = self._assemble_with_archive_list(messages, compress_start, compress_end, scan, summary)

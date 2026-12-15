@@ -398,8 +398,10 @@ hermes skills check                               # Check installed hub skills f
 hermes skills update                              # Reinstall hub skills with upstream changes when needed
 hermes skills audit                               # Re-scan all hub skills for security
 hermes skills uninstall k8s                       # Remove a hub skill
+hermes skills diff himalaya               # 显示你的捆绑 skill 副本与原版的差异
 hermes skills reset himalaya              # Un-stick a bundled skill from "user-modified" (see below)
 hermes skills reset himalaya --restore    # Also restore the bundled version, deleting your local edits
+hermes skills repair-official 1password    # 修复官方可选 skill 的 hub 元数据（见下文）
 hermes skills publish skills/my-skill --to github --repo owner/repo
 hermes skills snapshot export setup.json          # Export skill config
 hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
@@ -715,6 +717,8 @@ Hermes 在仓库的 `skills/` 中附带一组捆绑 skills。在安装时以及�
 
 这种保护机制很好，但有一个棘手的边缘情况。如果你编辑了一个捆绑 skill，后来想通过从 `~/.hermes/hermes-agent/skills/` 复制粘贴来放弃更改并回到捆绑版本，清单仍然保存着上次成功同步时的*旧* origin hash。你新复制粘贴的内容（当前捆绑哈希）与那个过时的 origin hash 不匹配，因此同步继续将其标记为用户修改。
 
+重置之前，`hermes skills diff <name>` 会打印你的副本与当前捆绑版本之间的统一 diff，让你清楚看到将会丢失哪些内容。
+
 `hermes skills reset` 是解决此问题的方法：
 
 ```bash
@@ -740,6 +744,23 @@ hermes skills reset himalaya --restore --yes
 :::note[智能体]
 每个智能体 在其自己的 `HERMES_HOME` 下有自己的 `.bundled_manifest`，因此 `hermes -p coder skills reset <name>` 只影响该智能体。
 :::
+
+### 修复官方可选 skill
+
+官方可选 skill（通过 `hermes skills install official/...` 安装的 skill）可能会丢失 hub 元数据，例如手动复制之后或来自旧版本的安装，导致 Hermes 不再将其记录为从官方来源安装。`hermes skills repair-official` 可以修复这一问题：
+
+```bash
+# 仅修复元数据：为与官方源完全一致的活动副本记录 hub 来源。
+# 不会更改任何 skill 文件。
+hermes skills repair-official 1password
+hermes skills repair-official all
+
+# 用官方源替换缺失或已更改的副本。现有副本会先移到
+# ~/.hermes/skills/.restore-backups/。除非传入 --yes，否则会要求确认。
+hermes skills repair-official 1password --restore
+```
+
+不带 `--restore` 时，该命令只修复元数据。带 `--restore` 时，它会替换 skill 文件，并先备份被替换的副本。
 
 ### 斜杠命令（在聊天中）
 

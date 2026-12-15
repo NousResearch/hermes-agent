@@ -5,7 +5,13 @@ import path from 'node:path'
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
-import { macReadOnlyBundleReason, MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
+import {
+  MAC_VERIFY_TIMEOUT_MS,
+  macReadOnlyBundleReason,
+  MacStrategy,
+  type MacStrategyDeps,
+  prepareMacInstall
+} from './mac'
 import { consumePendingRelaunch } from './relaunch'
 
 function fixture(version = '0.29.0') {
@@ -247,6 +253,45 @@ describe('native signature verification', () => {
     await timeout
     expect(native.listenerCount('error')).toBe(0)
     expect(native.listenerCount('update-downloaded')).toBe(0)
+    expect(native.listenerCount('update-not-available')).toBe(0)
+  })
+
+  it('allows large macOS bundle verification past 2 minutes and bounds a stuck check at the default timeout', async () => {
+    vi.useFakeTimers()
+    const native = Object.assign(new EventEmitter(), { checkForUpdates: vi.fn() })
+
+    let resolved = false
+    const slowVerify = prepareMacInstall(native).then(() => {
+      resolved = true
+    })
+
+    // Exceeds the former 120s timeout while Squirrel unpacks and verifies a bundled app.
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(resolved).toBe(false)
+    native.emit('update-downloaded')
+    await slowVerify
+    expect(resolved).toBe(true)
+    expect(native.listenerCount('error')).toBe(0)
+    expect(native.listenerCount('update-downloaded')).toBe(0)
+    expect(native.listenerCount('update-not-available')).toBe(0)
+
+    const stuck = expect(prepareMacInstall(native)).rejects.toThrow('macOS update verification timed out.')
+    await vi.advanceTimersByTimeAsync(MAC_VERIFY_TIMEOUT_MS)
+    await stuck
+    expect(native.listenerCount('error')).toBe(0)
+    expect(native.listenerCount('update-downloaded')).toBe(0)
+    expect(native.listenerCount('update-not-available')).toBe(0)
+  })
+
+  it('fails fast if Squirrel emits update-not-available instead of waiting for timeout', async () => {
+    vi.useFakeTimers()
+    const native = Object.assign(new EventEmitter(), { checkForUpdates: vi.fn() })
+    const rejected = expect(prepareMacInstall(native)).rejects.toThrow('no update available to verify')
+    native.emit('update-not-available')
+    await rejected
+    expect(native.listenerCount('error')).toBe(0)
+    expect(native.listenerCount('update-downloaded')).toBe(0)
+    expect(native.listenerCount('update-not-available')).toBe(0)
   })
 
   it('pre-stages download in the background and defers Squirrel handoff until apply passes D7b', async () => {

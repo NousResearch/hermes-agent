@@ -17,7 +17,7 @@ maintainer: estoult
 tier: community
 category: tools
 docs_url: https://github.com/estoult/strava-mcp
-requires_hermes: ">=0.22.3"
+requires_hermes: ">=0.23.5"
 readme: true
 platforms: []
 known_issues:

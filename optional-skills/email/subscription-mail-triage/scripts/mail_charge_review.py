@@ -160,11 +160,11 @@ def build_review(messages: list[dict], subscriptions: list[dict], aliases: dict[
         if not merchant and claimed:
             entry["warnings"].append(f"display name claims {claimed} but the domain is not theirs")
 
-    unmatched = set(decisions or {}) - {(label.lower(), stream) for label, stream in streams}
+    unmatched = set(decisions or {}) - {(label.casefold(), stream) for label, stream in streams}
     if unmatched:
         raise SystemExit("unmatched --decide: " + ", ".join(f"{k}:{v}" for k, v in sorted(unmatched)))
     mail = []
-    for (label, stream), entry in sorted(streams.items(), key=lambda kv: (kv[0][0].lower(), STREAM_ORDER[kv[0][1]])):
+    for (label, stream), entry in sorted(streams.items(), key=lambda kv: (kv[0][0].casefold(), STREAM_ORDER[kv[0][1]])):
         if stream == "receipts":
             rec, why = "keep", "receipts are the record of a paid obligation"
         elif stream == "unknown":
@@ -174,7 +174,7 @@ def build_review(messages: list[dict], subscriptions: list[dict], aliases: dict[
         else:
             rec, why = ("unsubscribe", "promotions from a known sender with no paid plan") if entry["has_unsubscribe"] \
                 else ("mute", "known sender, no unsubscribe header")
-        chosen = (decisions or {}).get((label.lower(), stream))
+        chosen = (decisions or {}).get((label.casefold(), stream))
         entry.update(recommendation=rec, why=why, decision=chosen)
         mail.append(entry)
 
@@ -241,7 +241,7 @@ def parse_decision(text: str) -> tuple[tuple[str, str], str]:
         raise SystemExit(f"bad --decide {text!r}: use SENDER:STREAM=keep|mute|unsubscribe")
     if action != "keep" and stream.strip().lower() != "promotions":
         raise SystemExit("Only promotions can be muted or unsubscribed from in this preview.")
-    return (sender.strip().lower(), stream.strip().lower()), action
+    return (sender.strip().casefold(), stream.strip().lower()), action
 
 
 def main(argv: list[str] | None = None) -> int:

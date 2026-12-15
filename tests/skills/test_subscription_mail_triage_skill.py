@@ -88,8 +88,9 @@ def test_muting_promotions_keeps_receipts_and_leaves_the_charge_active(mcr, tmp_
     assert mcr.main([*cli, "--format", "json"]) == 0
     raw = capsys.readouterr().out
     assert "forged.example" not in raw and "hidden.example" not in raw
-    for filename in ("archive mail.json", "inbox mail.json"):
-        path = tmp_path / filename
+    for directory in ("archive", "inbox"):
+        (tmp_path / directory).mkdir()
+        path = tmp_path / directory / "January Mail.json"
         path.write_text(json.dumps(rows[-1:]), encoding="utf-8")
         cli.extend(["--mail", str(path)])
     assert mcr.main([*cli, "--format", "json"]) == 0
@@ -98,6 +99,14 @@ def test_muting_promotions_keeps_receipts_and_leaves_the_charge_active(mcr, tmp_
     assert len({m["id"] for m in unknown["messages"]}) == 3
     promo = next(e for e in json.loads(raw)["mail"] if e["stream"] == "promotions")
     assert promo["sender"] == "Shop" and promo["recommendation"] == "mute" and promo["messages"][0]["id"] == "0"
+    inputs["subscriptions"][0]["merchant"] = "Straße"
+    inputs["aliases"]["deals.example"] = "STRASSE"
+    for name in ("subscriptions", "aliases"):
+        (tmp_path / f"{name}.json").write_text(json.dumps(inputs[name]), encoding="utf-8")
+    assert mcr.main([*cli, "--decide", "STRASSE:promotions=mute", "--format", "json"]) == 0
+    review = json.loads(capsys.readouterr().out)
+    selected = [(e["sender"], e["stream"]) for e in review["mail"] if e["decision"] == "mute"]
+    assert selected == [("Straße", "promotions")]
 
 
 def test_unknown_sender_is_reviewed_with_its_links_withheld(mcr, tmp_path, capsys) -> None:

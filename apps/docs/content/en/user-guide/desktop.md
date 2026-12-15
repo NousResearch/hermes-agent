@@ -445,6 +445,14 @@ On Linux, **Window…** requires X11 or XWayland, `xprop`, and `xwininfo`. Herme
 
 Talk to Hermes and hear it back, the same [voice mode](./features/voice-mode.md) available elsewhere. On macOS the OS will prompt once for microphone access.
 
+#### Meeting notes
+
+**Meeting notes…** in the folded voice menu (the redesigned composer, the HUD and narrow tiles) opens bot-free notes for a conversation in the room. It lists every way to take notes with where it sends what it hears and the permissions it needs: typed notes (stay on this device, no permissions), microphone transcribed on this device, online call audio, cloud transcription and a meeting bot. A joining bot and cloud transcription are never started from here, call-audio capture is left to an installed meeting plugin (named, never installed or enabled for you), and the microphone recorder stays off: Hermes has no on-device meeting recorder yet, and even then only built-in Local Whisper on this same computer would count (Whisper on a remote Hermes, a hosted provider, or a custom/unknown speech-to-text command never does). Each unavailable row says why. The list comes from the read-only `GET /api/meetings/routes` endpoint; an installed plugin being listed there only names it, it never grants permission or proves it is ready to record.
+
+**Test microphone** opens the audio check on request, even when recording is unavailable: it reports whether your mic is heard separately from whether any recorder may run, and remote-participant audio always shows as unavailable here. Any future audio capture needs that check to pass in addition to consent; typed notes never wait on it.
+
+Nothing starts until you answer **Where is everyone?** with *Everyone is here in the room*, tick that everyone present agreed, and press **Start notes**. *Someone joins remotely* and *Not sure* refuse. The answers are asked again every time you open it, and switching agent profile after confirming voids the confirmation. Typed notes live in memory for the profile that started them, are never sent anywhere, and are hidden from other profiles; copy or discard them yourself. Dictation, voice conversations and the wake word are unchanged.
+
 ### HUD mode
 
 **⌘/Ctrl+Shift+H** (or the titlebar button) detaches the chat into a chrome-free, always-on-top floating bar that sits over whatever you are working in. The app window steps aside; the HUD keeps your live conversation and a composer. Where you park it is context — the bar's position tells Hermes which app and screen you're asking about, so "this", "here", and "that page" resolve to what's underneath it.

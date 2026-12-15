@@ -18,7 +18,6 @@ import hermes_constants
 from hermes_cli import config as config_mod
 import hermes_cli.gateway as gateway_cli
 from hermes_cli import doctor as doctor_mod
-from hermes_cli.doctor_config import _has_provider_env_config
 from hermes_cli.doctor_report import Finding
 import shutil
 from hermes_cli import doctor_tools
@@ -113,17 +112,6 @@ class TestDoctorPlatformHints:
         assert "hermes update" not in hint
 
 
-class TestProviderEnvDetection:
-    def test_detects_openai_api_key(self):
-        content = "OPENAI_BASE_URL=http://localhost:1234/v1\nOPENAI_API_KEY=***"
-        assert _has_provider_env_config(content)
-
-
-    def test_returns_false_when_no_provider_settings(self):
-        content = "TERMINAL_ENV=local\n"
-        assert not _has_provider_env_config(content)
-
-
 class TestDoctorToolAvailabilitySummary:
     def test_missing_api_key_summary_ignores_disabled_toolsets(self, monkeypatch):
         unavailable = [
@@ -148,7 +136,7 @@ class TestDoctorToolAvailabilitySummary:
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda: ([], unavailable),
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -247,7 +235,7 @@ class TestDoctorEnvFileEncoding:
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: (_ for _ in ()).throw(SystemExit(0)),
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         # Run doctor. If the .env read still uses locale encoding, this
         # raises UnicodeDecodeError and the test fails.
@@ -271,7 +259,7 @@ class TestDoctorEnvFileEncoding:
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: (_ for _ in ()).throw(SystemExit(0)),
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         with pytest.raises(SystemExit):
             doctor_mod.run_doctor(Namespace(fix=False))
@@ -318,7 +306,7 @@ def test_doctor_reports_vercel_backend_diagnostics(monkeypatch, tmp_path):
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -327,6 +315,143 @@ def test_doctor_reports_vercel_backend_diagnostics(monkeypatch, tmp_path):
     out = buf.getvalue()
     assert "VERCEL_PROJECT_ID" in out  # names the missing auth var
     assert "super-secret-value" not in out  # never echoes the token value
+
+
+_VERCEL_TRIPLE = {"VERCEL_TOKEN": "token-secret-value", "VERCEL_PROJECT_ID": "prj_x", "VERCEL_TEAM_ID": "team_x"}
+_VERCEL_TRIPLE_DOTENV = "".join(f"{k}={v}\n" for k, v in _VERCEL_TRIPLE.items())
+_MUX = "gateway:\n  multiplex_profiles: true\n"
+
+
+@pytest.mark.parametrize(("default_cfg", "profile_cfg", "dotenv", "env", "expect", "absent"), [
+    # Single-profile: the SDK's own resolution, so OIDC is fine.
+    ("{}\n", None, "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"}, ["OIDC token via VERCEL_OIDC_TOKEN"],
+     ["Vercel auth refused"]),
+    # The multiplexer routes every profile's sandboxes and never uses OIDC for them.
+    (_MUX, None, "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
+     ["Vercel auth refused by the multi-profile gateway", "VERCEL_PROJECT_ID"], ["oidc-secret-value"]),
+    # OIDC beside the profile's own triple: the gateway uses the triple.
+    (_MUX, "{}\n", _VERCEL_TRIPLE_DOTENV, {"VERCEL_OIDC_TOKEN": "oidc-secret-value", **_VERCEL_TRIPLE},
+     ["the multi-profile gateway uses"], ["Vercel auth refused", "token-secret-value"]),
+    # A shell-only triple never reaches a named profile's routed scope.
+    (_MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value", **_VERCEL_TRIPLE},
+     ["Vercel auth refused by the multi-profile gateway", "missing VERCEL_TOKEN, VERCEL_PROJECT_ID"], []),
+    # The default profile's gateway scope includes that gateway's own launch env, so an exported triple counts.
+    (_MUX, None, "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value", **_VERCEL_TRIPLE},
+     ["the multi-profile gateway uses"], ["Vercel auth refused", "token-secret-value"]),
+    # A quoted-blank token is stripped by the routed create, which refuses it (access-token branch too).
+    (_MUX, "{}\n", 'VERCEL_TOKEN="  "\nVERCEL_PROJECT_ID=prj_x\nVERCEL_TEAM_ID=team_x\n',
+     {**_VERCEL_TRIPLE, "VERCEL_TOKEN": "  "}, ["Vercel auth refused by the multi-profile gateway (",
+                                               "missing VERCEL_TOKEN in"], []),
+    # A standalone profile is not served by the multiplexer; its own gateway uses OIDC.
+    (_MUX, "gateway:\n  standalone: true\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
+     ["OIDC token via VERCEL_OIDC_TOKEN"], ["Vercel auth refused"]),
+    # An unparseable default config.yaml is reported, not a traceback.
+    ("gateway: [multiplex_profiles: true\n", "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
+     ["Vercel auth under the multi-profile gateway unknown", "ParserError"], []),
+], ids=["single", "mux-oidc-only", "mux-oidc+triple", "mux-shell-triple", "mux-default-launch-env",
+        "mux-blank-token", "standalone",
+        "bad-default-config"])
+def test_doctor_flags_an_oidc_only_profile_the_multi_profile_gateway_refuses(
+        monkeypatch, default_cfg, profile_cfg, dotenv, env, expect, absent):
+    """Doctor's Vercel verdict is the backend's own routed-credential verdict for this profile: the
+    multiplexing gateway reads the profile's own secret scope (stripped) and never OIDC, a standalone
+    profile keeps its own single-profile resolution, and a broken default config is reported.
+    ``profile_cfg`` None runs as the default profile, else as named profile ``work``; ``env`` is the
+    process env doctor sees (shell exports plus the profile's loaded ``.env``)."""
+    out = _vercel_doctor_output(monkeypatch, default_cfg, profile_cfg, dotenv, env)
+    for text in expect:
+        assert text in out
+    for text in absent:
+        assert text not in out
+
+
+@pytest.mark.parametrize("leave_out", ["parked", "run-elsewhere"])
+def test_doctor_keeps_the_session_verdict_for_a_profile_the_multi_profile_gateway_leaves_out(monkeypatch, leave_out):
+    """A parked profile, or one a plugin runs elsewhere, is not served by the multiplexer
+    (``profiles_to_serve``), so its OIDC session verdict stands instead of a gateway refusal."""
+    def mark(root, home):
+        from hermes_cli.profiles import parked_marker_path
+        from hermes_cli.profiles_run_elsewhere import mark_profile_run_elsewhere
+        if leave_out == "parked":
+            parked_marker_path(home).write_text("", encoding="utf-8")
+        else:
+            mark_profile_run_elsewhere("work", "elsewhere-plugin", root=root)
+
+    out = _vercel_doctor_output(monkeypatch, _MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"}, mark=mark)
+    assert "OIDC token via VERCEL_OIDC_TOKEN" in out
+    assert "Vercel auth refused" not in out
+
+
+@pytest.mark.parametrize("recorded, refused", [(["default", "other"], False), (["default", "work"], True)])
+def test_doctor_follows_the_live_gateways_served_record(monkeypatch, recorded, refused):
+    """When the default gateway is live, its recorded served set decides, not the roster it could serve: an
+    eligible profile the gateway failed to serve (another gateway owns it, its store won't open) is not refused."""
+    monkeypatch.setattr("hermes_cli.gateway_multiplex_served.recorded_served_profiles", lambda *a, **kw: recorded)
+    monkeypatch.setattr("hermes_cli.vercel_auth.recorded_served_profiles", lambda *a, **kw: recorded)
+    out = _vercel_doctor_output(monkeypatch, _MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"})
+    assert ("Vercel auth refused by the multi-profile gateway" in out) is refused
+    assert ("OIDC token via VERCEL_OIDC_TOKEN" in out) is not refused
+
+
+def test_doctor_does_not_count_a_home_outside_the_profile_tree_as_the_default_profile(monkeypatch):
+    """``profile_name_for_home`` is None for a home that is neither the default root nor a named profile of it;
+    a live record naming ``default`` must not make that home look served."""
+    monkeypatch.setattr("hermes_cli.vercel_auth.recorded_served_profiles", lambda *a, **kw: ["default"])
+    monkeypatch.setattr("hermes_cli.vercel_auth.profile_name_for_home", lambda home: None)
+    out = _vercel_doctor_output(monkeypatch, _MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"})
+    assert "OIDC token via VERCEL_OIDC_TOKEN" in out
+    assert "Vercel auth refused" not in out
+
+
+@pytest.mark.platforms("any")  # skips itself on case-sensitive filesystems; the macOS/Windows lanes run it
+def test_doctor_reads_the_default_home_under_any_spelling_the_same_way(monkeypatch):
+    """A context-bound path to the default home that differs only by case (case-insensitive volume) is the
+    default profile in all three places the verdict compares homes: the live record, the roster fallback and
+    the credential resolver, which must be handed the default root, not the variant."""
+    import hermes_cli.vercel_auth as va
+    root = hermes_constants.get_default_hermes_root()
+    root.mkdir(parents=True, exist_ok=True)
+    variant = root.parent / root.name.swapcase()
+    if variant == root or not variant.exists():
+        pytest.skip("case-sensitive filesystem: a case variant is a different directory")
+    seen = []
+    monkeypatch.setattr(va, "get_hermes_home", lambda: variant)
+    monkeypatch.setattr(va, "multiplexed_gateway_credentials", lambda home: seen.append(home) or {})
+    monkeypatch.setattr(va, "default_gateway_multiplexes", lambda *a, **kw: True)
+    monkeypatch.setattr(va, "profiles_to_serve", lambda multiplex: [("default", root)])
+    for recorded in (["default"], None):
+        monkeypatch.setattr(va, "recorded_served_profiles", lambda *a, _r=recorded, **kw: _r)
+        seen.clear()
+        assert va._gateway_missing_token_vars() == ()
+        assert seen == [root]
+
+
+def _vercel_doctor_output(monkeypatch, default_cfg, profile_cfg, dotenv, env, mark=None):
+    """``hermes doctor`` output with the Vercel backend selected; ``mark(root, home)`` runs after the
+    profile is written."""
+    monkeypatch.setenv("TERMINAL_ENV", "vercel_sandbox")
+    for name in ("VERCEL_OIDC_TOKEN", *_VERCEL_TRIPLE, "GATEWAY_MULTIPLEX_PROFILES"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "vercel" else None)
+    monkeypatch.setitem(sys.modules, "tools.schemas", types.SimpleNamespace(check_tool_availability=lambda *a, **kw: ([], [])))
+    root = hermes_constants.get_default_hermes_root()
+    (root / "config.yaml").write_text(default_cfg, encoding="utf-8")
+    home = root
+    if profile_cfg is not None:
+        home = root / "profiles" / "work"
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text(profile_cfg, encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text(dotenv, encoding="utf-8")
+    if mark is not None:
+        mark(root, home)
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        doctor_mod.run_doctor(Namespace(fix=False))
+    return buf.getvalue()
 
 
 # ── Memory provider section (doctor should only check the *active* provider) ──
@@ -372,7 +497,7 @@ class TestDoctorMemoryProviderSection:
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: ([], []),
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         # Stub auth checks to avoid real API calls
         try:
@@ -475,7 +600,7 @@ def test_run_doctor_accepts_named_provider_from_providers_section(monkeypatch, t
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
@@ -518,7 +643,7 @@ def test_run_doctor_accepts_stable_key_when_provider_name_differs(
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
@@ -559,7 +684,7 @@ def test_run_doctor_accepts_bare_custom_provider(monkeypatch, tmp_path):
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
@@ -595,7 +720,7 @@ def test_run_doctor_flags_missing_credentials_for_active_openrouter_provider(mon
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
@@ -648,7 +773,7 @@ def test_run_doctor_accepts_hermes_provider_ids_that_catalog_aliases(
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
@@ -694,7 +819,7 @@ def test_run_doctor_accepts_vendor_slugs_for_named_custom_provider(monkeypatch, 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
@@ -749,7 +874,7 @@ def test_run_doctor_vendor_slug_policy_for_openai_api_endpoint(
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
@@ -791,7 +916,7 @@ def test_run_doctor_accepts_kimi_coding_cn_provider(monkeypatch, tmp_path):
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
@@ -831,7 +956,7 @@ def _doctor_env_for_browser(monkeypatch, tmp_path):
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
@@ -934,7 +1059,7 @@ def test_run_doctor_kimi_cn_env_is_detected_and_probe_is_null_safe(monkeypatch, 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
@@ -982,7 +1107,7 @@ def test_run_doctor_dashscope_retries_china_endpoint_after_intl_unauthorized(mon
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
@@ -1040,7 +1165,7 @@ def test_run_doctor_opencode_go_skips_invalid_models_probe(monkeypatch, tmp_path
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     try:
         from hermes_cli import auth as _auth_mod
@@ -1133,7 +1258,7 @@ def _run_doctor_with_healthy_oauth_fallback(
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
     )
-    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
     from hermes_cli import auth as _auth_mod
 
@@ -1234,7 +1359,7 @@ class TestDoctorXaiOAuthStatus:
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: ([], []),
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": False})
@@ -1275,7 +1400,7 @@ class TestDoctorXaiOAuthStatus:
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: ([], []),
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         from hermes_cli import auth as _auth_mod
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": True})
@@ -1348,7 +1473,7 @@ class TestDoctorStaleMaxIterationsDrift:
         fake_model_tools = types.SimpleNamespace(
             check_tool_availability=lambda *a, **kw: (_ for _ in ()).throw(SystemExit(0)),
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), pytest.raises(SystemExit):
@@ -1661,3 +1786,152 @@ def test_profile_alias_status_follows_the_wrapper_the_profile_really_has(monkeyp
     assert "no alias" in status["ops"]  # a foreign ops.bat is not ops's alias
     old = next(p for p in profiles.list_profiles() if p.name == "old")
     assert old.alias_path == tmp_path / ".local" / "bin" / "old"  # never the foreign old.bat (uninstall unlinks it)
+
+
+# ---------------------------------------------------------------------------
+# Named custom providers: key_env must actually be set
+# ---------------------------------------------------------------------------
+
+def _doctor_output_for_config(monkeypatch, tmp_path, config_text: str) -> str:
+    home = tmp_path / ".hermes"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(config_text, encoding="utf-8")
+    monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+    monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", tmp_path / "project")
+    monkeypatch.setattr(doctor_mod, "_DHH", str(home))
+    (tmp_path / "project").mkdir(exist_ok=True)
+    fake_model_tools = types.SimpleNamespace(
+        check_tool_availability=lambda *a, **kw: ([], []),
+        TOOLSET_REQUIREMENTS={},
+    )
+    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    try:
+        from hermes_cli import auth as _auth_mod
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_minimax_oauth_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_gemini_oauth_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+    except Exception:
+        pass
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        doctor_mod.run_doctor(Namespace(fix=False))
+    return buf.getvalue()
+
+
+_KEY_ENV_CONFIG = (
+    "model:\n"
+    "  provider: mylocal\n"
+    "  default: gemma-4-e4b-it-mlx\n"
+    "providers:\n"
+    "  mylocal:\n"
+    "    base_url: http://127.0.0.1:1234/v1\n"
+    "    key_env: MYLOCAL_API_KEY\n"
+)
+_KEY_ENV_MESSAGE = "model.provider 'mylocal' reads its API key from MYLOCAL_API_KEY, which is not set"
+
+
+_LEGACY_KEY_ENV_CONFIG = (
+    "model:\n"
+    "  provider: mylocal\n"
+    "  default: gemma-4-e4b-it-mlx\n"
+    "custom_providers:\n"
+    "  - name: mylocal\n"
+    "    base_url: http://127.0.0.1:1234/v1\n"
+    "    key_env: MYLOCAL_API_KEY\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("config_text", "env_value", "flagged"),
+    [
+        (_KEY_ENV_CONFIG, None, True),
+        (_LEGACY_KEY_ENV_CONFIG, None, True),
+        (_KEY_ENV_CONFIG, "lm-secret", False),
+        (_KEY_ENV_CONFIG + "    api_key: inline-secret\n", None, False),
+        (_KEY_ENV_CONFIG + "    key_cmd: print-my-token\n", None, False),
+        (_KEY_ENV_CONFIG.replace("provider: mylocal", "provider: nous"), None, False),
+    ],
+    ids=["unset", "legacy-list", "variable-set", "inline-api-key", "key-cmd", "not-the-active-provider"],
+)
+def test_run_doctor_flags_an_unset_key_env_only_when_nothing_else_supplies_the_key(
+    monkeypatch, tmp_path, config_text, env_value, flagged,
+):
+    """The registry credential check skips named custom providers, and the runtime resolves their
+    key as key_env, then inline api_key, then key_cmd: an unset key_env with neither fallback passed
+    doctor and failed every request with an auth error."""
+    if env_value is None:
+        monkeypatch.delenv("MYLOCAL_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("MYLOCAL_API_KEY", env_value)
+
+    out = _doctor_output_for_config(monkeypatch, tmp_path, config_text)
+
+    assert ("MYLOCAL_API_KEY, which is not set" in out) is flagged
+    if flagged:
+        assert _KEY_ENV_MESSAGE in out and "declares key_env: MYLOCAL_API_KEY" in out
+
+
+_TEMPLATE_ENV = "# OPENROUTER_API_KEY=\nSTT_OPENAI_BASE_URL=https://stt.example/v1\nTERMINAL_TIMEOUT=60\n"
+_INLINE_KEY_CONFIG = (
+    '{"model": {"provider": "custom:mylocal", "default": "m1"},'
+    ' "providers": {"mylocal": {"base_url": "https://my.example/v1", "api_key": "inline-secret"}}}'
+)
+
+
+@pytest.mark.parametrize(
+    ("config_text", "env_text", "nous_logged_in", "configured"),
+    [
+        ('{"model": {"provider": "auto", "base_url": "https://openrouter.ai/api/v1"}}', _TEMPLATE_ENV, False, False),
+        (_INLINE_KEY_CONFIG, "TERMINAL_TIMEOUT=60\n", False, True),
+        ('{"model": {"provider": "nous"}}', "TELEGRAM_BOT_TOKEN=1:a\n", True, True),
+        ('{"model": {"provider": "openrouter"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, True),
+        ('{"model": {"provider": "xai"}}', "XAI_API_KEY=xai-real\n", False, True),
+        ('{"model": {"provider": "xai"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
+        ('{"model": {"provider": "openrouter"}}', _TEMPLATE_ENV, False, "pool"),
+        ('{"model": {"provider": "custom", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "ollama", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "lmstudio", "base_url": "http://127.0.0.1:1234/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "openai", "default": "gpt-5"}}', "OPENAI_API_KEY=sk-test-x\n", False, True),
+        ('{"model": {"provider": "openai", "default": "gpt-5"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
+    ],
+    ids=["commented-template-and-base-url-only", "inline-config-key", "oauth-login", "env-key",
+         "registry-key-outside-the-old-name-list", "another-providers-key", "pool-only-key", "keyless-local-endpoint",
+         "keyless-local-server-alias", "keyless-lmstudio", "direct-openai-alias", "direct-openai-alias-other-key"],
+)
+def test_env_check_reports_a_credential_exactly_where_a_turn_finds_one(
+    monkeypatch, tmp_path, config_text, env_text, nous_logged_in, configured,
+):
+    """The credential row substring-scanned the .env text: commented template keys passed it, while
+    a key in config.yaml or an OAuth login was reported missing and sent to 'hermes setup'. The
+    row asks the runtime's resolution, so a key for any registry provider, a `hermes auth add`
+    pool key and a keyless local endpoint all count, and another provider's key does not."""
+    import json
+    from hermes_cli import auth as auth_mod
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(config_text, encoding="utf-8")
+    (home / ".env").write_text(env_text, encoding="utf-8")
+    if configured == "pool":
+        (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openrouter": [
+            {"id": "a1", "label": "k", "auth_type": "api_key", "priority": 0, "source": "manual",
+             "access_token": "sk-or-v1-" + "a" * 40}]}}), encoding="utf-8")
+        configured = True
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "XAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for line in env_text.splitlines():  # `hermes doctor` loads the .env into the process at import
+        if line and not line.startswith("#"):
+            monkeypatch.setenv(*line.split("=", 1))
+    monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+    for getter in ("get_codex_auth_status", "get_minimax_oauth_auth_status", "get_xai_oauth_auth_status"):
+        monkeypatch.setattr(auth_mod, getter, dict)
+    monkeypatch.setattr(auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": nous_logged_in})
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        finding = doctor_config._check_env_file(False)
+
+    assert ("API key or custom endpoint configured" in buf.getvalue()) is configured
+    assert ("Run 'hermes setup' to configure API keys" in finding.issues) is not configured

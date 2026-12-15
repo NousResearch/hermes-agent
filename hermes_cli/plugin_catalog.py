@@ -1,13 +1,12 @@
 """Plugin catalog — curated, Nous-approved Hermes plugins shipped with the repo.
 
-Mirrors the ``optional-mcps/`` MCP-catalog pattern: one YAML file per entry under the in-tree
-``plugin-catalog/`` directory, pinned to an exact 40-character commit SHA. Presence in the directory IS
-the human-merged approval gate; SHA bumps are new, re-reviewed PRs; ``removed.yaml`` is the kill list
-(installs of a removed name/repo are refused with the recorded reason). Full policy:
-``plugin-catalog/README.md``.
+One YAML file per entry under the in-tree ``plugin-catalog/`` directory, pinned to an exact
+40-character commit SHA. Presence in the directory IS the human-merged approval gate; SHA bumps are
+new, re-reviewed PRs; ``removed.yaml`` is the kill list (installs of a removed name/repo are refused
+with the recorded reason). Full policy: ``plugin-catalog/README.md``.
 
 Live refresh: the docs build publishes the same data as ONE JSON document
-(``website/scripts/extract-plugins.py`` → ``/docs/api/plugin-catalog.json``, like the skills index), so
+(``apps/docs/scripts/extract-plugins.py`` → ``/docs/api/plugin-catalog.json``, like the skills index), so
 an installed Hermes sees new entries and removals without updating. The doc is built from the same merged
 directory on ``main``, so it is trusted only as served over HTTPS by the docs host or its GitHub Pages
 origin (redirects elsewhere are refused). A fetch failure reuses the last valid
@@ -23,7 +22,11 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -45,6 +48,9 @@ LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
 LIVE_CATALOG_FAILURE_TTL_SECONDS = 60.0
 _REQUEST_TIMEOUT = 5.0
+# Wall-clock budget for one whole live-catalog download (~2 MB gzipped: about 35 KB/s). Past it the
+# fetch fails like any other, so a trickling response cannot hold a gateway tick or `plugins update`.
+_DOWNLOAD_DEADLINE_SECONDS = 60.0
 # The published doc passed 2 MiB on 2026-11-09 (2,109,306 bytes for 1,268 entries, about 1.7 KB each), and a
 # client that refuses it silently installs its own in-tree pins and misses newer removals. 16 MiB leaves
 # room for roughly 9,000 entries while still bounding a hostile or broken response.
@@ -112,6 +118,21 @@ class CatalogCapabilities:
     requires_env: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class ReviewedScanFinding:
+    """One install-scanner finding a catalog maintainer read at the entry's pin and judged harmless.
+
+    Keyed by the scanner's ``pattern_id``, the finding's ``file`` (relative to the plugin dir, as the
+    scanner reports it) and the 1-based ``lines`` the maintainer read: the file's bytes are bound to
+    the pin, so those lines are too, and an occurrence at any other line (a broadened pattern, a new
+    match) is not the one reviewed. ``reason`` is shown wherever the finding is reported. It binds to
+    the entry's ``sha`` only: an install at any other commit, or from a URL, never sees it."""
+    pattern_id: str
+    file: str
+    lines: tuple[int, ...]
+    reason: str
+
+
 @dataclass
 class PluginCatalogEntry:
     name: str                 # catalog key, [a-z0-9_-]{1,64}
@@ -135,6 +156,11 @@ class PluginCatalogEntry:
     #                              ``default: ">=X"`` spec is resolved against the running Hermes here
     capabilities: CatalogCapabilities = field(default_factory=CatalogCapabilities)
     known_issues: list[str] = field(default_factory=list)  # #124058: informational; drivers come from plugin-catalog/*.yaml
+    # Maintainer-set: scanner findings reviewed at ``sha`` that stop counting toward the scan verdict there.
+    reviewed_scan_findings: tuple[ReviewedScanFinding, ...] = ()
+    # Lookup-time, not catalog data: True when the live catalog could not be read and this entry is the
+    # copy shipped with the checkout (see ``plugins_cmd_catalog.stale_catalog_pin``).
+    shipped_fallback: bool = field(default=False, compare=False)
 
     @property
     def install_identifier(self) -> str:
@@ -168,6 +194,41 @@ def get_catalog_dir() -> Path:
 
 def _str_list(raw: Any) -> list[str]:
     return [str(x) for x in raw if isinstance(x, (str, int, float))] if isinstance(raw, list) else []
+
+
+# A path the scanner reports (``a/b/c``), never a pattern: no wildcard, no ``.``/``..`` segment.
+_REVIEWED_FILE_RE = re.compile(r"^[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*$")
+_PATTERN_ID_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def _reviewed_scan_finding(raw: Any) -> Optional[ReviewedScanFinding]:
+    """One well-formed ``reviewed_scan_findings`` item, or ``None``."""
+    if not isinstance(raw, dict) or set(raw) != {"pattern_id", "file", "lines", "reason"}:
+        return None
+    pattern_id, file, lines, reason = raw["pattern_id"], raw["file"], raw["lines"], raw["reason"]
+    if not (isinstance(pattern_id, str) and _PATTERN_ID_RE.match(pattern_id)
+            and isinstance(file, str) and _REVIEWED_FILE_RE.match(file)
+            and not any(seg in (".", "..") for seg in file.split("/"))
+            and _reviewed_lines(lines)
+            and isinstance(reason, str) and reason.strip()):
+        return None
+    return ReviewedScanFinding(pattern_id, file, tuple(lines), reason.strip())
+
+
+def _reviewed_lines(lines: Any) -> bool:
+    """A non-empty list of distinct 1-based line numbers (``bool`` is not a line number)."""
+    return (isinstance(lines, list) and bool(lines)
+            and all(type(n) is int and n > 0 for n in lines) and len(set(lines)) == len(lines))
+
+
+def _reviewed_scan_findings(raw: Any, label: str) -> tuple[ReviewedScanFinding, ...]:
+    """The entry's reviewed findings. A malformed item is dropped: an item only ever lets more in, so
+    dropping it fails closed."""
+    items = raw if isinstance(raw, list) else []
+    parsed = tuple(r for r in map(_reviewed_scan_finding, items) if r is not None)
+    if len(parsed) != len(items) or (raw is not None and not isinstance(raw, list)):
+        logger.warning("Plugin catalog: %s: ignoring malformed reviewed_scan_findings item(s)", label)
+    return parsed
 
 
 def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
@@ -223,6 +284,7 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
         platforms=_str_list(data.get("platforms")),
         title=str(data.get("title") or "").strip(), onboarding=data.get("onboarding") is True, default=default,
         known_issues=_str_list(data.get("known_issues")),
+        reviewed_scan_findings=_reviewed_scan_findings(data.get("reviewed_scan_findings"), label),
         capabilities=CatalogCapabilities(
             provides_tools=_str_list(caps.get("provides_tools")), provides_hooks=_str_list(caps.get("provides_hooks")),
             provides_middleware=_str_list(caps.get("provides_middleware")),
@@ -437,10 +499,14 @@ def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
 
 def _download_live_catalog(httpx: Any) -> bytes:
     """Body of :data:`LIVE_CATALOG_URL`, following redirects only onto :data:`_LIVE_CATALOG_HOSTS`
-    over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES` (see :func:`_read_capped`)."""
+    over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES` (see :func:`_read_capped`).
+    The whole download, redirects included, has :data:`_DOWNLOAD_DEADLINE_SECONDS`: httpx's timeout
+    bounds each read, so a body trickling in under it would otherwise hold the caller for minutes."""
+    deadline = time.monotonic() + _DOWNLOAD_DEADLINE_SECONDS
     url = LIVE_CATALOG_URL
     for _hop in range(_MAX_LIVE_REDIRECTS + 1):
-        with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT,
+        timeout = max(0.1, min(_REQUEST_TIMEOUT, deadline - time.monotonic()))
+        with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=timeout,
                           follow_redirects=False) as resp:
             if resp.next_request is not None:
                 target = resp.next_request.url
@@ -449,12 +515,13 @@ def _download_live_catalog(httpx: Any) -> bytes:
                 url = str(target)
                 continue
             resp.raise_for_status()
-            return _read_capped(resp)
+            return _read_capped(resp, deadline)
     raise ValueError("live catalog: too many redirects")
 
 
-def _read_capped(resp: Any) -> bytes:
-    """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory.
+def _read_capped(resp: Any, deadline: float) -> bytes:
+    """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory, and
+    give up once ``time.monotonic()`` passes *deadline*.
 
     httpx's own decoder (``iter_bytes``) inflates each wire chunk whole and chains stacked
     encodings, so a 64 KB gzip chunk could expand to 64 MiB before any size check. The raw bytes are
@@ -477,6 +544,8 @@ def _read_capped(resp: Any) -> bytes:
             chunk = inflate.unconsumed_tail
         if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
             raise ValueError("live catalog payload too large")
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"live catalog download exceeded {_DOWNLOAD_DEADLINE_SECONDS:g}s")
     if inflate is not None and not inflate.eof:
         raise ValueError("live catalog: truncated gzip body")
     return bytes(body)
@@ -618,24 +687,26 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
             for e in entries]
 
 
-def live_cache_signature() -> Optional[str]:
-    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and within TTL."""
+def live_cache_signature(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[str]:
+    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and younger than
+    *max_age* (the TTL; :data:`LIVE_CATALOG_MAX_STALE_SECONDS` for a caller that serves a stale copy)."""
     cache = _live_cache_path()
     try:
         st = cache.stat()
     except OSError:
         return None
-    if time.time() - st.st_mtime >= LIVE_CATALOG_TTL_SECONDS:
+    if time.time() - st.st_mtime >= max_age:
         return None
     return f"{st.st_mtime_ns}:{st.st_size}"
 
 
-def load_catalog_cached() -> Optional[list[PluginCatalogEntry]]:
-    """Merged catalog entries from the fresh on-disk live cache (within :data:`LIVE_CATALOG_TTL_SECONDS`),
-    with ZERO network I/O. Returns ``None`` when the cache is missing, expired, or unreadable."""
+def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[list[PluginCatalogEntry]]:
+    """Merged catalog entries from the on-disk live cache when younger than *max_age* (default
+    :data:`LIVE_CATALOG_TTL_SECONDS`), with ZERO network I/O. Returns ``None`` when the cache is missing,
+    older, or unreadable."""
     cache = _live_cache_path()
     try:
-        if time.time() - cache.stat().st_mtime >= LIVE_CATALOG_TTL_SECONDS:
+        if time.time() - cache.stat().st_mtime >= max_age:
             return None
         data = json.loads(cache.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
@@ -643,12 +714,37 @@ def load_catalog_cached() -> Optional[list[PluginCatalogEntry]]:
     return entries_from_live_payload(data)
 
 
+# One snapshot for the kill list, pin checks and re-pins in a manual operation.
+# Resolve lazily: a check without catalog installs needs no network request.
+_update_catalog: ContextVar[Callable[[], Optional[dict[str, Any]]] | None] = ContextVar(
+    "plugin_update_catalog", default=None)
+
+
+@contextmanager
+def refresh_catalog_once() -> Iterator[None]:
+    """Nested updates share the batch's first fetch, including its offline fallback."""
+    if _update_catalog.get() is not None:
+        yield
+        return
+    token = _update_catalog.set(cache(lambda: fetch_live_catalog(force=True)))
+    try:
+        yield
+    finally:
+        _update_catalog.reset(token)
+
+
+def _catalog_payload() -> Optional[dict[str, Any]]:
+    return (_update_catalog.get() or fetch_live_catalog)()
+
+
 def load_catalog_live() -> list[PluginCatalogEntry]:
     """Entries from the live (or cached) catalog, else the in-tree catalog. When both name an entry at
     different pins the NEWER source supplies it — right after ``hermes update`` bumps an in-tree pin,
     a cache fetched before the bump must not re-install the old one (see :func:`_prefer_in_tree_entry`)."""
-    merged = entries_from_live_payload(fetch_live_catalog())
-    return merged if merged is not None else load_catalog()
+    merged = entries_from_live_payload(_catalog_payload())
+    if merged is not None:
+        return merged
+    return [dataclasses.replace(e, shipped_fallback=True) for e in load_catalog()]
 
 
 # Curated display fields a published doc older than the field does not carry. ``generated_at`` is the
@@ -666,7 +762,7 @@ def _with_curated_fields(live: PluginCatalogEntry, tree: Optional[PluginCatalogE
 
 
 def live_removed_list() -> list[RemovedEntry]:
-    data = fetch_live_catalog()
+    data = _catalog_payload()
     return _removed_from_list(data.get("removed")) if data else []
 
 

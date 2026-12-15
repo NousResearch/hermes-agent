@@ -1,11 +1,19 @@
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
-import { isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
+import { offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
+import { errorPageText } from '@/lib/error-page-text'
+import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
+
+import {
+  decodeSshGatewayAttachIpcMessage,
+  sshGatewayAttachErrorKind
+} from '../../../shared/src/ssh-gateway-attach-errors'
 
 export type NotificationKind = 'error' | 'warning' | 'info' | 'success'
 
@@ -87,8 +95,14 @@ function cleanErrorText(value: string) {
   return value.replace(/^Error:\s*/, '').trim()
 }
 
+interface ObjectDetail {
+  key?: unknown
+  kind?: unknown
+  message?: unknown
+}
+
 // FastAPI routes that raise with a dict detail ({message, kind} for SSH reach) carry the sentence in detail.message.
-function objectDetailMessage(text: string): string | undefined {
+function objectDetail(text: string): ObjectDetail | undefined {
   const start = text.indexOf('{')
 
   if (start < 0) {
@@ -96,12 +110,18 @@ function objectDetailMessage(text: string): string | undefined {
   }
 
   try {
-    const message = (JSON.parse(text.slice(start)) as { detail?: { message?: unknown } } | null)?.detail?.message
+    const detail = (JSON.parse(text.slice(start)) as { detail?: unknown } | null)?.detail
 
-    return typeof message === 'string' && message.trim() ? message.trim() : undefined
+    return detail && typeof detail === 'object' ? (detail as ObjectDetail) : undefined
   } catch {
     return undefined
   }
+}
+
+function objectDetailMessage(text: string): string | undefined {
+  const message = objectDetail(text)?.message
+
+  return typeof message === 'string' && message.trim() ? message.trim() : undefined
 }
 
 /** True when an error string is a disk-full / ENOSPC / SQLITE_FULL failure. */
@@ -120,6 +140,7 @@ export function isDiskFullErrorMessage(message: string): boolean {
 const KEYS_ROUTE = (envKey: string) => `/settings?tab=keys&key=${encodeURIComponent(envKey)}`
 const GATEWAY_SETTINGS_ROUTE = '/settings?tab=gateway'
 const MAINTENANCE_ROUTE = '/command-center?section=maintenance'
+const COMPRESSION_MODEL_ROUTE = '/settings?tab=config:model&aux=compression'
 
 /** One-click recoveries reused by several rules. */
 export const RECOVERY_ACTIONS = {
@@ -146,6 +167,10 @@ export const RECOVERY_ACTIONS = {
   openMaintenance: (): NotificationAction => ({
     label: translateNow('notifications.actions.openMaintenance'),
     onClick: () => requestRoute(MAINTENANCE_ROUTE)
+  }),
+  openCompressionModel: (): NotificationAction => ({
+    label: translateNow('assistant.thread.errorChooseCompressionModel'),
+    onClick: () => requestRoute(COMPRESSION_MODEL_ROUTE)
   })
 }
 
@@ -207,9 +232,18 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
   },
   {
     category: 'api_key_rejected',
-    test: msg => /ElevenLabs STT API error \(HTTP 401\)/i.test(msg),
+    // Both paths name the provider by its label ("ElevenLabs Scribe STT error (HTTP 401): ...");
+    // older backends still say "ElevenLabs STT API error (HTTP 401)".
+    test: msg => /ElevenLabs[\w ]* STT (?:API )?error \(HTTP 401\)/i.test(msg),
     summarize: () => translateNow('notifications.errors.elevenLabsRejectedKey'),
     action: () => RECOVERY_ACTIONS.openKeys('ELEVENLABS_API_KEY')
+  },
+  {
+    // The transcriber's autodetect found nothing that can run here; its own text lists every
+    // provider and runs past the toast limit, which collapsed it to a bare "failed".
+    category: 'api_key_missing',
+    test: msg => /No STT provider available\b/.test(msg),
+    summarize: () => translateNow('notifications.errors.noSttProvider')
   },
   {
     category: 'method_not_allowed',
@@ -285,6 +319,44 @@ function isLaunchCredentialsRefusal(error: unknown): boolean {
   return error instanceof Error && error.message.trim() === 'launch_credentials_unavailable'
 }
 
+const ENV_KEY_RE = /^[A-Z][A-Z0-9_]*$/
+
+// The backend's refusal of a vendor API key (`speech/voice/live_auth.py::KeyRejected`, sent as
+// `{kind: 'api_key_rejected', message, key}`): its sentence already names the vendor and the key
+// the call used, so it is shown whole and its Keys action opens that key, never a summary guessed
+// from the vendor's wording. `key` is a `voice.*` config path when the key lives in config.yaml.
+function apiKeyRejection(text: string) {
+  const detail = objectDetail(text)
+
+  if (detail?.kind !== 'api_key_rejected' || typeof detail.message !== 'string' || !detail.message.trim()) {
+    return undefined
+  }
+
+  const key = typeof detail.key === 'string' && ENV_KEY_RE.test(detail.key) ? detail.key : undefined
+
+  return {
+    action: key ? RECOVERY_ACTIONS.openKeys(key) : undefined,
+    category: 'api_key_rejected' as const,
+    message: detail.message.trim()
+  }
+}
+
+// A FastAPI `{"detail": "..."}` string, unescaped: a sentence that quotes something (`\"`) is read
+// whole instead of ending at its first quote.
+function jsonStringDetail(text: string): string | undefined {
+  const quoted = text.match(/"detail"\s*:\s*("(?:[^"\\]|\\.)+")/)?.[1]
+
+  if (!quoted) {
+    return undefined
+  }
+
+  try {
+    return JSON.parse(quoted) as string
+  } catch {
+    return undefined
+  }
+}
+
 // Exported so flows that surface errors inline (e.g. ConfirmDialog's onConfirm
 // rethrow) can reuse the same IPC-unwrapping + summarizing as notifyError.
 export function readableError(
@@ -312,18 +384,45 @@ export function readableError(
     }
   }
 
+  // The page's markup is no detail a person can read; the sentence names its status.
+  const errorPage = errorPageText(error)
+
+  if (errorPage) {
+    return { message: errorPage, category: 'unclassified' }
+  }
+
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
+  // An SSH gateway attach failure is the host gateway's own reason plus the way out: shown whole,
+  // never summarized, shortened or replaced by a generic SSH sentence.
+  if (sshGatewayAttachErrorKind(error)) {
+    const message =
+      decodeSshGatewayAttachIpcMessage(raw)?.message ??
+      raw.match(/Error invoking remote method '[^']+': Error: (.+)$/s)?.[1] ??
+      raw
+
+    return { message, category: 'other' }
+  }
+
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
-  const rawDetail = cleaned.match(/"detail"\s*:\s*"([^"]+)"/)?.[1] ?? cleaned
+  const keyRejection = apiKeyRejection(cleaned)
+
+  if (keyRejection) {
+    return keyRejection
+  }
+
+  const rawDetail = jsonStringDetail(cleaned) ?? cleaned
   const classified = summarizeErrorMessage(rawDetail, fallback)
   const plain = classified.category === 'unclassified' ? objectDetailMessage(rawDetail) : undefined
   const detail = plain ?? rawDetail
   const summary = plain ? summarizeErrorMessage(plain, fallback) : classified
 
+  // A refused RPC's message is only its reason code; the gateway names what blocked it in data.detail.
+  const shownDetail = detail === summary.message ? gatewayRefusalDetail(error) || undefined : detail
+
   return {
     message: summary.message,
-    detail: detail === summary.message ? undefined : detail,
+    detail: shownDetail,
     action: summary.action,
     category: summary.category
   }
@@ -395,6 +494,14 @@ export function notifyError(
   fallback: string,
   options: { action?: NotificationAction; id?: string } = {}
 ): string {
+  // A refused Nous login stands as its sign-in prompt (Desktop's arrives as an IPC message, the
+  // Webapp's typed): the toast is that prompt, never a second one beside it.
+  const refusal = offerCloudSignInRefusal(error)
+
+  if (refusal?.announced) {
+    return cloudSignInNoticeId(refusal.connectionId)
+  }
+
   const readable = readableError(error, fallback)
   logErrorToDesktopLog(error, fallback)
 

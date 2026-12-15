@@ -1,10 +1,15 @@
 import { setTimeout as nodeSetTimeout } from 'node:timers'
 
 import { configure } from '@testing-library/react'
-import { afterAll, afterEach } from 'vitest'
+import { afterAll, afterEach, vi } from 'vitest'
 
-import { clearPlaybackSourceCache } from './src/lib/playback-source-cache'
 import { InertResizeObserver } from './src/test/jsdom'
+import {
+  captureBaselineDomState,
+  hasCapturedBaselineDomState,
+  resetDesktopFileState,
+  resetDesktopTestState
+} from './src/test/reset-desktop-state'
 
 // Shared tooltips measure their arrow through Radix's useSize hook.
 // Geometry assertions still belong in a real browser, not this inert observer. Assigned,
@@ -83,9 +88,26 @@ if ('Element' in globalThis) {
 // genuinely hung await still surfaces as this assertion, not a test timeout.
 configure({ asyncUtilTimeout: 12_000 })
 
-// Resolved stream URLs outlive a mount on purpose; a test file reusing one path must not
-// inherit the previous case's source.
-afterEach(() => clearPlaybackSourceCache())
+// Snapshot pristine jsdom descriptors on file #1. On file #2+, skip the pre-file reset when
+// the previous file's afterAll already left this worker clean; otherwise reset globals and the
+// Vite module graph before the next file's imports run (covers filtered `-t` runs whose skipped
+// files never execute afterAll), then re-bind setup and Testing Library to the fresh graph.
+const CLEAN_FOR_NEXT_FILE_SYMBOL = Symbol.for('vitest.desktopDomCleanForNextFile')
+const cleanHolder = globalThis as unknown as Record<symbol, boolean | undefined>
+let activeReset = { resetDesktopFileState, resetDesktopTestState }
+
+if (!hasCapturedBaselineDomState()) {
+  captureBaselineDomState()
+} else if (!cleanHolder[CLEAN_FOR_NEXT_FILE_SYMBOL]) {
+  resetDesktopFileState()
+  const freshRtl = await import('@testing-library/react')
+  freshRtl.configure({ asyncUtilTimeout: 12_000 })
+  activeReset = await import('./src/test/reset-desktop-state')
+}
+
+cleanHolder[CLEAN_FOR_NEXT_FILE_SYMBOL] = false
+
+afterEach(() => activeReset.resetDesktopTestState())
 
 // Radix overlays (menus, popovers, dialogs) hand focus back from a
 // `setTimeout(0)` scheduled when their FocusScope unmounts. When a file's last
@@ -98,4 +120,16 @@ afterEach(() => clearPlaybackSourceCache())
 // environment. Node's own timer, not the global: a test that stubs or fakes
 // `setTimeout` and is not restored (a `-t` filter skipping the restore) must not
 // hang this hook; the real timer shares the queue Radix's timer sits in.
-afterAll(() => new Promise<void>(resolve => nodeSetTimeout(resolve, 0)))
+afterAll(async () => {
+  if (vi.isFakeTimers()) {
+    vi.useRealTimers()
+  }
+
+  await new Promise<void>(resolve => nodeSetTimeout(resolve, 0))
+  // Wait for any un-awaited lazy/dynamic import() started by this file (e.g. React.lazy)
+  // to finish walking Vite's shared module graph before resetting DOM/globals/modules, so
+  // it cannot run concurrently with the next file's vi.mock() factories on the same worker.
+  await vi.dynamicImportSettled()
+  activeReset.resetDesktopFileState()
+  cleanHolder[CLEAN_FOR_NEXT_FILE_SYMBOL] = true
+})

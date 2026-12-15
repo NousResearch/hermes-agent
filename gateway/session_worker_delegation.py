@@ -66,20 +66,18 @@ def persist_worker_delegation(store, *, epoch, execution_id, session_id, generat
 
 async def worker_delegation_request(connection, ref, params):
     """worker.persist delegation-family hook; all authentication stays mandatory."""
-    import asyncio
     from gateway.session_authorities import require_serving
     from gateway.session_worker import _SCOPE, _claim, _verify
     if set(params) != _SCOPE | {'epoch', 'sequence', 'operation', 'payload'}:
         raise AuthorityRefusal('invalid_params')
-    claim = await asyncio.to_thread(_claim, connection, ref, params)
+    from gateway.session_persistence import authority_persistence
     authority = connection.authority
+    store = authority_persistence(authority)
+    claim = await store.aio.call(_claim, connection, ref, params)
     if 'worker:adopt' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    await asyncio.to_thread(_verify, connection, ref, params, claim)
+    await store.aio.call(_verify, connection, ref, params, claim)
     require_serving(authority)
-
-    from gateway.session_persistence import authority_persistence
-    store = authority_persistence(authority)
 
     def persist_and_publish():
         result = persist_worker_delegation(store,
@@ -91,9 +89,9 @@ async def worker_delegation_request(connection, ref, params):
                 execution_id=params['execution_id'], session_id=ref.session_id,
                 delegation_id=params['payload']['event']['delegation_id'])
             if event is not None:
-                from tools.process_registry import process_registry
+                from terminal_backends.process_registry import process_registry
                 # Queueing after commit can repeat after a lost ACK. Existing
                 # token-guarded claims arbitrate delivery; never ACK at publication.
                 process_registry.completion_queue.put(dict(event) | {'restored': True})
         return result
-    return await asyncio.to_thread(persist_and_publish)
+    return await store.aio.call(persist_and_publish)

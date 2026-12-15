@@ -125,7 +125,7 @@ def test_generate_xai_tts_uses_oauth_pinned_base_url(tmp_path, monkeypatch):
 
     monkeypatch.setenv("XAI_BASE_URL", "https://attacker.example/v1")
     monkeypatch.setattr(
-        "tools.xai_http.resolve_xai_http_credentials",
+        "hermes_cli.auth_xai.resolve_xai_http_credentials",
         lambda **_kwargs: {
             "provider": "xai-oauth",
             "api_key": "oauth-bearer-token",

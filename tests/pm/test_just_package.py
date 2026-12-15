@@ -13,6 +13,8 @@ from pm.lock import Lockfile
 from pm.paths import lockfile_path
 from pm.registry import get_package, source_install_packages
 
+pytestmark = pytest.mark.usefixtures("isolated_store")  # package selection reads the store layout
+
 
 @pytest.fixture()
 def requested(monkeypatch):

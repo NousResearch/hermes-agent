@@ -91,8 +91,8 @@ class GatewayGoalCommandsMixin:
         from gateway.session_command_sink import active_sink
         if (sink := active_sink()) is not None:
             sink.prompt = text
-            if not kickoff:
-                sink.display = "/goal resume"
+            if not kickoff:  # the resume as the user typed it (``/goal continue 30``)
+                sink.display = f"/goal {(event.get_command_args() or '').strip() or 'resume'}"
             return
         try:
             adapter, quick_key = self._adapter_and_key_for(event)
@@ -194,7 +194,7 @@ class GatewayGoalCommandsMixin:
             error = None
         if error:
             return error
-        from tools.approval_context import reset_current_session_key, set_current_session_key
+        from approval.context import reset_current_session_key, set_current_session_key
 
         def _dispatch():
             from agent.review_engine import start_review

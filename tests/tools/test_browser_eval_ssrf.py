@@ -208,7 +208,7 @@ def test_raw_cdp_reads_the_host_after_userinfo(cdp_guard, local_backend):
 @pytest.mark.parametrize("local_backend", [False, True])
 def test_raw_cdp_scheme_relative_literals_cost_no_dns_lookup(cdp_guard, monkeypatch):
     """``//word`` comments are judged by their literal host: no resolver call per comment."""
-    from tools import url_safety
+    from utils import url_safety
     lookups = []
     monkeypatch.setattr(url_safety, "_getaddrinfo", lambda host, port=None: lookups.append(host) or [])
     script = "\n".join(f"//step{i} fill the form" for i in range(20)) + "\n//eslint-disable-next-line\nrun()"

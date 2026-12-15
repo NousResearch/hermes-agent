@@ -37,7 +37,7 @@ function pathEnvKey(env = process.env, platform = process.platform) {
 
 function appendUniquePathEntries(entries, { delimiter = path.delimiter } = {}) {
   const seen = new Set()
-  const ordered = []
+  const ordered: string[] = []
 
   for (const entry of entries) {
     if (!entry) {

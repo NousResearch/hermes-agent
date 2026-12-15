@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred } from '../test/deferred'
@@ -401,8 +402,8 @@ describe('requestGatewayForAgent', () => {
     expect(fromB).toEqual({ method: 'session.list', params: { limit: 2 } })
     expect(getConnectionFor).toHaveBeenCalledWith({ connectionId: 'source-a', profile: 'research' })
     expect(getConnectionFor).toHaveBeenCalledWith({ connectionId: 'source-b', profile: 'research' })
-    expect(getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'source-a', profile: 'research' })
-    expect(getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'source-b', profile: 'research' })
+    expect(getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'source-a', profile: 'research', wake: false })
+    expect(getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'source-b', profile: 'research', wake: false })
     expect(getConnection).not.toHaveBeenCalled()
     expect(secondaryGateways).toHaveLength(2)
     expect(secondaryGateways[0].close).toHaveBeenCalledOnce()

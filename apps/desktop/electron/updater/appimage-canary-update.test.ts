@@ -7,7 +7,8 @@ import type { AppAdapter } from 'electron-updater/out/AppAdapter'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AppImageStrategy } from './appimage'
-import { isNewerSameBaseCanary, RelaunchingAppImageUpdater } from './appimage-client'
+import { RelaunchingAppImageUpdater } from './appimage-client'
+import { isNewerSameBaseCanary } from './canary-version'
 
 /** Minimal Node HTTP executor so real electron-updater talks to a loopback server without Electron net. */
 class LoopbackHttpExecutor {
@@ -57,7 +58,7 @@ let port: number
 let servedFeedYaml: string
 
 function feedYaml(version: string): string {
-  const filename = `HermesBundled-${version}-linux-x86_64.AppImage`
+  const filename = `HermesBundled-${version.replace(/\+/g, '_')}-linux-x86_64.AppImage`
 
   return [
     `version: ${version}`,

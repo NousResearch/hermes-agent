@@ -51,11 +51,10 @@ class TestProviderSelectionGate:
              patch.object(tt, "_HAS_OPENAI", True), \
              patch.object(tt, "_HAS_MISTRAL", False), \
              patch.object(tt, "_has_local_command", return_value=False), \
-             patch.object(tt, "_has_openai_audio_backend", return_value=False), \
              patch("hermes_cli.config.load_env",
                    return_value={"GROQ_API_KEY": "dotenv-secret"}):
-            # No "provider" key → explicit=False → auto-detect branch
-            assert tt._get_provider({"enabled": True}) == "groq"
+            # Groq runs only when picked (autodetect never bills a key); the pick sees dotenv.
+            assert tt._get_provider({"enabled": True, "provider": "groq"}) == "groq"
 
 
 class TestTranscribeCallSitesReadDotenv:
@@ -95,7 +94,7 @@ class TestTranscribeCallSitesReadDotenv:
     def test_transcribe_xai_forwards_dotenv_key(self):
         """An explicit XAI_API_KEY must win over Grok subscription OAuth for STT."""
         from speech.transcription import transcriber as tt
-        from tools import xai_http
+        from hermes_cli import auth_xai
 
         captured: dict = {}
 
@@ -114,7 +113,7 @@ class TestTranscribeCallSitesReadDotenv:
             return None
 
         with patch("hermes_cli.config.get_env_value", side_effect=fake_get_env_value), \
-             patch.object(xai_http, "resolve_xai_http_credentials", return_value={
+             patch.object(auth_xai, "resolve_xai_http_credentials", return_value={
                  "provider": "xai-oauth",
                  "api_key": "subscription-oauth-token",
                  "base_url": "https://api.x.ai/v1",

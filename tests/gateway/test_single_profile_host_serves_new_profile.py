@@ -8,6 +8,8 @@ it from the SAME process: no restart, no drain, and unscoped secret reads fail c
 import asyncio
 import os
 import shutil
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +18,7 @@ import hermes_constants
 from agent.secret_scope import is_multiplex_active
 from gateway.config import GatewayConfig
 from gateway.run import GatewayRunner
+from gateway.run_bootstrap import _start_gateway_start_cron_and_housekeeping
 from gateway.status import flush_runtime_status, write_runtime_status
 from hermes_cli import gateway_migrate as gm
 from hermes_cli.gateway_multiplex_mode import SINGLE_PROFILE_REASON
@@ -49,11 +52,157 @@ def standalone_host(tmp_path, monkeypatch):
         process_ownership.release(profile.resolve())
 
 
+async def _rescan(home, runner):
+    """The creator's ``rescan-profiles`` ask. The verb waits 5 s for the reconcile, so on a loaded host it
+    can answer ``pending`` while the reconcile it started still runs (an added profile's startup work
+    included): then await that reconcile's own result, or its error, instead of the 5 s snapshot."""
+    from gateway import control_socket
+    from tests.waiting import async_wait_until
+    real_reconcile = runner.reconcile_served_profiles
+    finished = []
+
+    async def recorded(**kwargs):
+        ours = kwargs.get("reason") == "control-socket"  # not the 30 s watcher's
+        try:
+            result = await real_reconcile(**kwargs)
+        except Exception as exc:
+            if ours:
+                finished.append(exc)
+            raise
+        if ours:
+            finished.append(result)
+        return result
+
+    runner.reconcile_served_profiles = recorded
+    try:
+        answer = await asyncio.to_thread(control_socket.rescan_gateway_profiles, home)
+        if answer.get("pending"):
+            await async_wait_until(lambda: finished, what="the pending rescan's reconcile to finish")
+            if isinstance(finished[0], Exception):
+                raise finished[0]
+            answer = {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **finished[0]}
+    finally:
+        del runner.reconcile_served_profiles
+    return answer
+
+
 def _mkprofile(home, name):
     d = home / "profiles" / name
     d.mkdir()
     (d / "config.yaml").write_text("model: {default: m}\n", encoding="utf-8")
     return d
+
+
+@pytest.mark.asyncio
+async def test_rescan_retires_chronos_identity_fallback(standalone_host, monkeypatch):
+    from cron.scheduler_provider import InProcessCronScheduler
+    from plugins.cron_providers.chronos import ChronosCronScheduler
+
+    runner, home, _ = standalone_host
+    provider = ChronosCronScheduler()
+    monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", lambda: provider)
+    monkeypatch.setattr("gateway.run._start_gateway_housekeeping", lambda *a, **kw: None)
+    monkeypatch.setattr(provider, "reconcile", provider._note_identity_rejected)
+    starts = []
+    ready = threading.Event()
+
+    def record(self, stop_event, **kw):
+        starts.append(stop_event)
+        ready.set()
+
+    monkeypatch.setattr(InProcessCronScheduler, "start", record)
+    housekeeping_stop, _, thread, _ = _start_gateway_start_cron_and_housekeeping(runner)
+    thread.join(5)
+    assert ready.wait(5)
+    ready.clear()
+    _mkprofile(home, "worker")
+    await runner._reconcile_cron_scheduler()
+    assert ready.wait(5)
+    old, new = starts
+    assert old.is_set(), "Chronos fallback still polling the launch profile"
+    assert not new.is_set() and not housekeeping_stop.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sibling", ["served", "standalone", "first-start-fails"])
+async def test_external_cron_gateway_starts_the_builtin_ticker_once_a_second_profile_exists(
+        standalone_host, monkeypatch, sibling):
+    """Once a second profile exists no process arms the external provider any more, a standalone
+    sibling included. A gateway that booted on it ran no ticker, so new and edited jobs had no trigger
+    until a restart; the creator's rescan now starts the built-in ticker in place, whether or not the
+    gateway then multiplexes, and cancels the triggers armed before. A ticker that fails to start
+    leaves the external provider in place, so the next rescan retries."""
+    import gateway.run_bootstrap as bootstrap
+    from cron import jobs
+    from cron.scheduler_provider import CronScheduler, InProcessCronScheduler
+
+    runner, home, restarts = standalone_host
+
+    class _External(CronScheduler):
+        @property
+        def name(self):
+            return "chronos"
+
+        def __init__(self):
+            self.unregistered = []
+
+        def start(self, stop_event, **kw):
+            pass  # arms its triggers and returns: no ticker thread stays alive
+
+        def unregister_job(self, job_id):
+            self.unregistered.append(job_id)
+
+    external = _External()
+    job_id = jobs.create_job(prompt="p", schedule="every 1h")["id"]
+    returned = threading.Thread(target=lambda: None)
+    returned.start()
+    returned.join()
+    runner._cron_provider, runner._cron_thread, runner._cron_ticker_stop = external, returned, threading.Event()
+    started = []
+
+    def _start(_runner, provider, stop, homes):
+        if sibling == "first-start-fails" and not started:
+            started.append(None)
+            raise RuntimeError("can't start new thread")
+        started.append((provider, stop, homes))
+        return "ticker"
+
+    monkeypatch.setattr(bootstrap, "_start_cron_ticker", _start)
+
+    await runner.reconcile_served_profiles(reason="control-socket")
+    assert runner._cron_provider is external and started == []  # one profile: Chronos stays
+
+    worker = _mkprofile(home, "worker")
+    if sibling == "standalone":
+        (worker / "config.yaml").write_text("gateway:\n  standalone: true\n", encoding="utf-8")
+        runner._draining = True
+        await runner._reconcile_cron_scheduler()
+        assert started == []
+        runner._draining = False
+
+        async def watch_once():
+            runner._running = False
+            return False
+
+        monkeypatch.setattr(runner, "_multiplex_for_added_profile", watch_once)
+        await asyncio.wait_for(runner._profile_reconcile_watcher(interval=0), timeout=5)
+    else:
+        await runner.reconcile_served_profiles(reason="control-socket")
+    if sibling == "first-start-fails":
+        assert runner._cron_provider is external and runner._cron_thread is returned
+        await runner.reconcile_served_profiles(reason="control-socket")
+        started.pop(0)
+    for thread in threading.enumerate():
+        if thread.name == "cron-disarm-external":
+            thread.join(5)
+
+    assert runner._multiplex_on() is (sibling != "standalone")
+    assert isinstance(runner._cron_provider, InProcessCronScheduler)
+    assert runner._cron_thread == "ticker"
+    [(provider, stop, _homes)] = started
+    assert provider is runner._cron_provider and stop is runner._cron_ticker_stop
+    assert external.unregistered == [job_id]
+    assert restarts == []
 
 
 @pytest.mark.platforms("linux")
@@ -72,7 +221,7 @@ async def test_profile_created_after_a_single_profile_boot_is_served_without_a_r
 
         bot = _mkprofile(home, "daily-news-bot")
         (bot / ".env").write_text("OPENAI_API_KEY=bot-own-key\n", encoding="utf-8")
-        answer = await asyncio.to_thread(control_socket.rescan_gateway_profiles, home)
+        answer = await _rescan(home, runner)
         assert answer["multiplex"] is True
         assert answer["added"] == ["daily-news-bot"]
         assert answer["served_profiles"] == ["default", "daily-news-bot"]
@@ -98,7 +247,7 @@ async def test_profile_created_after_a_single_profile_boot_is_served_without_a_r
 
         # Deleting it again unserves it in place; the host keeps running.
         shutil.rmtree(bot)
-        answer = await asyncio.to_thread(control_socket.rescan_gateway_profiles, home)
+        answer = await _rescan(home, runner)
         assert answer["removed"] == ["daily-news-bot"] and answer["served_profiles"] == ["default"]
         assert restarts == []
     finally:
@@ -155,3 +304,32 @@ def test_launch_profile_work_on_a_standalone_host_binds_its_scope_once_a_second_
     activate_multi_profile_hosting()
     with owner_scope(SimpleNamespace(runner=runner, profile_id=str(home))):
         assert get_secret("XAI_API_KEY") is None
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+async def test_the_single_profile_switch_hashes_the_launch_profile_off_the_loop(standalone_host, monkeypatch):
+    """The switch hashes the launch profile before it arms multiplexing, off the loop (#153063), and
+    counts the profiles (a ``config.yaml`` stat each) off the loop too (#165417)."""
+    from gateway import run_profile_reconcile as reconcile_mod
+    from hermes_cli import profiles
+
+    runner, home, _restarts = standalone_host
+    loop_thread = threading.get_ident()
+    seen = []
+    real = reconcile_mod.profile_serve_signature
+
+    def spy(profile_home):
+        seen.append((threading.get_ident(), profile_home))
+        return real(profile_home)
+
+    monkeypatch.setattr(reconcile_mod, 'profile_serve_signature', spy)
+    real_standalone = profiles.profile_is_standalone
+    monkeypatch.setattr(profiles, 'profile_is_standalone',
+                        lambda h: seen.append((threading.get_ident(), h)) or real_standalone(h))
+    _mkprofile(home, 'daily-news-bot')
+    result = await runner.reconcile_served_profiles(reason='control-socket')
+
+    assert result.get('multiplex', True) and result['added'] == ['daily-news-bot'], result
+    assert any(Path(h).resolve() == home.resolve() for _t, h in seen), 'the launch profile was not hashed'
+    assert all(t != loop_thread for t, _h in seen), 'a profile was hashed or stat()ed on the event loop thread'

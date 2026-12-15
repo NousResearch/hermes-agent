@@ -219,6 +219,15 @@ def one_turn_route(turn, policy, model, runtime_kwargs):
     return one_turn_runtime(override, model, runtime_kwargs, config)
 
 
+def turn_selects_route(turn) -> bool:
+    """True when the turn names its own route (``/model --once``, an API request's model, provider or route): it is
+    that selection, never a resolution-time fallback, even when it lands on the backup's exact route."""
+    from gateway.session_api_turn import api_execution
+    api = (api_execution.get() or {}).get('settings') or {}
+    return bool(cli_turn(turn._ctx.inbound_message_id).get('model_override') or api.get('requested_model')
+                or api.get('requested_provider') or api.get('route'))
+
+
 def one_turn_reasoning(turn, reasoning_config):
     """The executing admission's one-turn reasoning level (``model_override.reasoning``), else
     *reasoning_config* (the session's)."""

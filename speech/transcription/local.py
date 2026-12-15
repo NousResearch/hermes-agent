@@ -14,6 +14,7 @@ import platform
 import shlex
 import subprocess
 import tempfile
+import time
 import importlib.util as _ilu
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -90,21 +91,53 @@ def _normalize_local_model(model_name: Optional[str]) -> str:
     return model_name
 
 
+# A failed on-demand install is not retried for this long: one dictation's warm-up (recording start)
+# and its transcription would otherwise each run the same failing install.
+_INSTALL_RETRY_AFTER_S = 120.0
+_install_failure: Optional[tuple[float, str]] = None
+
+
+def lazy_install_failure() -> Optional[str]:
+    """Why the last on-demand faster-whisper install failed, while that still holds off a retry.
+
+    An install that succeeded since (the Voice settings button runs it in another process) ends
+    the hold at once: the package is re-checked before the remembered failure is honoured."""
+    global _install_failure
+    if _install_failure is not None and _ilu.find_spec("faster_whisper"):
+        from speech.transcription import transcriber  # health: allow PLC0415 -- transcriber imports this module
+        transcriber._HAS_FASTER_WHISPER = True
+        _install_failure = None
+    if _install_failure is not None and time.monotonic() - _install_failure[0] < _INSTALL_RETRY_AFTER_S:
+        return _install_failure[1]
+    return None
+
+
 def _try_lazy_install_stt() -> bool:
     """Install faster-whisper and re-check dynamically so it's usable without a restart.
 
-    ACTION paths only (``_transcribe_local``). Nothing that merely *resolves* or *reports* a
+    ACTION paths only (``_transcribe_local``, warm-up). Nothing that merely *resolves* or *reports* a
     provider may call this: the install takes the per-install lock for as long as a full extra-set
-    rebuild, and a status probe must never start one."""
+    rebuild, and a status probe must never start one. A failure is remembered (``lazy_install_failure``)
+    so the user sees its real reason and the same dictation does not run it twice."""
+    global _install_failure
+    if lazy_install_failure() is not None:
+        return False
     try:
         # pm installs are gated by security.allow_lazy_installs; never a blocking
         # prompt mid-session. See #40490.
         import pm
         pm.ensure_import("stt-whisper")
         if _ilu.find_spec("faster_whisper"):
+            # Resolution reads the transcriber's import-time flag: once installed, status probes
+            # and the next transcription see Local Whisper without a restart.
+            from speech.transcription import transcriber  # health: allow PLC0415 -- transcriber imports this module
+            transcriber._HAS_FASTER_WHISPER = True
+            _install_failure = None
             return True
+        reason = "faster-whisper installed, but this process can't load it yet; restart Hermes"
         logger.warning("faster-whisper was installed but importlib still cannot find it (may require Python restart)")
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- any install failure is reported to the user, not raised
+        reason = getattr(exc, "cause", None) or str(exc)
         logger.warning(
             "Lazy install of faster-whisper failed: %s. "
             "When the message names a restart, this process selected its dependency generation at "
@@ -112,6 +145,7 @@ def _try_lazy_install_stt() -> bool:
             "may not be able to write to the dependency environment. Run `hermes tools` as the "
             "Hermes installation owner and select Local Whisper under Speech-to-Text.",
             exc)
+    _install_failure = (time.monotonic(), reason)
     return False
 
 
@@ -120,7 +154,8 @@ def _try_lazy_install_stt() -> bool:
 # narrow (library names + dlopen phrasing) so legitimate runtime failures like "CUDA
 # out of memory" surface to the user instead of silently running on CPU.
 _CUDA_LIB_ERROR_MARKERS = (
-    "libcublas", "libcudnn", "libcudart", "cannot be loaded", "cannot open shared object",
+    # Lowercase library stems match Linux (libcublas.so.12) and Windows (cublas64_12.dll) names.
+    "cublas", "cudnn", "cudart", "cannot be loaded", "cannot open shared object",
     "no kernel image is available", "CUBLAS_STATUS_NOT_SUPPORTED", "no CUDA-capable device",
     "CUDA driver version is insufficient")
 
@@ -128,6 +163,21 @@ _CUDA_LIB_ERROR_MARKERS = (
 def _looks_like_cuda_lib_error(exc: BaseException) -> bool:
     """Heuristic: is this a missing/broken CUDA runtime library (not a legitimate runtime failure)?"""
     return any(marker in str(exc) for marker in _CUDA_LIB_ERROR_MARKERS)
+
+
+# Why CUDA proved unusable in this process (first missing-library failure), or None. Once set,
+# every later model load goes straight to CPU: CUDA is an opportunistic choice, never a retry loop.
+_cuda_unusable: Optional[str] = None
+
+
+def mark_cuda_unusable(exc: BaseException) -> None:
+    """Remember a CUDA library failure for the process; log it once."""
+    global _cuda_unusable
+    if _cuda_unusable is not None:
+        return
+    _cuda_unusable = str(exc)
+    logger.warning("faster-whisper can't use CUDA here (%s); using CPU (int8) for the rest of this "
+                   "process. Install the NVIDIA CUDA runtime (cuBLAS/cuDNN) to use the GPU.", exc)
 
 
 def _sysctl_value(name: str) -> str:
@@ -215,13 +265,14 @@ def _load_local_whisper_model(model_name: str, device: str = "auto", compute_typ
         logger.info("Apple Silicon/Rosetta detected — loading faster-whisper on CPU "
                     "(int8) to avoid native device autodetection crashes")
         return _create_whisper_model(model_name, device="cpu", compute_type="int8")
+    if device != "cpu" and _cuda_unusable is not None:
+        return _create_whisper_model(model_name, device="cpu", compute_type="int8")
     try:
         return _create_whisper_model(model_name, device=device, compute_type=compute_type)
     except Exception as exc:
         if not _looks_like_cuda_lib_error(exc):
             raise
-        logger.warning("faster-whisper CUDA load failed (%s) — falling back to CPU (int8). "
-                       "Install the NVIDIA CUDA runtime (libcublas/libcudnn) to use GPU.", exc)
+        mark_cuda_unusable(exc)
         return _create_whisper_model(model_name, device="cpu", compute_type="int8")
 
 
@@ -324,7 +375,7 @@ def _transcribe_local_command(
             # Scrub Hermes secrets from the child env (same policy as _run_command_stt).
             # Scrub Hermes secrets from the child env (sibling path to #56332 / _run_command_stt — this
             # local-whisper path previously inherited the full process environment).
-            from tools.environments.local import hermes_subprocess_env
+            from terminal_backends.local import hermes_subprocess_env
             _run_quiet(shlex.split(command), timeout=300, env=hermes_subprocess_env(inherit_credentials=False))
             txt_files = sorted(Path(output_dir).glob("*.txt"))
             if not txt_files:

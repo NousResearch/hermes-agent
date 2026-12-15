@@ -234,6 +234,7 @@ def _build_child_agent(
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
     expect_endpoint: Optional[tuple] = None,  # endpoint_identity it first ran on; a different one refuses
+    exact_toolsets: bool = False,  # exactly ``toolsets``: leaf role, no inherited or MCP extras (lifecycle API)
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
@@ -247,7 +248,7 @@ def _build_child_agent(
     # depth budget remains below max_spawn_depth. The `role` arg is ignored.
     child_depth = getattr(parent_agent, "_delegate_depth", 0) + 1
     max_spawn = _get_max_spawn_depth()
-    effective_role = "orchestrator" if _get_orchestrator_enabled() and child_depth < max_spawn else "leaf"
+    effective_role = "orchestrator" if _get_orchestrator_enabled() and child_depth < max_spawn and not exact_toolsets else "leaf"
 
     # One subagent_id shared by the progress callback, spawn_requested event and
     # the live registry; parent_id is set when THIS parent is itself a subagent.
@@ -258,7 +259,7 @@ def _build_child_agent(
     # global. Only fallback policy follows the owner of a per-call route such
     # as auxiliary.review.
     delegation_cfg = delegate_tool_config._load_config()
-    child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(parent_agent, toolsets, effective_role)
+    child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(parent_agent, toolsets, effective_role, exact=exact_toolsets)
     child_prompt = _build_child_system_prompt(
         workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
@@ -379,7 +380,7 @@ def _build_child_agent(
         child._session_init_model_config[SUBAGENT_ID_KEY] = subagent_id
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
-        "goal": goal, "context": context, "toolsets": list(child_toolsets),
+        "goal": goal, "context": context, "toolsets": list(child_toolsets), "exact_toolsets": exact_toolsets,
         "endpoint": endpoint_identity(rt["provider"], rt["base_url"]),  # a digest: the URL may carry a key
     }
     if child_pool is not None:

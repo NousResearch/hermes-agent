@@ -13,13 +13,15 @@ import json
 from typing import Any, Iterable, Optional
 
 from agent.redact import redact_sensitive_text
-from persistence.conversation.messages import TranscriptRead
+from persistence.conversation.messages import TranscriptRead, TranscriptView
 from persistence_assembly import open_persistence_reader, profile_scope
 
 from .plan import EventRef, PlanError
 
 EVENT_MAX_BYTES = 4000
 TOTAL_MAX_BYTES = 24000
+# Newest rows a lookup reads: listing and id resolution page back this far, never the whole conversation.
+SCAN_MAX_ROWS = 2000
 KINDS = ("tool_error", "tool_result", "user", "assistant")
 
 
@@ -52,8 +54,11 @@ def _rows(session_id: Optional[str]) -> list[dict[str, Any]]:
     if not session_id:
         raise PlanError("committed events need a saved conversation; this session has none.")
     # The calling profile's store only: another profile's rows are never reachable from here.
+    # DISPLAY: the saved transcript including rows compression archived (so an id stays selectable after the
+    # conversation compacts), without rewound rows; only the newest SCAN_MAX_ROWS.
     with open_persistence_reader(profile_scope().profile_dir) as store:
-        rows = store.messages.read_transcript(session_id, TranscriptRead(include_lineage=True))
+        rows = store.messages.read_transcript(session_id, TranscriptRead(
+            view=TranscriptView.DISPLAY, include_lineage=True, latest=True, limit=SCAN_MAX_ROWS))
         return [row.as_wire_row() for row in rows]
 
 

@@ -19,14 +19,20 @@ MAX_STAGES = 6
 MAX_GOAL_CHARS = 8000
 MAX_CONTEXT_CHARS = 16000
 MAX_EVENTS_PER_STAGE = 20
+# What one stage hands its subagent, measured by the same builder the runner sends: the lifecycle API's
+# limits for a fresh launch's context and a continuation's message. Earlier results enter at most
+# RESULT_MAX_CHARS each, so the worst case is known before approval and a plan that could exceed it is refused.
+RESULT_MAX_CHARS = 4000
+FRESH_INPUT_MAX_CHARS = 32000
+RESUME_INPUT_MAX_CHARS = 16000
 
 # Keys that would smuggle a command past the agent-stage model. A workflow is a graph of agent tasks; a stage
 # that needs a command asks its child to run it, where the child's own tool approvals apply.
 _SHELL_KEYS = frozenset({"shell", "command", "cmd", "run", "script", "exec", "bash", "sh", "code", "steps"})
 
-# Toolsets that cannot change files, processes or the outside world. Anything else (including a toolset this
+# Toolsets that cannot change files, processes or the outside world (not ``skills``: skill_manage writes). Anything else (including a toolset this
 # list does not know) counts as a write scope, so an unknown plugin toolset is shown to the user as one.
-_READ_ONLY_TOOLSETS = frozenset({"web", "search", "vision", "session_search", "skills", "todo", "clarify"})
+_READ_ONLY_TOOLSETS = frozenset({"web", "search", "vision", "session_search", "todo", "clarify"})
 
 _STAGE_KEYS = frozenset({"id", "goal", "context", "toolsets", "model", "provider", "after", "events", "continue",
                          "receipts"})
@@ -169,6 +175,8 @@ def _stage(index: int, raw: Any, resolve_events) -> Stage:
     elif "receipts" in body:
         raise PlanError(f"{where}.receipts only applies to a stage that continues another.")
     toolsets = _str_list(f"{where}.toolsets", body.get("toolsets"), required=continues is None)
+    if continues is None and not toolsets:
+        raise PlanError(f"{where}.toolsets must name at least one toolset (e.g. ['todo'] for a read-only stage).")
     if "agent_workflows" in toolsets:
         raise PlanError(f"{where}: a stage cannot start workflows of its own.")
     event_ids = body.get("events")
@@ -221,6 +229,35 @@ def _link_continuations(stages: list[Stage]) -> list[Stage]:
     return [linked[s.id] for s in stages]
 
 
+def stage_input(stage: Stage, summary_of) -> str:
+    """The text one stage's subagent receives besides its goal (a fresh launch's context) or, for a
+    continuation, its whole message. *summary_of(stage_id)* returns an earlier stage's clipped result."""
+    def results(header: str, ids: tuple[str, ...]) -> list[str]:
+        return [header.format(dep=dep) + "\n" + (summary_of(dep) or "(no summary)")[:RESULT_MAX_CHARS] for dep in ids]
+
+    parts = [stage.goal] if stage.continues else []
+    if stage.continues and stage.receipts:
+        parts.append("Receipts from the stages since your last turn:")
+        parts += results("[{dep}]", stage.receipts)
+    if stage.context:
+        parts.append(stage.context)
+    if not stage.continues:
+        parts += results("Result of earlier stage '{dep}':", stage.after)
+    if stage.events:
+        parts.append("Committed events from the conversation (saved text, secrets redacted):")
+        parts += [f"[event #{e.id} {e.kind}{' ' + e.tool if e.tool else ''}]\n{e.text}" for e in stage.events]
+    return "\n\n".join(parts)
+
+
+def _check_input_budget(stage: Stage) -> None:
+    limit = RESUME_INPUT_MAX_CHARS if stage.continues else FRESH_INPUT_MAX_CHARS
+    worst = len(stage_input(stage, lambda _dep: "x" * RESULT_MAX_CHARS))
+    if worst > limit:
+        raise PlanError(f"stage '{stage.id}' could hand its subagent {worst} characters (context, events and "
+                        f"earlier results of up to {RESULT_MAX_CHARS} each); the limit is {limit}. Select fewer "
+                        "events or receipts, or shorten its context.")
+
+
 def _digest(name: str, max_children: int, max_cost: Optional[float], stages: tuple[Stage, ...]) -> str:
     canonical = {
         "name": name, "max_children": max_children, "max_cost_usd": max_cost,
@@ -253,6 +290,8 @@ def compile_plan(spec: Any, resolve_events) -> Plan:
         missing = [d for d in s.after if d not in ids]
         if missing or s.id in s.after:
             raise PlanError(f"stage '{s.id}' waits for unknown stage(s) {', '.join(missing or [s.id])}.")
+    for s in stages:
+        _check_input_budget(s)
     if len(stages) > max_children:
         raise PlanError(f"{len(stages)} stages need {len(stages)} subagents, over budget.max_children={max_children}.")
     frozen = tuple(stages)
@@ -278,8 +317,23 @@ def describe(plan: Plan) -> str:
         if s.events:
             parts.append("events #" + ",#".join(str(e.id) for e in s.events))
         lines.append(f"- {s.id}: {'; '.join(parts)}")
-    lines.append("This run only: any change asks again. Subagent tool approvals still apply.")
+    lines.append("This run only: any change asks again. Subagent tool approvals still apply. "
+                 "The full plan below lists every stage's task.")
     return "\n".join(lines)
+
+
+def full_text(plan: Plan) -> str:
+    """Every consent-bearing field in full, including each stage's task and context: the card's expandable
+    body (CLI 'view'), so nothing the approval binds is hidden behind the digest."""
+    out = [f"Workflow '{plan.name}' #{plan.digest[:12]}"]
+    for s in plan.stages:
+        out.append(f"[{s.id}] toolsets: {', '.join(s.toolsets)}" + (f"; continues {s.continues}" if s.continues else ""))
+        out.append(f"  task: {s.goal}")
+        if s.context:
+            out.append(f"  context: {s.context}")
+        if s.events:
+            out.append("  events: " + ", ".join(f"#{e.id} {e.kind} ({len(e.text.encode())} B)" for e in s.events))
+    return "\n".join(out)
 
 
 def to_dict(plan: Plan) -> dict[str, Any]:
@@ -287,7 +341,8 @@ def to_dict(plan: Plan) -> dict[str, Any]:
         "name": plan.name, "digest": plan.digest, "max_children": plan.max_children,
         "max_cost_usd": plan.max_cost_usd, "waves": [list(w) for w in plan.waves],
         "stages": [{
-            "id": s.id, "toolsets": list(s.toolsets), "write_scopes": list(s.write_scopes),
+            "id": s.id, "goal": s.goal, "context": s.context,
+            "toolsets": list(s.toolsets), "write_scopes": list(s.write_scopes),
             "route": {"provider": s.provider, "model": s.model}, "after": list(s.after),
             "continues": s.continues, "receipts": list(s.receipts),
             "events": [{"id": e.id, "kind": e.kind, "tool": e.tool, "sha256": e.sha256, "bytes": len(e.text.encode())}

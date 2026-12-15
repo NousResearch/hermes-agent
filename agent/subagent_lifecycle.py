@@ -59,6 +59,9 @@ class SubagentLaunchRequest:
     correlation_id: Optional[str] = None
     metadata: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     timeout_seconds: Optional[float] = None
+    # True: the child gets exactly ``allowed_toolsets`` (narrowed to the parent's) as a leaf; no inherited set,
+    # no parent MCP toolsets, no ``delegation``. For callers that showed the user that list as the child's scope.
+    exact_toolsets: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -228,6 +231,8 @@ _REQUEST_REJECTIONS: tuple[tuple[Callable[[Any], bool], str], ...] = (
     (lambda r: r.timeout_seconds is not None, "Per-launch timeout is not supported; configure delegation timeout explicitly."),
     (lambda r: r.working_directory is not None,
      "working_directory is not supported because Hermes delegates use isolated task environments."),
+    (lambda r: not isinstance(r.exact_toolsets, bool) or (r.exact_toolsets and not r.allowed_toolsets),
+     "exact_toolsets needs a non-empty allowed_toolsets."),
     (lambda r: bool(r.blocked_tools),
      "Per-tool blocking is not supported; use allowed_toolsets. Hermes always blocks unsafe child tools."),
 )
@@ -301,7 +306,8 @@ class SubagentLifecycleService:
             task_index=0, goal=request.goal, context=request.context,
             toolsets=list(request.allowed_toolsets) if request.allowed_toolsets else None,
             model=request.model or creds["model"], max_iterations=_get_max_iterations(),
-            task_count=1, parent_agent=parent, role=request.role, **_credential_overrides(creds, routing_cfg),
+            task_count=1, parent_agent=parent, role=request.role, exact_toolsets=request.exact_toolsets,
+            **_credential_overrides(creds, routing_cfg),
         )
         subagent_id = str(getattr(child, "_subagent_id", "") or "")
         if not subagent_id:
@@ -361,6 +367,10 @@ class SubagentLifecycleService:
                 accepted = request_hard_interrupt(
                     agent, f"Lifecycle cancellation requested: {reason[:500]}", tool_reason="subagent cancellation requested",
                 )
+        else:  # a resumed turn: the continuation rebuilt the child, which the live registry holds
+            from agent.subagents.registry import interrupt_subagent
+            with contextlib.suppress(Exception):
+                accepted = interrupt_subagent(record.handle.subagent_id)
         return SubagentCancelResult(bool(accepted), unsupported=not accepted, state=SubagentState.CANCEL_REQUESTED)
 
     def result(self, handle: SubagentHandle | Mapping[str, Any]) -> SubagentResult:
@@ -388,33 +398,54 @@ class SubagentLifecycleService:
         from agent.subagents.registry import steer_subagent
         return steer_subagent(record.handle.subagent_id, text.strip())
 
-    def resume(self, handle: SubagentHandle | Mapping[str, Any], message: str) -> SubagentResult:
-        """Run *message* as the next turn of a FINISHED child's own conversation and wait for it.
+    def resume(self, handle: SubagentHandle | Mapping[str, Any], message: str, *, wait: bool = True) -> SubagentResult:
+        """Run *message* as the next turn of a FINISHED child's own conversation.
 
         The child keeps its id, transcript, toolsets, route and workspace (``delegate_task`` action='continue'
-        does the rebuild). Nothing runs when the child cannot be continued: still running, no longer retained,
-        its route now resolving to a different endpoint, or the spawn limits refusing it. That returns a
-        not-ready result with ``error_classification='RESUME_REFUSED'`` and the reason, so the caller can
-        reassign the work. The launch's own terminal result is left unchanged."""
+        does the rebuild). The resumed turn is tracked on the same handle: while it runs, ``status`` reports
+        RUNNING, ``wait`` blocks, ``cancel`` interrupts it and ``steer`` reaches it; ``result`` then returns the
+        new turn's result (the earlier result object is never modified). ``wait=False`` returns at once with a
+        not-ready result. Nothing runs when the child cannot be continued (still running, no longer retained,
+        its route now resolving to a different endpoint, the spawn limits refusing it): that turn's result is
+        FAILED with ``error_classification='RESUME_REFUSED'`` and the reason, so the caller can reassign it."""
         record = self._record(handle)
         if record is None:  # same unknown-handle echo as result() (a mapping handle is returned as given)
             return SubagentResult(handle, SubagentState.UNKNOWN, False,  # ty: ignore[invalid-argument-type]
                                   error_classification="UNKNOWN_HANDLE")
+        if not isinstance(message, str) or not message.strip() or len(message) > _MAX_GOAL_CHARS:
+            raise SubagentLifecycleError("message must be a non-empty string of at most 16000 characters.")
+        parent = self._parent_agent_resolver()
         with _REGISTRY.lock:
             if record.result is None:
                 return SubagentResult(record.handle, record.state, False, error_classification="NOT_READY")
-        if not isinstance(message, str) or not message.strip() or len(message) > _MAX_GOAL_CHARS:
-            raise SubagentLifecycleError("message must be a non-empty string of at most 16000 characters.")
-        from agent.subagents.continuation import continue_subagent
-        started = time.time()
-        raw = json.loads(continue_subagent(record.handle.subagent_id, message, self._parent_agent_resolver(),
-                                           background=False))
-        entries = raw.get("results") if isinstance(raw, dict) else None
-        if not entries:
-            reason = raw.get("error") if isinstance(raw, dict) else None
-            return SubagentResult(record.handle, SubagentState.FAILED, False, error_classification="RESUME_REFUSED",
-                                  error_message=_clip(reason or "the child could not be continued"))
-        return self._finish(record.handle, entries[0], started, SubagentState.FAILED)
+            record.result, record.state, record.completed_at = None, SubagentState.RUNNING, None
+            record.started_at = record.updated_at = time.time()
+            record.future = _EXECUTOR.submit(contextvars.copy_context().run, self._run_resume, record, message, parent)
+        if not wait:
+            return SubagentResult(record.handle, SubagentState.RUNNING, False, error_classification="NOT_READY")
+        self.wait(record.handle)
+        return self.result(record.handle)
+
+    def _run_resume(self, record: _Record, message: str, parent: Any) -> None:
+        try:
+            from agent.subagents.continuation import continue_subagent
+            raw = json.loads(continue_subagent(record.handle.subagent_id, message, parent, background=False))
+            entries = raw.get("results") if isinstance(raw, dict) else None
+            if entries:
+                interrupted = SubagentState.CANCELLED if record.state == SubagentState.CANCEL_REQUESTED else SubagentState.INTERRUPTED
+                result = self._finish(record.handle, entries[0], record.started_at, interrupted)
+            else:
+                reason = raw.get("error") if isinstance(raw, dict) else None
+                result = self._finish(record.handle, {}, record.started_at, SubagentState.FAILED,
+                                      error_classification="RESUME_REFUSED", usage_metadata={},
+                                      error_message=_clip(reason or "the child could not be continued"))
+        except Exception as exc:
+            result = self._finish(record.handle, {}, record.started_at, SubagentState.FAILED,
+                                  error_classification=type(exc).__name__, error_message=_clip(exc),
+                                  usage_metadata={}, tool_execution_summary={})
+        with _REGISTRY.lock:
+            record.result, record.state = result, result.terminal_state
+            record.completed_at = record.updated_at = result.completed_at or time.time()
 
     @staticmethod
     def _finish(handle: SubagentHandle, raw: dict[str, Any], started: Optional[float],

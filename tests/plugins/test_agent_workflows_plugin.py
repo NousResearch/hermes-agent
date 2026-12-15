@@ -27,8 +27,8 @@ def workflows(tmp_path, monkeypatch):
 
     asks, launches = [], []
 
-    def human(tool_name, reason, *, rule_key="", approval_callback=None):
-        asks.append({"reason": reason, "rule_key": rule_key})
+    def human(tool_name, reason, *, rule_key="", approval_callback=None, detail=""):
+        asks.append({"reason": reason, "rule_key": rule_key, "detail": detail})
         approved = state["answer"]
         return {"approved": approved, "message": None if approved else "BLOCKED: user denied"}
 
@@ -36,32 +36,46 @@ def workflows(tmp_path, monkeypatch):
         launches.append(dict(request))
         return SimpleNamespace(subagent_id=f"sa-{len(launches)}")
 
+    resumes, cancels = [], []
+
     def result(self, handle):
+        if any(sid == handle.subagent_id for sid, _ in resumes):  # the handle now reports its resumed turn
+            if state["resume_refusal"]:
+                return SimpleNamespace(terminal_state=SubagentState.FAILED, handle=handle, summary=None,
+                                       error_classification="RESUME_REFUSED", error_message=state["resume_refusal"],
+                                       usage_metadata={})
+            return SimpleNamespace(terminal_state=SubagentState.SUCCEEDED, handle=handle, error_classification=None,
+                                   summary=f"re-reviewed by {handle.subagent_id}", error_message=None,
+                                   usage_metadata={"api_calls": 1, "cost_usd": 0.01})
         return SimpleNamespace(terminal_state=SubagentState.SUCCEEDED, handle=handle, summary=f"done {handle.subagent_id}",
-                               error_message=None, usage_metadata={"api_calls": 1, "cost_usd": 0.01})
-
-    resumes = []
-
-    def resume(self, handle, message):
-        resumes.append((handle.subagent_id, message))
-        if state["resume_refusal"]:
-            return SimpleNamespace(ready=False, handle=handle, error_message=state["resume_refusal"])
-        return SimpleNamespace(ready=True, terminal_state=SubagentState.SUCCEEDED, handle=handle,
-                               summary=f"re-reviewed by {handle.subagent_id}", error_message=None,
+                               error_classification=None, error_message=None,
                                usage_metadata={"api_calls": 1, "cost_usd": 0.01})
 
-    state = {"answer": True, "resume_refusal": None}
+    def resume(self, handle, message, *, wait=True):
+        resumes.append((handle.subagent_id, message))
+        return SimpleNamespace(ready=False, handle=handle)
+
+    def wait(self, handle, **_):
+        return SimpleNamespace(completed=state["children_finish"])
+
+    def cancel(self, handle, *, reason):
+        cancels.append((handle.subagent_id, reason))
+        state["children_finish"] = True
+
+    state = {"answer": True, "resume_refusal": None, "children_finish": True}
     monkeypatch.setattr("approval.gate.request_tool_approval", human)
     monkeypatch.setattr(SubagentLifecycleService, "resume", resume)
     monkeypatch.setattr(SubagentLifecycleService, "launch", launch)
-    monkeypatch.setattr(SubagentLifecycleService, "wait", lambda self, handle, **_: None)
+    monkeypatch.setattr(SubagentLifecycleService, "wait", wait)
+    monkeypatch.setattr(SubagentLifecycleService, "cancel", cancel)
     monkeypatch.setattr(SubagentLifecycleService, "result", result)
 
     def call(args, session_id="sess-wf"):
         from tools.calls import handle_function_call
         return json.loads(handle_function_call("agent_workflow", args, task_id="t1", session_id=session_id))
 
-    return SimpleNamespace(call=call, asks=asks, launches=launches, resumes=resumes, state=state, home=home)
+    return SimpleNamespace(call=call, asks=asks, launches=launches, resumes=resumes, cancels=cancels, state=state,
+                           home=home)
 
 
 def _spec(fix_toolsets=("file",)):
@@ -172,3 +186,40 @@ def test_selected_events_travel_redacted_and_bind_the_digest(workflows):
     spec["stages"][0]["events"] = [foreign]
     refused = workflows.call({"action": "run", "spec": spec})
     assert "not committed events of this conversation" in json.dumps(refused) and len(workflows.asks) == 2
+
+
+def test_approval_shows_every_task_and_children_get_exactly_the_approved_tools(workflows):
+    """The card's expandable body carries each stage's full task; children launch with exactly the approved
+    toolsets; a stage with skills (skill_manage writes) is shown as a writer; an empty toolset list is refused."""
+    spec = _spec()
+    spec["stages"][1]["goal"] = "Review the fix. " + "Check every caller of parse_config carefully. " * 4
+    spec["stages"][1]["toolsets"] = ["skills"]
+    assert workflows.call({"action": "run", "spec": spec})["success"] is True
+    assert spec["stages"][1]["goal"].strip() in workflows.asks[0]["detail"]
+    assert "review: WRITES [skills]" in workflows.asks[0]["reason"]
+    assert all(launch["exact_toolsets"] is True for launch in workflows.launches)
+    empty = _spec(fix_toolsets=())
+    assert "at least one toolset" in json.dumps(workflows.call({"action": "preview", "spec": empty}))
+
+
+def test_stage_inputs_over_the_lifecycle_limits_are_refused_before_approval(workflows):
+    spec = {"name": "loop", "budget": {"max_children": 6}, "stages": [
+        {"id": "review", "goal": "Review.", "toolsets": ["file"]},
+        *({"id": f"fix-{n}", "goal": "Fix.", "toolsets": ["file"], "after": ["review"]} for n in range(4)),
+        {"id": "re-review", "continue": "review", "goal": "Check.", "receipts": [f"fix-{n}" for n in range(4)]},
+    ]}
+    refused = json.dumps(workflows.call({"action": "run", "spec": spec}))
+    assert "the limit is 16000" in refused and workflows.asks == [] and workflows.launches == []
+
+
+def test_interrupted_workflow_cancels_running_children_and_starts_nothing_more(workflows, monkeypatch):
+    """The tool deadline or /stop sets the handler thread's interrupt bit: running children are cancelled
+    and joined, and the later stage never launches."""
+    workflows.state["children_finish"] = False
+    monkeypatch.setattr("tools.context.is_interrupted", lambda: bool(workflows.launches))
+    monkeypatch.setattr("tools.context.get_interrupt_reason", lambda: "tool timed out")
+    ran = workflows.call({"action": "run", "spec": _spec()})
+    stages = {s["id"]: s for s in ran["stages"]}
+    assert ran["success"] is False and ran["cancelled"] == "tool timed out", ran
+    assert [launch["correlation_id"].split(":")[-1] for launch in workflows.launches] == ["fix"]
+    assert workflows.cancels and stages["review"]["state"] == "SKIPPED"

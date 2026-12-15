@@ -147,7 +147,10 @@ graph of agent tasks) only after you approve the exact plan. Adds one tool, `age
 - **`action: "run"`** shows you the plan in the normal approval prompt (CLI card, gateway approval, Desktop
   card): every stage, whether it can write (its toolsets), its model/provider route, which stages it waits
   for, which conversation events it receives, the subagent cap and the spend ceiling. Children launch only
-  after you allow it.
+  after you allow it. The card's expandable body (CLI: choose **view**) lists every stage's full task and
+  context. Each child gets exactly the toolsets its stage names (no inherited tools, no MCP toolsets, no
+  further delegation), and a stage must name at least one; `skills` counts as a write scope because
+  `skill_manage` edits skills.
 - **One run per approval.** The approval is tied to that plan's digest and to that single call: changing a
   stage, a writer's toolsets, a route, the selected events or the ceiling produces a new digest and asks
   again before anything spawns. "Allow for this session" and "permanent allowlist" do not carry over to a
@@ -157,11 +160,17 @@ graph of agent tasks) only after you approve the exact plan. Adds one tool, `age
 - **`action: "events"`** lists committed rows of the current conversation (`kinds: ["tool_error"]`,
   `tool_result`, `user`, `assistant`, optionally filtered by `tools`, `after_id`, `last`) with their ids. A
   stage's `events: [ids]` copies those saved rows (secrets redacted, at most 4,000 bytes each and 24,000
-  per stage) into the subagent's context. Ids from another conversation or profile are refused.
+  per stage) into the subagent's context. Rows compression archived stay listable and selectable; a lookup
+  reads at most the newest 2,000 rows. Ids from another conversation or profile are refused.
+- **Input limits.** A stage's whole input (context, selected events, earlier results of up to 4,000
+  characters each) must fit the subagent limits: 32,000 characters for a new subagent, 16,000 for a
+  continuation's message. A plan that could exceed them is refused before you are asked.
 - **Ordering and ceiling.** Stages with `after` wait for those stages and receive their summaries; a stage
   whose dependency did not succeed is skipped. When the children's reported cost reaches
   `budget.max_cost_usd`, no further stage starts. `budget.max_children` caps the number of subagent runs.
-  A workflow has at most 6 stages, so the whole plan fits on the approval card.
+  A workflow has at most 6 stages, one summary line each on the approval card.
+- **Stopping.** If the tool call is interrupted (`/stop`, or the tool deadline giving up on a long run),
+  running children are cancelled and joined and no later stage starts; the result says `cancelled`.
 - **Reusing a reviewer.** A stage with `continue: "<stage id>"` gives that earlier stage's subagent another
   turn in its own conversation (same transcript, toolsets, route and working directory) instead of starting a
   new one; `receipts: [stage ids]` hands it those stages' results, each at most once per subagent. A

@@ -1,71 +1,31 @@
 """Run an approved plan through the public subagent lifecycle API, wave by wave.
 
 Every child is an ordinary lifecycle launch (same construction, tool approvals, cost rollup and cleanup as
-``delegate_task``); this module only orders them, threads earlier stages' results and the selected events into
-later stages' context, and stops before the next spawn once the spend ceiling is reached or a stage it depends
-on did not succeed.
+``delegate_task``) with ``exact_toolsets``: it gets the toolsets the user approved and nothing inherited. This
+module only orders them, hands each stage its input (``plan.stage_input``, the same builder the plan's budget
+check measured), and stops before the next spawn once the spend ceiling is reached or a stage it depends on did
+not succeed. When the tool call is interrupted (``/stop``, or the tool deadline giving up on it) every running
+child is cancelled and joined, and no later stage starts.
 """
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from .plan import Plan, Stage
+from .plan import RESULT_MAX_CHARS, Plan, Stage, stage_input
 
-SUMMARY_MAX_CHARS = 4000
-CONTEXT_MAX_CHARS = 30000
-
-
-def _context(stage: Stage, results: dict[str, dict[str, Any]]) -> Optional[str]:
-    parts = [stage.context] if stage.context else []
-    for dep in stage.after:
-        parts.append(f"Result of earlier stage '{dep}':\n{results[dep].get('summary') or '(no summary)'}")
-    if stage.events:
-        parts.append("Committed events from the conversation (saved text, secrets redacted):")
-        parts.extend(f"[event #{e.id} {e.kind}{' ' + e.tool if e.tool else ''}]\n{e.text}" for e in stage.events)
-    text = "\n\n".join(parts)
-    return text[:CONTEXT_MAX_CHARS] or None
-
-
-def _continue_message(stage: Stage, results: dict[str, dict[str, Any]]) -> str:
-    parts = [stage.goal]
-    if stage.receipts:
-        parts.append("Receipts from the stages since your last turn:")
-        parts.extend(f"[{r}] {results[r].get('summary') or '(no summary)'}" for r in stage.receipts)
-    extra = _context(Stage(stage.id, "", stage.context, (), None, None, (), stage.events), {})
-    if extra:
-        parts.append(extra)
-    return "\n\n".join(parts)[:CONTEXT_MAX_CHARS]
-
-
-def _resume(service: Any, stage: Stage, handles: dict[str, Any], results: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Run the continuation on the subagent its root stage launched. A refusal (that conversation is no longer
-    retained, its route now resolves to another endpoint, the spawn limits) pauses this stage for reassignment:
-    nothing runs, and stages after it are skipped."""
-    result = service.resume(handles[stage.continues], _continue_message(stage, results))
-    if not result.ready:
-        return {"state": "PAUSED", "summary": None, "subagent_id": result.handle.subagent_id,
-                "reason": f"could not continue the '{stage.continues}' subagent: {result.error_message}",
-                "reassign": "Run a new workflow that gives this review to a fresh stage (it needs a new approval)."}
-    return _entry(result)
-
-
-def _skip(reason: str) -> dict[str, Any]:
-    return {"state": "SKIPPED", "summary": None, "reason": reason}
+POLL_SECONDS = 1.0
+CANCEL_JOIN_SECONDS = 30.0
 
 
 def _launch(service: Any, plan: Plan, stage: Stage, results: dict[str, dict[str, Any]], run_id: str) -> Any:
     return service.launch({
-        "goal": stage.goal, "context": _context(stage, results), "role": "leaf",
-        "model": stage.model, "provider": stage.provider, "allowed_toolsets": list(stage.toolsets),
+        "goal": stage.goal, "context": stage_input(stage, lambda dep: results[dep].get("summary")) or None,
+        "role": "leaf", "model": stage.model, "provider": stage.provider,
+        "allowed_toolsets": list(stage.toolsets), "exact_toolsets": True,
         "correlation_id": f"workflow:{plan.digest[:12]}:{run_id}:{stage.id}",
         "metadata": {"workflow": plan.name, "digest": plan.digest, "stage": stage.id},
     })
-
-
-def _collect(service: Any, handle: Any) -> dict[str, Any]:
-    service.wait(handle)
-    return _entry(service.result(handle))
 
 
 def _entry(result: Any) -> dict[str, Any]:
@@ -73,10 +33,36 @@ def _entry(result: Any) -> dict[str, Any]:
     cost = usage.get("cost_usd")
     return {
         "state": result.terminal_state.value, "subagent_id": result.handle.subagent_id,
-        "summary": (result.summary or "")[:SUMMARY_MAX_CHARS] or None,
+        "summary": (result.summary or "")[:RESULT_MAX_CHARS] or None,
         "error": result.error_message, "cost_usd": cost if isinstance(cost, (int, float)) else None,
         "api_calls": usage.get("api_calls"),
     }
+
+
+def _paused(stage: Stage, result: Any) -> dict[str, Any]:
+    """A refused continuation (conversation no longer retained, route now on another endpoint, spawn limits):
+    nothing ran; the stage pauses for reassignment and stages after it are skipped."""
+    return {"state": "PAUSED", "summary": None, "subagent_id": result.handle.subagent_id,
+            "reason": f"could not continue the '{stage.continues}' subagent: {result.error_message}",
+            "reassign": "Run a new workflow that gives this review to a fresh stage (it needs a new approval)."}
+
+
+def _skip(reason: str) -> dict[str, Any]:
+    return {"state": "SKIPPED", "summary": None, "reason": reason}
+
+
+def _join(service: Any, running: list[tuple[str, Any]], stopped: Callable[[], Optional[str]]) -> Optional[str]:
+    """Wait for every running child; on an interrupt cancel and join them all and return its reason."""
+    for _, handle in running:
+        while not service.wait(handle, timeout_seconds=POLL_SECONDS).completed:
+            reason = stopped()
+            if reason is not None:
+                for _, other in running:
+                    service.cancel(other, reason=f"workflow cancelled: {reason}")
+                for _, other in running:
+                    service.wait(other, timeout_seconds=CANCEL_JOIN_SECONDS)
+                return reason
+    return None
 
 
 def _blocked_reason(plan: Plan, stage: Stage, results: dict[str, dict[str, Any]], spent: float) -> Optional[str]:
@@ -88,38 +74,60 @@ def _blocked_reason(plan: Plan, stage: Stage, results: dict[str, dict[str, Any]]
     return None
 
 
-def run_plan(service: Any, plan: Plan, run_id: str) -> dict[str, Any]:
+def _start(service: Any, plan: Plan, stage: Stage, roots: dict[str, Any], results: dict[str, dict[str, Any]],
+           run_id: str) -> Any:
+    """Start one stage; returns its handle, or the result dict when it ended before running."""
+    if stage.continues:  # a later turn of a finished subagent, tracked on that subagent's handle
+        message = stage_input(stage, lambda dep: results[dep].get("summary"))
+        service.resume(roots[stage.continues], message, wait=False)
+        return roots[stage.continues]
+    try:
+        return _launch(service, plan, stage, results, run_id)
+    except ValueError as exc:  # SubagentLifecycleError: a refused route/toolset fails that stage only
+        return {"state": "FAILED", "summary": None, "error": f"launch refused: {exc}"}
+
+
+def run_plan(service: Any, plan: Plan, run_id: str, stopped: Callable[[], Optional[str]] = lambda: None) -> dict[str, Any]:
     results: dict[str, dict[str, Any]] = {}
     roots: dict[str, Any] = {}  # stage id -> the lifecycle handle of the subagent it launched
-    spent, launched = 0.0, 0
+    spent, launched, cancelled = 0.0, 0, None
     for wave in plan.waves:
-        handles = []
+        running: list[tuple[str, Any]] = []
         for stage_id in wave:
             stage = plan.stage(stage_id)
+            cancelled = cancelled or stopped()
+            if cancelled is not None:
+                results[stage_id] = _skip(f"workflow cancelled: {cancelled}")
+                continue
             reason = _blocked_reason(plan, stage, results, spent)
             if reason is None and launched >= plan.max_children:
                 reason = f"subagent ceiling {plan.max_children} reached"
             if reason is not None:
                 results[stage_id] = _skip(reason)
                 continue
-            if stage.continues:  # a later turn of a finished subagent: runs here, in wave order
-                results[stage_id] = _resume(service, stage, roots, results)
-                launched += 1
-                spent += results[stage_id].get("cost_usd") or 0.0
+            started = _start(service, plan, stage, roots, results, run_id)
+            if isinstance(started, dict):
+                results[stage_id] = started
                 continue
-            try:
-                handles.append((stage_id, _launch(service, plan, stage, results, run_id)))
-                launched += 1
-            except ValueError as exc:  # SubagentLifecycleError: a refused route/toolset fails that stage only
-                results[stage_id] = {"state": "FAILED", "summary": None, "error": f"launch refused: {exc}"}
-        for stage_id, handle in handles:
-            roots[stage_id] = handle
-            results[stage_id] = _collect(service, handle)
+            launched += 1
+            running.append((stage_id, started))
+            if stage.continues:  # turns on one subagent run one at a time, in wave order
+                cancelled = cancelled or _join(service, running[-1:], stopped)
+        cancelled = cancelled or _join(service, [r for r in running if not plan.stage(r[0]).continues], stopped)
+        for stage_id, handle in running:
+            stage = plan.stage(stage_id)
+            if not stage.continues:
+                roots[stage_id] = handle
+            result = service.result(handle)
+            if result.error_classification == "RESUME_REFUSED":
+                results[stage_id] = _paused(stage, result)
+                continue
+            results[stage_id] = _entry(result)
             spent += results[stage_id].get("cost_usd") or 0.0
     ok = all(r["state"] == "SUCCEEDED" for r in results.values())
     return {
         "success": ok, "workflow": plan.name, "digest": plan.digest, "run_id": run_id,
-        "subagents_launched": launched, "cost_usd": round(spent, 6),
+        "subagents_launched": launched, "cost_usd": round(spent, 6), "cancelled": cancelled,
         "paused": [sid for sid, r in results.items() if r["state"] == "PAUSED"],
         "stages": [{"id": s.id, **results[s.id]} for s in plan.stages],
     }

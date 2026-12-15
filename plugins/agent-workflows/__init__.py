@@ -15,7 +15,7 @@ import threading
 from typing import Any
 
 from .events import list_events, resolver
-from .plan import PlanError, compile_plan, describe, to_dict
+from .plan import PlanError, compile_plan, describe, full_text, to_dict
 from .runner import run_plan
 
 TOOL = "agent_workflow"
@@ -87,7 +87,8 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
     with _GATED_LOCK:
         _GATED[_gate_key(session_id, task_id, plan.digest)] = nonce
     # The nonce in the rule key keeps a session or permanent grant from covering any later run.
-    return {"action": "approve", "message": describe(plan), "rule_key": f"{TOOL}:{plan.digest[:16]}:{nonce}"}
+    return {"action": "approve", "message": describe(plan), "detail": full_text(plan),
+            "rule_key": f"{TOOL}:{plan.digest[:16]}:{nonce}"}
 
 
 def _handle(args: dict[str, Any], ctx: Any, session_id: Any = None, task_id: Any = None, **_: Any) -> str:
@@ -109,7 +110,14 @@ def _handle(args: dict[str, Any], ctx: Any, session_id: Any = None, task_id: Any
     if nonce is None:
         return _err("This workflow run was not approved: no approval was requested for this exact plan "
                     f"(digest {plan.digest[:16]}). Call action='run' again to ask the user.")
-    return _ok(run_plan(ctx.subagent_lifecycle, plan, nonce))
+    return _ok(run_plan(ctx.subagent_lifecycle, plan, nonce, stopped=_interrupt_reason))
+
+
+def _interrupt_reason():
+    """Why this tool call was interrupted (/stop, or the tool deadline giving up on it), else None. Read on
+    the handler's own thread: that is the bit the executor sets."""
+    from tools.context import get_interrupt_reason, is_interrupted
+    return (get_interrupt_reason() or "the tool call was interrupted") if is_interrupted() else None
 
 
 def register(ctx: Any) -> None:

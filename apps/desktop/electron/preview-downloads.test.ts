@@ -23,11 +23,18 @@ async function rig(downloadsRoot?: string) {
   const handlers = new Map<string, Handler>()
   const revealed: string[] = []
   const sent: PreviewDownloadView[] = []
+  let destroyed = false
+  let onDestroyed: (() => void) | null = null
   const host = {
     id: 7,
-    isDestroyed: () => false,
-    once: () => undefined,
+    isDestroyed: () => destroyed,
+    once: (_name: string, listener: () => void) => (onDestroyed = listener),
     send: (_channel: string, view: PreviewDownloadView) => sent.push(view)
+  }
+  // The person closes the window hosting the browser.
+  const closeWindow = () => {
+    destroyed = true
+    onDestroyed?.()
   }
   let willDownload: ((event: { preventDefault: () => void }, item: unknown, guest: unknown) => void) | null = null
   const session = { on: (_name: string, listener: typeof willDownload) => (willDownload = listener) }
@@ -80,7 +87,7 @@ async function rig(downloadsRoot?: string) {
   const settled = (id: string) =>
     vi.waitFor(() => expect(['saved', 'failed']).toContain(sent.filter(view => view.id === id).at(-1)?.state))
 
-  return { decide, downloads, forget, reveal, revealed, sent, settled, staging: deps.stagingDir(), start }
+  return { closeWindow, decide, downloads, forget, reveal, revealed, sent, settled, staging: deps.stagingDir(), start }
 }
 
 afterEach(() => {
@@ -155,6 +162,40 @@ describe('installPreviewDownloadReview', () => {
     expect(fs.readFileSync(path.join(downloads, 'big.bin.pdf'), 'utf8')).toBe('older')
     expect(fs.statSync(path.join(downloads, 'big.bin (1).pdf')).size).toBe(body.length)
     expect(fs.readdirSync(r.staging)).toEqual([])
+  })
+
+  it.skipIf(!crossDevice)('finishes an approved cross-filesystem save after its window closes', async () => {
+    const downloads = fs.mkdtempSync(path.join(shm, 'hermes-preview-downloads-'))
+    roots.push(downloads)
+    const r = await rig(downloads)
+    fs.writeFileSync(path.join(downloads, 'big.pdf'), 'older')
+    const body = 'x'.repeat(48 * 1024 * 1024)
+    const approved = (r.start('big.pdf', 'application/pdf', ['https://example.com/big'], body), r.sent.at(-1)!)
+    const undecided = r.start('later.pdf', 'application/pdf', ['https://example.com/later'], 'later')
+
+    expect(r.decide(7, approved.id, 'save')).toBe(true)
+    // Closed while the copy runs: the approved save completes, the unanswered card is discarded.
+    r.closeWindow()
+    expect(undecided.calls).toContain('cancel')
+    const saved = path.join(downloads, 'big (1).pdf')
+    await vi.waitFor(() => expect(fs.readdirSync(r.staging)).toEqual([]), { timeout: 10_000 })
+    expect(fs.statSync(saved).size).toBe(body.length)
+    expect(fs.readFileSync(path.join(downloads, 'big.pdf'), 'utf8')).toBe('older')
+    expect(fs.readdirSync(downloads).sort()).toEqual(['big (1).pdf', 'big.pdf'])
+    // Nothing is left for the closed window to act on.
+    expect(r.reveal(approved.id)).toBe(false)
+
+    // A placement that fails after the close still cleans up its staged bytes and partial copy.
+    const locked = fs.mkdtempSync(path.join(shm, 'hermes-preview-locked-'))
+    roots.push(locked)
+    const failing = await rig(locked)
+    const card = (failing.start('blocked.pdf', 'application/pdf', ['https://example.com/b'], body), failing.sent.at(-1)!)
+    fs.chmodSync(locked, 0o500)
+    expect(failing.decide(7, card.id, 'save')).toBe(true)
+    failing.closeWindow()
+    await vi.waitFor(() => expect(fs.readdirSync(failing.staging)).toEqual([]), { timeout: 10_000 })
+    fs.chmodSync(locked, 0o700)
+    expect(fs.readdirSync(locked)).toEqual([])
   })
 
   it('flags a file that can run code and discards it without anything reaching Downloads', async () => {

@@ -296,12 +296,15 @@ function registerHandlers(deps: PreviewDownloadDeps) {
   })
 }
 
+/** The window is gone, so nobody can answer its cards: undecided downloads are discarded. A save
+ *  the person already approved finishes on its own; `finishSave` and `onItemDone` remove its
+ *  staged file whichever way it ends, so this never pulls the source out from under a copy. */
 function discardForHost(host: WebContents) {
   for (const [id, entry] of pending) {
     if (entry.host === host) {
       pending.delete(id)
 
-      if (entry.view.state === 'review' || entry.view.state === 'saving') {
+      if (entry.view.state === 'review') {
         entry.view = { ...entry.view, state: 'discarded' }
         entry.item?.cancel()
         fs.rmSync(entry.stagedPath, { force: true })

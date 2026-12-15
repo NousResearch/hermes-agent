@@ -1602,7 +1602,7 @@ export function PreviewPane({
 }
 
 /** Card height with the Adjust panel open, so placement keeps the whole card inside the pane. */
-const ANNOTATE_ADJUST_CARD_HEIGHT = 300
+const ANNOTATE_ADJUST_CARD_HEIGHT = 392
 
 function PreviewAnnotateAndConsoleOverlays({
   adjust,
@@ -1656,6 +1656,7 @@ function PreviewAnnotateAndConsoleOverlays({
       {isWebPreview && annotate.draft ? (
         <PreviewAnnotateCard
           {...placeAnnotateCard({
+            clearTarget: adjust.state.open,
             height: adjust.state.open ? ANNOTATE_ADJUST_CARD_HEIGHT : undefined,
             paneHeight: previewContentRef.current?.clientHeight || 360,
             paneWidth: previewContentRef.current?.clientWidth || 360,

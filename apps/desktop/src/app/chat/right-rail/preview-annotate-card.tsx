@@ -19,6 +19,8 @@ interface AnnotateCardPlacement {
 }
 
 interface PlaceAnnotateCardInput {
+  /** Place the card above or below the target instead of beside its marker, where it fits. */
+  clearTarget?: boolean
   /** Total height the card needs, e.g. with the Adjust panel open. */
   height?: number
   paneHeight: number
@@ -47,6 +49,7 @@ interface PreviewAnnotateCardProps extends AnnotateCardPlacement {
 }
 
 export function placeAnnotateCard({
+  clearTarget = false,
   height = ANNOTATE_CARD_HEIGHT,
   paneHeight,
   paneWidth,
@@ -55,6 +58,18 @@ export function placeAnnotateCard({
   const width = Math.min(ANNOTATE_CARD_WIDTH, Math.max(0, paneWidth - PAD * 2))
   const maxLeft = Math.max(PAD, paneWidth - width - PAD)
   const maxTop = Math.max(PAD, paneHeight - height - PAD)
+
+  // Adjusting: the user is watching the element change, so keep the card off it.
+  if (clearTarget) {
+    const below = rect.y + rect.height + GAP
+    const above = rect.y - GAP - height
+    const top = below + height + PAD <= paneHeight ? below : above >= PAD ? above : null
+
+    if (top !== null) {
+      return { left: Math.min(Math.max(PAD, rect.x), maxLeft), top }
+    }
+  }
+
   const pinRight = rect.x + ANNOTATE_MARKER_SIZE / 2
   const preferRight = pinRight + GAP
   const preferLeft = rect.x - ANNOTATE_MARKER_SIZE / 2 - GAP - width

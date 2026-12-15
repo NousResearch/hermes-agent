@@ -28,4 +28,20 @@ describe('placeAnnotateCard', () => {
     expect(placed.left).toBeGreaterThanOrEqual(12)
     expect(placed.top).toBeGreaterThanOrEqual(12)
   })
+
+  it('keeps a tall Adjust card off the element being adjusted, below it or above it', () => {
+    const height = 300
+    const covers = (rect: { height: number; y: number }, top: number) => top < rect.y + rect.height && top + height > rect.y
+
+    const high = { height: 110, width: 230, x: 20, y: 150 }
+    const low = { height: 40, width: 120, x: 20, y: 560 }
+
+    for (const rect of [high, low]) {
+      const placed = placeAnnotateCard({ clearTarget: true, height, paneHeight: 820, paneWidth: 300, rect })
+
+      expect(covers(rect, placed.top)).toBe(false)
+      expect(placed.top).toBeGreaterThanOrEqual(12)
+      expect(placed.top + height).toBeLessThanOrEqual(820)
+    }
+  })
 })

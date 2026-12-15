@@ -5966,6 +5966,7 @@
     "settings.quickEntry.windowExpired",
     "settings.quickEntry.windowListFailed",
     "settings.quickEntry.windowNone",
+    "settings.quickEntry.windowOwnerUnavailable",
     "settings.quickEntry.windowPermission",
     "settings.quickEntry.windowReattach",
     "settings.quickEntry.windowRemove",

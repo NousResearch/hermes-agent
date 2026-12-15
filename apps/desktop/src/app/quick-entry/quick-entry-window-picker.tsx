@@ -67,9 +67,11 @@ export function QuickEntryWindowPicker({
               ? null
               : result.reason === 'screen-permission'
                 ? copy.windowPermission
-                : result.reason === 'x11-unavailable'
-                  ? copy.windowX11Unavailable
-                  : copy.windowListFailed
+                : result.reason === 'owner-unavailable'
+                  ? copy.windowOwnerUnavailable
+                  : result.reason === 'x11-unavailable'
+                    ? copy.windowX11Unavailable
+                    : copy.windowListFailed
           )
         }
       })
@@ -78,7 +80,7 @@ export function QuickEntryWindowPicker({
     return () => {
       live = false
     }
-  }, [copy.windowListFailed, copy.windowPermission, copy.windowX11Unavailable, revision])
+  }, [copy.windowListFailed, copy.windowOwnerUnavailable, copy.windowPermission, copy.windowX11Unavailable, revision])
 
   const pick = async (choice: QuickEntryWindowChoice) => {
     if (busy) {

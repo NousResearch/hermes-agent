@@ -1792,6 +1792,7 @@ export const frOverrides = {
       windowCaptureFailed: 'Cette fenêtre est fermée ou n’a pas pu être capturée. Rien n’a été joint.',
       windowExpired: 'Cette liste de fenêtres est périmée. Relancez la recherche.',
       windowPermission: 'Autorisez l’enregistrement de l’écran pour Hermes afin de capturer la fenêtre d’une autre app.',
+      windowOwnerUnavailable: 'Impossible de vérifier à quelle application appartiennent ces fenêtres. Essayez une fenêtre d’une autre application.',
       windowX11Unavailable: 'Liste des fenêtres indisponible. Vérifiez que X11 ou XWayland fonctionne et que xprop et xwininfo sont installés.',
       windowListFailed: 'Impossible de lister les fenêtres ouvertes.',
       windowReattach: 'L’image de la fenêtre n’a pas été envoyée. Joignez de nouveau la fenêtre pour l’inclure.'

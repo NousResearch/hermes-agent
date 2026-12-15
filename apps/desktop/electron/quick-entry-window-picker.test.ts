@@ -46,7 +46,19 @@ function setup(sources = [source('window:11:0'), source('window:12:0'), source('
 }
 
 describe('Quick Entry window picker', () => {
-  it.each(['before', 'during'])('refuses a window replaced %s capture', async timing => {
+  it('never offers an unverifiable owner, even if an XID, app and title all match', async () => {
+    const { getSources, picker, windows } = setup()
+    const invalid = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32]
+    windows.splice(1, windows.length, ...invalid.map((pid, i) => win(10 + i, 'Xmessage', 'Untitled', pid)))
+
+    expect(await picker.list(7)).toEqual({ ok: false, reason: 'owner-unavailable' })
+    windows.push(win(25, 'Mail', 'Inbox', 202))
+    const listed = await picker.list(7)
+    expect(listed.ok && listed.windows.map(w => w.app)).toEqual(['Mail'])
+    expect(getSources).not.toHaveBeenCalled()
+  })
+
+  it.each(['before', 'during', 'owner lost'])('refuses a window replaced %s capture', async timing => {
     const { getSources, picker, save, windows } = setup()
     const listed = await picker.list(7)
     if (!listed.ok) {
@@ -56,7 +68,11 @@ describe('Quick Entry window picker', () => {
       windows[2].pid = 999
     } else {
       getSources.mockImplementationOnce(async () => {
-        windows[2].title = 'Private Journal'
+        if (timing === 'owner lost') {
+          windows[2].pid = 0
+        } else {
+          windows[2].title = 'Private Journal'
+        }
         return [source('window:12:0')]
       })
     }

@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { readX11Windows } from './x11-windows'
+import { parseX11Window, readX11Windows } from './x11-windows'
 
 // What xprop/xwininfo print for an Evince and a gedit window, plus a legacy Xt
 // window with no _NET_WM_PID. Both GTK windows name their client leader, which
@@ -36,6 +36,12 @@ function fakeExec(closed: Set<string> = new Set()) {
 }
 
 describe('readX11Windows', () => {
+  it('does not interpret a malformed PID property as a process identity', () => {
+    for (const raw of ['4200, 999', '123abc', '4.2', '-2', '4294967296']) {
+      expect(parseX11Window(1, `_NET_WM_PID(CARDINAL) = ${raw}`, geometry(0)).pid).toBe(0)
+    }
+  })
+
   it('distinguishes an empty window list from unavailable X11 helpers', async () => {
     const env = { DISPLAY: ':0' }
     const noGeometry = async (command: string, args: string[]) =>

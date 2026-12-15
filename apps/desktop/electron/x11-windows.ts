@@ -76,6 +76,9 @@ function properties(stdout: string): Map<string, string> {
  */
 export function parseX11Window(id: number, propsStdout: string, geometryStdout: string): EnumeratedWindow {
   const props = properties(propsStdout)
+  // xprop may report a missing field, a different type, or multiple values.
+  // Do not turn a valid-looking prefix into a process identity.
+  const pid = Number(/^_NET_WM_PID\(CARDINAL\) = (\d+)$/m.exec(propsStdout)?.[1])
   const geometry = (label: string) => Number.parseInt(geometryStdout.match(new RegExp(`${label}:\\s+(-?\\d+)`))?.[1] ?? '0', 10)
   const title = quotedStrings(props.get('_NET_WM_NAME') ?? props.get('WM_NAME') ?? '')[0] ?? ''
 
@@ -88,7 +91,7 @@ export function parseX11Window(id: number, propsStdout: string, geometryStdout: 
       height: geometry('Height')
     },
     id,
-    pid: Number.parseInt(props.get('_NET_WM_PID') ?? '', 10) || 0,
+    pid: pid > 0 && pid <= 0xffffffff ? pid : 0,
     title
   }
 }

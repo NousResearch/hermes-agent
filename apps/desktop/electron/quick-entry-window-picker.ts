@@ -31,6 +31,15 @@ interface LabelledWindow {
   window: EnumeratedWindow
 }
 
+// Neither a recycled window ID nor two absent owner IDs establish identity.
+function hasOwner(window: EnumeratedWindow): boolean {
+  return Number.isSafeInteger(window.pid) && window.pid > 0 && window.pid <= 0xffffffff
+}
+
+function candidate(window: EnumeratedWindow, selfPid: number) {
+  return window.pid !== selfPid && window.bounds.width > 0 && window.bounds.height > 0 && window.title.trim()
+}
+
 /**
  * Windows a person can pick by name, front-to-back, labelled "App — Title".
  * Our own windows, zero-size windows and untitled ones are left out. A title
@@ -38,7 +47,7 @@ interface LabelledWindow {
  * distinguishable; the same title in two apps is already told apart by app.
  */
 export function labelPickableWindows(windows: EnumeratedWindow[], selfPid: number): LabelledWindow[] {
-  const pickable = windows.filter(w => w.pid !== selfPid && w.bounds.width > 0 && w.bounds.height > 0 && w.title.trim())
+  const pickable = windows.filter(w => candidate(w, selfPid) && hasOwner(w))
 
   const base = (w: EnumeratedWindow) => `${w.app.trim() || '?'} \u2014 ${w.title.trim()}`
   const totals = new Map<string, number>()
@@ -103,6 +112,7 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
     const current = windows.find(w => w.id === expected.id)
 
     return current &&
+      hasOwner(current) &&
       current.pid === expected.pid &&
       current.app === expected.app &&
       current.title === expected.title &&
@@ -136,11 +146,15 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
         return { ok: false, reason: windows.reason }
       }
 
+      const pickable = labelPickableWindows(windows, deps.selfPid)
+      if (!pickable.length && windows.some(w => candidate(w, deps.selfPid))) {
+        return { ok: false, reason: 'owner-unavailable' }
+      }
       const expires = now() + CHOICE_TTL_MS
 
       return {
         ok: true,
-        windows: labelPickableWindows(windows, deps.selfPid).map(({ label, window }) => {
+        windows: pickable.map(({ label, window }) => {
           const id = randomUUID()
           choices.set(id, { expires, label, owner, window: { ...window } })
 

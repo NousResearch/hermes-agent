@@ -59,7 +59,6 @@ def _on_screen(adapter) -> dict[str, str]:
 async def _stream(adapter, *deltas: str, **cfg) -> None:
     from unittest.mock import patch
 
-    orig_sleep = asyncio.sleep
     consumer = GatewayStreamConsumer(adapter, "chat", StreamConsumerConfig(
         edit_interval=cfg.pop("edit_interval", 0.0), buffer_threshold=5, cursor="", **cfg))
     drain_event = asyncio.Event()
@@ -72,10 +71,10 @@ async def _stream(adapter, *deltas: str, **cfg) -> None:
 
     consumer._drain_queue = _wrapped_drain
 
-    async def _fast_sleep(_delay: float) -> None:
-        await orig_sleep(0)
+    async def _fast_tick() -> None:
+        await asyncio.sleep(0)
 
-    with patch.object(asyncio, "sleep", _fast_sleep):
+    with patch.object(consumer, "_wait_for_tick", _fast_tick):
         task = asyncio.create_task(consumer.run())
         for delta in deltas:
             # One delta per tick: the next drain after the one that took this delta starts only

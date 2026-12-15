@@ -1213,6 +1213,19 @@ const ODF_OFFICE_NS = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0'
 const ODF_TEXT_NS = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0'
 const ODF_TABLE_NS = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0'
 
+/** Shared work cap for one ODF render. Repeat attributes are plain numbers, so a
+ *  tiny `content.xml` can ask for millions of cells; every emitted cell and every
+ *  character of cell markup is charged here, and any cut flips `truncated`. */
+interface OdfBudget {
+  cells: number
+  chars: number
+  truncated: boolean
+}
+
+const MAX_ODF_CELLS = MAX_SHEETS * MAX_SHEET_ROWS * MAX_SHEET_COLUMNS
+const MAX_ODF_CELL_CHARS = 8 * 1024 * 1024
+const MAX_ODF_SPACES = 256
+
 function renderOpenDocument(zip: Record<string, Uint8Array>, ext: string): Omit<RenderedBody, 'anchors'> {
   const document = parseXmlPart(strFromU8(zip['content.xml']), 'content.xml')
   const body = descendantsNamed(document.documentElement, 'body', new Set([ODF_OFFICE_NS]))[0]
@@ -1227,21 +1240,23 @@ function renderOpenDocument(zip: Record<string, Uint8Array>, ext: string): Omit<
     return { html: '', truncated: false }
   }
 
+  const budget: OdfBudget = { cells: MAX_ODF_CELLS, chars: MAX_ODF_CELL_CHARS, truncated: false }
+  let html: string
+
   if (root.localName === 'spreadsheet') {
-    return { html: renderOdfSpreadsheet(root), truncated: false }
+    html = renderOdfSpreadsheet(root, budget)
+  } else if (root.localName === 'presentation') {
+    html = renderOdfPresentation(root, budget)
+  } else {
+    const blocks: string[] = []
+    collectOdfBlocks(root, blocks, ext, budget)
+    html = blocks.join('')
   }
 
-  if (root.localName === 'presentation') {
-    return { html: renderOdfPresentation(root), truncated: false }
-  }
-
-  const blocks: string[] = []
-  collectOdfBlocks(root, blocks, ext)
-
-  return { html: blocks.join(''), truncated: false }
+  return { html, truncated: budget.truncated }
 }
 
-function collectOdfBlocks(container: Element, out: string[], ext: string): void {
+function collectOdfBlocks(container: Element, out: string[], ext: string, budget: OdfBudget): void {
   let listDepth = 0
 
   for (const child of childElements(container)) {
@@ -1270,7 +1285,7 @@ function collectOdfBlocks(container: Element, out: string[], ext: string): void 
           }
 
           const inner: string[] = []
-          collectOdfBlocks(item, inner, ext)
+          collectOdfBlocks(item, inner, ext, budget)
           items.push(`<li>${inner.join('')}</li>`)
         }
 
@@ -1278,12 +1293,12 @@ function collectOdfBlocks(container: Element, out: string[], ext: string): void 
         break
       }
       case 'table': {
-        out.push(renderOdfTable(child, ext))
+        out.push(renderOdfTable(child, ext, budget))
         break
       }
       default:
         if (child.localName !== 'table-of-content' && child.localName !== 'tracked-changes') {
-          collectOdfBlocks(child, out, ext)
+          collectOdfBlocks(child, out, ext, budget)
         }
         break
     }
@@ -1308,7 +1323,7 @@ function renderOdfText(node: Element): string {
 
       switch (child.localName) {
         case 's':
-          parts.push(' '.repeat(Number(attrValue(child, 'c') || '1') || 1))
+          parts.push(' '.repeat(odfCount(attrValue(child, 'c'), MAX_ODF_SPACES)))
           break
         case 'tab':
           parts.push('<span class="doc-tab"></span>')
@@ -1323,13 +1338,6 @@ function renderOdfText(node: Element): string {
               : renderOdfText(child)
           )
           break
-        case 'a':
-        case 'note':
-        case 'ruby':
-        case 'meta':
-        case 'bookmark':
-          parts.push(renderOdfText(child))
-          break
         default:
           parts.push(renderOdfText(child))
           break
@@ -1342,72 +1350,239 @@ function renderOdfText(node: Element): string {
   return parts.join('')
 }
 
-function renderOdfTable(table: Element, ext: string): string {
-  const name = table.getAttributeNS(ODF_TABLE_NS, 'name') ?? ''
-  const rows = childElements(table).filter(child => child.localName === 'table-row')
-  const rendered = rows.map(row => {
-    const cells: string[] = []
+/** Parses an ODF repeat/count attribute: a positive integer, at most `max`. */
+function odfCount(raw: string, max: number): number {
+  const value = Math.floor(Number(raw || '1'))
 
-    for (const cell of childElements(row)) {
-      if (cell.localName !== 'table-cell' && cell.localName !== 'covered-table-cell') {
-        continue
+  return Number.isFinite(value) && value >= 1 ? Math.min(value, max) : 1
+}
+
+/** ODF row containers: header rows, plain row blocks and (nested) row groups. */
+const ODF_ROW_CONTAINERS = new Set(['table-header-rows', 'table-rows', 'table-row-group'])
+
+/** Every `table-row` of a table in document order, row groups flattened. */
+function odfTableRows(container: Element, out: Element[] = []): Element[] {
+  for (const child of childElements(container)) {
+    if (child.localName === 'table-row') {
+      out.push(child)
+    } else if (ODF_ROW_CONTAINERS.has(child.localName)) {
+      odfTableRows(child, out)
+    }
+  }
+
+  return out
+}
+
+interface OdfCellMarkup {
+  /** Rendered `<td>`, or '' for a cell with nothing to show. */
+  td: string
+}
+
+interface OdfTableLayout {
+  /** Logical (1-based) row number and its padded cells. */
+  rows: Array<{ cells: string[]; number: number }>
+}
+
+const isOdfCell = (element: Element) => element.localName === 'table-cell' || element.localName === 'covered-table-cell'
+
+/** Expands one row's repeated cells into at most `maxColumns` slots. Empty
+ *  cells are only materialized when content follows them, so the 1000-wide
+ *  trailing blank run LibreOffice writes costs nothing. */
+function layOutOdfCells(
+  row: Element,
+  maxColumns: number,
+  renderCell: (cell: Element) => OdfCellMarkup,
+  budget: OdfBudget
+): string[] {
+  const cells: string[] = []
+  const slots = childElements(row).filter(isOdfCell)
+  let pendingBlank = 0
+
+  for (const [position, cell] of slots.entries()) {
+    const repeat = odfCount(attrValue(cell, 'number-columns-repeated'), Number.MAX_SAFE_INTEGER)
+    const { td } = renderCell(cell)
+
+    if (!td) {
+      pendingBlank += repeat
+      continue
+    }
+
+    if (cells.length + pendingBlank >= maxColumns) {
+      budget.truncated = true
+
+      return cells
+    }
+
+    cells.push(...Array.from({ length: pendingBlank }, () => '<td></td>'))
+    pendingBlank = 0
+    const room = maxColumns - cells.length
+    cells.push(...Array.from({ length: Math.min(repeat, room) }, () => td))
+
+    if (repeat > room) {
+      budget.truncated = true
+    }
+
+    if (cells.length >= maxColumns) {
+      // Later cells sit past the column cap; that is a cut only if one has content.
+      if (slots.slice(position + 1).some(next => renderCell(next).td)) {
+        budget.truncated = true
       }
 
-      const repeat = Math.min(64, Number(attrValue(cell, 'number-columns-repeated') || '1') || 1)
-      const blocks: string[] = []
-      collectOdfBlocks(cell, blocks, ext)
-      const html = blocks.join('') || escapeHtml(cell.getAttributeNS(ODF_OFFICE_NS, 'value') ?? '')
+      return cells
+    }
+  }
 
-      for (let index = 0; index < repeat; index += 1) {
-        cells.push(`<td>${html}</td>`)
+  return cells
+}
+
+/** Lays out an ODF table within `maxRows` x `maxColumns` and the shared budget:
+ *  `number-rows-repeated` expands to real rows with real row numbers, grouped
+ *  and header rows are included, blank runs only appear when content follows,
+ *  and every row is padded to the widest one so columns stay aligned. */
+function layOutOdfTable(
+  table: Element,
+  maxRows: number,
+  maxColumns: number,
+  renderCell: (cell: Element) => OdfCellMarkup,
+  budget: OdfBudget
+): OdfTableLayout {
+  const rows: OdfTableLayout['rows'] = []
+  let consumed = 0
+  let pendingBlank = 0
+  let width = 0
+
+  // Charge one row against the cap; false means stop laying out.
+  const emit = (cells: string[], number: number): boolean => {
+    const cost = Math.max(1, cells.length)
+    const chars = cells.reduce((sum, td) => sum + td.length, 0)
+
+    if (rows.length >= maxRows || budget.cells < cost || budget.chars < chars) {
+      budget.truncated = true
+
+      return false
+    }
+
+    budget.cells -= cost
+    budget.chars -= chars
+    width = Math.max(width, cells.length)
+    rows.push({ cells, number })
+
+    return true
+  }
+
+  for (const row of odfTableRows(table)) {
+    const repeat = odfCount(attrValue(row, 'number-rows-repeated'), Number.MAX_SAFE_INTEGER)
+    const cells = layOutOdfCells(row, maxColumns, renderCell, budget)
+
+    if (cells.length === 0) {
+      pendingBlank += repeat
+      consumed += repeat
+      continue
+    }
+
+    for (let offset = pendingBlank; offset > 0; offset -= 1) {
+      if (!emit([], consumed - offset + 1)) {
+        return pad(rows, width)
       }
     }
 
-    return `<tr>${cells.join('')}</tr>`
-  })
+    pendingBlank = 0
 
+    for (let index = 0; index < repeat; index += 1) {
+      if (!emit(cells, consumed + index + 1)) {
+        return pad(rows, width)
+      }
+    }
+
+    consumed += repeat
+  }
+
+  return pad(rows, width)
+}
+
+/** Pads short rows with one spanning blank cell, so columns line up at O(1) cost. */
+function pad(rows: OdfTableLayout['rows'], width: number): OdfTableLayout {
+  return {
+    rows: rows.map(row => {
+      const missing = width - row.cells.length
+
+      return {
+        cells: missing > 0 ? [...row.cells, missing === 1 ? '<td></td>' : `<td colspan="${missing}"></td>`] : row.cells,
+        number: row.number
+      }
+    })
+  }
+}
+
+function renderOdfTable(table: Element, ext: string, budget: OdfBudget): string {
+  const name = table.getAttributeNS(ODF_TABLE_NS, 'name') ?? ''
+  const cache = new Map<Element, OdfCellMarkup>()
+
+  const renderCell = (cell: Element): OdfCellMarkup => {
+    let markup = cache.get(cell)
+
+    if (!markup) {
+      const blocks: string[] = []
+      collectOdfBlocks(cell, blocks, ext, budget)
+      const html = blocks.join('') || escapeHtml(cell.getAttributeNS(ODF_OFFICE_NS, 'value') ?? '')
+      markup = { td: html ? `<td>${html}</td>` : '' }
+      cache.set(cell, markup)
+    }
+
+    return markup
+  }
+
+  const { rows } = layOutOdfTable(table, Number.MAX_SAFE_INTEGER, MAX_SHEET_COLUMNS, renderCell, budget)
+  const rendered = rows.map(row => `<tr>${row.cells.join('')}</tr>`)
   const caption = name ? `<caption>${escapeHtml(name)}</caption>` : ''
 
   return `<table class="doc-table">${caption}<tbody>${rendered.join('')}</tbody></table>`
 }
 
-function renderOdfSpreadsheet(root: Element): string {
-  const out: string[] = []
+const ODF_NUMERIC_TYPES = new Set(['currency', 'float', 'percentage'])
 
-  for (const table of childElements(root)) {
-    if (table.localName !== 'table') {
-      continue
+function renderOdfSheetCell(cell: Element): OdfCellMarkup {
+  const value = cell.getAttributeNS(ODF_OFFICE_NS, 'value') ?? ''
+  const text = descendantsNamed(cell, 'p', new Set([ODF_TEXT_NS]))
+    .map(node => renderOdfText(node))
+    .join(' ')
+  const html = text || escapeHtml(value)
+
+  if (!html) {
+    return { td: '' }
+  }
+
+  return {
+    td: ODF_NUMERIC_TYPES.has(cell.getAttributeNS(ODF_OFFICE_NS, 'value-type') ?? '')
+      ? `<td class="doc-number">${html}</td>`
+      : `<td>${html}</td>`
+  }
+}
+
+function renderOdfSpreadsheet(root: Element, budget: OdfBudget): string {
+  const out: string[] = []
+  const tables = childElements(root).filter(child => child.localName === 'table')
+  const cache = new Map<Element, OdfCellMarkup>()
+
+  const renderCell = (cell: Element): OdfCellMarkup => {
+    let markup = cache.get(cell)
+
+    if (!markup) {
+      markup = renderOdfSheetCell(cell)
+      cache.set(cell, markup)
     }
 
+    return markup
+  }
+
+  if (tables.length > MAX_SHEETS) {
+    budget.truncated = true
+  }
+
+  for (const table of tables.slice(0, MAX_SHEETS)) {
     const name = escapeHtml(table.getAttributeNS(ODF_TABLE_NS, 'name') ?? 'Sheet')
-    const rows = childElements(table).filter(child => child.localName === 'table-row')
-    const rendered = rows.slice(0, MAX_SHEET_ROWS).map((row, index) => {
-      const cells: string[] = []
-
-      for (const cell of childElements(row)) {
-        if (cell.localName !== 'table-cell' && cell.localName !== 'covered-table-cell') {
-          continue
-        }
-
-        const repeat = Math.min(MAX_SHEET_COLUMNS, Number(attrValue(cell, 'number-columns-repeated') || '1') || 1)
-        const valueType = cell.getAttributeNS(ODF_OFFICE_NS, 'value-type') ?? ''
-        const value = cell.getAttributeNS(ODF_OFFICE_NS, 'value') ?? ''
-        const text = descendantsNamed(cell, 'p', new Set([ODF_TEXT_NS]))
-          .map(node => renderOdfText(node))
-          .join(' ')
-        const html = (text || value) !== '' ? text || escapeHtml(value) : ''
-
-        for (let repeatIndex = 0; repeatIndex < repeat; repeatIndex += 1) {
-          cells.push(
-            valueType === 'float' || valueType === 'currency' || valueType === 'percentage'
-              ? `<td class="doc-number">${html}</td>`
-              : `<td>${html}</td>`
-          )
-        }
-      }
-
-      return `<tr><th class="doc-rownum">${index + 1}</th>${cells.join('')}</tr>`
-    })
+    const { rows } = layOutOdfTable(table, MAX_SHEET_ROWS, MAX_SHEET_COLUMNS, renderCell, budget)
+    const rendered = rows.map(row => `<tr><th class="doc-rownum">${row.number}</th>${row.cells.join('')}</tr>`)
 
     out.push(
       `<section class="doc-sheet"><h2>${name}</h2><table class="doc-table doc-spreadsheet"><tbody>${rendered.join('')}</tbody></table></section>`
@@ -1421,24 +1596,23 @@ function renderOdfSpreadsheet(root: Element): string {
   return out.join('')
 }
 
-function renderOdfPresentation(root: Element): string {
+function renderOdfPresentation(root: Element, budget: OdfBudget): string {
   const out: string[] = []
-  let index = 0
+  const pages = childElements(root).filter(child => child.localName === 'page')
 
-  for (const page of childElements(root)) {
-    if (page.localName !== 'page') {
-      continue
-    }
+  if (pages.length > MAX_SLIDES) {
+    budget.truncated = true
+  }
 
-    index += 1
-    const name = page.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:drawing:1.0', 'name') ?? `#${index}`
+  pages.slice(0, MAX_SLIDES).forEach((page, position) => {
+    const name = page.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:drawing:1.0', 'name') ?? `#${position + 1}`
     const blocks: string[] = []
-    collectOdfBlocks(page, blocks, '.odp')
+    collectOdfBlocks(page, blocks, '.odp', budget)
 
     out.push(
       `<section class="doc-slide"><div class="doc-slide-label">${escapeHtml(name)}</div>${blocks.join('')}</section>`
     )
-  }
+  })
 
   return out.join('')
 }

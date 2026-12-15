@@ -387,6 +387,20 @@ def finish_execution(
     return record
 
 
+def discard_execution(execution_id: str) -> bool:
+    """Drop this process's own unfinished attempt without booking a result (a rehearsal trial).
+
+    Only the owning process may discard, and only while the row is claimed/running, so a fire
+    another process owns, or any terminal history row, can never be erased this way."""
+    with _transaction() as conn:
+        cur = conn.execute(
+            "DELETE FROM executions WHERE id=? AND status IN ('claimed','running') "
+            "AND process_id=? AND pid=?",
+            (execution_id, _PROCESS_ID, os.getpid()),
+        )
+    return cur.rowcount == 1
+
+
 def record_missed_occurrences(
     job_id: str, *, count: int, first_instant: Optional[str], detail: str,
 ) -> Optional[dict[str, Any]]:

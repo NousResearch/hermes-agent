@@ -25,12 +25,38 @@ scheduler.tick(verbose=False, sync=True)
 '''
 
 _REHEARSE = '''
+import json, uuid
 from argparse import Namespace
 from cron import scheduler_authority
 from tests.cron.conftest import owner_execution_runner
-scheduler_authority.run_canonical_job = owner_execution_runner()
+_owner_run = owner_execution_runner()
+def _admitted_run(job, *, extra_prompt=None, cancel_event=None, execution_id=None):
+    # Leave the admission journal run_canonical_job writes before submitting to the owner.
+    request_id = execution_id or job.setdefault("execution_id", uuid.uuid4().hex)
+    journal = scheduler_authority.journal_path(job["id"], request_id)
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text(json.dumps({"params": {"job_id": job["id"], "request_id": request_id,
+                                              "extra_prompt": extra_prompt}, "receipt": None}))
+    return _owner_run(job, extra_prompt=extra_prompt, cancel_event=cancel_event, execution_id=execution_id)
+scheduler_authority.run_canonical_job = _admitted_run
 from hermes_cli.cron import cron_rehearse
 raise SystemExit(cron_rehearse(Namespace(job_id="probe")))
+'''
+
+# Gateway receipt recovery afterwards, against an owner that holds no admission for the id.
+_RECONCILE = '''
+import contextlib
+from cron import scheduler_authority
+from hermes_cli import gateway_client
+class _Owner:
+    async def rpc(self, method, **params):
+        assert method == "cron.recover", method
+        return {"status": "missing"}
+@contextlib.asynccontextmanager
+async def _connect():
+    yield _Owner()
+gateway_client.connect_gateway = _connect
+scheduler_authority.reconcile_pending()
 '''
 
 
@@ -89,8 +115,12 @@ def test_a_rehearsed_and_granted_command_runs_unattended_only_for_its_job_versio
         # for review, and the job is still paused with nothing scheduled.
         (refused,) = _fire(srv, home, read_note, script=_REHEARSE)
         assert "BLOCKED" in refused and "hello from the note" not in refused
+        _run(home, "-c", _RECONCILE)
         (job,) = json.loads(jobs_file.read_text())["jobs"]
         assert job["enabled"] is False and job["state"] == "paused" and job["next_run_at"] is None
+        assert job.get("last_run_at") is None and job.get("last_status") is None, job
+        assert not list((home / "cron" / "admissions").glob("*.json"))
+        assert "No cron execution attempts recorded." in _cli(home, "runs", "probe")
         assert read_note in _cli(home, "grants", "probe")
         _allow(home, read_note)
         _cli(home, "resume", "probe")

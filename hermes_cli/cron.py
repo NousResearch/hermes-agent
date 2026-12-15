@@ -1097,20 +1097,38 @@ def cron_grants(args) -> int:
     return 0
 
 
+def _run_trial(job: dict[str, Any]) -> tuple:
+    """Run *job* once under a ledger attempt this process owns, then retire it without a result.
+
+    The gateway admits the run under that attempt's id. While this process lives, receipt
+    recovery leaves its admission journal alone (the owner is live); afterwards the journal and
+    the attempt are both gone, so recovery never books the trial as a failed or missing fire on
+    the job, and ``hermes cron runs`` shows no row for it."""
+    from cron.executions import create_execution, discard_execution, mark_execution_running
+    from cron.scheduler import run_job
+    from cron.scheduler_authority import journal_path
+    execution_id = create_execution(job["id"], source="rehearsal")["id"]
+    try:
+        mark_execution_running(execution_id)
+        return run_job(job, execution_id=execution_id)
+    finally:
+        journal_path(job["id"], execution_id).unlink(missing_ok=True)
+        discard_execution(execution_id)
+
+
 def cron_rehearse(args) -> int:
     """Run a job once now under its unattended approval policy, then offer each refused command.
 
     A trial, not a fire: the run goes through ``run_job`` alone, so the job's schedule, paused
     state, run counters and delivery are untouched (``hermes cron run`` resumes a paused job)."""
     from cron import job_grants
-    from cron.scheduler import run_job
     job = _grant_job(args.job_id)
     if job is None:
         return 1
     print(color(f"Rehearsing '{job.get('name', job['id'])}': one trial run now under the same approval policy "
                 "as its scheduled runs. Nothing is approved during the run, nothing is delivered, and its "
                 "schedule and paused state stay as they are.", Colors.CYAN))
-    success, _doc, final_response, error = run_job(job)
+    success, _doc, final_response, error = _run_trial(job)
     print(color("Trial run finished." if success else f"Trial run failed: {error}",
                 Colors.GREEN if success else Colors.RED))
     if final_response:

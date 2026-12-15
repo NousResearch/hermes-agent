@@ -52,6 +52,7 @@ export interface ConnectionsCopy {
       failed: string
       memory: (app: string) => string
       noConversations: (app: string) => string
+      conversationsUnknown: (app: string) => string
       plugin: (plugin: string) => string
       provider: (provider: string) => string
       reviewMemory: string
@@ -290,6 +291,7 @@ export const en: ConnectionsCopy = {
       memory: app =>
         `Memory (MEMORY.md, USER.md) keeps anything it learned from ${app}. Entries don’t record where they came from.`,
       noConversations: app => `No conversations with this agent used ${app}.`,
+      conversationsUnknown: app => `This agent has no conversation history yet, so whether any chat used ${app} is unknown.`,
       plugin: plugin => `The ${plugin} plugin sees conversations and may keep its own copy.`,
       provider: provider => `${provider} keeps what it stored on its side. Hermes can’t delete it there.`,
       reviewMemory: 'Review memory',

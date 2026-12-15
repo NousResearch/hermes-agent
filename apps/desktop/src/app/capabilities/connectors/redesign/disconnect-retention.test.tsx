@@ -48,11 +48,19 @@ describe('DisconnectRetention', () => {
     expect(openMemory).toHaveBeenCalledOnce()
   })
 
-  it('says when nothing used the app, and stays silent against a backend without the read', async () => {
-    retention.read.mockResolvedValue({ conversations: null, memory_provider: null, plugins: [] })
+  it('says none only for a measured zero, marks an unmeasured count unknown, and stays silent against an older backend', async () => {
+    retention.read.mockResolvedValue({ conversations: 0, memory_provider: null, plugins: [] })
     view()
     expect(await screen.findByText('No conversations with this agent used Gmail.')).toBeTruthy()
     expect(screen.getAllByRole('listitem')).toHaveLength(2)
+    cleanup()
+    queryClient.clear()
+
+    retention.read.mockResolvedValue({ conversations: null, memory_provider: null, plugins: [] })
+    view()
+    const unknown = await screen.findByText(/no conversation history yet, so whether any chat used Gmail is unknown/)
+    expect(unknown.closest('li')?.textContent).toMatch(/Unknown$/)
+    expect(screen.queryByText('No conversations with this agent used Gmail.')).toBeNull()
     cleanup()
     queryClient.clear()
 

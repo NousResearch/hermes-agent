@@ -37,14 +37,21 @@ function KeepRow({ text, unknown }: { text: string; unknown?: string }) {
   )
 }
 
-function rows(keeps: Keeps, appName: string, retention: ConnectorRetentionResult) {
-  const count = retention.conversations ?? 0
+function conversationsRow(keeps: Keeps, appName: string, count: null | number) {
+  // null: no transcript store yet, so the count is unknown; only a measured 0 says "none".
+  if (count === null) {
+    return { key: 'conversations', text: keeps.conversationsUnknown(appName), unknown: keeps.unknown }
+  }
 
+  return {
+    key: 'conversations',
+    text: count > 0 ? keeps.conversations(count, appName) : keeps.noConversations(appName)
+  }
+}
+
+function rows(keeps: Keeps, appName: string, retention: ConnectorRetentionResult) {
   return [
-    {
-      key: 'conversations',
-      text: count > 0 ? keeps.conversations(count, appName) : keeps.noConversations(appName)
-    },
+    conversationsRow(keeps, appName, retention.conversations ?? null),
     { key: 'memory', text: keeps.memory(appName), unknown: keeps.unknown },
     ...(retention.memory_provider
       ? [{ key: 'provider', text: keeps.provider(retention.memory_provider), unknown: keeps.unknown }]

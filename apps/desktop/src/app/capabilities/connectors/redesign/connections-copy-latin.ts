@@ -79,6 +79,7 @@ export const fr: ConnectionsCopy = {
       memory: app =>
         `La mémoire (MEMORY.md, USER.md) conserve ce qu’elle a appris de ${app}. Les entrées n’indiquent pas leur origine.`,
       noConversations: app => `Aucune conversation avec cet agent n’a utilisé ${app}.`,
+      conversationsUnknown: app => `Cet agent n’a pas encore d’historique de conversations : impossible de savoir si ${app} a été utilisé.`,
       plugin: plugin => `Le plugin ${plugin} voit les conversations et peut en garder sa propre copie.`,
       provider: provider => `${provider} conserve ce qu’il a stocké de son côté. Hermes ne peut pas le supprimer.`,
       reviewMemory: 'Voir la mémoire',
@@ -355,6 +356,7 @@ export const de: ConnectionsCopy = {
       memory: app =>
         `Das Gedächtnis (MEMORY.md, USER.md) behält, was es aus ${app} gelernt hat. Einträge speichern nicht, woher sie stammen.`,
       noConversations: app => `Keine Unterhaltung mit diesem Agenten hat ${app} genutzt.`,
+      conversationsUnknown: app => `Dieser Agent hat noch keinen Gesprächsverlauf, daher ist unbekannt, ob ${app} genutzt wurde.`,
       plugin: plugin => `Das Plugin ${plugin} sieht Unterhaltungen und kann eine eigene Kopie behalten.`,
       provider: provider => `${provider} behält, was es auf seiner Seite gespeichert hat. Hermes kann es dort nicht löschen.`,
       reviewMemory: 'Gedächtnis ansehen',
@@ -633,6 +635,7 @@ export const es: ConnectionsCopy = {
       memory: app =>
         `La memoria (MEMORY.md, USER.md) conserva lo que aprendió de ${app}. Las entradas no registran de dónde vienen.`,
       noConversations: app => `Ninguna conversación con este agente usó ${app}.`,
+      conversationsUnknown: app => `Este agente aún no tiene historial de conversaciones, así que no se sabe si alguna usó ${app}.`,
       plugin: plugin => `El plugin ${plugin} ve las conversaciones y puede guardar su propia copia.`,
       provider: provider => `${provider} conserva lo que guardó en su lado. Hermes no puede borrarlo allí.`,
       reviewMemory: 'Revisar memoria',

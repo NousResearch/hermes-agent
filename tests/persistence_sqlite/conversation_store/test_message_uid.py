@@ -16,6 +16,14 @@ import re
 
 import pytest
 
+# The branch-copy test imports ``tui_gateway.server``, whose import graph reaches
+# ``agent.process_bootstrap`` → ``hermes_bootstrap``: process boot, whose PM dependency activation
+# probes the install root for a sealed payload manifest (``<root>/../manifest.json``). On a
+# default-layout checkout (the repo inside HERMES_HOME) that probe reads the real home, which the
+# per-test real-home guard refuses. Import the bootstrap once here, at collection time, so boot
+# happens outside the guard — the same ordering ``tests/tui_gateway/conftest.py`` relies on.
+import hermes_bootstrap
+
 from hermes_cli.session_export import to_legacy_export_dict
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.compression import publish_compression_child

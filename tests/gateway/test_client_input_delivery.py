@@ -11,7 +11,7 @@ import types
 
 import pytest
 
-import gateway.session_ingress as session_ingress
+from gateway import session_ingress
 from gateway.config import Platform
 from gateway.display_config import client_input_delivery_allowed
 from gateway.run import GatewayRunner

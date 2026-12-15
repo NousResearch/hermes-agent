@@ -298,7 +298,10 @@ export function useComposerSubmit({
             return
           }
 
-          if (!current.busy) {
+          // A side question (`/btw`, `/bg`, e.g. one staged from highlighted transcript prose) runs
+          // beside the live turn: dispatched now even mid-reply, never steered into it or queued
+          // behind it, and the user's draft is not touched (a typed /btw does the same).
+          if (!current.busy || (!displayKind && isSideTaskSlashCommand(text))) {
             // Explicitly no attachments: the send must not pick up the draft's files. A rejected
             // visible request goes to the queue (sendable, editable), never over the user's draft:
             // under its own submission id (a rejection can follow an uncertain delivery, and the

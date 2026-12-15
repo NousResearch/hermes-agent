@@ -232,6 +232,21 @@ describe('useComposerSubmit external request routing', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('runs a busy external side question beside the live turn and leaves the draft alone', async () => {
+    const { onSteer, onSubmit, clearDraft, loadIntoComposer } = renderSubmitHook({ busy: true, text: 'unsent draft' })
+    const question = '/btw why?\n\nAbout this excerpt:\n> The moon pulls the sea.'
+
+    await act(async () => {
+      expect(requestComposerSubmit(question, { target: 'main' })).toBe(true)
+    })
+
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(question, expect.objectContaining({ attachments: [] }))
+    expect(onSteer).not.toHaveBeenCalled()
+    expect(clearDraft).not.toHaveBeenCalled()
+    expect(loadIntoComposer).not.toHaveBeenCalled()
+    expect(getQueuedPrompts('stored-session')).toEqual([])
+  })
+
   it.each([true, false])(
     'delivers a busy hidden request as a steer with no user turn and queues it hidden on refusal (%s)',
     async accepted => {

@@ -522,6 +522,7 @@
     "plugins/video_gen/fal/__init__.py tools.tool_backend_helpers.fal_key_is_configured": 2,
     "plugins/video_gen/fal/__init__.py tools.tool_backend_helpers.read_selection": 1,
     "plugins/video_gen/fal/__init__.py tools.tool_backend_helpers.selection_error": 1,
+    "plugins/video_gen/fal/media_ops.py tools.fal_media_inputs.prepare_media_batch": 1,
     "plugins/video_gen/openrouter/__init__.py hermes_cli.runtime_provider.resolve_runtime_provider": 1,
     "plugins/web/brave_free/provider.py plugins.web._common.BaseWebSearchProvider": 1,
     "plugins/web/brave_free/provider.py plugins.web._common.http_get_json": 1,

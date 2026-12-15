@@ -1,4 +1,5 @@
 import { translateNow } from '@/i18n'
+import { $activeConnectionId } from '@/store/connections'
 import {
   type InboxAlertResolution,
   type InboxItem,
@@ -6,7 +7,9 @@ import {
   resolveInboxAlert
 } from '@/store/inbox'
 import { notify, notifyError } from '@/store/notifications'
-import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $selectedStoredSessionId, forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
+import { currentUserSessionOpen } from '@/store/session-open-intent'
 import type { SessionInfo } from '@/types/hermes'
 
 import { openCronRun } from '../cron/open-cron-run'
@@ -58,16 +61,56 @@ const REASON_KEYS: Record<Extract<InboxAlertResolution, { kind: 'inbox' }>['reas
   unavailable: 'inbox.alertUnavailable'
 }
 
+// Bumped by every notification click, single-result or batch: only the newest click may act.
+let alertClicks = 0
+
+/** A notification click that is not a single-result Inbox alert (a batch alert, any other alert):
+ *  it is the newest intent, so a single-result click still waiting for its lookup stands down. */
+export function supersedeInboxAlertOpens(): void {
+  alertClicks += 1
+}
+
+/** What the person had chosen when the click's lookup began: the newest click, the chat on screen,
+ *  every deliberate open (the same chat opened again counts) and the agent on screen. Any of these
+ *  moving while the gateway answers means a newer choice, which the late answer must not replace. */
+function intentSnapshot(): () => boolean {
+  const click = (alertClicks += 1)
+  const opens = currentUserSessionOpen()
+  const selected = $selectedStoredSessionId.get()
+  const connection = $activeConnectionId.get() ?? null
+  const profile = $activeGatewayProfile.get()
+
+  return () =>
+    click === alertClicks &&
+    opens === currentUserSessionOpen() &&
+    selected === $selectedStoredSessionId.get() &&
+    connection === ($activeConnectionId.get() ?? null) &&
+    profile === $activeGatewayProfile.get()
+}
+
 /** A click on a native Inbox alert. A single-result alert opens its exact run
  *  (or the run's compressed continuation); when that run is gone, belongs to
  *  an agent not on screen, or cannot be checked, the Inbox opens with a toast
  *  saying why. False when the id names no Inbox alert (the caller keeps its
- *  own navigation, e.g. a batch alert's Inbox route). */
+ *  own navigation, e.g. a batch alert's Inbox route). An answer arriving after
+ *  a newer choice (another click, a chat opened or selected, an agent switch)
+ *  is dropped whole: it neither opens the result nor lands on the Inbox. */
 export async function openInboxAlert(notifyId: string | undefined, navigate: OpenSessionNavigate): Promise<boolean> {
-  const resolution = await resolveInboxAlert(notifyId)
+  const current = intentSnapshot()
+  let resolution: InboxAlertResolution | null
+
+  try {
+    resolution = await resolveInboxAlert(notifyId)
+  } catch {
+    resolution = notifyId ? { kind: 'inbox', profile: $activeGatewayProfile.get(), reason: 'unavailable' } : null
+  }
 
   if (!resolution) {
     return false
+  }
+
+  if (!current()) {
+    return true
   }
 
   if (resolution.kind === 'open') {

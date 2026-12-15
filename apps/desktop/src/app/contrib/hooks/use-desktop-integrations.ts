@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { commandFocusedPreview } from '@/app/chat/right-rail/preview-nav'
-import { openInboxAlert } from '@/app/inbox/open-inbox-alert'
+import { openInboxAlert, supersedeInboxAlertOpens } from '@/app/inbox/open-inbox-alert'
 import { mainChatOccupied, openSession, type OpenSessionWorkspaceScope, promoteSessionToMain } from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
@@ -452,6 +452,10 @@ export function useDesktopIntegrations({
 
         return
       }
+
+      // Any other alert click (a batch Inbox alert included) is the newest intent: a single-result
+      // click still waiting on its lookup must not open over it.
+      supersedeInboxAlertOpens()
 
       if (payload.actionId) {
         invokePluginNotifyAction(payload.notifyId, payload.actionId)

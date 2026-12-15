@@ -228,6 +228,25 @@ describe('an Inbox result opened by a route keeps its versioned read receipt (PR
     expect(wire.older).toEqual({ read_revision: 6, unread: true })
   })
 
+  it('a read result whose continued chat shows unread in the sidebar still advances its watermark (review 4929535514)', async () => {
+    // Read in the Inbox (revision 3); newer messages in the continued chat lit the sidebar's dot.
+    wire.backend = { read_revision: 3, unread: false }
+    await refreshInbox()
+    await selectAndShow('rt-1')
+    expect(wire.reads).toEqual([{ read: true, read_revision: 3, session_id: 'a' }])
+    expect(wire.setUnread).not.toHaveBeenCalled() // the versioned receipt, never the unversioned clear
+    expect($inboxItems.get()[0].unread).toBe(false)
+  })
+
+  it('a read result whose chat is read everywhere writes nothing on open', async () => {
+    wire.backend = { read_revision: 3, unread: false }
+    $sessions.set([{ id: 'a', unread: false } as never])
+    await refreshInbox()
+    await selectAndShow('rt-1')
+    expect(wire.reads).toEqual([])
+    expect(wire.setUnread).not.toHaveBeenCalled()
+  })
+
   it('a cron chat the backend says is no kept result keeps the sidebar clear', async () => {
     wire.older = null
     $sessions.set([{ id: 'c', source: 'cron', unread: true } as never])

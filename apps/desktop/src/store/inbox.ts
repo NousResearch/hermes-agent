@@ -475,16 +475,20 @@ function paintUnread(sessionId: string, unread: boolean): boolean {
 }
 
 /** Mark one run read (or unread): paint now, write `inbox.read`, roll back if
- *  the backend refuses. No-op when the row is unknown or already in that state.
+ *  the backend refuses. No-op when the row is unknown or already in that state, except a receipt
+ *  naming the revision it saw: a read result's chat can still show unread in the sidebar (a
+ *  continued chat with newer messages), and the receipt is what advances that chat's watermark.
  *  The write names *seen*, the read revision the user acted on (default: the row's), so a mark-unread
  *  another client made since comes back unapplied and the row shows it again. */
 export async function markInboxItemRead(sessionId: string, read = true, seen?: number): Promise<void> {
   const { connectionId, profile, scope } = currentScope()
   const listed = $inboxItems.get().find(row => row.session_id === sessionId)
   const revision = seen ?? listed?.read_revision
+  const painted = state.scope === scope && Boolean(listed) && paintUnread(sessionId, !read)
+  const receipt = read && seen !== undefined
 
   // A result not listed here (looked up by id) is written only as a versioned receipt.
-  if (state.scope !== scope || (listed ? !paintUnread(sessionId, !read) : revision === undefined)) {
+  if (state.scope !== scope || (listed ? !painted && !receipt : revision === undefined)) {
     return
   }
 
@@ -519,7 +523,11 @@ export async function markInboxItemRead(sessionId: string, read = true, seen?: n
     }
 
     state.pendingWrites.delete(sessionId)
-    paintUnread(sessionId, read)
+
+    if (painted) {
+      paintUnread(sessionId, read)
+    }
+
     throw error
   }
 }
@@ -650,7 +658,7 @@ export function markInboxItemReadOnceDisplayed(
           return
         }
 
-        if (row?.unread) {
+        if (row && wantsReceipt(row, [sessionId])) {
           markInboxItemReadOnceDisplayed(sessionId, onError)
         } else if (!row && looked) {
           lookUpReceipt(sessionId, true, looked.fallback ?? (() => {}))
@@ -661,6 +669,15 @@ export function markInboxItemReadOnceDisplayed(
       versioned: true
     }
   )
+}
+
+/** Does opening this result need a receipt? Unread in the Inbox, or read there while the sidebar
+ *  still shows its chat unread: a continued result's newer messages light the sidebar's dot (its own
+ *  `last_active` past the watermark) but not the Inbox's, and the receipt is the chat's only clear. */
+function wantsReceipt(item: InboxItem, aliases: string[]): boolean {
+  const ids = [...aliases, item.session_id]
+
+  return item.unread || ownerLookupSessionRows().some(row => ids.includes(row.id) && row.unread === true)
 }
 
 /** A listed result selected by any door (sidebar, route, ⌘K, a reconnect) takes the Inbox's versioned
@@ -676,7 +693,7 @@ function armReceiptOnSelection(storedId: string, aliases: string[], explicit: bo
 
   const id = row.session_id
 
-  if (row.unread && !state.pendingWrites.has(id) && (explicit || !state.receiptsArmed.has(id))) {
+  if (wantsReceipt(row, aliases) && !state.pendingWrites.has(id) && (explicit || !state.receiptsArmed.has(id))) {
     markInboxItemReadOnceDisplayed(id, error => notifyError(error, translateNow('inbox.markReadFailed')))
   }
 
@@ -721,7 +738,7 @@ function lookUpReceipt(sessionId: string, explicit: boolean, fallback: () => voi
 
       if (response?.session_id !== sessionId || !item || typeof item.read_revision !== 'number') {
         fallback()
-      } else if (item.unread) {
+      } else if (wantsReceipt(item, [sessionId])) {
         markInboxItemReadOnceDisplayed(sessionId, error => notifyError(error, translateNow('inbox.markReadFailed')), {
           fallback,
           seen: item.read_revision

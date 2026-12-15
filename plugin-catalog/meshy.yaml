@@ -30,3 +30,7 @@ capabilities:
   provides_middleware: []
   requires_env:
     - MESHY_API_KEY
+starter_prompts:
+  - Make a low-poly ceramic teapot as a 3D model and show me a preview
+  - Turn the photo I attach into a textured 3D model
+  - Prepare my last Meshy model for 3D printing

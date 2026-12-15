@@ -1,6 +1,11 @@
 import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
-import { citationMarkerMarkdown, type CitationSource, collectCitationSources } from '@/lib/citation-sources'
+import {
+  citationMarkerMarkdown,
+  type CitationSource,
+  collectCitationSources,
+  markdownCodeLines
+} from '@/lib/citation-sources'
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
 import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
@@ -841,6 +846,25 @@ function liftDirectives(text: string): { text: string; restore: (rewritten: stri
   }
 }
 
+// Bracketed numbers on indented-code lines are code (`    items[1] = 2`): park
+// them in private-use slots the marker rewrite cannot match, then put them back.
+const PARKED_MARKER_RE = /\uE003([\d\s,]+)\uE004/g
+
+function parkIndentedCodeMarkers(text: string): string {
+  if (!text.includes('[') || text.includes('\uE003')) {
+    return text
+  }
+
+  const lines = text.split('\n')
+  const code = markdownCodeLines(lines)
+
+  return code.some(Boolean)
+    ? lines
+        .map((line, index) => (code[index] ? line.replace(/\[([\d\s,]+)\]/g, '\uE003$1\uE004') : line))
+        .join('\n')
+    : text
+}
+
 /**
  * Apply the prose rewrites to visible prose only.
  *
@@ -865,7 +889,7 @@ function rewriteOutsideMath(part: string, sources: CitationSources): string {
     .join('')
 }
 
-function normalizeVisibleProse(text: string, sources: CitationSources): string {
+function normalizeVisibleProseParts(text: string, sources: CitationSources): string {
   if (!text.includes('`')) {
     return rewriteOutsideMath(text, sources)
   }
@@ -874,6 +898,10 @@ function normalizeVisibleProse(text: string, sources: CitationSources): string {
     .split(INLINE_CODE_SPLIT_RE)
     .map(part => (part.startsWith('`') ? part : rewriteOutsideMath(part, sources)))
     .join('')
+}
+
+function normalizeVisibleProse(text: string, sources: CitationSources): string {
+  return normalizeVisibleProseParts(parkIndentedCodeMarkers(text), sources).replace(PARKED_MARKER_RE, '[$1]')
 }
 
 function isEscapedAt(text: string, index: number): boolean {

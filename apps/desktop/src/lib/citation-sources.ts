@@ -29,7 +29,11 @@ const SOURCE_LIST_ENTRY_RE =
   /^[ \t]*(?:[-*+][ \t]+)?\[(\d+(?:\s*,\s*\d+)*)\][ \t]*(?:[-–:][ \t]*)?<?(https?:\/\/[^\s>]+)>?(.*)$/
 // A quote line under an entry: `    > "text"` (quotes optional).
 const SOURCE_QUOTE_RE = /^[ \t]*>[ \t]*["“]?(.*?)["”]?[ \t]*$/
-const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
+// Same fence rule as markdown-preprocess splitFencedCode: a fence opens on its
+// own line (after any blockquote / list prefix) and closes only on a line
+// holding the same character at least as long, with nothing after it.
+const FENCE_OPEN_RE = /^[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*(`{3,}|~{3,})([^\n]*)$/
+const FENCE_CLOSE_RE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*\r?$/
 const TITLE_SEPARATOR_RE = /^[ \t]*(?:—|–|-{1,2}|:)[ \t]*/
 
 const MAX_TITLE_CHARS = 160
@@ -59,17 +63,68 @@ export function safeCitationUrl(raw: string): null | URL {
   }
 }
 
-function lastSourcesHeader(lines: string[]): number {
-  let inFence = false
+// Four columns of indent after a blank line open an indented code block.
+const INDENTED_CODE_RE = /^(?: {4}|\t)/
+const LIST_ITEM_RE = /^[ \t]{0,3}(?:[-+*]|\d+[.)])(?:[ \t]|$)/
+
+/** Which lines are code: fenced blocks (fence lines included) and indented
+ *  blocks, which run from an indented line after a blank one (or the start)
+ *  until the first non-blank line that is not indented. */
+export function markdownCodeLines(lines: string[]): boolean[] {
+  let fence: null | string = null
+  let inIndented = false
+  let inList = false
+  let previousBlank = true
+
+  return lines.map(line => {
+    if (fence) {
+      const close = line.match(FENCE_CLOSE_RE)
+
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) {
+        fence = null
+        previousBlank = false
+      }
+
+      return true
+    }
+
+    const open = line.match(FENCE_OPEN_RE)
+
+    // A backtick run with a backtick in its info string is inline code.
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+      fence = open[1]
+      inIndented = false
+
+      return true
+    }
+
+    const blank = !line.trim()
+
+    if (!blank) {
+      const indented = INDENTED_CODE_RE.test(line)
+
+      // Indented lines under a list item continue that item; they are not code.
+      inIndented = indented && !inList && (inIndented || previousBlank)
+
+      if (!indented) {
+        inList = LIST_ITEM_RE.test(line)
+      }
+    }
+
+    previousBlank = blank
+
+    return inIndented && !blank
+  })
+}
+
+function lastSourcesHeader(lines: string[], code: boolean[]): number {
   let headerIndex = -1
 
-  for (let index = 0; index < lines.length; index += 1) {
-    if (FENCE_TOGGLE_RE.test(lines[index])) {
-      inFence = !inFence
-    } else if (!inFence && SOURCES_HEADER_RE.test(lines[index])) {
+  lines.forEach((line, index) => {
+    if (!code[index] && SOURCES_HEADER_RE.test(line)) {
       headerIndex = index
     }
-  }
+  })
 
   return headerIndex
 }
@@ -88,11 +143,9 @@ function sourceFromEntry(id: string, rawUrl: string, rest: string): CitationSour
 
 // Where the Sources prose ends: the next ATX heading (`## Appendix`).
 const SECTION_END_RE = /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/
-// Four columns of indent after a blank line open an indented code block.
-const INDENTED_CODE_RE = /^(?: {4}|\t)/
 
 /**
- * Every id the LAST `Sources` header lists (fenced code excluded), mapped to
+ * Every id the LAST `Sources` header outside code lists, mapped to
  * the source it may link to. Only entries in the Sources prose itself link:
  * an entry under a later heading or inside an indented code block still
  * counts as listed (its marker stays visible as text) but maps to `null`,
@@ -101,51 +154,32 @@ const INDENTED_CODE_RE = /^(?: {4}|\t)/
 export function collectCitationSources(text: string): Map<string, CitationSource | null> {
   const sources = new Map<string, CitationSource | null>()
   const lines = text.split('\n')
-  const headerIndex = lastSourcesHeader(lines)
+  const code = markdownCodeLines(lines)
+  const headerIndex = lastSourcesHeader(lines, code)
 
   if (headerIndex === -1) {
     return sources
   }
 
-  let inFence = false
-  let inIndentedCode = false
   let inSection = true
-  let previousBlank = false
   let current: CitationSource[] = []
 
   for (let index = headerIndex + 1; index < lines.length; index += 1) {
     const line = lines[index]
-    const blank = !line.trim()
 
-    if (FENCE_TOGGLE_RE.test(line)) {
-      inFence = !inFence
+    if (code[index]) {
       current = []
-      previousBlank = false
-
-      continue
     }
 
-    if (inFence) {
-      continue
-    }
-
-    if (SECTION_END_RE.test(line)) {
+    if (!code[index] && SECTION_END_RE.test(line)) {
       inSection = false
     }
-
-    // An indented code block runs from an indented line after a blank one
-    // until the first non-blank line that is not indented.
-    if (!blank) {
-      inIndentedCode = INDENTED_CODE_RE.test(line) && (inIndentedCode || previousBlank)
-    }
-
-    previousBlank = blank
 
     const entry = line.match(SOURCE_LIST_ENTRY_RE)
 
     if (entry) {
       current = []
-      const linkable = inSection && !inIndentedCode
+      const linkable = inSection && !code[index]
 
       for (const rawId of entry[1].split(',')) {
         const id = rawId.trim()
@@ -163,7 +197,7 @@ export function collectCitationSources(text: string): Map<string, CitationSource
       continue
     }
 
-    const quote = !inIndentedCode && line.match(SOURCE_QUOTE_RE)
+    const quote = !code[index] && line.match(SOURCE_QUOTE_RE)
 
     if (quote && current.length > 0) {
       const excerpt = clip(quote[1], MAX_EXCERPT_CHARS)
@@ -175,7 +209,7 @@ export function collectCitationSources(text: string): Map<string, CitationSource
       continue
     }
 
-    if (!blank) {
+    if (line.trim()) {
       current = []
     }
   }

@@ -434,18 +434,24 @@ def _project_tree_row(entry) -> dict:
         "project_id": s.project_id}
 
 
-def _tree_session_rows(
+def _tree_session_entries(
     persistence, session_limit: int | None, *, include_pinned: bool = False, include_preview: bool = True,
-) -> list[dict]:
-    """The session rows the project tree groups (compact: selecting the system-prompt blob only to
-    drop it costs tens of MB of reads)."""
+):
+    """The session list entries the project tree groups (compact: selecting the system-prompt blob
+    only to drop it costs tens of MB of reads)."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-    rows = persistence.sessions.list_sessions(
+    return persistence.sessions.list_sessions(
         SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
                      exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
                      include_pinned=include_pinned),
         SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
-    return [_project_tree_row(r) for r in rows]
+
+
+def _tree_session_rows(
+    persistence, session_limit: int | None, *, include_pinned: bool = False, include_preview: bool = True,
+) -> list[dict]:
+    return [_project_tree_row(r) for r in _tree_session_entries(
+        persistence, session_limit, include_pinned=include_pinned, include_preview=include_preview)]
 
 
 def _tree_projects(pdb, conn) -> list[dict]:
@@ -473,10 +479,17 @@ def merge_preview(pdb, conn, persistence, source: str, target: str, resolve=None
 def filing_review(pdb, conn, persistence, resolve=None) -> list[dict]:
     """Suggested projects for unfiled chats, matched locally on titles and project names;
     nothing is moved and no transcript is read."""
+    return _filing_snapshot(pdb, conn, persistence, resolve)[0]
+
+
+def _filing_snapshot(pdb, conn, persistence, resolve) -> tuple[list[dict], dict[str, int]]:
+    """The review plus each listed chat's ``runtime_revision``, both from ONE session listing: a
+    revision read later could already include a move the user made after this review."""
     from tui_gateway import project_tree
-    sessions = _tree_session_rows(persistence, None, include_pinned=True, include_preview=False)
-    return project_tree.filing_suggestions(
-        _tree_projects(pdb, conn), sessions, pdb.filing_dismissals(conn), resolve)
+    entries = _tree_session_entries(persistence, None, include_pinned=True, include_preview=False)
+    review = project_tree.filing_suggestions(
+        _tree_projects(pdb, conn), [_project_tree_row(e) for e in entries], pdb.filing_dismissals(conn), resolve)
+    return review, {e.session.session_id: e.session.runtime_revision for e in entries}
 
 
 def filing_choices(pdb, conn, persistence, picks: dict[str, str], resolve=None) -> list[dict]:
@@ -484,7 +497,8 @@ def filing_choices(pdb, conn, persistence, picks: dict[str, str], resolve=None) 
     return one ``{session_id, expected_revision, project_id, project, title}`` per pick. Each chat
     must still be suggested and each project one of ITS candidates (a tie is settled only by the
     user naming one); any bad pick raises ``ValueError`` naming every problem, so nothing is filed."""
-    review = {row["id"]: row for row in filing_review(pdb, conn, persistence, resolve)}
+    rows, revisions = _filing_snapshot(pdb, conn, persistence, resolve)
+    review = {row["id"]: row for row in rows}
     choices, problems = [], []
     for chat, ref in picks.items():
         row, project = review.get(chat), pdb.get_project(conn, ref)
@@ -494,8 +508,7 @@ def filing_choices(pdb, conn, persistence, picks: dict[str, str], resolve=None) 
         elif project is None or project.id not in candidates:
             problems.append(f"{ref} is not suggested for {chat} (suggested: {', '.join(candidates.values())})")
         else:
-            record = persistence.sessions.get(chat)
-            choices.append({"session_id": chat, "expected_revision": record.runtime_revision,
+            choices.append({"session_id": chat, "expected_revision": revisions[chat],
                             "project_id": project.id, "project": project.name, "title": row["title"]})
     if problems:
         raise ValueError("nothing filed: " + "; ".join(problems))

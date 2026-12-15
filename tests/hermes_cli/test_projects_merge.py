@@ -107,3 +107,15 @@ def test_undo_never_strands_another_merge_or_a_later_edit(tmp_path):
         target = pdb.get_project(conn, t)
         assert (target.description, target.folders, target.primary_path) == ("edited later", [], None)
         assert [p for p in _state(conn) if p["id"] != t] == [p for p in empty if p["id"] != t]
+
+        # Merging back into a project restored by hand would make each undo wait on the other:
+        # preview and apply refuse it, and the first merge still undoes.
+        pdb.merge_projects(conn, a, c)
+        pdb.restore_project(conn, a)
+        for attempt in (pdb.plan_merge, pdb.merge_projects):
+            with pytest.raises(ValueError, match="unmerge alpha"):
+                attempt(conn, c, a)
+        assert not pdb.get_project(conn, c).archived
+        pdb.archive_project(conn, a)
+        pdb.unmerge_project(conn, a)
+        assert [p for p in _state(conn) if p["id"] != t] == [p for p in empty if p["id"] != t]

@@ -93,3 +93,73 @@ def test_suggestions_follow_the_conversation_and_compare_accents_by_meaning(tmp_
     ]
     rows = filing_suggestions([cafe], sessions, {("chat-1", "p_cafe")})
     assert [(r["id"], [c["project_id"] for c in r["candidates"]]) for r in rows] == [("other", ["p_cafe"])]
+
+
+@pytest.mark.asyncio
+async def test_filing_never_overwrites_a_move_made_after_the_review(tmp_path, monkeypatch):
+    """The user detaches a chat right after the review listed it: filing the stale pick is refused by
+    the mutation fence instead of overwriting the newer choice."""
+    import asyncio
+    import threading
+
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+    from gateway.session_mutations import mutate_session
+    from persistence.core.errors import AuthorityRefusal
+    from tests.fixtures.storage_seed import seed_messages
+    from tests.gateway.test_session_project_membership import _authority_fixture
+    from tui_gateway.methods_projects import filing_choices
+
+    monkeypatch.setattr("tui_gateway.git_probe.resolve", lambda _path: None)
+    store, runner = _authority_fixture(tmp_path, monkeypatch)
+    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
+    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
+    persistence, home = authority.persistence, authority.persistence.scope.profile_dir
+    (tmp_path / "misc").mkdir()
+    with pdb.connect_closing(home / "projects.db") as conn:
+        project = pdb.create_project(conn, name="Release Notes", folders=[str(tmp_path / "notes")])
+    try:
+        ref = create_local_session(
+            authority, actor, {"request_id": "c1", "source": "gui", "cwd": str(tmp_path / "misc"), "model": "m",
+                               "toolsets": []})
+        sid = persistence.bindings.receipt(ref.session_id).entry["session_id"]
+        persistence.sessions.set_title(sid, "Release checklist")
+        seed_messages(persistence, sid, {"role": "user", "content": "steps"})
+
+        listed, resume = threading.Event(), threading.Event()
+
+        class _ListThenPause:
+            def __getattr__(self, name):
+                return getattr(persistence.sessions, name)
+
+            def list_sessions(self, *args, **kwargs):
+                rows = persistence.sessions.list_sessions(*args, **kwargs)
+                listed.set()
+                resume.wait(10)
+                return rows
+
+        class _Store:
+            sessions = _ListThenPause()
+
+        def pick():
+            with pdb.connect_closing(home / "projects.db") as conn:
+                return filing_choices(pdb, conn, _Store(), {sid: project})
+
+        picking = asyncio.create_task(asyncio.to_thread(pick))
+        assert await asyncio.to_thread(listed.wait, 10)
+        await mutate_session(authority, actor, ref, {
+            "session_id": ref.session_id, "request_id": "detach", "operation": "sidebar",
+            "expected_revision": persistence.sessions.get(sid).runtime_revision,
+            "payload": {"project_membership": {"state": "detached"}}})
+        resume.set()
+        [choice] = await picking
+
+        with pytest.raises(AuthorityRefusal, match="revision_conflict"):
+            await mutate_session(authority, actor, ref, {
+                "session_id": ref.session_id, "request_id": "file", "operation": "sidebar",
+                "expected_revision": choice["expected_revision"],
+                "payload": {"project_membership": {"state": "assigned", "project_id": choice["project_id"]}}})
+        assert persistence.sessions.get(sid).project_id == ""
+    finally:
+        store.close_all_db_handles()

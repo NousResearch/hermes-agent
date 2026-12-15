@@ -547,6 +547,12 @@ def plan_merge(conn: sqlite3.Connection, source_ref: str, target_ref: str) -> Me
     target = _live_project(conn, target_ref, "target")
     if source.id == target.id:
         raise ValueError("a project cannot be merged into itself")
+    if source.id in _merge_chain(conn, target.id):
+        # The target (restored by hand) still owes its merge into the source: recording the reverse
+        # would make each undo wait on the other, so neither could ever run.
+        raise ValueError(
+            f"'{target.slug}' is still merged into '{source.slug}'; "
+            f"run `hermes project unmerge {target.slug}` first")
     target_paths = {_primary_path_key(f.path) for f in target.folders}
     added = tuple(f for f in source.folders if _primary_path_key(f.path) not in target_paths)
     shared = tuple(f.path for f in source.folders if _primary_path_key(f.path) in target_paths)
@@ -620,6 +626,16 @@ def merge_projects(
 def _merge_record(conn: sqlite3.Connection, source_id: str) -> Optional[sqlite3.Row]:
     return conn.execute(
         "SELECT rowid, target_id, snapshot FROM project_merges WHERE source_id = ?", (source_id,)).fetchone()
+
+
+def _merge_chain(conn: sqlite3.Connection, project_id: str) -> list[str]:
+    """Every project ``project_id``'s outstanding merges lead to, nearest first."""
+    chain: list[str] = []
+    record = _merge_record(conn, project_id)
+    while record is not None and record["target_id"] not in chain and record["target_id"] != project_id:
+        chain.append(record["target_id"])
+        record = _merge_record(conn, record["target_id"])
+    return chain
 
 
 def _slug(conn: sqlite3.Connection, project_id: str) -> str:

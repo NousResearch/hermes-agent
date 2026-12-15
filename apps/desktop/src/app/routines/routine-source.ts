@@ -14,7 +14,7 @@ import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 
-import { mutateAndRefreshCronJobs, refreshCronJobs } from '../cron/cron-actions'
+import { type CronAcknowledgement, mutateAndRefreshCronJobs, refreshCronJobs } from '../cron/cron-actions'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 
 import { $heldRoutine } from './routine-held-delete'
@@ -37,8 +37,13 @@ export interface RoutineSource {
   createScope: (profile: string) => CronOwnerScope
   refresh: () => Promise<void>
   /** Run a change, then re-read. Check isCurrent after an await before dispatching a write.
-   * A stale scope or replaced owner suppresses the result, errors and follow-up refresh. */
-  mutate: <T>(change: (isCurrent: () => boolean) => Promise<T>, ownsAction?: () => boolean) => Promise<null | T>
+   * A stale scope or replaced owner suppresses the result, errors and follow-up refresh.
+   * With an acknowledgement, a failed re-read still shows the confirmed change on its row. */
+  mutate: <T>(
+    change: (isCurrent: () => boolean) => Promise<T>,
+    ownsAction?: () => boolean,
+    acknowledgement?: CronAcknowledgement<T>
+  ) => Promise<null | T>
 }
 
 /** The machine a routine lives on: `null`/empty means this window's own, which the ambient route names
@@ -103,8 +108,12 @@ function useWindowRoutineSource(): RoutineSource {
   }, [refresh])
 
   const mutate = useCallback(
-    async <T,>(change: (isCurrent: () => boolean) => Promise<T>, ownsAction?: () => boolean): Promise<null | T> => {
-      const { refreshError, stale, value } = await mutateAndRefreshCronJobs(listProfile, change, ownsAction)
+    async <T,>(
+      change: (isCurrent: () => boolean) => Promise<T>,
+      ownsAction?: () => boolean,
+      acknowledgement?: CronAcknowledgement<T>
+    ): Promise<null | T> => {
+      const { refreshError, stale, value } = await mutateAndRefreshCronJobs(listProfile, change, ownsAction, acknowledgement)
 
       if (refreshError) {
         notifyError(refreshError, t.cron.failedLoad)

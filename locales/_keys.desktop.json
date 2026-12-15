@@ -4094,6 +4094,7 @@
     "redesign.routines.agentRoutinesHint",
     "redesign.routines.askInChatPrompt",
     "redesign.routines.at",
+    "redesign.routines.awaitingRefresh",
     "redesign.routines.banner.agentNotRunning",
     "redesign.routines.banner.details",
     "redesign.routines.banner.failed.date",

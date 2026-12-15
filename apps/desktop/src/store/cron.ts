@@ -33,6 +33,14 @@ export const $cronJobsFailedScope = atom('')
 // list, a cache reset or a different scope clears it.
 export const $cronJobsLoadFailure = atom<null | { error: unknown; scope: string }>(null)
 
+const NO_AWAITING: ReadonlySet<string> = new Set()
+
+/** Rows changed from a change the backend confirmed while the re-read that should show it failed,
+ *  keyed by `cronJobRowKey`. Any published list (or a cache reset) replaces them with server truth. */
+export const $cronJobsAwaitingRefresh = atom<ReadonlySet<string>>(NO_AWAITING)
+
+export const cronJobRowKey = (job: Pick<CronJob, 'id' | 'profile'>) => `${job.profile ?? ''}\u0000${job.id}`
+
 const CRON_AUTH_ERROR_RE =
   /(?:^|\b(?:HTTP|status|Error:)\s*)(401|403)(?::|\s|$)|\bUnauthorized\b|\bsession_expired\b|\bno_cookie\b|\binvalid_or_expired_session\b/i
 
@@ -127,6 +135,7 @@ export function commitCronJobsRequest(request: CronJobsRequest, jobs: CronJob[])
   $cronJobsFailedScope.set('')
   $cronJobsLoadFailure.set(null)
   $cronJobsSnapshotScope.set(request.scope)
+  $cronJobsAwaitingRefresh.set(NO_AWAITING)
   $cronJobs.set(jobs)
 
   return true
@@ -149,7 +158,47 @@ export const setCronJobs = (jobs: CronJob[]) => {
   $cronJobsFailedScope.set('')
   $cronJobsLoadFailure.set(null)
   $cronJobsSnapshotScope.set('')
+  $cronJobsAwaitingRefresh.set(NO_AWAITING)
   $cronJobs.set(jobs)
+}
+
+/** Fields of a row an acknowledged pause/resume may set; everything else waits for the list. */
+export type AcknowledgedCronFields = Pick<CronJob, 'enabled' | 'next_run_at' | 'state'>
+
+// The parts of a row a newer list would change: a row that moved since the user acted is not
+// overwritten by an older acknowledgement.
+const rowRevision = (job: CronJob) => [job.enabled, job.state ?? '', job.next_run_at ?? '', job.last_run_at ?? ''].join('\u0000')
+
+/**
+ * Show a backend-confirmed change on its row when the re-read after it failed. Applies only when the
+ * list on screen is still the one the change was made from (same connection + profile scope, no
+ * newer action or switch since), the row is the same job of the same agent, and the row has not
+ * moved since the user acted. The row is tagged in `$cronJobsAwaitingRefresh` until a list lands.
+ */
+export function applyAcknowledgedCronJob(
+  token: CronJobsScopeToken,
+  acted: CronJob,
+  fields: Partial<AcknowledgedCronFields>
+): boolean {
+  if (!isCronJobsScopeCurrent(token) || $cronJobsSnapshotScope.get() !== token.scope) {
+    return false
+  }
+
+  const key = cronJobRowKey(acted)
+  const jobs = $cronJobs.get()
+  const index = jobs.findIndex(job => cronJobRowKey(job) === key)
+
+  if (index < 0 || rowRevision(jobs[index]) !== rowRevision(acted)) {
+    return false
+  }
+
+  const next = jobs.slice()
+
+  next[index] = { ...jobs[index], ...fields }
+  $cronJobs.set(next)
+  $cronJobsAwaitingRefresh.set(new Set($cronJobsAwaitingRefresh.get()).add(key))
+
+  return true
 }
 
 // In-place edit so the cron overlay's mutations (create/edit/delete/pause/…)

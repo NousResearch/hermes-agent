@@ -4,6 +4,7 @@ import { cancelCronJobRun, type CronJob, pauseCronJob, resumeCronJob, triggerCro
 import { useI18n } from '@/i18n'
 import { notify, notifyError } from '@/store/notifications'
 
+import { pauseResumeAcknowledgement } from '../cron/cron-actions'
 import { truncateText } from '../cron/job-state'
 import { jobRunInFlight } from '../cron/run-control'
 import { useCronTriggerController } from '../cron/use-cron-trigger-controller'
@@ -95,7 +96,11 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
 
     try {
       const scope = scopeFor(job)
-      const done = await mutate(() => (paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)))
+      const done = await mutate(
+        () => (paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)),
+        undefined,
+        pauseResumeAcknowledgement(job)
+      )
 
       if (done) {
         notify({ kind: 'success', title: paused ? c.resumed : c.paused, message: title(job) })

@@ -10,11 +10,18 @@ vi.mock('@/hermes', () => ({
   triggerCronJob: (...args: unknown[]) => triggerCronJob(...args)
 }))
 
-import { beginCronJobsRequest } from '@/store/cron'
+import type { CronJob } from '@/hermes'
+import { $cronJobs, $cronJobsAwaitingRefresh, beginCronJobsRequest, commitCronJobsRequest } from '@/store/cron'
 
 import { deferred } from '../../test/deferred'
 
-import { mutateAndRefreshCronJobs, refreshCronJobs, triggerAndRefreshCronJobs } from './cron-actions'
+import {
+  cronRequestScope,
+  mutateAndRefreshCronJobs,
+  pauseResumeAcknowledgement,
+  refreshCronJobs,
+  triggerAndRefreshCronJobs
+} from './cron-actions'
 
 describe('triggerAndRefreshCronJobs', () => {
   beforeEach(() => {
@@ -179,5 +186,75 @@ describe('mutateAndRefreshCronJobs', () => {
       stale: false,
       value: 'created'
     })
+  })
+})
+
+describe('a confirmed pause whose re-read fails', () => {
+  const brief = (profile: string): CronJob => ({
+    enabled: true,
+    id: 'brief',
+    next_run_at: '2026-12-15T09:00:00Z',
+    profile,
+    state: 'scheduled'
+  })
+
+  const paused = { enabled: false, id: 'brief', next_run_at: null, state: 'paused' }
+
+  function showList(connection: null | string, profile: string, jobs: CronJob[]) {
+    getApiRequestConnection.mockReturnValue(connection)
+    commitCronJobsRequest(beginCronJobsRequest(cronRequestScope(profile)), jobs)
+  }
+
+  beforeEach(() => {
+    getApiRequestConnection.mockReset()
+    getCronJobs.mockReset()
+    getCronJobs.mockRejectedValue(new Error('offline'))
+  })
+
+  it('keeps the row paused and marks it as waiting for a refresh', async () => {
+    const work = brief('work')
+    const home = brief('home')
+    showList(null, 'all', [work, home])
+
+    const result = await mutateAndRefreshCronJobs('all', async () => paused, undefined, pauseResumeAcknowledgement(work))
+
+    expect(result.refreshError).toBeInstanceOf(Error)
+    expect($cronJobs.get()).toEqual([{ ...work, enabled: false, next_run_at: null, state: 'paused' }, home])
+    expect([...$cronJobsAwaitingRefresh.get()]).toEqual(['work\u0000brief'])
+
+    getCronJobs.mockResolvedValue([{ ...work, enabled: false, state: 'paused' }, home])
+    await refreshCronJobs('all')
+    expect($cronJobsAwaitingRefresh.get().size).toBe(0)
+  })
+
+  it('never changes the same-named row of the gateway switched to during the request', async () => {
+    const onA = brief('work')
+    showList('gateway-a', 'all', [onA])
+    const pause = deferred<typeof paused>()
+
+    const result = mutateAndRefreshCronJobs('all', () => pause.promise, undefined, pauseResumeAcknowledgement(onA))
+
+    const onB = brief('work')
+    showList('gateway-b', 'all', [onB])
+    pause.resolve(paused)
+
+    await expect(result).resolves.toMatchObject({ stale: true })
+    expect($cronJobs.get()).toEqual([onB])
+    expect($cronJobsAwaitingRefresh.get().size).toBe(0)
+  })
+
+  it('does not undo a newer list that already moved the row', async () => {
+    const acted = brief('work')
+    showList(null, 'all', [acted])
+    const moved = { ...acted, last_run_at: '2026-12-14T10:00:00Z' }
+    const pause = deferred<typeof paused>()
+
+    const result = mutateAndRefreshCronJobs('all', () => pause.promise, undefined, pauseResumeAcknowledgement(acted))
+
+    showList(null, 'all', [moved])
+    pause.resolve(paused)
+    await result
+
+    expect($cronJobs.get()).toEqual([moved])
   })
 })

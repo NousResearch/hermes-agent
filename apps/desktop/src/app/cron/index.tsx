@@ -75,7 +75,13 @@ import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
 import { BlueprintSlotControl, blueprintSlotHelp, cleanBlueprintFieldError, initialBlueprintValues } from './blueprints'
 import { CatchUpField } from './catch-up-field'
-import { cronRequestScope, mutateAndRefreshCronJobs, refreshCronJobs, triggerAndRefreshCronJobs } from './cron-actions'
+import {
+  cronRequestScope,
+  mutateAndRefreshCronJobs,
+  pauseResumeAcknowledgement,
+  refreshCronJobs,
+  triggerAndRefreshCronJobs
+} from './cron-actions'
 import {
   cronEditorUpdates,
   cronModelChoiceValue,
@@ -468,8 +474,11 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
     try {
       const isPaused = jobState(job) === 'paused'
 
-      const { refreshError, stale } = await mutateAndRefreshCronJobs(profile, () =>
-        isPaused ? resumeCronJob(job.id) : pauseCronJob(job.id)
+      const { refreshError, stale } = await mutateAndRefreshCronJobs(
+        profile,
+        () => (isPaused ? resumeCronJob(job.id) : pauseCronJob(job.id)),
+        undefined,
+        pauseResumeAcknowledgement(job)
       )
 
       if (stale) {

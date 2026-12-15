@@ -26,6 +26,8 @@ export interface RoutinesCopy {
     finished: string
   }
   notRunYet: string
+  /** A pause/resume the backend confirmed, shown before the list could be re-read. */
+  awaitingRefresh: string
   runningNow: string
   noMatchesDescription: string
   emptyDescription: string
@@ -174,6 +176,7 @@ const en: RoutinesCopy = {
     finished: 'Finished'
   },
   notRunYet: 'Not run yet',
+  awaitingRefresh: 'Confirmed · list not refreshed yet',
   runningNow: 'Running now',
   noMatchesDescription: 'No routine matches this search.',
   emptyDescription: 'Let an agent do something on its own at the times you choose, and send you the results.',
@@ -323,6 +326,7 @@ const fr: RoutinesCopy = {
     finished: 'Terminée'
   },
   notRunYet: 'Pas encore exécutée',
+  awaitingRefresh: 'Confirmé · liste pas encore actualisée',
   runningNow: 'En cours',
   noMatchesDescription: 'Aucune routine ne correspond à cette recherche ou à ce filtre.',
   emptyDescription: 'Laissez un agent agir seul aux moments choisis et vous envoyer les résultats.',
@@ -472,6 +476,7 @@ const de: RoutinesCopy = {
     finished: 'Beendet'
   },
   notRunYet: 'Noch nicht gelaufen',
+  awaitingRefresh: 'Bestätigt · Liste noch nicht aktualisiert',
   runningNow: 'Läuft gerade',
   noMatchesDescription: 'Keine Routine passt zu dieser Suche oder diesem Filter.',
   emptyDescription: 'Lass einen Agenten zu festen Zeiten selbst etwas erledigen und dir die Ergebnisse schicken.',
@@ -621,6 +626,7 @@ const es: RoutinesCopy = {
     finished: 'Terminada'
   },
   notRunYet: 'Aún no se ha ejecutado',
+  awaitingRefresh: 'Confirmado · lista aún sin actualizar',
   runningNow: 'Ejecutándose ahora',
   noMatchesDescription: 'Ninguna rutina coincide con esta búsqueda o filtro.',
   emptyDescription: 'Deja que un agente haga algo por su cuenta a las horas que elijas y te envíe los resultados.',
@@ -770,6 +776,7 @@ const ja: RoutinesCopy = {
     finished: '終了'
   },
   notRunYet: 'まだ実行されていません',
+  awaitingRefresh: '確認済み · 一覧は未更新',
   runningNow: '実行中',
   noMatchesDescription: 'この検索・フィルターに一致するルーティンはありません。',
   emptyDescription: '決めた時刻にエージェントが自動で作業し、結果を届けます。',
@@ -919,6 +926,7 @@ const zh: RoutinesCopy = {
     finished: '已结束'
   },
   notRunYet: '尚未运行',
+  awaitingRefresh: '已确认 · 列表尚未刷新',
   runningNow: '正在运行',
   noMatchesDescription: '没有例行任务符合当前搜索或筛选条件。',
   emptyDescription: '让智能体在你选定的时间自动完成工作，并把结果发给你。',
@@ -1068,6 +1076,7 @@ const zhHant: RoutinesCopy = {
     finished: '已結束'
   },
   notRunYet: '尚未執行',
+  awaitingRefresh: '已確認 · 清單尚未重新整理',
   runningNow: '正在執行',
   noMatchesDescription: '沒有例行任務符合目前的搜尋或篩選條件。',
   emptyDescription: '讓智慧體在你選定的時間自動完成工作，並把結果傳給你。',
@@ -1233,6 +1242,7 @@ const ru: RoutinesCopy = {
     finished: 'Завершена'
   },
   notRunYet: 'Ещё не запускалась',
+  awaitingRefresh: 'Подтверждено · список ещё не обновлён',
   runningNow: 'Выполняется сейчас',
   noMatchesDescription: 'Ни одна регулярная задача не подходит под этот поиск или фильтр.',
   emptyDescription: 'Пусть агент сам выполняет работу в выбранное время и присылает вам результаты.',
@@ -1383,6 +1393,7 @@ const ar: RoutinesCopy = {
     finished: 'منتهية'
   },
   notRunYet: 'لم تُشغَّل بعد',
+  awaitingRefresh: 'تم التأكيد · لم تُحدَّث القائمة بعد',
   runningNow: 'قيد التشغيل الآن',
   noMatchesDescription: 'لا توجد مهمة روتينية تطابق هذا البحث أو عامل التصفية.',
   emptyDescription: 'دع وكيلًا ينجز عملًا بنفسه في الأوقات التي تختارها ويرسل إليك النتائج.',

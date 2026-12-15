@@ -1,6 +1,8 @@
 import { type CronJob, getApiRequestConnection, getCronJobs, triggerCronJob } from '@/hermes'
 import { $desktopBoot } from '@/store/boot'
 import {
+  type AcknowledgedCronFields,
+  applyAcknowledgedCronJob,
   beginCronJobsAction,
   beginCronJobsRequest,
   commitCronJobsRequest,
@@ -61,10 +63,29 @@ export async function recoverCronAuth(): Promise<boolean> {
   return !$desktopBoot.get().error
 }
 
+/** A pause/resume answer: the row's own new enabled state, from the backend. */
+export function pauseResumeAcknowledgement(job: CronJob): CronAcknowledgement<CronJob> {
+  return {
+    fields: answer => ({
+      enabled: answer.enabled,
+      next_run_at: answer.next_run_at ?? null,
+      state: answer.state ?? null
+    }),
+    job
+  }
+}
+
+/** The row a change was made to, as the list showed it, and what the backend's answer confirms. */
+export interface CronAcknowledgement<T> {
+  job: CronJob
+  fields: (value: T) => Partial<AcknowledgedCronFields>
+}
+
 export async function mutateAndRefreshCronJobs<T>(
   profile: string,
   mutate: (isCurrent: () => boolean) => Promise<T>,
-  ownsAction: () => boolean = () => true
+  ownsAction: () => boolean = () => true,
+  acknowledgement?: CronAcknowledgement<T>
 ): Promise<CronMutationRefreshResult<T>> {
   const scopeToken = beginCronJobsAction(cronRequestScope(profile))
   // Multi-step writes must check the same generation before dispatch, not just after completion.
@@ -96,6 +117,12 @@ export async function mutateAndRefreshCronJobs<T>(
   // callers can settle dialogs/toasts without publishing the older snapshot.
   if (refreshed.stale) {
     return { jobs: null, refreshError: null, stale: false, value }
+  }
+
+  // The change happened even though the list could not be re-read: show what the backend
+  // confirmed on that row (only if this list and row are still the ones acted on).
+  if (refreshed.refreshError && acknowledgement) {
+    applyAcknowledgedCronJob(scopeToken, acknowledgement.job, acknowledgement.fields(value))
   }
 
   return { ...refreshed, value }

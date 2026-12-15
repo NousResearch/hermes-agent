@@ -165,6 +165,13 @@
   line-height: 1.4;
 }
 /* The agent a routine belongs to (1081:29517): quiet uppercase mono, no box border. */
+.routines-awaiting-refresh {
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-micro-size);
+  white-space: nowrap;
+}
+
 .routines-agent-tag {
   display: inline-block;
   max-width: 10rem;

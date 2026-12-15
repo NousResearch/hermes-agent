@@ -9,7 +9,7 @@ import { useChatItems } from '@/app/chat/items/use-chat-items'
 import { OverviewAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { useSimplifiedAgents } from '@/app/chat/sidebar/use-simplified-agents'
 import { useChatOwner } from '@/app/chat/use-chat-owner'
-import { mutateAndRefreshCronJobs, refreshCronJobs } from '@/app/cron/cron-actions'
+import { mutateAndRefreshCronJobs, pauseResumeAcknowledgement, refreshCronJobs } from '@/app/cron/cron-actions'
 import { CRON_ROUTE } from '@/app/routes'
 import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
@@ -291,8 +291,11 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
     mark(key, true)
 
     try {
-      await mutateAndRefreshCronJobs(listProfile, () =>
-        paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)
+      await mutateAndRefreshCronJobs(
+        listProfile,
+        () => (paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)),
+        undefined,
+        pauseResumeAcknowledgement(job)
       )
     } catch (error) {
       notifyError(error, t.cron.failedUpdate)

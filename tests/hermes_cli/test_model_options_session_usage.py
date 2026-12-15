@@ -592,3 +592,52 @@ def test_declared_mirror_requires_current_env_source(calls, numbered_grant, fiel
     assert not row(B, MIRROR)
     join()
     assert not calls
+
+
+@pytest.mark.parametrize("shape", ["providers", "custom_providers", "camel", "managed"])
+@pytest.mark.parametrize("template", ["${MIRROR_SECRET}", "${env:MIRROR_SECRET}", "prefix-${MIRROR_SECRET}"])
+def test_mirror_revalidates_interpolated_credentials(calls, numbered_grant, monkeypatch, shape, template):
+    from hermes_cli.config import reload_env
+
+    home, _, path = numbered_grant
+    prefix = "prefix-" if template.startswith("prefix-") else ""
+    entry = {"name": "acme", "api": MIRROR, "apiKey" if shape == "camel" else "api_key": template}
+    config = {"providers": {"acme": entry}}
+    if shape == "custom_providers":
+        config = {"custom_providers": [entry]}
+    if shape == "managed":
+        managed = home / "managed"
+        managed.mkdir()
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+        (managed / "config.yaml").write_text(json.dumps({"providers": {"acme": {"api_key": template}}}))
+        entry["api_key"] = B  # a shadowed literal must not authorize the expanded value
+    (home / "config.yaml").write_text(json.dumps(config))
+    path.write_text(f"MIRROR_SECRET={B}\n")
+    reload_env()
+    row(prefix + B, MIRROR)
+    join()
+    assert row(prefix + B, MIRROR)["windows"][0]["used_percent"] == pytest.approx(55)
+    calls.clear()
+    path.write_text("")
+    reload_env()
+    assert not row(prefix + B, MIRROR)
+    join()
+    assert not calls
+
+
+@pytest.mark.parametrize("literal", [False, True])
+def test_mirror_keeps_shell_or_literal_despite_revoked_fallback(calls, numbered_grant, monkeypatch, literal):
+    from hermes_cli.config import reload_env
+
+    home, name, path = numbered_grant
+    monkeypatch.setenv("MIRROR_SHELL", B)
+    entry = {"base_url": MIRROR, "api_key": B if literal else "${env:MIRROR_SHELL}", "key_env": name}
+    (home / "config.yaml").write_text(json.dumps({"providers": {"acme": entry}}))
+    path.write_text(f"{name}={B}\n")
+    reload_env()
+    path.write_text("")
+    reload_env()
+    row(B, MIRROR)
+    join()
+    assert row(B, MIRROR)["windows"][0]["used_percent"] == pytest.approx(55)
+    assert [key for _, key, _ in calls] == [B, B]

@@ -73,7 +73,7 @@ def _declared_mirror(provider: str, url: str) -> str | None:
     from hermes_cli.config_store import ConfigStore
     from hermes_cli.runtime_provider_custom import declared_endpoint_key
 
-    config = ConfigStore.active().read(readonly=True, backup=False)
+    config = ConfigStore.active().read(on_error="raise", readonly=True, backup=False)
     return declared_endpoint_key(provider, url, config)
 
 

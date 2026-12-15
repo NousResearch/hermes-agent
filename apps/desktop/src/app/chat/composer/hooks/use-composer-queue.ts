@@ -40,6 +40,8 @@ import { replaceQueuedPrompt } from '../discard-lost-prompt'
 import { useComposerScope } from '../scope'
 import type { ChatBarProps } from '../types'
 
+import { refuseLibraryChipsInQueue } from './library-chip-queue'
+
 /** Freeze terminal chips for queue persistence. Persists the chip/display
  *  form; fenced selection CONTENTS stay in the runtime map. Returns null when
  *  a chip has no selection payload (caller should abort without mutating the queue). */
@@ -257,6 +259,11 @@ export function useComposerQueue({
       return index >= 0 // at the oldest: swallow; missing entry: let it fall through
     }
 
+    // A Library chip cannot be saved into a queued row: the edit stays open, chip and all.
+    if (refuseLibraryChipsInQueue(attachments)) {
+      return true
+    }
+
     const frozen = draftRef.current.trim()
       ? freezeQueuedDraftText(draftRef.current, t.composer)
       : { text: draftRef.current }
@@ -311,6 +318,11 @@ export function useComposerQueue({
           message: slashWithAttachmentsRefusal(text, t.desktop)
         })
 
+        return false
+      }
+
+      // Nor a Library chip: the row would send past the revision check. The edit stays open.
+      if (refuseLibraryChipsInQueue(next)) {
         return false
       }
 
@@ -443,6 +455,12 @@ export function useComposerQueue({
         message: slashWithAttachmentsRefusal(text, t.desktop)
       })
 
+      return false
+    }
+
+    // A Library chip is rechecked right before its send; a queued row (local or the owner's)
+    // goes later, past that check. Refused before anything is queued: the draft stays as typed.
+    if (refuseLibraryChipsInQueue(attachments)) {
       return false
     }
 

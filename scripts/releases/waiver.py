@@ -102,8 +102,11 @@ COMPLETE = "Stable release is green"
 # A release run lists ~300-700 jobs. GitHub answered 100-job pages of one such run with
 # HTTP 502 on every read while 50-job pages of the same listing came back whole.
 JOBS_PAGE_SIZE = 50
+# A red job whose first failed step is a setup step (failure_report.conclusions): it never
+# reached its own work, so a test leg read this way never ran its tests and is no auto-waivable red.
+SETUP_FAILED = "setup_failure"
 # A timed-out job ends `cancelled`; a reusable-workflow caller reports either result.
-FAILED = frozenset({"failure", "timed_out", "cancelled"})
+FAILED = frozenset({"failure", "timed_out", "cancelled", SETUP_FAILED})
 _PASSED = frozenset({"success", "skipped", "neutral"})
 _REF = re.compile(r"waived-(?P<attempt>rc\.[1-9][0-9]*-v[^/]+)-(?P<index>[1-9][0-9]*)")
 _KEYS = {"schema", "version", "attempt", "attemptRef", "runId", "runAttempt", "jobs", "reason", "waivedBy"}
@@ -241,15 +244,20 @@ def auto_waive(jobs: dict[str, str | None]) -> tuple[dict[str, Auto], dict[str, 
 
     A planner, setup or matrix job another job needs, a job the workflow graph cannot place, or
     a red with no listed failed job keeps its caller blocking (``excuse``): those mean the tests
-    never ran, not that one failed. So does a platform whose every update leg failed (``emptied``).
+    never ran, not that one failed. So does a leg that failed in its own setup (``SETUP_FAILED``),
+    and a platform whose every update leg failed (``emptied``). A person can still waive such a
+    leg by name (``release.py waive``).
     """
     excused, blocking = {}, {}
-    reds = _reds(jobs)
+    reds, listing = _reds(jobs), frozenset(jobs)
     for caller, shape in WAIVABLE.items():
         if not any(result in FAILED and workflow_jobs.owns(caller, name) for name, result in reds.items()):
             continue
+        unrun = sorted(name for name, result in reds.items()
+                       if result == SETUP_FAILED and leg_of(name, listing) == caller)
         legs = failed_legs(caller, jobs)
-        reason = excuse(caller, jobs, set(legs), coverage=False)
+        reason = (f"a setup step failed, so these legs never ran their tests: {'; '.join(unrun)}" if unrun
+                  else excuse(caller, jobs, set(legs), coverage=False))
         gone = emptied(caller, jobs) if reason is None else ()
         if gone:
             reason = f"every {', '.join(gone)} leg failed, so no {', '.join(gone)} update path passed; " + (

@@ -66,6 +66,10 @@ def _seed_home(home):
         store.sessions.end("chat-a", "compression")
         seed_session(store, session_id="chat-b", source="desktop", parent_session_id="chat-a")
         seed_messages(store, "chat-b", dict(role="assistant", content="", tool_calls=[_call("connectors__gmail__get_thread")]))
+        # A /branch off the compressed segment is a conversation of its own, not part of that chain.
+        seed_session(store, session_id="chat-fork", source="desktop", parent_session_id="chat-a",
+                     model_config={"_branched_from": "chat-a"})
+        seed_messages(store, "chat-fork", dict(role="assistant", content="", tool_calls=[_call("connectors__gmail__get_thread")]))
     finally:
         store.close()
     plugin = home / "plugins" / "recall-notes"
@@ -91,9 +95,9 @@ def test_retention_lists_what_the_agent_keeps_after_a_disconnect():
     _seed_home(get_hermes_home())
     reply = _rpc("connectors.retention", connector="gmail")
     assert reply["result"] == {
-        # direct + bridged + the compressed chat once; the look-alike app, a user message quoting the
-        # prefix and a schema lookup do not count.
-        "conversations": 3,
+        # direct + bridged + the compressed chat once + its branch; the look-alike app, a user message
+        # quoting the prefix and a schema lookup do not count.
+        "conversations": 4,
         "memory_provider": "honcho",
         # A plugin whose only hook sees no conversation content is not listed; an API-hook observer is.
         "plugins": ["recall-notes", "request-log"],

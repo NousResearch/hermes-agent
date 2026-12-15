@@ -86,8 +86,14 @@ def _conversations(connector: str) -> Optional[int]:
         sessions = {str(row["session_id"])
                     for row in store.usage_analytics.tool_call_payloads_containing(fragment=prefix)
                     if any(name.startswith(prefix) for name in _called_names(str(row["tool_calls"])))}
-        # A compressed chat continues under new session ids; count it once, by its lineage root.
-        return len({(store.lineage.lineage(sid) or (sid,))[0] for sid in sessions})
+        # A compressed chat continues under new session ids; count it once, by its lineage root. Every id one
+        # walk returns shares that walk's root, so each chain is walked once, not once per matching segment.
+        roots: dict[str, str] = {}
+        for sid in sessions:
+            if sid not in roots:
+                chain = store.lineage.lineage(sid) or (sid,)
+                roots.update(dict.fromkeys(map(str, chain), str(chain[0])))
+        return len({roots[sid] for sid in sessions})
 
 
 def _memory_provider() -> Optional[str]:

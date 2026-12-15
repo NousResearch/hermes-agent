@@ -176,7 +176,8 @@ def continue_without_memory(agent: Any, prompt: str, system_message: Any, conver
 
     logger.info("Memory turned off for session %s; rebuilding its prompt without MEMORY.md/GOALS.md "
                 "(one-time prefix-cache break).", agent.session_id)
-    restore_plugin_prompt_sections(agent, prompt)
+    if not hasattr(agent, "_plugin_system_prompt_sections_snapshot"):  # a warm agent keeps its own frozen bytes
+        restore_plugin_prompt_sections(agent, prompt)
     agent._cached_system_prompt = agent._build_system_prompt(system_message)
     record_cache_break(agent, "system_prompt_rebuild")
     stage_surface_switch_note(agent, agent._cached_system_prompt, conversation_history)

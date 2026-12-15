@@ -849,7 +849,12 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         # NULL/empty rows never reach this probe: they already rebuild below.
         if _stored_prompt_shows_opted_out_memory(agent, stored_prompt):
             # Resumed after memory was turned off: a continuation rebuild (no on_session_start).
+            # Read first: records the epoch this prompt satisfies, or the refresh still owed.
+            refresh_epoch = stored_prompt_refresh_epoch(agent, session_row)
             _restore_pinned_tools(agent, session_row)
+            if refresh_epoch:  # an operator refresh is pending too: it rebuilds from current sources
+                rebuild_for_refresh(agent, system_message, conversation_history, refresh_epoch)
+                return
             continue_without_memory(agent, stored_prompt, system_message, conversation_history)
             _persist_system_prompt(agent, "Session DB tools pin failed after memory opt-out (session=%s): %s.",
                                    persist_tools=True)

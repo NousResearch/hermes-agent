@@ -244,3 +244,42 @@ def test_pending_names_each_matched_goal_once(tmp_path, monkeypatch):
     listing = handle_pending_subcommand(wa.MEMORY, ["pending"], memory_store=_session())
     assert listing.count("Launch the bakery site by June") == 1 and "patchs" not in listing
     assert '"June" -> "July"' in listing  # matched entry, span and replacement all shown
+
+
+def test_frozen_plugin_block_restores_past_the_profile_line_only():
+    from agent.system_prompt import _restore_plugin_prompt_sections
+    from hermes_cli.plugins_dispatch import RenderedPluginSystemPromptSection, format_system_prompt_sections
+    block = format_system_prompt_sections([RenderedPluginSystemPromptSection(
+        id="countplug", content="PLUGSECTION v1", position="after_memory", plugin="countplug")])
+    profile = "Active Hermes profile: work. This session reads and writes /h/profiles/work/."
+    prompt = f"Identity\n\n{block}\n\n{profile}\n\nConversation started: Monday"
+    restored = _restore_plugin_prompt_sections(prompt, profile)
+    assert [s.content for s in restored] == ["PLUGSECTION v1"]  # exact frozen bytes, no re-render
+    assert _restore_plugin_prompt_sections(prompt, "Active Hermes profile: other.") == ()  # not this agent's
+    spoof = f"Identity\n\n{block}\n\nUSER TEXT\n\nConversation started: Monday"
+    assert _restore_plugin_prompt_sections(spoof, profile) == ()  # anything else between: rejected
+
+
+def test_resume_after_opt_out_keeps_refresh_bookkeeping(tmp_path, monkeypatch):
+    from agent import conversation_loop as cl
+    from agent.prompt_refresh import SESSION_EPOCH_KEY
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    calls = []
+    monkeypatch.setattr(cl, "_restore_pinned_tools", lambda agent, row: [])
+    monkeypatch.setattr(cl, "continue_without_memory", lambda *a: calls.append("continue"))
+    monkeypatch.setattr(cl, "rebuild_for_refresh", lambda a, m, h, epoch: calls.append(("refresh", epoch)))
+    monkeypatch.setattr(cl, "_persist_system_prompt", lambda *a, **k: None)
+    monkeypatch.setattr(cl, "_stored_prompt_matches_runtime", lambda agent, p: True)
+    stored = f"Identity\n\n{MEMORY_BLOCK_HEADERS['memory']}\nMEMO_S"
+    for requested, applied, want in ((3, 3, ["continue"]), (5, 3, [("refresh", 5)])):
+        calls.clear()
+        monkeypatch.setattr("agent.prompt_refresh.requested_epoch", lambda agent, e=requested: e)
+        row = {"system_prompt": stored, "model_config": json.dumps({SESSION_EPOCH_KEY: applied})}
+        db = SimpleNamespace(get_session=lambda sid, r=row: r)
+        agent = SimpleNamespace(_memory_store=None, _memory_enabled=False, session_id="s", _session_db=db,
+                                _prompt_refresh_epoch=None)
+        monkeypatch.setattr("agent.agent_init_session.agent_interface", lambda a: None)
+        cl._restore_or_build_system_prompt(agent, None, [{"role": "user", "content": "hi"}])
+        assert calls == want
+        if want == ["continue"]:
+            assert agent._prompt_refresh_epoch == 3  # a later refresh-prompts request still fires

@@ -12,7 +12,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import hermes_yaml as yaml
@@ -2308,19 +2308,21 @@ def estimate_tokens_rough(text: str) -> int:
 
 
 def estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_stale_thinking: bool = True) -> int:
-    """Rough token estimate for a message list (pre-flight only). Images cost the per-image price
-    learned from provider usage (``agent.image_token_cost``; flat default before calibration)
-    rather than their base64 length. ``charge_stale_thinking=False`` mirrors the tail-budget
-    walk (``context_compressor._estimate_msg_budget_tokens``): on non-echo routes stale reasoning
-    rides the wire only for the NEWEST assistant turn, so excluding it keeps the compaction TRIGGER
-    in the same size class as the walk — otherwise reasoning-heavy sessions fire preflight forever."""
+    """Preflight estimate. Match the compaction tail budget on non-echo routes by setting
+    ``charge_stale_thinking=False``: only the newest assistant reasoning reaches the wire,
+    so charging older turns can trigger compaction forever."""
+    if not charge_stale_thinking:
+        messages = _strip_stale_thinking_for_estimate(messages)
+    return sum(iter_message_token_estimates(messages))
+
+
+def iter_message_token_estimates(messages: list[dict[str, Any]]) -> Iterator[int]:
+    """Price the rows together so MoA can reuse the same weights when trimming a request."""
     from agent.image_token_cost import current_image_token_cost
 
     image_cost = current_image_token_cost()
-    if not charge_stale_thinking:
-        messages = _strip_stale_thinking_for_estimate(messages)
     unpriced = unpriced_replay_fields() if messages else frozenset()
-    return sum(_estimate_message_tokens_cached(msg, image_cost, unpriced) for msg in messages)
+    return (_estimate_message_tokens_cached(msg, image_cost, unpriced) for msg in messages)
 
 
 def estimate_native_anthropic_messages_tokens_rough(messages: list[dict[str, Any]]) -> int:

@@ -95,19 +95,26 @@ export async function getCronUsage(days: number, scope: CronOwnerScope, jobId?: 
 
 export interface CronForecastRequest {
   schedule: string
-  /** The run limit; with `completed`, the runs it leaves cap the count. */
+  /** The run limit; with `completed`, the runs it leaves cap the count. With `jobId`, omit it to let
+   *  the backend derive the limit the save would store; `0` is an explicit "no limit". */
   repeat?: null | number
   completed?: number
   timezone?: null | string
+  /** A saved routine: the forecast starts from its pinned zone, stored next fire and run count. */
+  jobId?: null | string
 }
 
 /** How many checks a schedule would make over the next day, read by the scheduler itself. */
 export function getCronForecast(request: CronForecastRequest, scope?: CronOwnerScope): Promise<CronForecast> {
   const params = new URLSearchParams({ schedule: request.schedule })
 
-  if (request.repeat) {
+  if (request.repeat !== undefined && request.repeat !== null) {
     params.set('repeat', String(request.repeat))
     params.set('completed', String(request.completed ?? 0))
+  }
+
+  if (request.jobId) {
+    params.set('job_id', request.jobId)
   }
 
   if (request.timezone) {

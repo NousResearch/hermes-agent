@@ -11,6 +11,7 @@ import { openRoutineChat } from './routine-chat'
 import { type CheckProjection, formatCount, formatUsd, projectChecks, routineCheckKind } from './routine-cost'
 import { type RoutineCostCopy, useRoutineCostCopy } from './routine-cost-copy'
 import type { RoutineDraft } from './routine-draft'
+import { runLimit } from './routine-model'
 import { composeSchedule } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
 
@@ -37,6 +38,17 @@ function limitOf(draft: RoutineDraft): null | number {
   return Number.isFinite(value) && value > 0 ? value : null
 }
 
+/** The run limit the forecast is sent. A saved routine whose limit is untouched sends none, so the
+ *  backend derives the limit its save would store (a one-shot moved to a recurring schedule loses its
+ *  single run); an edited one is sent as typed, and a cleared one as an explicit `0` (no limit). */
+function forecastLimit(draft: RoutineDraft, job: CronJob | null): null | number | undefined {
+  if (!job) {
+    return limitOf(draft)
+  }
+
+  return draft.runLimit === String(runLimit(job) ?? '') ? undefined : (limitOf(draft) ?? 0)
+}
+
 interface RoutineCostPreviewProps {
   draft: RoutineDraft
   job: CronJob | null
@@ -51,14 +63,23 @@ export function RoutineCostPreview({ draft, job, source }: RoutineCostPreviewPro
   const { locale } = useI18n()
   const scope = job ? source.scopeFor(job) : source.createScope(draft.profile)
   const schedule = useSettled(draft.pick ? composeSchedule(draft.pick) : '')
-  const repeat = limitOf(draft)
+  const repeat = forecastLimit(draft, job)
   const completed = job?.repeat?.completed ?? 0
   const kind = routineCheckKind(job)
 
   const forecast = useQuery({
     enabled: Boolean(schedule),
-    queryFn: () => getCronForecast({ completed, repeat, schedule }, scope),
-    queryKey: ['routine-forecast', source.connectionId ?? '', scope.profile ?? '', schedule, repeat, completed],
+    queryFn: () => getCronForecast({ completed, jobId: job?.id, repeat, schedule }, scope),
+    queryKey: [
+      'routine-forecast',
+      source.connectionId ?? '',
+      scope.profile ?? '',
+      job?.id ?? '',
+      job?.next_run_at ?? '',
+      schedule,
+      repeat ?? 'saved',
+      completed
+    ],
     retry: false,
     staleTime: 60_000
   })

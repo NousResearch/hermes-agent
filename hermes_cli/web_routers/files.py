@@ -1381,7 +1381,8 @@ async def _guard_host_write(
 ) -> None:
     """Refuse (403) a host write the spot editor would refuse: sensitive files, the agent's write
     denylist, and a locked managed-files root. *target* is already resolved; *requested* is the path
-    as the client named it."""
+    as the client named it. Keep it in step with fs_write_text's inline checks: that body is pinned in
+    .github/codeql/trusted-functions.json, so it is not routed through this helper."""
     # A relative path resolved against the session's cwd (else the process's), so walk its chain from there.
     cwd = (session or {}).get("cwd") or "" if session_id is not None else os.getcwd()
     await asyncio.to_thread(_refuse_sensitive_write, target, requested, Path(cwd))
@@ -1446,7 +1447,18 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     target = await _fs_download_path(
         payload.path, profile, payload.session_id, session=session, decode_fallback=False, own_sandbox_only=True,
     )
-    await _guard_host_write(target, payload.path, session, payload.session_id, profile)
+    # A relative path resolved against the session's cwd (else the process's), so walk its chain from there.
+    cwd = (session or {}).get("cwd") or "" if payload.session_id is not None else os.getcwd()
+    await asyncio.to_thread(_refuse_sensitive_write, target, payload.path, Path(cwd))
+    # The agent's own write denylist (SSH keys, cloud credential dirs, the runtime's venv) applies here too,
+    # under the requested profile's scope so its own state.db / sessions/ count as protected. A save has
+    # no approval channel, so a path the file tools gate on approval (~/.ssh/config) fails closed.
+    with _config_profile_scope(profile):
+        denied = get_write_denied_error(str(target)) or is_write_approval_required(str(target))
+    if denied:
+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    if not await asyncio.to_thread(_is_host_file, str(target), profile):
+        await asyncio.to_thread(_hosted_fs_read_guard, target)
     if len(text.encode("utf-8")) > _FS_TEXT_WRITE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="Content too large")
 

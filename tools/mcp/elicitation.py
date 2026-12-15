@@ -888,7 +888,9 @@ def _spells_number(text: str, number: float) -> bool:
     if not spelled.is_finite():
         return False
     if isinstance(number, int):
-        return spelled == number
+        # An integral spelling is compared exactly, so a neighbouring large id stays distinct; one with
+        # a fraction also matches when a server reading it as a float would get the pattern.
+        return spelled == number or (spelled != spelled.to_integral_value() and float(spelled) == number)
     return spelled == Decimal(number) or float(spelled) == number
 
 

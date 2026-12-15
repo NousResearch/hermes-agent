@@ -389,7 +389,10 @@ def test_a_restrictive_rule_compares_large_integer_strings_losslessly(value) -> 
 
 @pytest.mark.parametrize(("pattern", "value", "action"), [
     (0.1, "0.1", "decline"), (0.1, "1e-1", "decline"), (0.1, "0.2", "accept"), (3, "Infinity", "accept"),
-], ids=["float", "float-exponent", "float-near-miss", "non-finite"])
+    (3, "3.00000000000000000001", "decline"), (3, "2.99999999999999999999", "decline"), (0, "1e-400", "decline"),
+    (3, "3.5", "accept"),
+], ids=["float", "float-exponent", "float-near-miss", "non-finite", "int-rounds-up", "int-rounds-down", "zero-underflow",
+        "int-near-miss"])
 def test_a_restrictive_rule_compares_decimal_strings_with_float_patterns(pattern, value, action) -> None:
     handler = _handler([
         {"tool": "share_file", "arguments": {"days": pattern}, "action": "decline"},

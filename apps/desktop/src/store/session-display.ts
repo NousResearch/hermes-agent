@@ -15,7 +15,7 @@ import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { $activeSessionId, $sessions, lineageAliases, onStoredSessionSelected } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
 import { isSessionOwnerRoute, type SessionOwnerScope } from './session-request-router'
-import { $sessionStates, $sessionTiles } from './session-states'
+import { $sessionStates, $sessionTiles, type SessionTile } from './session-states'
 import { clearUnreadOnOpen } from './session-unread-remote'
 
 // An open that never shows its transcript (gateway gone, resume refused) stops waiting after this.
@@ -107,19 +107,16 @@ export function isSessionDisplayed(storedId: string, owner?: DisplayOwner): bool
     return false
   }
 
-  if (!owner) {
-    return true
-  }
+  return !owner || shownAsOwner(bound.owner, onTile ? (tile ?? null) : undefined, owner)
+}
 
-  // The exact route the runtime was bound through wins; a bare profile owner (or none) is shown through
-  // the window's connection.
-  const route = isSessionOwnerRoute(bound.owner) ? bound.owner : onTile ? tile?.ownerRoute : undefined
-
-  const shownAs =
-    route?.profile ??
-    ownerProfile(bound.owner) ??
-    (onTile ? (tile?.ownerProfile ?? null) : $activeGatewayProfile.get())
-
+/** Does a runtime bound as `boundOwner` (on `tile`, or the main pane when undefined) show the session as
+ *  `owner`? The exact route the runtime was bound through wins; a bare profile owner (or none) is shown
+ *  through the window's connection. */
+function shownAsOwner(boundOwner: SessionOwnerScope, tile: null | SessionTile | undefined, owner: DisplayOwner) {
+  const route = isSessionOwnerRoute(boundOwner) ? boundOwner : tile?.ownerRoute
+  const fallback = tile !== undefined ? (tile?.ownerProfile ?? null) : $activeGatewayProfile.get()
+  const shownAs = route?.profile ?? ownerProfile(boundOwner) ?? fallback
   const shownOn = connectionKey(route ? route.connectionId : $activeConnectionId.get())
 
   return (

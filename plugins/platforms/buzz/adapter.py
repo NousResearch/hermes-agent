@@ -495,6 +495,33 @@ def _event_reply_parent_id(event: dict) -> Optional[str]:
     return reply_id or root_id or last_e
 
 
+# Hermes's own status notices, which the gateway sends as ``non_conversational`` (gateway/run.py). The Buzz CLI
+# can't carry that flag on the wire, so a receiver recognizes the texts, as Discord does for older gateways
+# (_DISCORD_NONCONVERSATIONAL_HISTORY_MESSAGE_PATTERNS). 💾 alone covers every locale of the review summary.
+_HERMES_NOTICE_PATTERNS = (
+    re.compile(r"^\s*💾"),
+    re.compile(r"^\s*⚠️?\s*Model fallback:", re.IGNORECASE),
+    re.compile(r"^\s*✅\s*Primary model restored:", re.IGNORECASE),
+    re.compile(r"^\s*⚠️?\s*The model returned only a silence marker\b", re.IGNORECASE),
+    re.compile(r"^\s*⏳\s+Working\s+—\s+\d+\s+min(?:\s|$)", re.IGNORECASE),
+    re.compile(r"^\s*\[Background process\s+\S+\s+(?:finished with exit code|is still running~)[\s\S]*\]\s*$",
+               re.IGNORECASE),
+    re.compile(r"^\s*(?:✅|❌)\s+Hermes update\s+(?:finished|failed|timed out)", re.IGNORECASE),
+    re.compile(r"^\s*♻️?\s+Gateway\s+(?:restarted successfully|online\b)", re.IGNORECASE),
+)
+
+
+def _has_owner_attestation(event: dict) -> bool:
+    """True when the event carries a NIP-OA ``auth`` owner-attestation tag: an agent posting for its owner."""
+    tags = event.get("tags")
+    return isinstance(tags, list) and any(
+        isinstance(tag, (list, tuple)) and len(tag) > 1 and tag[0] == "auth" for tag in tags)
+
+
+def _is_hermes_notice_text(content: str) -> bool:
+    return any(pattern.match(content) for pattern in _HERMES_NOTICE_PATTERNS)
+
+
 def _p_tagged(event: dict, pubkey: str) -> bool:
     """True when the event carries a ``p`` tag equal to *pubkey* (case-insensitive)."""
     tags = event.get("tags")
@@ -538,6 +565,9 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         _rm_cfg = _setting_or("BUZZ_REQUIRE_MENTION", extra, "require_mention", True)
         self.require_mention = str(_rm_cfg).strip().lower() not in ("false", "0", "no", "off")
         self._reply_to_mode: str = _reply_to_mode(config, extra)
+        # Another agent's status notice (💾 review, model fallback, ...) starts no turn; people still see it.
+        _notices_cfg = _setting_or("BUZZ_IGNORE_AGENT_NOTICES", extra, "ignore_agent_notices", True)
+        self._ignore_agent_notices = str(_notices_cfg).strip().lower() not in ("false", "0", "no", "off")
         # Inbound transport: "auto" (WebSocket with poll fallback), "websocket" (required), "poll".
         _transport_raw = _scoped_platform_setting("BUZZ_TRANSPORT", extra, "transport")
         _transport = (_transport_raw or str(extra.get("transport", "auto") or "auto")).strip().lower()
@@ -1461,6 +1491,10 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         # See #75826.
         if pubkey == self._self_pubkey:
             return
+        # Before admission, so a busy session never merges a notice into its live turn either.
+        if self._is_agent_notice(pubkey, event, content):
+            logger.debug("Buzz: ignoring another agent's status notice %s", event_id[:8])
+            return
         # Reclassify a leaked DM before gating so its first un-mentioned message both latches and dispatches.
         self._maybe_latch_dm(channel_id, state, event)
         is_dm = state["chat_type"] == "dm"
@@ -1553,6 +1587,14 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         if self._display_name:
             patterns.append(rf"(?<![\w@])@{re.escape(self._display_name.lower())}" + r"(?=$|[\s,;.!?:)\]}])")
         return any(re.search(p, lowered) for p in patterns)
+
+    def _is_agent_notice(self, pubkey: str, event: dict, content: str) -> bool:
+        """Another agent's Hermes status notice: owner-attested (NIP-OA ``auth``) or a ``bot_users`` entry,
+        and the text of a notice the gateway sends as ``non_conversational``. A person's post never matches."""
+        if not self._ignore_agent_notices or not _is_hermes_notice_text(content):
+            return False
+        from gateway.bot_loop_guard import configured_bot_user
+        return _has_owner_attestation(event) or configured_bot_user(getattr(self, "config", None), pubkey)
 
     def _is_addressed(self, event: dict) -> bool:
         """True when a group event carries an explicit text or p-tag address."""
@@ -1819,6 +1861,7 @@ _YAML_BRIDGE = (  # (extra key, env var, kind) for apply_yaml_bridge
     ("channels", "BUZZ_CHANNELS", "csv"), ("allowed_users", "BUZZ_ALLOWED_USERS", "csv"),
     ("reaction_only_users", "BUZZ_REACTION_ONLY_USERS", "csv"), ("allow_all_users", "BUZZ_ALLOW_ALL_USERS", "lower"),
     ("require_mention", "BUZZ_REQUIRE_MENTION", "lower"), ("reply_in_thread", "BUZZ_REPLY_IN_THREAD", "lower"),
+    ("ignore_agent_notices", "BUZZ_IGNORE_AGENT_NOTICES", "lower"),
     ("reply_to_mode", "BUZZ_REPLY_TO_MODE", "lower"),
 )
 

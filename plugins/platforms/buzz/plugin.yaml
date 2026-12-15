@@ -46,6 +46,10 @@ optional_env:
     description: "Allow any community member to talk to the agent (true/false)"
     prompt: "Allow all users? (true/false)"
     password: false
+  - name: BUZZ_IGNORE_AGENT_NOTICES
+    description: "Ignore other agents' Hermes status notices (💾 review, model fallback, silence warning): true (default) or false. People still see them."
+    prompt: "Ignore other agents' status notices? (true/false)"
+    password: false
   - name: BUZZ_POLL_INTERVAL
     description: "Seconds between inbound poll sweeps (default: 4)"
     prompt: "Poll interval seconds"

@@ -1213,9 +1213,9 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
     try:
         offset, limit = normalize_search_pagination(offset, limit)
 
-        # Pagination args (and order) are part of the key so paging through truncated
-        # results doesn't trip the repeated-search guard.
-        search_key = ("search", pattern, target, str(path), file_glob or "", limit, offset, order)
+        # Only include options that affect the result for this search mode.
+        shape = (output_mode, context if output_mode == "content" else 0) if target == "content" else None
+        search_key = ("search", pattern, target, str(path), file_glob or "", limit, offset, order, shape)
         with _read_tracker_lock:
             task_data = _read_tracker.setdefault(task_id, {
                 "last_key": None, "consecutive": 0, "read_history": set()})

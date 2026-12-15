@@ -1,9 +1,11 @@
 """FAL.ai video generation backend.
 
 The user picks a **model family** (e.g. "Pixverse v6"); the plugin routes to its text-to-video endpoint without
-``image_url`` and to its image-to-video endpoint otherwise. Active-family precedence:
-tool ``model=`` → ``FAL_VIDEO_MODEL`` env → ``video_gen.fal.model`` → ``video_gen.model`` (family id or an endpoint
-path containing one) → ``DEFAULT_MODEL``. Auth via ``FAL_KEY`` or the managed Nous gateway; output is an HTTPS URL.
+``image_url`` and to its image-to-video endpoint otherwise. Active-family precedence (the first non-blank wins, the same
+order ``video_generate`` dispatch and its schema use): ``model=`` → ``video_gen.model`` → ``FAL_VIDEO_MODEL`` env →
+``video_gen.fal.model`` → ``DEFAULT_MODEL``. A selection is a family id, a declared endpoint, an endpoint stem without its
+modality leaf, or ``<vendor>/<family id>``; anything else is refused, never mapped to another family. Auth via ``FAL_KEY`` or
+the managed Nous gateway; output is an HTTPS URL.
 """
 
 from __future__ import annotations
@@ -148,20 +150,24 @@ def _modalities(meta: dict[str, Any]) -> list[str]:
     return [m for m in ("text", "image") if meta[f"{m}_endpoint"]]
 
 
+_MODALITY_LEAVES = ("text-to-video", "image-to-video")
+
+
 def _normalize_family_key(c: str) -> Optional[str]:
-    """Known family ID from a bare id, full endpoint path, truncated stem (``minimax/h3``) or provider-prefixed name."""
-    c = c.strip()
+    """Family id for a selection, or None. Accepted forms only: a family id, a declared endpoint, an endpoint stem whose next
+    segment is the modality leaf (``bytedance/seedance-2.0/mini``), or ``<vendor>/<family id>`` (``bytedance/seedance-2.5``).
+    Surrounding whitespace and trailing slashes are ignored. No segment scan: ``.../seedance-2.0/mni/...`` must not bill
+    full-price Seedance 2.0."""
+    c = c.strip().rstrip("/")
     if not c or c in FAL_FAMILIES:
         return c or None
     endpoints = [(fid, ep) for fid, meta in FAL_FAMILIES.items()
                  for ep in (meta["text_endpoint"], meta["image_endpoint"]) if isinstance(ep, str)]
-    # Exact declared endpoint beats any segment scan (which would see "seedance-2.0" inside ".../seedance-2.0/mini/...").
-    # Truncated stem: the segment after ``c`` must be a modality leaf so "bytedance/seedance-2.0" skips Mini's deeper path.
-    # Last resort: longest family-id path-segment match (prefers seedance-2.0-mini over seedance-2.0 when both appear).
-    hit = ([fid for fid, ep in endpoints if c == ep]
-           or [fid for fid, ep in endpoints if ep.startswith(c + "/") and ep[len(c) + 1:].split("/", 1)[0] in ("text-to-video", "image-to-video")]
-           or sorted((fid for fid in FAL_FAMILIES if fid in c.split("/")), key=len, reverse=True))
-    return hit[0] if hit else None
+    vendor, _, bare = c.partition("/")
+    hits = ({fid for fid, ep in endpoints if c == ep}
+            or {fid for fid, ep in endpoints if ep.startswith(c + "/") and ep[len(c) + 1:].split("/", 1)[0] in _MODALITY_LEAVES}
+            or {fid for fid, ep in endpoints if fid == bare and ep.split("/", 1)[0] == vendor})
+    return hits.pop() if len(hits) == 1 else None  # an ambiguous stem is refused, not guessed
 
 
 def _selected_family(explicit: Optional[str]) -> tuple[str, str]:
@@ -177,8 +183,10 @@ def _selected_family(explicit: Optional[str]) -> tuple[str, str]:
     cfg = cfg if isinstance(cfg, dict) else {}
     fal_cfg = cfg.get("fal") if isinstance(cfg.get("fal"), dict) else {}
     for source, choice in (
-        ("model argument", explicit), ("FAL_VIDEO_MODEL", os.environ.get("FAL_VIDEO_MODEL")),
-        ("video_gen.fal.model", fal_cfg.get("model")), ("video_gen.model", cfg.get("model")),
+        # video_gen.model before the env var: video_generate passes it as the explicit model, so dispatch, its schema and
+        # capabilities() must all rank it the same way.
+        ("model argument", explicit), ("video_gen.model", cfg.get("model")), ("FAL_VIDEO_MODEL", os.environ.get("FAL_VIDEO_MODEL")),
+        ("video_gen.fal.model", fal_cfg.get("model")),
     ):
         if isinstance(choice, str) and choice.strip():
             return choice.strip(), source

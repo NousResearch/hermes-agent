@@ -272,12 +272,16 @@ class TestFamilyRouting:
         assert with_fake_fal["endpoint"] == expected_endpoint
 
 
-    @pytest.mark.parametrize("source", ["explicit", "env", "fal", "video_gen"])
+    # Precedence shared with video_generate dispatch: explicit model, video_gen.model, FAL_VIDEO_MODEL, video_gen.fal.model.
+    @pytest.mark.parametrize("source", ["explicit", "video_gen", "env", "fal"])
     @pytest.mark.parametrize("selected,expected", [
         ("not-a-real-family", None),
         ("alibaba/not-a-real-model/text-to-video", None),
         ("happywan", None),
+        ("bytedance/seedance-2.0/mni/text-to-video", None),  # a family name inside a typo'd path is not a match
         ("bytedance/seedance-2.0/mini/text-to-video", "seedance-2.0-mini"),
+        ("bytedance/seedance-2.0/mini/text-to-video/", "seedance-2.0-mini"),
+        ("bytedance/seedance-2.0/mini/", "seedance-2.0-mini"),
         ("  ", "fallback"),
     ])
     def test_selected_family_never_silently_substitutes(
@@ -286,22 +290,18 @@ class TestFamilyRouting:
         import hermes_yaml as yaml
         from plugins.video_gen.fal import FALVideoGenProvider, FAL_FAMILIES, DEFAULT_MODEL
 
+        order = ["explicit", "video_gen", "env", "fal"]
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.delenv("FAL_VIDEO_MODEL", raising=False)
-        lower = "unsupported-lower-priority" if expected == "seedance-2.0-mini" else "wan-3.0"
-        cfg = {"model": lower, "fal": {"model": lower}}
-        explicit = None
-        if source == "explicit":
-            explicit = selected
-        elif source == "env":
-            monkeypatch.setenv("FAL_VIDEO_MODEL", selected)
-        elif source == "fal":
-            cfg["fal"]["model"] = selected
-        else:
-            cfg = {"model": selected}
+        # Every lower-priority source holds a valid, different family: an unknown pick must not fall through to it.
+        lower = {src: "wan-3.0" for src in order[order.index(source) + 1:]}
+        picks = {**lower, source: selected}
+        cfg = {k: v for k, v in (("model", picks.get("video_gen")), ("fal", {"model": picks["fal"]} if "fal" in picks else None)) if v}
+        if "env" in picks:
+            monkeypatch.setenv("FAL_VIDEO_MODEL", picks["env"])
         (tmp_path / "config.yaml").write_text(yaml.safe_dump({"video_gen": cfg}), encoding="utf-8")
 
-        result = FALVideoGenProvider().generate("a dog", model=explicit)
+        result = FALVideoGenProvider().generate("a dog", model=picks.get("explicit"))
         if expected is None:
             assert result["success"] is False
             assert result["error_type"] == "invalid_model"
@@ -310,7 +310,7 @@ class TestFamilyRouting:
             assert with_fake_fal["endpoint"] is None
         else:
             if expected == "fallback":
-                expected = DEFAULT_MODEL if source == "video_gen" else "wan-3.0"
+                expected = "wan-3.0" if lower else DEFAULT_MODEL
             assert result["success"] is True
             assert result["model"] == expected
             assert with_fake_fal["endpoint"] == FAL_FAMILIES[expected]["text_endpoint"]

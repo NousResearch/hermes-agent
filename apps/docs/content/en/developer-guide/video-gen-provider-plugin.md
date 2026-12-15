@@ -217,7 +217,14 @@ For FAL, when the tool has no `video_gen.model`, `default_model()` preserves the
 2. `video_gen.fal.model` in `config.yaml`
 3. The built-in default family
 
-Direct calls to the FAL provider's `generate(model=...)` give that explicit argument priority over the env and config selections. Known family IDs, declared endpoint paths and supported aliases resolve to their family. An unknown nonblank selection returns `invalid_model`, naming the requested value and known families, without submitting a job. It never falls through to another family; only blank or absent selections use the next source or default.
+The FAL provider ranks the same sources the same way everywhere: an explicit `generate(model=...)`, then `video_gen.model`, then `FAL_VIDEO_MODEL`, then `video_gen.fal.model`. Dispatch, the tool schema and `capabilities()` therefore always describe the same family. A selection resolves only when it is one of these:
+
+- a family ID (`seedance-2.0-mini`)
+- a declared endpoint (`bytedance/seedance-2.0/mini/text-to-video`)
+- an endpoint stem without its modality leaf (`bytedance/seedance-2.0/mini`)
+- `<vendor>/<family ID>` (`bytedance/seedance-2.5`)
+
+Trailing slashes are ignored. A misspelled path such as `bytedance/seedance-2.0/mni/text-to-video` is unknown: it is never matched by a family name inside it. An unknown nonblank selection returns `invalid_model`, naming the requested value and known families, without submitting a job. It never falls through to another family; only blank or absent selections use the next source or default.
 
 ## Response shape
 

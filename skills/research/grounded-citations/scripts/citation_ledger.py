@@ -255,7 +255,12 @@ def render_sources(
         lines.append(f"[{s['id']}] {s['url']}{suffix}")
         if style == "evidence":
             for q in s.get("quotes", []):
-                lines.append(f'    > "{q.get("text", "")}"')
+                # Mark every continuation, even an empty one. The Office exporter
+                # can recover the ledger boundary from a standalone snapshot
+                # without guessing whether a literal quote is an inch mark.
+                excerpt = str(q.get("text", "")).splitlines() or [""]
+                framed = "\n    > |".join(excerpt)
+                lines.append(f'    > [evidence:{len(excerpt)}] > "{framed}"')
     return "\n".join(lines)
 
 

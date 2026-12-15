@@ -6,7 +6,7 @@ Understands the subset research reports use: ATX headings, paragraphs,
 bullet and numbered lists, thematic breaks, pipe tables, **bold**, *italic*, [text](url)
 links, ![alt](path) images, numeric citations ``[n]`` (or footnote references ``[^n]``), and the
 Sources block the grounded-citations ledger renders (``[n] URL — title``)
-or footnote definitions (``[^n]: URL — title``), with the indented ``> "quote"``
+or footnote definitions (``[^n]: URL — title``), with the line-counted evidence
 lines ``sources.py render --style evidence`` prints under a source kept as
 that source's supporting quotes. Stdlib only.
 """
@@ -230,32 +230,48 @@ def _source_block(sid, source):
     return Block("source", runs, source_id=sid)
 
 
-_EVIDENCE_PREFIX = '    > "'
-
-
-def _evidence_end(lines, start):
-    # citation_ledger.render_sources wraps the entire excerpt in one pair of
-    # double quotes. The prefix is on the first line only. A paired quotation
-    # inside the excerpt may itself end a line; it does not close the frame.
-    quotes = 0
-    for n in range(start, len(lines)):
-        line = lines[n].rstrip()
-        if n > start and line.startswith(_EVIDENCE_PREFIX):
-            break  # a new ledger frame, not a closing delimiter
-        quotes += line.count('"')
-        if line.endswith('"') and quotes % 2 == 0:
-            return n
-    return None
+_LEGACY_PREFIX = '    > "'
+_EVIDENCE_PREFIX = "    > [evidence:"
+_EVIDENCE_FRAME = re.compile(r'    > \[evidence:([1-9][0-9]{0,8})\] > (?=")')
+_EVIDENCE_CONTINUATION = "    > |"
 
 
 def _take_evidence(lines, i, source, blocks, problems):
-    end = _evidence_end(lines, i)
-    if end is None:
-        problems.append(f"unterminated evidence quote at line {i + 1}")
+    # New ledger snapshots tag every continuation, including empty lines. Do
+    # not consult a sibling file which may not match the approved snapshot.
+    end = i
+    error = None
+    if lines[i].startswith(_EVIDENCE_PREFIX):
+        frame = _EVIDENCE_FRAME.match(lines[i])
+        # The declared size, not the punctuation of the last line or the
+        # first word of a following caveat, determines the frame boundary.
+        count = int(frame[1]) if frame else 0
+        if not count or i + count > len(lines) or not all(
+            lines[n].startswith(_EVIDENCE_CONTINUATION) for n in range(i + 1, i + count)
+        ):
+            problems.append(f"invalid evidence frame at line {i + 1}; re-render with sources.py render --style evidence")
+            return i
+        end = i + count - 1
+        parts = [lines[i][frame.end():]]
+        parts.extend(line.removeprefix(_EVIDENCE_CONTINUATION) for line in lines[i + 1:end + 1])
+        quote = "\n".join(parts).rstrip()
+    else:
+        # Old renderers wrote raw newlines. A trailing quote can be an inch
+        # mark or embedded speech, so only accept a complete single line with
+        # no competing delimiter. Never consume an unmarked caveat.
+        quote = lines[i].removeprefix("    > ").rstrip()
+        for n in range(i + 1, len(lines)):
+            line = lines[n].rstrip()
+            if _source_entry(line) or line.startswith((_LEGACY_PREFIX, _EVIDENCE_PREFIX)):
+                break
+            if line.endswith('"'):
+                error = "ambiguous"
+                break
+    if len(quote) < 2 or not quote.endswith('"'):
+        error = error or "unterminated"
+    if error:
+        problems.append(f"{error} evidence quote at line {i + 1}; re-render with sources.py render --style evidence")
         return i
-    # Do not strip blank lines, indentation or literal Markdown block markers
-    # from continuations. Citation-looking text belongs to the source here.
-    quote = "\n".join(lines[i:end + 1]).removeprefix("    > ").rstrip()
     source["quotes"].append(quote)
     blocks.append(Block("quote", parse_inline(quote, citations=False)))
     return end
@@ -297,7 +313,7 @@ def parse_report(text: str) -> Report:
             _flush(blocks, para)
             # render_sources(style="evidence") indents its verbatim quotes.
             # Ordinary Markdown blockquotes contain live citations, even here.
-            if evidence_source is not None and line.startswith(_EVIDENCE_PREFIX):
+            if evidence_source is not None and line.startswith((_LEGACY_PREFIX, _EVIDENCE_PREFIX)):
                 i = _take_evidence(lines, i, evidence_source, blocks, problems)
             else:
                 blocks.append(Block("quote", parse_inline(line.strip()[1:].strip())))

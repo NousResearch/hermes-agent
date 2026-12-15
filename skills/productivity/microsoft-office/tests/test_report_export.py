@@ -170,7 +170,7 @@ def test_image_sources_must_be_plain_image_files_and_quote_images_count(tmp_path
 def test_ledger_keeps_multiline_evidence_caveats_and_literal_code(tmp_path):
     from report_export import read_docx_links
     text = ('# Results\n\nSee [1] and `data[0]`.\n\n```python\nrows[9] = "![literal](not.png)"\n```\n\n'
-            '## Sources\n[1] https://example.org/a — Study\n    > "Costs fell 40%.\nThis excludes start-up costs. [7]"\n'
+            '## Sources\n[1] https://example.org/a — Study\n    > [evidence:2] > "Costs fell 40%.\n    > |This excludes start-up costs. [7]"\n'
             'Pilot only.\n\n## References\n- https://example.org/more\nDo not extrapolate.\n')
     code, result = run(tmp_path, text, '--formats', 'docx')
     assert code == 0, result
@@ -482,12 +482,14 @@ def test_table_header_cannot_override_a_markdown_block_start():
 
 
 @pytest.mark.parametrize('literal', [2, 17])
-def test_multiline_ledger_quote_never_links_a_literal_reference(tmp_path, literal):
+@pytest.mark.parametrize('first', ['In the pilot subgroup,', 'The evaluator reported: "', 'The screen measured 17"'])
+def test_multiline_ledger_quote_never_links_a_literal_reference(tmp_path, literal, first):
     from docx import Document
     from report_export import read_docx_links, read_pdf_links
-    quote = f'In the pilot subgroup,\n> 90% completed the course [{literal}].'
+    quote = f'{first}\n> 90% completed the course [{literal}].'
+    framed = quote.replace('\n', '\n    > |')
     text = ('Pilot [1]. Budget [2].\n\n## Sources\n\n[1] https://example.org/pilot — Pilot\n'
-            f'    > "{quote}"\n[2] https://example.org/budget — Venue budget\n'
+            f'    > [evidence:2] > "{framed}"\n[2] https://example.org/budget — Venue budget\n'
             '    > "The venue cost was capped."\n')
     formats = 'docx,pdf' if shutil.which('soffice') else 'docx'
     code, result = run(tmp_path, text, '--formats', formats)
@@ -504,7 +506,8 @@ def test_multiline_ledger_quote_never_links_a_literal_reference(tmp_path, litera
 def test_evidence_frame_preserves_blank_lines_and_inner_quotes_then_resumes_citations():
     from report_md import parse_report, missing_sources
     quote = '"They called it "complete"\n\n> 90% [17].\n# Literal [3].\nThen said "done.""'
-    report = parse_report('## Sources\n[1] https://example.org/pilot\n    > ' + quote +
+    framed = quote.replace('\n', '\n    > |')
+    report = parse_report('## Sources\n[1] https://example.org/pilot\n    > [evidence:5] > ' + framed +
                           '\n> Actual caveat [37].\n')
     assert report.sources[1]['quotes'] == [quote]
     assert missing_sources(report) == [37]
@@ -526,3 +529,40 @@ def test_unframed_indented_quote_does_not_suppress_a_caveat_citation():
                           '    > A separate qualification [37].\n')
     assert report.sources[1]['quotes'] == ['"Exact quote [8]."']
     assert missing_sources(report) == [37]
+
+
+@pytest.mark.parametrize('first', ['In the pilot subgroup,', 'The evaluator reported: "', 'The screen measured 17"'])
+def test_legacy_end_of_line_quote_must_not_publish_a_wrong_link(tmp_path, first):
+    text = ('Pilot [1]. Budget [2].\n\n## Sources\n[1] https://example.org/pilot\n'
+            f'    > "{first}\n> 90% completed the course [2]."\n[2] https://example.org/budget\n')
+    code, result = run(tmp_path, text, '--formats', 'md,docx')
+    assert code == 2 and 'ambiguous' in result['error']
+    assert not (tmp_path / 'out').exists()
+
+
+def test_inch_mark_is_not_a_delimiter_and_a_caveat_is_not_evidence(tmp_path):
+    text = 'Pilot [1].\n\n## Sources\n[1] https://example.org/pilot\n'
+    code, result = run(tmp_path, text + '    > "The panel measured 6" wide and sold well."\n', '--formats', 'docx')
+    assert code == 0, result
+    bad = text + '    > "Unclosed evidence\n> Ordinary caveat [37]: screen sizes <= 17"\n'
+    before = set((tmp_path / 'out').iterdir())
+    code, result = run(tmp_path, bad, '--formats', 'md')
+    assert code == 2 and set((tmp_path / 'out').iterdir()) == before
+
+
+def test_marked_evidence_does_not_claim_an_indented_pipe_caveat():
+    from report_md import parse_report, missing_sources
+    text = ('## Sources\n[1] https://example.org/a\n    > [evidence:1] > "Study [2]."\n'
+            '    > | Separate qualification [37] | 17"\n')
+    report = parse_report(text)
+    assert not report.problems and report.sources[1]['quotes'] == ['"Study [2]."']
+    assert missing_sources(report) == [37]
+
+
+@pytest.mark.parametrize('count', ['0', '2', 'not-a-count', '9999999999999999999999999'])
+def test_invalid_evidence_frame_never_consumes_unmarked_caveat(count):
+    from report_md import parse_report, missing_sources
+    text = ('## Sources\n[1] https://example.org/a\n'
+            f'    > [evidence:{count}] > "Study."\n> Caveat [37].\n')
+    report = parse_report(text)
+    assert report.problems and missing_sources(report) == [37]

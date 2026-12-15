@@ -798,6 +798,16 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def get_portable_mcp_server_plugins(self) -> dict[str, str]:
         return dict(self._portable_mcp_server_plugins)
 
+    def plugin_tool_owner(self, name: str, toolset: str) -> Optional[str]:
+        """The loaded plugin key that owns tool *name*, else None: the one plugin whose own code
+        registered it, or the portable package an ``mcp-<server>`` toolset's server belongs to. A name
+        two plugins registered, a core tool and the user's own MCP servers belong to no plugin."""
+        if toolset.startswith("mcp-"):
+            return self._portable_mcp_server_plugins.get(toolset[len("mcp-"):])
+        owners = [key for key, loaded in list(self._plugins.items())
+                  if name in (getattr(loaded, "tools_registered", None) or ())]
+        return owners[0] if len(owners) == 1 else None
+
     def get_portable_mcp_server_descriptions(self) -> dict[str, str]:
         """Map each portable MCP server name to its owning plugin manifest description."""
         out: dict[str, str] = {}

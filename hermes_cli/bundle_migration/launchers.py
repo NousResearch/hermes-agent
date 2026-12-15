@@ -253,6 +253,17 @@ def is_repairable_managed_shim(shim: Path, hermes_home: Path, platform: str) -> 
     return is_managed_source_shim(shim, hermes_home, platform, require_dangling=True)
 
 
+def _posix_link_launches(shim: Path, managed: Path) -> bool:
+    # Discovery identifies a checkout even for a link to another tool in its venv.
+    # Only replace a direct link to this command, including when the target is gone.
+    try:
+        target = shim.parent / shim.readlink()
+        expected = {managed / folder / "bin" / shim.name for folder in ("venv", ".venv", ".hermes")}
+        return Path(os.path.abspath(target)) in expected and target.resolve() in expected
+    except (OSError, RuntimeError):
+        return False
+
+
 def is_managed_source_shim(shim: Path, hermes_home: Path, platform: str, *, require_dangling: bool = False) -> bool:
     """Prove this user's launcher actually invokes the managed checkout, present or not."""
     owner = hermes_home if platform == "win32" else Path.home()
@@ -269,7 +280,7 @@ def is_managed_source_shim(shim: Path, hermes_home: Path, platform: str, *, requ
     if (require_dangling and not dangling) or root is None or _norm_path_key(root) != _norm_path_key(managed):
         return False
     if shim.is_symlink():
-        return platform != "win32"
+        return platform != "win32" and _posix_link_launches(shim, managed)
     if platform == "win32" and shim.suffix.lower() in {".exe", ".cmd"}:
         # User-bin launchers are published separately from the checkout's ignored copies.
         generated = are_generated_launchers(managed, (shim,))

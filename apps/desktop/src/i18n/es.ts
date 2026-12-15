@@ -26,6 +26,7 @@ import { esPersonalities } from './es_personalities'
 import { esPluginPreviewAccess } from './es_plugin_preview_access'
 import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
+import { esPrAutomation } from './es_pr_automation'
 import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
 import { esReportExport } from './es_report_export'
@@ -4500,6 +4501,7 @@ export const esOverrides = {
       branchInFolder: (branch, folder) => `${branch}, activa en ${folder}`,
       sessionBranches: count => (count === 1 ? '1 rama' : `${count} ramas`),
       sessionBranchesTitle: 'Ramas en las que trabaja este chat',
+      prAutomation: esPrAutomation,
       mainLane: 'Este chat',
       worktrees: 'Worktrees'
     }

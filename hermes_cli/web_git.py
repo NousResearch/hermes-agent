@@ -630,6 +630,211 @@ def review_create_pr(cwd: str) -> dict:
     return {"url": url}
 
 
+# ── PR automation (gh): merge policy, platform auto-merge, review feedback ──
+# Twin of apps/desktop/electron/pr-automation-ops.ts for remote gateways. The only
+# remote writes are the two auto-merge mutations, and neither merges immediately:
+# a repository or PR that cannot queue the request is refused, never merged.
+
+_MERGE_METHODS = ("MERGE", "REBASE", "SQUASH")
+_REVIEW_BODY_MAX = 4000
+_REVIEW_COMMENT_MAX = 2000
+_REVIEW_COMMENTS_PER_REVIEW = 30
+_REVIEWS_READ = 50
+
+_POLICY_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner autoMergeAllowed mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+    pullRequest(number: $number) {
+      id number url state isDraft headRefOid baseRefName mergeStateStatus
+      viewerCanEnableAutoMerge viewerCanDisableAutoMerge
+      autoMergeRequest { mergeMethod enabledBy { login } }
+    }
+  }
+}"""
+
+_QUEUE_QUERY = """query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { id } }
+}"""
+
+_FEEDBACK_QUERY = f"""query($owner: String!, $name: String!, $number: Int!) {{
+  viewer {{ login }}
+  repository(owner: $owner, name: $name) {{
+    pullRequest(number: $number) {{
+      number url state headRefOid baseRefOid baseRefName
+      reviews(last: {_REVIEWS_READ}) {{
+        nodes {{
+          id state body submittedAt authorAssociation
+          author {{ login }}
+          commit {{ oid }}
+          comments(first: {_REVIEW_COMMENTS_PER_REVIEW}) {{ nodes {{ path line body }} }}
+        }}
+      }}
+    }}
+  }}
+}}"""
+
+_ENABLE_MUTATION = """mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) {
+  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) {
+    clientMutationId
+  }
+}"""
+
+_DISABLE_MUTATION = """mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId }
+}"""
+
+_NOT_READY_POLICY = {"ghReady": False, "pr": None, "repo": None}
+_NOT_READY_FEEDBACK = {"ghReady": False, "pr": None, "reviews": [], "viewer": ""}
+
+
+def _clip(text, limit: int) -> str:
+    value = str(text or "")
+    return f"{value[:limit]}…" if len(value) > limit else value
+
+
+def _repo_slug(cwd: str) -> dict | None:
+    ok, out, _err = _gh(cwd, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
+    owner, _, name = out.strip().partition("/")
+    return {"owner": owner, "name": name} if ok and owner and name else None
+
+
+def _gh_graphql(cwd: str, query: str, variables: dict) -> tuple[dict | None, str]:
+    """``(data, error)`` of one GraphQL call; GitHub's own error text rides in ``error``."""
+    args = ["api", "graphql", "-f", f"query={query}"]
+    for key, value in variables.items():
+        args += ["-F" if isinstance(value, int) else "-f", f"{key}={value}"]
+    ok, out, err = _gh(cwd, args)
+    try:
+        parsed = json.loads(out or "null")
+    except json.JSONDecodeError:
+        parsed = None
+    errors = [str(e.get("message") or "") for e in (parsed or {}).get("errors") or [] if isinstance(e, dict)]
+    error = "; ".join(e for e in errors if e) or ("" if ok else err.strip()[-_GH_ERR_TAIL_CHARS:])
+    return (parsed or {}).get("data"), error
+
+
+def _read_merge_policy(cwd: str, number: int) -> tuple[str, dict]:
+    slug = _repo_slug(cwd)
+    if not slug:
+        return "", _NOT_READY_POLICY
+    data, _err = _gh_graphql(cwd, _POLICY_QUERY, {**slug, "number": int(number)})
+    repo = (data or {}).get("repository") or {}
+    pr = repo.get("pullRequest")
+    if not pr:
+        return "", _NOT_READY_POLICY
+    # A merge queue may rebuild the PR and pick its own method; the confirm step names it.
+    queue, _qerr = _gh_graphql(cwd, _QUEUE_QUERY, {**slug, "branch": str(pr.get("baseRefName") or "")})
+    auto = pr.get("autoMergeRequest")
+    methods = [m for m, key in (("SQUASH", "squashMergeAllowed"), ("MERGE", "mergeCommitAllowed"),
+                                ("REBASE", "rebaseMergeAllowed")) if repo.get(key)]
+    return str(pr.get("id") or ""), {
+        "ghReady": True,
+        "pr": {
+            "autoMerge": ({"enabledBy": str((auto.get("enabledBy") or {}).get("login") or ""),
+                           "method": auto.get("mergeMethod")} if auto else None),
+            "baseRef": str(pr.get("baseRefName") or ""),
+            "canDisable": bool(pr.get("viewerCanDisableAutoMerge")),
+            "canEnable": bool(pr.get("viewerCanEnableAutoMerge")),
+            "headSha": str(pr.get("headRefOid") or ""),
+            "isDraft": bool(pr.get("isDraft")),
+            "mergeState": str(pr.get("mergeStateStatus") or ""),
+            "number": int(pr.get("number") or number),
+            "state": str(pr.get("state") or ""),
+            "url": str(pr.get("url") or ""),
+        },
+        "repo": {
+            "autoMergeAllowed": bool(repo.get("autoMergeAllowed")),
+            "mergeQueue": bool((((queue or {}).get("repository") or {}).get("mergeQueue") or {}).get("id")),
+            "methods": methods,
+            "nameWithOwner": str(repo.get("nameWithOwner") or f"{slug['owner']}/{slug['name']}"),
+        },
+    }
+
+
+def review_merge_policy(cwd: str, number: int) -> dict:
+    """Repository merge policy plus the PR's auto-merge state. Reads only."""
+    if not _is_dir(cwd) or not number or _git_argv0_unusable(["git"], cwd=cwd):
+        return _NOT_READY_POLICY
+    return _read_merge_policy(cwd, number)[1]
+
+
+def auto_merge_refusal(policy: dict, method: str, head_sha: str) -> str | None:
+    """Why GitHub would refuse to queue this PR, checked before any write."""
+    pr, repo = policy.get("pr"), policy.get("repo")
+    if not policy.get("ghReady") or not pr or not repo:
+        return "GitHub did not return this pull request"
+    if not repo["autoMergeAllowed"]:
+        return "this repository does not allow auto-merge"
+    if pr["state"] != "OPEN":
+        return f"the pull request is {pr['state'].lower()}"
+    if pr["headSha"] != head_sha:
+        return "the pull request head moved since you confirmed"
+    if method not in repo["methods"]:
+        return f"this repository does not allow {method.lower()} merges"
+    if not pr["canEnable"]:
+        return "GitHub will not queue this pull request (it can already merge, or you lack permission)"
+    return None
+
+
+def review_set_auto_merge(cwd: str, number: int, enable: bool, head_sha: str = "", method: str = "SQUASH") -> dict:
+    """Enable or cancel platform auto-merge; returns the policy read back after the write."""
+    if _git_argv0_unusable(["git"], cwd=cwd):
+        raise RuntimeError("git is not available")
+    pr_id, policy = _read_merge_policy(cwd, number)
+    if enable:
+        refusal = auto_merge_refusal(policy, method if method in _MERGE_METHODS else "", head_sha)
+        if refusal:
+            raise RuntimeError(f"Auto-merge not requested: {refusal}")
+        _data, error = _gh_graphql(cwd, _ENABLE_MUTATION, {"id": pr_id, "method": method, "head": head_sha})
+        if error:
+            raise RuntimeError(f"Auto-merge not requested: {error}")
+    else:
+        if not (policy.get("pr") or {}).get("autoMerge"):
+            return policy
+        _data, error = _gh_graphql(cwd, _DISABLE_MUTATION, {"id": pr_id})
+        if error:
+            raise RuntimeError(f"Auto-merge not cancelled: {error}")
+    return _read_merge_policy(cwd, number)[1]
+
+
+def _review_payload(node: dict) -> dict:
+    comments = ((node.get("comments") or {}).get("nodes") or [])
+    return {
+        "association": str(node.get("authorAssociation") or "NONE"),
+        "author": str((node.get("author") or {}).get("login") or ""),
+        "body": _clip(node.get("body"), _REVIEW_BODY_MAX),
+        "comments": [{"body": _clip(c.get("body"), _REVIEW_COMMENT_MAX),
+                      "line": c.get("line") if isinstance(c.get("line"), int) else None,
+                      "path": str(c.get("path") or "")} for c in comments if c],
+        "commitSha": str((node.get("commit") or {}).get("oid") or ""),
+        "id": str(node.get("id")),
+        "state": str(node.get("state") or ""),
+        "submittedAt": str(node.get("submittedAt") or ""),
+    }
+
+
+def review_feedback(cwd: str, number: int) -> dict:
+    """The PR's submitted reviews with inline comments, plus who is asking. Reads only;
+    the text is returned as data for the client to quote."""
+    if not _is_dir(cwd) or not number or _git_argv0_unusable(["git"], cwd=cwd):
+        return _NOT_READY_FEEDBACK
+    slug = _repo_slug(cwd)
+    if not slug:
+        return _NOT_READY_FEEDBACK
+    data, _err = _gh_graphql(cwd, _FEEDBACK_QUERY, {**slug, "number": int(number)})
+    pr = ((data or {}).get("repository") or {}).get("pullRequest")
+    if not pr:
+        return _NOT_READY_FEEDBACK
+    return {
+        "ghReady": True,
+        "pr": {"baseRef": str(pr.get("baseRefName") or ""), "baseSha": str(pr.get("baseRefOid") or ""),
+               "headSha": str(pr.get("headRefOid") or ""), "number": int(pr.get("number") or number),
+               "state": str(pr.get("state") or ""), "url": str(pr.get("url") or "")},
+        "reviews": [_review_payload(n) for n in ((pr.get("reviews") or {}).get("nodes") or []) if n and n.get("id")],
+        "viewer": str(((data or {}).get("viewer") or {}).get("login") or ""),
+    }
+
+
 # ── worktrees & branches ─────────────────────────────────────────────────────
 
 

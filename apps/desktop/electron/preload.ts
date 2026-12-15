@@ -587,7 +587,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       shipInfo: repoPath => ipcRenderer.invoke('hermes:git:review:shipInfo', repoPath),
       prList: (repoPath, branches, numbers) =>
         ipcRenderer.invoke('hermes:git:review:prList', repoPath, branches, numbers),
-      createPr: repoPath => ipcRenderer.invoke('hermes:git:review:createPr', repoPath)
+      createPr: repoPath => ipcRenderer.invoke('hermes:git:review:createPr', repoPath),
+      mergePolicy: (repoPath, number) => ipcRenderer.invoke('hermes:git:review:mergePolicy', repoPath, number),
+      enableAutoMerge: (repoPath, request) =>
+        ipcRenderer.invoke('hermes:git:review:enableAutoMerge', repoPath, request),
+      disableAutoMerge: (repoPath, request) =>
+        ipcRenderer.invoke('hermes:git:review:disableAutoMerge', repoPath, request),
+      feedback: (repoPath, number) => ipcRenderer.invoke('hermes:git:review:feedback', repoPath, number)
     }
   },
   terminal: {

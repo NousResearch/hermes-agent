@@ -25,6 +25,7 @@ import { dePersonalities } from './de_personalities'
 import { dePluginPreviewAccess } from './de_plugin_preview_access'
 import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
+import { dePrAutomation } from './de_pr_automation'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
 import { deReportExport } from './de_report_export'
@@ -4509,6 +4510,7 @@ export const deOverrides = {
       branchInFolder: (branch, folder) => `${branch}, ausgecheckt in ${folder}`,
       sessionBranches: count => (count === 1 ? '1 Branch' : `${count} Branches`),
       sessionBranchesTitle: 'Branches, an denen dieser Chat arbeitet',
+      prAutomation: dePrAutomation,
       mainLane: 'Dieser Chat',
       worktrees: 'Worktrees'
     }

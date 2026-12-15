@@ -692,6 +692,14 @@ declare global {
           // one `pr view` per checkout.
           prList: (repoPath: string, branches: string[], numbers?: number[]) => Promise<HermesRepoPullRequests>
           createPr: (repoPath: string) => Promise<{ url: string }>
+          // Repository merge policy + this PR's auto-merge state (reads only).
+          mergePolicy: (repoPath: string, number: number) => Promise<HermesPrMergePolicy>
+          // Ask GitHub to merge once the repository's own rules pass. Refuses
+          // (never merges immediately) when the repo or PR cannot queue it.
+          enableAutoMerge: (repoPath: string, request: HermesPrAutoMergeRequest) => Promise<HermesPrMergePolicy>
+          disableAutoMerge: (repoPath: string, request: { number: number }) => Promise<HermesPrMergePolicy>
+          // Submitted reviews and their inline comments, for the per-chat watch.
+          feedback: (repoPath: string, number: number) => Promise<HermesPrReviewFeedback>
         }
         // Repo-first discovery: scan bounded roots for git repos (depth-capped).
         scanRepos: (
@@ -2037,6 +2045,54 @@ export interface HermesRepoPullRequests {
 export interface HermesReviewShipInfo {
   ghReady: boolean
   pr: HermesReviewPr | null
+}
+
+export type HermesPrMergeMethod = 'MERGE' | 'REBASE' | 'SQUASH'
+
+export interface HermesPrAutoMergeRequest {
+  headSha: string
+  method: HermesPrMergeMethod
+  number: number
+}
+
+export interface HermesPrMergePolicy {
+  ghReady: boolean
+  pr: null | {
+    autoMerge: null | { enabledBy: string; method: HermesPrMergeMethod }
+    baseRef: string
+    canDisable: boolean
+    canEnable: boolean
+    headSha: string
+    isDraft: boolean
+    mergeState: string
+    number: number
+    state: string
+    url: string
+  }
+  repo: null | {
+    autoMergeAllowed: boolean
+    mergeQueue: boolean
+    methods: HermesPrMergeMethod[]
+    nameWithOwner: string
+  }
+}
+
+export interface HermesPrReview {
+  association: string
+  author: string
+  body: string
+  comments: { body: string; line: null | number; path: string }[]
+  commitSha: string
+  id: string
+  state: string
+  submittedAt: string
+}
+
+export interface HermesPrReviewFeedback {
+  ghReady: boolean
+  pr: null | { baseRef: string; baseSha: string; headSha: string; number: number; state: string; url: string }
+  reviews: HermesPrReview[]
+  viewer: string
 }
 
 export interface HermesReadDirEntry {

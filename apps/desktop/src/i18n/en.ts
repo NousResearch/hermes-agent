@@ -35,6 +35,7 @@ import { enPersonalities } from './en_personalities'
 import { enPluginPreviewAccess } from './en_plugin_preview_access'
 import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
+import { enPrAutomation } from './en_pr_automation'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enReportExport } from './en_report_export'
@@ -4032,6 +4033,7 @@ export const en: Translations = {
       branchInFolder: (branch, folder) => `${branch}, checked out in ${folder}`,
       sessionBranches: count => (count === 1 ? '1 branch' : `${count} branches`),
       sessionBranchesTitle: 'Branches this chat is working on',
+      prAutomation: enPrAutomation,
       mainLane: 'This chat',
       worktrees: 'Worktrees'
     }

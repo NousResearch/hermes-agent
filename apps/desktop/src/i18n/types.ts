@@ -43,6 +43,7 @@ import type {
   PluginUpdateAllTranslations,
   PluginUpdateTranslations
 } from './types_plugin_update'
+import type { PrAutomationTranslations } from './types_pr_automation'
 import type { SidebarProjectsTranslations } from './types_projects'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
@@ -3487,6 +3488,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       sessionBranchesTitle: string
       mainLane: string
       worktrees: string
+      prAutomation: PrAutomationTranslations
     }
   }
 

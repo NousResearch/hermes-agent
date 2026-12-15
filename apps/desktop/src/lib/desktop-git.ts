@@ -3,6 +3,8 @@ import type {
   HermesGitBaseBranch,
   HermesGitBranch,
   HermesGitWorktree,
+  HermesPrMergePolicy,
+  HermesPrReviewFeedback,
   HermesRepoPullRequests,
   HermesRepoStatus,
   HermesReviewList,
@@ -227,7 +229,19 @@ function remoteGitVia(api: GitApi): GitBridge {
       prList: (repoPath, branches, numbers) =>
         gitPost<HermesRepoPullRequests>('review/pr-list', { branches, numbers: numbers ?? [], path: repoPath }),
 
-      createPr: repoPath => gitPost('review/create-pr', { path: repoPath })
+      createPr: repoPath => gitPost('review/create-pr', { path: repoPath }),
+
+      mergePolicy: (repoPath, number) =>
+        gitGet<HermesPrMergePolicy>('review/merge-policy', { number: String(number), path: repoPath }),
+
+      enableAutoMerge: (repoPath, request) =>
+        gitPost<HermesPrMergePolicy>('review/auto-merge', { ...request, enable: true, path: repoPath }),
+
+      disableAutoMerge: (repoPath, request) =>
+        gitPost<HermesPrMergePolicy>('review/auto-merge', { enable: false, number: request.number, path: repoPath }),
+
+      feedback: (repoPath, number) =>
+        gitGet<HermesPrReviewFeedback>('review/feedback', { number: String(number), path: repoPath })
     },
 
     // Host owns `desktop.repo_scan_roots` and crawls its own disk via

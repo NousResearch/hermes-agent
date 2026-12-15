@@ -26,6 +26,7 @@ import { jaPersonalities } from './ja_personalities'
 import { jaPluginPreviewAccess } from './ja_plugin_preview_access'
 import { jaPluginUpdateAll } from './ja_plugin_update_all'
 import { jaPluginSettings, jaPluginsTab } from './ja_plugins'
+import { jaPrAutomation } from './ja_pr_automation'
 import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
 import { jaReportExport } from './ja_report_export'
@@ -3102,6 +3103,7 @@ export const jaOverrides = {
       branchInFolder: (branch, folder) => `${folder} でチェックアウト中の ${branch}`,
       sessionBranches: count => `${count} 個のブランチ`,
       sessionBranchesTitle: 'このチャットが作業中のブランチ',
+      prAutomation: jaPrAutomation,
       mainLane: 'このチャット',
       worktrees: 'ワークツリー'
     }

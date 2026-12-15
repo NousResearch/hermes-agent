@@ -26,6 +26,7 @@ from hermes_cli.web_routers._common import config_scoped_to_thread
 from hermes_cli.web_routers.files import _is_local_sensitive_path
 from hermes_cli.web_server_files import _fs_path, _hosted_fs_path_allowed, _hosted_fs_read_guard
 from hermes_cli.web_models import (
+    GitAutoMergeBody,
     GitBranchSwitchBody,
     GitCommitBody,
     GitFileBody,
@@ -240,6 +241,22 @@ async def git_ship_info_route(path: str):
 @router.post("/api/git/review/pr-list")
 async def git_pr_list_route(body: GitPrListBody):
     return await _git_op(_web_git.review_pr_list, _git_path(body.path), body.branches, body.numbers)
+
+
+@router.get("/api/git/review/merge-policy")
+async def git_merge_policy_route(path: str, number: int):
+    return await _git_op(_web_git.review_merge_policy, _git_path(path), number)
+
+
+@router.post("/api/git/review/auto-merge")
+async def git_auto_merge_route(body: GitAutoMergeBody):
+    return await _git_op(_web_git.review_set_auto_merge, _git_path(body.path), body.number, body.enable,
+                         body.headSha, body.method)
+
+
+@router.get("/api/git/review/feedback")
+async def git_review_feedback_route(path: str, number: int):
+    return await _git_op(_web_git.review_feedback, _git_path(path), number)
 
 
 @router.post("/api/git/review/stage")

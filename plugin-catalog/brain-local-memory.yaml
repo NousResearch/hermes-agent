@@ -5,7 +5,7 @@ version: "0.4.5"
 description: "After dashboard approval, save new personal terminal messages and completed Hermes replies on this device. Later chats on the approved model route can cite Originals. Open, export or erase saved messages in the dashboard, or disable memory."
 maintainer: dakshbhatia
 tier: community
-category: memory
+category: general
 requires_hermes: ">=0.23.6"
 docs_url: https://github.com/dakshbhatia/hermes-brain-local-memory/blob/84905a8d287db5417588a69c61e7e246108a33aa/README.md
 known_issues:

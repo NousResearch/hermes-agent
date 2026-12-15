@@ -1,12 +1,15 @@
 """Sidebar search across chats, projects and file paths.
 
 Two projects each hold a ``Notes.md``. The scenario searches ``Project A/Notes`` (a chat quoting that
-path is listed too), opens the file, browses into ``Project B`` from a bare ``Project`` search, then
-takes Project A's folder off the project and searches again. Records the path rows each search shows:
+path is listed too), opens the file, browses into ``Project B`` from a bare ``Project`` search, switches
+the window to a second machine with the search text unchanged (its own ``Project A`` holds
+``Notes-team.md``). Before that it takes Project B's folder off the project while the search stays open.
+Records the path rows each step shows:
 
+    just desktop-rig up --leg base=origin/main --leg head=$PWD --machine "Team box=HEAD"
     just desktop-rig shoot scripts/desktop_rig/scenarios/project_path_search.py \\
-        --expect "head.qualified=Project A/Notes.md" --expect "head.after_removal=" \\
-        --expect "head.browse=Project B/Notes.md"
+        --expect "head.qualified=Project A/Notes.md" --expect "head.after_switch=Project A/Notes-team.md" \\
+        --expect "head.live_revoked=" --expect "head.browse=Project B/Notes.md"
 
 Set ``RIG_FRAMES=1`` to also save a frame every ~0.3 s for a video of the whole flow.
 """
@@ -16,6 +19,8 @@ import json
 import os
 import time
 from pathlib import Path
+
+from hermes_cli import projects_db as pdb
 
 SESSIONS = """(async () => { const s = await import('/src/store/session.ts');
   return s.$sessions.get().map(r => [r.id, r.message_count]) })()"""
@@ -29,6 +34,8 @@ PATH_ROWS = """(() => [...document.querySelectorAll('[data-slot="project-path-re
 CHAT_ROWS = """(() => [...document.querySelectorAll('.portal-session-row')]
   .filter(e => !e.closest('[data-slot="project-path-results"]') && e.getBoundingClientRect().width > 0)
   .map(e => e.innerText.split('\\n')[0]))()"""
+
+TEAM = os.environ.get("RIG_TEAM_MACHINE", "Team box")
 
 # The sidebar's "no match" note, when shown ("" otherwise).
 EMPTY_NOTE = """(() => [...document.querySelectorAll('.portal-sidebar-empty')]
@@ -60,6 +67,11 @@ def rpc(leg, method: str, params: dict):
         "(async () => (await import('/src/store/gateway.ts')).requestGatewayForProfile("
         f"'default', {json.dumps(method)}, {json.dumps({**params, 'profile': 'default'})}))()"
     )
+
+
+def rig_home(leg, *machine: str) -> Path:
+    """The Hermes home of this leg's local backend, or of one of its fake machines."""
+    return Path(leg.out_dir).parent / "legs" / leg.name / Path(*machine) / "home" / ".hermes"
 
 
 def send(leg, text: str) -> None:
@@ -119,9 +131,21 @@ def run(leg):
     for project in rpc(leg, "projects.list", {})["projects"]:
         if project["name"] in ("Project A", "Project B", "Atlas"):
             rpc(leg, "projects.delete", {"id": project["id"]})
-    pa = rpc(leg, "projects.create", {"name": "Project A", "folders": [str(data / "alpha")]})["project"]
+    rpc(leg, "projects.create", {"name": "Project A", "folders": [str(data / "alpha")]})
     rpc(leg, "projects.create", {"name": "Project B", "folders": [str(data / "beta")]})
     rpc(leg, "projects.create", {"name": "Atlas", "folders": [str(data / "atlas")]})
+
+    team_db = rig_home(leg, "machines", "m1-team-box") / "projects.db"
+    team = team_db.parent.is_dir()
+    if team:  # the other machine's own Project A, written into its own home like its own CLI would
+        (data / "team" / "alpha").mkdir(parents=True, exist_ok=True)
+        (data / "team" / "alpha" / "Notes-team.md").write_text(
+            "# Team box copy\n\nOnly on the other machine.\n", encoding="utf-8")
+        with pdb.connect_closing(team_db) as conn:
+            for project in pdb.list_projects(conn, include_archived=True):
+                if project.name == "Project A":
+                    pdb.delete_project(conn, project.id)
+            pdb.create_project(conn, name="Project A", folders=[str(data / "team" / "alpha")])
 
     new_chat(leg, f"Summarize Project A/Notes.md for the launch post {tok}")
     leg.goto("/")
@@ -169,7 +193,46 @@ def run(leg):
         leg.record("browse", ",".join(path_rows(leg, frames, True)))
         leg.shot("browse-project-b")
 
-    rpc(leg, "projects.remove_folder", {"id": pa["id"], "path": str(data / "alpha")})
-    search(leg, frames, "Project A/Notes")
-    leg.record("after_removal", ",".join(path_rows(leg, frames, False)))
+    # Folder taken off the project while the search stays open: its file row leaves on its own.
+    search(leg, frames, "Project B/Notes")
+    leg.record("before_removal", ",".join(path_rows(leg, frames, True)))
+    leg.shot("before-folder-removed")
+    # Taken off by another surface (as `hermes projects remove-folder` would): the window hears of it only
+    # through the gateway's own projects.changed notice.
+    with pdb.connect_closing(rig_home(leg) / "projects.db") as conn:
+        owner = next(p for p in pdb.list_projects(conn) if any(f.path == str(data / "beta") for f in p.folders))
+        pdb.remove_folder(conn, owner.id, str(data / "beta"))
+    deadline, rows = time.monotonic() + 8, leg.eval(PATH_ROWS)
+    while rows and time.monotonic() < deadline:
+        frames.take(0.3)
+        rows = leg.eval(PATH_ROWS)
+    frames.take(1.0)
+    leg.record("live_revoked", ",".join(leg.eval(PATH_ROWS)))
+    leg.record("revoke_query", leg.eval(f"({SEARCH_INPUT} || {{}}).value || ''"))
     leg.shot("folder-removed")
+    search(leg, frames, "Project B/Notes")
+    leg.record("after_removal", ",".join(path_rows(leg, frames, False)))
+
+    # Machine switch with the search text unchanged: the local answer goes at once, and only the other
+    # machine's own file comes back (it opens from that machine). Needs `--machine "Team box=HEAD"`.
+    if team:
+        search(leg, frames, "Project A/Notes")
+        path_rows(leg, frames, True)
+        leg.eval(f"""(async () => {{ const c = await import('/src/store/connections.ts');
+            const hit = c.$connectionsRegistry.get().connections.find(x => x.label === {json.dumps(TEAM)});
+            void c.selectConnection(hit.id); return true }})()""")
+        timeline = []
+        for _ in range(20):
+            frames.take()
+            timeline.append(",".join(leg.eval(PATH_ROWS)) or "-")
+        leg.record("switch_timeline", timeline)
+        leg.record("switch_query", leg.eval(f"({SEARCH_INPUT} || {{}}).value || ''"))
+        leg.record("after_switch", ",".join(path_rows(leg, frames, True)))
+        leg.shot("switched-machine")
+        if leg.eval(PATH_ROWS):
+            leg.eval("""document.querySelector('[data-slot="project-path-results"] [data-kind="file"]').click()""")
+            leg.wait_for("document.body.innerText.includes('Team box copy')", 20, "the other machine's file")
+            frames.take(1.5)
+            leg.record("team_opened", True)
+            leg.shot("team-file-opened")
+        leg.switch_machine(None)

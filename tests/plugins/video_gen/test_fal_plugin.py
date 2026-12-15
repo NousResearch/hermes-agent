@@ -274,8 +274,8 @@ class TestFamilyRouting:
 
     @pytest.mark.parametrize("source", ["explicit", "env", "fal", "video_gen"])
     @pytest.mark.parametrize("selected,expected", [
-        ("happy-wan", None),
-        ("alibaba/happy-wan/text-to-video", None),
+        ("not-a-real-family", None),
+        ("alibaba/not-a-real-model/text-to-video", None),
         ("happywan", None),
         ("bytedance/seedance-2.0/mini/text-to-video", "seedance-2.0-mini"),
         ("  ", "fallback"),

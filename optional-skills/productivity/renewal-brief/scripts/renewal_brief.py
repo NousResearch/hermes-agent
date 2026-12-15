@@ -24,6 +24,9 @@ from pathlib import Path
 LIVE_AGREEMENT = {"current", "active", "signed"}
 CLOSED_ISSUE = {"closed", "resolved", "done", "cancelled", "canceled"}
 SECTIONS = ("agreements", "usage", "issues", "conversations")
+# The one field that dates each section's rows, for both the window filter and ordering. An edit
+# stamp such as ``updated`` never stands in: a usage row corrected later still belongs to its period.
+DATE_FIELD = {"usage": "period", "issues": "opened", "conversations": "date"}
 TEMPLATE = {
     "account_id": "ACME-1",
     "owner": "Renewal owner",
@@ -102,30 +105,27 @@ def _linked_ids(account_id: str, accounts: list[dict]) -> dict[str, str]:
     return linked
 
 
-def _record_date(row: dict) -> date | None:
-    for key in ("updated", "opened", "date", "period"):
-        value = _day(row.get(key))
-        if value:
-            return value
-    return None
-
-
-def _in_scope(rows: list[dict], account_id: str, window: Window, dated: bool) -> tuple[list[dict], int]:
+def _in_scope(rows: list[dict], account_id: str, window: Window, field: str | None) -> tuple[list[dict], int]:
     kept, outside = [], 0
     for row in rows:
         if row.get("account_id") != account_id:
             continue
-        if dated and not window.holds(_record_date(row)):
+        if field and not window.holds(_day(row.get(field))):
             outside += 1
             continue
         kept.append(row)
     return kept, outside
 
 
+def _usable_value(row: dict) -> bool:
+    value = row.get("value")
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _usage_trends(rows: list[dict]) -> dict[str, dict]:
     by_metric: dict[str, list[dict]] = {}
-    for row in sorted(rows, key=lambda r: _record_date(r) or date.min):
-        if isinstance(row.get("value"), (int, float)) and not isinstance(row.get("value"), bool):
+    for row in sorted(rows, key=lambda r: _day(r.get("period")) or date.min):
+        if _usable_value(row):
             by_metric.setdefault(str(row.get("metric", "value")), []).append(row)
     trends = {}
     for metric, series in by_metric.items():
@@ -133,7 +133,7 @@ def _usage_trends(rows: list[dict]) -> dict[str, dict]:
         direction = "flat" if len(series) < 2 or first == last else ("up" if last > first else "down")
         change = None if not first else round((last - first) * 100.0 / abs(first), 1)
         trends[metric] = {"values": [r["value"] for r in series],
-                          "periods": [r.get("period") or r.get("date") for r in series],
+                          "periods": [r.get("period") for r in series],
                           "direction": direction if len(series) > 1 else "single point",
                           "change_pct": change if len(series) > 1 else None,
                           "sources": sorted({str(r.get("source")) for r in series})}
@@ -149,37 +149,69 @@ def _agreement_view(row: dict) -> dict:
             "terms": [{"name": k, "value": v, "state": "recorded, unconfirmed"} for k, v in terms.items()]}
 
 
-def _renewal_dates(agreements: list[dict]) -> dict[str, list[str]]:
+def _label(row: dict) -> str:
+    return f"{row.get('agreement_id')} ({row.get('account_id')})"
+
+
+def _renewal_dates(agreements: list[dict]) -> tuple[dict[str, list[str]], list[str]]:
+    """Live agreements grouped by renewal date, plus the live ones with no readable date."""
     dates: dict[str, list[str]] = {}
+    undated: list[str] = []
     for row in agreements:
-        if str(row.get("status", "")).lower() in LIVE_AGREEMENT and _day(row.get("renewal_date")):
-            dates.setdefault(row["renewal_date"], []).append(f"{row.get('agreement_id')} ({row.get('account_id')})")
-    return dates
+        if str(row.get("status", "")).lower() not in LIVE_AGREEMENT:
+            continue
+        if _day(row.get("renewal_date")):
+            dates.setdefault(row["renewal_date"], []).append(_label(row))
+        else:
+            undated.append(_label(row))
+    return dates, undated
 
 
-def _coverage_gaps(sheet: dict, account_id: str, scoped: dict, sources: set[str]) -> list[dict]:
+def _coverage_gaps(rows: dict, ids: list[str], supplied: dict, scoped: dict, sources: set[str],
+                   undated: list[str]) -> list[dict]:
+    """Missing or unusable evidence for the target (ids[0]) and the linked accounts after it.
+
+    Whether an export was supplied is judged on its in-window rows before closed issues or
+    nonnumeric usage are dropped, so a fully resolved ticket export is not reported as missing.
+    """
+    account_id = ids[0]
     gaps = []
-    labels = {"usage": "usage export", "issues": "issue/ticket export", "agreements": "current agreement",
-              "conversations": "conversation or meeting notes"}
-    for area, label in labels.items():
-        if not scoped[area]:
+    for area, label in (("usage", "usage export"), ("issues", "issue/ticket export"),
+                        ("conversations", "conversation or meeting notes")):
+        if not supplied[area]:
             gaps.append({"area": area, "detail": f"no {label} rows for {account_id} in the window"})
+    unusable = [r for r in supplied["usage"] if not _usable_value(r)]
+    if unusable:
+        rows_text = ", ".join(f"{r.get('metric', 'value')} {r.get('period')}={r.get('value')!r}" for r in unusable)
+        gaps.append({"area": "usage", "detail": f"{len(unusable)} usage row(s) without a numeric value, "
+                     f"left out of the trend: {rows_text}"})
+    if not scoped["agreements"]:
+        gaps.append({"area": "agreements", "detail": f"no current agreement rows for {account_id}"})
+    for label in undated:
+        gaps.append({"area": "renewal_date", "detail": f"{label} is current but has no readable renewal_date"})
     for key in ("accounts",) + SECTIONS:
-        for row in sheet.get(key, []):
-            if row.get("account_id") == account_id and row.get("source") not in sources:
-                gaps.append({"area": "sources", "detail": f"{key} row cites unknown source {row.get('source')!r}"})
+        for row in rows[key]:
+            if row.get("account_id") in ids and row.get("source") not in sources:
+                gaps.append({"area": "sources", "detail": f"{key} row for {row.get('account_id')} cites "
+                             f"unknown source {row.get('source')!r}"})
     return gaps
 
 
 def _questions(ambiguities: list[dict], gaps: list[dict], usage: dict, issues: list[dict]) -> list[str]:
     asks = []
     kinds = {a["kind"] for a in ambiguities}
+    areas = {g["area"] for g in gaps}
     if "renewal-date-conflict" in kinds:
         asks.append("Which renewal date governs, and does the merger consolidate or keep both agreements?")
+    if "renewal_date" in areas:
+        asks.append("What is the renewal date for each current agreement listed without one? Confirm it from the "
+                    "signed agreement.")
     if "account-merger" in kinds:
         asks.append("Should the merged account's usage and issues count toward this renewal? (Kept separate here.)")
-    if any(g["area"] == "usage" for g in gaps):
-        asks.append("Can the usage export for the lookback window be pulled before the review?")
+    if "usage" in areas:
+        asks.append("Can a usage export with numeric values for the lookback window be pulled before the review?")
+    if "sources" in areas:
+        asks.append("Where did the rows citing an unknown source come from? Add that export to the sources list.")
     if any(t["direction"] == "down" for t in usage.values()):
         asks.append("What explains the usage decline, and is it seasonal, a team change, or a product problem?")
     if issues:
@@ -202,11 +234,12 @@ def build(sheet: dict, as_of: str | None = None) -> dict:
     rows = {key: _records(sheet, key) for key in ("sources", "accounts") + SECTIONS}
     sources = {str(s.get("id")) for s in rows["sources"]}
 
-    scoped, excluded = {}, {}
+    supplied, excluded = {}, {}
     for key in SECTIONS:
-        scoped[key], excluded[key] = _in_scope(rows[key], account_id, window, dated=key != "agreements")
-    scoped["agreements"] = [r for r in scoped["agreements"] if str(r.get("status", "")).lower() in LIVE_AGREEMENT]
-    scoped["issues"] = [r for r in scoped["issues"] if str(r.get("status", "")).lower() not in CLOSED_ISSUE]
+        supplied[key], excluded[key] = _in_scope(rows[key], account_id, window, DATE_FIELD.get(key))
+    scoped = dict(supplied)
+    scoped["agreements"] = [r for r in supplied["agreements"] if str(r.get("status", "")).lower() in LIVE_AGREEMENT]
+    scoped["issues"] = [r for r in supplied["issues"] if str(r.get("status", "")).lower() not in CLOSED_ISSUE]
 
     linked = _linked_ids(account_id, rows["accounts"])
     linked_view = [{"account_id": lid, "relation": rel,
@@ -221,20 +254,22 @@ def build(sheet: dict, as_of: str | None = None) -> dict:
         ambiguities.append({"kind": "account-merger", "detail": "linked account(s) "
                             + ", ".join(f"{k} ({v})" for k, v in sorted(linked.items()))
                             + "; their records are listed separately, not combined"})
-    dates = _renewal_dates(scoped["agreements"] + [r for r in rows["agreements"] if r.get("account_id") in linked])
+    dates, undated = _renewal_dates(scoped["agreements"]
+                                    + [r for r in rows["agreements"] if r.get("account_id") in linked])
     if len(dates) > 1:
         ambiguities.append({"kind": "renewal-date-conflict", "detail": "; ".join(
             f"{d}: {', '.join(ids)}" for d, ids in sorted(dates.items()))})
-    target_dates = sorted(_renewal_dates(scoped["agreements"]))
+    target_dates = sorted(_renewal_dates(scoped["agreements"])[0])
+    settled = len(target_dates) == 1 and len(dates) <= 1 and not undated
     usage = _usage_trends(scoped["usage"])
-    gaps = _coverage_gaps(sheet, account_id, scoped, sources)
+    gaps = _coverage_gaps(rows, [account_id, *sorted(linked)], supplied, scoped, sources, undated)
     return {
         "account_id": account_id,
         "owner": sheet.get("owner"),
         "as_of": end.isoformat(),
         "window": {"start": window.start.isoformat(), "end": window.end.isoformat(), "days": days},
         "status": "needs-review" if ambiguities or gaps else "ready-for-review",
-        "renewal_date": target_dates[0] if len(target_dates) == 1 and len(dates) <= 1 else None,
+        "renewal_date": target_dates[0] if settled else None,
         "agreements": [_agreement_view(r) for r in scoped["agreements"]],
         "usage": usage,
         "issues": [{k: r.get(k) for k in ("id", "title", "status", "severity", "opened", "source")}
@@ -251,7 +286,9 @@ def build(sheet: dict, as_of: str | None = None) -> dict:
 
 def _usage_lines(brief: dict) -> list[str]:
     if not brief["usage"]:
-        return [f"Usage trend: unknown (no usage export rows for {brief['account_id']} in the window)."]
+        unusable = any(g["area"] == "usage" and "numeric" in g["detail"] for g in brief["coverage_gaps"])
+        why = "no numeric usage values" if unusable else "no usage export rows"
+        return [f"Usage trend: unknown ({why} for {brief['account_id']} in the window)."]
     lines = []
     for metric, t in brief["usage"].items():
         change = "" if t["change_pct"] is None else f", {t['change_pct']:+}%"
@@ -265,13 +302,14 @@ def _agreement_lines(brief: dict) -> list[str]:
         return ["- none recorded for this account"]
     lines = []
     for a in brief["agreements"]:
-        lines.append(f"- {a['agreement_id']} ({a['status']}), renewal date on record {a['renewal_date']} [{a['source']}]")
+        on_record = a["renewal_date"] or "MISSING"
+        lines.append(f"- {a['agreement_id']} ({a['status']}), renewal date on record {on_record} [{a['source']}]")
         lines += [f"  - {t['name']}: {t['value']} ({t['state']})" for t in a["terms"]]
     return lines
 
 
 def render(brief: dict) -> str:
-    renewal = brief["renewal_date"] or "UNRESOLVED (see ambiguities)"
+    renewal = brief["renewal_date"] or "UNRESOLVED (see ambiguities and coverage gaps)"
     out = [f"# Renewal review note: {brief['account_id']} (as of {brief['as_of']})", "",
            "INTERNAL REVIEW NOTE. Not for the customer. Nothing here is an offer or a commitment.", "",
            f"Status: {brief['status']}  |  Owner: {brief['owner'] or 'unassigned'}  |  "

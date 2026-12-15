@@ -66,12 +66,14 @@ python "${HERMES_SKILL_DIR}/scripts/renewal_brief.py" build acme.json --as-of 20
 |---|---|
 | `account_id` | The one account the note is about; rows for any other ID are never mixed in |
 | `as_of`, `lookback_days` | The note's date and window (1-730 days); dated rows outside it are left out and counted |
-| `sources` | `[{id, label}]`; every row's `source` must name one, otherwise it shows as a coverage gap |
+| `sources` | `[{id, label}]`; every row's `source` (linked accounts' rows too) must name one, otherwise it is a coverage gap |
 | `accounts` | `merged_from` / `merged_into` mark mergers; linked accounts are listed apart, not combined |
-| `agreements` | `status` current/active/signed, `renewal_date`, `terms` (reported as recorded, unconfirmed) |
-| `usage` | `{period: YYYY-MM or date, metric, value}`; a month counts when it closes inside the window |
-| `issues` | `{id, title, status, opened}`; closed/resolved ones are dropped |
-| `conversations` | `{date, summary}` from meetings, calls or email threads |
+| `agreements` | `status` current/active/signed, `renewal_date` (a current one without it is a gap), `terms` (recorded, unconfirmed) |
+| `usage` | `{period: YYYY-MM or date, metric, value}`; dated by `period` only (a month counts once it closes inside the window); a nonnumeric `value` is a gap |
+| `issues` | `{id, title, status, opened}`, dated by `opened`; closed/resolved ones are dropped but still count as a supplied export |
+| `conversations` | `{date, summary}` from meetings, calls or email threads, dated by `date` |
+
+Edit stamps such as `updated` never date a row.
 
 Exit 0 = note built; 2 = unreadable worksheet (message on stderr). `status` is `needs-review` whenever
 an ambiguity or coverage gap exists, `ready-for-review` otherwise.

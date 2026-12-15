@@ -90,3 +90,60 @@ def test_missing_usage_export_is_a_coverage_gap_not_a_flat_trend(tmp_path):
     assert brief["status"] == "needs-review"
     assert brief["renewal_date"] == "2027-03-31"
     assert "Usage trend: unknown (no usage export rows for ACME-1" in note
+
+
+def _complete_sheet(**extra) -> dict:
+    """One account, every export supplied and readable: the control that is ready-for-review."""
+    sheet = _sheet(accounts=[{"account_id": "ACME-1", "name": "Acme", "source": "crm"}])
+    sheet["agreements"] = sheet["agreements"][:1]
+    sheet["sources"].append({"id": "notes", "label": "Meeting notes"})
+    sheet["usage"] = [
+        {"account_id": "ACME-1", "period": "2026-11", "metric": "active_seats", "value": 40, "source": "usage"},
+        {"account_id": "ACME-1", "period": "2026-12", "metric": "active_seats", "value": 30, "source": "usage"},
+    ]
+    sheet["conversations"] = [{"account_id": "ACME-1", "date": "2027-01-15", "summary": "Asked about pricing",
+                               "source": "notes"}]
+    sheet.update(extra)
+    return sheet
+
+
+def test_usage_is_dated_by_period_and_unusable_values_are_gaps(tmp_path):
+    brief, _ = _run(tmp_path, _complete_sheet())
+    assert brief["status"] == "ready-for-review" and brief["coverage_gaps"] == []
+
+    sheet = _complete_sheet()
+    # A later correction to November must not reorder the series, and February (still open at
+    # as_of) must stay out even though its row was edited inside the window.
+    sheet["usage"][0]["updated"] = "2027-01-20"
+    sheet["usage"].append({"account_id": "ACME-1", "period": "2027-02", "updated": "2027-02-01",
+                           "metric": "active_seats", "value": 99, "source": "usage"})
+    sheet["usage"].append({"account_id": "ACME-1", "period": "2026-12", "metric": "api_calls", "value": None,
+                           "source": "usage"})
+    brief, _ = _run(tmp_path, sheet)
+    assert brief["usage"]["active_seats"]["values"] == [40, 30]
+    assert brief["usage"]["active_seats"]["direction"] == "down"
+    assert [g["area"] for g in brief["coverage_gaps"]] == ["usage"]
+    assert "api_calls 2026-12=None" in brief["coverage_gaps"][0]["detail"]
+    assert brief["status"] == "needs-review"
+
+
+def test_missing_dates_resolved_tickets_and_linked_sources_are_reported_truthfully(tmp_path):
+    sheet = _complete_sheet()
+    for issue in sheet["issues"]:
+        issue["status"] = "resolved"  # supplied export, nothing open: not a missing export
+    brief, _ = _run(tmp_path, sheet)
+    assert brief["issues"] == [] and brief["coverage_gaps"] == [] and brief["status"] == "ready-for-review"
+
+    sheet["agreements"].append({"account_id": "ACME-1", "agreement_id": "ADD-3", "status": "current",
+                                "terms": {"seats": 5}, "source": "crm"})
+    brief, note = _run(tmp_path, sheet)
+    assert brief["renewal_date"] is None and brief["status"] == "needs-review"
+    assert [g["area"] for g in brief["coverage_gaps"]] == ["renewal_date"]
+    assert "What is the renewal date" in note
+
+    merger = _sheet(usage=_complete_sheet()["usage"], conversations=_complete_sheet()["conversations"])
+    merger["sources"].append({"id": "notes", "label": "Meeting notes"})
+    merger["agreements"][1]["source"] = "legacy-erp"  # BETA-9's agreement drives the date conflict
+    brief, _ = _run(tmp_path, merger)
+    assert any(g["area"] == "sources" and "BETA-9" in g["detail"] and "legacy-erp" in g["detail"]
+               for g in brief["coverage_gaps"])

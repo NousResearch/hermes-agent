@@ -20,6 +20,7 @@ from citation_ledger import (
     CITE_RE,
     add_sources,
     cited_ids,
+    draft_lines,
     load_ledger,
     match_key,
     render_sources,
@@ -144,7 +145,9 @@ def rewrite_citations(text: str, local_map: dict[int, int]) -> tuple[str, list[i
             return m.group(0)
         return f"[{local_map[local]}]"
 
-    return CITE_RE.sub(sub, text), sorted(unknown)
+    lines = draft_lines(text.splitlines(keepends=True))
+    rewritten = "".join(CITE_RE.sub(sub, line) if visible else line for line, visible in lines)
+    return rewritten, sorted(unknown)
 
 
 def rewrite_worker_draft(report: str | Path, worker: str, draft: Path, local_map: dict[int, int]) -> str:

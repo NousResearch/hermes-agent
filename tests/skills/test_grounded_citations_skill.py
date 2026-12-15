@@ -563,6 +563,17 @@ def _cli(sources_mod, capsys, *argv: str) -> tuple[int, str]:
     return code, capsys.readouterr().out
 
 
+def test_worker_rewrite_preserves_fenced_examples(sources_mod, tmp_path: Path) -> None:
+    report = ["--report", str(tmp_path)]
+    sources_mod.main([*report, "add", "https://one.example"])
+    sources_mod.main([*report, "--worker", "w", "add", "https://two.example"])
+    draft = tmp_path / "section.md"
+    code = "```py\nprint(data[1])\n```\n~~~\nx[99]\n~~~\n"
+    draft.write_text(code + "Finding [1].\n", encoding="utf-8")
+    assert sources_mod.main([*report, "merge", "--rewrite", f"w={draft}"]) == 0
+    assert draft.read_text(encoding="utf-8") == code + "Finding [2].\n"
+
+
 def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path: Path, monkeypatch, capsys) -> None:
     """Concurrent reports never share ids, a profile reset cannot reach them,
     and merged worker drafts resolve to the report's own ids."""

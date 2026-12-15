@@ -280,6 +280,17 @@ def _sources_header_index(lines: list[str]) -> int:
     return header_idx
 
 
+def draft_lines(lines: Iterable[str]) -> Iterable[tuple[str, bool]]:
+    """Pair each line with whether it can contain citations, preserving line endings."""
+    in_fence = False
+    for line in lines:
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            yield line, False
+        else:
+            yield line, not in_fence
+
+
 def split_draft(text: str) -> tuple[str, dict[int, str]]:
     """Split a draft into (prose, sources_block_map).
 
@@ -299,14 +310,7 @@ def split_draft(text: str) -> tuple[str, dict[int, str]]:
         body_lines = lines[:header_idx]
     else:
         body_lines = lines
-    prose: list[str] = []
-    in_fence = False
-    for line in body_lines:
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
-            prose.append(line)
+    prose = [line for line, visible in draft_lines(body_lines) if visible]
     return "\n".join(prose), listed
 
 

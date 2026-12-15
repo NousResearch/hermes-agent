@@ -536,6 +536,14 @@ class TestPayloadBuilder:
         assert build("ltx-2.3-fast", duration=20, resolution="4k")["duration"] == 10
         assert _normalize_family_key("fal-ai/kling-video/v3/turbo/pro/image-to-video") == "kling-v3-turbo-pro"
         assert _normalize_family_key("xai/grok-imagine-video/text-to-video") == "grok-imagine"
+        # Fixed-length / frame-count families advertise no duration window instead of a fictitious 1-1s one.
+        from unittest.mock import patch as _patch
+
+        import plugins.video_gen.fal as _fp
+        for fid in ("hailuo-2.3-pro", "wan-2.2"):
+            with _patch.object(_fp, "_resolve_family", return_value=(fid, FAL_FAMILIES[fid])):
+                caps = _fp.FALVideoGenProvider().capabilities()
+            assert "max_duration" not in caps and "min_duration" not in caps, fid
 
     def test_advertised_modalities_match_family_endpoints(self):
         from plugins.video_gen.fal import FAL_FAMILIES, FALVideoGenProvider

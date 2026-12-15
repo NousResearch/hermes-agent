@@ -533,9 +533,11 @@ class FALVideoGenProvider(VideoGenProvider):
         except Exception:
             family = None
         if family:
-            durations = family["durations"] or (1, 1)
+            # A family whose endpoint takes no duration (fixed length / frame count) advertises no bounds, not a fictitious 1-1s window.
+            durations = family["durations"]
             return {"modalities": _modalities(family) or ["text"], "aspect_ratios": list(family["aspect_ratios"] or []),
-                    "resolutions": list(family["resolutions"] or []), "max_duration": max(durations), "min_duration": min(durations),
+                    "resolutions": list(family["resolutions"] or []),
+                    **({"max_duration": max(durations), "min_duration": min(durations)} if durations else {}),
                     "supports_audio": bool(family["audio"]), "audio_always_on": bool(family.get("audio_native")),  # no toggle: description only
                     "supports_negative_prompt": bool(family["negative"]), "supports_seed": bool(family["seed"]),
                     "supports_upscale": True, "max_reference_images": 0,  # SeedVR chains for any family

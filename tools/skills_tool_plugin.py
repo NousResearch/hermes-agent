@@ -23,7 +23,9 @@ _SKILL_FILE_EXTS = {".md", ".py", ".yaml", ".yml", ".json", ".tex", ".sh"}
 
 
 def _json(payload: dict) -> str:
-    return json.dumps(payload, ensure_ascii=False)
+    # default=str: frontmatter is YAML, so an unquoted `retrieved: 2026-12-15` under
+    # `metadata` arrives as a date and would otherwise fail the whole skill_view.
+    return json.dumps(payload, ensure_ascii=False, default=str)
 
 
 def _fail(error: str, **extra) -> str:

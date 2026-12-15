@@ -10,6 +10,7 @@ import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
+import { $connection } from '@/store/session'
 
 import {
   decodeSshGatewayAttachIpcMessage,
@@ -194,6 +195,33 @@ export const RECOVERY_ACTIONS = {
 /** Structured storage failure codes the backend puts in RPC/HTTP error data
  *  (`storage_errors.classify_persistence_error`). */
 const STORAGE_CODE_RE = /['"]code['"]\s*:\s*['"](storage_[a-z_]+|sqlite_[a-z_]+|disk_full)['"]/i
+
+/** The backend an untagged notification is about: this window's active connection, whose
+ *  descriptor carries the profile it is on ('default' when it names none). */
+function activeDiskFullNotificationKey(): string {
+  const connection = $connection.get()
+
+  return diskFullNotificationKey(connection?.connectionId, connection?.profile)
+}
+
+/** Whether *error* is the storage-full failure: the disk-full summary sentence, an ENOSPC /
+ *  SQLITE_FULL / quota phrasing, or a structured storage code in the RPC error data that the
+ *  plain-text rules cannot read. They all describe the one database behind the backend, so
+ *  their repeats share one toast. */
+function isDiskFullFailure(error: unknown, readable: { category: ErrorToastCategory; detail?: string }): boolean {
+  if (readable.category === 'disk_full') {
+    return true
+  }
+
+  const text = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+
+  return STORAGE_CODE_RE.test(text) || STORAGE_CODE_RE.test(readable.detail ?? '')
+}
+
+/** True when notifyError would show *error* as the disk-full alert (and so name its toast). */
+export function isDiskFullError(error: unknown, fallback = ''): boolean {
+  return isDiskFullFailure(error, readableError(error, fallback))
+}
 
 interface ErrorSummaryRule {
   /** The toast's error category for friction telemetry (a closed code-defined set, never the text). */
@@ -548,7 +576,9 @@ export function notifyError(
     {
       action: options.action ?? readable.action,
       // A caller that can fire again for the same cause names its toast, so the repeat replaces it.
-      id: options.id,
+      // A disk-full failure names itself per backend even when the caller forgot: a refused
+      // prompt.submit retried N times is still one full disk.
+      id: options.id ?? (isDiskFullFailure(error, readable) ? activeDiskFullNotificationKey() : undefined),
       kind: 'error',
       // Some summaries (disk-full) ARE the caller's label: render that sentence once.
       title: readable.message === fallback.trim() ? undefined : fallback,

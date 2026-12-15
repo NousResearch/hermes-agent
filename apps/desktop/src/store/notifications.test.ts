@@ -1,14 +1,22 @@
 // @vitest-environment jsdom
 import { GatewayTransportError, JsonRpcGatewayError } from '@hermes/shared'
-import { beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
 
 import { $notifications, clearNotifications, diskFullNotificationKey, isDiskFullErrorMessage, notifyError } from './notifications'
 import { $backendRestartRequest, $routeRequest } from './recovery-requests'
+import { $connection } from './session'
+
+const initialConnection = $connection.get()
 
 beforeEach(() => {
   clearNotifications()
+})
+
+afterEach(() => {
+  $connection.set(initialConnection)
 })
 
 function lastMessage(): string {
@@ -115,6 +123,35 @@ test('the disk-full key names the backend, not the whole app', () => {
   expect(diskFullNotificationKey(null, null)).toBe('disk-full:local:default')
   expect(diskFullNotificationKey('local', 'default')).toBe('disk-full:local:default')
   expect(diskFullNotificationKey('homelab', 'work')).toBe('disk-full:homelab:work')
+})
+
+test('repeated disk-full errors with no explicit id replace one backend toast instead of stacking', () => {
+  // A refused prompt.submit retried by an impatient user: each retry is the same full disk.
+  $connection.set({ connectionId: 'homelab', profile: 'work' } as unknown as HermesConnection)
+
+  for (let retry = 0; retry < 6; retry += 1) {
+    notifyError(new Error('OSError: [Errno 28] No space left on device'), 'Prompt failed')
+  }
+
+  const toasts = $notifications.get()
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]).toMatchObject({
+    id: diskFullNotificationKey('homelab', 'work'),
+    message: en.notifications.errors.diskFull
+  })
+})
+
+test('a structured disk_full code the plain-text rules miss still collapses onto the backend key', () => {
+  // The backend's own error data, not a sentence a person would read: only the code says the disk.
+  $connection.set({ connectionId: 'homelab', profile: 'work' } as unknown as HermesConnection)
+
+  for (let retry = 0; retry < 3; retry += 1) {
+    notifyError(new Error('{"code":"disk_full"}'), 'Prompt failed')
+  }
+
+  const toasts = $notifications.get()
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]?.id).toBe(diskFullNotificationKey('homelab', 'work'))
 })
 
 test('notifyError posts the full error to desktop.log, not the summary', () => {

@@ -105,6 +105,45 @@ describe('disk-full failures across many sessions', () => {
     expect(nativeNotify.mock.calls.some(([payload]) => payload.kind === 'turnDone')).toBe(false)
   })
 
+  it('collapses terminal failures whose structured error_surface says disk_full, whatever the wording', () => {
+    const sessions = failingSessions('structured-fail')
+    const backend = 'disk-full-structured'
+    // A localized refusal the English regexes cannot read: only the gateway's
+    // `error_surface.code` names the disk.
+    const OPAQUE_DISK_FULL = 'Schreiben fehlgeschlagen: kein Speicherplatz verfügbar'
+    const stream = mountStream(backend)
+
+    for (const sessionId of sessions) {
+      noteDesktopChatSession(sessionId)
+    }
+
+    act(() => {
+      for (const sessionId of sessions) {
+        stream.handleEvent({
+          payload: {
+            error: OPAQUE_DISK_FULL,
+            error_surface: { code: 'disk_full', layer: 'disk', retryable: false },
+            status: 'error',
+            text: ''
+          },
+          session_id: sessionId,
+          type: 'message.complete'
+        })
+      }
+    })
+
+    const expectedKey = diskFullNotificationKey(backend, BACKEND_PROFILE)
+    expect($notifications.get()).toHaveLength(1)
+    expect($notifications.get()[0]).toMatchObject({ id: expectedKey, title: en.notifications.errors.diskFull })
+    expect(nativeNotify).toHaveBeenCalledTimes(1)
+    expect(nativeNotify.mock.calls[0][0]).toMatchObject({
+      coalesceKey: expectedKey,
+      coalesceTtlMs: 30_000,
+      kind: 'turnError'
+    })
+    expect(nativeNotify.mock.calls.some(([payload]) => payload.kind === 'turnDone')).toBe(false)
+  })
+
   it('collapses gateway error frames for the same full disk the same way', () => {
     const sessions = failingSessions('gateway-error')
     const stream = mountStream('disk-full-gateway')

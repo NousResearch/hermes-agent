@@ -213,11 +213,17 @@ function announceSettledTurn({
 }: SettledTurnAnnouncement): void {
   const completionFailure = completionErrorText(renderMediaTags(text).trim(), status)
   const failureSignal = (failure?.error || (failure ? text : '') || completionFailure || '').trim()
-  const diskFull = Boolean(failureSignal) && isDiskFullErrorMessage(failureSignal)
+  // The gateway's structured descriptor names the disk even when the sentence it
+  // carries is localized or opaque (a raw errno from the host's own locale), where
+  // the English text heuristic sees nothing.
+  const diskFull =
+    failure?.surface?.code === 'disk_full' || (Boolean(failureSignal) && isDiskFullErrorMessage(failureSignal))
   const diskFullKey = diskFullNotificationKey(connectionId, profile)
 
   if (diskFull) {
-    notifyError(new Error(failureSignal), translateNow('notifications.errors.diskFull'), { id: diskFullKey })
+    notifyError(new Error(failureSignal || 'disk_full'), translateNow('notifications.errors.diskFull'), {
+      id: diskFullKey
+    })
   }
 
   if (failure || completionFailure || isContentPolicyRefusal(failure, failureReason)) {

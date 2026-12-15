@@ -60,12 +60,14 @@ def _parse_worker_memory_mb(value) -> Optional[int]:
 
 def _configured_worker_memory_max_bytes() -> Optional[int]:
     """``terminal.worker_memory_max_mb`` in bytes, or ``None`` for ``auto``/invalid.
-    Read per spawn (the raw-config cache is keyed on the file's signature) so an edit
-    applies to the next worker without a gateway restart."""
-    from hermes_cli.config import cfg_get, read_raw_config
+    Read per spawn (the config cache is keyed on the files' signatures) so an edit
+    applies to the next worker without a gateway restart. The effective read honors the
+    managed overlay and ``${VAR}``."""
+    from hermes_cli.config import cfg_get
+    from hermes_cli.config_effective import load_user_config_effective
 
     try:
-        value = cfg_get(read_raw_config(), "terminal", "worker_memory_max_mb")
+        value = cfg_get(load_user_config_effective(), "terminal", "worker_memory_max_mb")
     except Exception:  # health: allow BLE001 -- an unreadable config must never block a spawn (auto)
         # No traceback: a YAML parse error quotes config.yaml lines, which may hold keys.
         logger.warning("Could not read terminal.worker_memory_max_mb; using auto")

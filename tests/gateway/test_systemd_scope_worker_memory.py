@@ -118,6 +118,18 @@ def test_worker_memory_limit_invalid_config_falls_back_to_auto_bound(monkeypatch
     assert scope._worker_memory_max_bytes() == scope._WORKER_MEMORY_MAX_CAP_BYTES
 
 
+def test_worker_memory_limit_reads_managed_overlay_and_env_refs(monkeypatch, tmp_path):
+    """An administrator's managed value beats the user's, and ``${VAR}`` expands."""
+    _host(monkeypatch, ram_gib=128)
+    monkeypatch.setenv("WORKER_MB", "8192")
+    _write_config("terminal:\n  worker_memory_max_mb: ${WORKER_MB}\n")
+    assert scope._worker_memory_max_bytes() == 8 * _GIB
+
+    (tmp_path / "config.yaml").write_text("terminal:\n  worker_memory_max_mb: 2048\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path))
+    assert scope._worker_memory_max_bytes() == 2 * _GIB
+
+
 def test_worker_memory_limit_warnings_never_echo_config_contents(monkeypatch, caplog):
     """An invalid value or an unreadable config is reported without its contents."""
     import logging
@@ -131,7 +143,7 @@ def test_worker_memory_limit_warnings_never_echo_config_contents(monkeypatch, ca
     def _unreadable(*_args, **_kwargs):
         raise ValueError(f"while parsing config.yaml line: api_key: {secret}")
 
-    monkeypatch.setattr("hermes_cli.config.read_raw_config", _unreadable)
+    monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", _unreadable)
     with caplog.at_level(logging.WARNING, logger="gateway.systemd_scope"):
         assert scope._worker_memory_max_bytes() == scope._WORKER_MEMORY_MAX_CAP_BYTES
 

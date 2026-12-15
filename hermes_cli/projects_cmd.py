@@ -65,12 +65,14 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
     p_merge.add_argument("--apply", action="store_true", help="Apply the merge instead of previewing it")
     project_sub("unmerge", "Undo a merge: restore the source and the target's own folders and fields")
     p_suggest = sub.add_parser(
-        "suggest", help="Review suggested projects for chats no project owns (moves nothing)",
+        "suggest", help="Review suggested projects for chats no project owns",
         description="Matches each unfiled chat's title against project names, slugs and folder "
-                    "names on this machine; no transcript is read and no model is called. File a "
-                    "chat from the Desktop sidebar's Move to project.")
+                    "names on this machine; no transcript is read and no model is called. Listing "
+                    "moves nothing; only the chats you name with --file are filed.")
     p_suggest.add_argument("--dismiss", nargs=2, metavar=("CHAT_ID", "PROJECT"),
                            help="Stop suggesting PROJECT for CHAT_ID")
+    p_suggest.add_argument("--file", action="append", default=[], metavar="CHAT_ID=PROJECT",
+                           help="File this suggested chat under one of its suggested projects (repeatable)")
     parser.set_defaults(_project_parser=parser)
     return parser
 
@@ -303,9 +305,12 @@ def _cmd_merge(args, conn) -> int:
         plan = pdb.plan_merge(conn, args.source, args.target)
         _print_merge_plan(plan, _merge_memberships(conn, args.source, args.target), names)
         missing = [c.field for c in plan.conflicts if c.field not in keep]
-        hint = "".join(f" --keep {name}=source|target" for name in missing)
+        hint = "".join([*(f" --keep {name}={choice}" for name, choice in keep.items()),
+                        *(f" --keep {name}=CHOICE" for name in missing)])
         print(f"\nPreview only, nothing changed. To apply:\n"
               f"  hermes project merge {plan.source.slug} {plan.target.slug}{hint} --apply")
+        if missing:
+            print("  (replace each CHOICE with source or target)")
         return 0
     plan = pdb.merge_projects(conn, args.source, args.target, keep=keep)
     print(f"Merged {plan.source.slug} into {plan.target.slug}; {plan.source.slug} is archived, not deleted.")
@@ -328,6 +333,8 @@ def _cmd_suggest(args, conn) -> int:
         pdb.dismiss_filing_suggestion(conn, chat, project)
         print(f"Won't suggest {project} for {chat} again.")
         return 0
+    if args.file:
+        return _file_suggested(conn, _parse_picks(args.file))
     rows = _with_chat_store(lambda store, resolve: filing_review(pdb, conn, store, resolve)) or []
     if not rows:
         print("No suggestions: every chat is in a project, or no title matches a project name.")
@@ -337,9 +344,56 @@ def _cmd_suggest(args, conn) -> int:
         picks = ", ".join(f"{c['name']} (matched: {', '.join(c['matched'])})" for c in row["candidates"])
         print(f"  {row['title'] or row['id']}  [{row['id']}]")
         print(f"      {'unclear, pick one of' if row['ambiguous'] else 'suggest'}: {picks}")
-    print("\nFile a chat from the Desktop sidebar (Move to project). Dismiss a suggestion:\n"
-          "  hermes project suggest --dismiss <chat-id> <project>")
+    print("\nNothing was moved. File the chats you choose (others stay where they are):\n"
+          "  hermes project suggest --file CHAT_ID=PROJECT [--file CHAT_ID=PROJECT ...]\n"
+          "Stop suggesting a project for a chat:\n"
+          "  hermes project suggest --dismiss CHAT_ID PROJECT")
     return 0
+
+
+def _parse_picks(pairs: list[str]) -> dict[str, str]:
+    picks = {}
+    for pair in pairs:
+        chat, sep, project = pair.partition("=")
+        if not sep or not chat.strip() or not project.strip():
+            raise ValueError(f"--file expects CHAT_ID=PROJECT: {pair!r}")
+        picks[chat.strip()] = project.strip()
+    return picks
+
+
+def _file_suggested(conn, picks: dict[str, str]) -> int:
+    """File each picked chat through the gateway's ``session.mutate`` (the write Move to project
+    makes), after every pick checked out against the current review."""
+    from tui_gateway.methods_projects import filing_choices
+
+    choices = _with_chat_store(lambda store, resolve: filing_choices(pdb, conn, store, picks, resolve))
+    if choices is None:
+        raise ValueError("this profile has no chats yet")
+    import asyncio
+
+    from websockets.exceptions import WebSocketException
+
+    from hermes_cli.gateway_client import GatewayClientError
+    try:
+        asyncio.run(_send_memberships(choices))
+    except (GatewayClientError, OSError, TimeoutError, WebSocketException) as exc:
+        print(f"project: filing stopped, chats not listed above were not moved: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+async def _send_memberships(choices: list[dict]) -> None:
+    import uuid
+
+    from hermes_cli.gateway_client import connect_gateway
+
+    async with connect_gateway() as client:
+        for choice in choices:
+            await client.rpc(
+                "session.mutate", session_id=choice["session_id"], request_id=f"file-{uuid.uuid4().hex}",
+                expected_revision=choice["expected_revision"], operation="sidebar",
+                payload={"project_membership": {"state": "assigned", "project_id": choice["project_id"]}})
+            print(f"Filed \"{choice['title'] or choice['session_id']}\" under {choice['project']}.")
 
 
 _HANDLERS = {

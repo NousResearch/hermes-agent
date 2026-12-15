@@ -27,8 +27,8 @@ profile's projects.
 | `archive <project>` / `restore <project>` | Hide / unhide a project (reversible; nothing on disk moves). |
 | `bind-board <project> [<board>]` | Record a kanban board on the project; omit the board to unbind (see Kanban below). |
 | `merge <source> <target>` | Preview only by default: folders gained, folders both own (kept once), inherited fields, conflicting fields, every chat that moves or stays. `--apply` merges; each conflicting `description`/`icon`/`color`/`board_slug` first needs `--keep FIELD=source\|target` (exit 2 otherwise, nothing written). The source is archived, never deleted. |
-| `unmerge <source>` | Undo a merge: removes the folders the merge added to the target, puts the target's four merge fields back to their pre-merge values, restores the source. |
-| `suggest [--dismiss <chat-id> <project>]` | Unfiled chats with likely projects, from title vs project name/slug/folder-name words only (no transcript, no model, nothing moved); ties print as "unclear". `--dismiss` is stored per profile. |
+| `unmerge <source>` | Undo a merge: removes the folders the merge added to the target, puts back each field the merge set unless edited since, restores the source. Merges into one target undo newest first (refused otherwise, naming the one to undo). |
+| `suggest [--dismiss <chat-id> <project>] [--file <chat-id>=<project> ...]` | Unfiled chats with likely projects, from title vs project name/slug/folder-name words only (no transcript, no model; listing moves nothing); ties print as "unclear". `--dismiss` is stored per profile and follows compression. `--file` files only the named chats (each under one of its suggested projects) via the gateway's `session.mutate` project membership; a bad pick refuses the batch. |
 
 `<project>` is an id (`p_1a2b3c4d`, exact) or a slug (any case). The CLI does **not**
 accept the display name; get the slug from `hermes project list`.

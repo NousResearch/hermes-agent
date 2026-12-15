@@ -8,6 +8,8 @@ import contextlib
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from hermes_cli import projects_db as pdb
 from tests.tui_gateway.test_projects_merge_rpc import _call, _serving
 from tui_gateway import server
@@ -65,6 +67,16 @@ def test_filing_suggestions_are_title_only_flag_ties_and_remember_dismissals(tmp
     # The dismissal lives in the profile's projects store, not in the serving process.
     with pdb.connect_closing(home / "projects.db") as conn:
         assert pdb.filing_dismissals(conn) == {("release", agent_id)}
+        # Filing takes only what the user picked: a tie is settled by naming one of its candidates,
+        # and one pick outside the review (the confidential chat) refuses the whole batch.
+        from persistence_assembly import open_persistence_reader
+        from tui_gateway.methods_projects import filing_choices
+        with open_persistence_reader(home) as store:
+            [choice] = filing_choices(pdb, conn, store, {"mixed": "research-notes"})
+            assert (choice["session_id"], choice["project_id"]) == ("mixed", notes_id)
+            assert choice["expected_revision"] == store.sessions.get("mixed").runtime_revision
+            with pytest.raises(ValueError, match="private"):
+                filing_choices(pdb, conn, store, {"mixed": notes_id, "private": agent_id})
 
 
 def test_suggestions_follow_the_conversation_and_compare_accents_by_meaning(tmp_path):

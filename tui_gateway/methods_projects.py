@@ -479,6 +479,29 @@ def filing_review(pdb, conn, persistence, resolve=None) -> list[dict]:
         _tree_projects(pdb, conn), sessions, pdb.filing_dismissals(conn), resolve)
 
 
+def filing_choices(pdb, conn, persistence, picks: dict[str, str], resolve=None) -> list[dict]:
+    """Validate the user's picks (``{chat id: project id or slug}``) against the current review and
+    return one ``{session_id, expected_revision, project_id, project, title}`` per pick. Each chat
+    must still be suggested and each project one of ITS candidates (a tie is settled only by the
+    user naming one); any bad pick raises ``ValueError`` naming every problem, so nothing is filed."""
+    review = {row["id"]: row for row in filing_review(pdb, conn, persistence, resolve)}
+    choices, problems = [], []
+    for chat, ref in picks.items():
+        row, project = review.get(chat), pdb.get_project(conn, ref)
+        candidates = {c["project_id"]: c["name"] for c in (row or {}).get("candidates", ())}
+        if row is None:
+            problems.append(f"{chat} is not an unfiled chat with a suggestion")
+        elif project is None or project.id not in candidates:
+            problems.append(f"{ref} is not suggested for {chat} (suggested: {', '.join(candidates.values())})")
+        else:
+            record = persistence.sessions.get(chat)
+            choices.append({"session_id": chat, "expected_revision": record.runtime_revision,
+                            "project_id": project.id, "project": project.name, "title": row["title"]})
+    if problems:
+        raise ValueError("nothing filed: " + "; ".join(problems))
+    return choices
+
+
 def _project_tree_inputs(
     persistence, session_limit: int | None, *, include_discovered: bool, include_pinned: bool = False,
     include_preview: bool = True,

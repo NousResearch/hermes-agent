@@ -4036,6 +4036,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "A(z) '{profile}' profilhoz nincs modellszolgáltató beállítva. A szolgáltatót profilonként kell kiválasztani: futtasd a `hermes -p {profile} model` parancsot, vagy állítsd be a model.provider értékét itt: {config_path}."
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "Csak helyi következtetés van bekapcsolva, ezért a(z) {model} nem lett meghívva a(z) {provider} szolgáltatón keresztül: a(z) {host} címen fut, ezen a gépen kívül. Semmi nem lett elküldve. Válassz helyi modellt a /model paranccsal, vagy kapcsold ki a privacy.local_inference_only beállítást, és indíts új munkamenetet."
+    refused_aux: "Csak helyi következtetés van bekapcsolva, ezért a(z) {task} feladat nem hívta meg a(z) {model} modellt a(z) {provider} szolgáltatón keresztül a(z) {host} címen, ezen a gépen kívül. Semmi nem lett elküldve. Állítsd az auxiliary.{task} beállítást helyi modellre, vagy hagyd auto értéken a fő modelled használatához."
+    refused_child: "Csak helyi következtetés van bekapcsolva, ezért ez az alügynök nem indult el: a(z) {leg} ({model}, {provider}) a(z) {host} címen fut, ezen a gépen kívül. Semmi nem lett elküldve. Irányítsd a delegálást helyi modellre, helyi tartalékbejegyzésekkel vagy fallback_providers: [] beállítással."
+    leg_model: "modellje"
+    leg_fallback: "tartalékmodellje"
+    leg_compression: "tömörítési modellje"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ A visszavont körökben módosított fájlok: {files}. Futtasd a /rollback parancsot az ellenőrzőpontok listázásához és egy visszaállításához."

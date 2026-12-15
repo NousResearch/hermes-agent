@@ -1045,6 +1045,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
     "privacy": {
         "redact_pii": False,  # hash user IDs and strip phone numbers from LLM context
+        # local_inference_only: every model request (main model, fallbacks, auxiliary tasks,
+        # subagents) must go to a local or private-network address; any other route is refused
+        # before anything is sent. A session started with it on keeps it until it ends.
+        "local_inference_only": False,
     },
     # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the
     # per-request input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI

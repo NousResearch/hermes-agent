@@ -40,6 +40,7 @@ _REASON_TO_LAYER = {
     "loop_error": LAYER_GATEWAY, "interpreter_shutdown": LAYER_GATEWAY, "session_busy": LAYER_GATEWAY,
     "gateway_connection": LAYER_GATEWAY, "host_error": LAYER_GATEWAY, "workspace_unavailable": LAYER_GATEWAY,
     "launch_credentials_unavailable": LAYER_GATEWAY,
+    "local_inference_only": LAYER_GATEWAY,  # the user's own lock: Switch provider would be the wrong fix
     "local_runtime_unavailable": LAYER_ENDPOINT,  # the managed local model server is down
     "truncated": LAYER_PROVIDER, "empty_response": LAYER_PROVIDER, "invalid_response": LAYER_PROVIDER,
     "context_overflow": LAYER_PROVIDER,  # a bigger-window model IS the fix, so Switch provider applies
@@ -59,7 +60,7 @@ _NON_RETRYABLE_REASONS = {
     "auth", "auth_permanent", "billing", "billing_unverified", "content_policy_blocked",
     "provider_policy_blocked", "data_policy_denied", "model_not_found", "format_error", "ssl_cert_verification",
     "context_overflow", "interpreter_shutdown", "upstream_blocked", "region_blocked",
-    "guardrail_blocked", "reasoning_configuration",
+    "guardrail_blocked", "reasoning_configuration", "local_inference_only",
 }
 
 # Providers whose base_url is user-supplied rather than a known vendor.

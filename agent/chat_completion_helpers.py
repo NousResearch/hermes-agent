@@ -44,6 +44,7 @@ from agent.request_compat import apply_stream_policy, request_compat_inputs, res
 from agent.model_metadata import is_local_endpoint
 from agent.audio_eviction_policy import prepare_audio_for_route
 from agent.process_transport import waits_like_local
+from agent.local_inference import LocalInferenceRefused
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
@@ -2024,6 +2025,10 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             agent.runtime_capabilities = resolve_native_compaction_capabilities(
                 model=agent.model, base_url=agent.base_url, provider=fb_provider, is_codex_backend=fb_provider == "openai-codex")
             return True
+        except LocalInferenceRefused as refused:
+            logger.warning("Fallback skip: %s", refused)
+            unavailable.add(fb_key)
+            continue
         except Exception as e:
             if fb_provider == "nous":
                 unavailable.add(fb_key)

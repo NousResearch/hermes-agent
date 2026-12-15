@@ -4019,6 +4019,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "'{profile}' profili için bir model sağlayıcısı ayarlanmamış. Sağlayıcı her profil için ayrı seçilir: `hermes -p {profile} model` komutunu çalıştırın veya {config_path} içinde model.provider değerini ayarlayın."
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "Yalnızca yerel çıkarım açık, bu yüzden {provider} üzerinden {model} çağrılmadı: bu makinenin dışında, {host} üzerinde çalışıyor. Hiçbir şey gönderilmedi. /model ile yerel bir model seçin ya da privacy.local_inference_only ayarını kapatıp yeni bir oturum başlatın."
+    refused_aux: "Yalnızca yerel çıkarım açık, bu yüzden {task} görevi bu makinenin dışındaki {host} üzerinde {provider} üzerinden {model} modelini çağırmadı. Hiçbir şey gönderilmedi. auxiliary.{task} ayarını yerel bir modele yönlendirin ya da ana modelinizi kullanmak için auto bırakın."
+    refused_child: "Yalnızca yerel çıkarım açık, bu yüzden bu alt ajan başlatılmadı: {leg} {model} ({provider}) bu makinenin dışında, {host} üzerinde çalışıyor. Hiçbir şey gönderilmedi. Delegasyonu yerel bir modele yönlendirin; yedek girdileri de yerel yapın ya da fallback_providers: [] kullanın."
+    leg_model: "modeli"
+    leg_fallback: "yedek modeli"
+    leg_compression: "sıkıştırma modeli"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Geri alınan turlarda değişen dosyalar: {files}. Kontrol noktalarını listelemek ve birini geri yüklemek için /rollback çalıştırın."

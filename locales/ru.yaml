@@ -4019,6 +4019,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Для профиля '{profile}' не задан провайдер модели. Провайдер выбирается для каждого профиля отдельно: выполните `hermes -p {profile} model` или задайте model.provider в {config_path}."
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "Включён режим «только локальный вывод», поэтому {model} через {provider} не вызывалась: она работает на {host}, вне этого компьютера. Ничего не отправлено. Выберите локальную модель через /model или отключите privacy.local_inference_only и начните новый сеанс."
+    refused_aux: "Включён режим «только локальный вывод», поэтому задача {task} не вызвала {model} через {provider} на {host}, вне этого компьютера. Ничего не отправлено. Укажите в auxiliary.{task} локальную модель или оставьте auto, чтобы использовать основную модель."
+    refused_child: "Включён режим «только локальный вывод», поэтому этот субагент не запущен: его {leg} {model} через {provider} работает на {host}, вне этого компьютера. Ничего не отправлено. Направьте делегирование на локальную модель, с локальными резервными записями или fallback_providers: []."
+    leg_model: "модель"
+    leg_fallback: "резервная модель"
+    leg_compression: "модель сжатия"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Файлы, изменённые в отменённых ходах: {files}. Выполните /rollback, чтобы увидеть контрольные точки и восстановить одну."

@@ -1,0 +1,124 @@
+"""Local inference only: ``privacy.local_inference_only`` keeps every model request on this machine.
+
+One rule for every seam that can hand conversation content to a model: the main loop before each
+attempt (``turn_api_call.local_inference_guard``), the fallback and per-turn route swap
+(``route_binding.bind_route_entry``), every auxiliary attempt (vision, compression, titles, memory
+and the rest, ``auxiliary_client`` relay seams) and a delegated child's routes before launch
+(``subagents.routes``). Each one checks the endpoint it is about to call, so a route that changes
+mid-session (``/model``, a fallback, an edited auxiliary pin) is judged when it is used.
+
+"Local" is the address, read by ``process_transport.is_local_server``: loopback, LAN, container
+and Tailscale hosts. A hosted model behind a child process (``process://``) and a mixture-of-agents
+preset (it fans out to its own reference models) are not local. A local proxy that forwards to a
+cloud model is still a local address: the lock cannot see past it.
+
+A session that started under the lock keeps it until it ends (``latch``), so turning the setting off
+takes a new session; turning it on applies at once.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+from urllib.parse import urlparse
+
+from agent.auxiliary_task_config import _get_auxiliary_task_config
+from agent.i18n import t
+from agent.process_transport import is_local_server
+from hermes_cli.config import load_config_readonly
+from hermes_cli.fallback_config import fallback_entry_runtime_kwargs
+from hermes_cli.runtime_provider import resolve_runtime_provider
+
+
+class LocalInferenceRefused(RuntimeError):
+    """A request the lock refused before anything was sent. Not a provider failure: never retried,
+    never a reason to move to another provider."""
+
+
+def configured() -> bool:
+    """The active profile's ``privacy.local_inference_only``."""
+    privacy = (load_config_readonly() or {}).get("privacy")
+    return isinstance(privacy, dict) and privacy.get("local_inference_only") is True
+
+
+def lock_active(agent: Any = None) -> bool:
+    """True while ``agent``'s session holds the lock, or the profile has it on now."""
+    return bool(getattr(agent, "_local_inference_locked", False)) or configured()
+
+
+def latch(agent: Any, parent: Any = None) -> None:
+    """Hold the lock for the rest of ``agent``'s session when it is on now (or ``parent`` holds it)."""
+    agent._local_inference_locked = lock_active(parent) if parent is not None else configured()
+
+
+def route_is_local(provider: Any, base_url: Any) -> bool:
+    if str(provider or "").strip().lower() == "moa":
+        return False
+    return is_local_server(base_url, provider)
+
+
+def _host(base_url: Any) -> str:
+    """Host only: a base URL can carry a key in its path or query."""
+    try:
+        return urlparse(str(base_url or "")).hostname or "unknown host"
+    except ValueError:
+        return "unknown host"
+
+
+def refusal(provider: Any, model: Any, base_url: Any, key: str = "shared.local_inference.refused",
+            **extra: Any) -> str:
+    return t(key, model=str(model or "?"), provider=str(provider or "?"), host=_host(base_url), **extra)
+
+
+def check_route(provider: Any, model: Any, base_url: Any, *, agent: Any = None,
+                key: str = "shared.local_inference.refused", **extra: Any) -> None:
+    """Raise :class:`LocalInferenceRefused` when the lock is on and the route leaves this machine."""
+    if route_is_local(provider, base_url) or not lock_active(agent):
+        return
+    raise LocalInferenceRefused(refusal(provider, model, base_url, key, **extra))
+
+
+def _entry_endpoint(entry: dict[str, Any]) -> Optional[str]:
+    """Where a fallback-shaped entry (``provider``/``model``/``base_url``/key) would send requests; None
+    when it does not resolve (it can never be bound then, and binding checks again)."""
+    if entry.get("base_url"):
+        return str(entry["base_url"])
+    try:
+        return str(resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry)).get("base_url") or "")
+    except Exception:  # health: allow BLE001 -- an unresolvable entry is refused where it would bind
+        return None
+
+
+def _pinned_compression_route() -> Optional[dict[str, Any]]:
+    """``auxiliary.compression`` when it names its own route (an unset or ``auto`` provider follows
+    the model being compressed, which is checked as that model)."""
+    cfg = _get_auxiliary_task_config("compression")
+    provider = str(cfg.get("provider") or "").strip().lower()
+    if cfg.get("base_url") or provider not in ("", "auto", "main"):
+        return {**cfg, "provider": provider or "custom"}
+    return None
+
+
+def child_route_refusal(runtime: dict[str, Any], parent: Any) -> Optional[str]:
+    """Why a delegated child built from ``runtime`` (its resolved model route plus ``fallback_model``
+    chain) would send work off this machine under the lock, else None. Checked before the child is
+    built, on spawn and on continue; every leg is checked again when it is used."""
+    if not lock_active(parent):
+        return None
+    legs = [("model", runtime.get("provider"), runtime.get("model"), runtime.get("base_url"))]
+    chain = runtime.get("fallback_model")
+    legs += [("fallback", e.get("provider"), e.get("model"), _entry_endpoint(e))
+             for e in (chain if isinstance(chain, list) else []) if isinstance(e, dict)]
+    if (compression := _pinned_compression_route()) is not None:
+        legs.append(("compression", compression.get("provider"), compression.get("model"), _entry_endpoint(compression)))
+    for leg, provider, model, base_url in legs:
+        if base_url is not None and not route_is_local(provider, base_url):
+            return refusal(provider, model, base_url, "shared.local_inference.refused_child",
+                           leg=t(f"shared.local_inference.leg_{leg}"))
+    return None
+
+
+def check_client(client: Any, provider: Any, model: Any, *, task: Optional[str] = None) -> None:
+    """:func:`check_route` for an auxiliary client about to be called (its ``base_url`` is where the
+    request goes, whatever the task's config named)."""
+    check_route(provider, model, getattr(client, "base_url", ""), key="shared.local_inference.refused_aux",
+                task=str(task or "auxiliary"))

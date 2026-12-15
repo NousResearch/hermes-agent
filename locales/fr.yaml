@@ -4332,6 +4332,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Le profil '{profile}' n'a aucun fournisseur de modèle défini. Le fournisseur se choisit par profil : lancez `hermes -p {profile} model` ou définissez model.provider dans {config_path}."
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "L'inférence locale uniquement est activée : {model} via {provider} n'a donc pas été appelé, car il tourne sur {host}, hors de cette machine. Rien n'a été envoyé. Choisissez un modèle local avec /model, ou désactivez privacy.local_inference_only et démarrez une nouvelle session."
+    refused_aux: "L'inférence locale uniquement est activée : la tâche {task} n'a donc pas appelé {model} via {provider} sur {host}, hors de cette machine. Rien n'a été envoyé. Dirigez auxiliary.{task} vers un modèle local, ou laissez-le sur auto pour utiliser votre modèle principal."
+    refused_child: "L'inférence locale uniquement est activée : ce sous-agent n'a donc pas été lancé, car son {leg} {model} via {provider} tourne sur {host}, hors de cette machine. Rien n'a été envoyé. Dirigez la délégation vers un modèle local, avec des entrées de secours locales ou fallback_providers: []."
+    leg_model: "modèle"
+    leg_fallback: "modèle de secours"
+    leg_compression: "modèle de compression"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Fichiers modifiés dans les tours annulés : {files}. Lancez /rollback pour lister les checkpoints et en restaurer un."

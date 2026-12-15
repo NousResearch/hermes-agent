@@ -4019,6 +4019,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "プロファイル '{profile}' にはモデルプロバイダーが設定されていません。プロバイダーはプロファイルごとに選択します: `hermes -p {profile} model` を実行するか、{config_path} で model.provider を設定してください。"
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "ローカル推論のみが有効なため、{provider} 経由の {model} は呼び出されませんでした。このマシンの外にある {host} で動作しています。何も送信されていません。/model でローカルモデルを選ぶか、privacy.local_inference_only をオフにして新しいセッションを開始してください。"
+    refused_aux: "ローカル推論のみが有効なため、{task} タスクは {host}（このマシンの外）の {provider} 経由の {model} を呼び出しませんでした。何も送信されていません。auxiliary.{task} をローカルモデルに向けるか、auto のままにしてメインモデルを使ってください。"
+    refused_child: "ローカル推論のみが有効なため、このサブエージェントは開始されませんでした。その{leg} {model}（{provider} 経由）は、このマシンの外にある {host} で動作します。何も送信されていません。委任先をローカルモデルにし、フォールバックもローカルにするか fallback_providers: [] にしてください。"
+    leg_model: "モデル"
+    leg_fallback: "フォールバックモデル"
+    leg_compression: "圧縮モデル"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 取り消したターンで変更されたファイル: {files}。/rollback でチェックポイントを一覧表示し、1 つを復元してください。"

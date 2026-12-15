@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
+from agent.local_inference import check_route
 from utils import base_url_host_matches
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,9 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
                      commit_pool_choice: bool = True) -> Optional[tuple[str, str]]:
     """Swap ``agent`` onto ``entry`` (a fallback-chain-shaped dict). Returns ``(old_model,
     old_provider)``, or None when the provider has no usable client. Sets ``_fallback_activated``
-    so the next turn's ``restore_primary_runtime`` reverts it; raises on a failed swap.
+    so the next turn's ``restore_primary_runtime`` reverts it; raises on a failed swap, and
+    :class:`agent.local_inference.LocalInferenceRefused` (agent untouched) for an off-machine route
+    under ``privacy.local_inference_only``.
     ``commit_pool_choice=False`` leaves the pool's pick uncounted in ``agent._route_pool_choice``
     for a caller that may still refuse the route (it calls ``.commit()`` once it keeps it)."""
     from agent.chat_completion_helpers import (
@@ -88,6 +91,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
             api_mode = "chat_completions"
         elif not api_mode_explicit and api_mode == "chat_completions":
             api_mode = _fallback_api_mode_resolved(agent, provider, model, base_url)
+    # Judged on the resolved endpoint, before anything on the agent changes.
+    check_route(provider, model, base_url, agent=agent)
 
     from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them

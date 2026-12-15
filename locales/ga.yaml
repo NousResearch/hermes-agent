@@ -4019,6 +4019,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Níl aon soláthraí samhla socraithe don phróifíl '{profile}'. Roghnaítear an soláthraí in aghaidh na próifíle: rith `hermes -p {profile} model` nó socraigh model.provider in {config_path}."
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "Tá tátal áitiúil amháin ar siúl, mar sin níor glaodh ar {model} trí {provider}: ritheann sé ag {host}, lasmuigh den ríomhaire seo. Níor seoladh aon rud. Roghnaigh samhail áitiúil le /model, nó múch privacy.local_inference_only agus tosaigh seisiún nua."
+    refused_aux: "Tá tátal áitiúil amháin ar siúl, mar sin níor ghlaoigh an tasc {task} ar {model} trí {provider} ag {host}, lasmuigh den ríomhaire seo. Níor seoladh aon rud. Dírigh auxiliary.{task} ar shamhail áitiúil, nó fág ar auto é chun do phríomhshamhail a úsáid."
+    refused_child: "Tá tátal áitiúil amháin ar siúl, mar sin níor tosaíodh an fo-ghníomhaire seo: ritheann a {leg} {model} trí {provider} ag {host}, lasmuigh den ríomhaire seo. Níor seoladh aon rud. Seol an tarmligean chuig samhail áitiúil, le hiontrálacha cúltaca áitiúla nó fallback_providers: []."
+    leg_model: "samhail"
+    leg_fallback: "samhail chúltaca"
+    leg_compression: "samhail chomhbhrúite"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Comhaid a athraíodh sna seal a cealaíodh: {files}. Rith /rollback chun seicphointí a liostú agus ceann a athchóiriú."

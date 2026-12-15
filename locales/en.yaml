@@ -4131,6 +4131,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Profile '{profile}' has no model provider set. Provider selection is per profile: run `hermes -p {profile} model` or set model.provider in {config_path}."
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "Local inference only is on, so {model} via {provider} was not called: it runs at {host}, off this machine. Nothing was sent. Pick a local model with /model, or turn off privacy.local_inference_only and start a new session."
+    refused_aux: "Local inference only is on, so the {task} task did not call {model} via {provider} at {host}, off this machine. Nothing was sent. Point auxiliary.{task} at a local model, or leave it on auto to use your main model."
+    refused_child: "Local inference only is on, so this subagent was not started: its {leg} {model} via {provider} runs at {host}, off this machine. Nothing was sent. Route delegation to a local model, with local fallback entries or fallback_providers: []."
+    leg_model: "model"
+    leg_fallback: "fallback model"
+    leg_compression: "compression model"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Files changed in the undone turns: {files}. Run /rollback to see checkpoints and restore them."

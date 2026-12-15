@@ -4019,6 +4019,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Profiel '{profile}' het geen modelverskaffer gestel nie. Verskafferkeuse is per profiel: voer `hermes -p {profile} model` uit of stel model.provider in {config_path}."
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "Slegs plaaslike inferensie is aan, dus is {model} via {provider} nie geroep nie: dit loop by {host}, buite hierdie masjien. Niks is gestuur nie. Kies 'n plaaslike model met /model, of skakel privacy.local_inference_only af en begin 'n nuwe sessie."
+    refused_aux: "Slegs plaaslike inferensie is aan, dus het die {task}-taak nie {model} via {provider} by {host}, buite hierdie masjien, geroep nie. Niks is gestuur nie. Wys auxiliary.{task} na 'n plaaslike model, of laat dit op auto om jou hoofmodel te gebruik."
+    refused_child: "Slegs plaaslike inferensie is aan, dus is hierdie subagent nie begin nie: sy {leg} {model} via {provider} loop by {host}, buite hierdie masjien. Niks is gestuur nie. Stuur delegering na 'n plaaslike model, met plaaslike terugvalinskrywings of fallback_providers: []."
+    leg_model: "model"
+    leg_fallback: "terugvalmodel"
+    leg_compression: "kompressiemodel"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Lêers wat in die ongedane beurte verander is: {files}. Voer /rollback uit om kontrolepunte te lys en een te herstel."

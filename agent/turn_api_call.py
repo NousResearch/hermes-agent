@@ -217,6 +217,36 @@ def handle_api_interrupt(
 
 
 @dataclass
+class LocalInferenceVerdict:
+    """``action``: ``"fallthrough"`` (route allowed) or ``"return"`` (``result``: the turn ends
+    before the request is built; nothing was sent)."""
+
+    action: str
+    result: Optional[dict[str, Any]] = None
+
+
+def local_inference_guard(
+    agent: Any, *, messages: Any, conversation_history: Any, api_call_count: Any,
+) -> LocalInferenceVerdict:
+    """Under ``privacy.local_inference_only``, refuse an attempt whose route leaves this machine:
+    a ``/model`` pick, a resumed session or an edited config whose model is not local. Checked on
+    every attempt, so no retry or later turn reaches it either. Not a provider failure, so no
+    fallback is tried (a local one would not change where the refused model is)."""
+    from agent.local_inference import LocalInferenceRefused, check_route
+    try:
+        check_route(agent.provider, agent.model, agent.base_url, agent=agent)
+    except LocalInferenceRefused as refused:
+        message = str(refused)
+        logger.warning("%sLocal inference only: refused %s via %s", agent.log_prefix, agent.model, agent.provider)
+        agent._persist_session(messages, conversation_history)
+        return LocalInferenceVerdict("return", stamp_failure({
+            "final_response": message, "messages": messages, "api_calls": api_call_count,
+            "completed": False, "failed": True, "error": message,
+        }, "local_inference_only", False))
+    return LocalInferenceVerdict("fallthrough")
+
+
+@dataclass
 class NousRateGuardVerdict:
     """``action``: ``"fallthrough"`` (no active limit — make the call), ``"break"``
     (fallback armed on ``_retry``) or ``"return"`` (``result``: no fallback available)."""

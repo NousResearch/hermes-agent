@@ -4019,6 +4019,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "لم يُضبط مزوّد نموذج للملف الشخصي '{profile}'. اختيار المزوّد يتم لكل ملف شخصي على حدة: شغّل `hermes -p {profile} model` أو اضبط model.provider في {config_path}."
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "الاستدلال المحلي فقط مفعّل، لذلك لم يُستدعَ {model} عبر {provider}: فهو يعمل على {host} خارج هذا الجهاز. لم يُرسَل شيء. اختر نموذجًا محليًا عبر ‎/model، أو أوقف privacy.local_inference_only وابدأ جلسة جديدة."
+    refused_aux: "الاستدلال المحلي فقط مفعّل، لذلك لم تستدعِ مهمة {task} النموذج {model} عبر {provider} على {host} خارج هذا الجهاز. لم يُرسَل شيء. وجّه auxiliary.{task} إلى نموذج محلي، أو اتركه على auto لاستخدام نموذجك الرئيسي."
+    refused_child: "الاستدلال المحلي فقط مفعّل، لذلك لم يبدأ هذا الوكيل الفرعي: {leg} الخاص به {model} عبر {provider} يعمل على {host} خارج هذا الجهاز. لم يُرسَل شيء. وجّه التفويض إلى نموذج محلي، مع مدخلات احتياطية محلية أو fallback_providers: []."
+    leg_model: "النموذج"
+    leg_fallback: "النموذج الاحتياطي"
+    leg_compression: "نموذج الضغط"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ الملفات التي تغيّرت في الأدوار التي تم التراجع عنها: {files}. شغّل /rollback لعرض نقاط الحفظ واستعادة إحداها."

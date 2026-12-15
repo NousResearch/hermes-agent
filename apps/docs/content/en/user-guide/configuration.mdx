@@ -2740,6 +2740,26 @@ When `redact_pii` is `true`, the gateway redacts personally identifiable informa
 
 Hashes are deterministic — the same user always maps to the same hash, so the model can still distinguish between users in group chats. Routing and delivery use the original values internally.
 
+### Local inference only
+
+```yaml
+privacy:
+  local_inference_only: false  # true: no model request leaves this machine or your private network
+```
+
+When `local_inference_only` is `true`, Hermes checks the address of every model request just before it is sent and refuses any that would leave this machine. "Local" means loopback (`localhost`, `127.0.0.1`), private-network and link-local addresses, container hostnames, `.local` names and Tailscale addresses: your own llama.cpp, Ollama, LM Studio or vLLM server, on this computer or one you run on your network.
+
+| Request | With the lock on |
+|---|---|
+| Main model | Refused if it is not local, with a message naming the model and host. Nothing is sent and no fallback is tried. Pick a local model with `/model`. |
+| Fallback chain | Entries that are not local are skipped. If the local server is down, the turn fails with the connection error instead of moving to a cloud provider. |
+| Auxiliary tasks (vision, compression, titles, session search, memory, and the rest) | Each attempt is checked against the endpoint it is about to call, including retries and the task's own fallbacks. A task pinned to a cloud model fails with a message naming `auxiliary.<task>`. Leave a task on `auto` to use your main model. |
+| Subagents | Before a subagent starts (and when it is continued), its model, its fallback chain and a pinned `auxiliary.compression` route are checked. If any of them is not local, the subagent is not started. |
+
+The lock is read when it is used, so turning it on applies to the next request. A session that started with it on keeps it until the session ends, and so do its subagents: turning it off takes a new session (`/new`).
+
+Limits: the check is on the address Hermes connects to. A proxy you run on this machine that forwards to a cloud model (a LiteLLM server, for example) is a local address, and Hermes cannot see past it. Hosted models reached through a local helper process (`process://` providers) and mixture-of-agents presets are treated as not local. Web, browser and MCP tools are not model requests and are not covered; turn those toolsets off separately if they must stay local too.
+
 ### OpenAI Codex request identity
 
 OpenAI requires third-party Codex harnesses to identify themselves.

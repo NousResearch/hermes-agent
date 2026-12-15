@@ -4019,6 +4019,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "配置文件 '{profile}' 未设置模型提供方。提供方按配置文件分别选择：运行 `hermes -p {profile} model`，或在 {config_path} 中设置 model.provider。"
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "已开启“仅本地推理”，因此未调用经由 {provider} 的 {model}：它运行在本机之外的 {host}。未发送任何内容。请用 /model 选择本地模型，或关闭 privacy.local_inference_only 并开始新会话。"
+    refused_aux: "已开启“仅本地推理”，因此 {task} 任务未调用位于本机之外 {host} 的 {model}（经由 {provider}）。未发送任何内容。请将 auxiliary.{task} 指向本地模型，或保持 auto 以使用你的主模型。"
+    refused_child: "已开启“仅本地推理”，因此未启动此子代理：它的{leg} {model}（经由 {provider}）运行在本机之外的 {host}。未发送任何内容。请将委派指向本地模型，并使用本地回退条目或 fallback_providers: []。"
+    leg_model: "模型"
+    leg_fallback: "回退模型"
+    leg_compression: "压缩模型"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 已撤销回合中更改的文件：{files}。运行 /rollback 列出检查点并恢复其中一个。"

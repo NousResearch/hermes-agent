@@ -4019,6 +4019,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "프로필 '{profile}'에 모델 제공자가 설정되어 있지 않아요. 제공자는 프로필마다 따로 선택해요: `hermes -p {profile} model`을 실행하거나 {config_path}에서 model.provider를 설정하세요."
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "로컬 추론 전용이 켜져 있어 {provider}의 {model}을(를) 호출하지 않았습니다. 이 모델은 이 컴퓨터 밖의 {host}에서 실행됩니다. 아무것도 전송되지 않았습니다. /model로 로컬 모델을 고르거나, privacy.local_inference_only를 끄고 새 세션을 시작하세요."
+    refused_aux: "로컬 추론 전용이 켜져 있어 {task} 작업이 이 컴퓨터 밖의 {host}에 있는 {provider}의 {model}을(를) 호출하지 않았습니다. 아무것도 전송되지 않았습니다. auxiliary.{task}를 로컬 모델로 지정하거나, auto로 두어 기본 모델을 사용하세요."
+    refused_child: "로컬 추론 전용이 켜져 있어 이 하위 에이전트를 시작하지 않았습니다. 이 에이전트의 {leg} {model}({provider})은(는) 이 컴퓨터 밖의 {host}에서 실행됩니다. 아무것도 전송되지 않았습니다. 위임을 로컬 모델로 보내고, 대체 항목도 로컬로 하거나 fallback_providers: []로 설정하세요."
+    leg_model: "모델"
+    leg_fallback: "대체 모델"
+    leg_compression: "압축 모델"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 취소한 턴에서 변경된 파일: {files}. /rollback 으로 체크포인트 목록을 보고 하나를 복원하세요."

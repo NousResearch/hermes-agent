@@ -4019,6 +4019,14 @@ shared:
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Для профілю '{profile}' не задано провайдера моделі. Провайдер обирається для кожного профілю окремо: виконайте `hermes -p {profile} model` або задайте model.provider у {config_path}."
+  # privacy.local_inference_only refusals (agent/local_inference.py): nothing was sent.
+  local_inference:
+    refused: "Увімкнено режим «лише локальний вивід», тому {model} через {provider} не викликано: вона працює на {host}, поза цим комп'ютером. Нічого не надіслано. Виберіть локальну модель через /model або вимкніть privacy.local_inference_only і почніть новий сеанс."
+    refused_aux: "Увімкнено режим «лише локальний вивід», тому завдання {task} не викликало {model} через {provider} на {host}, поза цим комп'ютером. Нічого не надіслано. Вкажіть в auxiliary.{task} локальну модель або залиште auto, щоб використовувати основну модель."
+    refused_child: "Увімкнено режим «лише локальний вивід», тому цей субагент не запущено: його {leg} {model} через {provider} працює на {host}, поза цим комп'ютером. Нічого не надіслано. Спрямуйте делегування на локальну модель, з локальними резервними записами або fallback_providers: []."
+    leg_model: "модель"
+    leg_fallback: "резервна модель"
+    leg_compression: "модель стиснення"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Файли, змінені у скасованих ходах: {files}. Виконайте /rollback, щоб переглянути контрольні точки й відновити одну."

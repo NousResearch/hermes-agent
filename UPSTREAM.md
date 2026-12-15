@@ -2,9 +2,24 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `4bc73b8827f4b39545197f9ab421311d75ee30a0`
+Pinned commit: `580460aaab995a8091689a1ef53f4fe0191d97eb`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `580460aaab9`
+
+The tables below account for all 557 non-merge commits in `4bc73b8827f4b39545197f9ab421311d75ee30a0..580460aaab995a8091689a1ef53f4fe0191d97eb` (488 in `4bc73b8827..7524ec187be` plus 69 additional plugin-catalog, contributor-map, and Desktop-preview commits in `7524ec187be..580460aaab9`). Six core runtime commits have direct, individual dispositions below. The other 551 commits are N/A for this synchronization: they change Electron/Desktop and its test rig (including the Desktop preview-limit update in `7524ec187be..580460aaab9`), connectors, the plugin catalog and its review assets, documentation/deployment/localization, contributor maps, or Python-only account-usage, telemetry, provider, platform, installation, and local-runtime machinery with no corresponding Rust subsystem. Test-only corrections in those areas do not create an independent production delta here.
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `e742b04d01d868b9d81a7aa8dfcbe66e74644faf` | N/A; equivalent native write serialization already exists | Upstream serializes a Python external-secret refresh's skipped-value record through global mask publication. Rust has no process-global external-source mask ledger or `skipped_existing` reports. `SecretScope` never mutates global process state, and `ScopeBoundSecretStore` already holds its canonical per-`.env` lock across file reload, revision check, and atomic persistence, including across independent handles and aliased paths. No second refresh ledger was invented. |
+| `4b337d86db79433067beb9eef5681ff770c0c675` | N/A; upstream external-source lifecycle absent | The upstream fix carries forward shell/dotenv values skipped by a source whose later fetch fails. Rust loads profile `.env` and explicit `<KEY>_FILE` values directly into isolated `SecretScope` values used by redaction; it has no external-source ownership revocation, failed-fetch report, or skipped-value record to carry. Profile file mutations remain serialized by the native lock described above. |
+| `8d45b280fdd82570b52dfcc7e4bd1466eaa4e10f` | N/A; affected walks do not exist | Rust has no `resolve_resume_session_id` forward walk, compression-lineage CTE, routing-peer reassignment, `created_source`, delegate markers, or compression continuation rows. Session resume opens the exact persisted ID, while compression replaces that session's transcript in place. No traversal could adopt a markerless worker as a continuation, so adding those SQL walks would be unmotivated bloat. |
+| `8699aff6c447088fa578cfc883e904704224fb31` | N/A; compression reopening does not exist | There is no `end_reason='compression'`, compression lock/lease, orphaned-parent reopener, worker receipt recovery, or published continuation child in the Rust schema. In-place compression leaves the same session available; therefore the markerless-worker reopen guard and its shared SQL predicate have no call site. |
+| `e31109918bc13e58be3f4920b46f42d392422911` | Ported | `StateStore::list_sessions` now limits user-facing picker/CLI/gateway recency to root sessions using `WHERE +parent_session_id IS NULL` so SQLite scans `idx_sessions_updated_at` without a temporary sort B-tree, and both `search_sessions` query paths exclude child-worker transcripts. This remains correct when a delegated child inherits the parent's platform and has no distinguishing marker. Direct `get_session` and `list_child_sessions` lineage access is unchanged. Regression coverage pins indexed query-plan selection with mixed root/worker rows, worker-free pagination, newest-worker exclusion, and FTS/LIKE search behavior. |
+| `c5a7bb47ee1189833b2c0ccfdb9af1b9e6a0e0dc` | Ported with content-snapshot semantics | `replace_messages_compressed_if_unchanged` compares the complete held transcript with the live rows inside the same immediate transaction that deletes and republishes them. A merged summary changes the retained tail's content, so a stale holder cannot mistake shared lineage for ownership of the live summary; a rejected attempt writes no rows or audit record. `AIAgent::maybe_compress` reloads the winning transcript and skips its stale pass, while an exact current holder can still compact. Regressions cover both the engine handoff and merged-tail storage case without inventing message UIDs or upstream watermark/replay machinery. |
+
+No Cargo manifest, lockfile, dependency, schema-version, or unsafe-code change was needed for this synchronization.
 
 ## Synchronization through `4bc73b8827`
 

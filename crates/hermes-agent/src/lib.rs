@@ -1127,6 +1127,60 @@ mod tests {
         );
     }
 
+    #[test]
+    fn queued_compression_reloads_live_winner_after_merged_tail_commit() {
+        let mut config = base_config();
+        config.compression.threshold_pct = 10;
+        config.compression.keep_recent_turns = 1;
+        let compressor = ContextCompressor::new(config.compression.clone());
+        let harness = TestHarness::new(
+            config,
+            64,
+            Vec::new(),
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session = harness.agent.new_session("Held tail", "cli").unwrap();
+        seed_history(&harness.store, &session.id, 4);
+        let held = harness.store.load_messages(&session.id).unwrap();
+        let winner = compressor.compress(&held, 64);
+        assert!(winner.compressed);
+        assert!(winner.messages.iter().any(|message| {
+            held.iter()
+                .any(|old| old.created_at == message.created_at && old.content != message.content)
+        }));
+        assert!(
+            harness
+                .store
+                .replace_messages_compressed_if_unchanged(
+                    &session.id,
+                    &held,
+                    &winner.messages,
+                    &winner.note,
+                )
+                .unwrap()
+        );
+
+        // This second holder still has the pre-summary tail. Its attempted
+        // compaction must reload, not cover the winner with another summary.
+        let mut queued = held;
+        let mut compressed = false;
+        harness
+            .agent
+            .maybe_compress(&session.id, &mut queued, &mut compressed)
+            .unwrap();
+        assert!(!compressed);
+        assert_eq!(queued, winner.messages);
+        assert_eq!(
+            harness.store.load_messages(&session.id).unwrap(),
+            winner.messages
+        );
+        assert_eq!(
+            harness.store.list_compressions(&session.id).unwrap().len(),
+            1
+        );
+    }
+
     #[tokio::test]
     async fn compression_falls_back_when_provider_fails() {
         let compressor = ContextCompressor::new(hermes_core::CompressionConfig {

@@ -227,15 +227,29 @@ impl StateStore {
             .storage()
     }
 
-    /// List sessions in most-recently-updated order.
+    /// Build the root-session recency query.
+    ///
+    /// Unary `+` suppresses `idx_sessions_parent` so SQLite scans
+    /// `idx_sessions_updated_at` in `(updated_at DESC, id DESC)` order instead
+    /// of materializing a temporary sort B-tree across every root row.
+    pub(crate) fn list_sessions_query() -> String {
+        format!(
+            "SELECT {SESSION_COLUMNS} FROM sessions \
+             WHERE +parent_session_id IS NULL \
+             ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2"
+        )
+    }
+
+    /// List root sessions in most-recently-updated order for user-facing discovery.
+    ///
+    /// Delegated workers retain their own durable lineage and remain available through
+    /// [`StateStore::get_session`] and [`StateStore::list_child_sessions`], but their
+    /// activity never occupies a picker row or displaces a root conversation.
     pub fn list_sessions(&self, limit: usize, offset: usize) -> HermesResult<Vec<SessionMetadata>> {
         let limit = usize_to_i64(limit)?;
         let offset = usize_to_i64(offset)?;
         let connection = self.lock()?;
-        let query = format!(
-            "SELECT {SESSION_COLUMNS} FROM sessions \
-             ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2"
-        );
+        let query = Self::list_sessions_query();
         let mut statement = connection.prepare(&query).storage()?;
         let rows = statement
             .query_map(params![limit, offset], session_from_row)
@@ -455,17 +469,7 @@ impl StateStore {
     /// Load all messages for a session in transcript order.
     pub fn load_messages(&self, session_id: &SessionId) -> HermesResult<Vec<Message>> {
         let connection = self.lock()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT role, content, reasoning, tool_calls_json, tool_call_id,
-                        tool_name, created_at
-                 FROM messages WHERE session_id = ?1 ORDER BY seq ASC, id ASC",
-            )
-            .storage()?;
-        let rows = statement
-            .query_map(params![session_id.as_str()], message_from_row)
-            .storage()?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+        load_connection_messages(&connection, session_id)
     }
 
     /// Atomically replace a transcript with a compressed set of messages.
@@ -479,6 +483,39 @@ impl StateStore {
         messages: &[Message],
         summary_note: &str,
     ) -> HermesResult<()> {
+        self.replace_messages_compressed_inner(session_id, messages, summary_note, None)
+            .map(|_| ())
+    }
+
+    /// Replace a transcript only while it still equals `expected_messages`.
+    ///
+    /// The comparison and replacement share one immediate transaction. `false`
+    /// means another writer committed first, so no rows or audit records are
+    /// changed. Comparing complete message values is deliberate: a compression
+    /// summary can be merged into a retained tail message without inventing a
+    /// separate stable message identity for Rust's UID-less transcript model.
+    pub fn replace_messages_compressed_if_unchanged(
+        &self,
+        session_id: &SessionId,
+        expected_messages: &[Message],
+        messages: &[Message],
+        summary_note: &str,
+    ) -> HermesResult<bool> {
+        self.replace_messages_compressed_inner(
+            session_id,
+            messages,
+            summary_note,
+            Some(expected_messages),
+        )
+    }
+
+    fn replace_messages_compressed_inner(
+        &self,
+        session_id: &SessionId,
+        messages: &[Message],
+        summary_note: &str,
+        expected_messages: Option<&[Message]>,
+    ) -> HermesResult<bool> {
         let mut connection = self.lock()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -494,14 +531,22 @@ impl StateStore {
             return Err(HermesError::NotFound(format!("session {session_id}")));
         }
 
-        let before_count: i64 = transaction
-            .query_row(
-                "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
-                params![session_id.as_str()],
-                |row| row.get(0),
-            )
-            .storage()?;
-        let before_count = count_to_usize(before_count)?;
+        let before_count = if let Some(expected) = expected_messages {
+            let current = load_connection_messages(&transaction, session_id)?;
+            if current != expected {
+                return Ok(false);
+            }
+            current.len()
+        } else {
+            let count: i64 = transaction
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+                    params![session_id.as_str()],
+                    |row| row.get(0),
+                )
+                .storage()?;
+            count_to_usize(count)?
+        };
         transaction
             .execute(
                 "DELETE FROM messages WHERE session_id = ?1",
@@ -567,7 +612,7 @@ impl StateStore {
             return Err(HermesError::NotFound(format!("session {session_id}")));
         }
         transaction.commit().storage()?;
-        Ok(())
+        Ok(true)
     }
 
     /// List compression audit records for a session, newest first.
@@ -587,10 +632,11 @@ impl StateStore {
         rows.collect::<rusqlite::Result<Vec<_>>>().storage()
     }
 
-    /// Search session message content using FTS5 with a LIKE fallback.
+    /// Search root-session message content using FTS5 with a LIKE fallback.
     ///
-    /// Query text is reduced to quoted alphanumeric tokens before being passed
-    /// to FTS5, so punctuation and other operator-looking input cannot produce
+    /// Child-worker transcripts are excluded in both query paths. Query text is
+    /// reduced to quoted alphanumeric tokens before being passed to FTS5, so
+    /// punctuation and other operator-looking input cannot produce
     /// a malformed MATCH expression. If no tokens remain, a literal LIKE lookup
     /// is used instead.
     pub fn search_sessions(&self, query: &str, limit: usize) -> HermesResult<Vec<SearchHit>> {
@@ -610,6 +656,7 @@ impl StateStore {
                      JOIN messages m ON m.id = messages_fts.rowid
                      JOIN sessions s ON s.id = m.session_id
                      WHERE messages_fts MATCH ?1
+                       AND s.parent_session_id IS NULL
                      ORDER BY bm25(messages_fts), m.id
                      LIMIT ?2",
                 )
@@ -633,6 +680,7 @@ impl StateStore {
                  FROM messages m
                  JOIN sessions s ON s.id = m.session_id
                  WHERE m.content LIKE ?1 ESCAPE '\\'
+                   AND s.parent_session_id IS NULL
                  ORDER BY m.id DESC
                  LIMIT ?2",
             )
@@ -1081,6 +1129,23 @@ impl StateStore {
             HermesError::Storage("state database connection mutex is poisoned".to_owned())
         })
     }
+}
+
+fn load_connection_messages(
+    connection: &Connection,
+    session_id: &SessionId,
+) -> HermesResult<Vec<Message>> {
+    let mut statement = connection
+        .prepare(
+            "SELECT role, content, reasoning, tool_calls_json, tool_call_id,
+                    tool_name, created_at
+             FROM messages WHERE session_id = ?1 ORDER BY seq ASC, id ASC",
+        )
+        .storage()?;
+    let rows = statement
+        .query_map(params![session_id.as_str()], message_from_row)
+        .storage()?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().storage()
 }
 
 fn session_stop_from_row(row: &Row<'_>) -> rusqlite::Result<SessionStop> {

@@ -1235,7 +1235,7 @@ impl AIAgent {
     }
 
     /// Compress the transcript when configured thresholds are exceeded.
-    fn maybe_compress(
+    pub(crate) fn maybe_compress(
         &self,
         session_id: &SessionId,
         messages: &mut Vec<Message>,
@@ -1249,8 +1249,17 @@ impl AIAgent {
         let before_messages = outcome.before_messages;
         let after_messages = outcome.after_messages;
         let note = outcome.note;
-        self.store
-            .replace_messages_compressed(session_id, &outcome.messages, &note)?;
+        if !self.store.replace_messages_compressed_if_unchanged(
+            session_id,
+            messages,
+            &outcome.messages,
+            &note,
+        )? {
+            // A concurrent compactor committed from the same or a newer
+            // snapshot. Never replace its summary with this held history.
+            *messages = self.store.load_messages(session_id)?;
+            return Ok(());
+        }
         *messages = outcome.messages;
         *compressed = true;
         self.emit_for_session(

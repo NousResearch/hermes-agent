@@ -550,23 +550,46 @@ mod tests {
                 rusqlite::params![id, updated_at],
             ));
         }
+        // Mix delegated worker rows (both interleaved and newer than the newest
+        // root session) so the table reflects real multi-agent lineage.
+        for index in 0..50_i64 {
+            let worker_id = format!("worker-{index:03}");
+            let parent_id = if index % 2 == 0 {
+                "session-10000"
+            } else {
+                "session-00000"
+            };
+            let updated_at = (base + Duration::seconds(SESSION_COUNT + index)).to_rfc3339();
+            test_result(transaction.execute(
+                "INSERT INTO sessions (
+                     id, title, platform, provider, model, cwd, parent_session_id,
+                     created_at, updated_at
+                 ) VALUES (?1, 'delegated', 'cli', 'test', 'test', '/workspace', ?2, ?3, ?3)",
+                rusqlite::params![worker_id, parent_id, updated_at],
+            ));
+        }
         test_result(transaction.commit());
 
+        let list_query = StateStore::list_sessions_query();
+        assert!(list_query.contains("WHERE +parent_session_id IS NULL"));
         let plan = {
-            let mut statement = test_result(connection.prepare(
-                "EXPLAIN QUERY PLAN
-                 SELECT id, title, platform, provider, model, cwd, parent_session_id,
-                        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                        reasoning_tokens, message_count, created_at, updated_at
-                 FROM sessions ORDER BY updated_at DESC, id DESC LIMIT 100 OFFSET 0",
-            ));
-            let rows = test_result(statement.query_map([], |row| row.get::<_, String>(3)));
+            let explain = format!("EXPLAIN QUERY PLAN {list_query}");
+            let mut statement = test_result(connection.prepare(&explain));
+            let rows = test_result(
+                statement.query_map(rusqlite::params![100_i64, 0_i64], |row| {
+                    row.get::<_, String>(3)
+                }),
+            );
             test_result(rows.collect::<rusqlite::Result<Vec<_>>>())
         };
         assert!(
             plan.iter()
-                .any(|step| step.contains("idx_sessions_updated_at")),
+                .any(|step| step.contains("USING INDEX idx_sessions_updated_at")),
             "query plan did not use the session ordering index: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("idx_sessions_parent")),
+            "query plan unexpectedly selected idx_sessions_parent: {plan:?}"
         );
         assert!(
             !plan.iter().any(|step| step.contains("TEMP B-TREE")),
@@ -577,10 +600,19 @@ mod tests {
         let store = test_result(StateStore::open(&database));
         let recent = test_result(store.list_sessions(100, 0));
         assert_eq!(recent.len(), 100);
+        assert!(
+            recent
+                .iter()
+                .all(|session| session.parent_session_id.is_none())
+        );
         assert_eq!(recent[0].id.as_str(), "session-10000");
         assert_eq!(recent[99].id.as_str(), "session-09901");
         let next = test_result(store.list_sessions(1, 100));
         assert_eq!(next[0].id.as_str(), "session-09900");
+        assert_eq!(
+            test_result(store.list_child_sessions(&SessionId("session-10000".to_owned()))).len(),
+            25
+        );
 
         let oldest = SessionId("session-00000".to_owned());
         assert!(test_result(
@@ -619,6 +651,65 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["child-a", "child-b"]
         );
+    }
+
+    #[test]
+    fn user_facing_session_discovery_excludes_workers_and_their_recency() {
+        let store = StateStore::open_in_memory().unwrap();
+        let chat = test_session("chat");
+        let other = test_session("other");
+        store.create_session(&chat).unwrap();
+        store.create_session(&other).unwrap();
+
+        // Delegated Rust children inherit the chat's platform, so filtering
+        // cannot depend on a marker or a distinct source label.
+        let mut worker = test_session("worker");
+        worker.platform.clone_from(&chat.platform);
+        worker.parent_session_id = Some(chat.id.clone());
+        store.create_session(&worker).unwrap();
+
+        store
+            .append_message(
+                &chat.id,
+                &Message::user("visible sharedneedle and punctuation ???"),
+            )
+            .unwrap();
+        store
+            .append_message(&other.id, &Message::user("ordinary root activity"))
+            .unwrap();
+        store
+            .append_message(
+                &worker.id,
+                &Message::user("hiddenworkerphrase sharedneedle and punctuation ???"),
+            )
+            .unwrap();
+
+        let listed = store.list_sessions(10, 0).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|session| session.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["other", "chat"],
+            "the newest worker activity must not create or promote a picker row"
+        );
+        assert_eq!(store.list_sessions(1, 0).unwrap()[0].id, other.id);
+        assert_eq!(
+            store.list_child_sessions(&chat.id).unwrap()[0].id,
+            worker.id
+        );
+        assert!(store.get_session(&worker.id).unwrap().is_some());
+
+        for query in ["sharedneedle", "hiddenworkerphrase"] {
+            let hits = store.search_sessions(query, 10).unwrap();
+            assert_eq!(hits.len(), usize::from(query == "sharedneedle"));
+            if query == "sharedneedle" {
+                assert_eq!(hits[0].session_id, chat.id);
+            }
+        }
+        let fallback_hits = store.search_sessions("???", 10).unwrap();
+        assert_eq!(fallback_hits.len(), 1);
+        assert_eq!(fallback_hits[0].session_id, chat.id);
     }
 
     #[test]
@@ -840,6 +931,73 @@ mod tests {
         assert_eq!(records[0].before_count, 3);
         assert_eq!(records[0].after_count, 2);
         assert_eq!(records[0].summary_note, "kept recent turns");
+    }
+
+    #[test]
+    fn stale_held_tail_cannot_overwrite_a_merged_compression_summary() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("held-tail");
+        store.create_session(&session).unwrap();
+        let original = vec![
+            Message::system("byte-stable system prompt"),
+            Message::user("old request"),
+            Message::assistant("old response", None, Vec::new()),
+            Message::user("held tail request"),
+        ];
+        for message in &original {
+            store.append_message(&session.id, message).unwrap();
+        }
+        let held = store.load_messages(&session.id).unwrap();
+
+        // The winning summary is folded into the retained tail value rather
+        // than receiving a new UID (Rust messages have no UID at all).
+        let mut merged_tail = held.last().unwrap().clone();
+        merged_tail.content = format!("FIRST SUMMARY\n\n{}", merged_tail.content);
+        let winner = vec![held[0].clone(), merged_tail];
+        assert!(winner.len() < held.len());
+        assert!(
+            store
+                .replace_messages_compressed_if_unchanged(
+                    &session.id,
+                    &held,
+                    &winner,
+                    "winner merged summary into held tail",
+                )
+                .unwrap()
+        );
+        assert_eq!(store.load_messages(&session.id).unwrap(), winner);
+
+        let mut stale_tail = held.last().unwrap().clone();
+        stale_tail.content = format!("SECOND SUMMARY\n\n{}", stale_tail.content);
+        let stale_replacement = vec![held[0].clone(), stale_tail];
+        assert!(
+            !store
+                .replace_messages_compressed_if_unchanged(
+                    &session.id,
+                    &held,
+                    &stale_replacement,
+                    "stale loser must not commit",
+                )
+                .unwrap()
+        );
+        assert_eq!(store.load_messages(&session.id).unwrap(), winner);
+        assert_eq!(store.list_compressions(&session.id).unwrap().len(), 1);
+
+        // A holder which actually contains the committed values is current,
+        // not stale merely because its tail descends from an older message.
+        let current = store.load_messages(&session.id).unwrap();
+        assert!(
+            store
+                .replace_messages_compressed_if_unchanged(
+                    &session.id,
+                    &current,
+                    &stale_replacement,
+                    "current holder may compact",
+                )
+                .unwrap()
+        );
+        assert_eq!(store.load_messages(&session.id).unwrap(), stale_replacement);
+        assert_eq!(store.list_compressions(&session.id).unwrap().len(), 2);
     }
 
     #[test]

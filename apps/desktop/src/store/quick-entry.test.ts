@@ -365,6 +365,32 @@ describe('quickComposerReducer', () => {
     expect(state.visible).toBe(true)
   })
 
+  it('only reconciles the owning timeout and keeps an uncertain acknowledgement non-retryable', () => {
+    const { state } = run([
+      connect,
+      { draft: 'second', type: 'edit' },
+      { submitId: 2, type: 'submit' },
+      quickEntryResultEvent({ code: 'timeout', correlationId: 'two', ok: false }, 2),
+      { correlationId: 'one', message: '', ok: true, type: 'late-result' },
+      { correlationId: 'two', message: 'unconfirmed', ok: false, type: 'late-result', uncertain: true }
+    ])
+    expect(state.draft).toBe('second')
+    expect(state.unknownSubmitId).toBe(2)
+    expect(quickComposerReducer(state, { type: 'submit', submitId: 3 }).send).toBeNull()
+    expect(run([{ type: 'dismiss' }, { type: 'shown' }], state).state.unknownSubmitId).toBeNull()
+  })
+
+  it('treats a lost prompt receipt as unknown, even without a relay timeout', () => {
+    const { state } = run([
+      connect,
+      { draft: 'first', type: 'edit' },
+      { submitId: 1, type: 'submit' },
+      quickEntryResultEvent({ code: 'delivery-unknown', ok: false, retryable: false }, 1)
+    ])
+    expect(state.unknownSubmitId).toBe(1)
+    expect(quickComposerReducer(state, { type: 'submit', submitId: 2 }).send).toBeNull()
+  })
+
   it('a timeout is unknown, keeps the correlation, and is not retryable', () => {
     const { state } = run([
       connect,

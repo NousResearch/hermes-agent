@@ -193,6 +193,21 @@ describe('useQuickEntryBridge', () => {
     container.remove()
   })
 
+  it('does not invite a duplicate after a lost prompt receipt', async () => {
+    const ackSubmit = vi.fn()
+    window.hermesDesktop = { quickEntry: { ackSubmit } } as unknown as typeof window.hermesDesktop
+    const { container, submit } = await renderBridge((_text, options) => {
+      options?.onDeliveryUnknown?.()
+      return false
+    })
+    await submit({ correlationId: 'lost', target: 'current', text: 'review' })
+    expect(ackSubmit).toHaveBeenCalledWith(
+      'lost',
+      expect.objectContaining({ code: 'delivery-unknown', ok: false, retryable: false })
+    )
+    container.remove()
+  })
+
   it('keeps a rejected current-chat submit retryable', async () => {
     const correlationId = 'current-submit-rejected'
     const ackSubmit = vi.fn()

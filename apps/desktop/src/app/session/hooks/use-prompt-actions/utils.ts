@@ -904,6 +904,8 @@ export interface SubmitTextOptions {
    *  from the foreground session. Never called for a rejected or aborted
    *  submit, and never for slash commands, which never reach prompt.submit. */
   onAccepted?: (identity: { runtimeSessionId: string; storedSessionId: null | string }) => void
+  /** A prompt was dispatched but no admission or definite refusal came back. */
+  onDeliveryUnknown?: () => void
   /** Runtime session id to submit into. Queue drains pass this so a
    *  backgrounded/source session cannot be replaced by the current foreground
    *  session between enqueue and drain. */
@@ -929,6 +931,16 @@ function isApiTextRefusal(error: unknown): boolean {
     error.code === 4000 &&
     error.message.startsWith('invalid params for prompt.submit: api_text:')
   )
+}
+
+/** Distinguish lost receipts from explicit RPC refusals before a caller offers a resend. */
+export function reportUncertainDelivery(error: unknown, options?: SubmitTextOptions) {
+  if (error instanceof JsonRpcGatewayError && typeof error.code === 'number' && error.code >= 4000 && error.code < 5000) {
+    return
+  }
+  if (!isSessionBusyError(error) && !isSessionNotFoundError(error)) {
+    options?.onDeliveryUnknown?.()
+  }
 }
 
 /**

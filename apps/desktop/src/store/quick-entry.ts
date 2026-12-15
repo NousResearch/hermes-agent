@@ -161,6 +161,7 @@ export interface QuickEntrySubmitPayload {
 }
 
 export interface QuickEntrySubmitResult {
+  correlationId?: string
   ok: boolean
   code?: string
   message?: string
@@ -198,6 +199,7 @@ export interface QuickComposerState {
    *  have accepted it. Kept so a late acknowledgement can reconcile, and never
    *  presented as retryable until non-acceptance is proven. */
   unknownSubmitId: number | null
+  unknownCorrelationId?: string
   /** Where a submit lands: current / new / a stored session id. */
   target: string
   /** Whether the window should be visible. False asks the shell to hide. */
@@ -217,11 +219,16 @@ export type QuickComposerEvent =
   | { type: 'state'; connected: boolean; sessions: QuickEntrySessionOption[] }
   | { type: 'submit'; submitId?: number }
   | { type: 'submit-error'; message: string; submitId: number }
-  | { message: string; submitId: number; type: 'submit-unknown' }
-  | { message: string; ok: boolean; type: 'late-result' }
+  | { correlationId?: string; message: string; submitId: number; type: 'submit-unknown' }
+  | { correlationId?: string; message: string; ok: boolean; type: 'late-result'; uncertain?: boolean }
   | { type: 'submit-ok'; submitId: number }
   | { type: 'target'; target: string }
   | { type: 'window'; window: null | QuickEntryWindowAttachment }
+
+export function isQuickEntryUnconfirmed(result: QuickEntrySubmitResult) {
+  return result.code === 'timeout' || result.code === 'delivery-unknown' ||
+    (result.retryable === false && (result.code === 'submit-failed' || result.code === 'submit-identity-mismatch'))
+}
 
 /**
  * Map a relay result to the composer event that reconciles it. A timeout is an
@@ -233,8 +240,9 @@ export function quickEntryResultEvent(result: QuickEntrySubmitResult, submitId: 
     return { submitId, type: 'submit-ok' }
   }
 
-  if (result.code === 'timeout') {
+  if (isQuickEntryUnconfirmed(result)) {
     return {
+      correlationId: result.correlationId,
       message: result.message || 'Hermes has not confirmed the prompt yet — it may still be delivered.',
       submitId,
       type: 'submit-unknown'
@@ -279,12 +287,12 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
       // Escape / focus loss discards a surface with nothing unresolved. A submit
       // already handed to main keeps its correlation and draft: the promise
       // still resolves, and a late failure must be able to restore the text.
-      const unresolved = state.submitting || state.unknownSubmitId !== null
+      const unresolved = state.submitting || (event.type === 'blur' && state.unknownSubmitId !== null)
 
       return {
         send: null,
         state: unresolved
-          ? { ...state, error: null, visible: false }
+          ? { ...state, visible: false }
           : {
               ...state,
               draft: '',
@@ -312,7 +320,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
       // surface is fresh — except that a failure whose generation lost the
       // window hands its text back rather than dropping it.
       if (state.submitting || state.unknownSubmitId !== null) {
-        return { send: null, state: { ...state, error: null, visible: true } }
+        return { send: null, state: { ...state, visible: true } }
       }
 
       return {
@@ -430,6 +438,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
           pendingSubmitId: null,
           submitting: false,
           unknownSubmitId: event.submitId,
+          unknownCorrelationId: event.correlationId,
           visible: true
         }
       }
@@ -438,8 +447,11 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
     case 'late-result': {
       // A late outcome only reconciles a submit the window still holds as
       // UNKNOWN. Without one it must not clobber a fresh draft.
-      if (state.unknownSubmitId === null) {
+      if (state.unknownSubmitId === null || event.correlationId !== state.unknownCorrelationId) {
         return { send: null, state }
+      }
+      if (event.uncertain) {
+        return { send: null, state: { ...state, error: event.message } }
       }
 
       return event.ok

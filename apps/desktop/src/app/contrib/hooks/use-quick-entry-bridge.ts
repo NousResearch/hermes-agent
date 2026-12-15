@@ -20,6 +20,7 @@ interface QuickEntryBridgeParams {
     text: string,
     options?: {
       attachments?: ComposerAttachment[]
+      onDeliveryUnknown?: () => void
       onAccepted?: (identity: QuickEntryAcceptedIdentity) => void
     }
   ) => Promise<boolean> | boolean
@@ -209,24 +210,38 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       }
 
       let acceptedIdentity: null | QuickEntryAcceptedIdentity = null
+      let uncertain = false
+      const unknown: QuickEntrySubmitResult = {
+        code: 'delivery-unknown',
+        message: 'Delivery unconfirmed. Check the chat before sending again.',
+        ok: false,
+        retryable: false
+      }
 
       try {
         const submitted = await submitTextRef.current(text, {
           // Omission would inherit the primary composer’s staged files.
           attachments: image ? [quickEntryWindowAttachment(image)] : [],
+          onDeliveryUnknown: () => {
+            uncertain = true
+          },
           onAccepted: identity => {
             acceptedIdentity = identity
           }
         })
 
-        ack(quickEntrySubmitAck(submitted, acceptedIdentity))
+        ack(!submitted && uncertain ? unknown : quickEntrySubmitAck(submitted, acceptedIdentity))
       } catch (error) {
-        ack({
-          code: 'submit-failed',
-          message: error instanceof Error ? error.message : String(error),
-          ok: false,
-          retryable: true
-        })
+        ack(
+          uncertain
+            ? unknown
+            : {
+                code: 'submit-failed',
+                message: error instanceof Error ? error.message : String(error),
+                ok: false,
+                retryable: true
+              }
+        )
       }
     })
 

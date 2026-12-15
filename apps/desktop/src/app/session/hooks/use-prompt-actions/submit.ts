@@ -80,6 +80,7 @@ import {
   ownershipErrorSurface,
   refusalDroppedImages,
   releaseSubmitInFlight,
+  reportUncertainDelivery,
   SessionRecoveryAborted,
   type SubmitTextOptions,
   submitWithAgentNoteFallback,
@@ -1357,7 +1358,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           text,
           submission_id: submissionId,
           ...agentOnlyTextParam(text, options),
-          ...(imageAttachments.length && { attachments: imageAttachments }),
+          ...((imageAttachments.length || options?.attachments?.length === 0) && { attachments: imageAttachments }),
           ...(interrupted && { interrupted }),
           // Off-screen widget intent: the gateway types the persisted user
           // row display_kind=hidden so no client renders it as a bubble.
@@ -1399,11 +1400,12 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           return abortForSessionSwitch(liveSessionId)
         }
 
-        // On sleep/wake the gateway's in-memory session may have been cleared
-        // while the desktop app still holds the old session ID. The shared
-        // resolver re-registers the stored session and retries once; every
-        // other session-scoped RPC (attach, /compress, rewind, interrupt) goes
-        // through the same helper so one policy covers the whole bug class.
+        // Mark ambiguous transport failures only at the prompt boundary, never during staging.
+        const sendPrompt = (sent: Record<string, unknown>) =>
+          requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS).catch(error => {
+            reportUncertainDelivery(error, options)
+            throw error
+          })
         let submitErr: unknown = null
         let legacyAccepted = false
         // The identity the backend actually accepted: the live runtime id,
@@ -1429,9 +1431,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 const params: Record<string, unknown> = { ...prepared.params, session_id: liveId }
 
                 try {
-                  return await submitWithAgentNoteFallback(params, sent =>
-                    requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
-                  )
+                  return await submitWithAgentNoteFallback(params, sendPrompt)
                 } catch (error) {
                   // A retry whose payload no longer matches its admitted original (an attachment send
                   // offered back as text) is that original: settled as the dedupe it is, no new turn.
@@ -1455,9 +1455,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                   let result: SubmitReceipt
 
                   try {
-                    result = await submitWithAgentNoteFallback(legacyParams, sent =>
-                      requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
-                    )
+                    result = await submitWithAgentNoteFallback(legacyParams, sendPrompt)
                   } catch (legacyError) {
                     // "session not found" is refused before admission: nothing ran under this identityless
                     // send, so the stale-runtime recovery below may offer it again on the recovered runtime
@@ -1602,6 +1600,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           }
 
           if (!applySubmitReceipt(result, receiptSessionId)) {
+            options?.onDeliveryUnknown?.()
             return false
           }
 

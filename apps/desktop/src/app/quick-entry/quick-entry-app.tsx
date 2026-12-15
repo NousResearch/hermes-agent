@@ -4,6 +4,7 @@ import { useI18n } from '@/i18n'
 import { isImeComposing, isSubmitEnter } from '@/lib/ime'
 import {
   initialQuickComposerState,
+  isQuickEntryUnconfirmed,
   QUICK_TARGET_CURRENT,
   QUICK_TARGET_NEW,
   type QuickComposerEvent,
@@ -59,13 +60,16 @@ export function QuickEntryApp() {
 
     if (send) {
       const submitId = submitIdRef.current
-      void api?.submit(send).then(result => {
-        dispatch(quickEntryResultEvent(result, submitId))
+      void api
+        ?.submit(send)
+        .catch(() => ({ ok: false, code: 'delivery-unknown' }))
+        .then(result => {
+          dispatch(quickEntryResultEvent(result, submitId))
 
-        if (!result.ok) {
-          requestAnimationFrame(() => inputRef.current?.focus())
-        }
-      })
+          if (!result.ok) {
+            requestAnimationFrame(() => inputRef.current?.focus())
+          }
+        })
     } else if (!next.visible && current.visible && event.type !== 'blur') {
       api?.dismiss()
     }
@@ -116,6 +120,8 @@ export function QuickEntryApp() {
 
     const offLateResult = api?.onLateResult(payload => {
       dispatch({
+        correlationId: payload.correlationId,
+        uncertain: isQuickEntryUnconfirmed(payload.result),
         message: payload?.result?.message ?? 'Hermes could not deliver the prompt.',
         ok: payload?.result?.ok === true,
         type: 'late-result'
@@ -204,6 +210,7 @@ export function QuickEntryApp() {
               }
             }}
             placeholder={state.connected ? 'Ask Hermes…' : 'Not connected — open Hermes to reconnect'}
+            readOnly={state.submitting || state.unknownSubmitId !== null}
             ref={inputRef}
             spellCheck={false}
             style={{
@@ -233,7 +240,7 @@ export function QuickEntryApp() {
           </label>
           <select
             aria-label="Target session"
-            disabled={!state.connected || state.window !== null}
+            disabled={!state.connected || state.window !== null || state.submitting || state.unknownSubmitId !== null}
             id="quick-entry-target"
             onChange={event => dispatch({ target: event.target.value, type: 'target' })}
             onKeyDown={event => {
@@ -302,7 +309,7 @@ export function QuickEntryApp() {
             </span>
           ) : window.hermesDesktop?.quickEntry?.listWindows ? (
             <button
-              disabled={!state.connected}
+              disabled={!state.connected || state.submitting || state.unknownSubmitId !== null}
               onClick={() => setPicking(true)}
               style={QUICK_ENTRY_SMALL_BUTTON_STYLE}
               type="button"

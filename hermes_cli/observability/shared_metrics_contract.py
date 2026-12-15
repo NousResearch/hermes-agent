@@ -22,7 +22,7 @@ from .shared_metrics_prepared_compaction import (
 )
 from .shared_metrics_desktop_contract import (
     DESKTOP_ACTION_IDS, DESKTOP_ACTION_USE_MARK, DESKTOP_ACTION_USE_METRIC, DESKTOP_ACTION_VIAS,
-    DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS, desktop_connection_dimension_values,
+    DESKTOP_BUTTON_ACTION_IDS, DESKTOP_FIRST_USE_STEPS, DESKTOP_KEYBIND_ACTION_IDS, desktop_connection_dimension_values,
 )
 from .shared_metrics_group_chats import GROUP_CHAT_SNAPSHOT_FIELDS
 from .shared_metrics_busy import BUSY_ARRIVAL_DISPOSITIONS, BUSY_ARRIVAL_METRIC, BUSY_PEAK_FIELD, BUSY_WAIT_BUCKETS
@@ -740,12 +740,12 @@ DESKTOP_FRICTION_DETAILS: dict[str, frozenset[str]] = {
 }
 DESKTOP_FRICTION_KINDS = frozenset(DESKTOP_FRICTION_DETAILS)
 DESKTOP_FRICTION_DETAIL_VALUES = frozenset().union(*DESKTOP_FRICTION_DETAILS.values())
-# The Desktop first-run flows: the classic provider overlay (store/onboarding.ts), the guided flow
-# (store/onboarding-gate.ts phases), free-tier sign-in, then the consent answer and the first message.
-DESKTOP_ONBOARDING_STEPS = frozenset({
+# The Desktop first-run flows: the classic provider overlay (store/onboarding.ts), the guided flow, free-tier
+# sign-in, the consent answer, the first message, and the ordered first-use funnel (shared_metrics_desktop_contract).
+DESKTOP_ONBOARDING_STEPS = DESKTOP_FIRST_USE_STEPS | {
     "choose_later", "consent", "first_message", "free_tier_ready", "guide", "guide_skip", "model_pick",
     "provider_api_key", "provider_local", "provider_oauth", "provider_setup", "sign_in",
-})
+}
 DESKTOP_ONBOARDING_EVENTS = frozenset({"abandoned", "completed", "reached"})
 # Bot Mode (a bot's canonical chat or a bot side-chat in front) vs regular Sessions mode, per day.
 DESKTOP_MODE_USE_MARK = DESKTOP_MODE_USE_METRIC = "hermes.desktop.mode_use"

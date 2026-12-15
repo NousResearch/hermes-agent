@@ -171,6 +171,33 @@ def test_onboarding_is_once_per_step_event_across_processes(marks, monkeypatch):
     _assert_valid(marks.rows)
 
 
+def test_first_use_funnel_counts_only_in_order_with_one_choice_and_one_auth_outcome(marks):
+    def send(step: str, event: str = "reached") -> None:
+        _rpc("shared_metrics.desktop_onboarding", step=step, event=event)
+
+    send("first_reply")                     # no agent ready yet: dropped
+    send("choice_hosted")                   # no first exposure yet: dropped
+    send("first_exposure")
+    send("auth_start")                      # no hosted/other choice yet: dropped
+    send("choice_hosted")
+    send("choice_local")                    # a second choice: the first one wins
+    send("auth_start")
+    send("auth_error")
+    send("auth_return")                     # a second outcome for the same attempt: dropped
+    send("agent_ready", "completed")        # funnel steps are markers: never in the success rate
+    send("first_exposure", "abandoned")
+    send("agent_ready")
+    send("first_reply")
+
+    assert [(d["step"], d["event"]) for _, d in marks.rows] == [
+        ("first_exposure", "reached"), ("choice_hosted", "reached"), ("auth_start", "reached"),
+        ("auth_error", "reached"), ("agent_ready", "reached"), ("first_reply", "reached")]
+    _assert_valid(marks.rows)
+    schema = json.loads((Path(desktop.__file__).parent / "schemas/hermes.shared_metrics.v4.schema.json").read_text())
+    steps = schema["$defs"]["desktop_onboarding_counter"]["properties"]["dimensions"]["properties"]["step"]["enum"]
+    assert set(steps) == contract.DESKTOP_ONBOARDING_STEPS
+
+
 def test_turning_collection_off_drops_the_onboarding_latches(marks):
     _rpc("shared_metrics.desktop_onboarding", step="guide", event="reached")
     latches = marks.home / "telemetry" / "shared_metrics" / desktop.ONBOARDING_LATCH_DIRNAME

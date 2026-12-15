@@ -1,5 +1,6 @@
 import { type BillingBlock, mergeUsage } from '@hermes/shared'
 
+import { noteFirstReply } from '@/app/contrib/hooks/desktop-onboarding-metrics'
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
@@ -473,6 +474,11 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
 
       // A task finished in this chat (an answer, not an error or a stop): the starter ideas count it.
       if (finalText.trim()) {
+        // Only the focused agent's own turn: another profile's reply must not land in this one's funnel.
+        if (ctx.fromActiveSource()) {
+          noteFirstReply()
+        }
+
         noteTaskFinished($sessionStates.get()[sessionId]?.storedSessionId ?? sessionId)
       }
     }

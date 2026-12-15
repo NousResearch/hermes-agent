@@ -2,6 +2,7 @@ import type { ModelOptionProvider } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { noteFirstUseChoice } from '@/app/contrib/hooks/desktop-onboarding-metrics'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -634,6 +635,8 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   const [apiKeyInitialEnv, setApiKeyInitialEnv] = useState<string | undefined>(undefined)
 
   const openKeyForm = (envKey?: string) => {
+    // An explicit pick of another provider's key (never the automatic fallback to the key form).
+    noteFirstUseChoice('other', manual ? ($desktopOnboarding.get().targetScope ?? null) : undefined)
     setApiKeyInitialEnv(envKey)
     setOnboardingMode('apikey')
   }
@@ -679,6 +682,9 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   // Release the guide before closing its picker, but retain durable progress.
   // The standing resume offer lets the user finish configuring local models first.
   const openLocalModels = () => {
+    // A manual picker (the guide's, or Settings') counts only for the agent it is pinned to.
+    noteFirstUseChoice('local', manual ? ($desktopOnboarding.get().targetScope ?? null) : undefined)
+
     suspendOnboarding()
     if (manual) {
       closeManualOnboarding()

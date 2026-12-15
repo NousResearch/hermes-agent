@@ -25,7 +25,7 @@ import { activeGatewayConnectionId } from './gateway'
 import { $gatewayReadyAt } from './live-sync'
 import { clearFreeTierIntro } from './onboarding'
 import { $decideExit } from './onboarding-intro'
-import { $onboardingPhase } from './onboarding-phase'
+import { $onboardingPhase, $onboardingRerun } from './onboarding-phase'
 import {
   markOnboardingDecided,
   ONBOARDING_DECIDE_OFFER_MS,
@@ -147,6 +147,7 @@ export async function startOnboarding(
   }
   // A rerun withdraws the old run's card; its skipped_all must not match this window's session.
   $onboardingSession.set(null)
+  $onboardingRerun.set(rerun)
   $onboardingPhase.set('shown')
   $onboardingEnded.set(null)
   $onboardingChatSeen.set(false)

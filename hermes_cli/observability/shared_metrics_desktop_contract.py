@@ -112,3 +112,26 @@ def desktop_connection_dimension_values(size_buckets: frozenset[str], yes_no: fr
             "trigger": DESKTOP_CONNECTION_TRIGGERS,
         },
     }
+# The first-use funnel rides the same metric and latches (no attempt id: the profile's first run is
+# the attempt): first rendered choice -> hosted/local/other choice -> sign-in start -> its first
+# outcome -> agent ready -> first successful reply. Every funnel step is a `reached` marker only (never
+# `completed`/`abandoned`, so the metric's generic completed/abandoned success rate is unchanged).
+# Each key below counts only once any one key it requires has been recorded for the profile, and
+# never beside a sibling from its exclusive set, so every numerator is a subset of its base.
+DESKTOP_FIRST_USE_CHOICES = ("choice_hosted", "choice_local", "choice_other")
+DESKTOP_FIRST_USE_AUTH_OUTCOMES = ("auth_cancel", "auth_error", "auth_return")
+DESKTOP_FIRST_USE_REQUIRES: dict[str, tuple[str, ...]] = {
+    **{f"{choice}:reached": ("first_exposure:reached",) for choice in DESKTOP_FIRST_USE_CHOICES},
+    "auth_start:reached": ("choice_hosted:reached", "choice_other:reached"),
+    **{f"{outcome}:reached": ("auth_start:reached",) for outcome in DESKTOP_FIRST_USE_AUTH_OUTCOMES},
+    "agent_ready:reached": ("first_exposure:reached",),
+    "first_reply:reached": ("agent_ready:reached",),
+}
+DESKTOP_FIRST_USE_EXCLUSIVE = (
+    frozenset(f"{choice}:reached" for choice in DESKTOP_FIRST_USE_CHOICES),
+    frozenset(f"{outcome}:reached" for outcome in DESKTOP_FIRST_USE_AUTH_OUTCOMES),
+)
+DESKTOP_FIRST_USE_STEPS = frozenset({
+    "agent_ready", "auth_start", "first_exposure", "first_reply",
+    *DESKTOP_FIRST_USE_CHOICES, *DESKTOP_FIRST_USE_AUTH_OUTCOMES,
+})

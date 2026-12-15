@@ -30,6 +30,8 @@ export const $guideScope = atom<OnboardingScope | null>(null)
 export const $decideExit = atom<(() => void) | null>(null)
 export const $guideSettleFrom = atom<number | null>(null)
 export const $guideSuspended = atom(false)
+/** The guide was started from Settings (a rerun), not by a first run. */
+export const $setupGuideRerun = atom(false)
 export const $guideRecovery = atom<{
   message: string
   upgradeRequired: boolean
@@ -171,6 +173,7 @@ export async function startOnboarding(request: OnboardingRequest, scope = captur
     }
 
     $guideSuspended.set(false)
+    $setupGuideRerun.set(true)
     show(state, pinned, scope)
     markOnboardingDecided()
 
@@ -337,6 +340,7 @@ async function readAndStart(request: OnboardingRequest, scope = captureOnboardin
     const saved = state.started ? state : await pinned<OnboardingRunStateResult>('onboarding.set_run', { run: true })
 
     if (!released && current === generation && $setupGuideOnboarding.get() && saved.run) {
+      $setupGuideRerun.set(false)
       show(saved, pinned, scope)
     }
   } catch (error) {

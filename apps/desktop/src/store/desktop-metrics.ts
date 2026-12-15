@@ -55,6 +55,15 @@ import {
 } from './desktop-connection-metrics'
 import { sendDesktopDaily } from './desktop-metrics-daily'
 import { type DesktopFrameConsent, DesktopFrameMetrics } from './desktop-metrics-frames'
+import {
+  type DesktopOnboardingEvent,
+  type DesktopOnboardingStep,
+  FIRST_USE_STEPS,
+  mergeOnboardingMeta,
+  type OnboardingOrder,
+  ownsFirstUseOwner,
+  updateOnboarding
+} from './desktop-metrics-onboarding'
 import { IA_ACTION_IDS } from './ia-metrics-contract'
 import type { SharedMetricsRequester } from './shared-metrics'
 
@@ -307,22 +316,6 @@ export function longFrameBucket(durationMs: number): LongFrameBucket | null {
 export type DesktopFrictionDetail =
   BackendDisconnectDetail | DesktopNoticeId | ErrorToastCategory | 'free_plan_limit' | RendererCrashDetail | SlowFrameBucket
 
-export type DesktopOnboardingStep =
-  | 'choose_later'
-  | 'consent'
-  | 'first_message'
-  | 'free_tier_ready'
-  | 'guide'
-  | 'guide_skip'
-  | 'model_pick'
-  | 'provider_api_key'
-  | 'provider_local'
-  | 'provider_oauth'
-  | 'provider_setup'
-  | 'sign_in'
-
-export type DesktopOnboardingEvent = 'abandoned' | 'completed' | 'reached'
-
 /** Button presses that dispatch no keybinding action get a stable id here (and
  *  in DESKTOP_BUTTON_ACTION_IDS on the backend). Everything else uses its
  *  KEYBIND_ACTIONS id (lib/keybinds/actions.ts). */
@@ -475,7 +468,7 @@ const LAUNCH_ID = randomUuid()
 let boundOwner: string | null = requestScopeOwner()
 let scope = scopeKey(boundOwner)
 let request: SharedMetricsRequester | null = null
-let queue: [string, Record<string, unknown>][] = []
+let queue: (() => void)[] = []
 let flushingDays = false
 /** Onboarding transitions before the consent answer (memory only); null once the answer is known. */
 let preConsent: (() => void)[] | null = []
@@ -746,28 +739,11 @@ function mergeMeta(stored: MetricsMeta, view: MetricsMeta, base: MetricsMeta): M
     caps[key] = Math.max(caps[key] ?? 0, used)
   }
 
-  const open = { ...stored.onboarding.open }
-
-  for (const step of Object.keys(base.onboarding.open)) {
-    if (!(step in view.onboarding.open)) {
-      delete open[step]
-    }
-  }
-
-  for (const [step, launch] of Object.entries(view.onboarding.open)) {
-    if (base.onboarding.open[step] !== launch) {
-      open[step] = launch
-    }
-  }
-
   return {
     areas: [...new Set([...stored.areas, ...view.areas])],
     caps,
     day: view.day,
-    onboarding: {
-      open,
-      sent: [...new Set([...stored.onboarding.sent, ...view.onboarding.sent])]
-    },
+    onboarding: mergeOnboardingMeta(stored.onboarding, view.onboarding, base.onboarding),
     v: 1
   }
 }
@@ -1071,7 +1047,7 @@ function send(method: string, params: Record<string, unknown>): void {
   }
 
   if (!request) {
-    queue = [...queue, [method, params] as [string, Record<string, unknown>]].slice(-QUEUE_MAX)
+    queue = [...queue, () => send(method, params)].slice(-QUEUE_MAX)
 
     return
   }
@@ -1381,36 +1357,93 @@ function heldForConsent(replay: () => void): boolean {
   return true
 }
 
-function updateOnboarding(current: MetricsState, step: DesktopOnboardingStep, event: DesktopOnboardingEvent): boolean {
-  if (event === 'reached') {
-    current.onboarding.open[step] = LAUNCH_ID
-  } else {
-    delete current.onboarding.open[step]
-  }
-
-  const key = `${step}:${event}`
-  const fresh = !current.onboarding.sent.includes(key)
-
-  if (fresh) {
-    current.onboarding.sent.push(key)
-  }
-
-  return fresh
-}
-
 /** One first-run step transition, once per (step, event) per profile. A step
  *  reached but not completed is remembered; if it is still open on a later
  *  load, it was abandoned. */
-export function recordOnboarding(step: DesktopOnboardingStep, event: DesktopOnboardingEvent): void {
-  if (heldForConsent(() => recordOnboarding(step, event))) {
+export function recordOnboarding(step: DesktopOnboardingStep, event: DesktopOnboardingEvent, order?: OnboardingOrder): void {
+  const owner = scope
+
+  // First-use steps are never held: nothing before opt-in is sent later, nor another agent's step.
+  if (FIRST_USE_STEPS.has(step) && (!desktopMetricsEnabled() || !ownsFirstUseOwner(boundOwner, order?.owner))) {
     return
   }
 
-  void withMetaState(current => updateOnboarding(current, step, event), fresh => {
-    if (fresh) {
+  // A held transition replays only for the profile it happened on, never under another one.
+  if (heldForConsent(() => scope === owner && recordOnboarding(step, event, order))) {
+    return
+  }
+
+  const update = (current: MetricsState) => updateOnboarding(LAUNCH_ID, current, step, event, order)
+
+  void withMetaState(update, fresh => {
+    if (!fresh) {
+      return
+    }
+
+    if (FIRST_USE_STEPS.has(step)) {
+      sendFirstUse(step, event)
+    } else {
       send('shared_metrics.desktop_onboarding', { event, step })
     }
   })
+}
+
+let firstUseChain: Promise<void> = Promise.resolve()
+let firstUseSeq = 0
+/** A failed delivery drops the steps queued behind it in its consent permit (their parent is unsent). */
+let brokenFirstUse: { permit: number; through: number } | null = null
+
+/** First-use steps go out one at a time, in order, to the requester, profile and consent permit that
+ *  recorded them. One not delivered is un-latched (in that live permit only) so it can recur. */
+function sendFirstUse(step: DesktopOnboardingStep, event: DesktopOnboardingEvent): void {
+  const owner = scope
+  const requester = request
+  const key = `${step}:${event}`
+  // The consent cohort that recorded the step: delivery and rollback both need it still live.
+  const permit = gateOwner
+  const collector = frameMetrics
+  const live = () => scope === owner && gateOwner === permit && frameMetrics === collector &&
+    collector?.isCurrent() === true && desktopMetricsEnabled()
+
+  if (!requester) {
+    // Reconnect must use the same ordered delivery as a connected gateway (same cohort only).
+    queue = [...queue, () => live() && sendFirstUse(step, event)].slice(-QUEUE_MAX)
+
+    return
+  }
+
+  const seq = ++firstUseSeq
+
+  firstUseChain = firstUseChain.then(async () => {
+    const behindFailure = brokenFirstUse?.permit === permit && seq <= brokenFirstUse.through
+
+    if (!live() || request !== requester || behindFailure) {
+      // Undelivered: un-latch only within the live cohort that latched it.
+      forgetFirstUse(live, collector, key)
+
+      return
+    }
+
+    try {
+      await requester('shared_metrics.desktop_onboarding', { event, step })
+    } catch {
+      // A failed parent must not let its queued children through (the backend would drop them).
+      brokenFirstUse = live() ? { permit, through: firstUseSeq } : brokenFirstUse
+
+      forgetFirstUse(live, collector, key)
+    }
+  })
+}
+
+function forgetFirstUse(live: () => boolean, collector: DesktopFrameMetrics | null, key: string): void {
+  // A stale (withdrawn / re-opted / peer-revoked / switched) failure never touches a newer cohort's latch.
+  if (!live()) {
+    return
+  }
+
+  void withMetaState(({ onboarding }) => {
+    onboarding.sent = onboarding.sent.filter(sent => sent !== key)
+  }, undefined, collector)
 }
 
 /** A step ended without an event of its own (skipped past, cancelled): no
@@ -1435,7 +1468,7 @@ function reportAbandonedSteps(): void {
     const abandoned: DesktopOnboardingStep[] = []
 
     for (const [step, launch] of Object.entries(current.onboarding.open)) {
-      if (launch !== LAUNCH_ID && updateOnboarding(current, step as DesktopOnboardingStep, 'abandoned')) {
+      if (launch !== LAUNCH_ID && updateOnboarding(LAUNCH_ID, current, step as DesktopOnboardingStep, 'abandoned')) {
         abandoned.push(step as DesktopOnboardingStep)
       }
     }
@@ -1661,8 +1694,8 @@ export function flushDesktopMetrics(): void {
 
   queue = []
 
-  for (const [method, params] of waiting) {
-    send(method, params)
+  for (const deliver of waiting) {
+    deliver()
   }
 
   void flushPendingDays()
@@ -1939,6 +1972,9 @@ export function resetDesktopMetricsForTests(): void {
   preConsent = []
   request = null
   queue = []
+  brokenFirstUse = null
+  firstUseSeq = 0
+  firstUseChain = Promise.resolve()
   flushingDays = false
   botCount = 0
   lastInteractionAt = 0

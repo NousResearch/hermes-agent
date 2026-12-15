@@ -102,8 +102,9 @@ function WatchRow({ entry, watchKey }: { entry: PrWatchEntry | undefined; watchK
         name={watching ? 'eye' : 'debug-pause'}
         size={ICON}
       />
-      <span className="min-w-0 flex-1 truncate text-(--ui-text-secondary)">
+      <span className="min-w-0 flex-1 truncate text-(--ui-text-secondary)" title={entry.error ?? undefined}>
         {watching ? p.watching(watch.used, watch.budget) : suspendLabel(p, watch.suspendedReason)}
+        {entry.error && <span className="text-(--ui-text-tertiary)"> · {p.watchFailed}</span>}
       </span>
       {watch.suspendedReason === 'base-changed' && (
         <Button

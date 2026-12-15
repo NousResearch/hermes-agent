@@ -1012,6 +1012,49 @@ def test_desktop_switch_checks_windows_alias_before_removing_source_command(
 
 
 @pytest.mark.platforms("linux", "macos")
+def test_desktop_switch_recognizes_generated_local_launchers_without_permitting_deletion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_cli import _launchers
+    from pm import environments
+
+    fake_home, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    _init_source_repo(root)
+    (root / ".git" / "info" / "exclude").write_text(".hermes/\n", encoding="utf-8")
+    local = root / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    commands = (*_launchers.WINDOWS_BIN_LAUNCHERS, "hermes-agent")
+    for name in _launchers.WINDOWS_BIN_LAUNCHERS:
+        assert _launchers.mint_launcher(name, root, local, Path(sys.executable), None)
+    user_bin = fake_home / ".local" / "bin"
+    _launchers._publish_conveniences(root, user_bin, commands)
+    payload = _fake_bundle_root(tmp_path).parent / "bin"
+    payload.mkdir()
+    for name in commands:
+        (payload / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (payload / name).chmod(0o755)
+    monkeypatch.setattr(environments, "payload_command_dir", lambda _: payload)
+
+    def switch():
+        return migrate_from_source(source_root=root, hermes_home=home, delete_checkout=False, require_compatible=True)
+
+    note = local / "private.txt"
+    note.touch()
+    assert switch().status == "deferred"
+    note.unlink()
+    launcher = local / "hermes"
+    original = launcher.read_bytes()
+    launcher.write_bytes(original.replace(b"exec ", b"export CUSTOM=1\nexec ", 1))
+    assert switch().status == "deferred"
+    launcher.write_bytes(original)
+    assert not inspect_source_install(home).can_delete_checkout
+    assert switch().status == "switched_only"
+    assert all((user_bin / name).resolve() == payload / name for name in commands)
+    assert (local / "hermes").is_file()
+
+
+@pytest.mark.platforms("linux", "macos")
 def test_automatic_switch_rechecks_compatibility_before_removing_launchers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

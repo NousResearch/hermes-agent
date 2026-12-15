@@ -209,7 +209,7 @@ def inspect_source_install(
     services = tuple(merged_services)
     if has_foreign_services:
         reasons = tuple(dict.fromkeys((*git_state.keep_reasons, "foreign_home_service")))
-        git_state = replace(git_state, safe_to_delete=False, keep_reasons=reasons)
+        git_state = replace(git_state, safe_to_delete=False, safe_to_switch=False, keep_reasons=reasons)
     running_pids = tuple(find_running_source_gateway_pids(source_root, home, platform=plat))
     running_start_times = capture_pid_start_times(running_pids)
     live_units = tuple(collect_live_work_units(home)) if running_pids else ()

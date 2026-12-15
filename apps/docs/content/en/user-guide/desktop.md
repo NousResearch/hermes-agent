@@ -963,6 +963,19 @@ If the local Hermes backend process exits after it was ready, Desktop restarts i
 
 After the local machine has connected once, a failed runtime check during reconnect does not reopen first-run setup. Use **Reconnect machine** and check `desktop.log` if the failure persists.
 
+### "Hermes couldn't start" on a slow cold start
+
+A cold local gateway does per-profile MCP discovery and model warmup, so it can take longer than the deadline one readiness check runs under. While `hermes gateway ensure` keeps answering `starting`, an owner is provably coming up: the boot overlay keeps moving (`Hermes gateway is still starting (25s)` in `desktop.log`) and attaches as soon as the gateway is ready, instead of failing with `Gateway starting (deadline)`. A gateway that cannot be reached at all still fails on the first attempt.
+
+Boot tolerates 180 seconds of that by default. To change it, set the budget in seconds (0 fails at the first `starting` answer, the maximum is 900) and restart the app:
+
+```yaml
+desktop:
+  gateway_start_budget: 300
+```
+
+A whole number of seconds is required; anything else (`5m`, `1.5`, `-1`) is ignored and the app logs `desktop.gateway_start_budget was ignored` at startup. The key goes two spaces under `desktop:`, like the launch keys above. A gateway that runs as a login service (`hermes gateway install` on Windows, the launchd agent on macOS) is already warm before the app opens, which shortens the boot more than raising this budget does.
+
 ### Failed turns name the failing layer
 
 When a turn fails, the chat renders an error card that names **which layer

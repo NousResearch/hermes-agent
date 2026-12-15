@@ -3,7 +3,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import type { GatewayEndpoint } from './local-gateway'
-import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
+import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, GATEWAY_STARTING_BUDGET_MS, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { looksBinary } from './looks-binary'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
@@ -225,6 +225,7 @@ import { resolveDesktopUserData } from './data-paths'
 import { parseDataUrl } from './data-url'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
+import { readGatewayStartBudgetMs } from './desktop-gateway-budget'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
 import { formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
 import {
@@ -1270,6 +1271,8 @@ const HERMES_HOME: string = resolveMainHermesHome(app.getPath('home'))
 // Windows ssh client for when the in-box OpenSSH is missing or broken.
 let desktopSshPathOverride = ''
 let desktopSshBudgets: DesktopSshBudgets = {} // desktop.ssh_*_timeout (#132508)
+// `desktop.gateway_start_budget`: how long boot tolerates a local gateway that answers `starting`.
+let desktopGatewayStartBudgetMs = GATEWAY_STARTING_BUDGET_MS
 
 {
   let desktopLaunchYaml: string = ''
@@ -1283,6 +1286,7 @@ let desktopSshBudgets: DesktopSshBudgets = {} // desktop.ssh_*_timeout (#132508)
   const desktopLaunchConfig = readDesktopLaunchConfig(desktopLaunchYaml)
   desktopSshPathOverride = desktopLaunchConfig.sshPath || ''
   desktopSshBudgets = readDesktopSshBudgets(desktopLaunchYaml)
+  desktopGatewayStartBudgetMs = readGatewayStartBudgetMs(desktopLaunchYaml)
 
   // `desktop.renderer_accessibility: false` must reach packaged launches too,
   // not only the `hermes desktop` launcher's env bridge (#118271).
@@ -11191,7 +11195,19 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
         onAfter: async () => { localBackendLifecycle.assertCanStart(); backendConnectionState.assertCurrentAttempt(connectionAttempt); await advanceBootProgress('backend.starting', 'Starting Hermes gateway...', 55) }
       }),
       undefined,
-      restartStaleLocalGateway
+      restartStaleLocalGateway,
+      {
+        // A cold start still coming up is progress, not a failure: keep the overlay moving and let
+        // ensureLocalGateway re-ensure inside its budget (desktop.gateway_start_budget).
+        onStarting: ({ elapsedMs }) => updateBootProgress({
+          phase: 'backend.starting',
+          message: `Hermes gateway is still starting (${Math.round(elapsedMs / 1000)}s)`,
+          progress: 55,
+          running: true,
+          error: null
+        }),
+        startingBudgetMs: desktopGatewayStartBudgetMs
+      }
     )
 
     backendConnectionState.assertCurrentAttempt(connectionAttempt)

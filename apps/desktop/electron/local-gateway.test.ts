@@ -211,7 +211,7 @@ test('ensure consumes structured readiness without acquiring a child owner', asy
   expect(connection.gatewayEndpoint).toEqual(endpoint)
   expect(connection).not.toHaveProperty('process')
   expect(connection.token).toBe('')
-  await expect(ensureLocalGateway(async () => ({ code: 5, stdout: JSON.stringify({ state: 'starting', reason_code: 'deadline' }) }))).rejects.toThrow('starting')
+  await expect(ensureLocalGateway(async () => ({ code: 5, stdout: JSON.stringify({ state: 'starting', reason_code: 'deadline' }) }), undefined, undefined, { startingBudgetMs: 0 })).rejects.toThrow('starting')
 })
 
 test('a restart-wait owner is attached to answer a parked prompt; a plain drain stays refused (#139041)', async () => {

@@ -6,10 +6,13 @@ import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
 // `hermes gateway ensure` answers with a protocol verdict (ready, or `starting: deadline`) within
-// its own startup deadline: `--timeout` defaults to 60 s (hermes_cli/gateway_runtime.py
-// DEFAULT_ENSURE_TIMEOUT). The client is killed only after that deadline plus interpreter start
-// and verdict output, so a slow-but-valid cold start is never reported as "produced no result".
-const GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS = 60_000
+// its own startup deadline: a 60 s base (`hermes_cli/gateway_runtime.py` DEFAULT_ENSURE_TIMEOUT)
+// extended while the pending start's owner keeps burning CPU, never past 300 s
+// (`hermes_cli/gateway_runtime_progress.py` MAX_ADAPTIVE_TIMEOUT). Desktop passes no `--timeout`, so
+// that adaptive wait is the one this client must outlive: killed at the base deadline, a cold start
+// that was still progressing came back as "produced no result" with its ready verdict on the way.
+// The client is killed only after the ceiling plus interpreter start and verdict output.
+const GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS = 300_000
 const GATEWAY_ENSURE_CLIENT_GRACE_MS = 15_000
 
 /** Run one bounded `hermes ... gateway <verb>` client (`ensure` by default; `restart` for a stale owner). */
@@ -235,11 +238,35 @@ async function reensureDuringRestart(
   }
 }
 
+/** Total wall clock a boot keeps attaching to a local gateway that answers `starting`, before it
+ *  fails the way it always did. A cold start (MCP discovery per profile, model warmup) can outlive
+ *  one ensure's own protocol deadline; the answer is progress, not a red dialog. */
+export const GATEWAY_STARTING_BUDGET_MS = 180_000
+
+/** Between re-ensures while `starting` answers arrive: each one is a bounded client of its own. */
+export const GATEWAY_STARTING_POLL_MS = 5_000
+
+/** A verdict `gateway ensure` gives only while it awaits a pending start it saw (`state: starting`,
+ *  `reason_code: deadline`, hermes_cli/gateway_runtime.py). A gateway that cannot be reached never
+ *  answers this: it answers `inaccessible`, which stays fatal on the first attempt. */
+export function isGatewayStartingVerdict(payload: Record<string, any>): boolean {
+  return payload?.state === 'starting'
+}
+
+export interface EnsureLocalGatewayOptions {
+  /** Called before each re-ensure of a start still in flight, so boot can show it moving. */
+  onStarting?: (progress: { attempt: number; elapsedMs: number }) => void
+  /** Overrides `GATEWAY_STARTING_BUDGET_MS`; 0 fails at the first `starting` answer. */
+  startingBudgetMs?: number
+}
+
 export async function ensureLocalGateway(
   run: () => Promise<{ code: number; stdout: string; stderr?: string }>,
   beforeEnsure?: () => Promise<void>,
-  restartStale?: StaleGatewayRestart
+  restartStale?: StaleGatewayRestart,
+  options: EnsureLocalGatewayOptions = {}
 ) {
+  const startedAt = Date.now()
   await beforeEnsure?.()
   let result = await run()
   let payload = parseGatewayEnsureOutput(result)
@@ -251,6 +278,18 @@ export async function ensureLocalGateway(
 
   if (restart) {
     ({ result, payload } = await reensureDuringRestart(run, restart.done, payload.endpoint.instance_id))
+  }
+
+  // A `starting` answer IS a peer this app can reach: an owner is provably coming up and the next
+  // ensure attaches to it. Re-ensure inside one bounded budget instead of failing the boot, and hand
+  // each round to the caller so the overlay keeps moving.
+  const budgetMs = options.startingBudgetMs ?? GATEWAY_STARTING_BUDGET_MS
+
+  for (let attempt = 1; isGatewayStartingVerdict(payload) && Date.now() - startedAt < budgetMs; attempt += 1) {
+    options.onStarting?.({ attempt, elapsedMs: Date.now() - startedAt })
+    await new Promise<void>(resolve => { setTimeout(resolve, GATEWAY_STARTING_POLL_MS) })
+    result = await run()
+    payload = parseGatewayEnsureOutput(result)
   }
 
   // A graceful restart's after-turn wait still owns its turns (#139041): attach to it so a turn parked

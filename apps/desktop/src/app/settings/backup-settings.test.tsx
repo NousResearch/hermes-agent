@@ -170,6 +170,40 @@ describe('Transfer to Hermes Cloud', () => {
     expect(screen.queryByText('Restoring on Agent One')).toBeNull()
   })
 
+  it('finishes a restore whose backup was still running when Settings closed', async () => {
+    const original = window.hermesDesktop
+    window.hermesDesktop = {
+      api: async () => ({ ok: true }),
+      connections: { list: async () => ({ connections: [{ id: 'cloud-conn', kind: 'cloud', url: AGENT.dashboardUrl }] }) }
+    } as unknown as Window['hermesDesktop']
+    try {
+      const actual = await vi.importActual<typeof AgentTransfer>('@/lib/agent-transfer')
+      const backupDone = Promise.withResolvers<void>()
+      const unmountedRead = vi.fn()
+      mocks.transferAgent.mockImplementationOnce(async (_request, _source, target, progress, options) => {
+        progress({ phase: 'backup' })
+        await backupDone.promise
+        progress({ phase: 'restore' })
+        options.onRestoreAccepted()
+        return actual.pollRestore(unmountedRead, target, 'import', 0, () => undefined, options, null, 10)
+      })
+      const page = renderPage()
+      await startTransfer()
+      await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalled())
+      await act(async () => page.unmount())
+      await act(async () => backupDone.resolve())
+      vi.mocked(transferRequest).mockResolvedValueOnce({ exit_code: 0, lines: [], running: false, undo_archive: '/before.zip' })
+      renderPage()
+      expect(await screen.findByRole('button', { name: 'Undo' }, { timeout: 3000 })).toBeTruthy()
+      expect(unmountedRead).not.toHaveBeenCalled()
+      expect(transferRequest).toHaveBeenCalledTimes(1)
+      expect($agentTransfers.get()[transferKey(source)]?.status.kind).toBe('done')
+    } finally {
+      window.hermesDesktop = original
+      vi.mocked(transferRequest).mockReset()
+    }
+  })
+
   it('explains why a changed source needs fresh confirmation on remount', async () => {
     mocks.transferAgent.mockRejectedValueOnce(new TransferSourceChanged())
     const page = renderPage()

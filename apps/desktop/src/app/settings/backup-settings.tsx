@@ -317,6 +317,12 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const selected: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
   const orphan = useOrphanRestore(selected, operation?.target)
   const pending = orphan ?? operation
+  // Closing Settings only pauses status reads; resume them when this page shows the restore again.
+  useEffect(() => {
+    if (pending?.status.kind === 'unknown' && pending.polling.signal.aborted) {
+      void checkRestore(pending)
+    }
+  }, [pending])
   const phase: Phase = pending?.status.kind === 'unknown' ? { ...pending.status, agent: pending.agent } : selected
   const target = 'agent' in phase ? phase.agent : undefined
   const activity = target && targets.activity(target, operation?.target, operation?.controller)

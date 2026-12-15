@@ -263,6 +263,10 @@ def scan(path: Path, texts: set[str], numbers: set[Decimal]) -> list[str]:
                 findings.append(f"{path.name}: internal text {text[:40]!r} in {name}")
         if _LAYOUT_PART.search(name):
             continue
+        # Office writes the current clock into core properties. A minute or
+        # second matching a rate must not make the same build fail intermittently.
+        if name == "docProps/core.xml":
+            visible = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?", " ", visible)
         for number in numbers:
             for token in {f"{number:,.2f}", f"{number:.2f}", _qty(number)}:
                 if len(token.replace(".", "").replace(",", "")) < 2:

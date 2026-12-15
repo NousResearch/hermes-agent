@@ -35,6 +35,16 @@ def _run(tmp_path: Path, manifest: dict, *args: str):
 
 
 def test_check_refuses_hidden_rates_sheet_and_secret_comment_and_local_only_stops(tmp_path):
+    timed = tmp_path / "dated.xlsx"
+    dated = copy.deepcopy(MANIFEST)
+    dated["lines"][0]["internal"]["cost_rate"] = 44
+    with zipfile.ZipFile(timed, "w") as zf:
+        zf.writestr("docProps/core.xml", '<dcterms:modified xsi:type="dcterms:W3CDTF">2026-12-15T12:44:15Z</dcterms:modified>')
+    assert _run(tmp_path, dated, "check", str(timed))[0] == 0
+    with zipfile.ZipFile(timed, "a") as zf:
+        zf.writestr("xl/worksheets/sheet1.xml", "<worksheet><c><v>44</v></c></worksheet>")
+    assert _run(tmp_path, dated, "check", str(timed))[0] == 1
+
     dirty = tmp_path / "client.xlsx"
     with zipfile.ZipFile(dirty, "w") as zf:
         zf.writestr("xl/workbook.xml", '<workbook><sheets><sheet name="Budget" sheetId="1"/>'

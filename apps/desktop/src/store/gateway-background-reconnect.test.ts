@@ -12,13 +12,13 @@ import {
   closeSecondaryGateways,
   configureGatewayRegistry,
   disposeSecondariesForConnection,
-  liveSecondaryConnectionIds,
   openGatewayForAgent,
   pruneSecondaryGateways,
   SECONDARY_MIN_LIFETIME_MS,
   setPrimaryGateway,
   setPrimaryGatewayConnectionId
 } from './gateway'
+import { liveSecondaryConnectionIds } from './gateway-live-secondaries'
 import { requestForSessionProfile } from './session-request-router'
 
 // Real request router, registry and JSON-RPC client; only the browser network

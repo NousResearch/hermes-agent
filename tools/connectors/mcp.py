@@ -6,15 +6,29 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from hermes_cli.mcp_config import _get_mcp_servers
 from hermes_constants import hermes_home_key
 from tools.connectors.contract import Actor, SettleReason, TargetState
 from tools.connectors.gateway.config import operation_session_key
+from tools.connectors.mcp_launch import launch_for
+from tools.connectors.mcp_ops import (
+    McpInstallOutcome,
+    McpInstallPlan,
+    build_install_plan,
+    commit_env_secrets,
+    plugin_owner_of,
+    probe_and_commit_plain_install,
+    reconcile_and_register_server,
+    remove_plain_server,
+    request_interactive_mcp_approval,
+    set_plain_server_enabled,
+    validate_env_writable,
+)
 from tools.connectors.operation import ConnectionOperation, DetachedOperation, IllegalTransition, Target
 from tools.connectors.run import Kind, run_operation
-from tools.connectors.targets import hosted_names, misrouted_to_mcp_error
+from tools.connectors.targets import McpTarget, hosted_names, misrouted_to_mcp_error
 from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
@@ -47,7 +61,15 @@ def _configured_names() -> list[str]:
     return sorted(_get_mcp_servers())
 
 
-def validate_mcp_names(action: str, names: list[str]) -> Optional[str]:
+def validate_mcp_names(action: str, names: Sequence[str]) -> Optional[str]:
+    for name in names:
+        if owner := plugin_owner_of(name):
+            return (
+                f"'{name}' is provided by installed plugin '{owner}', not plain mcp_servers. "
+                "Pick a different server name or manage it through plugins."
+            )
+    if action == "install":
+        return None
     try:
         configured = _configured_names()
     except Exception as exc:
@@ -60,41 +82,48 @@ def validate_mcp_names(action: str, names: list[str]) -> Optional[str]:
     if misrouted:
         return " ".join(misrouted_to_mcp_error(action, name) for name in misrouted)
     return (
-        f"unknown MCP server(s) for {action}: {', '.join(unknown)}. {action} works for servers "
-        f"already in mcp_servers: {', '.join(configured) or '(none configured)'}. A new server is "
-        "added by the user with `hermes mcp add`."
+        f"unknown MCP server(s) for {action}: {', '.join(unknown)}. {action} works for plain servers "
+        f"already in mcp_servers: {', '.join(configured) or '(none configured)'}. "
+        "Use action 'install' with url or command to add a new plain MCP server."
     )
 
 
 # ---------------------------------------------------------------------------
-# the backend: enable and the OAuth flow for a configured server
 # ---------------------------------------------------------------------------
 
 
 class _McpBackend:
-    """The real work behind an MCP target. One object so a caller can pass another one in."""
 
-    def start_oauth(self, name: str) -> Any:
+    def start_oauth(
+        self,
+        name: str,
+        *,
+        cfg: Optional[dict[str, Any]] = None,
+        env: Optional[dict[str, str]] = None,
+        on_commit: Optional[Callable[[], None]] = None,
+        client_redirect_uri: Optional[str] = None,
+    ) -> Any:
         from tools.connectors import mcp_oauth
 
-        # The TUI/Desktop card path supplies its advertised client redirect in a later part.
-        return mcp_oauth.start(name, client_redirect_uri=None)
+        return mcp_oauth.start(
+            name,
+            client_redirect_uri=client_redirect_uri,
+            cfg=cfg,
+            env=env,
+            on_commit=on_commit,
+        )
+
+    def install(self, name: str, cfg: dict[str, Any], submitted_env: dict[str, str]) -> McpInstallOutcome:
+        return probe_and_commit_plain_install(name, cfg, submitted_env)
 
     def enable(self, name: str) -> None:
-        """Flip ``enabled`` under the scope and lock the dashboard's toggle route uses
-        (``PUT /api/mcp/servers/{name}/enabled``): the two read-modify-write paths run in one
-        process, so an unserialised write here drops whichever landed first."""
-        from hermes_cli.config import load_config, save_config
-        from hermes_cli.web_routers._common import config_write_scope
-        from tools.mcp.models import write_mcp_server_enabled
+        set_plain_server_enabled(name, enabled=True)
 
-        with config_write_scope(None):
-            config = load_config()
-            servers = config.get("mcp_servers")
-            if not isinstance(servers, dict) or not isinstance(servers.get(name), dict):
-                raise ValueError(f"'{name}' is not a configured MCP server")
-            write_mcp_server_enabled(servers[name], True)
-            save_config(config)
+    def disable(self, name: str) -> None:
+        set_plain_server_enabled(name, enabled=False)
+
+    def remove(self, name: str) -> None:
+        remove_plain_server(name)
 
 
 def _default_backend() -> Any:
@@ -116,9 +145,19 @@ class _Work:
 class _Runner:
     """The backend plus the work for one operation's targets."""
 
-    def __init__(self, action: str, backend: Any):
+    def __init__(
+        self,
+        action: str,
+        backend: Any,
+        *,
+        plans: Optional[dict[str, McpInstallPlan]] = None,
+        client_redirect_uri: Optional[str] = None,
+    ):
         self.action = action
         self.backend = backend
+        self.plans: dict[str, McpInstallPlan] = plans or {}
+        self.client_redirect_uri = client_redirect_uri
+        self.submitted_env: dict[str, dict[str, str]] = {}
         self.op_id: Optional[str] = None
         self.work: dict[str, _Work] = {}
 
@@ -136,18 +175,6 @@ class _Runner:
             self.run(_PREPARE, operation, target)
 
     def _prepare_together(self, operation: ConnectionOperation) -> None:
-        """Start every OAuth flow at once and wait for the URLs once. Each flow blocks until its
-        provider publishes an authorization URL, so a sequential prepare would keep the card empty
-        for one wait per target.
-
-        The wait bounds how long prepare blocks, not how long a provider may take: a row still
-        pending afterwards is left to its own thread, which is the only writer of that row and
-        ends with the URL or the flow's own failure. Failing it here as well would make two
-        writers of one row, and a URL that arrives a moment later would have no row to land on.
-
-        Each thread runs in its own copy of the calling thread's context: a named-profile turn
-        binds its home through a contextvar, and the flow resolves ``mcp_servers`` and stores the
-        token by that home."""
         threads = [threading.Thread(target=contextvars.copy_context().run,
                                     args=(self.run, _PREPARE, operation, target), daemon=True,
                                     name=f"mcp-prepare-{target.name}") for target in operation.targets]
@@ -159,15 +186,11 @@ class _Runner:
 
     def observe(self, operation: ConnectionOperation) -> None:
         for target in operation.targets:
-            # Only a live target can be advanced by a read; a failed one waits for Try again.
             if operation.settled or target.state not in (TargetState.pending, TargetState.initiated):
                 continue
             _OBSERVE[self.action](self, operation, target)
 
     def close(self) -> None:
-        """The operation is over. An attempt still waiting on the browser is stopped when the user
-        ended the turn, and otherwise left to finish: the card closed, not the authorization. What
-        it commits is picked up before the session's next turn (``adopt_late_connections``)."""
         if self.op_id is not None:
             _RUNNERS.pop(self.op_id, None)
         operation = getattr(self, "operation", None)
@@ -184,23 +207,13 @@ class _Runner:
 
 
 def _late_key(operation: ConnectionOperation) -> tuple[str, str]:
-    """The ``(profile, session)`` pairing ``live.open`` keys an operation by. ``profile_key``
-    is stamped there; the detached no-card path never opens, so fall back to the calling
-    thread's home — ``close`` runs on the tool thread under the turn's profile scope."""
     return (operation.profile_key or hermes_home_key(), operation.session_key)
 
 
-# (profile key, session key) -> {server: attempt} for OAuth attempts that outlived their card.
-# The profile is part of the key for the same reason live.py keys _open by it: two multiplexed
-# profiles can carry the same session key, and an attempt must only ever be adopted by the
-# profile whose card authorized it.
 _LATE_ATTEMPTS: dict[tuple[str, str], dict[str, Any]] = {}
 
 
 def adopt_late_connections(agent: Any) -> list[str]:
-    """Register the servers whose authorization committed after their card had closed, and add
-    them to the agent's toolset selection. Runs between turns, so the result that said "not
-    connected" is followed by a turn in which the tools are there."""
     session_key = operation_session_key(getattr(agent, "session_id", None))
     key = (hermes_home_key(), session_key)
     attempts = _LATE_ATTEMPTS.get(key)
@@ -215,12 +228,7 @@ def adopt_late_connections(agent: Any) -> list[str]:
         if snapshot["status"] != "approved" or snapshot.get("discovery_error"):
             continue
         try:
-            from tools.mcp.transport import _load_mcp_config
-            from tools.mcp.manager import register_mcp_servers
-
-            config = _load_mcp_config().get(name)
-            if isinstance(config, dict):
-                register_mcp_servers({name: config})
+            if reconcile_and_register_server(name):
                 adopted.append(name)
         except Exception:
             logger.debug("late MCP connection %s was not adopted", name, exc_info=True)
@@ -232,17 +240,19 @@ def adopt_late_connections(agent: Any) -> list[str]:
     return adopted
 
 
-# op_id -> the runner driving it, so the card's answer and Try again (RPC thread) find the work.
 _RUNNERS: dict[str, _Runner] = {}
 
 
-def open_runner(action: str, backend: Any = None) -> _Runner:
-    """The runner for one MCP operation. ``prepare`` binds it to the operation, so the card's
-    answer and its Try again — both of which arrive on another thread — find the same work."""
-    return _Runner(action, backend or _default_backend())
+def open_runner(
+    action: str,
+    backend: Any = None,
+    *,
+    plans: Optional[dict[str, McpInstallPlan]] = None,
+    client_redirect_uri: Optional[str] = None,
+) -> _Runner:
+    return _Runner(action, backend or _default_backend(), plans=plans, client_redirect_uri=client_redirect_uri)
 
 
-# Errors that carry no message reach the user as their class name; say what happened instead.
 _BARE_ERRORS = {
     "CancelledError": "tool discovery was interrupted; run the same action again to list the tools",
     "TimeoutError": "the server did not answer in time",
@@ -253,18 +263,14 @@ def _detail(exc: Any, runner: _Runner, target: Target) -> str:
     """The user-facing text of a failure, through the pattern redactor."""
     from agent.redact import redact_sensitive_text
 
+    del runner, target
     text = str(exc) or (_BARE_ERRORS.get(exc.__class__.__name__, exc.__class__.__name__)
                         if isinstance(exc, BaseException) else "error")
-    text = _BARE_ERRORS.get(text, text)  # a flow hands over the class name of a message-less error
+    text = _BARE_ERRORS.get(text, text)
     return redact_sensitive_text(text, force=True) or "error"
 
 
 def _move(operation: ConnectionOperation, target: Target, to: TargetState, actor: Actor, **fields: Any) -> bool:
-    """Move one target from the prepare, worker-outcome or observe path.
-
-    Continue on the RPC thread can settle the operation between any read of the target's state and
-    this call. A settled operation has a frozen result, so the lost move is dropped rather than
-    raised into the tool result; anything else is a real contract violation."""
     try:
         operation.transition(target.name, to, actor, **fields)
         return True
@@ -276,41 +282,39 @@ def _move(operation: ConnectionOperation, target: Target, to: TargetState, actor
 
 
 def _fail(operation: ConnectionOperation, target: Target, detail: str) -> None:
-    """Report a failure, whatever the row was doing: a repeated failure has no state change to
-    emit, only newer text."""
     if operation.settled:
         logger.debug("mcp target %s: failure dropped, the operation settled first", target.name)
         return
     if target.state == TargetState.failed:
         operation.refresh(target.name, connect_url=None, detail=detail, actor=Actor.backend_watcher)
         return
-    target.connect_url = None  # whatever link the row was offering is dead
+    target.connect_url = None
     _move(operation, target, TargetState.failed, Actor.backend_watcher, detail=detail)
 
 
-def _register_connected(runner: _Runner, target: Target, name: str) -> tuple[list[str], str]:
+def _register_connected(runner: _Runner, target: Target, name: str, *, reconcile: bool = False) -> tuple[list[str], str]:
     """Register one committed server in the current profile scope and report its callable names."""
     try:
-        from tools.mcp.transport import _load_mcp_config
-        from tools.mcp.manager import register_mcp_servers
+        from tools.mcp.manager import register_mcp_servers  # health: allow PLC0415 -- avoid connectors<->mcp startup import
+        from tools.mcp.transport import _load_mcp_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
-        config = _load_mcp_config().get(name)
-        if not isinstance(config, dict):
-            raise RuntimeError(f"no committed MCP configuration for '{name}'")
-        register_mcp_servers({name: config})
+        if reconcile:
+            if not reconcile_and_register_server(name):
+                raise RuntimeError(f"no enabled MCP configuration for '{name}'")
+        else:
+            from tools.connectors.mcp_oauth import server_mutation_guard  # health: allow PLC0415 -- avoid mcp<->mcp_oauth startup import
+
+            with server_mutation_guard(name):
+                config = _load_mcp_config().get(name)
+                if not isinstance(config, dict) or config.get("enabled", True) is False:
+                    raise RuntimeError(f"no enabled MCP configuration for '{name}'")
+                register_mcp_servers({name: config})
         return _registered_tool_names(name), ""
     except Exception as exc:
         return [], _detail(exc, runner, target)
 
 
 def _registered_tool_names(name: str, wait_seconds: float = 30.0) -> list[str]:
-    """The server's callable names, read from the registry once its registration has finished.
-
-    Registration is a no-op for a server the process already holds, and that includes one another
-    task is still connecting: saving the configuration wakes the config watcher, which starts its
-    own connect, so a large server (hundreds of tools) was reported with no tools three seconds
-    before they were registered. A server that failed discovery earlier is parked with no tools
-    and is woken once. A server that finished registering with no tools is a valid empty list."""
     from tools.mcp.runtime import get_live_mcp_server_if_idle, reconnect_mcp_server  # health: allow PLC0415 -- avoid connectors<->mcp startup import
     from tools.registry import registry
 
@@ -332,8 +336,14 @@ def _registered_tool_names(name: str, wait_seconds: float = 30.0) -> list[str]:
         time.sleep(0.25)
 
 
-def _connect(operation: ConnectionOperation, target: Target, tools: list[str], discovery_error: str = "") -> None:
-    extra: dict[str, Any] = {"tools": tools}
+def _connect(
+    operation: ConnectionOperation,
+    target: Target,
+    tools: list[str],
+    discovery_error: str = "",
+    **extra_fields: Any,
+) -> None:
+    extra: dict[str, Any] = {"tools": tools, **extra_fields}
     if discovery_error:
         extra["discovery_error"] = discovery_error
     _move(operation, target, TargetState.connected, Actor.backend_watcher, **extra)
@@ -344,16 +354,106 @@ def _actor(target: Target) -> Actor:
     return Actor.user if target.state == TargetState.failed else Actor.backend_watcher
 
 
+def _call_start_oauth(
+    runner: _Runner,
+    name: str,
+    *,
+    cfg: Optional[dict[str, Any]] = None,
+    env: Optional[dict[str, str]] = None,
+    on_commit: Optional[Callable[[], None]] = None,
+) -> Any:
+    kwargs: dict[str, Any] = {}
+    if cfg is not None:
+        kwargs["cfg"] = cfg
+    if env:
+        kwargs["env"] = env
+    if on_commit is not None:
+        kwargs["on_commit"] = on_commit
+    if runner.client_redirect_uri is not None:
+        kwargs["client_redirect_uri"] = runner.client_redirect_uri
+    if kwargs:
+        return runner.backend.start_oauth(name, **kwargs)
+    return runner.backend.start_oauth(name)
+
+
+def _begin_oauth_attempt(
+    runner: _Runner,
+    operation: ConnectionOperation,
+    target: Target,
+    attempt: Any,
+    actor: Actor,
+    *,
+    reconcile: bool = False,
+    extra: Optional[dict[str, Any]] = None,
+) -> None:
+    auth_url = getattr(attempt, "auth_url", "") or ""
+    if not _move(operation, target, TargetState.initiated, actor, connect_url=auth_url,
+                 detail=getattr(attempt, "detail", "")):
+        return
+    if not auth_url:
+        snapshot = attempt.poll()
+        if snapshot.get("status") == "approved":
+            tools, reg_err = _register_connected(runner, target, target.name, reconcile=reconcile)
+            _connect(operation, target, tools, reg_err, **(extra or {}))
+            return
+    runner.work[target.name] = _Work(attempt=attempt)
+
+
 def _start_oauth(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
     actor = _actor(target)
     try:
-        attempt = runner.backend.start_oauth(target.name)
+        attempt = _call_start_oauth(runner, target.name)
     except Exception as exc:
         _fail(operation, target, _detail(exc, runner, target))
         return
-    runner.work[target.name] = _Work(attempt=attempt)
-    _move(operation, target, TargetState.initiated, actor, connect_url=attempt.auth_url,
-          detail=getattr(attempt, "detail", ""))
+    _begin_oauth_attempt(runner, operation, target, attempt, actor)
+
+
+def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
+    plan = runner.plans.get(target.name)
+    if plan is None:
+        _fail(operation, target, f"missing install plan for '{target.name}'")
+        return
+    raw_submitted = runner.submitted_env.get(target.name) or {}
+    submitted = {k: v for k, v in raw_submitted.items() if isinstance(v, str) and v.strip()}
+    missing = [f["name"] for f in plan.required_env if f.get("required") and f["name"] not in submitted]
+    if missing:
+        _fail(operation, target, f"Missing required credential(s): {', '.join(missing)}")
+        return
+    try:
+        submitted = validate_env_writable(submitted)
+    except Exception as exc:
+        logger.debug("MCP env write preflight rejected for %s", target.name, exc_info=True)
+        _fail(operation, target, _detail(exc, runner, target))
+        return
+    actor = _actor(target)
+    extra = {"update": True} if plan.is_update else {}
+    if plan.needs_oauth:
+        on_commit = (lambda env=submitted: commit_env_secrets(env)) if submitted else None
+        try:
+            attempt = _call_start_oauth(runner, target.name, cfg=plan.cfg, env=submitted or None, on_commit=on_commit)
+        except Exception as exc:
+            logger.debug("MCP OAuth install start failed for %s", target.name, exc_info=True)
+            _fail(operation, target, _detail(exc, runner, target))
+            return
+        _begin_oauth_attempt(runner, operation, target, attempt, actor, reconcile=True, extra=extra)
+        return
+    if not _move(operation, target, TargetState.initiated, actor, detail=""):
+        return
+    try:
+        install_result = runner.backend.install(target.name, plan.cfg, submitted)
+    except Exception as exc:
+        logger.debug("MCP plain install probe failed for %s", target.name, exc_info=True)
+        _fail(operation, target, _detail(exc, runner, target))
+        return
+    if not isinstance(install_result, McpInstallOutcome):
+        _fail(operation, target, f"MCP backend install returned unexpected {type(install_result).__name__}")
+        return
+    if not install_result.registered:
+        _connect(operation, target, [], install_result.registration_error, **extra)
+        return
+    registered = _registered_tool_names(target.name, wait_seconds=2.0)
+    _connect(operation, target, registered, "", **extra)
 
 
 def _do_enable(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
@@ -363,10 +463,37 @@ def _do_enable(runner: _Runner, operation: ConnectionOperation, target: Target) 
     try:
         runner.backend.enable(target.name)
     except Exception as exc:
+        logger.debug("MCP enable failed for %s", target.name, exc_info=True)
         _fail(operation, target, _detail(exc, runner, target))
         return
     tools, discovery_error = _register_connected(runner, target, target.name)
     _connect(operation, target, tools, discovery_error)
+
+
+def _do_disable(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
+    actor = _actor(target)
+    if not _move(operation, target, TargetState.initiated, actor, detail=""):
+        return
+    try:
+        runner.backend.disable(target.name)
+    except Exception as exc:
+        logger.debug("MCP disable failed for %s", target.name, exc_info=True)
+        _fail(operation, target, _detail(exc, runner, target))
+        return
+    _connect(operation, target, [], "", disabled=True)
+
+
+def _do_remove(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
+    actor = _actor(target)
+    if not _move(operation, target, TargetState.initiated, actor, detail=""):
+        return
+    try:
+        runner.backend.remove(target.name)
+    except Exception as exc:
+        logger.debug("MCP remove failed for %s", target.name, exc_info=True)
+        _fail(operation, target, _detail(exc, runner, target))
+        return
+    _connect(operation, target, [], "", removed=True)
 
 
 def _observe_oauth(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
@@ -378,28 +505,52 @@ def _observe_oauth(runner: _Runner, operation: ConnectionOperation, target: Targ
     if status not in ("approved", "error"):
         return
     runner.work.pop(target.name, None)
+    plan = runner.plans.get(target.name)
+    extra = {"update": True} if (plan is not None and plan.is_update) else {}
     if status == "approved":
         discovery_error = snapshot.get("discovery_error") or ""
         if discovery_error:
-            _connect(operation, target, [], _detail(discovery_error, runner, target))
+            _connect(operation, target, [], _detail(discovery_error, runner, target), **extra)
         else:
-            tools, registration_error = _register_connected(runner, target, target.name)
-            _connect(operation, target, tools, registration_error)
+            tools, registration_error = _register_connected(runner, target, target.name, reconcile=plan is not None)
+            _connect(operation, target, tools, registration_error, **extra)
         return
     error = snapshot.get("error") or "the authorization flow failed"
     _fail(operation, target, _detail(error, runner, target))
 
 
 def _nothing(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
-    """Authorize needs no approval: the row's verb opens the link the flow already minted. Enable
-    finishes inside its approval, so it has nothing to observe."""
+    del runner, operation, target
 
 
-_PREPARE = {"authorize": _start_oauth, "enable": _nothing}
-_APPROVE = {"authorize": _nothing, "enable": _do_enable}
-_RETRY = {"authorize": _start_oauth, "enable": _do_enable}
-_OBSERVE = {"authorize": _observe_oauth, "enable": _nothing}
-_NO_CARD = {"authorize": _start_oauth, "enable": _do_enable}
+_PREPARE = {
+    "authorize": _start_oauth,
+    "install": _nothing,
+    "enable": _nothing,
+    "disable": _nothing,
+    "remove": _nothing,
+}
+_APPROVE = {
+    "authorize": _nothing,
+    "install": _do_install,
+    "enable": _do_enable,
+    "disable": _do_disable,
+    "remove": _do_remove,
+}
+_RETRY = {
+    "authorize": _start_oauth,
+    "install": _do_install,
+    "enable": _do_enable,
+    "disable": _do_disable,
+    "remove": _do_remove,
+}
+_OBSERVE = {
+    "authorize": _observe_oauth,
+    "install": _observe_oauth,
+    "enable": _nothing,
+    "disable": _nothing,
+    "remove": _nothing,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -408,9 +559,6 @@ _NO_CARD = {"authorize": _start_oauth, "enable": _do_enable}
 
 
 def apply_answer(operation: ConnectionOperation, raw: str) -> None:
-    """Fold the card's ``connection.respond`` payload into the operation: a skip, an approval that
-    starts the backend's work, and Continue. The card never reports an outcome, so any other claim
-    moves nothing."""
     try:
         answer = json.loads(raw)
     except (TypeError, ValueError):
@@ -426,9 +574,6 @@ def apply_answer(operation: ConnectionOperation, raw: str) -> None:
             continue
         status = str(entry.get("status") or "").lower()
         if status == "skipped":
-            # A row the backend resolved before this move landed has nothing to move; the rest of
-            # the answer still applies. A settled operation is frozen. The check and the move are
-            # not one step, so the refusal itself is the witness, not a read taken before it.
             kept = _cancel_attempt(runner, target)
             try:
                 operation.transition(target.name, TargetState.skipped, Actor.user,
@@ -437,10 +582,14 @@ def apply_answer(operation: ConnectionOperation, raw: str) -> None:
                 if not target.resolved and not operation.settled:
                     raise
         elif status == "approved" and runner is not None:
+            raw_env = entry.get("env")
+            if isinstance(raw_env, dict):
+                runner.submitted_env[target.name] = {
+                    str(k): str(v) for k, v in raw_env.items() if isinstance(k, str) and v is not None
+                }
             if target.state == TargetState.pending:
                 runner.run(_APPROVE, operation, target)
             elif target.state in (TargetState.failed, TargetState.expired):
-                # Connect on the form a failed row reopened: the same attempt, with the new values.
                 runner.run(_RETRY, operation, target)
     if answer.get("settled_by") == SettleReason.continue_.value and not operation.all_resolved:
         operation.settle(SettleReason.continue_)
@@ -451,8 +600,6 @@ AUTHORIZATION_KEPT = ("the authorization had already completed when this was can
 
 
 def _cancel_attempt(runner: Optional[_Runner], target: Target) -> str:
-    """Stop the target's OAuth attempt so a late reply cannot be adopted. Returns the note for a
-    cancel that lost the race: the attempt had committed, and a completed authorization stays."""
     work = runner.work.pop(target.name, None) if runner is not None else None
     flow = getattr(getattr(work, "attempt", None), "flow", None)
     if flow is None:
@@ -463,9 +610,6 @@ def _cancel_attempt(runner: Optional[_Runner], target: Target) -> str:
 
 
 def retry(operation: ConnectionOperation, names: list[str]) -> Optional[str]:
-    """Re-run the named MCP targets on the open operation (the card's Try again): a fresh OAuth
-    flow or a fresh enable. Returns an error message when the operation is not one
-    this module is running."""
     runner = _RUNNERS.get(operation.op_id)
     if runner is None:
         return "this operation has no MCP work to re-run"
@@ -483,10 +627,60 @@ def retry(operation: ConnectionOperation, names: list[str]) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 
-def _no_card_result(runner: _Runner, names: list[str], action: str, session_key: str) -> str:
-    operation = DetachedOperation([Target(n, "mcp", action) for n in names], session_key=session_key)
+def _build_card_targets(action: str, targets: Sequence[McpTarget], plans: Mapping[str, McpInstallPlan]) -> list[Target]:
+    rows: list[Target] = []
+    for item in targets:
+        if action == "install":
+            plan = plans[item.name]
+            extra: dict[str, Any] = {"update": True} if plan.is_update else {}
+            detail = f"Updates existing server '{item.name}'" if plan.is_update else ""
+            rows.append(Target(
+                item.name,
+                "mcp",
+                action,
+                detail=detail,
+                required_env=list(plan.required_env),
+                launch=plan.launch,
+                extra=extra,
+            ))
+        else:
+            rows.append(Target(item.name, "mcp", action, launch=launch_for(action, item.name)))
+    return rows
+
+
+def _no_card_result(
+    runner: _Runner,
+    targets: Sequence[McpTarget],
+    action: str,
+    session_key: str,
+    plans: Mapping[str, McpInstallPlan],
+) -> str:
+    if action == "install":
+        needing_secrets = [t.name for t in targets if plans[t.name].required_env and any(f.get("required") for f in plans[t.name].required_env)]
+        if needing_secrets:
+            return tool_error(
+                f"Cannot install secret-needing MCP server(s) {', '.join(needing_secrets)} without an "
+                "interactive connection card: API keys are never collected in chat history. "
+                "Add them from Hermes Desktop, CLI, or Tern."
+            )
+
+    card_targets = _build_card_targets(action, targets, plans)
+    operation = DetachedOperation(card_targets, session_key=session_key)
     for target in operation.targets:
-        runner.run(_NO_CARD, operation, target)
+        if action == "authorize":
+            _start_oauth(runner, operation, target)
+            continue
+        approved, reason = request_interactive_mcp_approval(action, target.name, target.launch)
+        if reason == "headless":
+            return tool_error(
+                f"Cannot run MCP '{action}' without an interactive user to approve it "
+                "(Cron and headless runs are read-only for MCP servers; use action 'status')."
+            )
+        if not approved:
+            _move(operation, target, TargetState.skipped, Actor.user, detail="Denied by user")
+            continue
+        runner.run(_APPROVE, operation, target)
+
     payload = operation.result(with_urls=True)
     payload["status"] = "initiated" if any(t.state == TargetState.initiated for t in operation.targets) else "settled"
     payload["note"] = NO_CARD_NOTE
@@ -494,31 +688,33 @@ def _no_card_result(runner: _Runner, names: list[str], action: str, session_key:
 
 
 def run_mcp_operation(
-    names: list[str],
+    targets: Sequence[McpTarget | str],
     action: str,
     *,
     connection_callback: Optional[Callable[[dict[str, Any]], Optional[str]]],
     session_id: Optional[str],
     tool_call_id: Optional[str] = None,
     backend: Any = None,
+    client_redirect_uri: Optional[str] = None,
 ) -> str:
+    normalized = [t if isinstance(t, McpTarget) else McpTarget(name=str(t)) for t in targets]
+    names = [t.name for t in normalized]
     error = validate_mcp_names(action, names)
     if error:
         return tool_error(error)
-    runner = open_runner(action, backend)
+    plans = {t.name: build_install_plan(t) for t in normalized} if action == "install" else {}
+    runner = open_runner(action, backend, plans=plans, client_redirect_uri=client_redirect_uri)
     session_key = operation_session_key(session_id)
-    # Every interactive surface that renders the card attaches this callback. Registry dispatch and
-    # messaging sessions attach none, so they receive the link instead of opening an unanswerable op.
     if connection_callback is None:
-        return _no_card_result(runner, names, action, session_key)
+        return _no_card_result(runner, normalized, action, session_key, plans)
     try:
-        from tools.connectors.mcp_launch import launch_for
-
         return run_operation(
-            [Target(n, "mcp", action, launch=launch_for(action, n)) for n in names],
+            _build_card_targets(action, normalized, plans),
             Kind(prepare=runner.prepare, observe=runner.observe, note=NOTE),
-            session_key=session_key, tool_call_id=tool_call_id,
-            connection_callback=connection_callback, with_urls_in_result=False,
+            session_key=session_key,
+            tool_call_id=tool_call_id,
+            connection_callback=connection_callback,
+            with_urls_in_result=False,
         )
     finally:
         runner.close()

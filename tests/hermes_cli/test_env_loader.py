@@ -856,7 +856,7 @@ def test_a_name_kept_live_takes_the_live_expansion_and_later_lines_see_it(tmp_pa
     (managed / ".env").write_text("PIN_G3=${PIN_G2}/g3\nPIN_MREF=${PIN_G3}|${PIN_BASE}\n", encoding="utf-8")
     monkeypatch.setattr(managed_scope, "get_managed_dir", lambda: managed)
 
-    live = env_loader.resolve_home_dotenv(home)
+    live = env_loader.resolve_home_dotenv(home, process_home=True)
     frozen = {"PIN_BASE": "/frozen", "PIN_GENV": "/frozen-genv", "PIN_GONE": "/frozen-gone"}
     kept = env_loader.resolve_home_dotenv(home, lookup_env=frozen, live_names=lambda name: name.startswith("PIN_G"))
 

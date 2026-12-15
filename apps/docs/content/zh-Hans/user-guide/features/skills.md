@@ -398,8 +398,8 @@ hermes skills check                               # Check installed hub skills f
 hermes skills update                              # Reinstall hub skills with upstream changes when needed
 hermes skills audit                               # Re-scan all hub skills for security
 hermes skills uninstall k8s                       # Remove a hub skill
-hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
-hermes skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
+hermes skills reset himalaya              # Un-stick a bundled skill from "user-modified" (see below)
+hermes skills reset himalaya --restore    # Also restore the bundled version, deleting your local edits
 hermes skills publish skills/my-skill --to github --repo owner/repo
 hermes skills snapshot export setup.json          # Export skill config
 hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
@@ -720,21 +720,21 @@ Hermes 在仓库的 `skills/` 中附带一组捆绑 skills。在安装时以及�
 ```bash
 # 安全：清除此 skill 的清单条目。你当前的副本被保留，
 # 但下次同步会重新以其为基准，使未来的更新正常工作。
-hermes skills reset google-workspace
+hermes skills reset himalaya
 
 # 完全恢复：同时删除你的本地副本并重新复制当前捆绑版本。
 # 当你想要恢复原始上游 skill 时使用此选项。
-hermes skills reset google-workspace --restore
+hermes skills reset himalaya --restore
 
 # 非交互式（例如在脚本或 TUI 模式中）——跳过 --restore 确认。
-hermes skills reset google-workspace --restore --yes
+hermes skills reset himalaya --restore --yes
 ```
 
 同样的命令也可以作为斜杠命令在聊天中使用：
 
 ```text
-/skills reset google-workspace
-/skills reset google-workspace --restore
+/skills reset himalaya
+/skills reset himalaya --restore
 ```
 
 :::note[智能体]
@@ -753,7 +753,7 @@ hermes skills reset google-workspace --restore --yes
 /skills install openai/skills/skill-creator --force
 /skills check
 /skills update
-/skills reset google-workspace
+/skills reset himalaya
 /skills list
 ```
 

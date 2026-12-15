@@ -51,6 +51,23 @@ def test_duplicate_finisher_leaves_completion_to_the_owner(monkeypatch):
     assert registry.completion_queue.qsize() == 1
 
 
+def test_a_notice_armed_after_a_fast_exit_is_queued_exactly_once(monkeypatch):
+    """A command that exits before its spawner turns on ``notify_on_complete`` (``echo``, a failed
+    ``cd``) still gets the one notice the spawner promised; one armed before the exit is not queued
+    again by a repeated arm."""
+    monkeypatch.setattr(ProcessRegistry, "_write_checkpoint", lambda *_a, **_k: None)
+    for arm_before_exit in (False, True):
+        registry = ProcessRegistry()
+        session = _session(f"proc_fast_{arm_before_exit}", exited=True, exit_code=0)
+        registry._running[session.id] = session
+        if arm_before_exit:
+            registry.arm_completion_notice(session)
+        registry._move_to_finished(session)
+        registry.arm_completion_notice(session)
+        queued = [evt["session_id"] for evt in registry.completion_queue.queue]
+        assert queued == [session.id], (arm_before_exit, queued)
+
+
 def test_owner_that_fails_mid_publish_still_releases_waiters(monkeypatch):
     registry = ProcessRegistry()
     session = _session("proc_owner_fails", notify_on_complete=True)

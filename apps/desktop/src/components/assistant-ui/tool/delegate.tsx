@@ -9,9 +9,8 @@ import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS } from '@/components/chat/scaffold-row'
 import { Codicon } from '@/components/ui/codicon'
 import { FadeText } from '@/components/ui/fade-text'
-import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { useI18n } from '@/i18n'
-import { AlertCircle, CheckCircle2 } from '@/lib/icons'
+import { AlertCircle, CheckCircle2, RefreshCw } from '@/lib/icons'
 import { displayModelName } from '@/lib/model-status-label'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
@@ -35,9 +34,11 @@ const TICKER_DEPTH = 6
 
 function statusGlyph(status: DelegateRowStatus, label: string): ReactNode {
   if (isDelegateRowLive(status)) {
-    return (
-      <GlyphSpinner ariaLabel={label} className="size-3.5 text-[0.95rem] text-(--ui-text-tertiary)" spinner="breathe" />
-    )
+    // A running child already reports itself through its ticking activity line
+    // and elapsed timer. A looping glyph here would be a second animation in a
+    // row whose whole point is to sit quietly beside the command that is
+    // actually running (HADESK-597), so the live mark is static.
+    return <RefreshCw aria-label={label} className="size-3.5 text-(--ui-text-tertiary)" />
   }
 
   if (status === 'failed' || status === 'interrupted') {
@@ -117,7 +118,7 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
           <ToolRunTicker>
             {activity.map((text, index) => (
               <FadeText
-                className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)', live && 'shimmer')}
+                className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)')}
                 key={`${row.id}:${index}`}
               >
                 {text}

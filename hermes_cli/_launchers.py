@@ -1014,7 +1014,7 @@ def ensure_install_launchers(repo_root: Path, out_dir: Path) -> list[str]:
             continue
         if (path := stage_launcher(name, root, local)) is not None:
             written.append(str(path))
-    if Path(out_dir).resolve() == local:
+    if Path(out_dir).resolve() == local.resolve():  # a linked .hermes or bin: the same directory
         return written
     if len(written) != len(WINDOWS_BIN_LAUNCHERS):
         return []

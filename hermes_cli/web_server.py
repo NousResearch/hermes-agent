@@ -311,11 +311,13 @@ def _has_valid_session_token(request: Request) -> bool:
     ``Authorization`` (Caddy ``basic_auth``); the legacy Bearer path stays for
     older dashboard bundles.
     """
+    from hermes_cli.web_server_boundary import matches_loopback_session_token
+    state = request.app.state
     session_header = request.headers.get(_SESSION_HEADER_NAME, "")
-    if session_header and hmac.compare_digest(session_header.encode(), _SESSION_TOKEN.encode()):
+    if session_header and matches_loopback_session_token(session_header, _SESSION_TOKEN, state):
         return True
     auth = request.headers.get("authorization", "")
-    return hmac.compare_digest(auth.encode(), f"Bearer {_SESSION_TOKEN}".encode())
+    return auth.startswith("Bearer ") and matches_loopback_session_token(auth[7:], _SESSION_TOKEN, state)
 
 
 # Routes that may also authenticate via ``?token=`` for Electron's remote
@@ -331,8 +333,8 @@ def _has_valid_query_token(request: Request, path: str) -> bool:
         return True
     if path not in _QUERY_TOKEN_API_PATHS:
         return False
-    token = request.query_params.get("token", "")
-    return bool(token) and hmac.compare_digest(token.encode(), _SESSION_TOKEN.encode())
+    from hermes_cli.web_server_boundary import matches_loopback_session_token
+    return matches_loopback_session_token(request.query_params.get("token", ""), _SESSION_TOKEN, request.app.state)
 
 
 def _require_token(request: Request) -> None:
@@ -499,9 +501,6 @@ async def _token_auth_seam(request: Request, call_next):
     + ``token_authenticated`` so downstream gates skip enforcement. Non-token
     routes pass through untouched. ``/api/peer/`` is owned by the peer-pass check instead.
     """
-    if request.url.path == "/api/pool/claim":  # only a warm-pool slot's launch secret opens it; nothing else is tried
-        from hermes_cli.pool_claim import pool_claim_auth_middleware
-        return await pool_claim_auth_middleware(request, call_next)
     from hermes_cli.dashboard_auth.peer_pass import is_peer_path, peer_pass_middleware
     if is_peer_path(request.url.path):  # only a peer pass opens it; nothing else is tried
         return await peer_pass_middleware(request, call_next)
@@ -833,7 +832,6 @@ from hermes_cli.web_routers import (
     gateway_connections_reach as _gateway_connections_reach_routes,
     webapp_relay_proxy as _webapp_relay_proxy_routes,
     peer as _peer_routes,
-    pool_claim as _pool_claim_routes,
 )
 
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
@@ -882,7 +880,6 @@ app.include_router(_webapp_routes.router)
 # The saved-connections proxy checks its surface per request (WebSocket routes take no Request).
 app.include_router(_webapp_relay_proxy_routes.router)
 app.include_router(_peer_routes.router)
-app.include_router(_pool_claim_routes.router)
 app.include_router(_shared_metrics_routes.router)
 app.include_router(_delegation_routes.router)
 app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_on("web_access"))])

@@ -24,7 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Callable, Optional
-from hermes_cli.urllib_security import open_credentialed_url
+from hermes_cli.urllib_security import open_tls_or_loopback_url
 
 logger = logging.getLogger("gateway.relay")
 
@@ -315,7 +315,7 @@ def _json_post(url: str, token: str, body: dict, timeout: float):
             "Accept": "application/json",
         },
     )
-    return open_credentialed_url(req, timeout=timeout)
+    return open_tls_or_loopback_url(req, timeout=timeout)
 
 
 def relay_relevance_policy(platform: Optional[str] = None) -> Optional[dict]:
@@ -596,6 +596,13 @@ def _self_provision() -> str:
         return _SKIPPED
 
     try:
+        provision_url = _provision_url(dial_url)
+    except ValueError as exc:
+        logger.warning("relay self-provision skipped: GATEWAY_RELAY_URL %s", exc)
+        _last_provision_problem = f"GATEWAY_RELAY_URL {exc}"
+        return _FAILED
+
+    try:
         access_token = _resolve_relay_identity_token()
     except Exception as exc:  # health: allow BLE001 -- any resolver failure is a soft boot no-op; retried
         logger.warning("relay self-provision skipped: could not resolve identity token (%s)", exc)
@@ -618,7 +625,7 @@ def _self_provision() -> str:
     instance_id = relay_instance_id()
     wake_url = relay_wake_url()
     provisioned, refused, result, last_error = _provision_each_platform(
-        identities, provision_url=_provision_url(dial_url), access_token=access_token,
+        identities, provision_url=provision_url, access_token=access_token,
         gateway_id=gateway_id, gateway_endpoint=endpoint, route_keys=route_keys,
         instance_id=instance_id, wake_url=wake_url, display_name=relay_display_name(),
     )
@@ -796,7 +803,11 @@ def send_relay_policy() -> bool:
         logger.warning("relay policy declaration failed to build token (%s); connector keeps prior policy", exc)
         return False
 
-    policy_url = _connector_url(dial_url, "/relay/policy")
+    try:
+        policy_url = _connector_url(dial_url, "/relay/policy")
+    except ValueError as exc:
+        logger.warning("relay policy not declared: GATEWAY_RELAY_URL %s", exc)
+        return False
     any_declared = False
     for platform, _bot_id in relay_platform_identities():
         policy = relay_relevance_policy(platform)

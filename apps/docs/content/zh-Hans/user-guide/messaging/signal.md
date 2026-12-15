@@ -222,6 +222,7 @@ Signal 单条消息上限为 **8,000 字符**。Hermes 会自动将更长的回�
 | 问题 | 解决方案 |
 |------|----------|
 | 配置时提示 **"Cannot reach signal-cli"** | 确保 signal-cli 守护进程正在运行：`signal-cli --account +YOUR_NUMBER daemon --http 127.0.0.1:8080` |
+| **通过 SSH 回环隧道访问时 HTTP 请求被拒绝** | 本地转发端口、远端回环监听端口和 Hermes 的 Signal HTTP URL（`SIGNAL_HTTP_URL`）使用同一个显式端口，例如 `ssh -L 18080:127.0.0.1:18080 ...`、`daemon --http 127.0.0.1:18080` 和 `SIGNAL_HTTP_URL=http://127.0.0.1:18080`。signal-cli 0.14.4 会校验 HTTP 授权（Host）中的显式端口是否等于守护进程的监听端口。如果该端口在本地已被占用，请在两端同时换用另一个端口，而不要改写 Host 头或放宽监听地址。 |
 | **消息未收到** | 检查 `SIGNAL_ALLOWED_USERS` 是否包含发送方号码（E.164 格式，带 `+` 前缀） |
 | **"signal-cli not found on PATH"** | 安装 signal-cli 并确保其在 PATH 中，或使用 Docker |
 | **连接持续断开** | 检查 signal-cli 日志中的错误信息，确保已安装 Java 17+。 |

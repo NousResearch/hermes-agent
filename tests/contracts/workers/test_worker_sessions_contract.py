@@ -186,6 +186,17 @@ def test_billing_route_replaces_the_route_and_keeps_the_stored_prompt(backend, s
     assert route.system_prompt == "cached"
 
 
+@pytest.mark.parametrize("key, value", [("codex_thread_id", "x"),
+                                        ("reasoning_rejected_carriers", [["custom", "host", "m", ["reasoning_content"]]])])
+def test_worker_written_binding_lands_through_session_sidecars_and_clears(backend, scope_a, key, value):
+    worker = _Worker(backend, scope_a)
+    store = worker.store
+    worker.patch_session_sidecars(patch={key: value})
+    assert store.sessions.get_model_config_value(SESSION, key) == value
+    worker.patch_session_sidecars(patch={key: None})
+    assert store.sessions.get_model_config_value(SESSION, key) is None
+
+
 def test_prompt_tools_and_sidecars_land_on_the_session(backend, scope_a):
     worker = _Worker(backend, scope_a)
     store = worker.store

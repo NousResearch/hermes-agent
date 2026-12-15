@@ -78,63 +78,69 @@ export function shouldApplyPostBootProgressError(error: string | null | undefine
   return isRemoteReauthError(error)
 }
 
+// The renderer's own gateway-socket failures (`api/dial-readiness.ts`, `api/client.ts`, the WebSocket
+// URL mint). By then SSH, the tunnel and the remote backend are up: the dial, its readiness wait, a
+// relay's 4513/4514 close (which carries the host gateway's reason) or the mint failed. They name the
+// gateway, so no SSH reachability or generic SSH sentence may replace them.
+const GATEWAY_SOCKET_FAILURES = [
+  'hermes gateway protocol readiness',
+  'hermes gateway connection closed',
+  'hermes gateway is not connected',
+  'hermes gateway request timed out',
+  'could not connect to hermes gateway',
+  'minting the gateway websocket url'
+] as const
+
+function isGatewaySocketFailure(raw: string): boolean {
+  const text = raw.toLowerCase()
+
+  return GATEWAY_SOCKET_FAILURES.some(phrase => text.includes(phrase))
+}
+
+interface SshFailureCopy {
+  sshErrAuth?: string
+  sshErrHostKey?: string
+  sshErrNotInstalled?: string
+  sshErrPlatform?: string
+  sshErrTimeout?: string
+  sshErrUpdateRequired?: string
+  sshErrUnreachable?: string
+  sshErrUnknown?: string
+}
+
+// First match wins: the more specific SSH causes come before the generic timeout/update/reach shapes.
+const SSH_FAILURE_COPY: readonly [readonly string[], keyof SshFailureCopy][] = [
+  [['host key'], 'sshErrHostKey'],
+  [['auth'], 'sshErrAuth'],
+  [['not installed', 'not found'], 'sshErrNotInstalled'],
+  [['unsupported'], 'sshErrPlatform'],
+  [['timed out', 'timeout'], 'sshErrTimeout'],
+  [['update'], 'sshErrUpdateRequired'],
+  [['unreachable', 'could not reach'], 'sshErrUnreachable']
+]
+
 export function sshFailureMessage(
   config: DesktopConnectionConfig | null | undefined,
   error: string | null | undefined,
-  copy: {
-    sshErrAuth?: string
-    sshErrHostKey?: string
-    sshErrNotInstalled?: string
-    sshErrPlatform?: string
-    sshErrTimeout?: string
-    sshErrUpdateRequired?: string
-    sshErrUnreachable?: string
-    sshErrUnknown?: string
-  }
+  copy: SshFailureCopy
 ): string {
   const raw = String(error || '')
 
-  if (config?.mode !== 'ssh') {
+  if (config?.mode !== 'ssh' || isGatewaySocketFailure(raw)) {
     return raw
   }
 
   const text = raw.toLowerCase()
+  const key = SSH_FAILURE_COPY.find(([phrases]) => phrases.some(phrase => text.includes(phrase)))?.[1] ?? 'sshErrUnknown'
 
-  if (text.includes('host key')) {
-    return copy.sshErrHostKey || raw
-  }
-
-  if (text.includes('auth')) {
-    return copy.sshErrAuth || raw
-  }
-
-  if (text.includes('not installed') || text.includes('not found')) {
-    return copy.sshErrNotInstalled || raw
-  }
-
-  if (text.includes('unsupported')) {
-    return copy.sshErrPlatform || raw
-  }
-
-  if (text.includes('timed out') || text.includes('timeout')) {
-    return copy.sshErrTimeout || raw
-  }
-
-  if (text.includes('update')) {
-    return copy.sshErrUpdateRequired || raw
-  }
-
-  if (text.includes('unreachable') || text.includes('could not reach')) {
-    return copy.sshErrUnreachable || raw
-  }
-
-  return copy.sshErrUnknown || raw
+  return copy[key] || raw
 }
 
 /**
  * The startup screen's headline for an SSH connection's boot failure. `errorKind` is the kind main
  * reported with the error: an SSH gateway attach failure is the gateway's own reason (and the way
- * out), shown as is, never an SSH key or reachability gloss.
+ * out), shown as is, never an SSH key or reachability gloss; so is a gateway-socket failure
+ * (`sshFailureMessage` keeps those raw).
  */
 export function sshBootFailureHeadline(
   config: DesktopConnectionConfig | null | undefined,

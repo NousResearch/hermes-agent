@@ -106,7 +106,7 @@ def _teardown_env(env: Any, task_id: str, *, force_remove: Optional[bool] = None
 def _clear_file_ops_cache(task_id: str) -> None:
     """Invalidate the file_ops cache entry so ShellFileOperations can't reference a dead sandbox."""
     try:
-        from tools.file_tools import clear_file_ops_cache
+        from tools.builtin.files.tool import clear_file_ops_cache
         clear_file_ops_cache(task_id)
     except ImportError:
         pass

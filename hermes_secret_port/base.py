@@ -1,0 +1,124 @@
+"""Scope-bound secret storage for environment keys and provider auth records.
+
+An agent's own keys take precedence over its owner's keys, then tenant-wide
+keys. The owner is the agent's owner, not necessarily the current actor.
+Provider auth records belong to the agent only. There is no participant level.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Any
+
+LEVELS = frozenset({"agent", "owner", "tenant"})
+
+
+class SecretPinRefused(PermissionError):
+    """The store cannot serve the current tenant or agent."""
+
+
+class SecretAdminRefused(PermissionError):
+    """The bound scope may not administer this agent's credentials."""
+
+
+class SecretLevelRefused(PermissionError):
+    """The level is valid but this backend does not store it."""
+
+
+class SecretWriteFailed(OSError):
+    """A backend write failed. The underlying error may contain plaintext."""
+
+
+def write_failure(operation: str, key: str) -> SecretWriteFailed:
+    """Build a replacement error from the operation and key alone."""
+    return SecretWriteFailed(f"the credential write failed: {operation} {key!r}")
+
+
+class SecretStore(ABC):
+    """Read the scope from ``hermes_scope.current_scope()`` on every call.
+
+    Refuse an unsupported pin before reading, and require ``can_administer``
+    before any write. A refusal must not reveal whether the key exists.
+    Writes take their target identity from the scope, never from caller IDs.
+    Reject unknown levels with ValueError and unsupported ones with
+    SecretLevelRefused rather than silently writing at a different level.
+
+    Never log values or include them in errors. Replace writer exceptions
+    with ``write_failure`` outside the handler and clear value and record
+    bindings: error reporters may capture chains and traceback locals.
+    """
+
+    @abstractmethod
+    def get(self, name: str) -> str | None:
+        """Return the resolved value, or None if the name is not visible."""
+
+    @abstractmethod
+    def names(self) -> list[str]:
+        """List the visible names across all levels, sorted and unique."""
+
+    @abstractmethod
+    def set(self, name: str, value: str, *, level: str) -> None:
+        """Create or replace a key at the given ownership level."""
+
+    @abstractmethod
+    def delete(self, name: str, *, level: str) -> bool:
+        """Return True if the key existed and was removed at this level.
+
+        A wider level may still resolve it. A read-only source at the same
+        level that continues to supply the key makes the result False.
+        """
+
+    @abstractmethod
+    def get_auth(self, provider: str) -> dict[str, Any] | None:
+        """Return this agent's provider record, or None if absent."""
+
+    @abstractmethod
+    def set_auth(self, provider: str, record: dict[str, Any]) -> None:
+        """Replace this agent's record without changing the active provider."""
+
+
+class SecretStoreProvider(ABC):
+    """A backend registered by a secret store plugin or supplied locally."""
+
+    levels: frozenset[str] = frozenset({"agent"})
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """Short provider identifier."""
+
+    def is_available(self) -> bool:
+        """Check local prerequisites without making network calls."""
+        return True
+
+    @abstractmethod
+    def open(self, home: Any = None) -> SecretStore:
+        """Open a store. Only file-backed providers need a profile home."""
+
+    @abstractmethod
+    def assert_isolating(self) -> None:
+        """Raise unless storage isolates tenants and agents from each other.
+
+        Callers must check this before opening a store. Hosted providers
+        must also verify encryption and refuse roles that bypass isolation.
+        """
+
+
+def resolve_secret_store(name: str) -> SecretStoreProvider:
+    """Resolve a selected provider. Never fall back to local files on error."""
+    if name in ("", "local"):
+        from .local import LocalSecretStoreProvider
+
+        return LocalSecretStoreProvider()
+
+    from plugins.secret_store import SecretStoreRefused, load_secret_store
+
+    try:
+        provider = load_secret_store(name)
+    except SecretStoreRefused as exc:
+        raise LookupError(f"secret store {name!r}: {exc}") from exc
+    if provider is None:
+        raise LookupError(f"secret store {name!r}: no such secret store provider")
+    if not provider.is_available():
+        raise LookupError(f"secret store {name!r} is not available here")
+    return provider

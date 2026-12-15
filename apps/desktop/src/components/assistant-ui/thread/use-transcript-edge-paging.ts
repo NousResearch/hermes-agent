@@ -339,11 +339,21 @@ export function useTranscriptEdgePaging({
     }
 
     const tryShowNewer = (wheelDeltaY?: number) => {
-      if (!isHistorical || el.hasAttribute('data-timeline-jumping')) {
+      if (el.hasAttribute('data-timeline-jumping')) {
         return
       }
 
       const remaining = el.scrollHeight - el.scrollTop - el.clientHeight
+
+      // A collapse can clamp a reader to the end. A deliberate downward
+      // gesture there emits no scroll event, but should resume follow.
+      if (!isHistorical) {
+        if (!atLiveBottom && wheelDeltaY && wheelDeltaY > 0 && remaining <= 1) {
+          requestToLatest()
+        }
+
+        return
+      }
 
       if (
         shouldAutoShowNewer({
@@ -448,6 +458,7 @@ export function useTranscriptEdgePaging({
     loadSettledRef,
     newerAvailable,
     olderAvailable,
+    requestToLatest,
     restoreFromBottomRef,
     scrollRef,
     showEarlier,

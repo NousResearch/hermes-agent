@@ -223,10 +223,10 @@ describe('ReviewPane whitespace filter', () => {
 
   it('hides whitespace per request, keeps raw counts, reveals one file and resets on demand', async () => {
     await act(() => selectReviewFile(guard))
-    renderPane()
+    const { container } = renderPane()
 
     expect(requests.at(-1)).toEqual({ ignoreWhitespace: false, path: 'guard.js' })
-    expect(document.querySelector('[data-slot="review-whitespace-chip"]')).toBeNull()
+    expect(container.querySelector('[data-slot="review-whitespace-chip"]')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Hide whitespace changes', pressed: false }))
 
@@ -235,7 +235,7 @@ describe('ReviewPane whitespace filter', () => {
 
     expect(chip.textContent).toBe('Whitespace hidden')
     // The header's +/- stays the raw count: the reindent still touched four lines each way.
-    expect(document.querySelector('[data-slot="review-diff"]')?.textContent).toContain('4')
+    expect(container.querySelector('[data-slot="review-diff"]')?.textContent).toContain('4')
 
     fireEvent.click(chip)
     await waitFor(() => expect(requests.at(-1)).toEqual({ ignoreWhitespace: false, path: 'guard.js' }))
@@ -246,13 +246,13 @@ describe('ReviewPane whitespace filter', () => {
     // Another file keeps the pane-wide mode; one that only changed whitespace says so.
     await act(() => selectReviewFile(spaces))
     expect(requests.at(-1)).toEqual({ ignoreWhitespace: true, path: 'spaces.js' })
-    expect(document.querySelector('[data-slot="review-diff-empty"]')?.textContent).toBe(
+    expect(container.querySelector('[data-slot="review-diff-empty"]')?.textContent).toBe(
       'Only whitespace changed in this file.'
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Show whitespace changes', pressed: true }))
     await waitFor(() => expect(requests.at(-1)).toEqual({ ignoreWhitespace: false, path: 'spaces.js' }))
-    expect(document.querySelector('[data-slot="review-whitespace-chip"]')).toBeNull()
+    expect(container.querySelector('[data-slot="review-whitespace-chip"]')).toBeNull()
     expect($reviewIgnoreWhitespace.get()).toBe(false)
   })
 })

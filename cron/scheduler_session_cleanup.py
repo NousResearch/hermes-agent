@@ -46,12 +46,16 @@ def finish_cron_run(job, job_name, session_id, owner_execution, scope, session_d
         if scope is not None:
             scope.exit()
     finally:
+        if deferred and scope is not None and getattr(scope, "worktree", None):
+            worker_future.add_done_callback(lambda _: scope.release_worktree())
         if not deferred:
             if session_db is not None:
                 _finalize_cron_session(session_db, agent, job_id, job_name, session_id, workdir=workdir)
             elif owner_execution is not None:
                 _end_suppressed_cron_session(owner_execution[0].persistence, job, job_id, job_name, session_id)
             if scope is not None:
+                # A worker still running owns its tree; the worktree sweep reaps it later.
+                scope.release_worktree()
                 if defer_agent_teardown is None:
                     _teardown_cron_agent(agent, job_id)
                 elif agent is not None:

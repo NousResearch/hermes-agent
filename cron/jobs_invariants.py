@@ -42,6 +42,22 @@ def _validate_job_mode_invariants(
             scripts_dir=display_hermes_home() + "/scripts/", script=script))
 
 
+def validate_worktree_isolation(worktree: Optional[bool], workdir: Optional[str], no_agent: bool) -> None:
+    """``worktree`` gives each agent run its own git worktree of ``workdir``'s repository, so it
+    needs a workdir inside one and an agent to isolate (scripts always run in ``workdir``)."""
+    if not worktree:
+        return
+    if no_agent:
+        raise ValueError(
+            "worktree cannot be combined with no_agent=True: isolation applies to agent runs, and "
+            "a no-agent script always runs in the job's workdir.")
+    if not workdir:
+        raise ValueError("worktree needs a workdir inside a git repository (set --workdir).")
+    from agent.subagents.worktree import resolve_repo_root
+    if not resolve_repo_root(workdir):
+        raise ValueError(f"worktree needs a workdir inside a git repository; {workdir} is not in one.")
+
+
 def validate_schedule_knobs(
     schedule: dict, timezone: Optional[str], grace_minutes: Optional[int],
 ) -> None:

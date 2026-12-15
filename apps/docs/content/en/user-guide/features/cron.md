@@ -211,6 +211,32 @@ When `workdir` is set:
 Each agent run binds its `workdir` to that run's unique task identity. Workdir jobs therefore use the normal parallel pool without mutating process-global terminal state or leaking paths between concurrent runs. Set `cron.max_parallel_jobs` if you want to limit total cron concurrency.
 :::
 
+### A fresh worktree for every run
+
+A `workdir` only says where a job runs. Two runs that overlap (a manual `hermes cron run` during a scheduled one, or two jobs pointed at the same repo) still edit the same checkout, including anything you left unsaved there. For recurring code work, add `--worktree`:
+
+```bash
+hermes cron create "every 1d at 02:00" \
+  "Update dependencies, run the tests, and commit the result" \
+  --workdir /home/me/projects/acme --worktree
+
+hermes cron edit <job_id> --worktree      # turn it on for an existing job
+hermes cron edit <job_id> --no-worktree   # run in the workdir directly again
+```
+
+With `--worktree`, each agent run gets its own git worktree under `<repo>/.worktrees/cron-<job>-<run>`, on a new `hermes-cron/...` branch made from the repository's last commit. If `workdir` is a subdirectory, the run starts in the same subdirectory inside its worktree. Uncommitted changes in your checkout are not copied in, and nothing the run does reaches your checkout. The only change made to your checkout is the `.worktrees/` line added to `.gitignore`, the same line `hermes -w` adds. When the run ends:
+
+- **Attachments:** before cleanup, eligible `MEDIA:` files inside the run tree are copied to the profile’s document cache so queued deliveries can still read them.
+- **No commits and no edits:** the worktree and its branch are removed.
+- **Commits or edits:** the worktree is archived and removed, and its branch is kept for review. The delivered result ends with a `[Worktree]` line naming the branch and the restore command. `hermes worktree list` shows the archive, and `hermes worktree restore <name>` brings the tree back with its uncommitted edits.
+- **The run's process is still working at shutdown:** the tree stays where it is, and the worktree sweep cleans it up later.
+
+Requirements and limits:
+
+- `workdir` must be inside a git repository; creating or editing a job is refused otherwise. If a run cannot get its own worktree (the terminal backend is not `local`, the repository was deleted, the selected directory is absent from the committed tree, or the disk is too full), that run fails with the reason. It never falls back to your checkout.
+- Only agent runs are isolated. A pre-run `--script` still runs in `workdir`, and `--worktree` cannot be combined with `--no-agent`.
+- This option is available from the CLI only. The model's `cronjob` tool cannot set it, but it does show `worktree: true` when it lists a job.
+
 ## Per-job timezone
 
 By default a job's cron expression is read in your agent's timezone (`timezone:` in `config.yaml`). A job can pin its own zone instead, so one agent can serve several markets:

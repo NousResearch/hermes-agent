@@ -2210,6 +2210,10 @@ class _CronRunScope:
         self._var_map = _VAR_MAP
         # Resolve workdir BEFORE set_session_vars so it owns the _SESSION_CWD set/clear.
         self.workdir = _resolve_job_workdir(job, job_id)
+        self.worktree: Optional[dict] = None
+        self._worktree_error: Optional[str] = None
+        if job.get("worktree"):
+            self._open_worktree(job, execution_id or job.get("execution_id"))
         self._ctx_tokens = set_session_vars(
             platform="",
             chat_id="",
@@ -2240,7 +2244,41 @@ class _CronRunScope:
         self._non_dispatcher_token = None
         self._spend_token = None
 
+    def _open_worktree(self, job: dict, run_label: Optional[str]) -> None:
+        """``worktree: true``: this run's tools and context files see a disposable tree, never the
+        shared checkout. A failure leaves no workdir and fails the run in ``enter()``."""
+        from cron.scheduler_run_worktree import RunWorktreeError, open_run_worktree
+
+        try:
+            self.worktree = open_run_worktree(job, self.workdir, run_label)
+        except RunWorktreeError as exc:
+            self._worktree_error, self.workdir = str(exc), None
+            return
+        self.workdir = self.worktree["workdir"]
+
+    def release_worktree(self) -> Optional[str]:
+        """Finish this run's tree once (clean -> removed, work -> kept for review); the note says
+        where kept work lives."""
+        info, self.worktree = self.worktree, None
+        if info is None:
+            return None
+        from cron.scheduler_run_worktree import close_run_worktree
+        return close_run_worktree(info)
+
+    def annotate_response(self, final_response: str) -> str:
+        """Release the run's tree now and tell the reader where kept work lives (never on silence)."""
+        if self.worktree and final_response:
+            from cron.scheduler_run_worktree import stage_run_media
+            final_response = stage_run_media(self.worktree, final_response)
+        note = self.release_worktree()
+        if not note or not final_response.strip() or _is_cron_silence_response(final_response):
+            return final_response
+        return f"{final_response}\n\n{note}"
+
     def enter(self) -> None:
+        if self._worktree_error:
+            from cron.scheduler_run_worktree import RunWorktreeError
+            raise RunWorktreeError(self._worktree_error)
         # Scope cron approval policy; exit() RESETS via token (pinning "" would suppress the legacy
         # os.environ fallback used by standalone entrypoints/tests).
         self._cron_session_token = self._cron_session_var.set("1")
@@ -2476,7 +2514,7 @@ def run_job(
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
-        final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
+        final_response = scope.annotate_response(_final_response_from_result(result, job_id, job_name, AIAgent))
         if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
                 and _cron_failure_marker_error(final_response) is None):
             # Pre-agent provider switch (#74349) rides with the delivered report; silence and the

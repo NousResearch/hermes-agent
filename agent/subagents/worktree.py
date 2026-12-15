@@ -1,8 +1,9 @@
-"""Opt-in git worktree isolation for delegated subagents (``delegation.worktree_isolation``).
+"""Opt-in git worktree isolation for delegated subagents (``delegation.worktree_isolation``)
+and for runs of cron jobs that set ``worktree`` (``cron/scheduler_run_worktree.py``).
 
 Git-only (outside a repo children share the parent's cwd); local terminal backend only (on
 docker/ssh/modal the host worktree is invisible in the sandbox, so isolation is skipped). One
-worktree per child under ``<repo>/.worktrees/subagent-<id>``, branch ``hermes-subagent/<id>``.
+worktree per child under ``<repo>/.worktrees/<kind>-<id>``, branch ``hermes-<kind>/<kind>-<id>``.
 On finish: zero commits AND clean (both probes ok) -> removed; work left behind -> archived to
 ``refs/hermes/archive/<tree>`` then removed (``worktrees.archive_dirty``, branch kept so the parent
 can merge it); a failed probe or archive -> kept + flagged.
@@ -73,18 +74,20 @@ def _ensure_gitignore_entry(repo_root: str) -> None:
         logger.debug("subagent worktree: could not update .gitignore: %s", exc)
 
 
-def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[str] = None) -> Optional[dict[str, str]]:
-    """Create an isolated worktree for one child; None (silent downgrade) outside git/on failure."""
+def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[str] = None, *,
+                             kind: str = "subagent") -> Optional[dict[str, str]]:
+    """Create an isolated worktree for one child (or one cron run, ``kind="cron"``); None outside
+    git/on failure, after a logged warning."""
     repo_root = resolve_repo_root(parent_cwd)
     if not repo_root:
         return None
     from hermes_cli.worktree_space import shortfall_summary, worktree_space_shortfall
     shortfall = worktree_space_shortfall(repo_root)
     if shortfall is not None:
-        logger.warning("subagent worktree: %s The child runs in the parent's directory.", shortfall_summary(shortfall))
+        logger.warning("%s worktree: %s", kind, shortfall_summary(shortfall))
         return None
-    wt_name = f"subagent-{(subagent_id or uuid.uuid4().hex[:8]).replace('/', '-')}"
-    branch = f"hermes-subagent/{wt_name}"
+    wt_name = f"{kind}-{(subagent_id or uuid.uuid4().hex[:8]).replace('/', '-')}"
+    branch = f"hermes-{kind}/{wt_name}"
     wt_path = Path(repo_root) / ".worktrees" / wt_name
     try:
         wt_path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,7 +146,8 @@ def unproven_worktree_payload(info: dict[str, str], reason: str) -> dict[str, An
     return mark_worktree_payload_unproven(_base_payload(info), reason)
 
 
-def finalize_subagent_worktree(info: dict[str, str], *, prune: bool = True) -> dict[str, Any]:
+def finalize_subagent_worktree(info: dict[str, str], *, prune: bool = True,
+                               reason: str = "subagent finished") -> dict[str, Any]:
     """Inspect (and possibly prune) a child worktree after the child finishes.
 
     Prunes only when *prune*, commits==0, clean tree AND both git probes succeeded; otherwise
@@ -194,7 +198,7 @@ def finalize_subagent_worktree(info: dict[str, str], *, prune: bool = True) -> d
         except (ArchiveError, OSError, subprocess.SubprocessError) as exc:
             return mark_worktree_payload_unproven(payload, f"index flag probe failed: {exc}", unmeasured="dirty")
     if prune and (payload["commits"] or payload["dirty"]):
-        return _archive_finished_worktree(info, payload)
+        return _archive_finished_worktree(info, payload, reason)
     if prune and payload["commits"] == 0 and not payload["dirty"]:
         cwd = info.get("repo_root", "") or path
         try:
@@ -218,7 +222,7 @@ def finalize_subagent_worktree(info: dict[str, str], *, prune: bool = True) -> d
     return payload
 
 
-def _archive_finished_worktree(info: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+def _archive_finished_worktree(info: dict[str, str], payload: dict[str, Any], reason: str) -> dict[str, Any]:
     """A finished child left commits or edits: snapshot them, then remove the tree.
 
     The branch is kept (the parent reviews and merges it); the archive also covers uncommitted
@@ -236,7 +240,7 @@ def _archive_finished_worktree(info: dict[str, str], payload: dict[str, Any]) ->
         return payload
     try:
         ref, _kept, removed, why = archive_then_remove(
-            info.get("repo_root", "") or path, path, reason="subagent finished",
+            info.get("repo_root", "") or path, path, reason=reason,
             max_untracked_mb=settings["archive_max_file_mb"], unlock=False, keep_branch=True,
             exclude_pids=(os.getpid(),))
     except (ArchiveError, OSError, subprocess.SubprocessError) as exc:

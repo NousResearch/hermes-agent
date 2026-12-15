@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { isFreshDraftScope } from '@/store/composer'
 import { $interfaceMode } from '@/store/interface-mode'
 
 import { AttachmentList } from '../attachments'
@@ -52,6 +53,30 @@ function composerView(state: {
 /** The chat's actual owner: a Bot chat's scope names it even while the active profile differs. */
 function composerOwner(scope: ComposerScope, profile?: null | string) {
   return { connectionId: scope.connectionId ?? null, profile: scope.profile || profile }
+}
+
+/** Rotate starter phrases only on an untouched, idle, fresh empty chat. */
+function placeholderStopped(state: {
+  attachments: number
+  busy: boolean
+  conversationActive: boolean
+  dictating: boolean
+  empty: boolean
+  hasMessages: boolean
+  scopeKey: string
+  touched: boolean
+}): boolean {
+  const freshChat = !state.hasMessages && (state.scopeKey === 'new' || isFreshDraftScope(state.scopeKey))
+
+  return (
+    !freshChat ||
+    state.touched ||
+    !state.empty ||
+    state.attachments > 0 ||
+    state.dictating ||
+    state.conversationActive ||
+    state.busy
+  )
 }
 
 /**
@@ -108,6 +133,7 @@ export function PortalComposer(props: PortalComposerProps) {
   // then undid) must not keep the dictation card in its two-row shape.
   const empty = useAuiState(selector => selector.composer.text.trim().length === 0)
   const hasTypedChar = useAuiState(selector => /[^\r\n]/.test(selector.composer.text))
+  const hasMessages = useAuiState(selector => selector.thread.messages.length > 0)
   // Track live draft length only while transcribing so idle typing never re-renders the card.
   const transcribingDraftLength = useAuiState(selector =>
     dictation.status === 'transcribing' ? selector.composer.text.length : -1
@@ -150,7 +176,16 @@ export function PortalComposer(props: PortalComposerProps) {
   const placeholder = useCyclingPlaceholder({
     agent,
     scopeKey,
-    stopped: touched || !empty || attachments.length > 0 || dictating || conversation.active || busy
+    stopped: placeholderStopped({
+      attachments: attachments.length,
+      busy,
+      conversationActive: conversation.active,
+      dictating,
+      empty,
+      hasMessages,
+      scopeKey,
+      touched
+    })
   })
 
   if (conversation.active) {

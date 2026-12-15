@@ -1,13 +1,19 @@
 // @vitest-environment jsdom
+import { AssistantRuntimeProvider, type ThreadMessage } from '@assistant-ui/react'
 import { act, cleanup, render, renderHook } from '@testing-library/react'
+import { atom } from 'nanostores'
 import type { ReactNode } from 'react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { registerAppLocale, resetAppLocaleRegistry } from '@/i18n/registry'
+import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
+import { NEW_SESSION_DRAFT_KEY } from '@/store/composer'
 import { $profiles } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { PortalComposer } from './portal-composer'
 import { PortalPlaceholder, useCyclingPlaceholder } from './portal-placeholder'
 import { useAgentName } from './portal-voice-strip'
 
@@ -251,5 +257,151 @@ describe('PortalPlaceholder', () => {
 
     expect(overlay?.hasAttribute('data-animated')).toBe(true)
     expect(view.container.querySelector('.is-leaving')?.textContent).toBe('Ask Hermes anything')
+  })
+})
+
+function ComposerFixture({ messages, scopeKey }: { messages: ThreadMessage[]; scopeKey: string }) {
+  const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
+    isRunning: false,
+    messageRepository: {
+      headId: messages.at(-1)?.id ?? null,
+      messages: messages.map((message, index) => ({ message, parentId: index > 0 ? messages[index - 1].id : null }))
+    },
+    onNew: async () => {}
+  })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale="en">
+          <PortalComposer
+            announce={() => {}}
+            attachments={[]}
+            autoSpeak={false}
+            busy={false}
+            canSteer={false}
+            canSubmit
+            composing={false}
+            conversation={{
+              active: false,
+              levelStore: atom(0),
+              micLevelStore: atom(0),
+              muted: false,
+              onEnd: vi.fn(),
+              onStart: vi.fn(),
+              onStopTurn: vi.fn(),
+              onToggleMute: vi.fn(),
+              status: 'idle',
+              wordsStore: atom('')
+            }}
+            dictation={{
+              activity: { elapsedSeconds: 0, levelStore: atom(0), status: 'idle' },
+              cancel: vi.fn(),
+              status: 'idle',
+              stop: vi.fn(),
+              stopAndSend: vi.fn()
+            }}
+            disabled={false}
+            editorRef={{ current: null }}
+            hasComposerPayload={false}
+            input={<div contentEditable data-slot="composer-rich-input" role="textbox" />}
+            model={{ canSwitch: false, model: 'm', provider: 'p' }}
+            onDictate={vi.fn()}
+            onInsertText={vi.fn()}
+            onOpenUrlDialog={vi.fn()}
+            onQueue={vi.fn()}
+            onStartConversation={vi.fn()}
+            onStop={vi.fn()}
+            onToggleAutoSpeak={vi.fn()}
+            queuedPrompts={[]}
+            region={null}
+            scopeKey={scopeKey}
+          />
+        </I18nProvider>
+      </MemoryRouter>
+    </AssistantRuntimeProvider>
+  )
+}
+
+function readPlaceholder(container: HTMLElement) {
+  const el = container.querySelector('[data-slot="portal-composer-placeholder"]')
+
+  return {
+    animated: el?.hasAttribute('data-animated') ?? false,
+    text: el?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+  }
+}
+
+describe('PortalComposer placeholder rotation gating (HADESK-878)', () => {
+  const existingTurn: ThreadMessage[] = [
+    {
+      attachments: [],
+      content: [{ text: 'Hello', type: 'text' }],
+      createdAt: new Date(0),
+      id: 'u1',
+      metadata: { custom: {} },
+      role: 'user'
+    },
+    {
+      content: [{ text: 'Hi there', type: 'text' }],
+      createdAt: new Date(1),
+      id: 'a1',
+      metadata: { custom: {}, steps: [], unstable_annotations: [], unstable_data: [], unstable_state: null },
+      role: 'assistant',
+      status: { reason: 'stop', type: 'complete' }
+    }
+  ]
+
+  it('rotates starter phrases on a fresh empty chat', () => {
+    vi.useFakeTimers()
+    const view = render(<ComposerFixture messages={[]} scopeKey={`${NEW_SESSION_DRAFT_KEY}:fresh-1`} />)
+
+    expect(readPlaceholder(view.container)).toEqual({ animated: false, text: 'Ask Hermes anything' })
+
+    act(() => void vi.advanceTimersByTime(9_600))
+    expect(readPlaceholder(view.container).text).toContain('Give Hermes a task')
+    expect(readPlaceholder(view.container).animated).toBe(true)
+  })
+
+  it('keeps the placeholder static on an existing chat with messages', () => {
+    vi.useFakeTimers()
+    const view = render(<ComposerFixture messages={existingTurn} scopeKey="session-42" />)
+
+    act(() => void vi.advanceTimersByTime(30_000))
+    expect(readPlaceholder(view.container)).toEqual({ animated: false, text: 'Ask Hermes anything' })
+  })
+
+  it('keeps the placeholder static on an existing session even before history hydrates', () => {
+    vi.useFakeTimers()
+    const view = render(<ComposerFixture messages={[]} scopeKey="session-42" />)
+
+    act(() => void vi.advanceTimersByTime(30_000))
+    expect(readPlaceholder(view.container)).toEqual({ animated: false, text: 'Ask Hermes anything' })
+  })
+
+  it('stops rotation once a fresh chat receives messages and resumes on a new fresh chat', async () => {
+    vi.useFakeTimers()
+    const view = render(<ComposerFixture messages={[]} scopeKey={`${NEW_SESSION_DRAFT_KEY}:fresh-1`} />)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_600)
+    })
+    expect(readPlaceholder(view.container).text).toContain('Give Hermes a task')
+
+    view.rerender(<ComposerFixture messages={existingTurn} scopeKey={`${NEW_SESSION_DRAFT_KEY}:fresh-1`} />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    expect(readPlaceholder(view.container)).toEqual({ animated: false, text: 'Ask Hermes anything' })
+
+    view.rerender(<ComposerFixture messages={[]} scopeKey={`${NEW_SESSION_DRAFT_KEY}:fresh-2`} />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_600)
+    })
+    expect(readPlaceholder(view.container).text).toContain('Give Hermes a task')
+    expect(readPlaceholder(view.container).animated).toBe(true)
   })
 })

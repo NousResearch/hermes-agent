@@ -39,7 +39,7 @@ from tools.image_source import (
     resolve_local_source_to_data_url,
 )
 from tools.managed_tool_gateway import build_vendor_gateway_url, resolve_managed_tool_gateway
-from utils.url_safety import create_ssrf_safe_client
+from utils.url_safety import create_ssrf_safe_client, http_url_syntax_error
 
 logger = logging.getLogger(__name__)
 
@@ -259,6 +259,10 @@ def stage_media_batch(items: list[tuple[str, str]], *, task_id: Optional[str] = 
     for source, kind in zip(sources, kinds):
         if not source:
             raise ValueError(f"source {kind} is empty")
+        # A remote URL is passed through, so its syntax is the only check it gets before a local
+        # sibling is published: a malformed one (``https://``) must fail the batch here, not at FAL.
+        if _is_remote_url(source) and (problem := http_url_syntax_error(source)):
+            raise ValueError(f"source {kind} URL is malformed: {problem}")
     batch = StagedMediaBatch(sources, kinds)
     try:
         for index, (source, kind) in enumerate(zip(sources, kinds)):

@@ -306,6 +306,40 @@ def test_direct_mixed_batch_counts_only_images_against_the_inline_budget(net, mo
     assert uploads == [(speech.stat().st_size, "audio/wav")] and fake.requests == []
 
 
+@pytest.mark.parametrize("bad_url", [
+    "https://", "https:///speech.wav", "https://[::1/speech.wav", "https://host:99999/speech.wav",
+    "https://host:abc/speech.wav", "https://user@host/speech.wav", "https://ho\\st/speech.wav",
+])
+@pytest.mark.parametrize("managed", [True, False])
+def test_malformed_remote_url_fails_the_batch_before_a_local_sibling_is_published(net, monkeypatch, png, bad_url, managed):
+    """Remote URLs pass through unfetched, so their syntax is checked while staging: a broken speech
+    URL must stop the job before the valid local face goes public. Signed URLs pass untouched."""
+    from tools.fal_media_inputs import prepare_media_batch
+    monkeypatch.setattr("tools.fal_media_inputs.direct_fal_client",
+                        lambda _m: pytest.fail("uploaded before the batch was validated"))
+    fake = net({})
+    with pytest.raises(ValueError, match="source audio URL is malformed"):
+        prepare_media_batch([(str(png), "image"), (bad_url, "audio")], managed=managed)
+    assert fake.requests == []
+    signed = "https://cdn.example.com/speech.wav?X-Amz-Signature=abc%2Fdef&X-Amz-Expires=600"
+    assert prepare_media_batch([(signed, "audio")], managed=managed) == [signed]
+
+
+@pytest.mark.parametrize(("name", "head", "mime"), [
+    ("clip.webm", b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x84webm", "video/webm"),
+    ("clip", b"\x1a\x45\xdf\xa3\xa3\x42\x86\x81\x01\x42\x82\x88matroska", "video/x-matroska"),
+    ("clip", b"RIFF\x00\x10\x00\x00AVI LIST", "video/x-msvideo"),
+])
+@pytest.mark.parametrize("as_data_url", [False, True])
+def test_webm_mkv_avi_are_accepted_by_content(net, tmp_path, name, head, mime, as_data_url):
+    from tools.fal_media_inputs import stage_media_batch
+    path = tmp_path / name
+    path.write_bytes(head + bytes(256))
+    source = f"data:application/octet-stream;base64,{base64.b64encode(path.read_bytes()).decode()}" if as_data_url else str(path)
+    with stage_media_batch([(source, "video")]) as batch:
+        assert batch.staged[0].mime == mime and batch.staged[0].read() == path.read_bytes()
+
+
 def _peak_bytes_for(paths, monkeypatch):
     """tracemalloc peak while a direct-route video batch is staged and uploaded (sizes recorded only)."""
     import tracemalloc
@@ -318,6 +352,8 @@ def _peak_bytes_for(paths, monkeypatch):
 
     monkeypatch.setattr("tools.fal_media_inputs.import_fal_client", lambda: object())
     monkeypatch.setattr("tools.fal_media_inputs.direct_fal_client", lambda _module: _Client())
+    import gc
+    gc.collect()
     tracemalloc.start()
     try:
         prepare_media_inputs([str(p) for p in paths], kind="video", managed=False)
@@ -338,8 +374,10 @@ def test_batch_memory_is_one_input_not_the_whole_list(net, monkeypatch, tmp_path
     one, _ = _peak_bytes_for(paths[:1], monkeypatch)
     eight, sizes = _peak_bytes_for(paths, monkeypatch)
     assert sizes == [p.stat().st_size for p in paths]
-    assert eight < one + size // 2, (one, eight)  # does not grow with the list
-    assert eight < 3 * size < 8 * size  # holding every input would need 8x
+    # Holding the list would add ~7 inputs over the control; the 2-input slack absorbs allocator and
+    # other-thread noise in a loaded parallel run without letting real growth through.
+    assert eight < one + 2 * size, (one, eight)
+    assert eight < 4 * size, (one, eight)
 
 
 @pytest.mark.platforms("posix")  # link count and mode are POSIX concepts

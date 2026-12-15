@@ -443,7 +443,7 @@ _COPY_ASIDE_TIMEOUT_S = 1800
 
 
 def _keep_replaced_state_db(state_path: Path, kept: Path) -> None:
-    """Copy the database an auto-restore is about to overwrite to *kept*, sidecars included.
+    """Copy the database an auto-restore is about to overwrite to *kept*, including data sidecars.
 
     Called by the restore right before it publishes, while it holds state.db's write lock, so the
     copy holds every commit another process was told succeeded. SQLite keeps a symlinked
@@ -454,8 +454,9 @@ def _keep_replaced_state_db(state_path: Path, kept: Path) -> None:
     from hermes_cli.backup_atomic import _fsync_file, _fsync_staged_dir
 
     source = Path(os.path.realpath(state_path))
+    # Windows denies reads across the write lock in -shm. SQLite rebuilds this index from -wal.
     pairs = [(source.with_name(source.name + suffix), kept.with_name(kept.name + suffix))
-             for suffix in _SQLITE_FILE_SUFFIXES]
+             for suffix in _SQLITE_FILE_SUFFIXES if suffix != "-shm"]
     argv = [sys.executable, "-c", _COPY_ASIDE_CHILD, *(os.fspath(path) for pair in pairs for path in pair)]
     # A backup that failed after its first step reaches the fallback, which copies again: a -wal
     # kept by the first copy must not sit beside a main file the second copy replaced.

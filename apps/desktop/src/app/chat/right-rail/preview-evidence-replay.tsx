@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 
 import { DiffLines } from '@/components/chat/diff-lines'
+import type { Translations } from '@/i18n/types'
 import { cn } from '@/lib/utils'
 import { $reviewScope, openReview } from '@/store/review'
 
 import type { EvidenceSnapshot } from './preview-evidence'
-import type { EvidenceReplayCopy } from './preview-evidence-replay-copy'
 import {
   captureEvidenceWorkspace,
   type EvidenceDrift,
@@ -18,11 +18,8 @@ import {
   workspaceDrift
 } from './preview-evidence-replay-model'
 
-export interface EvidenceFrameCopy {
-  frameOf: (index: number, total: number) => string
-  noFrames: string
-  steps: string
-}
+/** The replay's copy: the shared `preview.web.evidence` catalog. */
+export type EvidenceReplayCopy = Translations['preview']['web']['evidence']
 
 const clock = (ms: number) => {
   const total = Math.max(0, Math.floor(ms / 1000))
@@ -39,13 +36,11 @@ const desktopGit = (): EvidenceGitReader | undefined => window.hermesDesktop?.gi
  */
 export function EvidenceReplayFrames({
   copy,
-  frameCopy,
   omitted,
   onToggleOmit,
   snap
 }: {
   copy: EvidenceReplayCopy
-  frameCopy: EvidenceFrameCopy
   omitted: ReadonlySet<number>
   onToggleOmit: (index: number) => void
   snap: EvidenceSnapshot
@@ -70,7 +65,7 @@ export function EvidenceReplayFrames({
             </div>
           ) : (
             <img
-              alt={frameCopy.frameOf(shown + 1, total)}
+              alt={copy.frameOf(shown + 1, total)}
               className="min-h-0 flex-1 object-contain object-top"
               data-evidence-frame={shown}
               src={frame.dataUrl}
@@ -78,7 +73,7 @@ export function EvidenceReplayFrames({
           )}
           <div className="relative">
             <input
-              aria-label={frameCopy.frameOf(shown + 1, total)}
+              aria-label={copy.frameOf(shown + 1, total)}
               className="w-full"
               max={total - 1}
               min={0}
@@ -103,7 +98,7 @@ export function EvidenceReplayFrames({
           </div>
           <div className="flex min-w-0 items-center gap-2">
             <span className="min-w-0 flex-1 truncate opacity-70">
-              {frameCopy.frameOf(shown + 1, total)} · {clock(frame.at - (snap.startedAt ?? frame.at))}
+              {copy.frameOf(shown + 1, total)} · {clock(frame.at - (snap.startedAt ?? frame.at))}
               {isOmitted ? '' : ` · ${frame.url}`}
             </span>
             <button
@@ -122,11 +117,11 @@ export function EvidenceReplayFrames({
           ) : null}
         </>
       ) : (
-        <span className="opacity-70">{frameCopy.noFrames}</span>
+        <span className="opacity-70">{copy.noFrames}</span>
       )}
       {snap.steps.length > 0 ? (
         <ol className="flex max-h-24 shrink-0 flex-wrap gap-1 overflow-auto" data-evidence-steps>
-          <li className="px-1.5 py-0.5 font-semibold">{frameCopy.steps}</li>
+          <li className="px-1.5 py-0.5 font-semibold">{copy.steps}</li>
           {snap.steps.map((step, index) => (
             <li key={`${step.at}-${index}`}>
               <button

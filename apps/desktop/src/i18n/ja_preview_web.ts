@@ -31,7 +31,26 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
     noFrames: '画像は記録されませんでした。',
     discard: '記録を破棄',
     recordAgain: '再記録',
-    replayTitle: '記録を再生'
+    replayTitle: '記録を再生',
+    driftHead: (recorded, now) =>
+      `リビジョン不一致: 記録時は ${recorded}、現在のワークスペースは ${now} です。表示中のパッチは現在のもので、記録時のビルドではありません。`,
+    driftUncommitted: (recorded, now) =>
+      `リビジョン不一致: 未コミットの変更が記録時と異なります (記録時 ${recorded}、現在 ${now})。表示中のパッチは現在のものです。`,
+    driftUnknown: 'リビジョン不一致: ワークスペースを再確認できませんでした。パッチが記録と一致しない可能性があります。',
+    fileTruncated: lines => `ほか ${lines} 行は非表示`,
+    frameOmitted: index => `フレーム ${index} は省略済み`,
+    omissionNote: '省略したフレームはこの再生で非表示になります。何も送信されません。',
+    omit: 'フレームを省略',
+    omittedSummary: list => `省略: ${list}`,
+    openReview: 'レビューで開く',
+    patchBranch: 'ブランチの変更',
+    patchFilesCapped: (shown, total) => `${total} ファイル中 ${shown} ファイルを表示中。残りはレビューで開いてください。`,
+    patchLoading: 'ローカルのパッチを読み込み中…',
+    patchNone: 'このワークスペースに変更はありません。',
+    patchTitle: 'テスト対象のパッチ',
+    patchUncommitted: '未コミットの変更',
+    patchUnavailable: 'ローカルのパッチはありません: この記録にはローカルの git ワークスペースがありません。',
+    restore: 'フレームを戻す'
   },
   embeddedPreviewHint: '埋め込みプレビューを許可しないサイトもあります。元のページをブラウザーのタブで開いてください。',
   appFailedToBoot: 'プレビューアプリの起動に失敗しました',

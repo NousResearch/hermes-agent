@@ -16,7 +16,6 @@ import {
   type EvidenceSnapshot
 } from './preview-evidence'
 import { EvidencePatchColumn, EvidenceReplayFrames } from './preview-evidence-replay'
-import { evidenceReplayCopy } from './preview-evidence-replay-copy'
 import { captureEvidenceWorkspace, type EvidenceWorkspace, workspaceRevisionLabel } from './preview-evidence-replay-model'
 
 interface EvidenceWebview {
@@ -76,9 +75,8 @@ const clock = (ms: number) => {
  * recording, and unmounting (tab closed) discards it.
  */
 export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGuest | null; tabId?: string }) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const copy = t.preview.web.evidence
-  const replayCopy = evidenceReplayCopy(locale)
   const cwd = useStore($currentCwd)
   const recorderRef = useRef<EvidenceRecorder | null>(null)
   const [snap, setSnap] = useState<EvidenceSnapshot | null>(null)
@@ -281,8 +279,7 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
       <div className="flex min-h-0 flex-1 flex-wrap gap-3 overflow-auto" data-evidence-replay-beside>
         <div className="flex min-h-48 min-w-64 flex-1 basis-1/2 flex-col">
           <EvidenceReplayFrames
-            copy={replayCopy}
-            frameCopy={copy}
+            copy={copy}
             key={snap.startedAt ?? 0}
             omitted={omitted}
             onToggleOmit={toggleOmit}
@@ -290,7 +287,7 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
           />
         </div>
         <div className="flex min-h-48 min-w-64 flex-1 basis-1/2 flex-col border-border border-l pl-3">
-          <EvidencePatchColumn copy={replayCopy} workspace={workspace} />
+          <EvidencePatchColumn copy={copy} workspace={workspace} />
         </div>
       </div>
     </div>

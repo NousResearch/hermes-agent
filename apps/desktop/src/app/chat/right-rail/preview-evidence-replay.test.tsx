@@ -1,21 +1,15 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { HermesReviewFile } from '@/global'
+import { en } from '@/i18n/en'
 
 import type { EvidenceSnapshot } from './preview-evidence'
 import { EvidencePatchColumn, EvidenceReplayFrames } from './preview-evidence-replay'
-import { evidenceReplayCopy } from './preview-evidence-replay-copy'
 import type { EvidenceGitReader, EvidenceWorkspace } from './preview-evidence-replay-model'
 
-const copy = evidenceReplayCopy('en')
-
-const frameCopy = {
-  frameOf: (index: number, total: number) => `Frame ${index} of ${total}`,
-  noFrames: 'No frames',
-  steps: 'Steps'
-}
+const copy = en.preview.web.evidence
 
 const snap: EvidenceSnapshot = {
   bytes: 0,
@@ -47,7 +41,7 @@ function Frames() {
       return next
     })
 
-  return <EvidenceReplayFrames copy={copy} frameCopy={frameCopy} omitted={omitted} onToggleOmit={toggle} snap={snap} />
+  return <EvidenceReplayFrames copy={copy} omitted={omitted} onToggleOmit={toggle} snap={snap} />
 }
 
 afterEach(cleanup)
@@ -88,9 +82,8 @@ describe('EvidencePatchColumn', () => {
     const git = gitAt('a'.repeat(40), [{ added: 1, path: 'a.ts', removed: 0, staged: false, status: 'M' }])
     const { container } = render(<EvidencePatchColumn copy={copy} git={git} workspace={workspace} />)
 
-    await act(async () => {})
+    await waitFor(() => expect(container.querySelector('[data-evidence-patch="ready"]')).not.toBeNull())
 
-    expect(container.querySelector('[data-evidence-patch="ready"]')).not.toBeNull()
     expect(container.querySelector('[data-evidence-patch-file="a.ts"]')).not.toBeNull()
     expect(container.querySelector('[data-evidence-drift]')).toBeNull()
   })
@@ -99,7 +92,7 @@ describe('EvidencePatchColumn', () => {
     const git = gitAt('b'.repeat(40), [{ added: 1, path: 'a.ts', removed: 0, staged: false, status: 'M' }])
     const { container } = render(<EvidencePatchColumn copy={copy} git={git} workspace={workspace} />)
 
-    await act(async () => {})
+    await waitFor(() => expect(container.querySelector('[data-evidence-patch="ready"]')).not.toBeNull())
 
     const warning = container.querySelector('[data-evidence-drift="head"]')
 

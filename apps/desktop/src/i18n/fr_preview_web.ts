@@ -31,7 +31,26 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
     noFrames: 'Aucune image capturée.',
     discard: 'Supprimer l’enregistrement',
     recordAgain: 'Réenregistrer',
-    replayTitle: 'Revoir le parcours'
+    replayTitle: 'Revoir le parcours',
+    driftHead: (recorded, now) =>
+      `Révision différente : enregistré à ${recorded}, l'espace de travail est maintenant à ${now}. Le correctif affiché est l'actuel, pas celui enregistré.`,
+    driftUncommitted: (recorded, now) =>
+      `Révision différente : les modifications non validées diffèrent de l'enregistrement (${recorded} alors, ${now} maintenant). Le correctif affiché est l'actuel.`,
+    driftUnknown: "Révision différente : impossible de revérifier l'espace de travail, le correctif peut ne pas correspondre à l'enregistrement.",
+    fileTruncated: lines => `Lignes non affichées : ${lines}`,
+    frameOmitted: index => `Image ${index} omise`,
+    omissionNote: 'Les images omises sont masquées dans cette relecture. Rien n’est envoyé.',
+    omit: "Omettre l'image",
+    omittedSummary: list => `Omises : ${list}`,
+    openReview: 'Ouvrir dans Revue',
+    patchBranch: 'Modifications de la branche',
+    patchFilesCapped: (shown, total) => `${shown} fichiers affichés sur ${total}. Ouvrez Revue pour le reste.`,
+    patchLoading: 'Lecture du correctif local…',
+    patchNone: 'Aucune modification dans cet espace de travail.',
+    patchTitle: 'Correctif testé',
+    patchUncommitted: 'Modifications non validées',
+    patchUnavailable: "Aucun correctif local : l'enregistrement n'a pas d'espace de travail git local.",
+    restore: "Restaurer l'image"
   },
   embeddedPreviewHint:
     "Certains sites bloquent les aperçus intégrés. Ouvrez la page d'origine dans un onglet du navigateur.",

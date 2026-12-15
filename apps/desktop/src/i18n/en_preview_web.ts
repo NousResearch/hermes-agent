@@ -92,6 +92,25 @@ export const enPreviewWeb: Translations['preview']['web'] = {
     noFrames: 'No frames were captured.',
     discard: 'Discard recording',
     recordAgain: 'Record again',
-    replayTitle: 'Evidence replay'
+    replayTitle: 'Evidence replay',
+    driftHead: (recorded, now) =>
+      `Revision mismatch: recorded at ${recorded}, the workspace is now at ${now}. The patch shown is the current one, not the build that was recorded.`,
+    driftUncommitted: (recorded, now) =>
+      `Revision mismatch: uncommitted changes differ from the recording (${recorded} then, ${now} now). The patch shown is the current one.`,
+    driftUnknown: 'Revision mismatch: could not re-check this workspace, so the patch may not match the recording.',
+    fileTruncated: lines => `${lines} more ${lines === 1 ? 'line' : 'lines'} not shown`,
+    frameOmitted: index => `Frame ${index} omitted`,
+    omissionNote: 'Omitted frames are hidden in this replay. Nothing is sent anywhere.',
+    omit: 'Omit frame',
+    omittedSummary: list => `Omitted: ${list}`,
+    openReview: 'Open in Review',
+    patchBranch: 'Branch changes',
+    patchFilesCapped: (shown, total) => `Showing ${shown} of ${total} files. Open Review for the rest.`,
+    patchLoading: 'Reading the local patch…',
+    patchNone: 'No changes in this workspace.',
+    patchTitle: 'Patch under test',
+    patchUncommitted: 'Uncommitted changes',
+    patchUnavailable: 'No local patch: the recording has no local git workspace.',
+    restore: 'Restore frame'
   }
 }

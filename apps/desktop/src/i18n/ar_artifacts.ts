@@ -142,7 +142,26 @@ export const arArtifacts = {
         noFrames: 'لم تُلتقط أي صور.',
         discard: 'حذف التسجيل',
         recordAgain: 'إعادة التسجيل',
-        replayTitle: 'عرض التسجيل'
+        replayTitle: 'عرض التسجيل',
+        driftHead: (recorded, now) =>
+          `عدم تطابق الإصدار: سُجّل عند ${recorded}، ومساحة العمل الآن عند ${now}. التصحيح المعروض هو الحالي، وليس البناء المسجّل.`,
+        driftUncommitted: (recorded, now) =>
+          `عدم تطابق الإصدار: التغييرات غير المُثبتة تختلف عن التسجيل (${recorded} حينها، ${now} الآن). التصحيح المعروض هو الحالي.`,
+        driftUnknown: 'عدم تطابق الإصدار: تعذر إعادة فحص مساحة العمل، لذا قد لا يطابق التصحيح التسجيل.',
+        fileTruncated: lines => `أسطر إضافية غير معروضة: ${lines}`,
+        frameOmitted: index => `اللقطة ${index} مستبعدة`,
+        omissionNote: 'اللقطات المستبعدة مخفية في هذا العرض. لا يُرسل أي شيء.',
+        omit: 'استبعاد اللقطة',
+        omittedSummary: list => `المستبعدة: ${list}`,
+        openReview: 'فتح في المراجعة',
+        patchBranch: 'تغييرات الفرع',
+        patchFilesCapped: (shown, total) => `عرض ${shown} من ${total} ملفات. افتح المراجعة للباقي.`,
+        patchLoading: 'جارٍ قراءة التصحيح المحلي…',
+        patchNone: 'لا توجد تغييرات في مساحة العمل هذه.',
+        patchTitle: 'التصحيح قيد الاختبار',
+        patchUncommitted: 'تغييرات غير مُثبتة',
+        patchUnavailable: 'لا يوجد تصحيح محلي: التسجيل ليس له مساحة عمل git محلية.',
+        restore: 'استعادة اللقطة'
       },
       embeddedPreviewHint: 'تمنع بعض المواقع المعاينات المضمّنة. افتح الصفحة الأصلية في علامة تبويب بالمتصفح.',
       appFailedToBoot: 'فشل إقلاع تطبيق المعاينة',

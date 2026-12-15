@@ -4157,6 +4157,23 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         discard: string
         recordAgain: string
         replayTitle: string
+        driftHead: (recorded: string, now: string) => string
+        driftUncommitted: (recorded: number, now: number) => string
+        driftUnknown: string
+        fileTruncated: (lines: number) => string
+        frameOmitted: (index: number) => string
+        omissionNote: string
+        omit: string
+        omittedSummary: (list: string) => string
+        openReview: string
+        patchBranch: string
+        patchFilesCapped: (shown: number, total: number) => string
+        patchLoading: string
+        patchNone: string
+        patchTitle: string
+        patchUncommitted: string
+        patchUnavailable: string
+        restore: string
       }
       hideDevTools: string
       openDevTools: string

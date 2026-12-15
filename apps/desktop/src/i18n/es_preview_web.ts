@@ -31,7 +31,26 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
     noFrames: 'No se capturaron imágenes.',
     discard: 'Descartar grabación',
     recordAgain: 'Volver a grabar',
-    replayTitle: 'Revisar recorrido'
+    replayTitle: 'Revisar recorrido',
+    driftHead: (recorded, now) =>
+      `La revisión no coincide: grabado en ${recorded}, el espacio de trabajo está ahora en ${now}. El parche mostrado es el actual, no el grabado.`,
+    driftUncommitted: (recorded, now) =>
+      `La revisión no coincide: los cambios sin confirmar difieren de la grabación (${recorded} entonces, ${now} ahora). El parche mostrado es el actual.`,
+    driftUnknown: 'La revisión no coincide: no se pudo volver a comprobar el espacio de trabajo, así que el parche puede no coincidir con la grabación.',
+    fileTruncated: lines => `Líneas no mostradas: ${lines}`,
+    frameOmitted: index => `Fotograma ${index} omitido`,
+    omissionNote: 'Los fotogramas omitidos se ocultan en esta reproducción. No se envía nada.',
+    omit: 'Omitir fotograma',
+    omittedSummary: list => `Omitidos: ${list}`,
+    openReview: 'Abrir en Revisión',
+    patchBranch: 'Cambios de la rama',
+    patchFilesCapped: (shown, total) => `Se muestran ${shown} de ${total} archivos. Abre Revisión para ver el resto.`,
+    patchLoading: 'Leyendo el parche local…',
+    patchNone: 'No hay cambios en este espacio de trabajo.',
+    patchTitle: 'Parche probado',
+    patchUncommitted: 'Cambios sin confirmar',
+    patchUnavailable: 'Sin parche local: la grabación no tiene un espacio de trabajo git local.',
+    restore: 'Restaurar fotograma'
   },
   embeddedPreviewHint:
     'Algunos sitios bloquean las vistas previas incrustadas. Abre la página original en una pestaña del navegador.',

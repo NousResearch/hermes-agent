@@ -32,7 +32,26 @@ export const ruPreviewWeb: TranslationOverride<Translations['preview']['web']> =
     noFrames: 'Кадров нет.',
     discard: 'Удалить запись',
     recordAgain: 'Записать заново',
-    replayTitle: 'Просмотр записи'
+    replayTitle: 'Просмотр записи',
+    driftHead: (recorded, now) =>
+      `Ревизия не совпадает: запись сделана на ${recorded}, рабочая область сейчас на ${now}. Показан текущий патч, а не записанная сборка.`,
+    driftUncommitted: (recorded, now) =>
+      `Ревизия не совпадает: незафиксированные изменения отличаются от записи (тогда ${recorded}, сейчас ${now}). Показан текущий патч.`,
+    driftUnknown: 'Ревизия не совпадает: не удалось перепроверить рабочую область, патч может не соответствовать записи.',
+    fileTruncated: lines => `Ещё ${lines} ${RU_NOUN(lines, 'строка скрыта', 'строки скрыты', 'строк скрыто')}`,
+    frameOmitted: index => `Кадр ${index} пропущен`,
+    omissionNote: 'Пропущенные кадры скрыты в этом просмотре. Ничего не отправляется.',
+    omit: 'Пропустить кадр',
+    omittedSummary: list => `Пропущено: ${list}`,
+    openReview: 'Открыть в проверке',
+    patchBranch: 'Изменения в ветке',
+    patchFilesCapped: (shown, total) => `Показано файлов: ${shown} из ${total}. Остальные откройте в проверке.`,
+    patchLoading: 'Чтение локального патча…',
+    patchNone: 'В этой рабочей области нет изменений.',
+    patchTitle: 'Проверяемый патч',
+    patchUncommitted: 'Незафиксированные изменения',
+    patchUnavailable: 'Нет локального патча: у записи нет локальной рабочей области git.',
+    restore: 'Вернуть кадр'
   },
   embeddedPreviewHint:
     'Некоторые сайты блокируют встроенный предпросмотр. Откройте исходную страницу во вкладке браузера.',

@@ -31,7 +31,26 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
     noFrames: 'Keine Bilder aufgenommen.',
     discard: 'Aufnahme verwerfen',
     recordAgain: 'Erneut aufnehmen',
-    replayTitle: 'Ablauf ansehen'
+    replayTitle: 'Ablauf ansehen',
+    driftHead: (recorded, now) =>
+      `Revision weicht ab: aufgenommen bei ${recorded}, der Arbeitsbereich steht jetzt bei ${now}. Gezeigt wird der aktuelle Patch, nicht der aufgenommene Stand.`,
+    driftUncommitted: (recorded, now) =>
+      `Revision weicht ab: nicht committete Änderungen unterscheiden sich von der Aufnahme (damals ${recorded}, jetzt ${now}). Gezeigt wird der aktuelle Patch.`,
+    driftUnknown: 'Revision weicht ab: Der Arbeitsbereich ließ sich nicht erneut prüfen; der Patch passt eventuell nicht zur Aufnahme.',
+    fileTruncated: lines => `Weitere Zeilen ausgeblendet: ${lines}`,
+    frameOmitted: index => `Bild ${index} ausgelassen`,
+    omissionNote: 'Ausgelassene Bilder sind in dieser Wiedergabe verborgen. Es wird nichts gesendet.',
+    omit: 'Bild auslassen',
+    omittedSummary: list => `Ausgelassen: ${list}`,
+    openReview: 'In Review öffnen',
+    patchBranch: 'Änderungen im Branch',
+    patchFilesCapped: (shown, total) => `${shown} von ${total} Dateien angezeigt. Den Rest in Review öffnen.`,
+    patchLoading: 'Lokaler Patch wird gelesen…',
+    patchNone: 'Keine Änderungen in diesem Arbeitsbereich.',
+    patchTitle: 'Getesteter Patch',
+    patchUncommitted: 'Nicht committete Änderungen',
+    patchUnavailable: 'Kein lokaler Patch: Die Aufnahme hat keinen lokalen Git-Arbeitsbereich.',
+    restore: 'Bild wiederherstellen'
   },
   embeddedPreviewHint:
     'Manche Websites blockieren eingebettete Vorschauen. Öffne die Originalseite in einem Browser-Tab.',

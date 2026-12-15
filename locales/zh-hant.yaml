@@ -4035,6 +4035,7 @@ commands:
 role_draft:
   default_route: "預設路由"
   usage: "用法：/role <名稱> [<參數>=<值> ...] [toolsets=a,b] <指令>，或 /role <名稱> off。名稱使用小寫字母、數字、'-' 和 '_'。"
+  bad_toolsets: "'{value}' 不是工具集清單。請使用 toolsets=a,b，名稱取自：{known}。"
   no_session: "還沒有對話工作階段：請先傳送一則訊息，再定義角色。"
   no_store: "工作階段儲存區無法使用，因此角色未儲存。"
   unknown_param: "'{name}' 不是本對話委派後端的參數（它接受：{known}）。"

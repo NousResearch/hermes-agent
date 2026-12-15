@@ -4035,6 +4035,7 @@ commands:
 role_draft:
   default_route: "an bealach réamhshocraithe"
   usage: "Úsáid: /role <ainm> [<paraiméadar>=<luach> ...] [toolsets=a,b] <treoracha>, nó /role <ainm> off. Úsáideann ainmneacha litreacha beaga, digití, '-' agus '_'."
+  bad_toolsets: "Ní liosta tacar uirlisí é '{value}'. Úsáid toolsets=a,b le hainmneacha ó: {known}."
   no_session: "Níl seisiún comhrá ann fós: seol teachtaireacht ar dtús, ansin sainmhínigh an ról."
   no_store: "Níl stór na seisiún ar fáil, mar sin níor sábháladh an ról."
   unknown_param: "Ní paraiméadar d'inneall tarmligin an chomhrá seo é '{name}' (glacann sé le: {known})."

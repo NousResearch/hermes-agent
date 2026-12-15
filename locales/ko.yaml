@@ -4035,6 +4035,7 @@ commands:
 role_draft:
   default_route: "기본 경로"
   usage: "사용법: /role <이름> [<매개변수>=<값> ...] [toolsets=a,b] <지시>, 또는 /role <이름> off. 이름에는 영문 소문자, 숫자, '-', '_'를 사용합니다."
+  bad_toolsets: "'{value}'은(는) 툴셋 목록이 아닙니다. toolsets=a,b 형식으로 다음 이름을 사용하세요: {known}."
   no_session: "아직 채팅 세션이 없습니다. 먼저 메시지를 보낸 뒤 역할을 정의하세요."
   no_store: "세션 저장소를 사용할 수 없어 역할을 저장하지 못했습니다."
   unknown_param: "'{name}'은(는) 이 채팅의 위임 백엔드 매개변수가 아닙니다(허용: {known})."

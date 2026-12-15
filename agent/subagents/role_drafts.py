@@ -8,7 +8,8 @@ launches on that route reads it, so
 
 - another chat (another session id) never sees it, nor do this chat's own subagents when they delegate further;
 - a continued subagent keeps the brief its transcript started with (``agent/subagents/continuation.py``);
-- it expires with its owner: once the chat's session has ended, it no longer applies and is dropped;
+- it expires with its owner: the store drops it in the same write that ends or deletes the chat's session
+  (``sessions_end_drops_role_drafts``), so resuming that chat later does not bring it back;
 - the chat's own prompt and tool list never change (the draft reaches only the subagent's system prompt).
 
 A draft narrows like a role file (``agent/subagents/roles.py``): its text follows the route's instructions and role,
@@ -28,7 +29,7 @@ from agent.i18n import t
 
 _KEY_PREFIX = "role_draft:"
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_PARAM_RE = re.compile(r"^([a-z][a-z0-9_]{0,63})=(\S+)$")
+_PARAM_RE = re.compile(r"^([a-z][a-z0-9_]{0,63})=(\S*)$")
 
 
 @dataclass(frozen=True)
@@ -102,7 +103,7 @@ def define(session_id: str, name: str, route: Mapping[str, Any], instructions: s
     if db is None:
         raise DelegationRouteError(t("role_draft.no_store"))
     instructions = instructions.strip()
-    if not _NAME_RE.match(name) or not instructions:
+    if not _NAME_RE.match(name) or not instructions or toolsets == []:
         raise DelegationRouteError(t("role_draft.usage"))
     _check_route(route)
     drafts = _load(db, session_id)
@@ -137,11 +138,9 @@ def bound_draft(parent_agent: Any, request: Mapping[str, Any]) -> Optional[RoleD
     db = _store()
     if db is None:
         return None
-    drafts = _load(db, session_id)
-    if drafts and _owner_ended(db, session_id):
-        _save(db, session_id, {})
+    if _owner_ended(db, session_id):
         return None
-    return next((d for d in drafts.values() if dict(d.route) == dict(request)), None)
+    return next((d for d in _load(db, session_id).values() if dict(d.route) == dict(request)), None)
 
 
 def apply_draft(route: Any, draft: RoleDraft) -> Any:
@@ -158,6 +157,17 @@ def apply_draft(route: Any, draft: RoleDraft) -> Any:
                    toolsets=caps, role=draft.ref)
 
 
+def _parse_toolsets(value: str) -> list[str]:
+    """``toolsets=a,b``: every part a known toolset; an empty or unknown part refuses the whole line, so a typo
+    never leaves the role without the cap it asked for."""
+    from tools.toolsets import TOOLSETS, validate_toolset
+    parts = value.split(",")
+    if not all(parts) or not all(validate_toolset(part) for part in parts):
+        raise DelegationRouteError(t("role_draft.bad_toolsets", value=value or "-",
+                                     known=", ".join(sorted(TOOLSETS))))
+    return list(dict.fromkeys(parts))
+
+
 def _parse(arg: str) -> tuple[str, dict[str, str], Optional[list[str]], str]:
     words = arg.split()
     name, rest = words[0], words[1:]
@@ -166,7 +176,7 @@ def _parse(arg: str) -> tuple[str, dict[str, str], Optional[list[str]], str]:
     while rest and (match := _PARAM_RE.match(rest[0])):
         key, value = match.groups()
         if key == "toolsets":
-            toolsets = [part for part in value.split(",") if part]
+            toolsets = _parse_toolsets(value)
         else:
             route[key] = value
         rest = rest[1:]
@@ -190,10 +200,10 @@ def dispatch_role_command(session_id: str, arg: str) -> str:
     arg = (arg or "").strip()
     if not arg:
         return _listing(session_id)
-    name, route, toolsets, instructions = _parse(arg)
-    if instructions.lower() == "off" and not route and toolsets is None:
-        return t("role_draft.removed" if remove(session_id, name) else "role_draft.not_found", name=name)
     try:
+        name, route, toolsets, instructions = _parse(arg)
+        if instructions.lower() == "off" and not route and toolsets is None:
+            return t("role_draft.removed" if remove(session_id, name) else "role_draft.not_found", name=name)
         draft = define(session_id, name, route, instructions, toolsets)
     except DelegationRouteError as exc:
         return str(exc)

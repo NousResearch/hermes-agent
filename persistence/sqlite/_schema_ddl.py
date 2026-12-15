@@ -599,6 +599,10 @@ BEGIN
 # gateway runtime reaches it. Such a release (schema_version 31 too, and it never refuses a newer schema)
 # otherwise dies on the bare FK with no hint. It prints the RAISE text verbatim and buckets errors by phrase,
 # so the text must stay free of the words it reads as storage damage, lock contention or disk trouble.
+# sessions_end_drops_role_drafts / sessions_delete_drops_role_drafts: a chat's temporary roles
+# (agent/subagents/role_drafts.py) end with the chat. Every path that ends or deletes a session drops them in its own
+# write, so resuming an ended chat never brings one back; a compression split continues the conversation and keeps them.
+# SQL comments must stay out of this script: the settled-trigger skip matches statements that start with DROP/CREATE.
 DEFERRED_INDEX_SQL = """
 DROP TRIGGER IF EXISTS sessions_runtime_ledger_delete_guard;
 CREATE TRIGGER IF NOT EXISTS sessions_runtime_ledger_delete_guard
@@ -607,6 +611,19 @@ WHEN EXISTS (SELECT 1 FROM session_admissions WHERE target_session_id = old.id)
   OR EXISTS (SELECT 1 FROM worker_executions WHERE session_id = old.id)
 BEGIN
     SELECT RAISE(ABORT, 'Refused to delete a session that has gateway runtime history: state.db was upgraded by a newer Hermes, and this older Hermes cannot delete such sessions. Downgrading is unsupported. Run hermes update to go back to the newer release, or restore the pre-update snapshot: https://hermes-agent.nousresearch.com/docs/getting-started/updating#rolling-back-to-an-older-release');
+END;
+DROP TRIGGER IF EXISTS sessions_end_drops_role_drafts;
+CREATE TRIGGER IF NOT EXISTS sessions_end_drops_role_drafts
+AFTER UPDATE OF ended_at ON sessions
+WHEN old.ended_at IS NULL AND new.ended_at IS NOT NULL AND COALESCE(new.end_reason, '') != 'compression'
+BEGIN
+    DELETE FROM state_meta WHERE key = 'role_draft:' || new.id;
+END;
+DROP TRIGGER IF EXISTS sessions_delete_drops_role_drafts;
+CREATE TRIGGER IF NOT EXISTS sessions_delete_drops_role_drafts
+AFTER DELETE ON sessions
+BEGIN
+    DELETE FROM state_meta WHERE key = 'role_draft:' || old.id;
 END;
 DROP TRIGGER IF EXISTS messages_transcript_revision_update;
 CREATE TRIGGER IF NOT EXISTS messages_transcript_revision_update

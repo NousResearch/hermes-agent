@@ -4348,6 +4348,7 @@ commands:
 role_draft:
   default_route: "la route par défaut"
   usage: "Utilisation : /role <nom> [<paramètre>=<valeur> ...] [toolsets=a,b] <instructions>, ou /role <nom> off. Les noms utilisent des minuscules, des chiffres, '-' et '_'."
+  bad_toolsets: "'{value}' n'est pas une liste de toolsets. Utilisez toolsets=a,b avec des noms parmi : {known}."
   no_session: "Pas encore de session de chat : envoyez d'abord un message, puis définissez le rôle."
   no_store: "Le stockage des sessions est indisponible, le rôle n'a donc pas été enregistré."
   unknown_param: "'{name}' n'est pas un paramètre du backend de délégation de ce chat (il accepte : {known})."

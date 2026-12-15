@@ -4035,6 +4035,7 @@ commands:
 role_draft:
   default_route: "die verstekroete"
   usage: "Gebruik: /role <naam> [<param>=<waarde> ...] [toolsets=a,b] <instruksies>, of /role <naam> off. Name gebruik kleinletters, syfers, '-' en '_'."
+  bad_toolsets: "'{value}' is nie 'n lys toolsets nie. Gebruik toolsets=a,b met name uit: {known}."
   no_session: "Nog geen kletssessie nie: stuur eers 'n boodskap en definieer dan die rol."
   no_store: "Die sessiestoor is nie beskikbaar nie, dus is die rol nie gestoor nie."
   unknown_param: "'{name}' is nie 'n parameter van hierdie klets se delegasie-agterkant nie (dit neem: {known})."

@@ -4035,6 +4035,7 @@ commands:
 role_draft:
   default_route: "varsayılan rota"
   usage: "Kullanım: /role <ad> [<parametre>=<değer> ...] [toolsets=a,b] <talimatlar> veya /role <ad> off. Adlarda küçük harf, rakam, '-' ve '_' kullanılır."
+  bad_toolsets: "'{value}' bir araç seti listesi değil. toolsets=a,b biçiminde şu adları kullanın: {known}."
   no_session: "Henüz sohbet oturumu yok: önce bir mesaj gönderin, sonra rolü tanımlayın."
   no_store: "Oturum deposu kullanılamıyor, bu yüzden rol kaydedilmedi."
   unknown_param: "'{name}' bu sohbetin devretme arka ucunun bir parametresi değil (kabul ettikleri: {known})."

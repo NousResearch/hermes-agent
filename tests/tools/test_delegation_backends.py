@@ -654,6 +654,9 @@ def test_a_temporary_role_briefs_one_route_of_its_own_chat_until_the_chat_ends(t
             return recorded[-2], recorded[-1]
 
         assert "not a parameter" in dispatch_role_command("chat-a", "checker colour=red Check.")
+        for limit in ("toolsets=", "toolsets=,", "toolsets=file,", "toolsets=fiel"):  # a malformed cap never saves
+            assert "not a list of toolsets" in dispatch_role_command("chat-a", f"checker option=fast {limit} Check.")
+        assert "draft:" not in dispatch_role_command("chat-a", "")
         assert "draft:checker@r1" in dispatch_role_command("chat-a", "checker option=fast toolsets=file Two sources.")
         for _ in range(2):  # waves 1 and 2
             fast, deep = wave(chat_a)
@@ -668,6 +671,7 @@ def test_a_temporary_role_briefs_one_route_of_its_own_chat_until_the_chat_ends(t
         assert json.dumps(_definition(), sort_keys=True) == definition
 
         db.sessions.end("chat-a", "new_session")
+        db.sessions.reopen("chat-a")  # resuming the ended chat, with no lookup in between, does not revive it
         assert wave(chat_a)[0]["route_instructions"] is None
         assert "draft:" not in dispatch_role_command("chat-a", "")
     finally:

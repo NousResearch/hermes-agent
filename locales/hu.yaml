@@ -4052,6 +4052,7 @@ commands:
 role_draft:
   default_route: "az alapértelmezett útvonal"
   usage: "Használat: /role <név> [<paraméter>=<érték> ...] [toolsets=a,b] <utasítások>, vagy /role <név> off. A nevek kisbetűket, számjegyeket, '-' és '_' jelet tartalmaznak."
+  bad_toolsets: "A(z) '{value}' nem eszközkészlet-lista. Használd a toolsets=a,b alakot ezekkel a nevekkel: {known}."
   no_session: "Még nincs beszélgetési munkamenet: először küldj egy üzenetet, aztán add meg a szerepet."
   no_store: "A munkamenet-tár nem érhető el, ezért a szerep nem lett mentve."
   unknown_param: "'{name}' nem paramétere a beszélgetés delegálási háttérrendszerének (ezeket fogadja: {known})."

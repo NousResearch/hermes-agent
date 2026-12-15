@@ -107,12 +107,12 @@ def held_text(decision: _ledger.Decision, policy: _ledger.Policy, model: str) ->
     """What the agent (and so the user) reads instead of a reply when a call is held."""
     if decision.reason == "unpriced":
         return (f"Held for review by spend-reserve: no rate is configured for model '{model}', so this "
-                "call's cost cannot be estimated. Add the model under the plugin's prices, or set "
+                "call's cost cannot be estimated. Set both input and output prices (zero if free), or set "
                 "allow_unpriced: true to let unpriced calls through.")
     if decision.reason == "task":
-        return (f"Held by spend-reserve: this run has used {_money(decision.task_used)} of its "
-                f"{_money(policy.per_task_usd or 0)} limit (subagents and retries included) and the next "
-                f"call would add about {_money(decision.estimate)}.")
+        return (f"Held by spend-reserve: run limit {_money(policy.per_task_usd or 0)} "
+                f"(subagents and retries included) | spent {_money(decision.task_spent)} | in flight "
+                f"{_money(decision.task_in_flight)} | this call ~{_money(decision.estimate)}.")
     lead = ("today's allowance is used up" if decision.reason == "daily"
             else "the rest of today's allowance is set aside for scheduled jobs")
     return (f"Held by spend-reserve: {lead}.\nAllowance {_money(policy.daily_usd or 0)} | spent "

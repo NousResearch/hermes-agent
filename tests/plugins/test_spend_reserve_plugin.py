@@ -39,6 +39,38 @@ def _module():
     return next(mod for mod in list(sys.modules.values()) if getattr(mod, "PLUGIN_NAME", None) == "spend-reserve")
 
 
+@pytest.mark.parametrize("plugin", [{"per_task_usd": 0.0}], indirect=True)
+def test_incomplete_price_is_not_an_explicit_free_rate(plugin):
+    sr = _module()
+    zero = {"input": 0, "output": 0}
+    for rate in ({}, {"input": 0}, {"output": 0}, None, *(
+        {**zero, "output": value} for value in (None, False, -1, "nan", "inf", "bad")
+    )):
+        settings = {"per_task_usd": 0, "prices": {"x": zero, "vendor/x": rate}}
+        policy = sr._ledger.Policy.from_settings(settings)
+        assert policy.cost("x", 10, 1000) == 0
+        for allow in (False, True):
+            policy = sr._ledger.Policy.from_settings({**settings, "allow_unpriced": allow})
+            estimate = policy.cost("vendor/x", 10, 1000)
+            result = sr.LEDGER.admit(policy=policy, tree="root", job="", model="vendor/x", estimate=estimate)
+            assert result.granted is allow
+            assert estimate is None
+
+
+@pytest.mark.parametrize("plugin", [{"per_task_usd": 0.1}], indirect=True)
+def test_task_hold_distinguishes_settled_from_pending_on_same_root(plugin):
+    sr = _module()
+    policy = sr._policy()
+    args = dict(policy=policy, job="", model="test-model")
+    paid = sr.LEDGER.admit(**args, tree="root", estimate=0.03)
+    sr.LEDGER.settle(paid.entry_id, 0.02)
+    assert sr.LEDGER.admit(**args, tree="other", estimate=0.01).granted
+    assert sr.LEDGER.admit(**args, tree="root", estimate=0.06).granted
+    held = sr.LEDGER.admit(**args, tree="root", estimate=0.03)
+    assert held.reason == "task"
+    assert "spent $0.02 | in flight $0.06" in sr.held_text(held, policy, "test-model")
+
+
 class Provider:
     """Counts calls that reached it; optionally fails them."""
 

@@ -13,6 +13,7 @@ reserving them reserves nothing at the provider.
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
 import uuid
@@ -49,6 +50,25 @@ _LATER_COLUMNS = {"owner": "TEXT NOT NULL DEFAULT ''", "basis": "TEXT NOT NULL D
 _COUNTED = "CASE state WHEN 'held' THEN estimate WHEN 'settled' THEN amount ELSE 0 END"
 
 
+def _parse_rates(raw: Any) -> Optional[Mapping[str, float]]:
+    """A missing price is not a declaration that the model is free."""
+    if not isinstance(raw, Mapping):
+        return None
+    rates = {}
+    for name in ("input", "output"):
+        value = raw.get(name)
+        if isinstance(value, bool):
+            return None
+        try:
+            rate = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(rate) or rate < 0:
+            return None
+        rates[name] = rate
+    return rates
+
+
 @dataclass(frozen=True)
 class Policy:
     """Parsed ``plugins.entries.spend-reserve.settings``; every limit is optional."""
@@ -56,7 +76,7 @@ class Policy:
     daily_usd: Optional[float] = None
     per_task_usd: Optional[float] = None
     reserves: Mapping[str, float] = field(default_factory=dict)
-    prices: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    prices: Mapping[str, Optional[Mapping[str, float]]] = field(default_factory=dict)
     allow_unpriced: bool = False
     default_output_tokens: int = 4096
 
@@ -73,10 +93,9 @@ class Policy:
             return None if value is None else max(0.0, float(value))
 
         reserves = {str(k): max(0.0, float(v)) for k, v in (raw.get("reserves") or {}).items()}
-        prices = {
-            str(model): {"input": float(rates.get("input", 0)), "output": float(rates.get("output", 0))}
-            for model, rates in (raw.get("prices") or {}).items() if isinstance(rates, Mapping)
-        }
+        raw_prices = raw.get("prices")
+        prices = ({str(model): _parse_rates(rates) for model, rates in raw_prices.items()}
+                  if isinstance(raw_prices, Mapping) else {})
         return cls(
             daily_usd=money("daily_usd"), per_task_usd=money("per_task_usd"), reserves=reserves,
             prices=prices, allow_unpriced=bool(raw.get("allow_unpriced", False)),
@@ -87,7 +106,7 @@ class Policy:
         """The configured per-million rates for *model* (exact name, then the part after the last
         ``/``), or None when the user has not priced it."""
         model = model or ""
-        return self.prices.get(model) or self.prices.get(model.rsplit("/", 1)[-1])
+        return self.prices.get(model, self.prices.get(model.rsplit("/", 1)[-1]))
 
     def cost(self, model: str, input_tokens: int, output_tokens: int) -> Optional[float]:
         rates = self.rates_for(model)
@@ -105,7 +124,8 @@ class Decision:
     spent: float = 0.0
     in_flight: float = 0.0
     set_aside: float = 0.0
-    task_used: float = 0.0
+    task_spent: float = 0.0
+    task_in_flight: float = 0.0
 
 
 def today() -> str:
@@ -184,8 +204,11 @@ class Ledger:
             spent = self._sum(conn, "period = ? AND state = 'settled'", (period,))
             in_flight = self._sum(conn, "period = ? AND state = 'held'", (period,))
             set_aside = self._unspent_reserves(conn, period, policy, "", 0.0)
-            task_used = self._sum(conn, "tree = ?", (tree,))
-            base = Decision(False, spent=spent, in_flight=in_flight, set_aside=set_aside, task_used=task_used)
+            task_spent = self._sum(conn, "tree = ? AND state = 'settled'", (tree,))
+            task_in_flight = self._sum(conn, "tree = ? AND state = 'held'", (tree,))
+            task_used = task_spent + task_in_flight
+            base = Decision(False, spent=spent, in_flight=in_flight, set_aside=set_aside,
+                            task_spent=task_spent, task_in_flight=task_in_flight)
             if estimate is None:
                 if policy.limited and not policy.allow_unpriced:
                     self._record_refusal(conn, period, tree, job, kind, model, 0.0, "unpriced")

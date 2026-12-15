@@ -165,7 +165,7 @@ class DuplexSession:
         await self.slots.acquire()  # backpressure: no further stdin is read while the window is full
         try:
             receipt = await self.client.rpc("prompt.submit", session_id=self.session_id,
-                                            input_id=client_id, text=text, finite=True)
+                                            input_id=client_id, text=text)  # not finite: gates are asked
         except BaseException:
             self.slots.release()
             raise

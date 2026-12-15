@@ -150,6 +150,21 @@ def _managed_fal_billing_error(exc: BaseException, what: str) -> Optional[str]:
     )
 
 
+def _managed_fal_gateway_error(exc: BaseException) -> Optional[str]:
+    """``CODE: message`` from a managed-gateway JSON error body (e.g. ``FAL_VIDEO_SOURCE_NOT_OWNED``),
+    else None, so a refusal is reported as itself rather than as a disabled model."""
+    response = getattr(exc, "response", None)
+    try:
+        error = response.json().get("error") if response is not None else None
+    except (ValueError, AttributeError):  # non-JSON body, or JSON that is not an object
+        return None
+    if not isinstance(error, dict) or not (error.get("code") or error.get("message")):
+        return None
+    details = error.get("details") if isinstance(error.get("details"), dict) else {}
+    tags = ", ".join(f"{k}: {details[k]}" for k in ("code", "field") if details.get(k))
+    return f"{error.get('code') or 'error'}: {error.get('message') or ''}".rstrip(": ") + (f" ({tags})" if tags else "")
+
+
 def _managed_fal_retry_after_seconds(exc: BaseException) -> Optional[float]:
     """Seconds the managed gateway asked us to wait after a 429: the ``Retry-After`` header,
     else the body's ``error.retryAfter``; None when the status is not 429 or neither is present."""

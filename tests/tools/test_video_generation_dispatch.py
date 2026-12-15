@@ -148,3 +148,24 @@ class TestUnifiedDispatch:
         video_gen_registry.register_provider(provider)
         assert self._run({"prompt": "a dog", "image_url": str(src)}, configured="fake")["success"] is True
         assert provider.last_kwargs["image_url"] == str(src)
+
+    def test_media_inputs_follow_the_declared_spec(self):
+        """video_url/audio_url reach the provider only under a declared spec; anything outside it is refused, never dropped."""
+        from tools import video_generation_tool
+        provider = _RecordingProvider()
+        provider.capabilities = lambda: {"modalities": ["text", "image", "video"], "video_input": {
+            "operation": "edit", "params": ["resolution"], "resolutions": ["auto", "480p"]}}
+        video_gen_registry.register_provider(provider)
+        ok = self._run({"prompt": "snow", "video_url": "https://e.com/c.mp4", "source_request_id": "r1"}, configured="fake")
+        assert ok["success"] is True
+        assert {k: provider.last_kwargs.get(k) for k in ("video_url", "source_request_id", "aspect_ratio", "resolution")} == {
+            "video_url": "https://e.com/c.mp4", "source_request_id": "r1", "aspect_ratio": None, "resolution": None}
+        provider.last_kwargs = {}
+        for bad in ({"duration": 5}, {"resolution": "1080p"}, {"image_url": "https://e.com/i.png"},
+                    {"audio_url": "https://e.com/a.mp3"}, {"operation": "edit"}):
+            assert "error" in self._run({"prompt": "snow", "video_url": "https://e.com/c.mp4", **bad}, configured="fake"), bad
+        assert "error" in self._run({"prompt": "snow", "source_request_id": "r1"}, configured="fake")
+        assert provider.last_kwargs == {}
+        props = video_generation_tool._media_input_schema(provider.capabilities(), [])
+        assert sorted(props) == ["source_request_id", "video_url"]
+        assert video_generation_tool._media_input_schema({"modalities": ["text"]}, []) == {}

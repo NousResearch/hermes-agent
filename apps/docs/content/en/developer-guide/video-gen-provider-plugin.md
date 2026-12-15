@@ -188,6 +188,29 @@ By default, local image paths never reach your `generate()`: the tool layer read
 
 Two optional kwargs exist outside the model-facing schema, for callers such as the media studio: `end_image_url` (the last frame of an image-to-video job) and `camera_motion` (one camera move). Advertise them with `"supports_end_image": True` and `"camera_motions": [...]` in `capabilities()`, and per model in `list_models()` entries when support differs by model. If a provider gets one of these kwargs and cannot honour it, `generate()` returns an error instead of dropping it.
 
+## Source video and driving audio
+
+Two more inputs exist for backends that can edit a clip or animate a face from speech:
+
+| Parameter | What it does |
+|---|---|
+| `video_url` | Source clip to edit (HTTPS URL, local file path, or the `video` of an earlier result) |
+| `source_request_id` | The `request_id` of the earlier result whose `video` is passed as `video_url` |
+| `audio_url` | Speech that drives a talking avatar, together with `image_url` (the face) |
+
+They are opt-in per model. Declare a spec in `capabilities()` and the tool advertises the input for that model only:
+
+```python
+"video_input": {"operation": "edit", "params": ["resolution"], "resolutions": ["auto", "480p", "720p"],
+                "note": "edit a clip: pass `video_url` ..."},
+"audio_input": {"operation": "avatar", "params": ["resolution", "duration", "seed"], "resolutions": ["480p", "720p"],
+                "requires_image": True, "note": "talking avatar: ..."},
+```
+
+`params` lists the optional arguments the operation honours. The tool layer refuses any other argument the agent sets with that input (and refuses the input itself when no spec is declared), so `generate()` receives `video_url` / `audio_url` / `source_request_id` only alongside parameters it can use. On this path `aspect_ratio` and `resolution` are not defaulted: `resolution` is `None` unless the agent chose one. Return the job's id as `request_id` in `extra` so a later edit can name its source.
+
+Local video and audio paths reach `generate()` as paths; upload them through `tools.fal_media_inputs.prepare_media_input(value, kind=..., managed=..., task_id=...)` (guarded read, inside the agent's sandbox when there is one, then FAL storage or the Nous managed upload route).
+
 ## Model families and endpoint routing (the FAL pattern)
 
 When your backend has multiple endpoints per "model" — like FAL, where every family (Veo 3.1, Pixverse v6, Kling O3) has both a `/text-to-video` and an `/image-to-video` URL — represent each **family** as one catalog entry. Your `generate()` picks the right endpoint based on whether `image_url` was passed:

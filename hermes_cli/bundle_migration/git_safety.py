@@ -437,7 +437,7 @@ def _intact_frontend(root: Path, output: Path, product: str) -> bool:
         return False
     if marker.read_bytes() != b"hermes-frontend-product-v1\n":
         return False
-    saved = json.loads(receipt.read_text(encoding="utf-8"))
+    saved = json.loads(receipt.read_text(encoding="utf-8-sig"))
     if not isinstance(saved, dict) or saved.get("schema") != 1 or saved.get("product") != product:
         return False
 
@@ -519,7 +519,9 @@ def _only_installer_outputs(root: Path, status: str, commit: str | None, branch:
         if ".bytecode-fingerprint" in ignored:
             fingerprint = root / ".bytecode-fingerprint"
             ref = f"refs/heads/{branch}" if branch else "HEAD"
-            if not _regular_output(root, fingerprint) or fingerprint.read_text(encoding="utf-8") != f"git:{ref}:{commit}":
+            if not _regular_output(root, fingerprint):
+                return False
+            if fingerprint.read_text(encoding="utf-8-sig") != f"git:{ref}:{commit}":
                 return False
         if release in ignored and not _installer_desktop_output(root, root / release, commit):
             return False

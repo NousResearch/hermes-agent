@@ -1057,3 +1057,240 @@ def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_
     finally:
         platform_registry.unregister("latechat")
     assert started == ["latechat"]
+
+
+def test_primary_reconcile_keeps_live_adapter_when_replacement_build_fails(tmp_path, monkeypatch):
+    """A plugin import failure during reconcile must not retire a healthy live adapter (#168533)."""
+    from gateway.config import load_gateway_config
+    from gateway.run import GatewayRunner
+    from gateway.run_platform_reconcile import BuildPrint, _credential_print
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config = tmp_path / "config.yaml"
+    config.write_text(_webhook_yaml(_free_port()), encoding="utf-8")
+    runner = GatewayRunner(load_gateway_config())
+    original_cfg = runner.config.platforms[Platform.WEBHOOK]
+    live = types.SimpleNamespace(config=original_cfg)
+    runner.adapters[Platform.WEBHOOK] = live
+    original_bp = BuildPrint(config="old-plugin-build", env="env-1", plugin="plug-v1")
+    runner._primary_build_prints = {Platform.WEBHOOK: original_bp}
+    runner._primary_credential_print = _credential_print(tmp_path)
+    runner._running = True
+
+    retired: list[Platform] = []
+
+    async def _retire(platform):
+        retired.append(platform)
+        runner.adapters.pop(platform, None)
+
+    async def _create_none(platform, cfg):
+        return None
+
+    runner._retire_primary_platform = _retire
+    runner._create_adapter_off_loop_deps = _create_none
+
+    answer = asyncio.run(runner.reconcile_profile_platforms(None, reason="plugin-loaded"))
+    assert retired == []
+    assert runner.adapters.get(Platform.WEBHOOK) is live
+    assert runner._primary_build_prints[Platform.WEBHOOK] == original_bp
+    assert runner.config.platforms[Platform.WEBHOOK] is original_cfg
+    assert Platform.WEBHOOK not in (getattr(runner, "_failed_platforms", None) or {})
+    assert answer["restarted"] == []
+    assert answer["platforms"]["webhook"] == "connected"
+
+
+def test_primary_reconcile_builds_replacement_before_retiring_live_adapter(tmp_path, monkeypatch):
+    """When a replacement adapter can be built, build runs before retire and connect runs after (#168533)."""
+    from gateway.config import load_gateway_config
+    from gateway.run import GatewayRunner
+    from gateway.run_platform_reconcile import BuildPrint, _credential_print
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config = tmp_path / "config.yaml"
+    config.write_text(_webhook_yaml(_free_port()), encoding="utf-8")
+    runner = GatewayRunner(load_gateway_config())
+    live = types.SimpleNamespace(config=runner.config.platforms[Platform.WEBHOOK])
+    replacement = types.SimpleNamespace(name="replacement")
+    runner.adapters[Platform.WEBHOOK] = live
+    runner._primary_build_prints = {
+        Platform.WEBHOOK: BuildPrint(config="old-build", env="env-1", plugin="plug-v1"),
+    }
+    runner._primary_credential_print = _credential_print(tmp_path)
+    runner._running = True
+
+    order: list[str] = []
+
+    async def _create_replacement(platform, cfg):
+        order.append("build")
+        return replacement
+
+    async def _retire(platform):
+        order.append("retire")
+        runner.adapters.pop(platform, None)
+
+    async def _connect_pending(pending):
+        order.append("connect")
+        for platform, _cfg, adapter in pending:
+            runner.adapters[platform] = adapter
+        return []
+
+    async def _aggregate(raw, *args):
+        return None
+
+    runner._create_adapter_off_loop_deps = _create_replacement
+    runner._primary_claim_refused = lambda platform, adapter: False
+    runner._retire_primary_platform = _retire
+    runner._wire_adapter_handlers = lambda adapter: order.append("wire")
+    runner._start_connect_pending = _connect_pending
+    runner._start_aggregate_connect_results = _aggregate
+
+    answer = asyncio.run(runner.reconcile_profile_platforms(None, reason="plugin-loaded"))
+    assert order == ["build", "retire", "wire", "connect"]
+    assert runner.adapters.get(Platform.WEBHOOK) is replacement
+    assert answer["restarted"] == ["webhook"]
+    assert answer["platforms"]["webhook"] == "connected"
+
+
+def test_explicit_plugin_refresh_keeps_live_adapter_when_replacement_build_fails(tmp_path, monkeypatch):
+    """``--config`` plugin reload must keep the live adapter if the new plugin fails to build (#168533)."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+    from gateway.run_platform_reconcile import BuildPrint
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    explicit = GatewayConfig(platforms={Platform.WEBHOOK: PlatformConfig(enabled=True, token="explicit-token")})
+    runner = GatewayRunner(explicit)
+    live = types.SimpleNamespace(config=runner.config.platforms[Platform.WEBHOOK])
+    runner.adapters[Platform.WEBHOOK] = live
+    old_bp = BuildPrint(config="v1", plugin="plug-v1")
+    new_bp = BuildPrint(config="v2", plugin="plug-v2")
+    runner._primary_build_prints = {Platform.WEBHOOK: old_bp}
+    runner._primary_build_print = lambda platform, settings: new_bp
+    runner._running = True
+
+    retired: list[Platform] = []
+
+    async def _retire(platform):
+        retired.append(platform)
+        runner.adapters.pop(platform, None)
+
+    async def _create_none(platform, cfg):
+        return None
+
+    runner._retire_primary_platform = _retire
+    runner._create_adapter_off_loop_deps = _create_none
+
+    answer = asyncio.run(runner.reconcile_profile_platforms(None, reason="plugin-reloaded"))
+    assert retired == []
+    assert runner.adapters.get(Platform.WEBHOOK) is live
+    assert runner._primary_build_prints[Platform.WEBHOOK] == old_bp
+    assert answer["restarted"] == []
+    assert answer["platforms"]["webhook"] == "connected"
+
+
+def test_secondary_profile_reconcile_keeps_live_adapter_when_replacement_build_fails(tmp_path, monkeypatch):
+    """Multiplex named-profile rescan must not retire a live adapter if replacement build fails (#168533)."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+    from gateway.run_adapters import _SecondaryConnectBatch
+    from gateway.run_platform_reconcile import BuildPrint
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    profile_home = tmp_path / "profiles" / "b"
+    profile_home.mkdir(parents=True)
+    runner = GatewayRunner(GatewayConfig(platforms={}))
+    runner._multiplex_on = lambda: True
+
+    live = types.SimpleNamespace(name="live-telegram")
+    cfg = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="tok")})
+    old_bp = BuildPrint(config="old-plugin", env="env-1", plugin="plug-v1")
+    new_bp = BuildPrint(config="missing-plugin", env="env-1", plugin="")
+
+    runner._profile_configs = {"b": cfg}
+    runner._profile_adapters = {"b": {Platform.TELEGRAM: live}}
+    runner._profile_build_prints = {"b": {Platform.TELEGRAM: old_bp}}
+    runner._secondary_build_print = lambda home, platform, pcfg: new_bp
+
+    async def _load_cfg(name, home):
+        return cfg
+
+    retired: list[Platform] = []
+
+    async def _retire_secondary(profile_name, home, platform, queued, claimed):
+        retired.append(platform)
+        runner._profile_adapters[profile_name].pop(platform, None)
+
+    async def _create_none(platform, pcfg):
+        return None
+
+    runner._load_secondary_profile_config = _load_cfg
+    runner._retire_secondary_platform = _retire_secondary
+    runner._create_adapter_off_loop_deps = _create_none
+    monkeypatch.setattr("gateway.run._platform_has_bot_credential", lambda platform, pcfg: True)
+
+    batch = _SecondaryConnectBatch()
+    asyncio.run(runner._prepare_one_profile_adapters("b", profile_home, {}, batch))
+
+    assert retired == []
+    assert runner._profile_adapters["b"][Platform.TELEGRAM] is live
+    assert runner._profile_build_prints["b"][Platform.TELEGRAM] == old_bp
+    assert runner._profile_platform_plans["b"].restart == ()
+    assert not batch.has_work()
+
+
+def test_secondary_profile_reconcile_builds_replacement_before_retiring(tmp_path, monkeypatch):
+    """Multiplex named-profile rescan builds the replacement once before retiring the live adapter (#168533)."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+    from gateway.run_adapters import _SecondaryConnectBatch
+    from gateway.run_platform_reconcile import BuildPrint
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    profile_home = tmp_path / "profiles" / "b"
+    profile_home.mkdir(parents=True)
+    runner = GatewayRunner(GatewayConfig(platforms={}))
+    runner._multiplex_on = lambda: True
+
+    live = types.SimpleNamespace(name="live-telegram")
+    replacement = types.SimpleNamespace(name="replacement-telegram")
+    cfg = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="tok")})
+    old_bp = BuildPrint(config="v1", env="env-1", plugin="plug-v1")
+    new_bp = BuildPrint(config="v2", env="env-1", plugin="plug-v2")
+
+    runner._profile_configs = {"b": cfg}
+    runner._profile_adapters = {"b": {Platform.TELEGRAM: live}}
+    runner._profile_build_prints = {"b": {Platform.TELEGRAM: old_bp}}
+    runner._secondary_build_print = lambda home, platform, pcfg: new_bp
+
+    order: list[str] = []
+
+    async def _load_cfg(name, home):
+        return cfg
+
+    async def _create_replacement(platform, pcfg):
+        order.append("build")
+        return replacement
+
+    async def _retire_secondary(profile_name, home, platform, queued, claimed):
+        order.append("retire")
+        runner._profile_adapters[profile_name].pop(platform, None)
+
+    def _stage(candidate, claimed, batch_):
+        order.append("stage")
+        batch_.stage(candidate)
+        return True
+
+    runner._load_secondary_profile_config = _load_cfg
+    runner._create_adapter_off_loop_deps = _create_replacement
+    runner._retire_secondary_platform = _retire_secondary
+    runner._serves_on_shared_listener = lambda profile_name, platform, adapter: False
+    runner._stage_or_defer_adapter = _stage
+    monkeypatch.setattr("gateway.run._platform_has_bot_credential", lambda platform, pcfg: True)
+
+    batch = _SecondaryConnectBatch()
+    asyncio.run(runner._prepare_one_profile_adapters("b", profile_home, {}, batch))
+
+    assert order == ["build", "retire", "stage"]
+    assert len(batch.staged) == 1 and batch.staged[0].adapter is replacement
+    assert runner._profile_build_prints["b"][Platform.TELEGRAM] == new_bp.built()
+    assert runner._profile_platform_plans["b"].restart == (Platform.TELEGRAM,)

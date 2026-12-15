@@ -734,8 +734,11 @@ class GatewayPlatformReconcileMixin:
         if plan:
             self._primary_platform_plan = plan
             for platform in plan.restart:
-                await self._retire_primary_platform(platform)
-            await self._hot_start_primary_platforms(items)
+                if platform not in self.adapters:
+                    await self._retire_primary_platform(platform)
+            kept = await self._hot_start_primary_platforms(items) or set()
+            if kept:
+                plan = replace(plan, restart=tuple(p for p in plan.restart if p not in kept))
         return plan
 
     async def _apply_primary_platform_plan(self, reason: str) -> tuple:
@@ -756,28 +759,78 @@ class GatewayPlatformReconcileMixin:
         self._primary_platform_plan = plan  # what a ``pending`` verb answer reports while this runs
         logger.info("Platform reconcile (%s): start=%s restart=%s stop=%s", reason,
                     [p.value for p in plan.start], [p.value for p in plan.restart], [p.value for p in plan.stop])
-        for platform in (*plan.stop, *plan.restart):
-            await self._retire_primary_platform(platform)
         for platform in plan.stop:
+            await self._retire_primary_platform(platform)
             built.pop(platform, None)
             if platform in fresh.platforms:
                 self.config.platforms[platform] = fresh.platforms[platform]
             else:
                 self.config.platforms.pop(platform, None)
-        await self._hot_start_primary_platforms([(p, *wanted[p]) for p in (*plan.restart, *plan.start)])
+        for platform in plan.restart:
+            if platform not in self.adapters:
+                await self._retire_primary_platform(platform)
+        kept = await self._hot_start_primary_platforms(
+            [(p, *wanted[p]) for p in (*plan.restart, *plan.start)]
+        ) or set()
+        if kept:
+            plan = replace(plan, restart=tuple(p for p in plan.restart if p not in kept))
         return plan, installed, own_write
 
-    async def _hot_start_primary_platforms(self, items: list) -> None:
+    async def _prepare_primary_replacement(self, platform, platform_config, build_print: BuildPrint):
+        """Build a replacement adapter for a live primary platform without retiring it first.
+
+        Returns the unwired adapter on success, or None if creation fails or its claims are refused
+        (the live adapter, its config, and its build print stay untouched; #168533).
+        """
+        from gateway.run import _dispose_unused_adapter
+        try:
+            adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
+        except Exception:
+            logger.error("Platform reconcile: _create_adapter('%s') raised; keeping live adapter",
+                         platform.value, exc_info=True)
+            return None
+        if adapter is None:
+            logger.warning("Platform reconcile: could not build replacement adapter for %s; "
+                           "keeping live adapter", platform.value)
+            return None
+        if self._primary_claim_refused(platform, adapter):
+            await _dispose_unused_adapter(adapter)
+            logger.warning("Platform reconcile: replacement adapter claim refused for %s; "
+                           "keeping live adapter", platform.value)
+            return None
+        return adapter
+
+    async def _hot_start_primary_platforms(self, items: list) -> set:
         """Boot's prepare -> connect -> publish-or-queue path for platforms started mid-run. Under multiplex
         the whole create/connect runs in the default profile's scope: its adapters read their secrets
-        there, and ``os.environ`` still holds the boot-time values."""
+        there, and ``os.environ`` still holds the boot-time values.
+
+        For a platform with a live adapter in ``self.adapters``, the replacement is built before the
+        live adapter is retired so a failed rebuild (e.g. a broken plugin import) never tears down a
+        working adapter (#168533). Returns the set of platforms whose live adapter was kept.
+        """
         from contextlib import nullcontext
         from gateway.run import _async_profile_runtime_scope, _dispose_unused_adapter
         scope = (_async_profile_runtime_scope(self._primary_platform_home()) if self._multiplex_on()
                  else nullcontext())
+        kept: set = set()
         async with scope:
             pending = []
             for platform, platform_config, build_print in items:
+                if platform in self.adapters:
+                    adapter = await self._prepare_primary_replacement(platform, platform_config, build_print)
+                    if adapter is None:
+                        kept.add(platform)
+                        continue
+                    await self._retire_primary_platform(platform)
+                    self.config.platforms[platform] = platform_config
+                    prints = getattr(self, "_primary_build_prints", None)
+                    if prints is None:
+                        prints = self._primary_build_prints = {}
+                    prints[platform] = build_print.built()
+                    self._wire_adapter_handlers(adapter)
+                    pending.append((platform, platform_config, adapter))
+                    continue
                 self.config.platforms[platform] = platform_config
                 adapter = await self._prepare_primary_adapter(platform, platform_config, build_print)
                 if adapter is None:
@@ -791,6 +844,7 @@ class GatewayPlatformReconcileMixin:
         self.delivery_router.adapters = self.adapters
         if getattr(self, "_failed_platforms", None):
             self._ensure_reconnect_watcher_running()
+        return kept
 
     def _primary_claim_refused(self, platform, adapter) -> bool:
         """A secondary profile already polls this bot / binds this listener: never a second consumer."""
@@ -826,13 +880,28 @@ class GatewayPlatformReconcileMixin:
         """Blocking; call inside the profile's scope (its plugin registry decides ``registered``)."""
         return platform_build_print(platform, platform_config, profile_home)
 
+    async def _build_secondary_replacement(self, profile_name: str, profile_home: Path,
+                                           platform, platform_config):
+        """Build a replacement adapter for a live secondary platform without retiring it first."""
+        from gateway.run import _profile_runtime_scope
+        with _profile_runtime_scope(profile_home, hydrate_secrets=False):
+            try:
+                return await self._create_adapter_off_loop_deps(platform, platform_config)
+            except Exception:
+                logger.error("[MULTIPLEX] Profile '%s': _create_adapter('%s') raised", profile_name,
+                             platform.value, exc_info=True)
+                return None
+
     async def _retire_stale_profile_platforms(self, profile_name: str, profile_home: Path, current,
-                                              claimed: dict) -> None:
+                                              claimed: dict) -> dict:
         """Secondary rescan: retire live adapters whose platform is no longer wanted or whose build
-        print changed; ``_start_one_profile_adapters`` then builds whatever is missing (the restart's
-        second half). A retired adapter's claims leave ``claimed``: its own rebuild is not a duplicate."""
+        print changed; ``_start_one_profile_adapters`` then connects prebuilt replacements or builds
+        whatever is missing. Live adapters being restarted are rebuilt before retiring so a failed
+        build (e.g. a plugin import error) keeps the working adapter live (#168533). A retired
+        adapter's claims leave ``claimed``: its own rebuild is not a duplicate."""
         from contextvars import copy_context
-        from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
+        from gateway.config import Platform
+        from gateway.run import _dispose_unused_adapter, _platform_has_bot_credential, _profile_runtime_scope
         profile_map = self._profile_adapters.get(profile_name) or {}
         queued = (getattr(self, "_profile_failed_platforms", None) or {}).get(profile_name) or {}
         built = (getattr(self, "_profile_build_prints", None) or {}).setdefault(profile_name, {})
@@ -849,11 +918,46 @@ class GatewayPlatformReconcileMixin:
         if plans is None:
             plans = self._profile_platform_plans = {}
         plans[profile_name] = plan
-        for platform in (*plan.stop, *plan.restart):
+        for platform in plan.stop:
             await self._retire_secondary_platform(profile_name, profile_home, platform, queued, claimed)
             built.pop(platform, None)
-            logger.info("Platform reconcile: %s %s (profile: %s)", platform.value,
-                        "restarting" if platform in plan.restart else "stopped", profile_name)
+            logger.info("Platform reconcile: %s stopped (profile: %s)", platform.value, profile_name)
+        prebuilt: dict = {}
+        kept: set = set()
+        for platform in plan.restart:
+            if platform not in profile_map:
+                await self._retire_secondary_platform(profile_name, profile_home, platform, queued, claimed)
+                built.pop(platform, None)
+                logger.info("Platform reconcile: %s restarting (profile: %s)", platform.value, profile_name)
+                continue
+            replacement = await self._build_secondary_replacement(
+                profile_name, profile_home, platform, wanted_cfg[platform],
+            )
+            if replacement is None:
+                kept.add(platform)
+                logger.warning(
+                    "Platform reconcile: could not build replacement adapter for %s (profile: %s); "
+                    "keeping live adapter", platform.value, profile_name,
+                )
+                continue
+            if self._serves_on_shared_listener(profile_name, platform, replacement) and not any(
+                self._default_owns_platform(p) for p in (Platform.API_SERVER, Platform.WEBHOOK)
+            ):
+                await _dispose_unused_adapter(replacement)
+                kept.add(platform)
+                logger.warning(
+                    "Platform reconcile: replacement adapter for %s (profile: %s) has no default listener; "
+                    "keeping live adapter", platform.value, profile_name,
+                )
+                continue
+            await self._retire_secondary_platform(profile_name, profile_home, platform, queued, claimed)
+            built.pop(platform, None)
+            self._note_secondary_build(profile_name, platform, wanted[platform])
+            prebuilt[platform] = replacement
+            logger.info("Platform reconcile: %s restarting (profile: %s)", platform.value, profile_name)
+        if kept:
+            plans[profile_name] = replace(plan, restart=tuple(p for p in plan.restart if p not in kept))
+        return prebuilt
 
     async def _retire_secondary_platform(self, profile_name, profile_home, platform, queued, claimed) -> None:
         from gateway.run import _profile_runtime_scope

@@ -211,6 +211,9 @@ export const arChrome = {
     noMatch: query => `لا توجد جلسات تطابق "${query}"`,
     results: 'النتائج',
     pinned: 'المثبتة',
+    resizePinned: 'تغيير حجم المثبتة (انقر نقرًا مزدوجًا لإعادة الضبط)',
+    hidePinnedDetails: 'إخفاء الملف الشخصي والبوابة',
+    showPinnedDetails: 'إظهار الملف الشخصي والبوابة',
     sessions: 'الجلسات',
     terminal: 'الطرفية',
     files: 'الملفات',
@@ -256,8 +259,10 @@ export const arChrome = {
       menuRename: 'إعادة تسمية…',
       menuAppearance: 'المظهر',
       noColor: 'بلا لون',
+      defaultIcon: 'الأيقونة الافتراضية',
       menuAddFolder: 'إضافة مجلد',
       menuSetActive: 'تعيين كنشط',
+      menuClearActive: 'إلغاء التعيين كنشط',
       menuDelete: 'حذف',
       reveal: 'إظهار في المجلد',
       copyPath: 'نسخ المسار',
@@ -275,6 +280,14 @@ export const arChrome = {
       startWorkFailed: 'تعذّر إنشاء شجرة العمل',
       worktreeStaleBackend:
         'حدِّث خادم Hermes لإنشاء أشجار العمل عبر هذا الاتصال البعيد — فهو أقدم من واجهة git worktree.',
+      lowDiskTitle: 'لا توجد مساحة كافية على القرص لشجرة عمل جديدة',
+      lowDiskBody: (free, need) =>
+        `تحتاج شجرة العمل الجديدة إلى ${need} من المساحة الحرة على هذا القرص، والمتبقي ${free} فقط. حرّر مساحة بالأمر \`hermes worktree prune --emergency\`، أو اضبط \`worktree_min_free_gb: 0\` في config.yaml لإيقاف هذا الفحص.`,
+      lowDiskFree: 'الحر',
+      lowDiskNeeded: 'المطلوب',
+      lowDiskRepo: 'المستودع',
+      lowDiskCreateAnyway: 'أنشئ على أي حال',
+      lowDiskCreating: 'جارٍ الإنشاء…',
       worktreeProjectLabel: 'المشروع',
       worktreeProjectPlaceholder: 'ابحث في المشاريع…',
       worktreeProjectNone: 'لا توجد مشاريع بمجلد',
@@ -408,6 +421,10 @@ export const arChrome = {
           : `بلغ ${provider} حد الاستخدام. يمكنك اختيار نموذج لما بعد إعادة الضبط من الآن.`,
       modelResets: (time: string) => `يعود ${time}`,
       modelLimitedTip: (time: string) => `بلغ هذا النموذج حده الخاص ويعود في ${time}. النماذج الأخرى هنا ما زالت تعمل.`,
+      allowanceUsed: (percent: string) => `${percent}٪ مستخدم`,
+      allowanceRemaining: (percent: string) => `${percent}٪ متبقٍ`,
+      modelShares: 'نسبة الاستخدام حسب النموذج',
+      usageUnavailable: 'الاستخدام غير متاح مؤقتًا',
       usageLeft: (percent: number, time: null | string) =>
         time ? `متبقٍ ${percent}% · يُعاد الضبط ${time}` : `متبقٍ ${percent}%`,
       poolAccounts: (count: number) => `عدد الحسابات: ${count}`,
@@ -475,10 +492,13 @@ export const arChrome = {
     },
     approvalMode: {
       perProfile: 'حسب الملف الشخصي',
-      perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.'
+      perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.',
+      unread: 'غير معروف',
+      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.'
     },
     statusbar: {
       unknown: 'غير معروف',
+      moreProjects: 'مشاريع أخرى',
       restart: 'إعادة تشغيل',
       update: 'تحديث',
       updateInProgress: 'التحديث جار',
@@ -595,6 +615,8 @@ export const arChrome = {
       'حُذفت البوابة التي كانت تعمل عليها هذه الطرفية، لذا لا يمكن إعادة فتحها. أغلق علامة التبويب هذه.',
     terminalGatewayNoShellBody:
       'لا توفر هذه البوابة وصولاً إلى الصدفة، لذا لا يمكن إعادة فتح هذه الطرفية. أغلق علامة التبويب هذه.',
+    terminalGatewayTooOldBody: 'إصدار Hermes على هذه البوابة قديم جدًا ولا يدعم الطرفيات البعيدة. حدّث Hermes هناك، ثم افتح طرفية جديدة.',
+    terminalGatewayUnresolvedBody: 'تعذّر على Desktop تحميل البوابات المحفوظة، لذا لا يمكن فتح هذه الطرفية بعد. ستُفتح بمجرد تحميلها.',
     terminalDisconnectedBody: 'انقطع اتصال الطرفية. اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.',
     addToChat: 'إضافة للمحادثة'
   },

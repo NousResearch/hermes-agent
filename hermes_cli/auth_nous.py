@@ -6,6 +6,7 @@ so ``hermes_cli.auth.<name>`` patches still intercept (and no import cycle).
 
 from __future__ import annotations
 
+import functools
 import logging
 import hashlib
 import json
@@ -13,11 +14,12 @@ import os
 import threading
 import time
 import uuid
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional
 from urllib.parse import urlparse
+from hermes_cli import hosting
 from hermes_cli.auth_codex import _pool_entries
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_NOUS_CLIENT_ID,
@@ -315,13 +317,12 @@ def _scope_values(raw_scope: Any) -> set[str]:
 
 def nous_install_scope(base: Any = None) -> str:
     """The scope the install's own Nous login asks for: *base* (default ``inference:invoke``) plus
-    ``cloud_agents:manage``, except on a Hermes Cloud machine (``hosting.on_hermes_cloud_machine``),
+    ``cloud_agents:manage``, except on a Hermes Cloud machine (``hosting.hosted_by_nous_cloud``),
     which never asks for it so it does not hold its teammates' machines by default."""
-    from hermes_cli.hosting import on_hermes_cloud_machine
-
+    # A dashboard client id is not a hosting marker: dashboard register writes one on self-hosts too.
     parts = base.split() if isinstance(base, str) and base.strip() else DEFAULT_NOUS_SCOPE.split()
     parts = [p for p in parts if p != NOUS_CLOUD_AGENTS_MANAGE_SCOPE]
-    if not on_hermes_cloud_machine():
+    if not hosting.hosted_by_nous_cloud():
         parts.append(NOUS_CLOUD_AGENTS_MANAGE_SCOPE)
     return " ".join(dict.fromkeys(parts))
 
@@ -333,9 +334,7 @@ def nous_refresh_scope(granted: Any) -> Optional[str]:
     the stored scope, which is what gets saved, and the next refresh asks again (one request per
     refresh, never an error or a re-login). Such a login shows ``cloud_scope_required`` on the
     Machines page (``cloud_agents.machines``) until it signs in again."""
-    from hermes_cli.hosting import on_hermes_cloud_machine
-
-    if on_hermes_cloud_machine() or NOUS_CLOUD_AGENTS_MANAGE_SCOPE in _scope_values(granted):
+    if hosting.hosted_by_nous_cloud() or NOUS_CLOUD_AGENTS_MANAGE_SCOPE in _scope_values(granted):
         return None
     return nous_install_scope(granted)
 
@@ -1304,14 +1303,16 @@ class _NousRuntimeResolve:
         # Persist immediately so validation failures cannot drop rotated refresh tokens.
         self.persist("post_refresh_access_token")
 
-    def ensure_usable_access_token(self, client: httpx.Client) -> None:
-        """Merge from the shared store / refresh until the access token is a usable invoke JWT."""
+    def ensure_usable_access_token(self, client: Callable[[], httpx.Client]) -> None:
+        """Merge from the shared store / refresh until the access token is a usable invoke JWT.
+
+        ``client`` builds the HTTP client on first call: only a refresh or exchange needs one."""
         from hermes_cli.anon_auth import is_guest_state, refresh_guest_state
         if is_guest_state(self.state):
             # Guest seam: the anon_ credential is the refresh material; re-exchange instead of
             # redeeming a rotating refresh token. Quarantine never applies to a guest.
             if self.force_refresh or self.invoke_jwt_status() is not None:
-                refresh_guest_state(self.state, client, purpose="inference")
+                refresh_guest_state(self.state, client(), purpose="inference")
                 self.access_token = self.state["access_token"]
                 self.stored_inference_base_url = self.state.get("inference_base_url") or self.stored_inference_base_url
                 self.inference_base_url = _nous_inference_env_override() or self.stored_inference_base_url
@@ -1334,7 +1335,7 @@ class _NousRuntimeResolve:
                 self.persist("post_shared_merge_access_unusable")
                 self.skip_refresh_if_peer_rotated()
             if self.force_refresh or invoke_jwt_status is not None:
-                self.refresh(client, invoke_jwt_status)
+                self.refresh(client(), invoke_jwt_status)
 
 
 def resolve_nous_runtime_credentials(
@@ -1390,7 +1391,10 @@ def _resolve_nous_runtime_credentials(
         _oauth_trace(
             "nous_runtime_credentials_start", sequence_id=run.sequence_id,
             refresh_token_fp=_token_fingerprint(state.get("refresh_token")))
-        with _nous_http_client(timeout_seconds or 15.0, verify) as client:
+        with ExitStack() as stack:
+            # Built on first use: a stored key that is still usable needs no network, and a new
+            # client (TLS context) on every per-turn resolution was most of its cost.
+            client = functools.cache(lambda: stack.enter_context(_nous_http_client(timeout_seconds or 15.0, verify)))
             run.ensure_usable_access_token(client)
             _assert_nous_inference_jwt_usable(state, access_token=run.access_token)
             _select_nous_invoke_jwt(

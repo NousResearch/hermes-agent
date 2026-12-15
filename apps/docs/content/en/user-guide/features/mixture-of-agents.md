@@ -29,7 +29,7 @@ MoA presets are selectable on **every Hermes surface**, because MoA is a normal 
 
 - **CLI / gateway / TUI `/model`** — `/model <preset> --provider moa`, or `/model --provider moa` for the default preset. A bare `/model <preset>` also works when the name exactly matches a configured preset.
 - **`hermes model`** and the **Dashboard model picker** — a `Mixture of Agents` provider row appears with your preset names as its models.
-- **Desktop GUI app** — the model dropdown shows an `MoA presets` section; selecting one (`MoA: <preset>`) switches the active model to that preset. The Desktop settings panel also creates and edits presets.
+- **Desktop GUI app** — the model dropdown lists your presets under a `Mixture of Agents` provider, like any other provider; selecting one switches the active model to that preset. The Desktop settings panel also creates and edits presets.
 
 Configured presets therefore show up wherever you would pick any other model.
 
@@ -175,7 +175,7 @@ moa:
   aggregator still receives the raw advisor text, so answer quality is
   unaffected.
 - `full` — additionally redacts the advisor text injected into the
-  aggregator prompt (and the one-shot `/moa` synthesis input).
+  aggregator prompt.
 
 Credential shapes (API-key prefixes, JWTs, private keys, DB connection
 strings) are masked by Hermes' central secret redactor; the MoA filter adds

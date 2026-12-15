@@ -33,7 +33,7 @@ import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/compon
 import { useI18n } from '@/i18n'
 import { mcpTargets, toolLabels } from '@/lib/connector-tools'
 import { generatedImageFromResult } from '@/lib/generated-images'
-import { separateGluedReasoningBlocks } from '@/lib/reasoning-blocks'
+import { hasReadableReasoning, reasoningDisplayText } from '@/lib/reasoning-blocks'
 import { isTodoToolName } from '@/lib/todos'
 import { type CardToolName, isCardTool, isCardToolName } from '@/lib/tool-render-class'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
@@ -368,11 +368,7 @@ const ThinkingDisclosure: FC<{
         }
       >
         <span className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0', pending && 'shimmer')}>{thoughtLabel}</span>
-        {snippet && !open && (
-          <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')} data-slot="aui_thinking-snippet">
-            {snippet}
-          </span>
-        )}
+        {snippet && !open && <ThinkingSnippet live={pending} snippet={snippet} />}
       </ScaffoldRow>
       {open && (
         <div
@@ -394,6 +390,18 @@ const ThinkingDisclosure: FC<{
     </div>
   )
 }
+
+// Live, the snippet is the newest words: clip the row's START, not its end, so a narrow pane still
+// shows the tokens that just arrived (rtl box, ltr-isolated text).
+const ThinkingSnippet: FC<{ live: boolean; snippet: string }> = ({ live, snippet }) => (
+  <span
+    className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')}
+    data-slot="aui_thinking-snippet"
+    dir={live ? 'rtl' : undefined}
+  >
+    {live ? <bdi dir="ltr">{snippet}</bdi> : snippet}
+  </span>
+)
 
 // Self-gate "Thinking…" on this message's own reasoning parts. Reading
 // `thread.isRunning` directly would flicker shimmer/timer on every old
@@ -422,16 +430,17 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
         .some(p => p?.type === 'reasoning' && p.status?.type !== 'complete')
   )
 
-  // A reasoning group with no actual text is pure noise — drop the whole
+  // A reasoning group with no readable text is pure noise — drop the whole
   // "Thinking" disclosure rather than leave an empty header eating a row. This
   // applies live too: encrypted/spinner-coerced reasoning (Opus reasoning max)
   // never carries visible text, and the bottom-of-thread loader already signals
   // "thinking", so an empty header is never wanted. Real reasoning surfaces the
-  // instant its first token lands.
+  // instant its first token lands. Readable is what the body renders: a part
+  // holding only `<think>` tags or zero-width characters would expand to nothing.
   const hasContent = useAuiState(s =>
     s.message.parts
       .slice(Math.max(0, startIndex), endIndex + 1)
-      .some(p => p?.type === 'reasoning' && typeof p.text === 'string' && p.text.trim().length > 0)
+      .some(p => p?.type === 'reasoning' && typeof p.text === 'string' && hasReadableReasoning(p.text))
   )
 
   const timestamp = useAuiState(s =>
@@ -454,7 +463,7 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
   const snippet = useAuiState(s => {
     const text = s.message.parts
       .slice(Math.max(0, startIndex), endIndex + 1)
-      .map(part => (part.type === 'reasoning' && typeof part.text === 'string' ? part.text : ''))
+      .map(part => (part.type === 'reasoning' && typeof part.text === 'string' ? reasoningDisplayText(part.text) : ''))
       .join('\n')
 
     return reasoningSnippet(text, pending)
@@ -486,7 +495,44 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
 
 const SNIPPET_MAX_CHARS = 160
 
-/** One readable line of reasoning: markdown markers stripped, the newest line while it streams. */
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+// At most `max` UTF-16 units from one end, cut between graphemes: a plain slice can split a
+// surrogate pair (an emoji, a rare CJK character) and leave a lone half in the snippet. Only a
+// window a little wider than the cut is segmented, never the whole line: this runs per streamed
+// token. The window's far edge may split a cluster, but that piece always lies past the cut.
+const CLIP_WINDOW_SLACK = 32
+
+function clipGraphemes(text: string, max: number, end: 'head' | 'tail'): string {
+  if (end === 'head') {
+    let cut = 0
+
+    for (const { index, segment } of graphemes.segment(text.slice(0, max + CLIP_WINDOW_SLACK))) {
+      if (index + segment.length > max) {
+        break
+      }
+
+      cut = index + segment.length
+    }
+
+    return text.slice(0, cut)
+  }
+
+  const window = text.slice(Math.max(0, text.length - max - CLIP_WINDOW_SLACK))
+
+  for (const { index } of graphemes.segment(window)) {
+    if (window.length - index <= max) {
+      return window.slice(index)
+    }
+  }
+
+  return ''
+}
+
+
+/** One readable line of reasoning: markdown markers stripped. Settled, the opening of its first
+ *  line; live, the TAIL of its newest line, so a model reasoning in one long paragraph visibly
+ *  moves as tokens stream instead of freezing on that paragraph's first words. */
 export function reasoningSnippet(text: string, live: boolean): string {
   const lines = text
     .split('\n')
@@ -496,11 +542,23 @@ export function reasoningSnippet(text: string, live: boolean): string {
         .replace(/[*_`]+/g, '')
         .trim()
     )
-    .filter(Boolean)
+    .filter(hasReadableReasoning)
 
   const line = (live ? lines.at(-1) : lines[0]) ?? ''
 
-  return line.length > SNIPPET_MAX_CHARS ? `${line.slice(0, SNIPPET_MAX_CHARS)}…` : line
+  if (line.length <= SNIPPET_MAX_CHARS) {
+    return line
+  }
+
+  if (!live) {
+    return `${clipGraphemes(line, SNIPPET_MAX_CHARS, 'head')}…`
+  }
+
+  // Start the tail on a word boundary when one is near, never mid-word.
+  const tail = clipGraphemes(line, SNIPPET_MAX_CHARS, 'tail')
+  const boundary = tail.search(/\s\S/)
+
+  return `…${boundary >= 0 && boundary < 24 ? tail.slice(boundary + 1) : tail}`
 }
 
 // Read the part from context, same contract as MarkdownText's
@@ -526,7 +584,7 @@ const ReasoningTextPart: ReasoningMessagePartComponent = () => {
       containerProps={{ 'data-slot': 'aui_reasoning-text' } as ComponentProps<'div'>}
       isRunning={status.type === 'running' || messageRunning}
       scratchpad
-      text={separateGluedReasoningBlocks(text.trimStart())}
+      text={reasoningDisplayText(text)}
       textDirection={textDirection}
     />
   )

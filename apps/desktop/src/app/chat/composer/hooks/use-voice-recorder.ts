@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { hermesApiAs } from '@/api/client'
 import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
@@ -7,6 +8,7 @@ import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
 import { type DictationStreamSession, openDictationStream } from '@/lib/voice-stream'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
+import { knownVoiceMaxRecordingSeconds, rememberVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
 import type { VoiceActivityState, VoiceStatus } from '../types'
@@ -14,13 +16,15 @@ import type { VoiceActivityState, VoiceStatus } from '../types'
 import { useMicRecorder } from './use-mic-recorder'
 
 interface VoiceRecorderOptions {
-  maxRecordingSeconds: number
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
   focusInput: () => void
   onTranscript: (text: string) => void
   /** Stop-and-send: the settled transcript goes straight out as the turn (empty text sends the
    *  draft the user already typed). */
   onTranscriptAndSend?: (text: string) => void
+  /** Session owner for a surface outside every composer scope (a plugin's room bound to its own
+   *  connection and profile); a composer leaves it unset and its scope supplies the owner. */
+  owner?: { connectionId: null | string; profile: null | string }
 }
 
 /**
@@ -30,6 +34,8 @@ interface VoiceRecorderOptions {
  * across backends. `warmup` settles when that mic-open warm-up settled.
  */
 interface Dictation {
+  opening?: Promise<void>
+  stopping?: Promise<void>
   owner: ResolvedOwner
   warmup: Promise<void>
   /** Live STT session (stt.streaming): resolves to null when the host has no live wire. */
@@ -37,18 +43,19 @@ interface Dictation {
 }
 
 export function useVoiceRecorder({
-  maxRecordingSeconds,
   onTranscribeAudio,
   focusInput,
   onTranscript,
-  onTranscriptAndSend
+  onTranscriptAndSend,
+  owner
 }: VoiceRecorderOptions) {
   const { t } = useI18n()
   const voiceCopy = t.notifications.voice
   const { handle, levelStore, recording } = useMicRecorder(voiceCopy)
   // The scope's session owner (a Bot tile's own connection + profile); the
   // main composer leaves it unset and the ambient scope fills it at mic-open.
-  const { connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
+  const scope = useComposerScope()
+  const { connectionId: ownerConnectionId, profile: ownerProfile } = owner ?? scope
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle')
@@ -56,13 +63,16 @@ export function useVoiceRecorder({
   const [partial, setPartial] = useState('')
   const startedAtRef = useRef(0)
   const intervalRef = useRef<number | null>(null)
-  const timeoutRef = useRef<number | null>(null)
+  // performance.now() when the take hits its cap; null = no cap.
+  const deadlineRef = useRef<number | null>(null)
   // The live dictation. stop() awaits its warm-up before transcribing (a cold
   // model load must not run inside the transcription request's decode
   // budget, #105955) and checks it is still the live one after every await:
   // unmount clears it, so a warm-up or transcript settling afterwards cannot
   // transcribe, insert text or move focus.
   const dictationRef = useRef<Dictation | null>(null)
+  // A permission prompt owns the mic before the UI can report recording.
+  const hasDictation = useCallback(() => dictationRef.current !== null, [])
 
   const clearTimers = () => {
     if (intervalRef.current) {
@@ -70,9 +80,19 @@ export function useVoiceRecorder({
       intervalRef.current = null
     }
 
-    if (timeoutRef.current) {
-      window.clearTimeout(timeoutRef.current)
-      timeoutRef.current = null
+    deadlineRef.current = null
+  }
+
+  // One 250 ms tick drives the elapsed readout and the cap. Comparing a
+  // deadline on the tick has no setTimeout ceiling (2^31 ms), so a cap of
+  // days stays that long, and the monotonic clock ignores wall-clock jumps.
+  const tick = () => {
+    const now = performance.now()
+
+    setElapsedSeconds((now - startedAtRef.current) / 1000)
+
+    if (deadlineRef.current !== null && now >= deadlineRef.current) {
+      void stop()
     }
   }
 
@@ -90,11 +110,31 @@ export function useVoiceRecorder({
     []
   )
 
-  const stop = async (andSend = false) => {
-    clearTimers()
+  const stop = (andSend = false, quiet = false): Promise<void> => {
     const dictation = dictationRef.current
+
+    if (!dictation) {
+      return Promise.resolve()
+    }
+
+    dictation.stopping ??= stopTake(dictation, andSend, quiet)
+
+    return dictation.stopping
+  }
+
+  // `quiet`: a take turned off for another reason (a call starting) says nothing about silence.
+  const stopTake = async (dictation: Dictation, andSend: boolean, quiet: boolean) => {
+    const live = () => dictationRef.current === dictation
+
+    if (dictation.opening) {
+      await dictation.opening.catch(() => undefined) // start reports the failure and retires the take
+      if (!live()) {
+        return
+      }
+    }
+
+    clearTimers()
     const result = await handle.stop()
-    const live = () => dictation !== null && dictationRef.current === dictation
     // An empty take never reaches the draft: `insertText('')` appends a stray newline in BOTH
     // composers. Stop-and-send is the one path that still acts on an empty transcript (it sends
     // whatever the person already typed); plain stop just closes silently.
@@ -110,8 +150,8 @@ export function useVoiceRecorder({
       }
     }
 
-    if (!dictation || !live()) {
-      return // unmounted (or never started) while the recorder stopped
+    if (!live()) {
+      return
     }
 
     if (!result || !onTranscribeAudio) {
@@ -142,7 +182,7 @@ export function useVoiceRecorder({
         return
       }
 
-      if (!transcript) {
+      if (!transcript && !quiet) {
         notify({ kind: 'warning', title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
       }
 
@@ -198,16 +238,33 @@ export function useVoiceRecorder({
     }
 
     const owner = resolveOwnerNow(ownerRef.current)
-    const stream = liveStream(owner)
-    const dictation: Dictation = { live: stream.session, owner, warmup: Promise.resolve() }
+    let dictation: Dictation
+    const stream = liveStream(owner, () => dictationRef.current === dictation)
+    dictation = { live: stream.session, owner, warmup: Promise.resolve() }
     dictationRef.current = dictation
 
     try {
-      await handle.start({
-        onError: error => notifyError(error, voiceCopy.recordingFailed),
+      const ownerCap = readOwnerCap(owner)
+
+      dictation.opening = handle.start({
+        // useMicRecorder already closed the mic: return to idle like a failed start, or an
+        // uncapped take would sit in `recording` with no way to stop or restart it.
+        onError: error => {
+          if (dictationRef.current === dictation) {
+            clearTimers()
+            finish(dictation)
+            setVoiceStatus('idle')
+          }
+
+          notifyError(error, voiceCopy.recordingFailed)
+        },
+        // The OS ended the capture (device switch, another app took the mic): settle what was heard.
+        onCaptureEnded: () => void stop(),
         onPcm: stream.push,
         onPcmRate: stream.open
       })
+      await dictation.opening
+      dictation.opening = undefined
 
       if (dictationRef.current !== dictation) {
         return
@@ -219,13 +276,27 @@ export function useVoiceRecorder({
       // Fire-and-forget for the MIC UX — but keep the promise: stop() awaits
       // it as the readiness barrier before transcription (see above).
       dictation.warmup = syncSttLease(VOICE_INPUT_LEASE, true, owner)
-      startedAtRef.current = Date.now()
+      startedAtRef.current = performance.now()
+      setPartial('')
       setElapsedSeconds(0)
       setVoiceStatus('recording')
       recordFeatureUse('voice_dictation')
-      intervalRef.current = window.setInterval(() => setElapsedSeconds((Date.now() - startedAtRef.current) / 1000), 250)
-      const cap = Math.max(1, Math.min(Math.trunc(maxRecordingSeconds), 600))
-      timeoutRef.current = window.setTimeout(() => void stop(), cap * 1000)
+
+      // `0` = no cap: the take runs until the user stops it, as in the CLI and TUI.
+      const applyCap = (seconds: number) => {
+        deadlineRef.current = seconds > 0 ? startedAtRef.current + Math.max(1, Math.trunc(seconds)) * 1000 : null
+      }
+
+      // The owner's last known cap until its config answers; the cap still
+      // counts from mic-open, and stop() clears the tick, so a late answer
+      // only retargets a take that is still running.
+      applyCap(knownVoiceMaxRecordingSeconds(owner))
+      intervalRef.current = window.setInterval(tick, 250)
+      void ownerCap.then(seconds => {
+        if (seconds !== null && dictationRef.current === dictation && intervalRef.current) {
+          applyCap(seconds)
+        }
+      })
     } catch (error) {
       if (dictationRef.current !== dictation) {
         return
@@ -240,17 +311,27 @@ export function useVoiceRecorder({
   // Live dictation plumbing for one take: chunks captured before the socket opens are buffered
   // (bounded) and flushed, so the first words reach the provider too. `session()` is null when the
   // host has no live wire, or when the meter never reported a rate (no PCM tap this take).
-  const liveStream = (owner: ResolvedOwner) => {
+  const liveStream = (owner: ResolvedOwner, isActive: () => boolean) => {
     let session: DictationStreamSession | null = null
     let settled = false
     let buffered: ArrayBuffer[] = []
     let opening: Promise<DictationStreamSession | null> | null = null
 
+    const onPartial = (text: string) => {
+      if (isActive()) {
+        setPartial(text)
+      }
+    }
+
     const open = (sampleRate: number) => {
       opening = (async () => {
         const config = await fetchVoiceClientConfigFor(owner).catch(() => null)
-        const opened = config?.stt.streaming ? await openDictationStream(owner, sampleRate, setPartial) : null
-
+        // No live wire: the host's re-transcribe preview still shows the words (the clip stays the text).
+        const stt = config?.stt
+        const opened =
+          stt?.streaming || stt?.preview
+            ? await openDictationStream(owner, sampleRate, onPartial, 'dictation', !stt.streaming)
+            : null
         for (const chunk of opened ? buffered : []) {
           opened!.pushAudio(chunk)
         }
@@ -292,6 +373,7 @@ export function useVoiceRecorder({
     }
   }
 
+  // Dictation is one on/off switch: on streams the words in, off leaves the transcript in the draft.
   const dictate = () => {
     if (recording) {
       void stop()
@@ -299,6 +381,10 @@ export function useVoiceRecorder({
       void start()
     }
   }
+
+  /** Turn dictation off for a hand-off (a call starting): resolves once the mic is released and the
+   *  take's transcript is in the draft, or at once when nothing is being dictated. Never sends. */
+  const finishDictation = (): Promise<void> => stop(false, true)
 
   const stopAndSend = () => {
     if (voiceStatus === 'recording') {
@@ -313,5 +399,16 @@ export function useVoiceRecorder({
     status: voiceStatus
   }
 
-  return { cancel, dictate, stopAndSend, voiceActivityState, voiceStatus }
+  return { cancel, dictate, finishDictation, hasDictation, stopAndSend, voiceActivityState, voiceStatus }
+}
+
+/** The dictation owner's cap. Bot tiles can outlive foreground profile changes, so it comes from
+ *  the same pinned owner as STT, read alongside the mic: a slow or unreachable backend must not
+ *  delay or block the take. null when the read fails (the take keeps the last known cap). */
+async function readOwnerCap(owner: ResolvedOwner): Promise<null | number> {
+  try {
+    return rememberVoiceMaxRecordingSeconds(owner, await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' }))
+  } catch {
+    return null
+  }
 }

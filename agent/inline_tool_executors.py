@@ -285,11 +285,21 @@ def _scope_in_connected_mcp_servers(agent, result: Any) -> None:
         targets = json.loads(result).get("targets") or []
     except (AttributeError, TypeError, ValueError):
         return
-    connected = [str(t.get("name")) for t in targets if isinstance(t, dict)
-                 and t.get("kind") == "mcp" and t.get("state") == "connected" and t.get("tools")]
-    added = [name for name in connected if name not in enabled]
-    if added:
-        agent.enabled_toolsets = [*enabled, *added]
+    connected = [
+        str(t.get("name")) for t in targets
+        if isinstance(t, dict) and t.get("kind") == "mcp" and t.get("state") == "connected"
+        and (int(t.get("tool_count") or 0) > 0 or bool(t.get("tools")))
+        and not t.get("disabled") and not t.get("removed")
+    ]
+    dropped = {
+        str(t.get("name")) for t in targets
+        if isinstance(t, dict) and t.get("kind") == "mcp" and t.get("state") == "connected"
+        and (t.get("disabled") or t.get("removed"))
+    }
+    updated = [name for name in enabled if name not in dropped]
+    added = [name for name in connected if name not in updated]
+    if added or len(updated) != len(enabled):
+        agent.enabled_toolsets = [*updated, *added]
 
 
 def _manage_catalog(agent, args: dict, ctx: InlineToolContext) -> Any:
@@ -325,6 +335,18 @@ def _setup_mcp_shim(agent, args: dict, ctx: InlineToolContext) -> Any:
         "action": args.get("action", "enable"),
         "connectors": [{"name": args.get("server", ""), "mcp": True}],
     }, ctx)
+
+
+def _serve_video_read(agent, args: dict, ctx: InlineToolContext) -> Any:
+    """Serve only this agent's own client video_read route, resolving the id against this
+    conversation's messages (a foreign or forged id is unknown)."""
+    from agent.transports.codex import _is_openai_api_origin
+    from agent.transports.video_read import model_reads_video, serve
+    if not (getattr(agent, "api_mode", None) == "codex_responses"
+            and _is_openai_api_origin(getattr(agent, "base_url", None))
+            and model_reads_video(getattr(agent, "model", None))):
+        return "Unknown video_id."
+    return serve(args, ctx.messages)
 
 
 # Order is the historical if/elif order of ``execute_tool_calls_sequential``.
@@ -380,6 +402,8 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "manage_catalog": _manage_catalog,
     "setup_mcp": _setup_mcp_shim,
     "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args),
+    # Reserved: only GPT-6.3 Astra's client video_read items produce this call (agent/transports/video_read.py).
+    "video_read": _serve_video_read,
 }
 
 

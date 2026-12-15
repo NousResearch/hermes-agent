@@ -410,6 +410,7 @@ EXPECTED_METRIC_NAMES = frozenset({
     "hermes.install.milestone",
     "hermes.install.snapshot",
     "hermes.model_reply_issue.count",
+    "hermes.model_attempt.count",
     "hermes.model_route.count",
     "hermes.model_tokens.sum",
     "hermes.model_tool_quality.count",
@@ -504,8 +505,12 @@ def _validate_store(database_path: Path) -> list[dict[str, Any]]:
     models = by_name["hermes.model_route.count"]
     expected_model = {
         "call_role": "primary", "error_class": "none", "model": "custom", "outcome": "success",
-        "provider": "custom",
+        "provider": "custom", "route_class": "other",
     }
+    [attempt] = by_name["hermes.model_attempt.count"]
+    if (attempt["dimensions"] != {**expected_model, "provider_kind": "local"}
+            or attempt["value"] != 2 or attempt["packaged_value"] != 2):
+        raise AssertionError(f"Unexpected model attempts: {attempt}")
     if (
         any({k: v for k, v in m["dimensions"].items() if k != "ttft_bucket"} != expected_model for m in models)
         or sum(m["value"] for m in models) != 2
@@ -710,7 +715,7 @@ def _validate_packages(
     if any(
         {k: v for k, v in m["dimensions"].items() if k != "ttft_bucket"} != {
             "call_role": "primary", "error_class": "none", "model": "custom", "outcome": "success",
-            "provider": "custom",
+            "provider": "custom", "route_class": "other",
         }
         for m in models
     ) or sum(m["value"] for m in models) != 2:
@@ -827,6 +832,8 @@ def main() -> int:
         _write_config(home, server.server_port)
         env = os.environ.copy()
         env["HERMES_HOME"] = str(home)
+        # Default catalog installs would race this scenario's single deliberate install failure.
+        env["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
         python_paths = [str(hermes_repo)]
         if relay_python is not None:
             python_paths.append(str(relay_python))

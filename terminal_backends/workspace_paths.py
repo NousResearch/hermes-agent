@@ -15,7 +15,8 @@ from pathlib import Path, PurePosixPath
 
 from agent.runtime_cwd import process_cwd
 from agent.runtime_self_protection import split_entry
-from terminal_backends.config import _is_container_backend
+from terminal_backends import hosted_scope as _hosted_scope
+from terminal_backends.config import _is_container_backend, _plugin_env_flag
 
 logger = logging.getLogger(__name__)
 
@@ -36,12 +37,14 @@ def _expand_tilde(path: str, task_id: str = "default") -> str:
 
     This mirrors ``hermes_constants.get_subprocess_home()`` so that ``~`` resolves consistently regardless
     of whether the tool runs interactively or inside a gateway-driven cron job (#48552).
+    Remote plugin backends keep ``~`` literal for the backend's own shell to expand.
     """
     if not path or "~" not in path:
         return path
-    from terminal_backends.hosted_scope import hosted_scope
-    if hosted_scope() is not None:
+    if _hosted_scope.hosted_scope() is not None:
         return _expand_sandbox_tilde(path, task_id)
+    if _is_remote_backend(task_id):
+        return path
     try:
         from hermes_constants import get_subprocess_home
 
@@ -122,16 +125,27 @@ def _terminal_env_type_for_task(task_id: str = "default") -> str:
         return str(os.getenv("TERMINAL_ENV") or "local").lower()
 
 
+def _is_remote_backend(task_id: str = "default", env_type: str | None = None) -> bool:
+    """True for a remote non-container plugin backend (``is_remote`` True, ``is_container`` False);
+    never built-ins (local, ssh, docker, ...), ``device``, or hosted scopes."""
+    if _hosted_scope.hosted_scope() is not None or _bound_env_type(task_id) is not None:
+        return False
+    backend = env_type or _terminal_env_type_for_task(task_id)
+    return bool(_plugin_env_flag(backend, "is_remote")) and not _is_container_backend(backend)
+
+
 def _uses_container_paths(task_id: str = "default") -> bool:
-    from terminal_backends.hosted_scope import hosted_scope
-    if hosted_scope() is not None:
+    if _hosted_scope.hosted_scope() is not None:
         return True  # a hosted agent's paths name its sandbox: never anchored or dereferenced on this host
     # Another machine's paths (``device``) are never anchored or dereferenced here either.
-    return _bound_env_type(task_id) is not None or _is_container_backend(_terminal_env_type_for_task(task_id))
+    if _bound_env_type(task_id) is not None:
+        return True
+    env_type = _terminal_env_type_for_task(task_id)
+    return _is_container_backend(env_type) or _is_remote_backend(task_id, env_type)
 
 
 def container_backend_for_task(task_id: str = "default") -> str | None:
-    """The task's backend name when its file paths belong to a container, else None."""
+    """The task's backend name when its file paths belong to a container or remote backend, else None."""
     return _terminal_env_type_for_task(task_id) if _uses_container_paths(task_id) else None
 
 
@@ -296,6 +310,15 @@ def _ssh_remote_home(task_id: str) -> str | None:
     return home if isinstance(home, str) and posixpath.isabs(home) else None
 
 
+def _normalize_tilde_or_posix(text: str) -> PurePosixPath:
+    """Lexically normalize a POSIX path without following host symlinks; keep a leading ``~`` / ``~user``."""
+    if not text.startswith("~"):
+        return _normalize_without_host_deref(text)
+    head, _, tail = text.partition("/")
+    tail = posixpath.normpath(tail) if tail else "."
+    return PurePosixPath(head if tail == "." else f"{head}/{tail}")
+
+
 def _resolve_ssh_path(filepath: str, task_id: str) -> PurePosixPath:
     """Resolve *filepath* in the SSH target's namespace, never via the Hermes host
     (``Path.resolve()`` and ``get_subprocess_home()`` both name host directories).
@@ -310,16 +333,21 @@ def _resolve_ssh_path(filepath: str, task_id: str) -> PurePosixPath:
     if text == "~" or text.startswith("~/"):
         home = _ssh_remote_home(task_id)
         text = home + text[1:] if home else text
-    if not text.startswith("~"):
-        return _normalize_without_host_deref(text)
-    head, _, tail = text.partition("/")
-    tail = posixpath.normpath(tail) if tail else "."
-    return PurePosixPath(head if tail == "." else f"{head}/{tail}")
+    return _normalize_tilde_or_posix(text)
+
+
+def _resolve_remote_path(filepath: str, task_id: str) -> PurePosixPath:
+    """Resolve *filepath* in a remote plugin backend's namespace (``is_remote`` True, ``is_container``
+    False), never via the Hermes host. ``~`` stays literal and lexically normalized for the backend's shell."""
+    text = str(filepath or "").strip()
+    if not text.startswith("~") and not posixpath.isabs(text):
+        text = posixpath.join(str(_resolve_base_dir(task_id, container_paths=True)), text)
+    return _normalize_tilde_or_posix(text)
 
 
 def _ssh_path_escapes_home(resolved: str) -> bool:
-    """True for a still-``~``-relative SSH path that climbs above ``~``: its absolute
-    target is unknown until the remote home is, so no path guard can classify it."""
+    """True for a still-``~``-relative remote path (SSH or remote plugin backend) that climbs above
+    ``~``: its absolute target is unknown until the remote home is, so no path guard can classify it."""
     tail = resolved.partition("/")[2] if resolved.startswith("~") else ""
     return tail == ".." or tail.startswith("../")
 
@@ -330,7 +358,8 @@ def _resolve_base_dir(
     ``_authoritative_workspace_root``, else the process cwd as a last resort.
 
     SSH resolves in the remote namespace (callers passing *container_paths* have
-    already ruled SSH out).
+    already ruled SSH out). A remote plugin backend whose working directory is ``~``
+    gets a ``~``-relative base, which its own shell expands.
     """
     if container_paths is None:
         if _terminal_env_type_for_task(task_id) == "ssh":
@@ -350,7 +379,10 @@ def _resolve_base_dir(
     # cwd (removed worktree) falls back to home, like the terminal tool's _safe_getcwd.
     def _cwd() -> str:
         return process_cwd() or os.path.expanduser("~")
-    return _anchor(_host_text(root or _cwd(), container_paths, task_id), _cwd, container_paths)
+    text = _host_text(root or _cwd(), container_paths, task_id)
+    if container_paths and text.startswith("~"):
+        return _normalize_tilde_or_posix(text)
+    return _anchor(text, _cwd, container_paths)
 
 
 def _container_default_cwd(task_id: str = "default") -> str | None:
@@ -363,6 +395,8 @@ def _container_default_cwd(task_id: str = "default") -> str | None:
 
         cwd = _get_env_config().get("cwd")
         if cwd == "~":
+            if _is_remote_backend(task_id):
+                return "~"
             # A plugin backend's sandbox home is known once its environment connects: bring it up as the
             # call that follows would, and use the home THAT environment resolved. When it can't connect,
             # relative paths fall back to the process cwd below; the file operation itself then fails on
@@ -382,12 +416,15 @@ def _container_default_cwd(task_id: str = "default") -> str | None:
 def _resolve_path_for_task(filepath: str, task_id: str = "default") -> Path | PurePosixPath:
     """Resolve *filepath* against the task's absolute base directory
     (absolute inputs are returned resolved-but-unanchored)."""
-    if _terminal_env_type_for_task(task_id) == "ssh":
+    env_type = _terminal_env_type_for_task(task_id)
+    if env_type == "ssh":
         return _resolve_ssh_path(filepath, task_id)
     if (route := _device_route(task_id)) is not None:
         from tools.terminal_tool import tool_session_cwd  # health: allow PLC0415 -- lazy like every tools.* import here
         from tools.user_device.paths import device_path  # health: allow PLC0415 -- lazy like every tools.* import here
         return device_path(filepath, route.descriptor, tool_session_cwd(task_id))
+    if _is_remote_backend(task_id, env_type):
+        return _resolve_remote_path(filepath, task_id)
     container_paths = _uses_container_paths(task_id)
     return _anchor(_host_text(filepath, container_paths, task_id),
                    lambda: _resolve_base_dir(task_id, container_paths=container_paths), container_paths)
@@ -417,15 +454,16 @@ def _path_resolution_warning(filepath: str, resolved: Path | PurePosixPath, task
                 return None
             root = _resolve_ssh_path(".", task_id)
         else:
-            if Path(_expand_tilde(filepath, task_id)).is_absolute():
+            expanded = _expand_tilde(filepath, task_id)
+            if (_is_remote_backend(task_id) and expanded.startswith("~")) or Path(expanded).is_absolute():
                 return None
             workspace_root = _authoritative_workspace_root(task_id)
             if not workspace_root:
                 return None
             if _uses_container_paths(task_id):
-                root = _normalize_without_host_deref(Path(_expand_tilde(workspace_root, task_id)))
+                root = _normalize_tilde_or_posix(_expand_tilde(workspace_root, task_id))
             else:
-                root = Path(_expand_tilde(workspace_root)).resolve()
+                root = Path(_expand_tilde(workspace_root, task_id)).resolve()
         if resolved.is_relative_to(root):
             return None
         return (

@@ -176,26 +176,90 @@ function blankRank(cell: TableCell): number {
 
 const collator = new Intl.Collator(undefined, { numeric: false, sensitivity: 'base' })
 
+/** Exact value of a NUMBER cell as sign × 0.digits × 10^exponent, with `digits`
+ *  free of leading and trailing zeros. Floats round 2^53 + 1, overflow `2e309`
+ *  and underflow `1e-400`; this key never does, and it never expands the exponent. */
+interface DecimalKey {
+  digits: string
+  exponent: bigint
+  sign: -1 | 0 | 1
+}
+
+const DECIMAL_PARTS = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/
+
+function decimalKey(cell: string): DecimalKey {
+  const [, sign = '', whole = '', fraction = '', exponent = '0'] = DECIMAL_PARTS.exec(cell.trim()) ?? []
+  const mantissa = whole + fraction
+  let start = 0
+  let end = mantissa.length
+
+  // Index loops, not /^0+|0+$/: those regexes backtrack quadratically on long zero runs.
+  while (start < end && mantissa.charCodeAt(start) === 48) {
+    start++
+  }
+
+  while (end > start && mantissa.charCodeAt(end - 1) === 48) {
+    end--
+  }
+
+  if (start === end) {
+    return { digits: '', exponent: 0n, sign: 0 }
+  }
+
+  return {
+    digits: mantissa.slice(start, end),
+    exponent: BigInt(exponent) + BigInt(whole.length - start),
+    sign: sign === '-' ? -1 : 1
+  }
+}
+
+function compareDecimal(left: DecimalKey, right: DecimalKey): number {
+  if (left.sign !== right.sign || left.sign === 0) {
+    return left.sign - right.sign
+  }
+
+  // Same sign, both nonzero: a larger exponent wins outright, then digits compare
+  // as a 0.ddd fraction, where plain string order is numeric order.
+  const magnitude =
+    left.exponent !== right.exponent
+      ? left.exponent > right.exponent
+        ? 1
+        : -1
+      : left.digits === right.digits
+        ? 0
+        : left.digits > right.digits
+          ? 1
+          : -1
+
+  return magnitude * left.sign
+}
+
 /** A sorted copy; the table and its row ids are untouched (view-only reorder). */
 export function sortTableRows(table: TypedTable, sort: null | TableSort): TableRow[] {
   if (!sort) {
     return table.rows
   }
 
-  const kind = table.columns[sort.column]?.kind ?? 'text'
+  const numeric = table.columns[sort.column]?.kind === 'number'
   const sign = sort.direction === 'asc' ? 1 : -1
 
-  return [...table.rows].sort((a, b) => {
-    const left = a.cells[sort.column] ?? null
-    const right = b.cells[sort.column] ?? null
-    const blank = blankRank(left) - blankRank(right)
+  // Each cell is ranked and keyed once, so a comparison never re-parses its cells.
+  const entries = table.rows.map(row => {
+    const cell = row.cells[sort.column] ?? null
+    const rank = blankRank(cell)
 
-    if (blank !== 0 || blankRank(left) > 0) {
-      return blank || a.id - b.id
+    return { cell, key: numeric && rank === 0 ? decimalKey(cell as string) : null, rank, row }
+  })
+
+  entries.sort((a, b) => {
+    if (a.rank !== b.rank || a.rank > 0) {
+      return a.rank - b.rank || a.row.id - b.row.id
     }
 
-    const order = kind === 'number' ? Number(left) - Number(right) : collator.compare(left as string, right as string)
+    const order = a.key && b.key ? compareDecimal(a.key, b.key) : collator.compare(a.cell as string, b.cell as string)
 
-    return order * sign || a.id - b.id
+    return order * sign || a.row.id - b.row.id
   })
+
+  return entries.map(entry => entry.row)
 }

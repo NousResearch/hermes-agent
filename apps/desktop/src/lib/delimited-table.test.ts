@@ -36,6 +36,31 @@ describe('delimited table', () => {
     expect(ascending.map(row => row.id)).toEqual([2, 1, 3])
   })
 
+  it('orders numbers by exact decimal value where floats round, overflow or underflow', () => {
+    const cases = [
+      ['9007199254740993', '9007199254740992'],
+      ['2e309', '1e309'],
+      ['1e-400', '0'],
+      ['1.00000000000000001', '1'],
+      ['-1e-400', '-2e-400'],
+      ['-1e309', '-1e310']
+    ]
+
+    for (const [first, second] of cases) {
+      const table = buildTypedTable(parseDelimited(`v\n${first}\n${second}\n`))
+      expect(table.columns[0]?.kind).toBe('number')
+      expect(sortTableRows(table, { column: 0, direction: 'asc' }).map(row => row.cells[0])).toEqual([second, first])
+      expect(sortTableRows(table, { column: 0, direction: 'desc' }).map(row => row.cells[0])).toEqual([first, second])
+    }
+
+    // Equal values written differently keep file order both ways; huge exponents stay cheap.
+    const huge = `1e${'9'.repeat(200_000)}`
+    const table = buildTypedTable(parseDelimited(`v\n1.50\n${huge}\n-0\n15e-1\n0.0\n-.5e1\n`))
+    const asc = sortTableRows(table, { column: 0, direction: 'asc' }).map(row => row.id)
+    expect(asc).toEqual([6, 3, 5, 1, 4, 2])
+    expect(sortTableRows(table, { column: 0, direction: 'desc' }).map(row => row.id)).toEqual([2, 1, 4, 3, 5, 6])
+  })
+
   it('counts every record even when only a bounded slice is drawn', () => {
     const body = Array.from({ length: 1200 }, (_, index) => `${index},${index * 2}`).join('\n')
     const table = buildTypedTable(parseDelimited(`n,double\n${body}\n`))

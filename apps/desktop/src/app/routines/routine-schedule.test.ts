@@ -80,6 +80,15 @@ describe('When to run: the picker composes what the scheduler accepts', () => {
     })
     expect(pickForSchedule({ kind: 'interval', minutes: 90 }, '', NOW).custom).toBe('every 90m')
   })
+
+  it('saves Manual as no clock at all and reopens it as Manual, read back in words', () => {
+    const manual = pickForSchedule({ display: 'manual', kind: 'manual' }, 'manual', NOW)
+
+    expect(manual.frequency).toBe('manual')
+    expect(composeSchedule(manual)).toBe('manual')
+    expect(describePick(manual, words)).toBe('Only when you run it')
+    expect(describeSchedule({ display: 'manual', kind: 'manual' }, words, null)).toBe('Only when you run it')
+  })
 })
 
 describe('the plain-words read-back', () => {

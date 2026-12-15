@@ -59,6 +59,7 @@ def _clear_all() -> None:
             "error_counts",
             "breaker_opened_at",
             "errors_all_application",
+            "breaker_application_tool",
             "trust_levels",
             "tool_read_only_hints",
             "cost_policies",

@@ -117,7 +117,7 @@ test('a failure after the source was cleared unwinds both checkouts and keeps a 
   cleanups.unshift(main)
 
   await assert.rejects(handoffWork(wt, main, 'git'), (err: TransferError) => {
-    assert.equal(err.code, 'unwound')
+    assert.equal(err.code, 'unwound', err.message)
     assert.match(err.recoveryRef ?? '', /^refs\/hermes\/handoff\/feat\//)
 
     return true
@@ -127,6 +127,95 @@ test('a failure after the source was cleared unwinds both checkouts and keeps a 
   assert.equal(status(wt), before)
   assert.equal(branchOf(main), 'main')
   assert.equal(status(main), '')
+})
+
+test('a step that fails halfway is itself undone: the cleared source gets every edit back', async () => {
+  const { main, wt } = repoWithWorktree()
+  // Clearing the source resets tracked edits, then cannot delete this file.
+  fs.mkdirSync(path.join(wt, 'sub'))
+  fs.writeFileSync(path.join(wt, 'sub', 'u.txt'), 'stuck\n')
+  const before = status(wt)
+  fs.chmodSync(path.join(wt, 'sub'), 0o555)
+
+  try {
+    await assert.rejects(handoffWork(wt, main, 'git'), (err: TransferError) => err.code === 'unwound')
+  } finally {
+    fs.chmodSync(path.join(wt, 'sub'), 0o755)
+  }
+
+  assert.equal(branchOf(wt), 'feat')
+  assert.equal(status(wt), before)
+  assert.equal(read(wt, 'a.txt'), 'one\nstaged\n')
+  assert.equal(read(wt, 'b.txt'), 'two\nunstaged\n')
+  assert.equal(read(wt, 'new.txt'), 'untracked\n')
+  assert.equal(branchOf(main), 'main')
+  assert.equal(status(main), '')
+})
+
+test('two windows moving the same work at once: one moves it, the other is refused, nothing is lost', async () => {
+  const { main, wt } = repoWithWorktree()
+  const before = status(wt)
+
+  const results = await Promise.allSettled([handoffWork(wt, main, 'git'), handoffWork(wt, main, 'git')])
+  const codes = results.map(r => (r.status === 'fulfilled' ? 'ok' : (r.reason as TransferError).code)).sort()
+
+  assert.deepEqual(codes, ['blocked', 'ok'])
+  assert.equal(branchOf(main), 'feat')
+  assert.equal(status(main), before)
+  assert.equal(read(main, 'b.txt'), 'two\nunstaged\n')
+  assert.equal(status(wt), '')
+})
+
+test('an ignored destination file the branch would replace refuses the move and is kept', async () => {
+  const { main, wt } = repoWithWorktree()
+  // `feat` tracks a file the main checkout keeps as an ignored local file.
+  fs.writeFileSync(path.join(wt, '.env'), 'FROM_FEAT=1\n')
+  sh(wt, 'add', '-f', '.env')
+  sh(wt, 'commit', '-qm', 'track env')
+  fs.writeFileSync(path.join(main, '.env'), 'MINE=1\n')
+  const wtBefore = status(wt)
+
+  const preview = await previewHandoff(wt, main, 'git')
+  assert.deepEqual(preview.blockers, [{ code: 'destination-dirty', overlapping: [], paths: ['.env'] }])
+  await assert.rejects(handoffWork(wt, main, 'git'), (err: TransferError) => err.code === 'blocked')
+  assert.equal(read(main, '.env'), 'MINE=1\n')
+  assert.equal(branchOf(main), 'main')
+  assert.equal(status(wt), wtBefore)
+})
+
+test('moving work back returns the main checkout to the branch it had, read from any subfolder', async () => {
+  const { main, wt } = repoWithWorktree()
+  sh(main, 'switch', '-q', '-c', 'release/2.1')
+  const before = status(wt)
+
+  await handoffWork(wt, main, 'git')
+  assert.equal(branchOf(main), 'feat')
+
+  // From a main-checkout subfolder Git reports the common dir relative to it.
+  const deep = path.join(main, 'deep', 'er')
+  fs.mkdirSync(deep, { recursive: true })
+  const targets = await handoffTargets(deep, 'git')
+  assert.equal(targets?.isMain, true)
+  assert.deepEqual(targets?.back, { branch: 'feat', path: wt })
+
+  await handoffWork(main, wt, 'git')
+  assert.equal(branchOf(wt), 'feat')
+  assert.equal(status(wt), before)
+  assert.equal(branchOf(main), 'release/2.1')
+})
+
+test('seed filenames are literal: a wildcard-looking name copies only itself', async () => {
+  const { main } = repoWithWorktree()
+  fs.writeFileSync(path.join(main, 'a*.txt'), 'star\n')
+  fs.writeFileSync(path.join(main, 'abc.txt'), 'abc\n')
+  sh(main, 'add', '.')
+  sh(main, 'commit', '-qm', 'glob names')
+  fs.writeFileSync(path.join(main, 'a*.txt'), 'star\nchosen\n')
+  fs.writeFileSync(path.join(main, 'abc.txt'), 'abc\nnot chosen\n')
+
+  const lane = await addWorktree(main, { branch: 'glob', name: 'glob', seedPaths: ['a*.txt'] }, 'git', 0)
+  assert.equal(read(lane.path, 'a*.txt'), 'star\nchosen\n')
+  assert.equal(read(lane.path, 'abc.txt'), 'abc\n')
 })
 
 test('a new worktree is seeded from chosen edits; the source stays dirty and ignored files stay out', async () => {

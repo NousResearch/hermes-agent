@@ -4,11 +4,16 @@
 // tree written through a TEMPORARY index, so the source index and files are
 // never touched while the snapshot is taken.
 //
-// A hand-off is a ladder of steps, each with its undo. Any failure unwinds the
-// completed steps in reverse, and the snapshot is first saved under
+// A hand-off is a ladder of steps, each with an undo that is safe from any
+// partial state of its own step. Any failure unwinds the started steps
+// (the failed one included) in reverse, and the snapshot is first saved under
 // `refs/hermes/handoff/<branch>/<stamp>` so the work survives even an unwind
-// that itself fails. Ignored files (build output, `.env`) never move.
+// that itself fails. Ignored files (build output, `.env`) never move, and a
+// branch switch that would replace one is refused or avoided. Hand-offs in
+// one repository run one at a time (Desktop is a single process, so an
+// in-process queue covers every window).
 
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -133,14 +138,24 @@ async function checkoutFacts(gitBin: string, cwd: string): Promise<Facts> {
 
   const head = (await git(gitBin, ['rev-parse', '--verify', '--quiet', 'HEAD'], root).catch(() => '')).trim()
   const branch = (await git(gitBin, ['symbolic-ref', '--quiet', '--short', 'HEAD'], root).catch(() => '')).trim()
+  // A relative `--git-common-dir` is relative to where git ran (`cwd`), not the root.
+  const common = realpathOr(path.resolve(cwd, commonDir))
 
   return {
     branch: branch || null,
-    commonDir: path.resolve(root, commonDir),
+    commonDir: common,
     gitDir,
     head,
-    isMain: path.resolve(gitDir) === path.resolve(root, commonDir),
+    isMain: realpathOr(gitDir) === common,
     root
+  }
+}
+
+function realpathOr(file: string): string {
+  try {
+    return fs.realpathSync(file)
+  } catch {
+    return path.resolve(file)
   }
 }
 
@@ -154,6 +169,71 @@ async function untrackedFiles(gitBin: string, root: string): Promise<string[]> {
   const out = await git(gitBin, ['ls-files', '-z', '--others', '--exclude-standard'], root)
 
   return nulList(out).filter(entry => !entry.endsWith('/'))
+}
+
+function existsNoFollow(file: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(file)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Local files under `root` that switching from `fromCommit` to `toCommit`
+ * would silently replace: Git treats ignored files as expendable on a
+ * checkout. A path the switch adds that already exists on disk, or whose
+ * parent exists as a non-folder Git does not track, is a collision.
+ * `skip` names files that are removed before the switch.
+ */
+async function ignoredCollisions(
+  gitBin: string,
+  root: string,
+  fromCommit: string,
+  toCommit: string,
+  skip: Set<string> = new Set()
+): Promise<string[]> {
+  if (fromCommit === toCommit) {
+    return []
+  }
+
+  const added: string[] = []
+  const removed = new Set<string>()
+
+  if (fromCommit) {
+    const entries = nulList(
+      await git(gitBin, ['diff', '--name-status', '-z', '--no-renames', fromCommit, toCommit, '--'], root)
+    )
+
+    for (let i = 0; i + 1 < entries.length; i += 2) {
+      if (entries[i] === 'A') {
+        added.push(entries[i + 1])
+      } else if (entries[i] === 'D') {
+        removed.add(entries[i + 1])
+      }
+    }
+  } else {
+    added.push(...nulList(await git(gitBin, ['ls-tree', '-r', '-z', '--name-only', toCommit], root)))
+  }
+
+  return added.filter(file => {
+    if (skip.has(file)) {
+      return false
+    }
+
+    if (existsNoFollow(path.join(root, file))) {
+      return true
+    }
+
+    const parts = file.split('/')
+
+    return parts.slice(0, -1).some((_part, i) => {
+      const parent = parts.slice(0, i + 1).join('/')
+      const stat = existsNoFollow(path.join(root, parent))
+
+      return Boolean(stat && !stat.isDirectory() && !removed.has(parent))
+    })
+  })
 }
 
 const STATUS_BY_CODE: Record<string, TransferChange['status']> = { A: 'added', D: 'deleted' }
@@ -219,9 +299,12 @@ async function inspect(gitBin: string, fromPath: string, toPath: string) {
 
   // The destination must be clean: its own work would otherwise ride along on
   // a later move back. Overlapping paths are named so the copy can say which.
-  if (destChanges.length) {
+  // So must its ignored files the incoming branch would replace on checkout.
+  const replaced = from.head ? await ignoredCollisions(gitBin, to.root, to.head, from.head) : []
+
+  if (destChanges.length || replaced.length) {
     const moving = new Set(changes.map(change => change.path))
-    const paths = destChanges.map(change => change.path)
+    const paths = [...new Set([...destChanges.map(change => change.path), ...replaced])]
     blockers.push({ code: 'destination-dirty', overlapping: paths.filter(p => moving.has(p)), paths })
   }
 
@@ -249,18 +332,29 @@ async function writePathspecFile(file: string, paths: string[]): Promise<void> {
   await fs.promises.writeFile(file, paths.map(p => `${p}\0`).join(''))
 }
 
+// Unique per call: concurrent operations never share a temporary file.
+const tempName = (gitDir: string, kind: string) =>
+  path.join(gitDir, `hermes-transfer-${process.pid}-${randomBytes(6).toString('hex')}.${kind}`)
+
+interface Snapshot {
+  /** Tracked files as on disk (staged state not kept). */
+  tracked: string
+  /** `tracked` plus untracked files. */
+  tree: string
+}
+
 /**
  * A tree of the checkout's files, written through a temporary index so the
  * real index and files stay untouched. `paths` undefined = every tracked
  * change plus untracked files, starting from the real index (staged-only new
- * files included); otherwise only `paths`, starting from HEAD. `git add`
- * refuses ignored paths, so an ignored file can never enter a snapshot.
+ * files included); otherwise only `paths`, starting from HEAD. Paths are
+ * literal (`a*.txt` never matches `abc.txt`). `git add` refuses ignored
+ * paths, so an ignored file can never enter a snapshot.
  */
-async function snapshotTree(gitBin: string, facts: Facts, paths?: string[]): Promise<string> {
-  const stamp = `${process.pid}-${Date.now().toString(36)}`
-  const index = path.join(facts.gitDir, `hermes-transfer-${stamp}.index`)
-  const spec = path.join(facts.gitDir, `hermes-transfer-${stamp}.paths`)
-  const env = { ...process.env, GIT_INDEX_FILE: index }
+async function snapshotTree(gitBin: string, facts: Facts, paths?: string[]): Promise<Snapshot> {
+  const index = tempName(facts.gitDir, 'index')
+  const spec = tempName(facts.gitDir, 'paths')
+  const env = { ...process.env, GIT_INDEX_FILE: index, GIT_LITERAL_PATHSPECS: '1' }
 
   try {
     const realIndex = path.join(facts.gitDir, 'index')
@@ -277,20 +371,27 @@ async function snapshotTree(gitBin: string, facts: Facts, paths?: string[]): Pro
       await git(gitBin, ['add', '-u'], facts.root, env)
     }
 
-    if (add.length) {
-      await writePathspecFile(spec, add)
-      await git(gitBin, ['add', '-A', `--pathspec-from-file=${spec}`, '--pathspec-file-nul'], facts.root, env)
+    const tracked = (await git(gitBin, ['write-tree'], facts.root, env)).trim()
+
+    if (!add.length) {
+      return { tracked, tree: tracked }
     }
 
-    return (await git(gitBin, ['write-tree'], facts.root, env)).trim()
+    await writePathspecFile(spec, add)
+    await git(gitBin, ['add', '-A', `--pathspec-from-file=${spec}`, '--pathspec-file-nul'], facts.root, env)
+
+    return {
+      tracked,
+      tree: (await git(gitBin, ['write-tree'], facts.root, env)).trim()
+    }
   } finally {
     await fs.promises.rm(index, { force: true })
     await fs.promises.rm(spec, { force: true })
   }
 }
 
-async function writePatch(gitBin: string, facts: Facts, from: string, to: string, name: string): Promise<string> {
-  const file = path.join(facts.gitDir, `hermes-transfer-${name}.patch`)
+async function writePatch(gitBin: string, facts: Facts, from: string, to: string): Promise<string> {
+  const file = tempName(facts.gitDir, 'patch')
   await git(gitBin, ['diff', ...PATCH_FLAGS, ...PREFIXES, `--output=${file}`, from, to, '--'], facts.root)
 
   return file
@@ -321,7 +422,8 @@ async function saveRecord(gitBin: string, facts: Facts, tree: string, indexTree:
   ).trim()
 
   const ref = `${HANDOFF_REF_ROOT}/${refSlug(record.branch, facts.head)}/${Date.now().toString(36)}`
-  await git(gitBin, ['update-ref', ref, commit], facts.root)
+  // Create-only: never overwrite another hand-off's recovery ref.
+  await git(gitBin, ['update-ref', ref, commit, ''], facts.root)
 
   return ref
 }
@@ -352,6 +454,7 @@ async function latestRecord(gitBin: string, cwd: string, branch: string): Promis
 interface Step {
   name: string
   run: () => Promise<unknown>
+  /** Must be safe after a partial or a not-yet-started `run`. */
   undo: () => Promise<unknown>
 }
 
@@ -371,10 +474,14 @@ async function branchIsFree(gitBin: string, cwd: string, branch: string): Promis
 
 // Where the source goes once its branch leaves: a linked worktree detaches;
 // the main checkout returns to the branch it had before the work arrived
-// (recorded on the way in), else to its default branch, else detaches.
-async function releaseTarget(gitBin: string, from: Facts): Promise<string[]> {
+// (recorded on the way in), else to its default branch, else detaches. A
+// branch whose checkout would replace ignored files is skipped. Resolved
+// before this hand-off writes its own record, which would shadow that one.
+async function releaseTarget(gitBin: string, from: Facts, leaving: Set<string>): Promise<string[]> {
+  const detach = ['switch', '--detach', from.head]
+
   if (!from.isMain || !from.branch) {
-    return ['switch', '--detach', from.head]
+    return detach
   }
 
   const record = await latestRecord(gitBin, from.root, from.branch)
@@ -385,15 +492,27 @@ async function releaseTarget(gitBin: string, from: Facts): Promise<string[]> {
     .replace(/^origin\//, '')
 
   for (const candidate of [record?.destPrevious, remoteDefault, 'main', 'master']) {
-    if (candidate && candidate !== from.branch && (await branchIsFree(gitBin, from.root, candidate))) {
+    if (!candidate || candidate === from.branch || !(await branchIsFree(gitBin, from.root, candidate))) {
+      continue
+    }
+
+    const head = (await git(gitBin, ['rev-parse', '--verify', `refs/heads/${candidate}^{commit}`], from.root)).trim()
+
+    if (!(await ignoredCollisions(gitBin, from.root, from.head, head, leaving)).length) {
       return ['switch', candidate]
     }
   }
 
-  return ['switch', '--detach', from.head]
+  return detach
 }
 
 const takeArgs = (facts: CheckoutSide) => (facts.branch ? ['switch', facts.branch] : ['switch', '--detach', facts.head])
+
+// Put a checkout back on `facts`' branch, discarding tracked changes. Only
+// run on a checkout this hand-off cleared (source) or proved clean
+// (destination), so every change it drops is this hand-off's own debris.
+const retake = (gitBin: string, root: string, facts: CheckoutSide) =>
+  git(gitBin, [...takeArgs(facts), '--discard-changes'], root)
 
 async function applyPatches(gitBin: string, root: string, indexPatch: string, restPatch: string) {
   if (!patchIsEmpty(indexPatch)) {
@@ -405,48 +524,87 @@ async function applyPatches(gitBin: string, root: string, indexPatch: string, re
   }
 }
 
-function handoffSteps(gitBin: string, from: Facts, to: Facts, patches: [string, string], moved: TransferChange[]) {
-  const untracked = moved.filter(change => change.status === 'untracked').map(change => change.path)
-  const added = moved.filter(change => change.status !== 'deleted').map(change => change.path)
-  const restoreDest = takeArgs(to)
-  let release: string[] = []
+/**
+ * Put the source's work back exactly as snapshotted, from any partial clear:
+ * tracked files to the snapshot, the index to its staged state, and each
+ * untracked file that is gone rewritten. A file still present was never
+ * removed, so it is left alone (rewriting it can fail where removing did).
+ */
+async function restoreSource(gitBin: string, from: Facts, snap: Snapshot, indexTree: string, untracked: string[]) {
+  await git(gitBin, ['read-tree', '--reset', '-u', snap.tracked], from.root)
+  await git(gitBin, ['read-tree', indexTree], from.root)
+  const missing = untracked.filter(file => !existsNoFollow(path.join(from.root, file)))
 
-  const steps: Step[] = [
+  if (!missing.length) {
+    return
+  }
+
+  const index = tempName(from.gitDir, 'index')
+  const env = { ...process.env, GIT_INDEX_FILE: index }
+
+  try {
+    await git(gitBin, ['read-tree', snap.tree], from.root, env)
+
+    for (let i = 0; i < missing.length; i += 200) {
+      await git(gitBin, ['checkout-index', '--', ...missing.slice(i, i + 200)], from.root, env)
+    }
+  } finally {
+    await fs.promises.rm(index, { force: true })
+  }
+}
+
+interface Plan {
+  from: Facts
+  indexTree: string
+  moved: TransferChange[]
+  patches: [string, string]
+  release: string[]
+  snap: Snapshot
+  to: Facts
+}
+
+function handoffSteps(gitBin: string, { from, indexTree, moved, patches, release, snap, to }: Plan): Step[] {
+  const untracked = moved.filter(change => change.status === 'untracked').map(change => change.path)
+  let created: string[] = []
+
+  return [
     {
       name: 'clear-source',
       run: async () => {
         await git(gitBin, ['reset', '--hard', '-q', 'HEAD'], from.root)
         await removeFiles(from.root, untracked)
       },
-      undo: () => applyPatches(gitBin, from.root, ...patches)
+      undo: () => restoreSource(gitBin, from, snap, indexTree, untracked)
     },
     {
       name: 'release-source',
-      run: async () => git(gitBin, (release = await releaseTarget(gitBin, from)), from.root),
-      undo: () => git(gitBin, takeArgs(from), from.root)
+      run: () => git(gitBin, release, from.root),
+      undo: () => retake(gitBin, from.root, from)
     },
     {
       name: 'take-destination',
       run: () => git(gitBin, takeArgs(from), to.root),
-      undo: () => git(gitBin, restoreDest, to.root)
+      undo: () => retake(gitBin, to.root, to)
     },
     {
       name: 'apply-destination',
-      run: () => applyPatches(gitBin, to.root, ...patches),
-      undo: async () => {
-        await git(gitBin, ['reset', '--hard', '-q', 'HEAD'], to.root)
-        await removeFiles(to.root, added)
-      }
+      run: async () => {
+        // Only files this step creates are removed on undo; the rest are tracked.
+        created = moved
+          .filter(change => change.status !== 'deleted' && !existsNoFollow(path.join(to.root, change.path)))
+          .map(change => change.path)
+        await applyPatches(gitBin, to.root, ...patches)
+      },
+      // Tracked edits are dropped by the take-destination undo that follows.
+      undo: () => removeFiles(to.root, created)
     }
   ]
-
-  return { release: () => release, steps }
 }
 
-async function unwind(done: Step[]): Promise<string[]> {
+async function unwind(started: Step[]): Promise<string[]> {
   const failures: string[] = []
 
-  for (const step of [...done].reverse()) {
+  for (const step of [...started].reverse()) {
     try {
       await step.undo()
     } catch (err) {
@@ -458,15 +616,17 @@ async function unwind(done: Step[]): Promise<string[]> {
 }
 
 async function runLadder(steps: Step[], recoveryRef: string): Promise<void> {
-  const done: Step[] = []
+  const started: Step[] = []
 
   for (const step of steps) {
+    // A step that fails may already have written: it is undone too.
+    started.push(step)
+
     try {
       await step.run()
-      done.push(step)
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err)
-      const failures = await unwind(done)
+      const failures = await unwind(started)
 
       if (failures.length) {
         throw new TransferError('unwind-failed', `${reason}\n${failures.join('\n')}`, { recoveryRef })
@@ -477,17 +637,44 @@ async function runLadder(steps: Step[], recoveryRef: string): Promise<void> {
   }
 }
 
+// One hand-off per repository at a time, across every window.
+const repoQueues = new Map<string, Promise<unknown>>()
+
+async function exclusive<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = repoQueues.get(key) ?? Promise.resolve()
+  const run = previous.catch(() => undefined).then(task)
+  const tail = run.catch(() => undefined)
+  repoQueues.set(key, tail)
+
+  try {
+    return await run
+  } finally {
+    if (repoQueues.get(key) === tail) {
+      repoQueues.delete(key)
+    }
+  }
+}
+
 /**
  * Move `fromPath`'s branch and uncommitted work (staged state kept) to
  * `toPath`. Refuses on any preview blocker; otherwise saves a recovery ref,
  * then clears the source, frees its branch, checks it out at the destination
- * and re-applies the work there. Any failure unwinds every completed step.
+ * and re-applies the work there. Any failure unwinds every started step.
  */
 export async function handoffWork(fromPath: string, toPath: string, gitBin: null | string): Promise<HandoffResult> {
   if (!gitBin) {
     throw new Error('git is not available')
   }
 
+  const source = resolveRequestedPathForIpc(fromPath, {
+    purpose: 'Hand-off source'
+  })
+  const { commonDir } = await checkoutFacts(gitBin, source)
+
+  return exclusive(commonDir, () => handoffLocked(gitBin, fromPath, toPath))
+}
+
+async function handoffLocked(gitBin: string, fromPath: string, toPath: string): Promise<HandoffResult> {
   const { blockers, changes, from, to, ahead } = await inspect(gitBin, fromPath, toPath)
 
   if (blockers.length) {
@@ -496,12 +683,15 @@ export async function handoffWork(fromPath: string, toPath: string, gitBin: null
     })
   }
 
-  const [indexTree, tree] = await Promise.all([
+  const leaving = new Set(changes.filter(change => change.status === 'untracked').map(change => change.path))
+  const release = await releaseTarget(gitBin, from, leaving)
+
+  const [indexTree, snap] = await Promise.all([
     git(gitBin, ['write-tree'], from.root).then(out => out.trim()),
     snapshotTree(gitBin, from)
   ])
 
-  const recoveryRef = await saveRecord(gitBin, from, tree, indexTree, {
+  const recoveryRef = await saveRecord(gitBin, from, snap.tree, indexTree, {
     branch: from.branch,
     destPrevious: to.branch,
     from: from.root,
@@ -509,17 +699,33 @@ export async function handoffWork(fromPath: string, toPath: string, gitBin: null
   })
 
   const patches: [string, string] = [
-    await writePatch(gitBin, from, from.head, indexTree, 'index'),
-    await writePatch(gitBin, from, indexTree, tree, 'rest')
+    await writePatch(gitBin, from, from.head, indexTree),
+    await writePatch(gitBin, from, indexTree, snap.tree)
   ]
 
   try {
-    await runLadder(handoffSteps(gitBin, from, to, patches, changes).steps, recoveryRef)
+    await runLadder(
+      handoffSteps(gitBin, {
+        from,
+        indexTree,
+        moved: changes,
+        patches,
+        release,
+        snap,
+        to
+      }),
+      recoveryRef
+    )
   } finally {
     await Promise.all(patches.map(file => fs.promises.rm(file, { force: true })))
   }
 
-  return { branch: from.branch, moved: changes.length, recoveryRef, to: to.root }
+  return {
+    branch: from.branch,
+    moved: changes.length,
+    recoveryRef,
+    to: to.root
+  }
 }
 
 /**
@@ -585,9 +791,9 @@ export async function seedCandidates(repoPath: string, gitBin: null | string): P
  */
 export async function seedWorktree(gitBin: string, sourcePath: string, dir: string, paths: string[]) {
   const facts = await checkoutFacts(gitBin, sourcePath)
-  const tree = await snapshotTree(gitBin, facts, paths)
+  const { tree } = await snapshotTree(gitBin, facts, paths)
   const target = await checkoutFacts(gitBin, dir)
-  const patch = await writePatch(gitBin, target, facts.head, tree, 'seed')
+  const patch = await writePatch(gitBin, target, facts.head, tree)
 
   try {
     if (patchIsEmpty(patch)) {

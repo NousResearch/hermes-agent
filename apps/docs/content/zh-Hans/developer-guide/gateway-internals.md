@@ -173,10 +173,12 @@ gateway/platforms/                  # 核心 base 与 HTTP 入站适配器
 └── api_server.py        # REST API 服务器适配器
 ```
 
-适配器实现统一接口：
-- `connect()` / `disconnect()` — 生命周期管理
-- `send_message()` — 出站消息投递
-- `on_message()` — 入站消息规范化 → `MessageEvent`
+适配器实现 `BasePlatformAdapter` 的四个抽象方法：
+- `connect(*, is_reconnect=False)` / `disconnect()` — 生命周期管理（重连监视器重新建立断开的适配器时传入 `is_reconnect=True`）
+- `send(chat_id, content, reply_to=None, metadata=None)` — 出站消息投递
+- `get_chat_info(chat_id)` — 聊天或频道元数据
+
+入站事件走单独的路径：`GatewayRunner` 通过 `set_message_handler()` 安装回调，各适配器的平台监听器将事件规范化为 `MessageEvent`，再通过基类的 `handle_message()` 转发。
 
 ### Token 锁
 

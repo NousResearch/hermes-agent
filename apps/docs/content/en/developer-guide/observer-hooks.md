@@ -126,13 +126,14 @@ events:
 | `failure_class` | The error classifier's reason, a closed set (`rate_limit`, `billing`, `auth_permanent`, `server_error`, `overloaded`, `timeout`, `context_overflow`, ...) | `null` |
 | `failure_retryable` | The classifier's own retry verdict (`true`/`false`) | `null` |
 | `failure_resets_at` | Unix epoch seconds when the provider named a limit reset, else `null` | `null` |
-| `failure_attempts` | Attempts made on the route that failed last (a fallback switch starts a new count) | `null` |
+| `failure_attempts` | Failed requests sent on the route that failed last this turn, including retries after a repair, a client rebuild or an auto-recovery wait; a fallback switch starts a new count. Reconnects inside one request (a dropped stream reopened, a non-streaming re-issue after a 5xx) count as that one request | `null` |
 
 A turn that recovers after retries (two 429s, then an answer) has all four
 `null`. A turn interrupted while waiting between retries reports
 `interrupted: true` and no failure class. A turn that failed for a local reason
 (process shutdown, persistence) also leaves them `null`; read
-`turn_exit_reason` there. Provider response text is never included.
+`turn_exit_reason` there. The four failure fields never carry provider response
+text.
 
 An exit before `pre_llm_call`, or a persistence-disabled internal fork, does not
 produce a synthetic turn-end event. Process termination cannot guarantee delivery.

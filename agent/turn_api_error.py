@@ -51,6 +51,20 @@ class ApiErrorVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def count_failed_route_attempt(agent: Any, turn_id: Any) -> int:
+    """Count one failed logical request on the current route this turn and return the total.
+
+    Independent of the retry budget, which repairs, transport rebuilds and auto-recovery cycles
+    reset; only a route change (a new ``route_visit``) or a new turn restarts it. A logical request
+    is one the retry loop issued: transport-internal replays inside it (stream reconnects, the
+    non-streaming re-issue after a 5xx) are part of that one request and are not counted again."""
+    key = (turn_id, route_visit(agent))
+    prior = getattr(agent, "_route_failed_attempts", None)
+    count = prior[1] + 1 if isinstance(prior, tuple) and prior[0] == key else 1
+    agent._route_failed_attempts = (key, count)
+    return count
+
+
 def handle_api_error(
     agent: Any, *, api_error: Any, _retry: Any, thinking_spinner: Any, messages: Any,
     api_messages: Any, api_kwargs: Any, system_message: Any, active_system_prompt: Any,
@@ -63,8 +77,12 @@ def handle_api_error(
     the retry loop with ``restart_with_rebuilt_messages`` armed (``"break"``) so the pre-API
     preflight re-runs against the fallback's context window (#84733)."""
     _provider_overflow_recovery_pending = False
+    route_attempts = count_failed_route_attempt(agent, turn_id)
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ApiErrorVerdict:
+        if action == "return" and isinstance(result, dict) and result.get("failed"):
+            # Every terminal exit, classified early returns included (on_session_end).
+            result = result | {"failure_attempts": route_attempts}
         return ApiErrorVerdict(
             action=action, thinking_spinner=thinking_spinner, messages=messages,
             active_system_prompt=active_system_prompt, conversation_history=conversation_history,
@@ -403,7 +421,7 @@ def settle_unrecovered_error(
             api_messages=api_messages, messages=messages, conversation_history=conversation_history,
             api_call_count=api_call_count, approx_tokens=approx_tokens, provider=_provider,
             base_url=_base, model=_model, delivered=_delivered, current_turn_user_idx=current_turn_user_idx,
-        ) | {"failure_attempts": retry_count})
+        ))
 
     # An attended session on the free model does not sit through a long cooldown: end the attempt
     # cycle now (fallback, else the reset time and the ways forward); the copy counts attempts made.

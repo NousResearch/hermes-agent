@@ -11,13 +11,16 @@ import json
 import threading
 from unittest.mock import patch
 
+import pytest
+
 from hermes_cli import lifecycle
+from tests.fakes.fake_llm_provider import Error
 
 _FAILURE_KEYS = {"failure_class", "failure_retryable", "failure_resets_at", "failure_attempts"}
 _PROVIDER_TEXT = "slow down: provider-body-marker-7f3a"
 
 
-def _run(tmp_path, monkeypatch, script, *, max_retries, backoff=0.0, interrupt_after=None):
+def _run(tmp_path, monkeypatch, script, *, max_retries, backoff=0.0, interrupt_after=None, recovery_cycles=0):
     from run_agent import AIAgent
     from tests.fakes.fake_llm_provider import FakeLLMServer, write_hermes_home
 
@@ -31,7 +34,8 @@ def _run(tmp_path, monkeypatch, script, *, max_retries, backoff=0.0, interrupt_a
     with FakeLLMServer(script) as srv:
         home = write_hermes_home(tmp_path / ".hermes", srv.base_url)
         config = home / "config.yaml"
-        config.write_text(config.read_text().replace("api_max_retries: 1", f"api_max_retries: {max_retries}"))
+        config.write_text(config.read_text().replace("api_max_retries: 1", (
+            f"api_max_retries: {max_retries}\n  auto_recovery_cycles: {recovery_cycles}")))
         monkeypatch.setenv("HERMES_HOME", str(home))
         agent = AIAgent(model="fake-model", provider="custom", base_url=srv.base_url, api_key="fake-key",
                         quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"])
@@ -45,6 +49,7 @@ def _run(tmp_path, monkeypatch, script, *, max_retries, backoff=0.0, interrupt_a
             patch("agent.retry_utils.jittered_backoff", return_value=backoff),
             patch("agent.retry_utils.adaptive_rate_limit_backoff", return_value=(backoff, None)),
             patch("agent.retry_utils.RETRY_AFTER_CAP_S", backoff),  # Retry-After is read, not waited out
+            patch("agent.turn_recovery_autorecover.ladder_wait_seconds", return_value=backoff),
         ):
             result = agent.run_conversation("hello")
     ends = [kwargs for name, kwargs in events if name == "on_session_end"]
@@ -74,6 +79,20 @@ def test_exhausted_rate_limit_is_one_classified_event_without_provider_text(tmp_
     assert end["failure_attempts"] == 2
     assert isinstance(end["failure_resets_at"], (int, float)) and end["failure_resets_at"] > 0
     assert _PROVIDER_TEXT not in json.dumps(end, default=str)
+
+
+@pytest.mark.parametrize("script, cycles, attempts, failure_class", [
+    # Two retries, one auto-recovery cycle (which resets the retry budget), two more retries.
+    ([Error(503, _PROVIDER_TEXT)] * 8, 1, 4, "overloaded"),
+    # The reasoning repair retries once without the disable, then the route refuses again.
+    ([Error(400, "Reasoning is mandatory for this endpoint and cannot be disabled.")] * 4, 0, 2,
+     "reasoning_mandatory"),
+])
+def test_failure_attempts_counts_every_failed_request_on_the_route(
+        tmp_path, monkeypatch, script, cycles, attempts, failure_class):
+    result, ends = _run(tmp_path, monkeypatch, script, max_retries=2, recovery_cycles=cycles)
+    assert result["failed"] and len(ends) == 1, ends
+    assert (ends[0]["failure_class"], ends[0]["failure_attempts"]) == (failure_class, attempts)
 
 
 def test_interrupt_during_retry_delay_reports_interruption_not_failure(tmp_path, monkeypatch):

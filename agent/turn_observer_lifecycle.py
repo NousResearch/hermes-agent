@@ -26,9 +26,10 @@ _PROVIDER_FAILURE_CLASSES = frozenset(reason.value for reason in FailoverReason)
 
 def turn_failure_fields(result: dict | None, *, interrupted: bool) -> dict[str, Any]:
     """``on_session_end`` failure fields: the classifier's closed reason, its retry verdict, the
-    known limit reset (epoch) and the attempts made on the last route, for a turn that failed on a
-    provider error. All ``None`` otherwise (success, interruption, a local failure). Only the
-    classifier's verdict is read, never the provider's response text."""
+    known limit reset (epoch) and the failed requests on the last route, for a turn that failed on a
+    provider error. All ``None`` otherwise (success, interruption, a local failure). These four
+    fields hold only the classifier's closed reason, a bool and numbers, never provider response
+    text; the other ``on_session_end`` fields are unchanged by them."""
     result = result or {}
     failure_class = result.get("failure_reason")
     if interrupted or not result.get("failed") or failure_class not in _PROVIDER_FAILURE_CLASSES:

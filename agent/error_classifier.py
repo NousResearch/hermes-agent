@@ -43,6 +43,7 @@ class FailoverReason(enum.Enum):
     upstream_rate_limit = "upstream_rate_limit"  # Aggregator's upstream model 429 — fallback model, key is healthy
     upstream_blocked = "upstream_blocked"  # 403 from a WAF/CDN/proxy in front of the provider — key is healthy, fallback
     region_blocked = "region_blocked"  # 403 by the provider's region/territory policy — key is healthy, another provider can serve it
+    provider_unavailable = "provider_unavailable"  # 409 the provider marked non-retryable (x-should-retry: false) — request is valid, another provider can serve it
     overloaded = "overloaded"            # 503/529 — provider overloaded, backoff
     server_error = "server_error"        # 500/502 — internal server error, retry
     timeout = "timeout"                  # Connection/read timeout — rebuild client + retry
@@ -632,6 +633,9 @@ _V_GUARDRAIL_BLOCKED = _v(_R.guardrail_blocked, **_ABORT_FALLBACK)
 # Another account in the same pool may hold the entitlement; the credential itself is healthy.
 _V_MODEL_ENTITLEMENT = _v(_R.model_entitlement, retryable=False, **_ROTATE_FALLBACK)
 _V_FORMAT_ERROR = _v(_R.format_error, **_ABORT_FALLBACK)
+# A valid request the provider cannot serve right now (e.g. a local server whose GPU is held by
+# another process): not the request's fault, so fall back; the provider's own message names the next step.
+_V_PROVIDER_UNAVAILABLE = _v(_R.provider_unavailable, **_ABORT_FALLBACK)
 # A different provider (direct instead of the aggregator; another host's TLS chain) can fix these.
 _V_POLICY_BLOCKED = _v(_R.provider_policy_blocked, **_ABORT_FALLBACK)
 _V_SSL_CERT = _v(_R.ssl_cert_verification, **_ABORT_FALLBACK)
@@ -1693,12 +1697,21 @@ def _status_401(c: _Ctx) -> Verdict:
 # TCP connect failure (see ``_status_401``): that is a proxy that could not reach its upstream,
 # and it takes the transport retry ladder instead. 408 is retry-safe (RFC 9110 §15.5.9; proxies
 # emit it when generation outruns the read window). Unlisted 4xx → format_error, 5xx → server_error.
+def _status_409(c: _Ctx) -> Verdict:
+    """A 409 the provider marked ``x-should-retry: false``, or whose message is a local server's
+    ``start <recipe>:`` refusal, says it cannot serve a valid request now — not a malformed one."""
+    should_retry = str(c.headers.get("x-should-retry") or "").strip().lower() if c.headers else ""
+    if should_retry == "false" or re.match(r"start [\w.-]+:", _extract_message(c.error, c.body).lower()):
+        return _V_PROVIDER_UNAVAILABLE
+    return _V_FORMAT_ERROR
+
+
 _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     400: _classify_400, 401: _status_401,
     402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body),
     403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT, 413: lambda c: _V_PAYLOAD_TOO_LARGE,
     422: lambda c: _classify_image_tool_422(c),
-    429: _status_429, 500: _status_5xx, 502: _status_5xx,
+    409: _status_409, 429: _status_429, 500: _status_5xx, 502: _status_5xx,
     503: lambda c: _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
     529: lambda c: _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
 }

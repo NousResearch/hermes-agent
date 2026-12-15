@@ -239,6 +239,10 @@ _NONRETRYABLE_COPY: dict[str, str] = {
         "{label} rejected this request as malformed, so the model didn't answer. Start a clean "
         "session with /new or switch models with /model; if it keeps happening, run `hermes doctor`."
     ),
+    FailoverReason.provider_unavailable.value: (
+        "{label} can't serve this request right now, but the request itself is fine. Its message below "
+        "says what to do; or switch models with /model."
+    ),
     FailoverReason.role_alternation.value: (
         "{label} requires user and assistant turns to strictly alternate and rejected this "
         "conversation's shape. Start a clean session with /new or switch models with /model."
@@ -326,6 +330,7 @@ FAILURE_CAUSE_GLOSS: dict[str, str] = {
     "billing_unverified": "the AI model service says the account's usage or credit limit is reached",
     FailoverReason.auth.value: "the AI model service rejected the sign-in",
     FailoverReason.auth_permanent.value: "the AI model service rejected the sign-in",
+    FailoverReason.provider_unavailable.value: "the AI model service cannot serve the request right now",
     FailoverReason.upstream_blocked.value: "a firewall/CDN in front of the AI model service blocked the request",
     FailoverReason.region_blocked.value: "the AI model service does not serve requests from this region",
     FailoverReason.reasoning_configuration.value: (
@@ -683,6 +688,7 @@ class _Defaults(dict):
 _NONRETRYABLE_LABELS = {
     FailoverReason.reasoning_configuration: "Reasoning configuration rejected; configure an available reasoning effort",
     FailoverReason.content_policy_blocked: "The provider's safety filter refused this request",
+    FailoverReason.provider_unavailable: "The provider cannot serve this request right now",
     FailoverReason.upstream_blocked: "A firewall/CDN in front of the provider blocked this request",
     FailoverReason.region_blocked: "The provider does not serve requests from your region",
     FailoverReason.guardrail_blocked: "The provider's prompt-injection guardrail rejected this request",

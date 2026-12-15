@@ -27,7 +27,7 @@ export const zhSharedMetrics = {
   hostedReceipt: {
     title: '要将首次回复告知 Nous Portal 吗？',
     body:
-      '此智能体由 Portal 启动。如果你允许，此标签页会告知 Portal 一次你的智能体已回复。Portal 会通过其登录 Cookie 将此关联到你的 Nous 账户。不会发送任何消息或 ID。与使用统计无关。',
+      '如果你允许，此标签页会告知 Portal 一次你的智能体已回复。Portal 会通过登录 Cookie 将此事件关联到你的 Nous 账户。不会分享聊天内容。此选项与使用统计无关。',
     allow: '允许',
     decline: '不用了'
   }

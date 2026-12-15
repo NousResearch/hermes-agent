@@ -186,7 +186,7 @@ export const zhHantOverrides = {
     hostedReceipt: {
       title: '要將首次回覆告知 Nous Portal 嗎？',
       body:
-        '此代理程式由 Portal 啟動。如果你允許，此分頁會告知 Portal 一次你的代理程式已回覆。Portal 會透過其登入 Cookie 將此關聯到你的 Nous 帳號。不會傳送任何訊息或 ID。與使用統計無關。',
+        '如果你允許，此分頁會告知 Portal 一次你的代理程式已回覆。Portal 會透過登入 Cookie 將此事件關聯到你的 Nous 帳號。不會分享聊天內容。此選項與使用統計無關。',
       allow: '允許',
       decline: '不用了'
     }

@@ -46,6 +46,11 @@ pre-commit:
       glob: "*.{js,ts,tsx}"
       run: "{just} oxlint {staged_files}"
 
+    - name: lint client
+      root: apps/client/
+      glob: "*.{js,mjs,ts,tsx}"
+      run: "{just} oxlint {staged_files}"
+
     - name: lint tests
       root: tests-js/
       glob: "*.{js,ts,tsx}"

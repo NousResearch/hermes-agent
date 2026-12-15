@@ -39,6 +39,8 @@ export interface ClientLocalGatewayEventMap {
   'clarify.request': CanonicalPromptEvent & { question?: string; choices?: string[]; multi_select?: boolean }
   'clarify.settled': CanonicalPromptEvent
   'dashboard.new_session_requested': { reason?: string }
+  /** The owner failed the client's `compatibility` check: the client stopped and will not redial. */
+  'gateway.incompatible': { reason: string }
   'gateway.protocol_error': { preview?: string }
   'gateway.reconnecting': { attempt?: number; delay_ms?: number }
   'gateway.start_timeout': { cwd?: string; python?: string; stderr_tail?: string }

@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "stripInternal": true,
+    "preserveSymlinks": true,
+    "rootDir": "src",
+    "outDir": "dist/package/types"
+  },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"]
+}

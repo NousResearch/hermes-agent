@@ -18,7 +18,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "fake-model"
-TOOLS_RE = re.compile(r"rig-tools:\s*(\[\[.*?\]\])")
+TOOLS_MARK = re.compile(r"rig-tools:\s*")
 HOLD_RE = re.compile(r"rig-hold:\s*(\d+(?:\.\d+)?)")
 
 
@@ -29,15 +29,24 @@ def _text(message: dict) -> str:
     return content or ""
 
 
+def _script(prompt: str) -> list:
+    """The JSON value after ``rig-tools:``, decoded whole: brackets inside strings or nested
+    arrays, and line breaks, never end it early."""
+    mark = TOOLS_MARK.search(prompt)
+    if not mark:
+        return []
+    script, _end = json.JSONDecoder().raw_decode(prompt, mark.end())
+    return script
+
+
 def scripted_step(messages: list[dict]) -> tuple[dict | None, float]:
     """The tool call this round owes (None = answer "done") and how long to hold "done"."""
     last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
     if last_user < 0:
         return None, 0.0
     prompt = _text(messages[last_user])
-    tools = TOOLS_RE.search(prompt)
     hold = HOLD_RE.search(prompt)
-    script = json.loads(tools.group(1)) if tools else []
+    script = _script(prompt)
     done = sum(1 for m in messages[last_user + 1:] if m.get("role") == "tool")
     if done < len(script):
         name, args = script[done]

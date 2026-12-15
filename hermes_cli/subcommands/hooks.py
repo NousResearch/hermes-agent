@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Callable
 
+from hermes_cli.subcommands._shared import add_accept_hooks_flag
+
 
 def build_hooks_parser(subparsers, *, cmd_hooks: Callable) -> None:
     """Attach the ``hooks`` subcommand to ``subparsers``."""
@@ -41,5 +43,17 @@ def build_hooks_parser(subparsers, *, cmd_hooks: Callable) -> None:
         "doctor",
         help="Check each configured hook: exec bit, allowlist, mtime drift, "
             "JSON validity, and synthetic run timing")
+
+    _hk_setup = hooks_subparsers.add_parser(
+        "setup",
+        help="Prepare a project: run its approved hooks.project_setup tasks once, without a model turn",
+        description="Select the hooks.project_setup tasks from your config.yaml for --phase and this "
+            "project, run each once in the project root, and report ready only if all succeed. "
+            "A task whose script changed since approval asks again; nothing in the repository grants consent.")
+    _hk_setup.add_argument("--phase", default="init", help="Task phase to run (default: init)")
+    _hk_setup.add_argument("--project", default=".", help="Project directory (default: current directory)")
+    _hk_setup.add_argument("--plan", action="store_true", help="Show the selected tasks and their consent; run nothing")
+    _hk_setup.add_argument("--json", action="store_true", help="Print a machine-readable status object")
+    add_accept_hooks_flag(_hk_setup)
 
     hooks_parser.set_defaults(func=cmd_hooks)

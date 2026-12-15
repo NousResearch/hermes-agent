@@ -635,14 +635,18 @@ every open tab, popup and frame, cross-site payment iframes included:
   appears, so a sign-in page the agent passes through and leaves still counts.
 - **After the call.** If anything sensitive was seen, or a frame could not be checked,
   the whole result is withheld: its text output and stderr are dropped, and the
-  screenshots and workspace files the call wrote are deleted. The agent is told which
-  page is protected (origin and path only), never what it showed.
+  screenshots and workspace files the call wrote are deleted. Only that call's own
+  writes go: files that existed before it stay untouched, and a file it appended to is
+  cut back to its earlier content. A call that times out is judged the same way. The
+  agent is told which page is protected (origin and path only), never what it showed.
 
 Each time the shield stops a call, Hermes asks you to **hand the browser back**. Finish
 the step yourself in the browser (Bot Desktop screen, headed window, or your own Chrome
 over `/browser connect`), then choose **Allow**. Only the pages listed in that prompt
-become readable again, for this task, until its browser session closes. Any other
-sensitive page stays withheld. Output
+become readable again, for this task in this browser, until its browser session closes
+(a replacement browser asks again). Hermes checks the browser again after you answer,
+so if you moved on to another protected page it asks about that one before the call
+runs. Any other sensitive page stays withheld. Output
 captured before you handed the page back is never released, so the agent runs its next
 step again. **Deny**, or a session with nobody to answer (cron, `chat -q`), keeps the
 page withheld.

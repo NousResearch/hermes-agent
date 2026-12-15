@@ -66,7 +66,7 @@ agent loop 的每次迭代按以下顺序执行：
 run_conversation()
   1. 若未提供则生成 task_id
   2. 将用户消息追加到对话历史
-  3. 构建或复用已缓存的系统 prompt（prompt_builder.py）
+  3. 构建或复用已缓存的系统 prompt（system_prompt.py + prompt_builder.py）
   4. 检查是否需要预检压缩（上下文超过 50%）
   5. 从对话历史构建 API 消息
      - chat_completions：直接使用 OpenAI 格式

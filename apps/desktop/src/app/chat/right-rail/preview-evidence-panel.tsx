@@ -6,8 +6,11 @@ import { $parkedTreePanes } from '@/components/pane-shell/tree/parked-panes'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
-import { $currentCwd } from '@/store/session'
+import { currentSessionId } from '@/store/preview-ownership'
+import { $currentCwd, $selectedStoredSessionId, $workspaceCwdOwner } from '@/store/session'
+import { $sessionStates, $sessionTiles, storedSessionCwd } from '@/store/session-states'
 
+import { type PreviewDriveGuest, runPreviewGuestScript, withPreviewDeadline } from './preview-drive-channels'
 import {
   createEvidenceRecorder,
   EVIDENCE_LIMITS,
@@ -16,50 +19,89 @@ import {
   type EvidenceSnapshot
 } from './preview-evidence'
 import { EvidencePatchColumn, EvidenceReplayFrames } from './preview-evidence-replay'
-import { captureEvidenceWorkspace, type EvidenceWorkspace, workspaceRevisionLabel } from './preview-evidence-replay-model'
+import {
+  captureEvidenceWorkspace,
+  type EvidenceWorkspace,
+  workspaceRevisionLabel
+} from './preview-evidence-replay-model'
 
-interface EvidenceWebview {
-  executeJavaScript?: (code: string) => Promise<unknown>
-  getURL?: () => string
-  getWebContentsId?: () => number
+/** Rejects once `signal` aborts, so a hung bridge call cannot outlive its deadline. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted()
+  const aborted = Promise.withResolvers<never>()
+  const onAbort = () => aborted.reject(signal.reason)
+  signal.addEventListener('abort', onAbort, { once: true })
+
+  return Promise.race([work, aborted.promise]).finally(() => signal.removeEventListener('abort', onAbort))
 }
 
 /** The selected tab's webview as an evidence source: full-viewport capture
  *  through the same bridge comment crops use (it fails closed on a gone or
- *  empty guest), page checks via the webview's own script runner. Null while
- *  no live guest is mounted. */
-export function createPreviewEvidenceGuest(webview: EvidenceWebview | null): EvidenceGuest | null {
-  const execute = webview?.executeJavaScript
-
-  if (!webview || !execute || !window.hermesDesktop?.capturePreview) {
+ *  empty guest), page checks through the shared guest script runner. Every
+ *  page read and capture is bounded by the page-read deadline and ends with
+ *  `lifetime` (the recording), so a page that stops answering fails the
+ *  frame instead of wedging the recorder. Null while no live guest is mounted. */
+export function createPreviewEvidenceGuest(
+  webview: PreviewDriveGuest | null,
+  lifetime?: AbortSignal
+): EvidenceGuest | null {
+  if (!webview?.executeJavaScript || !window.hermesDesktop?.capturePreview) {
     return null
   }
 
   return {
-    capture: async () => {
-      const webContentsId = webview.getWebContentsId?.()
+    capture: () =>
+      withPreviewDeadline(async signal => {
+        const webContentsId = webview.getWebContentsId?.()
 
-      if (typeof webContentsId !== 'number') {
-        throw new Error('preview guest has no webContents')
-      }
+        if (typeof webContentsId !== 'number') {
+          throw new Error('preview guest has no webContents')
+        }
 
-      const dataUrl = await window.hermesDesktop.capturePreview?.({ webContentsId })
+        const dataUrl = await untilAborted(
+          Promise.resolve(window.hermesDesktop.capturePreview?.({ webContentsId })),
+          signal
+        )
 
-      if (!dataUrl) {
-        throw new Error('preview capture is unavailable')
-      }
+        if (!dataUrl) {
+          throw new Error('preview capture is unavailable')
+        }
 
-      return dataUrl
-    },
-    inspect: code => execute.call(webview, code),
+        return dataUrl
+      }, lifetime),
+    inspect: code => withPreviewDeadline(signal => runPreviewGuestScript(webview, code, signal), lifetime),
     url: () => {
       try {
-        return webview.getURL?.() || ''
+        return (webview as { getURL?: () => string }).getURL?.() || ''
       } catch {
         return ''
       }
     }
   }
+}
+
+/** The folder a tab's replay names: its OWNER chat's workspace (an open
+ *  tile's live cwd, the primary chat's confirmed cwd, else its loaded row),
+ *  never another chat's. '' when the owner's folder is unknown, so the replay
+ *  says the revision is unknown instead of naming a different repository. */
+export function evidenceWorkspaceCwd(ownerSessionId: null | string | undefined): string {
+  const owner = currentSessionId(ownerSessionId)
+  const selected = $selectedStoredSessionId.get() ?? null
+  const currentCwd = $currentCwd.get().trim()
+  const primaryOwnsCwd = Boolean(currentCwd) && ($workspaceCwdOwner.get() ?? null) === selected
+
+  if (!owner) {
+    // An unowned tab is a fresh draft's: only the draft's own folder applies.
+    return selected === null && primaryOwnsCwd ? currentCwd : ''
+  }
+
+  const runtimeId = $sessionTiles.get().find(tile => tile.storedSessionId === owner)?.runtimeId
+
+  if (runtimeId) {
+    return storedSessionCwd(owner, $sessionStates.get()[runtimeId]?.cwd)
+  }
+
+  return owner === selected && primaryOwnsCwd ? currentCwd : storedSessionCwd(owner, undefined)
 }
 
 const clock = (ms: number) => {
@@ -72,14 +114,29 @@ const clock = (ms: number) => {
  * Evidence walkthrough for the selected Browser tab: start, a visible
  * recording indicator, step markers, stop or cancel, then a local replay with
  * the revision. Only the selected tab records: hiding or parking it stops the
- * recording, and unmounting (tab closed) discards it.
+ * recording, and unmounting (tab closed) discards it. A start still reading
+ * the workspace is dropped by hide, discard, unmount, a newer start or a
+ * change of tab, so it never begins recording after the user left.
  */
-export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGuest | null; tabId?: string }) {
+export function PreviewEvidencePanel({
+  guest,
+  sessionId,
+  tabId
+}: {
+  guest: (lifetime: AbortSignal) => EvidenceGuest | null
+  /** The chat that owns the tab: the replay records ITS workspace. */
+  sessionId?: string
+  tabId?: string
+}) {
   const { t } = useI18n()
   const copy = t.preview.web.evidence
-  const cwd = useStore($currentCwd)
   const recorderRef = useRef<EvidenceRecorder | null>(null)
+  const lifetimeRef = useRef<AbortController | null>(null)
+  // Bumped by every start and every invalidation: a start whose workspace read
+  // resolves under an older value is stale and must not record.
+  const startTokenRef = useRef(0)
   const [snap, setSnap] = useState<EvidenceSnapshot | null>(null)
+  const [starting, setStarting] = useState(false)
   const [stepLabel, setStepLabel] = useState('')
   const [workspace, setWorkspace] = useState<EvidenceWorkspace | null>(null)
   const [omitted, setOmitted] = useState<ReadonlySet<number>>(() => new Set())
@@ -89,10 +146,37 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
   const parkedPanes = useStore($parkedTreePanes)
   const selected = paneVisible && !(tabId && parkedPanes.has(`${PREVIEW_TILE_PREFIX}:${tabId}`))
 
-  useEffect(() => () => recorderRef.current?.cancel(), [])
+  const endLifetime = () => {
+    lifetimeRef.current?.abort()
+    lifetimeRef.current = null
+  }
+
+  /** Drop a start still reading the workspace (it never began recording). */
+  const invalidateStart = () => {
+    startTokenRef.current++
+    setStarting(false)
+
+    if (recorderRef.current?.snapshot().status === 'idle') {
+      recorderRef.current = null
+      endLifetime()
+    }
+  }
+
+  useEffect(
+    () => () => {
+      startTokenRef.current++
+      recorderRef.current?.cancel()
+      lifetimeRef.current?.abort()
+    },
+    []
+  )
+
+  // A different tab or owner is a different walkthrough: drop a pending start.
+  useEffect(() => () => invalidateStart(), [tabId, sessionId])
 
   useEffect(() => {
     if (!selected) {
+      invalidateStart()
       recorderRef.current?.stop('left-tab')
     }
   }, [selected])
@@ -115,27 +199,60 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
   }, [live])
 
   const start = async () => {
-    const target = guest()
+    const token = ++startTokenRef.current
+    recorderRef.current?.cancel()
+    recorderRef.current = null
+    endLifetime()
+    const lifetime = new AbortController()
+    const target = guest(lifetime.signal)
 
     if (!target) {
+      setStarting(false)
+
       return
     }
 
-    recorderRef.current?.cancel()
-    const recorder = createEvidenceRecorder({ guest: target, onChange: setSnap })
+    lifetimeRef.current = lifetime
+
+    const recorder = createEvidenceRecorder({
+      guest: target,
+      onChange: next => {
+        if (recorderRef.current !== recorder) {
+          return
+        }
+
+        // A recording that ended (stop, limit, cancel) releases its page reads.
+        if (next.status !== 'recording' && next.status !== 'paused' && lifetimeRef.current === lifetime) {
+          endLifetime()
+        }
+
+        setSnap(next)
+      }
+    })
+
     recorderRef.current = recorder
+    setStarting(true)
     setOmitted(new Set())
     setStepLabel('')
     // The folder, HEAD and uncommitted files the tab is tested against, so the
     // replay can show that patch and warn when the workspace moves after.
-    const captured = await captureEvidenceWorkspace(window.hermesDesktop?.git, cwd)
+    const captured = await captureEvidenceWorkspace(window.hermesDesktop?.git, evidenceWorkspaceCwd(sessionId))
+
+    if (token !== startTokenRef.current || recorderRef.current !== recorder) {
+      return
+    }
+
+    setStarting(false)
     setWorkspace(captured)
     recorder.start(captured ? workspaceRevisionLabel(captured) : null)
   }
 
   const discard = () => {
+    startTokenRef.current++
+    setStarting(false)
     recorderRef.current?.cancel()
     recorderRef.current = null
+    endLifetime()
     setSnap(null)
     setWorkspace(null)
     setOmitted(new Set())
@@ -165,6 +282,8 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
           aria-label={copy.startHint}
           className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-1 text-xs font-medium shadow-md hover:bg-accent"
           data-evidence-action="start"
+          data-evidence-starting={starting || undefined}
+          disabled={starting}
           onClick={() => void start()}
           type="button"
         >

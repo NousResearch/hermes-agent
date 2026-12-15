@@ -90,7 +90,7 @@ Hermes 有两个斜杠命令入口，均由 `hermes_cli/commands.py` 中的中�
 | `/footer [on\|off\|status]` | 切换最终回复中的 gateway 运行时元数据页脚（显示模型、工具调用次数、耗时）。 |
 | `/busy [queue\|steer\|interrupt\|status]` | 控制 Hermes 工作时发送消息的行为——将新消息加入队列、中途引导，或立即中断。支持 CLI 和消息 gateway。 |
 | `/autoprune [on\|off\|later\|status]` | 决定是否自动清理旧的已结束 session（默认关闭）。当 `state.db` 所在磁盘空间不足时 Hermes 会询问一次；`on`/`off` 保存 `sessions.auto_prune` 并不再询问，`later` 一周后再提醒。支持 CLI、TUI、Desktop 和消息 gateway（Slack 上用 `/hermes autoprune`）。 |
-| `/backup export [profile] [-o out.tar.gz]` | **仅限 CLI。** 将智能体打包成可分享的 `.tar.gz`——skill、memory、人格、定时任务、插件、设置，以及（从桌面应用导出时）主题和布局。凭据（`auth.json`、`.env`）会被剥离。默认导出当前智能体，并在当前目录生成 `<name>.tar.gz`。与 `hermes profile export` 生成的归档相同；如需带版本、可更新的分享方式，请改用[智能体分发](../user-guide/profile-distributions.md)。 |
+| `/backup export [profile] [-o out.tar.gz]` | **仅限 CLI。** 将智能体打包成可分享的 `.tar.gz`——skill、memory、人格、定时任务、插件、设置，以及（从桌面应用导出时）主题和布局。凭据（`auth.json`、`.env`）会被剥离。默认导出当前智能体，归档通常位于默认 Hermes 主目录下的 `profile-exports/<name>-<timestamp>.tar.gz`。备用路径见[智能体命令](./profile-commands.md)。与 `hermes profile export` 生成的归档相同；如需带版本、可更新的分享方式，请改用[智能体分发](../user-guide/profile-distributions.md)。 |
 | `/backup import <archive.tar.gz> [--name <name>]` | **仅限 CLI。** 将智能体归档安装为新智能体，除非指定 `--name`，否则从归档推断名称。拒绝覆盖已有智能体，且不能导入为 `default`。名称可用时会创建 shell 包装命令。见[导出和导入智能体文件](../user-guide/profile-distributions.md#export-and-import-a-profile-file)。 |
 | `/approvals [manual\|smart\|off]` | 显示或设置持久的危险命令审批模式。 |
 | `/timestamps [on\|off\|status]`（别名：`/ts`） | 仅限 CLI：切换消息和 `/history` 中的 `[HH:MM]` 时间戳。 |

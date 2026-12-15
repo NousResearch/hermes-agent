@@ -10,8 +10,8 @@ import logging
 import sys
 from typing import Any, List, Optional
 
+from agent import delegation_context
 from agent.completion_notices.ownership import ProcessCompletion, current_owner, process_launch_scope
-from agent.delegation_context import is_delegated_child_context
 from terminal_backends.process_registry_results import new_process_id
 from tools.user_device.routes import current_call
 
@@ -125,7 +125,7 @@ def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, 
 
 def _spawn_with_completion(notify, output_chars, process_registry, **kwargs):
     owner = current_owner.get()
-    if owner is None or not notify or is_delegated_child_context():
+    if owner is None or not notify or delegation_context.is_delegated_child_context():
         return _spawn(process_registry, **kwargs)
     process_id = new_process_id()
     with owner.process(process_id) as sink, process_launch_scope(ProcessCompletion(process_id, sink, output_chars)):
@@ -279,6 +279,7 @@ def spawn_background_process(
             result_data["notify_on_complete"] = True
             if proc_session.watcher_platform:
                 _register_completion_watcher(process_registry, proc_session, session_key)
+            from agent.delegation_context import is_delegated_child_context
             if is_delegated_child_context():
                 result_data["notify_on_complete"] = False
                 result_data["subagent_note"] = _SUBAGENT_NOTIFY_NOTE

@@ -321,7 +321,7 @@ class TestResumePendingSystemNote:
 
     @pytest.mark.parametrize(('answers', 'text', 'case'), [
         (0, '', 'plain'), (1, '', 'plain'), (1, 'continue', 'plain'), (2, '', 'plain'), (1, '', 'cached'),
-        (1, '', 'merged'), (1, '', 'observed'), (1, '', 'addressed'), (1, '', 'mismatched'),
+        (1, '', 'merged'), (1, '', 'observed'), (1, '', 'addressed'), (1, '', 'mismatched'), (1, '', 'read_failure'),
     ])
     def test_reopened_transcript_names_only_missing_results(self, tmp_path, answers, text, case):
         from gateway.run_turn_runner import TurnRunner
@@ -365,9 +365,15 @@ class TestResumePendingSystemNote:
                 agent = MagicMock(session_id=sid, _session_messages=live)
                 results.append(('call_write', 'saved'))
             history, _, _ = turn._load_turn_history(agent, cached)
-            persist, _ = turn._prepare_turn_message(history)
-            assert ctx.message is not None
-            missing_write = len(results) < 2 and case not in ('addressed', 'mismatched')
+            if case == 'read_failure':
+                from gateway.session_transcript import TranscriptReadError
+                with patch.object(reopened, 'load_transcript', side_effect=TranscriptReadError(sid)) as read:
+                    persist, _ = turn._prepare_turn_message(history)
+                read.assert_called_once_with(sid, repair_alternation=False)
+            else:
+                persist, _ = turn._prepare_turn_message(history)
+            assert ctx.message is not None and 'UNKNOWN effect' in ctx.message
+            missing_write = len(results) < 2 and case not in ('addressed', 'mismatched', 'read_failure')
             assert ('call id call_read)' in ctx.message) == (answers == 0)
             assert ('call id call_write)' in ctx.message) == missing_write
             assert ('write_file' in ctx.message and 'target.txt' in ctx.message) == missing_write

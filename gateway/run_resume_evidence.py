@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from typing import Any, Sequence
 
+from gateway.session_transcript import TranscriptReadError
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS, coalesce_tool_call_id, message_uid_or_none, tool_call_id_variants, tool_result_id_variants, uid_list,
 )
@@ -38,7 +39,10 @@ def resume_evidence_history(store, entry, ctx, agent_history, *, separate_observ
     uid = _last_user_uid(snapshot)
     if not uid or not ctx.session_id or getattr(entry, 'session_id', None) != ctx.session_id:
         return agent_history
-    raw = store.load_transcript(ctx.session_id, repair_alternation=False)
+    try:
+        raw = store.load_transcript(ctx.session_id, repair_alternation=False)
+    except TranscriptReadError:
+        return agent_history
     if _last_user_uid(raw) != uid:
         return agent_history
     if separate_observed:

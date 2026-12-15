@@ -201,6 +201,50 @@ describe('advanceTranscriptWindow', () => {
     expect(two.window.messages.length).toBeGreaterThan(one.window.messages.length)
   })
 
+  it('strictly reveals older messages on every Show earlier step even when the 30-message tail outweighs multiple pages (HADESK-883)', () => {
+    // 60 tool-heavy messages (~250 weight each -> 30-message floor weighs ~7,500 >> 2,400).
+    const veryHeavyChars = RENDER_WEIGHT_CHARS * 250
+    const messages = transcript(60, veryHeavyChars)
+    const p1 = advanceTranscriptWindow(null, messages, 1)
+
+    expect(p1.window.windowed).toBe(true)
+    expect(p1.window.messages.length).toBe(TRANSCRIPT_WINDOW_MIN_MESSAGES)
+
+    // Page 2 must strictly prepend older rows instead of returning the same 30-message slice.
+    const p2 = advanceTranscriptWindow(p1, messages, 2)
+    expect(p2.window.messages.length).toBeGreaterThan(p1.window.messages.length)
+
+    // A streaming flush right after expanding must hold the expanded cut rather than snapping back.
+    const streamed = [...messages.slice(0, -1), message(messages[messages.length - 1].id, veryHeavyChars + 500)]
+    const p2Streamed = advanceTranscriptWindow(p2, streamed, 2)
+    expect(p2Streamed.anchorId).toBe(p2.anchorId)
+    expect(p2Streamed.window.messages.length).toBe(p2.window.messages.length)
+
+    // Continued clicks keep walking backwards until the whole store is revealed.
+    let state = p2
+    for (let pages = 3; state.window.windowed && pages <= 20; pages++) {
+      const next = advanceTranscriptWindow(state, messages, pages)
+      expect(next.window.messages.length).toBeGreaterThan(state.window.messages.length)
+      state = next
+    }
+    expect(state.window.windowed).toBe(false)
+    expect(state.window.messages).toBe(messages)
+  })
+
+  it('reveals newly backfilled older messages when a heavy tail was not yet windowed (HADESK-883)', () => {
+    const veryHeavyChars = RENDER_WEIGHT_CHARS * 250
+    const tail = transcript(20, veryHeavyChars)
+    const p1 = advanceTranscriptWindow(null, tail, 1)
+    expect(p1.window.windowed).toBe(false)
+
+    const older = Array.from({ length: 30 }, (_, i) => message(`older-${i}`, veryHeavyChars))
+    const merged = [...older, ...tail]
+    const p2 = advanceTranscriptWindow(p1, merged, 2)
+
+    expect(p2.window.messages.length).toBeGreaterThan(tail.length)
+    expect(p2.window.messages.some(m => m.id.startsWith('older-'))).toBe(true)
+  })
+
   it('stays pass-through (uncut) while the transcript fits the budget', () => {
     const messages = transcript(50, 100)
     const state = advanceTranscriptWindow(null, messages)

@@ -117,6 +117,8 @@ export const TRANSCRIPT_WINDOW_SLACK = TRANSCRIPT_WINDOW_BUDGET / 2
 export interface TranscriptWindowState {
   /** Id of the window's first message; null while the transcript is uncut. */
   anchorId: null | string
+  /** Effective weight ceiling for this sticky cut (at least `TRANSCRIPT_WINDOW_BUDGET * pages`). */
+  budget?: number
   pages: number
   window: TranscriptWindow
 }
@@ -138,51 +140,97 @@ export interface TranscriptWindowState {
  * The anchor vanishing (session swap, compression rewrite) or a pages change
  * ("Show earlier") falls through to a fresh walk.
  */
+function windowWeight(messages: readonly ChatMessage[], start: number): number {
+  let weight = 0
+
+  for (let i = messages.length - 1; i >= start; i--) {
+    weight += messageStoreWeight(messages[i].parts)
+  }
+
+  return weight
+}
+
+/** Step strictly earlier than `prevStart` by one bounded page of store weight, branch-aligned. */
+function expandWindowBefore(messages: readonly ChatMessage[], prevStart: number): TranscriptWindow {
+  let start = prevStart
+  let addedWeight = 0
+
+  for (let i = prevStart - 1; i >= 0; i--) {
+    addedWeight += messageStoreWeight(messages[i].parts)
+    start = i
+
+    if (addedWeight >= TRANSCRIPT_WINDOW_BUDGET) {
+      break
+    }
+  }
+
+  start = alignToBranchGroup(messages, start)
+
+  if (start <= 0) {
+    return { messages: messages as ChatMessage[], windowed: false }
+  }
+
+  return { messages: messages.slice(start), windowed: true }
+}
+
 export function advanceTranscriptWindow(
   prev: null | TranscriptWindowState,
   messages: readonly ChatMessage[],
   pages = 1
 ): TranscriptWindowState {
-  const budget = TRANSCRIPT_WINDOW_BUDGET * Math.max(1, Math.floor(pages))
+  const baseBudget = TRANSCRIPT_WINDOW_BUDGET * Math.max(1, Math.floor(pages))
+  const stickyBudget = prev && prev.pages === pages ? Math.max(baseBudget, prev.budget ?? baseBudget) : baseBudget
 
   if (prev && prev.pages === pages && messages.length > 0) {
     const start = prev.anchorId === null ? 0 : messages.findIndex(message => message.id === prev.anchorId)
 
-    if (start !== -1) {
-      let weight = 0
-
-      for (let i = messages.length - 1; i >= start; i--) {
-        weight += messageStoreWeight(messages[i].parts)
-      }
-
-      if (weight <= budget + TRANSCRIPT_WINDOW_SLACK) {
-        // #133569: the cut sits at the store head, so the window IS the whole
-        // store and the store holds nothing older — `windowed` must say false
-        // (see the `TranscriptWindow` interface doc, lines 41-42). Reporting
-        // the stale anchor as windowed keeps "Show earlier" armed while gating
-        // OFF the REST backfill (`expandWindow` runs that branch only when
-        // !windowed), and hands retention an anchor that no longer marks a cut.
-        if (start === 0) {
-          // The anchor stays so the next flush keeps this cut instead of a fresh walk.
-          return {
-            anchorId: prev.anchorId,
-            pages,
-            window: { messages: messages as ChatMessage[], windowed: false }
-          }
-        }
-
+    if (start !== -1 && windowWeight(messages, start) <= stickyBudget + TRANSCRIPT_WINDOW_SLACK) {
+      // #133569: the cut sits at the store head, so the window IS the whole
+      // store and the store holds nothing older — `windowed` must say false
+      // (see the `TranscriptWindow` interface doc, lines 41-42). Reporting
+      // the stale anchor as windowed keeps "Show earlier" armed while gating
+      // OFF the REST backfill (`expandWindow` runs that branch only when
+      // !windowed), and hands retention an anchor that no longer marks a cut.
+      if (start === 0) {
+        // The anchor stays so the next flush keeps this cut instead of a fresh walk.
         return {
           anchorId: prev.anchorId,
+          budget: stickyBudget,
           pages,
-          window: { messages: messages.slice(start), windowed: true }
+          window: { messages: messages as ChatMessage[], windowed: false }
         }
+      }
+
+      return {
+        anchorId: prev.anchorId,
+        budget: stickyBudget,
+        pages,
+        window: { messages: messages.slice(start), windowed: true }
       }
     }
   }
 
-  const window = selectTranscriptWindow(messages, pages)
+  let window = selectTranscriptWindow(messages, pages)
 
-  return { anchorId: window.windowed ? window.messages[0].id : null, pages, window }
+  // HADESK-883: an explicit Show earlier step (`pages > prev.pages`) must
+  // strictly reveal older rows whenever any precede the previous window — even
+  // if the visible tail already outweighed `baseBudget` (heavy tool turns kept
+  // by MIN_MESSAGES, branch-group alignment, or a REST backfill onto a heavy
+  // tail). Returning the same slice leaves `structuralSignature` unchanged and
+  // permanently deadlocks `windowCommitRef` in `thread/list.tsx`.
+  if (prev && pages > prev.pages && window.windowed && prev.window.messages.length > 0) {
+    const prevStart = messages.findIndex(message => message.id === prev.window.messages[0].id)
+    const nextStart = messages.length - window.messages.length
+
+    if (prevStart > 0 && nextStart >= prevStart) {
+      window = expandWindowBefore(messages, prevStart)
+    }
+  }
+
+  const cutStart = window.windowed ? messages.length - window.messages.length : 0
+  const budget = Math.max(baseBudget, windowWeight(messages, cutStart))
+
+  return { anchorId: window.windowed ? window.messages[0].id : null, budget, pages, window }
 }
 
 /** How many sessions keep a sticky window before the oldest is evicted. */

@@ -1,10 +1,7 @@
 """Tests for tools/image_generation_tool.py — FAL multi-model support.
 
-Covers the pure logic of the new wrapper: catalog integrity, the two size
-families (image_size_preset / aspect_ratio), the supports
-whitelist, default merging, GPT quality override, and model resolution
-fallback. Does NOT exercise fal_client submission — that's covered by
-tests/tools/test_managed_media_gateways.py.
+Covers catalog integrity, size presets and aspect ratios, payload filtering,
+model resolution, and submission through a mocked managed FAL client.
 """
 
 from __future__ import annotations
@@ -133,29 +130,6 @@ class TestAspectRatioFamily:
         assert "image_size" not in p
 
 
-
-
-
-
-class TestRetiredModels:
-    """A stored id whose upstream model was shut down resolves to its successor on every route."""
-
-    def test_retired_id_resolves_to_successor(self, image_tool, monkeypatch):
-        from tools.image_generation_catalog import RETIRED_FAL_MODELS
-        from tools.image_generation_managed import FAL, managed_route
-
-        for retired, successor in RETIRED_FAL_MODELS.items():
-            assert retired not in image_tool.FAL_MODELS and successor in image_tool.FAL_MODELS
-            monkeypatch.setattr(image_tool, "_read_image_gen_key", lambda key, r=retired: r)
-            assert image_tool._resolve_fal_model()[0] == successor
-            monkeypatch.setattr(image_tool, "_read_image_gen_key", lambda key: None)
-            monkeypatch.setenv("FAL_IMAGE_MODEL", retired)
-            assert image_tool._resolve_fal_model()[0] == successor
-            assert managed_route("nous", retired) == FAL  # never the Portal with a dead id
-
-
-
-
 class TestGptImage2Presets:
     """GPT Image 2 uses preset enum sizes (not literal strings like 1.5).
     Mapped to 4:3 variants so we stay above the 655,360 min-pixel floor
@@ -237,22 +211,37 @@ class TestModelResolution:
         assert mid == image_tool.DEFAULT_MODEL
 
 
+    @pytest.mark.parametrize("retired", ["fal-ai/gpt-image-1.5", "fal-ai/gpt-image-2"])
     @pytest.mark.parametrize("source", ["config", "env"])
-    def test_retired_gpt_image_2_id_resolves_to_current_id(self, image_tool, monkeypatch, source):
-        """FAL dropped ``fal-ai/gpt-image-2``; a stored pick runs GPT Image 2 under ``openai/gpt-image-2``
-        rather than falling back to the default model."""
-        cfg = {"image_gen": {"model": "fal-ai/gpt-image-2"}} if source == "config" else {}
+    def test_retired_id_resolves_to_successor(self, image_tool, monkeypatch, retired, source):
+        cfg = {"image_gen": {"model": retired}} if source == "config" else {}
         if source == "env":
-            monkeypatch.setenv("FAL_IMAGE_MODEL", "fal-ai/gpt-image-2")
+            monkeypatch.setenv("FAL_IMAGE_MODEL", retired)
         with patch("hermes_cli.config.load_config", return_value=cfg):
-            mid, _ = image_tool._resolve_fal_model()
+            mid, meta = image_tool._resolve_fal_model()
             configured = image_tool._read_configured_image_model()
+        assert retired not in image_tool.FAL_MODELS
         assert mid == "openai/gpt-image-2"
-        assert configured == ("openai/gpt-image-2" if source == "config" else None)
+        assert meta["edit_endpoint"] == "openai/gpt-image-2/edit"
+        assert configured == (mid if source == "config" else None)
 
-    def test_managed_gpt_image_2_request_targets_current_fal_endpoint(self, image_tool, monkeypatch):
-        """A managed text-to-image call for a stored ``fal-ai/gpt-image-2`` pick is submitted to the
-        gateway as ``openai/gpt-image-2`` (the retired id is unpriced there and gets a 409)."""
+    def test_direct_plugin_owns_its_model_ids(self, image_tool):
+        cfg = {"image_gen": {"provider": "custom", "model": "fal-ai/gpt-image-2"}}
+        with (
+            patch("hermes_cli.config.load_config", return_value=cfg),
+            patch.object(image_tool, "_get_plugin_provider") as get,
+        ):
+            image_tool._dispatch_to_plugin_provider("hello", "square")
+        assert get.return_value.generate.call_args.kwargs["model"] == cfg["image_gen"]["model"]
+
+    @pytest.mark.parametrize("saved, override", [
+        ("fal-ai/gpt-image-2", None),
+        ("fal-ai/gpt-image-1.5", None),
+        ("fal-ai/z-image/turbo", "fal-ai/gpt-image-2"),
+        ("fal-ai/z-image/turbo", "fal-ai/gpt-image-1.5"),
+    ])
+    def test_managed_gpt_image_2_request_targets_current_fal_endpoint(self, image_tool, monkeypatch, saved, override):
+        """An explicit retired id must win over an unrelated saved model before catalog lookup."""
         import json as _json
         from unittest.mock import MagicMock
 
@@ -262,9 +251,10 @@ class TestModelResolution:
         client = MagicMock()
         client.submit.return_value = _FakeHandle({"images": [{"url": "https://fal/x.png"}]})
         monkeypatch.setattr(image_tool, "_get_managed_fal_client", lambda gw: client)
-        cfg = {"image_gen": {"provider": "nous", "model": "fal-ai/gpt-image-2"}}
+        cfg = {"image_gen": {"provider": "nous", "model": saved}}
         with patch("hermes_cli.config.load_config", return_value=cfg):
-            out = _json.loads(image_tool.image_generate_tool("a sign that says hello", "square"))
+            assert image_tool._managed_model_plugin() is None
+            out = _json.loads(image_tool.image_generate_tool("hello", "square", fal_model=override))
 
         assert out["success"] is True
         endpoint = client.submit.call_args.args[0]

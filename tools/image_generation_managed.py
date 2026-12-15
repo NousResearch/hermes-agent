@@ -41,7 +41,7 @@ def managed_backend_for_model(model_id: Optional[str]) -> str:
     """Gateway that serves ``model_id`` under the managed selection (unset → FAL default)."""
     from plugins.image_gen.krea import KREA_MODEL_IDS
 
-    candidate = current_model_id(model_id.strip()) if isinstance(model_id, str) else ""
+    candidate = current_model_id(model_id)
     if not candidate or candidate in FAL_MODELS:
         return FAL
     if candidate in KREA_MODEL_IDS:
@@ -93,7 +93,7 @@ def managed_image_catalog(
     if include_portal:
         for row in _plugin_rows("nous"):
             mid = row["id"]
-            if mid in catalog or _PORTAL_DUPLICATE_OF.get(mid) in catalog:
+            if current_model_id(mid) in catalog or _PORTAL_DUPLICATE_OF.get(mid) in catalog:
                 continue
             catalog[mid] = {**row, "backend": PORTAL}
     return catalog, DEFAULT_MODEL

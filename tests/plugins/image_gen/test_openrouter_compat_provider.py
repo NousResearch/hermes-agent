@@ -109,11 +109,23 @@ class TestProviderClass:
                 "google/gemini-3-pro-image"
             ]
 
-    def test_retired_saved_pick_resolves_to_successor(self):
-        """A saved gpt-image-1-mini pick (shut down 2026-12-01) runs on its curated successor."""
-        cfg = {"openrouter": {"model": "openai/gpt-image-1-mini"}}
+    @pytest.mark.parametrize("source", ["explicit", "env", "provider", "top"])
+    def test_retired_saved_pick_resolves_to_successor(self, monkeypatch, source):
+        retired = "openai/gpt-image-1-mini"
+        cfg = {"model": retired} if source == "top" else {}
+        if source == "provider":
+            cfg = {"openrouter": {"model": retired}}
+        if source == "env":
+            monkeypatch.setenv("OPENROUTER_IMAGE_MODEL", retired)
         with patch("plugins.image_gen.openrouter._load_image_gen_config", return_value=cfg):
-            assert _openrouter()._resolve_model_chain() == ["openai/gpt-image-2.5-flare"]
+            explicit = retired if source == "explicit" else None
+            assert _openrouter_image_api()._resolve_model_chain(explicit) == ["openai/gpt-image-2.5-flare"]
+
+    def test_portal_does_not_inherit_openrouter_image_api_aliases(self):
+        from plugins.image_gen.openrouter import _build_providers
+
+        nous = next(p for p in _build_providers() if p.name == "nous")
+        assert nous._resolve_model("openai/gpt-image-1-mini") == "openai/gpt-image-1-mini"
 
 
 # ---------------------------------------------------------------------------

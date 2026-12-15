@@ -395,8 +395,20 @@ RETIRED_FAL_MODELS = {
 
 
 def current_model_id(model_id: Optional[str]) -> Optional[str]:
-    """``model_id`` with a retired FAL id swapped for its current one (anything else unchanged)."""
-    return RETIRED_FAL_MODELS.get(model_id, model_id) if isinstance(model_id, str) else model_id
+    """Normalize a FAL selection before catalog lookup, including legacy saved ids."""
+    if not isinstance(model_id, str):
+        return None
+    model_id = model_id.strip()
+    return RETIRED_FAL_MODELS.get(model_id, model_id)
+
+
+def picker_model_id(model_id: Optional[str], provider: Optional[str], catalog: dict) -> Optional[str]:
+    """Keep the saved selection on its own provider when the picker reopens."""
+    if provider in (None, "", "fal", "nous"):
+        return current_model_id(model_id)
+    if isinstance(model_id, str) and model_id not in catalog:
+        return next((mid for mid, row in catalog.items() if row.get("replaces") == model_id.strip()), model_id)
+    return model_id
 
 
 # Fastest reasonable option; cheap and sub-1s.

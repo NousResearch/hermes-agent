@@ -107,6 +107,8 @@ On FAL, `openai/gpt-image-2` uses `medium` quality (~$0.04–$0.06/image at 1024
 
 Saved FAL selections of `fal-ai/gpt-image-1.5` (retired) and `fal-ai/gpt-image-2` (renamed) both run on `openai/gpt-image-2`. No config change is needed.
 
+On OpenRouter, `openai/gpt-image-1-mini` now selects `openai/gpt-image-2.5-flare`, which supports `background: transparent` on the Image API.
+
 ### Meta Model API: Muse Image
 
 With `image_gen.provider: meta-ai`, images are generated through the

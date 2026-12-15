@@ -16,7 +16,7 @@ from hermes_cli.config import (
     cfg_get, clear_model_endpoint_credentials, get_env_value, load_config, save_config, save_env_value)
 from hermes_cli.nous_account import format_nous_portal_entitlement_message
 from hermes_cli.nous_subscription import MANAGED_FEATURE_COVERAGE_CATEGORY, NousSubscriptionFeatures
-from tools.image_generation_catalog import current_model_id
+from tools.image_generation_catalog import picker_model_id
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, fal_key_is_configured
 from speech.transcription.settings import STT_MODEL_CATALOG, STT_MODEL_CONFIG_KEY
 from utils import base_url_hostname, is_truthy_value
@@ -609,8 +609,8 @@ def _pick_model_from_catalog(
     # A saved id the vendor renamed resolves to its successor, so accepting the
     # default keeps the same model instead of falling back to the catalog default.
     current_model = cur_cfg.get("model") or default_model
-    if cfg_key == "image_gen" and cur_cfg.get("provider") in (None, "", "fal", "nous"):
-        current_model = current_model_id(current_model)
+    if cfg_key == "image_gen":
+        current_model = picker_model_id(current_model, cur_cfg.get("provider"), catalog)
     if current_model not in catalog:
         current_model = default_model if default_model in catalog else next(iter(catalog))
 

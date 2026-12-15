@@ -171,7 +171,9 @@ def _read_image_gen_key(key: str) -> Optional[str]:
 
 def _read_configured_image_model():
     """``image_gen.model`` from config.yaml (a retired FAL id read as its current one), or None."""
-    return current_model_id(_read_image_gen_key("model"))
+    model_id = _read_image_gen_key("model")
+    current = current_model_id(model_id)
+    return model_id if current != model_id and _plugin_provider_name() else current
 
 
 def _read_configured_image_provider():
@@ -198,7 +200,7 @@ def _plugin_provider_name() -> Optional[str]:
 def _resolve_fal_model() -> tuple:
     """Return ``(model_id, meta)`` for the configured FAL model, falling back to DEFAULT_MODEL (warned) when unknown."""
     # FAL_IMAGE_MODEL is an undocumented escape hatch (backward-compat for tests/scripts).
-    model_id = current_model_id(_read_image_gen_key("model") or os.getenv("FAL_IMAGE_MODEL", "").strip())
+    model_id = current_model_id(_read_image_gen_key("model") or os.getenv("FAL_IMAGE_MODEL"))
     if model_id and model_id not in FAL_MODELS:
         logger.warning("Unknown FAL model '%s' in config; falling back to %s", model_id, DEFAULT_MODEL)
         model_id = None
@@ -473,6 +475,7 @@ def image_generate_tool(
     silently so callers survive model switches). Returns JSON ``{"success", "image", "modality",
     "error", "error_type"}``.
     """
+    fal_model = current_model_id(fal_model)
     if fal_model in FAL_MODELS:
         model_id, meta = fal_model, FAL_MODELS[fal_model]
     else:

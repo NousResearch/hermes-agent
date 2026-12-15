@@ -69,6 +69,8 @@ image_gen:
 
 FAL 上的 `openai/gpt-image-2` 固定使用 `medium` 画质（1024×1024 约 $0.04–0.06/张），方便预估费用。已保存的 `fal-ai/gpt-image-1.5`（已下线）和 `fal-ai/gpt-image-2`（已更名）都会自动改用 `openai/gpt-image-2`，无需修改配置。
 
+在 OpenRouter 上，`openai/gpt-image-1-mini` 会自动改用 `openai/gpt-image-2.5-flare`，仍可通过 Image API 设置透明背景（`background: transparent`）。
+
 ## 使用方式
 
 对智能体暴露的 schema 刻意保持简单——具体行为由你在本机的配置决定：

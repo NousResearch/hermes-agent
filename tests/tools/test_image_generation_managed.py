@@ -39,7 +39,7 @@ def test_union_catalog_lists_each_model_once():
 def test_gpt_image_2_portal_row_collapses_onto_the_fal_entry():
     """FAL and the Portal both call GPT Image 2 ``openai/gpt-image-2``: one row, served by FAL."""
     def rows(name):
-        return {"krea": [], "nous": [{"id": "openai/gpt-image-2", "display": "Portal GPT Image 2"}]}[name]
+        return {"krea": [], "nous": [{"id": "openai/gpt-image-2"}, {"id": "fal-ai/gpt-image-2"}]}[name]
 
     with patch.object(managed, "_plugin_rows", side_effect=rows):
         catalog, _default = managed.managed_image_catalog()

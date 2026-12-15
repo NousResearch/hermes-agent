@@ -608,11 +608,21 @@ def save_permanent_allowlist(patterns: set):
 
 # --- Bypass check (yolo / mode=off) ---------------------------------------------------------------------------------
 
+def _mode_off_bypass() -> bool:
+    """``approvals.mode: off`` (the Desktop Approvals toggle, ``/approvals off``) is a person's own YOLO for the turns
+    they drive. It never answers for a context nobody is present in: single-query (-q), cron, an unattended platform
+    and a turn Hermes started itself (a Kanban wake, a process or delegation result) resolve from their own
+    ``approvals.*_mode`` and the deny floor instead, so turning prompts off for yourself cannot silently approve an
+    unattended run's flagged actions."""
+    return approval_context._get_approval_mode() == "off" and not _unattended_contexts()
+
+
 def is_approval_bypass_active_for_session(session_key: str) -> bool:
     """Canonical three-source bypass check: process ``--yolo`` (frozen at import), the
-    session-scoped gateway ``/yolo`` toggle, ``approvals.mode: off``. Pure bypass
-    sub-expression only — hardline blocklist / permanent allowlist are the caller's job."""
-    return (_YOLO_MODE_FROZEN or is_session_yolo_enabled(session_key) or approval_context._get_approval_mode() == "off")
+    session-scoped gateway ``/yolo`` toggle, ``approvals.mode: off`` outside unattended contexts
+    (:func:`_mode_off_bypass`). Pure bypass sub-expression only — hardline blocklist / permanent
+    allowlist are the caller's job."""
+    return (_YOLO_MODE_FROZEN or is_session_yolo_enabled(session_key) or _mode_off_bypass())
 
 
 def is_approval_bypass_active() -> bool:
@@ -1296,8 +1306,9 @@ def _run_approval_gate(
     # Hardline blocks are the caller's job BEFORE this gate, so yolo here only skips the recoverable approval layer.
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
     # guards honour it, so every action routed through this gate (computer_use, plugin rules, SSH-config writes,
-    # dangerous-pattern prompts) must too, or "off" still prompts on those surfaces.
-    if _yolo_active() or approval_context._get_approval_mode() == "off":
+    # dangerous-pattern prompts) must too, or "off" still prompts on those surfaces. It is interactive-only: an
+    # unattended context resolves from its own *_mode below (_mode_off_bypass).
+    if _yolo_active() or _mode_off_bypass():
         return _approved()
     session_key = get_current_session_key()
     if is_approved(session_key, pattern_key):
@@ -1500,7 +1511,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     # A command the hardline scan could not finish is human-only: no bypass, allowlist glob,
     # unattended approve-mode or guardian LLM approves it (see _human_decision).
     unread = hardline_scan_incomplete(command)
-    if _yolo_active() or approval_mode == "off":
+    if _yolo_active() or _mode_off_bypass():
         return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
     if not unread and _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
@@ -1576,7 +1587,7 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
     if _should_skip_container_guards(env_type, has_host_access=has_host_access):
         return _approved()
     approval_mode = approval_context._get_approval_mode()
-    if _yolo_active() or approval_mode == "off":
+    if _yolo_active() or _mode_off_bypass():
         return _approved()
 
     # (-q clears the presence flags, but its unattended context resolves first anyway.)

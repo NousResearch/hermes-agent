@@ -113,7 +113,8 @@ class State:
 
     @property
     def bypassed(self) -> bool:
-        return self.policy in ("off", "yolo")
+        # mode off is the person's own YOLO: it never answers for an unattended context (gate._mode_off_bypass).
+        return self.policy == "yolo" or (self.policy == "off" and not self.unattended)
 
     @property
     def deny_rules(self) -> bool:

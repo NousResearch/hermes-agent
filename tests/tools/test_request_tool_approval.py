@@ -124,6 +124,22 @@ class TestRequestToolApproval:
         assert res["approved"] is False
         assert "cron" in res["message"].lower()
 
+    def test_approvals_mode_off_does_not_waive_cron_deny(self, monkeypatch):
+        """``approvals.mode: off`` is the person's own YOLO for turns they drive: a cron turn on the same
+        profile still resolves from ``cron_mode`` (Highwind t_df1898d2: off on Tifa's profile ran every
+        cron, Kanban and -q flagged action unguarded)."""
+        monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
+        monkeypatch.setattr(approval, "_is_interactive_cli", lambda: False)
+        monkeypatch.setattr(approval, "_is_gateway_approval_context", lambda: False)
+        monkeypatch.setattr(tools_approval_context, "_is_gateway_approval_context", lambda: False)
+        monkeypatch.setattr(approval, "_is_cron_approval_context", lambda: True)
+        monkeypatch.setattr(tools_approval_context, "_is_cron_approval_context", lambda: True)
+        monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "deny")
+        assert approval.is_approval_bypass_active() is False
+        res = request_tool_approval("terminal", "smtp send")
+        assert res["approved"] is False
+        assert "cron" in res["message"].lower()
+
     def test_cron_approve_mode_allows(self, monkeypatch):
         monkeypatch.setattr(approval, "_is_interactive_cli", lambda: False)
         monkeypatch.setattr(approval, "_is_gateway_approval_context", lambda: False)

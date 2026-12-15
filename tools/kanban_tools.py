@@ -754,6 +754,7 @@ def _handle_list(args: dict, **kw) -> str:
 @_kanban_handler("kanban_complete")
 def _handle_complete(args: dict, **kw) -> str:
     """Mark the current task done with a structured handoff."""
+    from hermes_cli.swarm_board.evidence import EvidencePolicyError  # lazy, like _board's kanban imports
     tid = _worker_guard("kanban_complete", args)
     summary = _redact_opt(args.get("summary"))
     result = _redact_opt(args.get("result"))
@@ -812,6 +813,11 @@ def _handle_complete(args: dict, **kw) -> str:
                 f"kanban_complete blocked: {empty_err}. Your task is still in-flight (no state "
                 f"change). Retry kanban_complete with a non-empty summary or result describing "
                 f"what was done.")
+        except EvidencePolicyError as policy_err:
+            return tool_error(
+                f"kanban_complete blocked: {policy_err}. Your task is still in-flight (no state "
+                f"change). Re-read this card's Evidence policy section, do the missing checks, and "
+                f"retry with metadata.evidence for revision {policy_err.revision}.")
         task = kb.get_task(conn, tid)
         if not ok:
             # complete_task reports every refusal as bare False; a reopened or

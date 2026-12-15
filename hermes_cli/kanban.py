@@ -22,6 +22,7 @@ from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_swarm as ks
+from hermes_cli.swarm_board import evidence as ev
 from hermes_cli import kanban_workflow
 from hermes_cli.kanban_output import (
     _ATTACHMENT_FIELDS, _RUNS_RUN_FIELDS, _SHOW_RUN_FIELDS, _bulk_apply, _err,
@@ -206,7 +207,7 @@ def _profile_author() -> str:
 
 
 _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
-    "init", "create", "swarm", "assign", "reclaim", "reassign", "link", "unlink",
+    "init", "create", "swarm", "swarm-policy", "assign", "reclaim", "reassign", "link", "unlink",
     "claim", "comment", "attach", "attach-rm", "complete", "edit", "block",
     "schedule", "unblock", "promote", "archive", "dispatch", "daemon", "repair",
     "heartbeat", "notify-subscribe", "notify-unsubscribe", "specify", "decompose",
@@ -392,27 +393,93 @@ def _cmd_create(args: argparse.Namespace) -> int:
     return 0
 
 
+def _evidence_policy_arg(args: argparse.Namespace) -> Optional[ev.EvidencePolicy]:
+    return ev.build_policy(
+        getattr(args, "evidence_policy", None), allow_reuse=getattr(args, "allow_reuse", None),
+        independent_tests=bool(getattr(args, "independent_tests", False)),
+        fresh_final_check=bool(getattr(args, "fresh_check", False)),
+    )
+
+
 def _cmd_swarm(args: argparse.Namespace) -> int:
     try:
         workers = [ks.parse_worker_arg(raw) for raw in (args.worker or [])]
+        policy = _evidence_policy_arg(args)
     except ValueError as exc:
         return _err(f"kanban swarm: {exc}", 2)
     if not workers:
         return _err("kanban swarm: at least one --worker is required", 2)
+    if getattr(args, "preview", False):
+        if policy is None:
+            return _err("kanban swarm: --preview shows an evidence policy; pass --evidence-policy or its flags", 2)
+        labels = [f"{w.profile}:{w.title}" for w in workers]
+        print("\n".join(ev.cost_preview(policy, labels)))
+        print("\nReview card section:\n" + ev.render_section(policy, labels))
+        print("\nPreview only: nothing was created.")
+        return 0
     with kbc.connect_closing() as conn:
         created = ks.create_swarm(
             conn, goal=args.goal, workers=workers, verifier_assignee=args.verifier,
             synthesizer_assignee=args.synthesizer, tenant=args.tenant,
             created_by=args.created_by or _profile_author(), priority=args.priority,
-            idempotency_key=getattr(args, "idempotency_key", None),
+            idempotency_key=getattr(args, "idempotency_key", None), evidence_policy=policy,
         )
     if getattr(args, "json", False):
-        _print_json(created.as_dict())
+        _print_json(created.as_dict() | {"evidence_policy": policy.revision if policy else None})
     else:
         print(f"Swarm root: {created.root_id}\n"
               "Workers: " + ", ".join(created.worker_ids) + "\n"
               f"Verifier: {created.verifier_id}\n"
               f"Synthesizer: {created.synthesizer_id}")
+        if policy is not None:
+            print("\n".join(ev.cost_preview(policy, created.worker_ids)))
+    return 0
+
+
+def _cmd_swarm_policy(args: argparse.Namespace) -> int:
+    """Show, preview, approve or clear a swarm's evidence policy."""
+    try:
+        policy = _evidence_policy_arg(args)
+    except ValueError as exc:
+        return _err(f"kanban swarm-policy: {exc}", 2)
+    clear = bool(getattr(args, "clear", False))
+    if clear and policy is not None:
+        return _err("kanban swarm-policy: --clear cannot be combined with a policy", 2)
+    with kbc.connect_closing() as conn:
+        try:
+            review_id = ks.swarm_review_card(conn, args.root_id)
+        except ValueError as exc:
+            return _err(f"kanban swarm-policy: {exc}", 2)
+        current = ev.current_policy(conn, review_id)
+        workers = kb.parent_ids(conn, review_id)
+        if (policy is None and not clear) or getattr(args, "preview", False):
+            shown = policy if policy is not None or clear else current
+            if shown is None:
+                print(f"Swarm {args.root_id}: no evidence policy (review card {review_id}).")
+            else:
+                print("\n".join(ev.cost_preview(shown, workers)))
+            if policy is not None or clear:
+                review = kb.get_task(conn, review_id)
+                state = review.status if review else "missing"
+                print("Preview only: nothing changed. Approving it would "
+                      + ("reopen the approved review card and its downstream cards." if state == "done"
+                         else f"update review card {review_id} ({state})."))
+            return 0
+        if os.environ.get("HERMES_KANBAN_TASK"):
+            return _err("kanban swarm-policy: a Kanban worker cannot change a swarm's evidence "
+                        "policy; the swarm owner approves it", 2)
+        change = ks.set_evidence_policy(
+            conn, args.root_id, policy, approved_by=args.approved_by or _profile_author(),
+        )
+    if not change.changed:
+        print(f"Evidence policy unchanged ({change.new_revision or 'none'}).")
+        return 0
+    print(f"Evidence policy for {args.root_id}: {change.old_revision or 'none'} -> {change.new_revision or 'none'}")
+    if policy is not None:
+        print("\n".join(ev.cost_preview(policy, workers)))
+    if change.reopened:
+        print(f"Reopened approved review {change.review_id}; re-gated: "
+              + (", ".join(change.invalidated) or "nothing downstream"))
     return 0
 
 
@@ -931,6 +998,10 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                 fail_msg[tid] = (f"cannot complete {tid}: {empty_err}. Pass --result/--summary "
                                  f"describing what was done (an empty completion is not evidence).")
                 return False
+            except ev.EvidencePolicyError as policy_err:
+                fail_msg[tid] = (f"cannot complete {tid}: {policy_err}. Pass --metadata with the "
+                                 f"`evidence` object described in the card's Evidence policy section.")
+                return False
             if not done:
                 # complete_task returns bare False for a dependency refusal too;
                 # name the open parents instead of claiming the id is unknown.
@@ -1347,7 +1418,7 @@ def _cmd_decompose(args: argparse.Namespace) -> int:
 
 
 _HANDLERS = {
-    "init": _cmd_init, "create": _cmd_create, "swarm": _cmd_swarm,
+    "init": _cmd_init, "create": _cmd_create, "swarm": _cmd_swarm, "swarm-policy": _cmd_swarm_policy,
     "list": _cmd_list, "ls": _cmd_list, "show": _cmd_show,
     "assign": _cmd_assign, "set-model": _cmd_set_model,
     "reclaim": _cmd_reclaim, "reassign": _cmd_reassign,

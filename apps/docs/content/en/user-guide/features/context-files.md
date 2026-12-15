@@ -175,6 +175,7 @@ triggered them. The list is checked against disk every time you run `/context`:
 |---|---|
 | `✓` | Loaded, and the file on disk still matches what loaded |
 | `◑ … changed on disk since` / `deleted on disk since` | Loaded, but the file was edited or removed afterwards; the session keeps the copy it loaded |
+| `◑ … now empty on disk` / `can't be read on disk now` | Loaded, but the file was emptied, or can no longer be read (permissions, invalid UTF-8) |
 | `○ … appeared after this session's prompt was built` | Created after loading; not in this session |
 | `✗ … blocked by the prompt-injection scan` | Rejected; the session got a `[BLOCKED …]` marker instead |
 | `○ … shadowed` / `same content already loaded` | Skipped because a higher-priority file or the same text already loaded |

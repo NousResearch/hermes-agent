@@ -18,6 +18,7 @@ from typing import Any, Callable
 import citation_provenance as provenance
 from citation_ledger import (
     CITE_RE,
+    LedgerLock,
     add_sources,
     cited_ids,
     draft_lines,
@@ -52,11 +53,22 @@ def _manifest_path(report: str | Path) -> Path:
     return report_store(report) / "manifest.json"
 
 
+def report_lock(report: str | Path) -> LedgerLock:
+    """Serialize the entire command, including manifest creation and draft publication.
+
+    Always acquire this before individual ledger locks. Other reports and the
+    profile ledger have independent locks.
+    """
+    store = report_store(report)
+    store.mkdir(mode=0o700, parents=True, exist_ok=True)
+    store.chmod(0o700)
+    return LedgerLock(_manifest_path(report))
+
+
 def ensure_report(report: str | Path) -> dict[str, Any]:
     """Create the report's private store on first use; return its manifest."""
     store = report_store(report)
     (store / "fragments").mkdir(parents=True, exist_ok=True)
-    store.chmod(0o700)
     path = _manifest_path(report)
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))

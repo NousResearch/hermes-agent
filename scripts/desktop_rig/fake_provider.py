@@ -38,7 +38,7 @@ def scripted_calls(msgs: list[dict]) -> list[dict]:
         return []
     prompt = _text(msgs[prompt_at].get("content"))
     step = sum(1 for m in msgs[prompt_at + 1:] if m.get("role") == "assistant" and m.get("tool_calls"))
-    for entry in json.loads(SCRIPT.read_text(encoding="utf-8")):
+    for entry in json.loads(SCRIPT.read_text(encoding="utf-8-sig")):
         if entry["when"] in prompt and step < len(entry["steps"]):
             return [{"id": f"call_{prompt_at}_{step}_{n}", "type": "function",
                      "function": {"name": call["name"], "arguments": json.dumps(call["arguments"])}}

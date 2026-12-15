@@ -200,3 +200,45 @@ def test_every_send_route_asks_for_the_destination_that_actually_receives_the_ph
     monkeypatch.setattr(image_tool, "_submit_fal_request", lambda *a, **k: sent.append(k) or object())
     image_tool._handle_image_generate({"prompt": "beach", "image_url": str(saved.path)})
     assert sent == [] and len(asked) == 3 and "FAL.ai" in asked[2] and "Krea" not in asked[2]
+
+
+def test_saved_photo_read_through_a_sandbox_mount_is_asked_about_and_sent_as_the_approved_bytes(tmp_path, monkeypatch):
+    """Under a non-local terminal backend the saved path is read inside the sandbox (a volume mounted at
+    the same path) and becomes a ``data:`` URL before any route runs. It is still the saved photo: asked
+    about at the route, refused with nobody to ask, and on approval the provider gets exactly the bytes
+    the approval named (the sandbox's copy, flagged when it differs from the saved photo)."""
+    import base64
+    import hashlib
+
+    import tools.image_generation_tool as image_tool
+    from tools import image_source
+    from approval import gate
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setattr(gate, "_session_approved", {})
+    saved = save_reference(_png(tmp_path / "p.png", (5, 5, 5)), "product")
+    in_sandbox = {str(saved.path): _png(tmp_path / "mounted.png", (6, 6, 6)).read_bytes()}
+
+    async def sandbox_read(src, task_id, **kw):  # the mount serves its own copy of that path
+        return "data:image/png;base64," + base64.b64encode(in_sandbox[src]).decode()
+    monkeypatch.setattr(image_source, "resolve_local_source_to_data_url", sandbox_read)
+    sent = []
+    _route_to_example_provider(monkeypatch, image_tool, sent)
+
+    monkeypatch.setattr("tools.terminal_tool._get_approval_callback", lambda: None)
+    nobody = image_tool._handle_image_generate({"prompt": "beach", "image_url": str(saved.path)})
+    assert "BLOCKED" in nobody and sent == []
+
+    asked = []
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setattr("tools.terminal_tool._get_approval_callback",
+                        lambda: lambda command, description, **kw: asked.append(description) or "once")
+    image_tool._handle_image_generate({"prompt": "beach", "reference_image_urls": [str(saved.path)]})
+    digest = hashlib.sha256(in_sandbox[str(saved.path)]).hexdigest()
+    assert len(asked) == 1 and "Example Images · m2" in asked[0] and digest[:12] in asked[0] and "differ" in asked[0]
+    [ref] = sent[0]["reference_image_urls"]
+    assert base64.b64decode(ref.partition(",")[2]) == in_sandbox[str(saved.path)]

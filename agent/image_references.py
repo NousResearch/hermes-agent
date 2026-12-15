@@ -254,28 +254,90 @@ def expand_reference(raw: str, name: str, home: str | Path | None = None) -> tup
     return None, block
 
 
-def upload_approval(sources: list[object], destination: str) -> str | None:
-    """Ask the user before ``image_generate`` uploads a saved photo: ``None`` when allowed (or no
-    source is a saved photo), else the refusal for the model. The caller passes the exact sources
-    and the provider it is about to send them to, so the card names the route that really receives
-    the photo, and a grant covers one photo (by content digest, so a replacement saved under the
-    same name is asked about again) for one destination."""
-    refs = dict.fromkeys(ref for ref in map(reference_for_path, sources) if ref is not None)
-    if not refs:
+def saved_identities(originals: list[object], resolved: list[object],
+                     home: str | Path | None = None) -> dict[str, SavedReference]:
+    """``{value sent: saved reference}`` for each source that named a saved photo before source
+    confinement turned it into another form (a ``data:`` URL read inside the sandbox). ``originals``
+    and ``resolved`` are the same sources position by position, before and after confinement."""
+    return {sent: ref for original, sent in zip(originals, resolved)
+            if isinstance(sent, str) and (ref := reference_for_path(original, home)) is not None}
+
+
+def _source_bytes(source: str) -> bytes:
+    """The bytes ``source`` (a ``data:`` URL or a local path / ``file://`` URL) carries now."""
+    text = source.strip()
+    if text[:5].lower() == "data:":
+        import base64
+        return base64.b64decode(text.partition(",")[2], validate=True)
+    if text[:7].lower() == "file://":
+        text = text[7:]
+    path = Path(text).expanduser()
+    if path.stat().st_size > _MAX_BYTES:
+        raise ValueError(f"{path.name} is larger than {_MAX_BYTES // (1024 * 1024)} MB")
+    return path.read_bytes()
+
+
+def _as_data_url(data: bytes) -> str:
+    import base64
+    mime = {".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+    return f"data:{mime[_image_suffix(data[:12], 'the saved image')]};base64,{base64.b64encode(data).decode('ascii')}"
+
+
+def _saved_by_digest(source: object, home: str | Path | None) -> SavedReference | None:
+    """The saved photo a ``data:`` URL is a byte-for-byte copy of, if any."""
+    if not (isinstance(source, str) and source.strip()[:5].lower() == "data:"):
         return None
+    try:
+        digest = hashlib.sha256(_source_bytes(source)).hexdigest()
+    except ValueError:
+        return None
+    return next((ref for ref in list_references(home) if ref.sha256 == digest), None)
+
+
+def approve_saved_uploads(sources: list[object], destination: str,
+                          saved: dict[str, SavedReference] | None = None,
+                          home: str | Path | None = None) -> tuple[list[object], str | None]:
+    """Ask the user before ``image_generate`` uploads a saved photo.
+
+    Returns ``(sources to send, None)`` when allowed (or no source is a saved photo), else
+    ``(sources, refusal for the model)``. ``sources`` are exactly what the caller is about to send to
+    ``destination``, the route that really receives them. A source is a saved photo when ``saved``
+    (identity carried across source confinement, :func:`saved_identities`) names it, when it is the
+    library path, or when it is a ``data:`` copy of a saved photo's bytes. The grant covers the bytes
+    actually sent (by digest, so a replacement saved under the same name or a different file the
+    sandbox returns is asked about again) for one destination, and an approved photo is sent as those
+    exact bytes, so nothing is read again after the user said yes. With no one to ask it refuses."""
+    saved = saved or {}
+    plan = [(source, saved.get(source) if isinstance(source, str) else None) for source in sources]
+    plan = [(source, ref or reference_for_path(source, home) or _saved_by_digest(source, home))
+            for source, ref in plan]
+    if not any(ref for _, ref in plan):
+        return list(sources), None
     from approval.gate import _run_approval_gate
-    for ref in refs:
+    out: list[object] = []
+    for source, ref in plan:
+        if ref is None:
+            out.append(source)
+            continue
         blocked = (f"BLOCKED: uploading the saved image '{ref.name}' to {destination} needs the user's "
                    "approval and did not get it. Do not retry with a copy of the file.")
+        try:
+            data = _source_bytes(str(source))
+            sent = _as_data_url(data)
+        except (OSError, ValueError, ImageReferenceError) as exc:
+            return list(sources), f"BLOCKED: the saved image '{ref.name}' could not be read for approval ({exc})."
+        digest = hashlib.sha256(data).hexdigest()
+        changed = "" if digest == ref.sha256 else " (these bytes differ from the photo you saved)"
         result = _run_approval_gate(
-            pattern_key=f"saved_image_upload:{ref.name}:{ref.sha256}:{destination}",
-            description=f"Upload your saved image '{ref.name}' ({ref.source_name}) to {destination} "
-                        "to generate an image?",
+            pattern_key=f"saved_image_upload:{ref.name}:{digest}:{destination}",
+            description=f"Upload your saved image '{ref.name}' ({ref.source_name}, sha256 {digest[:12]}"
+                        f"{changed}) to {destination} to generate an image?",
             display_target=f"image_generate: upload saved image '{ref.name}' to {destination}",
             subject=f"uploading saved image '{ref.name}' requires approval", noun="saved image uploads",
             advice="Generate without the saved image, or ask the user to approve the upload.",
             autoapprove_log_prefix="saved image upload", fail_closed_when_no_human=True,
             no_human_block_message=blocked)
         if not result.get("approved"):
-            return result.get("message") or blocked
-    return None
+            return list(sources), result.get("message") or blocked
+        out.append(sent)
+    return out, None

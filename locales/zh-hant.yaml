@@ -2909,6 +2909,7 @@ cli:
         invalid_shape: "(._.) 未知形狀 {value}。可選：{choices}"
         invalid_starter: "(._.) 未知起始範本 {value}。可選：{choices}"
         cleared: "已清除圖像簡報。"
+        unreadable: "(._.) 無法讀取已儲存的圖像簡報（{error}）：{path}。執行 /image brief clear 之前會暫停圖像生成。"
     tools:
       usage: "(._.) 用法：/tools {subcommand} <name> [name ...]"
       example_toolset: "內建工具集：  /tools {subcommand} web"

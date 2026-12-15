@@ -2909,6 +2909,7 @@ cli:
         invalid_shape: "(._.) شكل غير معروف {value}. اختر: {choices}"
         invalid_starter: "(._.) نقطة بداية غير معروفة {value}. اختر: {choices}"
         cleared: "تم مسح موجز الصورة."
+        unreadable: "(._.) تعذّرت قراءة موجز الصورة المحفوظ ({error}): {path}. توليد الصور متوقف حتى تشغّل /image brief clear."
     tools:
       usage: "(._.) الاستخدام: /tools {subcommand} <name> [name ...]"
       example_toolset: "مجموعة أدوات مضمّنة:  /tools {subcommand} web"

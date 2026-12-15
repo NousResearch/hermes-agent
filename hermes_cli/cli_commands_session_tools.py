@@ -100,6 +100,22 @@ def _probe(module: str, name: str, default, *args):
         return default
 
 
+def _unquote_brief_value(value: str) -> str:
+    """``/image brief`` value as the user meant it: drop ONE pair of outer quotes wrapping the whole
+    value (``"SUMMER SALE"`` -> ``SUMMER SALE``, ``'C:\\Users\\me\\ref.png'`` -> the bare path),
+    with no escape processing so Windows backslashes survive. Text that merely contains quotes
+    (``Joe's "Best" Deli``) or two separately quoted parts (``"A" and "B"``) is kept verbatim; an
+    apostrophe between letters (``'Don't stop'``) does not count as a closing quote."""
+    value = value.strip()
+    if len(value) < 2 or value[0] not in "\"'" or value[-1] != value[0]:
+        return value
+    quote, inner = value[0], value[1:-1]
+    for i, ch in enumerate(inner):
+        if ch == quote and not (0 < i < len(inner) - 1 and inner[i - 1].isalnum() and inner[i + 1].isalnum()):
+            return value
+    return inner.strip()
+
+
 class CLICommandsSessionToolsMixin:
     """``/stop``, ``/agents``, ``/journey``, ``/paste``, ``/copy``, ``/image``, ``/tools``,
     ``/profile`` handlers (moved from ``CLICommandsMixin``)."""
@@ -272,22 +288,28 @@ class CLICommandsSessionToolsMixin:
         from agent.image_gen_provider import VALID_ASPECT_RATIOS
         from tools.image_generation_tool import active_image_shapes
         sub, _, value = args.strip().partition(" ")
-        brief = image_brief.load_brief()
-        if sub == "clear":
-            image_brief.clear_brief()
-            return _cp(f"  {_t('image.brief.cleared')}")
-        if sub in image_brief.FIELDS:
-            if not value.strip():
-                return _cp(_dim_line(_t("image.brief.usage", starters="|".join(image_brief.STARTERS))))
-            error = image_brief.set_field(brief, sub, value)
-            if error:
-                choices = VALID_ASPECT_RATIOS if sub == "shape" else image_brief.STARTERS
-                return _cp(_dim_line(_t(f"image.brief.{error}", value=value.strip(), choices=", ".join(choices))))
-            image_brief.save_brief(brief)
-        elif sub == "confirm" and brief:
-            image_brief.save_brief(image_brief.confirm(brief, active_image_shapes()))
-        elif sub not in ("", "show", "confirm"):
-            return _cp(_dim_line(_t("image.brief.usage", starters="|".join(image_brief.STARTERS))))
+        value = _unquote_brief_value(value)
+        usage = _dim_line(_t("image.brief.usage", starters="|".join(image_brief.STARTERS)))
+        try:
+            if sub == "clear":  # always allowed, a damaged file included
+                image_brief.clear_brief()
+                return _cp(f"  {_t('image.brief.cleared')}")
+            if sub not in image_brief.FIELDS and sub not in ("", "show", "confirm"):
+                return _cp(usage)
+            if sub in image_brief.FIELDS and not value:
+                return _cp(usage)
+            with image_brief.editing() as brief:
+                if sub in image_brief.FIELDS:
+                    error = image_brief.set_field(brief, sub, value)
+                    if error:
+                        choices = VALID_ASPECT_RATIOS if sub == "shape" else image_brief.STARTERS
+                        return _cp(_dim_line(_t(f"image.brief.{error}", value=value, choices=", ".join(choices))))
+                elif sub == "confirm" and brief:
+                    image_brief.confirm(brief, active_image_shapes())
+        except image_brief.BriefUnreadable as exc:
+            return _cp(_dim_line(_t("image.brief.unreadable", path=str(image_brief.brief_path()), error=str(exc))))
+        except TimeoutError as exc:
+            return _cp(_dim_line(str(exc)))
         for line in image_brief.describe(brief, active_image_shapes()):
             _cp(f"  {line}")
 

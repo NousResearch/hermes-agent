@@ -2909,6 +2909,7 @@ cli:
         invalid_shape: "(._.) Cruth anaithnid {value}. Roghnaigh: {choices}"
         invalid_starter: "(._.) Tosaitheoir anaithnid {value}. Roghnaigh: {choices}"
         cleared: "Glanadh an achoimre íomhá."
+        unreadable: "(._.) Níorbh fhéidir an achoimre íomhá shábháilte a léamh ({error}): {path}. Tá giniúint íomhánna ar sos go ritheann tú /image brief clear."
     tools:
       usage: "(._.) Úsáid: /tools {subcommand} <name> [name ...]"
       example_toolset: "Tacar uirlisí ionsuite:  /tools {subcommand} web"

@@ -3005,6 +3005,7 @@ cli:
         invalid_shape: "(._.) Unknown shape {value}. Choose: {choices}"
         invalid_starter: "(._.) Unknown starter {value}. Choose: {choices}"
         cleared: "Image brief cleared."
+        unreadable: "(._.) The saved image brief could not be read ({error}): {path}. Image generation is paused until you run /image brief clear."
     tools:
       usage: "(._.) Usage: /tools {subcommand} <name> [name ...]"
       example_toolset: "Built-in toolset:  /tools {subcommand} web"

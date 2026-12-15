@@ -3182,6 +3182,7 @@ cli:
         invalid_shape: "(._.) Format inconnu {value}. Choisissez : {choices}"
         invalid_starter: "(._.) Modèle inconnu {value}. Choisissez : {choices}"
         cleared: "Brief d'image effacé."
+        unreadable: "(._.) Le brief d'image enregistré est illisible ({error}) : {path}. La génération d'images est suspendue jusqu'à /image brief clear."
     tools:
       usage: "(._.) Usage : /tools {subcommand} <nom> [nom ...]"
       example_toolset: "Jeu d'outils intégré :  /tools {subcommand} web"

@@ -2909,6 +2909,7 @@ cli:
         invalid_shape: "(._.) Onbekende vorm {value}. Kies: {choices}"
         invalid_starter: "(._.) Onbekende beginpunt {value}. Kies: {choices}"
         cleared: "Beeldopdrag uitgevee."
+        unreadable: "(._.) Die gestoorde beeldopdrag kon nie gelees word nie ({error}): {path}. Beeldskepping is onderbreek totdat jy /image brief clear uitvoer."
     tools:
       usage: "(._.) Gebruik: /tools {subcommand} <naam> [naam ...]"
       example_toolset: "Ingeboude gereedskapstel:  /tools {subcommand} web"

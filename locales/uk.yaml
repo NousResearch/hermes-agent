@@ -2909,6 +2909,7 @@ cli:
         invalid_shape: "(._.) Невідомий формат {value}. Оберіть: {choices}"
         invalid_starter: "(._.) Невідомий шаблон {value}. Оберіть: {choices}"
         cleared: "Бриф зображення видалено."
+        unreadable: "(._.) Не вдалося прочитати збережений бриф зображення ({error}): {path}. Генерацію зображень призупинено до /image brief clear."
     tools:
       usage: "(._.) Використання: /tools {subcommand} <name> [name ...]"
       example_toolset: "Вбудований набір:  /tools {subcommand} web"

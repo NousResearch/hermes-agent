@@ -2926,6 +2926,7 @@ cli:
         invalid_shape: "(._.) Ismeretlen forma: {value}. Válassz: {choices}"
         invalid_starter: "(._.) Ismeretlen kiindulópont: {value}. Válassz: {choices}"
         cleared: "Képvázlat törölve."
+        unreadable: "(._.) A mentett képvázlat nem olvasható ({error}): {path}. A képgenerálás szünetel, amíg le nem futtatod: /image brief clear."
     tools:
       usage: "(._.) Használat: /tools {subcommand} <név> [név ...]"
       example_toolset: "Beépített eszközkészlet:  /tools {subcommand} web"

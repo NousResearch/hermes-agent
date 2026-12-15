@@ -2909,6 +2909,7 @@ cli:
         invalid_shape: "(._.) 알 수 없는 모양 {value}. 선택: {choices}"
         invalid_starter: "(._.) 알 수 없는 시작 템플릿 {value}. 선택: {choices}"
         cleared: "이미지 브리프를 지웠습니다."
+        unreadable: "(._.) 저장된 이미지 브리프를 읽을 수 없습니다 ({error}): {path}. /image brief clear 를 실행할 때까지 이미지 생성이 중지됩니다."
     tools:
       usage: "(._.) 사용법: /tools {subcommand} <이름> [이름 ...]"
       example_toolset: "내장 도구 세트:  /tools {subcommand} web"

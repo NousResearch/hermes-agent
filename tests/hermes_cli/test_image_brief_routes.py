@@ -100,3 +100,18 @@ def test_desktop_brief_edits_and_confirm_are_profile_scoped_and_never_generate(h
     with _profile_scope("b"):
         assert json.loads(ig._handle_image_generate({"prompt": "poster", "aspect_ratio": "square"}))["success"] is True
     assert len((home_b / "generate_calls.jsonl").read_text(encoding="utf-8-sig").splitlines()) == 1
+
+
+def test_damaged_brief_answers_unreadable_but_delete_clears_it(homes):
+    _home_a, home_b = homes
+    client = TestClient(web_server.app, raise_server_exceptions=False)
+    client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    (home_b / "image_brief.json").write_text("{torn", encoding="utf-8")
+    for method, url, body in (("GET", "", None), ("PATCH", "", {"shape": "square"}),
+                              ("POST", "/confirm", {"brief": {}, "target": {"provider": "", "model": "",
+                                                                             "shape": "", "size": ""}})):
+        response = client.request(method, f"/api/image-brief{url}?profile=b", json=body)
+        assert (response.status_code, response.json()["detail"]["code"]) == (409, "brief_unreadable"), method
+    assert (home_b / "image_brief.json").read_text(encoding="utf-8-sig") == "{torn"
+    assert client.delete("/api/image-brief?profile=b").json()["exists"] is False
+    assert not (home_b / "image_brief.json").exists()

@@ -2909,6 +2909,7 @@ cli:
         invalid_shape: "(._.) Unbekanntes Format {value}. Wähle: {choices}"
         invalid_starter: "(._.) Unbekannte Vorlage {value}. Wähle: {choices}"
         cleared: "Bild-Briefing gelöscht."
+        unreadable: "(._.) Das gespeicherte Bild-Briefing konnte nicht gelesen werden ({error}): {path}. Die Bilderzeugung pausiert, bis du /image brief clear ausführst."
     tools:
       usage: "(._.) Verwendung: /tools {subcommand} <name> [name ...]"
       example_toolset: "Integriertes Toolset:  /tools {subcommand} web"

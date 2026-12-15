@@ -2909,6 +2909,7 @@ cli:
         invalid_shape: "(._.) 不明な形状 {value}。選択肢: {choices}"
         invalid_starter: "(._.) 不明なスターター {value}。選択肢: {choices}"
         cleared: "画像ブリーフを削除しました。"
+        unreadable: "(._.) 保存された画像ブリーフを読み込めませんでした（{error}）: {path}。/image brief clear を実行するまで画像生成は停止します。"
     tools:
       usage: "(._.) 使い方: /tools {subcommand} <name> [name ...]"
       example_toolset: "組み込みツールセット:  /tools {subcommand} web"

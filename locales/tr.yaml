@@ -2909,6 +2909,7 @@ cli:
         invalid_shape: "(._.) Bilinmeyen biçim {value}. Seçin: {choices}"
         invalid_starter: "(._.) Bilinmeyen başlangıç {value}. Seçin: {choices}"
         cleared: "Görsel özeti silindi."
+        unreadable: "(._.) Kayıtlı görsel özeti okunamadı ({error}): {path}. /image brief clear çalıştırılana kadar görsel üretimi duraklatıldı."
     tools:
       usage: "(._.) Kullanım: /tools {subcommand} <ad> [ad ...]"
       example_toolset: "Yerleşik araç seti:  /tools {subcommand} web"

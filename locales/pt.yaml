@@ -2909,6 +2909,7 @@ cli:
         invalid_shape: "(._.) Formato desconhecido {value}. Escolha: {choices}"
         invalid_starter: "(._.) Modelo desconhecido {value}. Escolha: {choices}"
         cleared: "Briefing de imagem apagado."
+        unreadable: "(._.) Não foi possível ler o briefing de imagem salvo ({error}): {path}. A geração de imagens fica pausada até você executar /image brief clear."
     tools:
       usage: "(._.) Uso: /tools {subcommand} <nome> [nome ...]"
       example_toolset: "Conjunto de ferramentas integrado:  /tools {subcommand} web"

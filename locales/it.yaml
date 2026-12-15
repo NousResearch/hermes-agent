@@ -2909,6 +2909,7 @@ cli:
         invalid_shape: "(._.) Formato sconosciuto {value}. Scegli: {choices}"
         invalid_starter: "(._.) Modello sconosciuto {value}. Scegli: {choices}"
         cleared: "Brief immagine cancellato."
+        unreadable: "(._.) Impossibile leggere il brief immagine salvato ({error}): {path}. La generazione di immagini è sospesa finché non esegui /image brief clear."
     tools:
       usage: "(._.) Uso: /tools {subcommand} <name> [name ...]"
       example_toolset: "Toolset integrato:  /tools {subcommand} web"

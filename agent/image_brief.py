@@ -12,42 +12,105 @@ matches, so a backend switch needs a fresh confirmation before the next paid ren
 
 from __future__ import annotations
 
+import copy
 import json
-import os
+import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from agent.i18n import t
 from agent.image_gen_provider import VALID_ASPECT_RATIOS
 from hermes_constants import get_hermes_home
+from utils.files import atomic_json_write
 
 STARTERS: tuple[str, ...] = ("poster", "social-post", "infographic", "product-shot", "banner")
 FIELDS: dict[str, str] = {"shape": "shape", "text": "preserve_text", "ref": "reference", "starter": "starter"}
+_LOCK_TIMEOUT_SECONDS = 10.0
+_LOCK_HOLDERS: dict[str, threading.local] = {}
+_LOCK_HOLDERS_GUARD = threading.Lock()
+
+
+class BriefUnreadable(Exception):
+    """The profile's brief file exists but cannot be read or is not a valid brief.
+
+    Never treated as "no brief": a confirmed brief that went bad must keep generation closed until
+    the user clears it explicitly (``/image brief clear``, ``DELETE /api/image-brief``)."""
 
 
 def brief_path() -> Path:
     return get_hermes_home() / "image_brief.json"
 
 
+def _validate(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise BriefUnreadable("not a JSON object")
+    for key in FIELDS.values():
+        if key in data and not isinstance(data[key], str):
+            raise BriefUnreadable(f"{key} is not a string")
+    confirmed = data.get("confirmed")
+    if confirmed is not None and not (isinstance(confirmed, dict)
+                                      and all(isinstance(v, str) for v in confirmed.values())):
+        raise BriefUnreadable("confirmed is not a target")
+    return data
+
+
 def load_brief() -> dict[str, Any]:
-    """The saved brief, or ``{}`` when none exists or the file is unreadable."""
+    """The saved brief, or ``{}`` when none exists. Raises :class:`BriefUnreadable` when the file
+    exists but cannot be read or parsed (writes are atomic, so that is damage, not a torn save)."""
     try:
-        data = json.loads(brief_path().read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+        text = brief_path().read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError) as exc:  # permission, a directory in the way, undecodable bytes
+        raise BriefUnreadable(str(exc)) from exc
+    try:
+        return _validate(json.loads(text))
+    except ValueError as exc:
+        raise BriefUnreadable(str(exc)) from exc
+
+
+@contextmanager
+def _store_lock() -> Iterator[None]:
+    """Cross-process lock for this profile's brief (``image_brief.json.lock`` beside it): the CLI,
+    the dashboard/Desktop server and any other process on the same profile serialize their
+    read-modify-write cycles here. One reentrancy tracker per lock file keeps multiplexed
+    profiles independent."""
+    from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- heavy module; only brief writes need it
+
+    path = brief_path()
+    lock_path = path.with_name(path.name + ".lock")
+    with _LOCK_HOLDERS_GUARD:
+        holder = _LOCK_HOLDERS.setdefault(str(lock_path), threading.local())
+    with _file_lock(lock_path, holder, _LOCK_TIMEOUT_SECONDS,
+                    f"Timed out waiting for the image brief lock ({lock_path})"):
+        yield
+
+
+@contextmanager
+def editing() -> Iterator[dict[str, Any]]:
+    """Locked read-modify-write of the profile's brief: yields the current brief (``{}`` when none)
+    and saves it atomically on a clean exit if it changed. An exception in the body saves nothing;
+    an unreadable file raises :class:`BriefUnreadable` before the body runs (only clear may
+    replace it)."""
+    with _store_lock():
+        brief = load_brief()
+        before = copy.deepcopy(brief)
+        yield brief
+        if brief != before:
+            save_brief(brief)
 
 
 def save_brief(brief: dict[str, Any]) -> None:
-    path = brief_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(brief, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    """Atomic write through a unique temp file (never a shared ``.tmp`` name). Callers that read
+    first must hold the store lock: use :func:`editing`."""
+    atomic_json_write(brief_path(), brief, indent=2, sort_keys=True)
 
 
 def clear_brief() -> None:
-    brief_path().unlink(missing_ok=True)
+    """Remove the brief under the store lock; works on an unreadable or malformed file too."""
+    with _store_lock():
+        brief_path().unlink(missing_ok=True)
 
 
 def set_field(brief: dict[str, Any], field: str, value: str) -> Optional[str]:
@@ -70,8 +133,17 @@ def set_field(brief: dict[str, Any], field: str, value: str) -> Optional[str]:
     return None
 
 
+def _same_target(pinned: dict[str, Any], target: dict[str, Any]) -> bool:
+    """Whether a confirmed pin still matches the resolved target. The backend is compared by its
+    stable ``provider_id`` when either side carries one (a relabelled backend stays confirmed; a
+    pin saved before ids existed must be reconfirmed once an id appears), else by its label."""
+    provider_key = "provider_id" if pinned.get("provider_id") or target.get("provider_id") else "provider"
+    return all(pinned.get(key, "") == target.get(key, "") for key in (provider_key, "model", "shape", "size"))
+
+
 def plan(brief: dict[str, Any], caps: dict[str, Any]) -> dict[str, Any]:
-    """Resolve the brief's intent against ``caps`` (``provider``, ``model``, ``shapes``).
+    """Resolve the brief's intent against ``caps`` (``provider``, ``model``, ``shapes`` and an
+    optional stable ``provider_id``, carried into the target only when caps supply one).
 
     ``status``: ``draft`` (never confirmed), ``confirmed`` (pinned target still matches) or
     ``needs_reconfirm`` (``reason``: ``backend_changed`` when backend, model or native size changed
@@ -86,9 +158,11 @@ def plan(brief: dict[str, Any], caps: dict[str, Any]) -> dict[str, Any]:
         converted = bool(intent)
     target = {"provider": caps.get("provider", ""), "model": caps.get("model", ""),
               "shape": shape, "size": shapes.get(shape, "")}
+    if caps.get("provider_id"):
+        target["provider_id"] = str(caps["provider_id"])
     confirmed = brief.get("confirmed")
     if confirmed:
-        reason = None if confirmed == target else "backend_changed"
+        reason = None if _same_target(confirmed, target) else "backend_changed"
     else:
         reason = "edited" if brief.get("edited") else None
     status = "needs_reconfirm" if reason else ("confirmed" if confirmed else "draft")
@@ -108,8 +182,14 @@ def fields(brief: dict[str, Any]) -> dict[str, str]:
 
 def pinned_target(brief: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
     """The confirmed target of the profile's brief, or None. With a pin, a render must run on that
-    backend: no automatic fallback may move it elsewhere."""
-    pin = (load_brief() if brief is None else brief).get("confirmed")
+    backend: no automatic fallback may move it elsewhere. An unreadable file has no readable pin;
+    :func:`generation_block` refuses it before any caller gets here."""
+    if brief is None:
+        try:
+            brief = load_brief()
+        except BriefUnreadable:
+            return None
+    pin = brief.get("confirmed")
     return pin if isinstance(pin, dict) else None
 
 
@@ -118,7 +198,12 @@ def generation_block(read_caps: Callable[[], dict[str, Any]]) -> Optional[str]:
 
     ``read_caps`` is only called when a confirmed brief exists, so calls without one pay nothing.
     """
-    brief = load_brief()
+    try:
+        brief = load_brief()
+    except BriefUnreadable as exc:
+        return (f"The user's image brief ({brief_path()}) could not be read ({exc}), so whether it "
+                "allows this render is unknown. Nothing was generated. Ask the user to check it with "
+                "`/image brief` and run `/image brief clear` to start over before generating.")
     if brief.get("edited") and not brief.get("confirmed"):
         return ("The user's image brief was edited after it was confirmed and has not been confirmed "
                 "again. Nothing was generated. Ask the user to review it with `/image brief` and run "

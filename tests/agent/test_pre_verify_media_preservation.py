@@ -237,3 +237,27 @@ def test_pre_verify_end_to_end_preserves_media_without_leaking_to_next_turn(agen
     # Next turn must NOT inherit Turn 1's MEDIA tags.
     assert turn2["final_response"] == "You're welcome!"
     assert "MEDIA:" not in turn2["final_response"]
+
+
+def test_held_draft_media_survives_a_late_lsp_note_in_the_same_turn(agent, monkeypatch):
+    monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "0")
+    replies = iter(["Done.\nMEDIA:/tmp/shot1.png", "QA passed.", "Diagnostics fixed."])
+
+    def model_call(_api_kwargs):
+        agent._turn_file_mutation_paths = {"app/page.html"}
+        return _response(next(replies))
+
+    agent._interruptible_api_call = model_call
+    # No verdict when the draft lands; one arrives after the post-QA reply.
+    verdicts = iter([[], [("app/page.html", "error: unclosed tag")]])
+
+    with (
+        patch("hermes_cli.lifecycle.has_hook", side_effect=lambda name: name == "pre_verify"),
+        patch("hermes_cli.plugins.get_pre_verify_continue_message", side_effect=["Run QA.", None, None]),
+        patch("agent.verify_hooks.max_verify_nudges", return_value=2),
+        patch("agent.lsp.deferred.settle_for_agent", side_effect=lambda _a: next(verdicts, [])),
+        patch("hermes_cli.plugins.invoke_hook", return_value=[]),
+    ):
+        result = agent.run_conversation("Update app/page.html and send a screenshot")
+
+    assert result["final_response"] == "Diagnostics fixed.\nMEDIA:/tmp/shot1.png"

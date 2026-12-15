@@ -32,8 +32,17 @@ _PRE_VERIFY_DELIVERY_REMINDER = (
 _INTERCEPTED_DRAFT_FINISH_REASONS = frozenset({"verify_hook_continue", "verification_required"})
 
 
-def _current_turn_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return messages emitted after the last non-synthetic user message."""
+def _current_turn_messages(
+    messages: list[dict[str, Any]], turn_start: Optional[int]
+) -> list[dict[str, Any]]:
+    """Return messages after this turn's opening user row (``turn_start``).
+
+    Late-LSP, background-completion and continuation notes are unflagged ``user`` rows inside
+    the turn, so the last-user-row scan is only the fallback for an unusable index.
+    """
+    if turn_start is not None and 0 <= turn_start < len(messages):
+        if messages[turn_start].get("role") == "user":
+            return messages[turn_start + 1:]
     for idx in range(len(messages) - 1, -1, -1):
         msg = messages[idx]
         if isinstance(msg, dict) and msg.get("role") == "user" and not _is_ephemeral_scaffolding(msg):
@@ -45,19 +54,21 @@ def _format_media_tag(path: str) -> str:
     return f'MEDIA:"{path}"' if any(ch.isspace() for ch in path) else f"MEDIA:{path}"
 
 
-def preserve_intercepted_media_tags(messages: list[dict[str, Any]], final_response: str) -> str:
+def preserve_intercepted_media_tags(
+    messages: list[dict[str, Any]], final_response: str, *, turn_start: Optional[int] = None
+) -> str:
     """Carry forward explicit ``MEDIA:<path>`` directives from same-turn intercepted drafts.
 
     When ``pre_verify`` or verify-on-stop intercepts a draft answer (``verify_hook_continue`` /
     ``verification_required``), the follow-up reply may contain only a verification verdict and
-    omit the draft's ``MEDIA:`` lines. Scans strictly after the last non-synthetic user message
-    (skipping ephemeral continuation nudges) so earlier turns never leak onto later replies.
+    omit the draft's ``MEDIA:`` lines. Scans only the current turn so earlier turns never leak
+    onto later replies.
     """
     if not isinstance(final_response, str):
         return final_response
     drafts = [
         text
-        for msg in _current_turn_messages(messages)
+        for msg in _current_turn_messages(messages, turn_start)
         if isinstance(msg, dict)
         and msg.get("role") == "assistant"
         and msg.get("finish_reason") in _INTERCEPTED_DRAFT_FINISH_REASONS

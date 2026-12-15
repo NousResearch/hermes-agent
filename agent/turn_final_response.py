@@ -177,11 +177,12 @@ def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: An
 
 
 def _apply_intercepted_media_tags(
-    final_msg: dict[str, Any], messages: list[dict[str, Any]], final_response: Any, *, promoted: bool
+    final_msg: dict[str, Any], messages: list[dict[str, Any]], final_response: Any, *, promoted: bool,
+    turn_start: Optional[int],
 ) -> Any:
     if not isinstance(final_response, str):
         return final_response
-    merged = preserve_intercepted_media_tags(messages, final_response)
+    merged = preserve_intercepted_media_tags(messages, final_response, turn_start=turn_start)
     if merged != final_response:
         final_msg["api_content" if promoted else "content"] = merged
     return merged
@@ -436,7 +437,8 @@ def finish_text_response(
         return _verdict("continue")
 
     final_response = _apply_intercepted_media_tags(
-        final_msg, messages, final_response, promoted=bool(_promoted)
+        final_msg, messages, final_response, promoted=bool(_promoted),
+        turn_start=getattr(agent, "_persist_user_message_idx", None),
     )
 
     # Plugins rewrite the reply BEFORE it is appended and flushed: SQLite treats a non-blank

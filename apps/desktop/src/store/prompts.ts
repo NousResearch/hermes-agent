@@ -929,9 +929,9 @@ export function sessionAwaitingInput(sessionId: string | null) {
 // Drop in-flight prompts for `sessionId` across every kind — or every parked
 // prompt when no session is given (global reset / tests). `turn-end` is for a
 // turn that ended on its own (complete, error, running→false): folder and site
-// approvals outlive it because the sandbox, not the turn, waits on them. Stop,
-// close and reclaim use `all`.
-export type ClearPromptsMode = 'all' | 'turn-end'
+// approvals outlive it because the sandbox, not the turn, waits on them. A
+// foreground Stop keeps only dispatch cards. Session teardown withdraws all.
+export type ClearPromptsMode = 'all' | 'turn-end' | 'turn-stop'
 
 export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMode = 'all'): void {
   if (sessionId === undefined) {
@@ -946,7 +946,8 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     return
   }
 
-  approval.clear(sessionId, undefined, mode === 'turn-end' ? isTurnApproval : undefined)
+  const drop = mode === 'turn-stop' ? (card: ApprovalRequest) => card.lifetime !== 'dispatch' : undefined
+  approval.clear(sessionId, undefined, mode === 'turn-end' ? isTurnApproval : drop)
   sudo.clear(sessionId)
   secret.clear(sessionId)
   vaultUnlock.clear(sessionId)

@@ -205,23 +205,24 @@ def _resource_key(url: str) -> tuple[str, str, int, str, str]:
     # Check before urlsplit: it silently strips tabs and newlines.
     if not url.isprintable() or any(c.isspace() for c in url) or re.search(r"%(?![0-9a-fA-F]{2})", url):
         raise ValueError("invalid URL characters")
-    scheme, _, rest = url.partition(":")
-    if scheme.lower() not in ("http", "https"):
+    parts = urlsplit(url)
+    port = parts.port  # Validate the original port before normalizing any escapes.
+    if parts.scheme not in ("http", "https"):
         raise ValueError("invalid scheme")
-    parts = urlsplit(scheme + ":" + re.sub(r"%([0-9a-fA-F]{2})", escape, rest))
+    escapes = re.compile(r"%([0-9a-fA-F]{2})")
     host = parts.hostname or ""
     if ":" not in host:
-        host = host.encode("idna").decode("ascii").removesuffix(".")
+        host = escapes.sub(escape, host).encode("idna").decode("ascii").removesuffix(".")
     if ":" in host or re.fullmatch(r"[0-9.]+", host):
         host = ipaddress.ip_address(host).compressed
     elif len(host) > 253 or not all(
         re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?", label) for label in host.split(".")
     ):
         raise ValueError("invalid host")
-    port = parts.port  # Forces validation of nonnumeric and out-of-range ports.
     if port is None:
         port = 443 if parts.scheme == "https" else 80
-    return parts.scheme, host.lower(), port, _resource_path(parts.path), parts.query
+    path = _resource_path(escapes.sub(escape, parts.path))
+    return parts.scheme, host.lower(), port, path, escapes.sub(escape, parts.query)
 
 
 def _merge_sources(row: Row, record: dict) -> None:

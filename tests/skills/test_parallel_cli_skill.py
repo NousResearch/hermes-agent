@@ -174,7 +174,7 @@ def test_same_url_across_aliases_counts_once_but_path_and_query_case_matter(tmp_
 def test_malformed_second_source_cannot_meet_evidence_floor(tmp_path):
     row = {"entity": "Globex", "maturity": "GA", "fields": {"pricing": "$5"}}
     for invalid in ("a.\texample/x", "b.example:bad/x", ".", "b.example:99999/x", "b..example", "b.example/x\x00",
-                    "999.999.999.999", "127.0.1", "a.example/1%", "a.example/?q=%xy", "a.example/#%0"):
+                    "a.example:%34%34%34/1", "999.999.999.999", "127.0.1", "a.example/1%", "a.example/?q=%xy", "a.example/#%0"):
         out = _run(tmp_path, [{**row, "sources": ["https://a.example/x", f"https://{invalid}"]}], cohort=COHORT)
         assert out.returncode == 2 and "is not an http(s) URL" in out.stderr, (invalid, out.stdout, out.stderr)
     valid = _run(tmp_path, [{**row, "sources": ["https://[::1]:443/x", "https://bücher.example./", "https://192.0.2.1/"]}], cohort=COHORT)

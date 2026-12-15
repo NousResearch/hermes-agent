@@ -90,3 +90,23 @@ describe('distinctAccountNames', () => {
     expect(new Set(shown).size).toBe(3)
   })
 })
+
+describe('distinctAccountNames keeps each account its number', () => {
+  it('holds a label to its id across reorder and insertion, and never uses a blank translation', () => {
+    const numbered = (name: string, n: number) => `${name} (${n})`
+    const work = account({ alias: 'Work', connection_id: 'ca_work' })
+    const dup = account({ alias: 'Work', connection_id: 'ca_dup' })
+    const late = account({ alias: 'Work', connection_id: 'ca_late' })
+    const keep = new Map<string, { base: string; label: string }>()
+
+    const before = distinctAccountNames([work, dup], numbered, keep)
+    const after = distinctAccountNames([late, dup, work], numbered, keep)
+
+    expect(before).toEqual(['Work (1)', 'Work (2)'])
+    expect(after).toEqual(['Work (3)', 'Work (2)', 'Work (1)'])
+
+    const blank = distinctAccountNames([work, dup], () => '')
+    expect(blank.every(name => name.includes('Work'))).toBe(true)
+    expect(new Set(blank).size).toBe(2)
+  })
+})

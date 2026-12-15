@@ -145,48 +145,68 @@ export const isRetired = (account: AccountRow): boolean => account.disabled === 
 
 export const accountName = (account: ConnectorAccountRow): string => text(account.alias) ?? account.label
 
+/** A shown name already given to an account, remembered with the name it numbered. */
+export interface KeptAccountName {
+  base: string
+  label: string
+}
+
 /**
- * Each account's shown name, in list order. A name two or more accounts share gets a number, skipping any
- * numbered form another account already uses, so no two accounts ever read the same.
+ * Each account's shown name, in list order. A name two or more accounts share gets a number. An account keeps
+ * the label `keep` remembers for its id while its name is unchanged, so a reorder or a new account never moves
+ * a number to another account; `keep` is updated with every label given. A translated form is used only when
+ * it is non-blank and carries both the name and the number; otherwise `<name> (n)`. No two names ever match.
  */
 export function distinctAccountNames(
   accounts: readonly ConnectorAccountRow[],
-  numbered: (name: string, n: number) => string
+  numbered: (name: string, n: number) => string,
+  keep: Map<string, KeptAccountName> = new Map()
 ): string[] {
   const names = accounts.map(accountName)
-  const taken = new Set(names)
-  const next = new Map<string, number>()
+  const shared = (name: string) => names.indexOf(name) !== names.lastIndexOf(name)
+  const taken = new Set(names.filter(name => !shared(name)))
+  const shown: (string | undefined)[] = names.map(name => (shared(name) ? undefined : name))
 
-  return names.map(name => {
-    if (names.indexOf(name) === names.lastIndexOf(name)) {
-      return name
+  // Remembered labels first, so they hold their numbers.
+  accounts.forEach((account, index) => {
+    const kept = keep.get(account.connection_id)
+
+    if (shown[index] === undefined && kept && kept.base === names[index] && !taken.has(kept.label)) {
+      shown[index] = kept.label
+      taken.add(kept.label)
     }
+  })
 
-    let n = next.get(name) ?? 1
-    let shown = numbered(name, n)
+  const candidate = (name: string, n: number) => {
+    const translated = numbered(name, n)
 
-    // A translation that carries the number finds a free name within taken.size more tries.
-    for (let tries = 0; taken.has(shown) && tries < taken.size; tries += 1) {
-      n += 1
-      shown = numbered(name, n)
-    }
+    return translated.trim() && translated.includes(name) && translated.includes(String(n))
+      ? translated
+      : `${name} (${n})`
+  }
 
-    // One that ignores the number (or repeats a taken name) never would: fall back to a form that always
-    // carries it, so the walk ends and the result still differs from every other shown name.
-    if (taken.has(shown)) {
-      n = next.get(name) ?? 1
-      shown = `${name} (${n})`
+  return accounts.map((account, index) => {
+    const name = names[index]
+    let label = shown[index]
 
-      while (taken.has(shown)) {
+    if (label === undefined) {
+      let n = 1
+      label = candidate(name, n)
+
+      // A label always carries n, so once n outgrows any translation every label is distinct: this ends.
+      while (taken.has(label)) {
         n += 1
-        shown = `${name} (${n})`
+        label = candidate(name, n)
       }
+
+      taken.add(label)
     }
 
-    next.set(name, n + 1)
-    taken.add(shown)
+    if (label !== name) {
+      keep.set(account.connection_id, { base: name, label })
+    }
 
-    return shown
+    return label
   })
 }
 

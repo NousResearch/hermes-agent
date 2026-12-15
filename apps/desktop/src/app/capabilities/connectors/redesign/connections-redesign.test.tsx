@@ -748,6 +748,91 @@ describe('ConnectionSheet', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Couldn’t remove “Gmail (2)”.')
   })
 
+  it('asks to confirm again, never widening, when the accounts change under an open confirmation', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const late: AccountRow = { ...WORK, connection_id: 'ca_late' }
+    const onDisconnectApp = vi.fn(ok)
+    const props = (accounts: AccountRow[]) =>
+      baseSheetProps({
+        card: hostedCard('Gmail', 'gmail', { accounts, connected: true }),
+        hosted: hostedView({ accounts, listSlugs: new Set(['gmail']) }),
+        initialDisconnect: true,
+        onDisconnectApp
+      })
+    const view = render(
+      <I18nProvider>
+        <ConnectionSheet {...props([WORK, personal])} />
+      </I18nProvider>
+    )
+
+    // Work is replaced by a new account under the same name while the button is held down.
+    const button = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' })
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([late, personal])} />
+      </I18nProvider>
+    )
+    fireEvent.click(button)
+
+    expect(onDisconnectApp).not.toHaveBeenCalled()
+    expect(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).toBeTruthy()
+
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(onDisconnectApp).toHaveBeenCalledWith(['ca_late', 'ca_personal']))
+  })
+
+  it('drops a failed bulk retry once a single account is picked from its row', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const onDisconnectApp = vi.fn(fail)
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [WORK, personal], connected: true }),
+      hosted: hostedView({ accounts: [WORK, personal], listSlugs: new Set(['gmail']) }),
+      initialDisconnect: true,
+      onDisconnectApp
+    })
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }))
+    await screen.findByRole('button', { name: 'Try again' })
+
+    const accountCard = screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement
+    fireEvent.pointerDown(within(accountCard).getAllByRole('button', { name: 'More options' })[0], {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(onDisconnectApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not send a removed account again when its lost receipt is retried', async () => {
+    const onRemoveAccount = vi.fn(fail)
+    const props = (accounts: AccountRow[]) =>
+      baseSheetProps({
+        card: hostedCard('Gmail', 'gmail', { accounts, connected: true }),
+        hosted: hostedView({ accounts, listSlugs: new Set(['gmail']) }),
+        onRemoveAccount
+      })
+    const view = render(
+      <I18nProvider>
+        <ConnectionSheet {...props([WORK])} />
+      </I18nProvider>
+    )
+    await openAccountMenu()
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
+    const late: AccountRow = { ...WORK, connection_id: 'ca_late' }
+    // The fresh read after the failure no longer lists Work.
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([late])} />
+      </I18nProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull())
+    expect(onRemoveAccount).toHaveBeenCalledTimes(1)
+  })
+
   it('asks the parent to clear its disconnect state when the confirmation is canceled', () => {
     const onDisconnectDismiss = vi.fn()
     renderSheet({ initialDisconnect: true, onDisconnectDismiss })

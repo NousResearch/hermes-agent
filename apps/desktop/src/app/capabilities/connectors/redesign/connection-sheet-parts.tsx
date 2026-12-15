@@ -30,9 +30,9 @@ import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { type AccountOperation, retryable, syncAccountOperation } from '../data/account-operations'
 import { aliasProblem, type AliasProblem } from '../data/alias'
 import {
+  accountName,
   type ConnectorPolicyView,
   connectorToolRows,
-  distinctAccountNames,
   memberRevision
 } from '../data/join'
 import { useConnectorToolsSave, type WriteOutcome } from '../data/mutations'
@@ -619,7 +619,10 @@ export interface HostedAccountsCardProps {
   accounts: readonly AccountRow[]
   appName: string
   busy: boolean
+  /** Each account's shown name by id; absent names fall back to the account's own. */
+  names?: ReadonlyMap<string, string>
   onAdd: (alias?: string) => Promise<WriteOutcome | void>
+  onPickRemove?: () => void
   /** The account picked, with the name it was shown under (numbered when another account shares it). */
   onRemove: (account: AccountRow, shownName: string) => void
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
@@ -631,7 +634,9 @@ export function HostedAccountsCard({
   accounts,
   appName,
   busy,
+  names,
   onAdd,
+  onPickRemove,
   onRemove,
   onRename,
   onRenamed,
@@ -727,7 +732,7 @@ export function HostedAccountsCard({
   }
 
   const title = accounts.length === 1 ? copy.sheet.account : copy.sheet.accounts
-  const shownNames = distinctAccountNames(accounts, copy.sheet.numberedAccount)
+  const shownNames = accounts.map(account => names?.get(account.connection_id) ?? accountName(account))
 
   return (
     <section className={cn(CARD, 'conn-card-accounts')}>
@@ -759,6 +764,7 @@ export function HostedAccountsCard({
               name={shownNames[index]}
               onRemove={() => {
                 setEdit(null)
+                onPickRemove?.()
                 setRemoving({ account, name: shownNames[index] })
               }}
               onRename={() => setEdit({ connectionId: account.connection_id, draft: account.alias ?? '', error: null })}
@@ -998,8 +1004,12 @@ export interface AccountSectionProps {
   localInstalled: boolean
   onAdd: (alias?: string) => Promise<WriteOutcome | void>
   onAuthenticate: () => void
+  /** Each account's shown name by id, numbered when another account shares it. */
+  names: ReadonlyMap<string, string>
   onGiveUp: (opId: string) => void
   onOpenPlugins?: (plugin: string) => void
+  /** An account's Remove was picked: a new single-account intent replaces any older one. */
+  onPickRemove?: () => void
   /** The account picked, with the name it was shown under (numbered when another account shares it). */
   onRemove: (account: AccountRow, shownName: string) => void
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
@@ -1023,9 +1033,11 @@ export function AccountSection({
   local,
   localInstalled,
   onAdd,
+  names,
   onAuthenticate,
   onGiveUp,
   onOpenPlugins,
+  onPickRemove,
   onRemove,
   onRename,
   onRenamed,
@@ -1086,7 +1098,9 @@ export function AccountSection({
           accounts={accounts}
           appName={appName}
           busy={busy}
+          names={names}
           onAdd={onAdd}
+          onPickRemove={onPickRemove}
           onRemove={onRemove}
           onRename={onRename}
           onRenamed={onRenamed}

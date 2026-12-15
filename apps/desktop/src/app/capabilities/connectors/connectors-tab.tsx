@@ -6,7 +6,6 @@ import { capabilityScoped } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import type { HermesGateway, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { queryClient } from '@/lib/query-client'
 import { $freeTierStatus } from '@/store/free-tier'
 import { $freeTierSignIn, $openAppWindows } from '@/store/free-tier-sign-in'
 
@@ -21,13 +20,13 @@ import { $abandonedConnects } from './data/account-operations'
 import { claimRouteLink } from './data/deep-link'
 import { useHostedActions } from './data/hosted-actions'
 import { joinLocalServers } from './data/join'
-import { connectorsAccountsQueryKey, invalidateConnectors } from './data/keys'
-import { disconnectConfirmed, useRenameAccount, type WriteOutcome } from './data/mutations'
+import { invalidateConnectors } from './data/keys'
+import { disconnectConfirmed, readFreshAccounts, useRenameAccount, type WriteOutcome } from './data/mutations'
 import { seedLocalServers, startConnectorPersistence, storeLocalServers } from './data/persist'
 import { prefetchConnectorTools, usePrefetchConnectedTools } from './data/prefetch'
 import { startProviderAppSignIn, useProviderApps } from './data/provider-apps'
 import { useHostedConnectors, usePluginServers } from './data/queries'
-import { asConnectorError, connectorAccounts } from './data/rpc'
+import { asConnectorError } from './data/rpc'
 import {
   cardKey,
   deriveCards,
@@ -197,27 +196,12 @@ export function ConnectorsTab({
       }
     : undefined
 
-  // The app-level disconnect speaks for exactly the accounts its confirmation named, checked against a
-  // fresh read on every try so a retry neither stalls on one already gone nor reaches one added since.
-  const disconnectApp = async (_card: ConnectorCardModel, connectionIds: readonly string[]): Promise<WriteOutcome> => {
-    if (connectionIds.length === 0) {
-      return {
-        error: asConnectorError(new Error(copy.page.disconnectNoAccount)),
-        ok: false
-      }
-    }
-
-    const readInventory = async () =>
-      (
-        await queryClient.fetchQuery({
-          queryFn: () => connectorAccounts(profile),
-          queryKey: connectorsAccountsQueryKey(profile),
-          staleTime: 0
-        })
-      ).accounts
-
-    return disconnectConfirmed(connectionIds, readInventory, remover.disconnect)
-  }
+  // Every removal, one account or the whole app, signs out exactly the accounts the user confirmed, checked
+  // against a fresh read on each try: a retry neither resends one already gone nor reaches one added since.
+  const removeConfirmed = (card: ConnectorCardModel, connectionIds: readonly string[]): Promise<WriteOutcome> =>
+    connectionIds.length === 0
+      ? Promise.resolve({ error: asConnectorError(new Error(copy.page.disconnectNoAccount)), ok: false })
+      : disconnectConfirmed(card.slug, connectionIds, () => readFreshAccounts(profile), remover.disconnect)
 
   const { pathname, search } = useLocation()
 
@@ -293,13 +277,13 @@ export function ConnectorsTab({
           onConnect={(card, alias) =>
             connectAccount(card, false, alias === undefined ? undefined : { alias })
           }
-          onDisconnectApp={disconnectApp}
+          onDisconnectApp={removeConfirmed}
           onGiveUp={opId => void write(connector.giveUp(opId))}
           onOpenCard={card => setOpenKey(cardKey(card))}
           onOpenPlugins={openPluginSettings}
           onPrefetch={card => prefetchConnectorTools(profile, card)}
           onReconnect={(card, account) => void startConnect(card, true, account)}
-          onRemoveAccount={(_, account) => remover.disconnect(account.connection_id)}
+          onRemoveAccount={(card, account) => removeConfirmed(card, [account.connection_id])}
           onRemoveLocalServer={setRemoveServer}
           onRenameAccount={renamer.rename}
           onRenameOpened={renameOpened}

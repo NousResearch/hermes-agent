@@ -158,4 +158,24 @@ describe('installOsc52ClipboardHandler', () => {
     registration.dispose()
     terminal.dispose()
   })
+
+  it('ignores copies inside replayed scrollback, then accepts live ones', async () => {
+    const terminal = new Terminal({ allowProposedApi: true })
+    const writeClipboardText = vi.fn().mockResolvedValue(undefined)
+    let replaying = true
+    const registration = installOsc52ClipboardHandler(terminal, writeClipboardText, {
+      isFocused: () => true,
+      isReplaying: () => replaying
+    })
+
+    await new Promise<void>(resolve => terminal.write(`\u001b]52;c;${encode('stale copy')}\u0007`, resolve))
+    expect(writeClipboardText).not.toHaveBeenCalled()
+
+    replaying = false
+    await new Promise<void>(resolve => terminal.write(`\u001b]52;c;${encode('live copy')}\u0007`, resolve))
+    expect(writeClipboardText).toHaveBeenCalledTimes(1)
+    expect(writeClipboardText).toHaveBeenCalledWith('live copy')
+    registration.dispose()
+    terminal.dispose()
+  })
 })

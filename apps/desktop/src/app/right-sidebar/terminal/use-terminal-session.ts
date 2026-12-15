@@ -342,11 +342,6 @@ export function useTerminalSession({
     term.loadAddon(terminalWebLinksAddon(gateway ?? null))
     term.unicode.activeVersion = '11'
 
-    // Full-screen CLIs such as Claude Code copy selections with OSC 52. Accept
-    // writes to the system clipboard, but never clipboard reads from the PTY.
-    const osc52Clipboard = installOsc52ClipboardHandler(term, writeClipboardText)
-    cleanup.push(() => osc52Clipboard.dispose())
-
     const stripBootGap = createBootGapFilter()
 
     // Created first because history replay and snapshots read whether its shell
@@ -386,6 +381,14 @@ export function useTerminalSession({
 
     const initialReviveBuffer = initialReviveBufferRef.current ?? ''
     const history = createReviveHistory(term, initialReviveBuffer, session.isPersistent)
+
+    // Full-screen CLIs (Claude Code, the Hermes TUI over SSH) copy selections with
+    // OSC 52. Accept writes to the system clipboard, never reads from the PTY, and
+    // skip copies inside replayed scrollback so reopening a tab keeps the clipboard.
+    const osc52Clipboard = installOsc52ClipboardHandler(term, writeClipboardText, {
+      isReplaying: () => history.isReplaying() || session.isReplaying()
+    })
+    cleanup.push(() => osc52Clipboard.dispose())
 
     if (!terminalApi.detach) {
       history.restore()

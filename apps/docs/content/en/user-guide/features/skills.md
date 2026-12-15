@@ -737,8 +737,10 @@ hermes skills check                               # Check installed hub skills f
 hermes skills update                              # Reinstall hub skills with upstream changes when needed
 hermes skills audit                               # Re-scan all hub skills for security
 hermes skills uninstall k8s                       # Remove a hub skill
+hermes skills diff himalaya               # Show how your copy of a bundled skill differs from stock
 hermes skills reset himalaya              # Un-stick a bundled skill from "user-modified" (see below)
 hermes skills reset himalaya --restore    # Also restore the bundled version, deleting your local edits
+hermes skills repair-official 1password    # Re-link an official optional skill to its hub record (see below)
 hermes skills publish skills/my-skill --to github --repo owner/repo
 hermes skills snapshot export setup.json          # Export skill config
 hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
@@ -1083,6 +1085,8 @@ Generated runtime caches inside a skill (`__pycache__/`, `.pytest_cache/`, `.myp
 
 The protection is good, but it has one sharp edge. If you edit a bundled skill and then later want to abandon your changes and go back to the bundled version by just copy-pasting from `~/.hermes/hermes-agent/skills/`, the manifest still holds the *old* origin hash from whenever the last successful sync ran. Your fresh copy-paste contents (current bundled hash) won't match that stale origin hash, so sync keeps flagging it as user-modified.
 
+Before you reset, `hermes skills diff <name>` prints a unified diff between your copy and the current bundled version, so you can see exactly what you would lose.
+
 `hermes skills reset` is the escape hatch:
 
 ```bash
@@ -1108,6 +1112,24 @@ The same command works in chat as a slash command:
 :::note[Agents]
 Each agent has its own `.bundled_manifest` under its own `HERMES_HOME`, so `hermes -p coder skills reset <name>` only affects that agent.
 :::
+
+### Repairing official optional skills
+
+Official optional skills (the ones installed with `hermes skills install official/...`) can lose their hub metadata, for example after a manual copy or an install from an older release, so Hermes no longer records them as installed from the official source. `hermes skills repair-official` fixes that:
+
+```bash
+# Metadata only: record hub provenance for active copies that exactly match
+# the official source. No skill files change.
+hermes skills repair-official 1password
+hermes skills repair-official all
+
+# Replace missing or changed copies with the official source. Existing copies
+# are moved to ~/.hermes/skills/.restore-backups/ first. Asks for confirmation
+# unless you pass --yes.
+hermes skills repair-official 1password --restore
+```
+
+Without `--restore` the command only repairs metadata. With `--restore` it replaces skill files, after backing up the copies it replaces.
 
 ### Slash commands (inside chat)
 

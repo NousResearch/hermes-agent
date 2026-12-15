@@ -5,7 +5,7 @@ own machine, turn 2 the same command on this computer (``device: "user"``, Execu
 computer is On by default). Each turn's approval card is shot and Rejected, so nothing runs.
 The rig's fake model makes the calls (``rig-tool-call:`` lines, scripts/desktop_rig/fake_provider.py).
 
-The leg's machine is ``RIG_MACHINE_<LEG>`` (default the first saved machine): pair each app leg
+Each leg requires ``RIG_MACHINE_<LEG>``: pair each app leg
 with a machine running the same code, e.g.
 
     just desktop-rig up --leg l38base=origin/main --leg l38head=$PWD \\
@@ -69,9 +69,12 @@ def _reject(leg):
 
 
 def run(leg):
+    key = f"RIG_MACHINE_{leg.name.upper()}"
+    machine = os.environ.get(key)
+    if not machine:
+        raise ValueError(f"Set {key} to the remote machine for this leg before shooting")
     _manual_approvals(leg)
-    machine = os.environ.get(f"RIG_MACHINE_{leg.name.upper()}")
-    leg.switch_machine(machine) if machine else None
+    leg.switch_machine(machine)
     leg.goto("/")
     time.sleep(1.5)
     leg.dismiss_first_run()

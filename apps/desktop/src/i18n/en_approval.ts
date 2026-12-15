@@ -51,6 +51,6 @@ export const enApproval: ApprovalCopy = {
     docker: 'Runs in the agent’s Docker container',
     sandbox: 'Runs in the agent’s cloud sandbox',
     other: name => `Runs in the agent’s ${name} environment`,
-    agentHint: 'Where the agent runs, not on your computer.'
+    agentHint: 'Mounted files may be affected.'
   }
 }

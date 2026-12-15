@@ -28,7 +28,7 @@ export function approvalRunsOnLine(runsOn: string | undefined, copy: ApprovalRun
     return null
   }
 
-  const label = (LABELS[runsOn] ?? (c => c.other(runsOn)))(copy)
+  const label = Object.hasOwn(LABELS, runsOn) ? LABELS[runsOn](copy) : copy.other(runsOn)
   const device = runsOn === 'device'
 
   return { device, hint: device ? copy.deviceHint : copy.agentHint, label }

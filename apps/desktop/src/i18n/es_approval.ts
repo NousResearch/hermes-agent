@@ -53,6 +53,6 @@ export const esApproval: Partial<ApprovalCopy> = {
     docker: 'Se ejecuta en el contenedor Docker del agente',
     sandbox: 'Se ejecuta en el sandbox en la nube del agente',
     other: name => `Se ejecuta en el entorno ${name} del agente`,
-    agentHint: 'Donde se ejecuta el agente, no en tu computadora.'
+    agentHint: 'Los archivos montados pueden verse afectados.'
   }
 }

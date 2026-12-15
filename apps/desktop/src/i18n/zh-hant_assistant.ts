@@ -377,7 +377,7 @@ export const zhHantAssistant = {
         docker: '在代理的 Docker 容器中執行',
         sandbox: '在代理的雲端沙盒中執行',
         other: name => `在代理的 ${name} 環境中執行`,
-        agentHint: '在代理執行的地方執行，而不是你的電腦。'
+        agentHint: '可能影響掛載的檔案。'
       }
     },
     clarify: {

@@ -141,6 +141,10 @@ describe('PendingApprovalStack', () => {
     expect(onSsh?.textContent).not.toContain('your computer ·')
 
     // The agent's own machine, an older backend and a value that is not a backend name draw no line.
+    expect(card('docker')?.textContent).not.toContain('not on your computer')
+    for (const backend of ['__proto__', 'constructor']) {
+      expect(card(backend)?.textContent).toContain(backend)
+    }
     expect(card('local')).toBeNull()
     expect(card(undefined)).toBeNull()
     expect(card('device\u202e · evil')).toBeNull()

@@ -373,7 +373,7 @@ export const arAssistant = {
         docker: 'يعمل في حاوية Docker الخاصة بالوكيل',
         sandbox: 'يعمل في البيئة السحابية المعزولة للوكيل',
         other: name => `يعمل في بيئة ${name} الخاصة بالوكيل`,
-        agentHint: 'حيث يعمل الوكيل، وليس على حاسوبك.'
+        agentHint: 'قد تتأثر الملفات المثبّتة.'
       }
     },
     clarify: {

@@ -48,6 +48,6 @@ export const jaApproval: Partial<ApprovalCopy> = {
     docker: 'エージェントのDockerコンテナで実行',
     sandbox: 'エージェントのクラウドサンドボックスで実行',
     other: name => `エージェントの${name}環境で実行`,
-    agentHint: 'エージェントが動いている場所で実行され、あなたのコンピューターではありません。'
+    agentHint: 'マウントされたファイルに影響する場合があります。'
   }
 }

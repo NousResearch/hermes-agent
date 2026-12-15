@@ -21,6 +21,22 @@ def _call(call_id, command):
         name="terminal", arguments=json.dumps({"command": command})))
 
 
+def test_mixed_batch_prepares_the_requested_backend(monkeypatch):
+    from agent.terminal_approval_batch import _TerminalSlot
+    from tools import terminal_tool
+
+    batch = SimpleNamespace(cancelled=threading.Event(), agent=SimpleNamespace(
+        _interrupt_requested=False, session_id="mixed"))
+    monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: {"env_type": "ssh"})
+    requests = []
+    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda *key: requests.append(key))
+    for index, target in enumerate(("agent", "user")):
+        slot = _TerminalSlot(batch, None, index)
+        slot.release.set()
+        slot.prepare(SimpleNamespace(call_id=str(index), args={"command": "pwd", "device": target}))
+    assert requests == [("pwd", "ssh", False), ("pwd", "device", False)]
+
+
 def _agent():
     from tools.terminal_tool import TERMINAL_SCHEMA
     from tools.builtin.files.tool import READ_FILE_SCHEMA

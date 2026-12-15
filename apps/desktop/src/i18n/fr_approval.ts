@@ -50,6 +50,6 @@ export const frApproval: Partial<ApprovalCopy> = {
     docker: 'S’exécute dans le conteneur Docker de l’agent',
     sandbox: 'S’exécute dans le bac à sable cloud de l’agent',
     other: name => `S’exécute dans l’environnement ${name} de l’agent`,
-    agentHint: 'Là où l’agent s’exécute, pas sur votre ordinateur.'
+    agentHint: 'Les fichiers montés peuvent être modifiés.'
   }
 }

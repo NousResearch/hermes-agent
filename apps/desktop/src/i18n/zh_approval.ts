@@ -44,6 +44,6 @@ export const zhApproval: Partial<ApprovalCopy> = {
     docker: '在代理的 Docker 容器中运行',
     sandbox: '在代理的云沙盒中运行',
     other: name => `在代理的 ${name} 环境中运行`,
-    agentHint: '在代理运行的地方执行，而不是你的电脑。'
+    agentHint: '可能影响挂载的文件。'
   }
 }

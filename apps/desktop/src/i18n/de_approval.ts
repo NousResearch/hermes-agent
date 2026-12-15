@@ -52,6 +52,6 @@ export const deApproval: Partial<ApprovalCopy> = {
     docker: 'Läuft im Docker-Container des Agenten',
     sandbox: 'Läuft in der Cloud-Sandbox des Agenten',
     other: name => `Läuft in der ${name}-Umgebung des Agenten`,
-    agentHint: 'Dort, wo der Agent läuft, nicht auf deinem Computer.'
+    agentHint: 'Eingebundene Dateien können betroffen sein.'
   }
 }

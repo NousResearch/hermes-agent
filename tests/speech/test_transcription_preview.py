@@ -245,6 +245,65 @@ def test_a_run_transcribes_with_the_provider_its_gate_check_admitted(monkeypatch
     assert sent == [("local", "local", "edited after open")]
 
 
+def _flickering_nous_preview(monkeypatch, *, ready_after_opt_out: list[bool]):
+    """Autodetect (unset ``stt.provider``) with local Whisper installed and a Nous lookup that
+    answers ``ready_after_opt_out`` in turn once ``stt.streaming`` is switched off."""
+    cfg = {"enabled": True, "streaming": True}
+    answers: list[bool] = []
+    gate_read = threading.Event()
+
+    def nous_ready() -> bool:
+        if cfg["streaming"]:
+            return True
+        return answers.pop(0) if answers else ready_after_opt_out[-1]
+
+    def load() -> dict:
+        if not cfg["streaming"]:
+            gate_read.set()
+        return dict(cfg)
+
+    monkeypatch.setattr(tt, "_load_stt_config", load)
+    monkeypatch.setattr(tt, "_HAS_OPENAI", True)
+    monkeypatch.setattr(tt, "_nous_stt_ready", nous_ready)
+    monkeypatch.setattr(tt, "_detect_local_backend", lambda: "local")
+    monkeypatch.setattr(tp, "streaming_available", lambda c, purpose="dictation": False)
+    monkeypatch.setattr(tp, "_streaming_stt_mode", lambda voice: "auto")
+
+    def opt_out() -> None:
+        answers[:] = ready_after_opt_out
+        cfg["streaming"] = False
+
+    return opt_out, gate_read
+
+
+def test_a_run_never_reaches_a_paid_provider_on_another_providers_opt_in_rules(monkeypatch):
+    opt_out, gate_read = _flickering_nous_preview(monkeypatch, ready_after_opt_out=[True, False])
+    sent: list[str] = []
+    monkeypatch.setattr(tt, "_dispatch_stt_provider",
+                        lambda path, provider, stt_config, model=None, source=None:
+                        sent.append(provider) or {"success": True, "transcript": "hi"})
+    session = tp.open_preview_session(None)
+    assert session is not None and session.provider == "openai"  # opted in: the managed route
+    opt_out()  # the user turns streaming off before the next pass
+    _push_seconds(session, 1)
+    assert gate_read.wait(5)  # the pass's gate check has begun; finalize lets that pass finish
+    session.finalize(timeout=5)
+
+    assert sent == []  # the managed route lost its opt-in, so the preview ends without sending
+
+
+@pytest.mark.parametrize("answers", [[False, True], [True, False]])
+def test_open_judges_opt_in_by_the_provider_it_pins(monkeypatch, answers):
+    opt_out, _gate_read = _flickering_nous_preview(monkeypatch, ready_after_opt_out=answers)
+    opt_out()  # not opted in: only local Whisper may preview
+    session = tp.open_preview_session(None)
+    provider = session.provider if session is not None else None
+    if session is not None:
+        session.cancel()
+
+    assert provider in (None, "local")  # never the managed route, which has no opt-in
+
+
 @pytest.mark.parametrize(
     ("provider", "voice_mode", "stt_streaming", "purpose", "expected"),
     [

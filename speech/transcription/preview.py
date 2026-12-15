@@ -178,13 +178,16 @@ def _opted_in(stt_config: dict[str, Any], purpose: StreamPurpose,
 
 
 def preview_available(stt_config: Optional[dict[str, Any]] = None, purpose: StreamPurpose = "dictation",
-                      voice_config: Optional[dict[str, Any]] = None) -> bool:
-    """Would :func:`open_preview_session` open? (No connection, no transcription.)"""
+                      voice_config: Optional[dict[str, Any]] = None, *, provider: Optional[str] = None) -> bool:
+    """Would :func:`open_preview_session` open? (No connection, no transcription.) ``provider`` is
+    one the caller already resolved: the opt-in rules applied are that provider's, not a second
+    resolution's (autodetect can answer differently from one read to the next)."""
     from speech.transcription import transcriber as tt
     cfg = tt._load_stt_config() if stt_config is None else stt_config
     if not tt.is_stt_enabled(cfg) or streaming_available(cfg, purpose):
         return False
-    provider = tt._get_provider(cfg)
+    if provider is None:
+        provider = tt._get_provider(cfg)
     if provider == "none":
         return False
     if provider in LOCAL_PROVIDERS:
@@ -198,15 +201,15 @@ def open_preview_session(on_partial: Optional[PartialCallback] = None,
     """Start a re-transcribe preview for the active profile's provider, or None."""
     from speech.transcription import transcriber as tt
     cfg = tt._load_stt_config() if stt_config is None else stt_config
-    if not preview_available(cfg, purpose):
-        return None
     provider = tt._get_provider(cfg)
+    if not preview_available(cfg, purpose, provider=provider):
+        return None
     checked = [cfg]
 
     def still_allowed() -> bool:
         # Re-read per run: the profile may have moved to a provider this preview never admitted.
         checked[0] = tt._load_stt_config() if stt_config is None else stt_config
-        return tt._get_provider(checked[0]) == provider and preview_available(checked[0], purpose)
+        return tt._get_provider(checked[0]) == provider and preview_available(checked[0], purpose, provider=provider)
 
     def transcribe(path: str) -> dict[str, Any]:
         # The session runs this right after a passing still_allowed() on the same worker: transcribe

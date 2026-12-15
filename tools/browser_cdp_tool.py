@@ -15,6 +15,7 @@ import traceback
 from typing import Any, Callable, Dict, Optional
 
 from agent.redaction.cdp_path import redact_cdp_url
+from browser import sensitive_pages
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -378,6 +379,18 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     WebSocket instead — the only reliable way to evaluate inside an iframe where fresh per-call connections
     hit signed-URL expiry (Browserbase). Both paths share the same private-page/SSRF guard. Returns JSON
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
+    if sensitive_pages.shield_enabled():
+        # Raw CDP reads the page as directly as browser_exec does, so it answers to the same shield.
+        shown, result = sensitive_pages.shielded(
+            _resolve_cdp_endpoint() if _WS_AVAILABLE else "", task_id or "default",
+            lambda: _browser_cdp_unshielded(method, params, target_id, frame_id, timeout, task_id),
+            lambda _result: [])
+        return result if shown else json.dumps(result, ensure_ascii=False)
+    return _browser_cdp_unshielded(method, params, target_id, frame_id, timeout, task_id)
+
+
+def _browser_cdp_unshielded(method: str, params: Optional[dict[str, Any]], target_id: Optional[str],
+                            frame_id: Optional[str], timeout: float, task_id: Optional[str]) -> str:
     effective_task_id = task_id or "default"
 
     if frame_id:

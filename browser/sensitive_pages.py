@@ -359,34 +359,46 @@ def _resolve_ws(cdp_url: str) -> str:
     return resolve_cdp_override(cdp_url)
 
 
-def guard_exec(env: dict, task_key: str, started: float, run: Callable[[], dict[str, Any]],
-               *, discard_roots: list[str], image_roots: list[str]) -> dict[str, Any]:
-    """Run one browser_exec dispatch under the shield; ``run`` returns ``{"proc": CompletedProcess}`` or an
-    error dict. Returns ``run``'s result, or a refusal dict when the view is withheld."""
-    cdp = env.get("BU_CDP_WS") or env.get("BU_CDP_URL")
-    if not cdp:
-        return _refusal([], "this browser exposes no CDP endpoint to check", ran=False, handed_back=False, removed=[])
-    watch = ShieldWatch(_resolve_ws(cdp))
+def shielded(cdp_url: str, task_key: str, run: Callable[[], Any],
+             discard: Callable[[Any], list[str]]) -> tuple[bool, Any]:
+    """Run one browser tool call under the shield. Returns ``(True, run())`` when the view may be shown, or
+    ``(False, refusal dict)``; on a withheld call ``discard(outcome)`` deletes what it wrote first."""
+    if not cdp_url:
+        return False, _refusal([], "this browser exposes no CDP endpoint to check", ran=False, handed_back=False,
+                               removed=[])
+    watch = ShieldWatch(_resolve_ws(cdp_url))
     try:
         try:
             watch.start()
         except Exception as exc:  # health: allow BLE001 -- unverifiable browser: withhold, never guess
-            return _refusal([], f"{type(exc).__name__}", ran=False, handed_back=False, removed=[])
+            return False, _refusal([], type(exc).__name__, ran=False, handed_back=False, removed=[])
         before = watch.check()
         blocked = _unapproved(before, task_key)
         if before.unverifiable or blocked:
             if before.unverifiable or not _ask_handback(blocked):
-                return _refusal(blocked, before.unverifiable, ran=False, handed_back=False, removed=[])
+                return False, _refusal(blocked, before.unverifiable, ran=False, handed_back=False, removed=[])
             hand_back(task_key, blocked)
         outcome = run()
         after = watch.check()
     finally:
         watch.stop()
     blocked = _unapproved(after, task_key)
-    if not (after.unverifiable or blocked) or "proc" not in outcome:
-        return outcome
-    removed = _discard_outputs(outcome["proc"].stdout or "", started, discard_roots, image_roots)
+    if not (after.unverifiable or blocked):
+        return True, outcome
+    removed = discard(outcome)
     handed_back = not after.unverifiable and _ask_handback(blocked)
     if handed_back:
         hand_back(task_key, blocked)
-    return _refusal(blocked, after.unverifiable, ran=True, handed_back=handed_back, removed=removed)
+    return False, _refusal(blocked, after.unverifiable, ran=True, handed_back=handed_back, removed=removed)
+
+
+def guard_exec(env: dict, task_key: str, started: float, run: Callable[[], dict[str, Any]],
+               *, discard_roots: list[str], image_roots: list[str]) -> dict[str, Any]:
+    """browser_exec under the shield: ``run`` returns ``{"proc": CompletedProcess}``; a withheld call returns
+    the refusal dict instead, after deleting the screenshots and workspace files it wrote."""
+    def discard(outcome: dict[str, Any]) -> list[str]:
+        stdout = getattr(outcome.get("proc"), "stdout", "") or ""
+        return _discard_outputs(stdout, started, discard_roots, image_roots)
+
+    _shown, result = shielded(env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "", task_key, run, discard)
+    return result

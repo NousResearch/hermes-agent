@@ -616,6 +616,47 @@ refused unless the page origin matches the saved item. See the
 [credential vault](credential-vault.md) page for setup, password-manager
 backends, and headless use.
 
+## Keeping sign-in and payment pages away from the agent
+
+Set `browser.sensitive_pages: shield` to make the agent stop at pages that ask for
+a password, a card or a one-time code, and let you handle them yourself:
+
+```yaml
+browser:
+  sensitive_pages: shield   # default: off
+```
+
+With the shield on, every `browser_exec` and `browser_cdp` call is checked against
+every open tab, popup and frame, cross-site payment iframes included:
+
+- **Before the call.** If a sensitive page is open that you have not handed back, the
+  call does not run, so nothing is typed into it.
+- **During the call.** A watcher in each frame notices a sensitive field the moment it
+  appears, so a sign-in page the agent passes through and leaves still counts.
+- **After the call.** If anything sensitive was seen, or a frame could not be checked,
+  the whole result is withheld: its text output and stderr are dropped, and the
+  screenshots and workspace files the call wrote are deleted. The agent is told which
+  page is protected (origin and path only), never what it showed.
+
+Each time the shield stops a call, Hermes asks you to **hand the browser back**. Finish
+the step yourself in the browser (Bot Desktop screen, headed window, or your own Chrome
+over `/browser connect`), then choose **Allow**. Only the pages listed in that prompt
+become readable again, for this task. Any other sensitive page stays withheld. Output
+captured before you handed the page back is never released, so the agent runs its next
+step again. **Deny**, or a session with nobody to answer (cron, `chat -q`), keeps the
+page withheld.
+
+A page is sensitive when a visible field is a password input, has an `autocomplete` of
+`current-password`, `new-password`, `cc-number`, `cc-csc`, `cc-exp*` or
+`one-time-code`, or is named like a card number or security code. Saved logins and cards
+still work through [`browser_vault`](#browser_vault), which fills them without the
+values entering the conversation.
+
+The shield needs a CDP endpoint to check the browser; a backend without one is
+refused rather than trusted. It covers the browser tools only: a `computer_use`
+screenshot of a browser window is not filtered, and a file the agent's code writes
+outside the browser workspace is not deleted.
+
 ## Turning browsing off
 
 There is no config switch for the browser — disable the `browser` toolset

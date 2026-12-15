@@ -430,6 +430,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Cloud provider: LAN/localhost URLs open in a local Chromium (ignores allow_private_urls; False refuses)
         "auto_local_for_private_urls": True,
         "cdp_url": "",  # persistent CDP endpoint for attaching to an existing Chromium/Chrome
+        # "shield": browser_exec and browser_cdp withhold every tab, popup and frame that asks for a password,
+        # card or one-time code (or that cannot be checked) until the user hands that page back through the
+        # approval prompt; the withheld call's output, screenshots and workspace files are discarded. "off": no check.
+        "sensitive_pages": "off",
         # Consent to browse with the user's REAL logins locally: runs on a Hermes-managed SNAPSHOT
         # of the ACTIVE default-Chromium profile (Local State -> profile.last_used; cookies, logins,
         # prefs copied and re-synced per fresh session) driven by Hermes' packaged Chromium. The

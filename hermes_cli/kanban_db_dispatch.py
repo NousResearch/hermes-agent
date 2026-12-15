@@ -1368,10 +1368,7 @@ def _record_task_failure(
     #114720) — nothing about the card ran, so the run and event are recorded
     with ``infrastructure: true`` but ``consecutive_failures`` is left alone and
     the breaker never trips; the card stays retryable and
-    :func:`check_respawn_guard` spaces the retries.
-
-    ``expected_run_id``: change nothing unless that run is still the task's
-    current run (a worker lane's ``WorkerLaneClaim.fail``).
+    :func:`check_respawn_guard` spaces the retries. ``expected_run_id``: no-op unless still the current run.
     """
     if failure_limit is None:
         failure_limit = DEFAULT_FAILURE_LIMIT
@@ -1641,9 +1638,8 @@ def has_spawnable_ready(conn: sqlite3.Connection, *, board: Optional[str] = None
     """True iff a ready+assigned+unclaimed task maps to a real Hermes profile.
 
     Lets health telemetry tell "stuck" (``0 spawned`` with spawnable work) from
-    "correctly idle" (only control-plane lanes waiting on ``claim_task``). Falls
-    back to "any assigned" when profiles cannot import and no allowlist is set. A plugin worker lane whose
-    assignee/board filters match counts as spawnable too (``kanban_db_lanes.has_lane``).
+    "correctly idle" (only control-plane lanes waiting on ``claim_task``). Falls back to "any assigned" when
+    profiles cannot import and no allowlist is set. A matching plugin worker lane counts (``kanban_db_lanes.has_lane``).
     """
     return _has_spawnable(conn, "ready", board)
 
@@ -2160,10 +2156,9 @@ def _dispatch_once_locked(
     reconcile_orphans: bool = True,
 ) -> DispatchResult:
     """One dispatcher tick: reclaim stale/crashed running tasks, promote
-    todo -> ready, then atomically claim each spawnable ready/review row and
-    hand it to a matching plugin worker lane (``kanban_db_lanes``), else call
-    ``spawn_fn(task, workspace_path, board=board) -> Optional[int]``, recording the
-    PID so later ticks catch crashes before the TTL. Cap semantics:
+    todo -> ready, then atomically claim each spawnable ready/review row and hand it to a matching plugin
+    worker lane (``kanban_db_lanes``), else call ``spawn_fn(task, workspace_path, board=board) -> Optional[int]``,
+    recording the PID so later ticks catch crashes before the TTL. Cap semantics:
     :func:`_tick_spawn_budget`."""
     result = DispatchResult()
     _run_reclaim_phase(

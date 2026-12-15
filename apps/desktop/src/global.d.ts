@@ -691,6 +691,9 @@ declare global {
           // number — for badging a list of sessions in one request instead of
           // one `pr view` per checkout.
           prList: (repoPath: string, branches: string[], numbers?: number[]) => Promise<HermesRepoPullRequests>
+          // The dependency chain around one PR, walked by base/head repository and ref.
+          // Optional: an older app or backend has no such call.
+          prStack?: (repoPath: string, number: number) => Promise<HermesPrStackResult>
           createPr: (repoPath: string) => Promise<{ url: string }>
         }
         // Repo-first discovery: scan bounded roots for git repos (depth-capped).
@@ -2018,13 +2021,42 @@ export interface HermesReviewPr {
 // One repo's PRs as reported by `gh pr list`, each tied to the branch it was
 // opened from — how a session row finds its own PR.
 export interface HermesBranchPullRequest {
+  /** The branch it targets. Absent from older backends. */
+  base?: string
   branch: string
   draft: boolean
   number: number
+  /** Targets something other than the trunk, or open PRs build on it: worth a stack lookup. */
+  stackHint?: boolean
   /** `open` | `closed` | `merged`, lowercased from gh. */
   state: string
   title: string
   url: string
+}
+
+export interface HermesPrStackEntry extends HermesBranchPullRequest {
+  base: string
+  /** GitHub node id of the repository holding the head branch ('' when the fork is gone). */
+  headRepo: string
+}
+
+export interface HermesPrStack {
+  /** Several PRs could be the parent of `chain[0]`: the walk stopped rather than guess. */
+  ambiguousParents: HermesPrStackEntry[]
+  /** Trunk-first: each PR targets the branch of the one before it. */
+  chain: HermesPrStackEntry[]
+  /** More than one open PR builds on the chain's last PR. */
+  children: HermesPrStackEntry[]
+  focus: number
+  /** The branch `chain[0]` targets. */
+  root: string
+  /** The walk hit its hop limit; the stack goes on past what is shown. */
+  truncated: boolean
+}
+
+export interface HermesPrStackResult {
+  ghReady: boolean
+  stack: HermesPrStack | null
 }
 
 export interface HermesRepoPullRequests {

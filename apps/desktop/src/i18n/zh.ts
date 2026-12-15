@@ -3951,6 +3951,13 @@ export const zhOverrides = {
       branchInFolder: (branch, folder) => `${folder} 中检出的 ${branch}`,
       sessionBranches: count => `${count} 个分支`,
       sessionBranchesTitle: '此对话正在处理的分支',
+      prStackPosition: (position, total) => `堆叠 ${position}/${total}`,
+      prStackTitle: '拉取请求堆叠',
+      prStackBase: branch => `目标：${branch}`,
+      prStackThis: '此分支',
+      prStackAmbiguous: branch => `多个拉取请求使用 ${branch}，未建立关联`,
+      prStackChildren: '同样基于此构建',
+      prStackTruncated: '堆叠超出了显示范围',
       mainLane: '此对话',
       worktrees: '工作树'
     }

@@ -236,6 +236,10 @@ class GitPrListBody(BaseModel):
     # PRs a session recovered from its transcript — known by number, not branch.
     numbers: list[int] = []
 
+class GitPrStackBody(BaseModel):
+    path: str
+    number: int
+
 class SessionPrScanBody(BaseModel):
     ids: list[str] = []
 

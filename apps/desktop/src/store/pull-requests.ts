@@ -1,6 +1,6 @@
 import { atom } from 'nanostores'
 
-import type { HermesBranchPullRequest } from '@/global'
+import type { HermesBranchPullRequest, HermesPrStack } from '@/global'
 import { scanSessionPullRequests, type SessionInfo } from '@/hermes'
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 import { Codecs, persistentAtom } from '@/lib/persisted'
@@ -134,6 +134,39 @@ export function pullRequestBucket(pr: HermesBranchPullRequest | undefined): Pull
   }
 
   return pr.draft ? 'draft' : 'open'
+}
+
+/** Each opened PR's stack, keyed by {@link numberPrKey}. `null` = asked, and it is not in a stack
+ *  (or this backend cannot say). */
+export const $prStacks = atom<Record<string, HermesPrStack | null>>({})
+
+const stackFetchedAt = new Map<string, number>()
+
+/** Is there anything to navigate: another PR above, below or beside this one? */
+export const prStackHasLinks = (stack: HermesPrStack | null | undefined): stack is HermesPrStack =>
+  Boolean(stack && (stack.chain.length > 1 || stack.children.length > 0 || stack.ambiguousParents.length > 0))
+
+/** Walk the stack around one PR (a request per hop, only for PRs flagged `stackHint`). Reads
+ *  only: nothing is checked out. Same TTL as the badges; an older backend answers `null`. */
+export async function refreshPrStack(repoRoot: string, number: number): Promise<void> {
+  const key = numberPrKey(repoRoot, number)
+  const review = desktopGit()?.review
+
+  if (!review || Date.now() - (stackFetchedAt.get(key) ?? 0) < PR_STALE_MS) {
+    return
+  }
+
+  stackFetchedAt.set(key, Date.now())
+
+  let stack: HermesPrStack | null = null
+
+  try {
+    stack = review.prStack ? (await review.prStack(repoRoot, number)).stack : null
+  } catch {
+    // No such route on an older backend, or gh failed: nothing to navigate.
+  }
+
+  $prStacks.set({ ...$prStacks.get(), [key]: stack })
 }
 
 /** The store key a lookup answers: `#<number>` → {@link numberPrKey}, a branch → {@link branchPrKey}. */

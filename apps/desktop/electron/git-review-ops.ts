@@ -762,7 +762,9 @@ async function reviewShipInfo(repoPath, ghBin, gitBin?: string | null) {
 const PR_QUERY_BRANCH_CHUNK = 50
 const PR_QUERY_BRANCH_CAP = 300
 
-const PR_NODE_FIELDS = 'number state isDraft isCrossRepository title url headRefName'
+const PR_NODE_FIELDS =
+  'number state isDraft isCrossRepository title url headRefName baseRefName ' +
+  'headRepository { id } baseRepository { id defaultBranchRef { name } }'
 
 function prQueryFor(owner, name, branches, numbers) {
   const fields = [
@@ -770,7 +772,10 @@ function prQueryFor(owner, name, branches, numbers) {
       (branch, i) =>
         `b${i}: pullRequests(headRefName: ${JSON.stringify(branch)}, first: 5, ` +
         `orderBy: {field: CREATED_AT, direction: DESC}) ` +
-        `{ nodes { ${PR_NODE_FIELDS} } }`
+        `{ nodes { ${PR_NODE_FIELDS} } }\n` +
+        // Open PRs targeting this branch: the branch's PR is the bottom of a
+        // stack even when it targets the trunk itself.
+        `c${i}: pullRequests(baseRefName: ${JSON.stringify(branch)}, states: [OPEN], first: 1) { totalCount }`
     ),
     // A PR recovered from a transcript is known by number, and asking for it
     // directly also tells us its branch — so it lands in the same by-branch map
@@ -781,14 +786,43 @@ function prQueryFor(owner, name, branches, numbers) {
   return `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {\n${fields}\n} }`
 }
 
-const prPayload = pr => ({
-  branch: String(pr.headRefName),
-  draft: Boolean(pr.isDraft),
-  number: Number(pr.number) || 0,
-  state: String(pr.state || '').toLowerCase(),
-  title: String(pr.title || ''),
-  url: String(pr.url || '')
-})
+interface GhPrNode {
+  baseRefName?: string
+  baseRepository?: { defaultBranchRef?: { name?: string } | null; id?: string } | null
+  headRefName?: string
+  headRepository?: { id?: string } | null
+  isCrossRepository?: boolean
+  isDraft?: boolean
+  number?: number
+  state?: string
+  title?: string
+  url?: string
+}
+
+const repoId = (repo: { id?: string } | null | undefined) => String(repo?.id || '')
+const trunkOf = (pr: GhPrNode) => String(pr.baseRepository?.defaultBranchRef?.name || '')
+
+// Children only count when this PR's head is the base repo's own branch: a fork
+// PR's head branch is not the branch our PRs target, whatever it is named.
+const ownHead = (pr: GhPrNode) =>
+  Boolean(repoId(pr.headRepository)) && repoId(pr.headRepository) === repoId(pr.baseRepository)
+
+const prPayload = (pr: GhPrNode, children = 0) => {
+  const base = String(pr.baseRefName || '')
+  const trunk = trunkOf(pr)
+
+  return {
+    base,
+    branch: String(pr.headRefName),
+    draft: Boolean(pr.isDraft),
+    number: Number(pr.number) || 0,
+    // Worth a stack lookup: it targets something other than the trunk, or open PRs build on it.
+    stackHint: Boolean(base && trunk && base !== trunk) || (ownHead(pr) && children > 0),
+    state: String(pr.state || '').toLowerCase(),
+    title: String(pr.title || ''),
+    url: String(pr.url || '')
+  }
+}
 
 // The PR for each of the given branches, keyed by branch. Asks GitHub about the
 // branches we actually have sessions on rather than listing the repo's newest
@@ -845,6 +879,10 @@ async function reviewPrList(repoPath, ghBin, branches, numbers, gitBin?: string 
       const repository = JSON.parse(res.stdout)?.data?.repository ?? {}
 
       for (const key of Object.keys(repository)) {
+        if (key.startsWith('c')) {
+          continue
+        }
+
         // Asked for by number, so it's ours by construction — a fork PR can't
         // be recovered from our own transcript. Asked for by branch, it has to
         // prove it: fork PRs share our branch namespace, and a contributor's
@@ -854,7 +892,8 @@ async function reviewPrList(repoPath, ghBin, branches, numbers, gitBin?: string 
           : (repository[key]?.nodes ?? []).find(node => node && !node.isCrossRepository)
 
         if (pr?.headRefName) {
-          prs.push(prPayload(pr))
+          const children = key.startsWith('b') ? Number(repository[`c${key.slice(1)}`]?.totalCount) || 0 : 0
+          prs.push(prPayload(pr, children))
         }
       }
     } catch {
@@ -863,6 +902,155 @@ async function reviewPrList(repoPath, ghBin, branches, numbers, gitBin?: string 
   }
 
   return { ghReady: true, prs }
+}
+
+// One request per hop, asked only when someone opens a stack, so a long chain
+// is cut here and reported as such rather than walked to its end.
+const PR_STACK_HOPS = 8
+
+type GhAsk = (field: string) => Promise<{ hit?: unknown; id?: string } | null>
+
+const stackEntry = (pr: GhPrNode) => ({ ...prPayload(pr), headRepo: repoId(pr.headRepository) })
+
+async function stackNodes(ask: GhAsk, field: string): Promise<[string, GhPrNode[]]> {
+  const repo = await ask(`${field} { nodes { ${PR_NODE_FIELDS} } }`)
+  const nodes = (repo?.hit as { nodes?: GhPrNode[] } | undefined)?.nodes ?? []
+
+  return [repoId(repo), nodes.filter(Boolean)]
+}
+
+// Toward the trunk. A PR's base names a branch of the BASE repo, so its parent
+// is a PR whose head is that repo's own branch: a fork PR whose branch merely
+// shares the name is never the parent. Several candidates stop the walk and
+// come back as an ambiguous edge instead of a guess.
+async function stackParents(ask: GhAsk, focus: GhPrNode) {
+  const above: GhPrNode[] = []
+  const seen = new Set([focus.number])
+  let cur = focus
+
+  for (let hop = 0; hop < PR_STACK_HOPS; hop += 1) {
+    if (!cur.baseRefName || cur.baseRefName === trunkOf(cur)) {
+      return { above, ambiguous: [], truncated: false }
+    }
+
+    const [id, nodes] = await stackNodes(
+      ask,
+      `pullRequests(headRefName: ${JSON.stringify(cur.baseRefName)}, first: 10, ` +
+        'orderBy: {field: CREATED_AT, direction: DESC})'
+    )
+
+    const own = nodes.filter(node => id && repoId(node.headRepository) === id)
+    const open = own.filter(node => node.state === 'OPEN')
+    const pick = open.length > 0 ? open : own
+
+    if (pick.length > 1) {
+      return { above, ambiguous: pick.map(stackEntry), truncated: false }
+    }
+
+    if (pick.length === 0 || seen.has(pick[0].number)) {
+      return { above, ambiguous: [], truncated: false }
+    }
+
+    cur = pick[0]
+    seen.add(cur.number)
+    above.unshift(cur)
+  }
+
+  return { above, ambiguous: [], truncated: true }
+}
+
+// Away from the trunk while the line is single; a branch point comes back as
+// `children`. Only a PR whose head is the base repo's own branch can have
+// children: open PRs here targeting its branch NAME target our branch of that
+// name, not the fork's.
+async function stackChildren(ask: GhAsk, focus: GhPrNode, seen: Set<number | undefined>) {
+  const below: GhPrNode[] = []
+  let cur = focus
+
+  for (let hop = 0; hop < PR_STACK_HOPS; hop += 1) {
+    if (!ownHead(cur)) {
+      return { below, children: [], truncated: false }
+    }
+
+    const [, nodes] = await stackNodes(
+      ask,
+      `pullRequests(baseRefName: ${JSON.stringify(cur.headRefName)}, states: [OPEN], first: 10, ` +
+        'orderBy: {field: CREATED_AT, direction: ASC})'
+    )
+
+    const next = nodes.filter(node => !seen.has(node.number))
+
+    if (next.length !== 1) {
+      return { below, children: next.map(stackEntry), truncated: false }
+    }
+
+    cur = next[0]
+    seen.add(cur.number)
+    below.push(cur)
+  }
+
+  return { below, children: [], truncated: true }
+}
+
+// The chain of PRs a PR depends on and that depend on it, read from each PR's
+// base and head repository IDs and refs, never from titles. Reads only: the
+// checkout is never touched.
+async function reviewPrStack(repoPath: string, ghBin: string | null | undefined, number: number, gitBin?: string | null) {
+  const notReady = { ghReady: false, stack: null }
+
+  if (gitBin === null || !Number(number)) {
+    return notReady
+  }
+
+  let cwd
+
+  try {
+    cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review PR stack' })
+  } catch {
+    return notReady
+  }
+
+  const repo = await runGh(['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], cwd, ghBin)
+  const [owner, name] = repo.stdout.trim().split('/')
+
+  if (!repo.ok || !owner || !name) {
+    return notReady
+  }
+
+  const ask: GhAsk = async field => {
+    const query = `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { id\nhit: ${field} } }`
+    const res = await runGh(['api', 'graphql', '-f', `query=${query}`], cwd, ghBin)
+
+    try {
+      return res.ok ? (JSON.parse(res.stdout)?.data?.repository ?? null) : null
+    } catch {
+      return null
+    }
+  }
+
+  const focus = (await ask(`pullRequest(number: ${Number(number)}) { ${PR_NODE_FIELDS} }`))?.hit as
+    | GhPrNode
+    | undefined
+
+  if (!focus?.headRefName) {
+    return { ghReady: true, stack: null }
+  }
+
+  const up = await stackParents(ask, focus)
+  const down = await stackChildren(ask, focus, new Set([focus.number, ...up.above.map(pr => pr.number)]))
+  const chain = [...up.above, focus, ...down.below].map(stackEntry)
+
+  return {
+    ghReady: true,
+    stack: {
+      ambiguousParents: up.ambiguous,
+      chain,
+      children: down.children,
+      focus: Number(focus.number),
+      root: chain[0].base,
+      truncated: up.truncated || down.truncated
+    }
+  }
 }
 
 // Create a PR for the current branch (pushing first so gh has a remote ref),
@@ -1012,6 +1200,7 @@ export {
   reviewDiff,
   reviewList,
   reviewPrList,
+  reviewPrStack,
   reviewPush,
   reviewRevert,
   reviewRevParse,

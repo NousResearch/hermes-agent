@@ -4509,6 +4509,13 @@ export const deOverrides = {
       branchInFolder: (branch, folder) => `${branch}, ausgecheckt in ${folder}`,
       sessionBranches: count => (count === 1 ? '1 Branch' : `${count} Branches`),
       sessionBranchesTitle: 'Branches, an denen dieser Chat arbeitet',
+      prStackPosition: (position, total) => `Stapel ${position}/${total}`,
+      prStackTitle: 'Pull-Request-Stapel',
+      prStackBase: branch => `Zielt auf ${branch}`,
+      prStackThis: 'Dieser Branch',
+      prStackAmbiguous: branch => `Mehrere Pull Requests nutzen ${branch}; nicht verknüpft`,
+      prStackChildren: 'Ebenfalls darauf aufgebaut',
+      prStackTruncated: 'Der Stapel geht über das Gezeigte hinaus',
       mainLane: 'Dieser Chat',
       worktrees: 'Worktrees'
     }

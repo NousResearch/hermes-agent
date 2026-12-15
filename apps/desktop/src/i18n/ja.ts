@@ -3102,6 +3102,13 @@ export const jaOverrides = {
       branchInFolder: (branch, folder) => `${folder} でチェックアウト中の ${branch}`,
       sessionBranches: count => `${count} 個のブランチ`,
       sessionBranchesTitle: 'このチャットが作業中のブランチ',
+      prStackPosition: (position, total) => `スタック ${position}/${total}`,
+      prStackTitle: 'プルリクエストのスタック',
+      prStackBase: branch => `対象: ${branch}`,
+      prStackThis: 'このブランチ',
+      prStackAmbiguous: branch => `複数のプルリクエストが ${branch} を使用しているため、リンクしていません`,
+      prStackChildren: 'これを土台にしたもの',
+      prStackTruncated: '表示されている範囲の先にもスタックが続いています',
       mainLane: 'このチャット',
       worktrees: 'ワークツリー'
     }

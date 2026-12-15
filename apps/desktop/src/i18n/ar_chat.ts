@@ -402,6 +402,13 @@ export const arChat = {
       branchInFolder: (branch, folder) => `${branch}، مسحوب في ${folder}`,
       sessionBranches: count => `الفروع: ${count}`,
       sessionBranchesTitle: 'الفروع التي تعمل عليها هذه المحادثة',
+      prStackPosition: (position, total) => `المكدس ${position}/${total}`,
+      prStackTitle: 'مكدس طلبات السحب',
+      prStackBase: branch => `يستهدف ${branch}`,
+      prStackThis: 'هذا الفرع',
+      prStackAmbiguous: branch => `عدة طلبات سحب تستخدم ${branch}؛ لم يُربط`,
+      prStackChildren: 'مبنية عليه أيضًا',
+      prStackTruncated: 'يستمر المكدس بعد ما هو معروض',
       mainLane: 'هذه المحادثة',
       worktrees: 'أشجار العمل'
     }

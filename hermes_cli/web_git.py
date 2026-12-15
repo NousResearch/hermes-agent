@@ -545,14 +545,18 @@ def review_ship_info(cwd: str) -> dict:
 # page. Aliases carry many branches per request; 50 stays inside GitHub's node budget.
 _PR_QUERY_BRANCH_CHUNK = 50
 _PR_QUERY_BRANCH_CAP = 300
-_PR_NODE_FIELDS = "number state isDraft isCrossRepository title url headRefName"
+_PR_NODE_FIELDS = ("number state isDraft isCrossRepository title url headRefName baseRefName "
+                   "headRepository { id } baseRepository { id defaultBranchRef { name } }")
 
 
 def _pr_query(owner: str, name: str, branches: list[str], numbers: list[int]) -> str:
     fields = [
         f"b{i}: pullRequests(headRefName: {json.dumps(branch)}, first: 5, "
         f"orderBy: {{field: CREATED_AT, direction: DESC}}) "
-        f"{{ nodes {{ {_PR_NODE_FIELDS} }} }}"
+        f"{{ nodes {{ {_PR_NODE_FIELDS} }} }}\n"
+        # Open PRs targeting this branch: the branch's PR is the bottom of a stack
+        # even when it targets the trunk itself.
+        f"c{i}: pullRequests(baseRefName: {json.dumps(branch)}, states: [OPEN], first: 1) {{ totalCount }}"
         for i, branch in enumerate(branches)
     ]
     # A PR recovered from a transcript is known by number; asking directly also
@@ -562,9 +566,20 @@ def _pr_query(owner: str, name: str, branches: list[str], numbers: list[int]) ->
             + "\n".join(fields) + "\n} }")
 
 
-def _pr_payload(pr: dict) -> dict:
-    return {"branch": str(pr.get("headRefName")), "draft": bool(pr.get("isDraft")),
-            "number": int(pr.get("number") or 0), "state": str(pr.get("state") or "").lower(),
+def _repo_id(repo: dict | None) -> str:
+    return str((repo or {}).get("id") or "")
+
+
+def _pr_payload(pr: dict, children: int = 0) -> dict:
+    base = str(pr.get("baseRefName") or "")
+    trunk = str(((pr.get("baseRepository") or {}).get("defaultBranchRef") or {}).get("name") or "")
+    # Children only count when this PR's head is the base repo's own branch; a fork
+    # PR's head branch is not the branch our PRs target, whatever it is named.
+    own_head = bool(_repo_id(pr.get("headRepository"))) and (
+        _repo_id(pr.get("headRepository")) == _repo_id(pr.get("baseRepository")))
+    return {"base": base, "branch": str(pr.get("headRefName")), "draft": bool(pr.get("isDraft")),
+            "number": int(pr.get("number") or 0), "stackHint": bool(base and trunk and base != trunk)
+            or (own_head and children > 0), "state": str(pr.get("state") or "").lower(),
             "title": str(pr.get("title") or ""), "url": str(pr.get("url") or "")}
 
 
@@ -603,10 +618,101 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
         data = _gh_json(cwd, ["api", "graphql", "-f", f"query={_pr_query(owner, name, branch_chunk, number_chunk)}"])
         repository = ((data or {}).get("data") or {}).get("repository") or {}
         for key, field in repository.items():
-            pr = _own_pr(key, field) if field else None
+            pr = _own_pr(key, field) if field and key[0] in "bn" else None
             if pr and pr.get("headRefName"):
-                prs.append(_pr_payload(pr))
+                children = (repository.get(f"c{key[1:]}") or {}).get("totalCount") if key[0] == "b" else 0
+                prs.append(_pr_payload(pr, int(children or 0)))
     return {"ghReady": True, "prs": prs}
+
+
+# One request per hop, asked only when someone opens a stack, so a long chain is cut
+# here and reported as such rather than walked to its end.
+_PR_STACK_HOPS = 8
+
+
+def _stack_request(cwd: str, owner: str, name: str, field: str) -> dict | None:
+    query = (f"query {{ repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) "
+             f"{{ id\nhit: {field} }} }}")
+    data = _gh_json(cwd, ["api", "graphql", "-f", f"query={query}"])
+    return ((data or {}).get("data") or {}).get("repository")
+
+
+def _stack_nodes(cwd: str, owner: str, name: str, field: str) -> tuple[str, list[dict]]:
+    repo = _stack_request(cwd, owner, name, f"{field} {{ nodes {{ {_PR_NODE_FIELDS} }} }}") or {}
+    return _repo_id(repo), [n for n in ((repo.get("hit") or {}).get("nodes") or []) if n]
+
+
+def _stack_entry(pr: dict) -> dict:
+    return {**_pr_payload(pr), "headRepo": _repo_id(pr.get("headRepository"))}
+
+
+def _stack_parents(cwd: str, owner: str, name: str, focus: dict) -> tuple[list[dict], list[dict], bool]:
+    """Walk toward the trunk. A PR's base names a branch of the BASE repo, so its parent is a PR
+    whose head is that repo's own branch: a fork PR whose branch merely shares the name (a
+    contributor's `taubench_eval` against ours) is never the parent. Several candidates stop the
+    walk and come back as an ambiguous edge instead of a guess."""
+    above: list[dict] = []
+    seen = {focus["number"]}
+    cur = focus
+    for _ in range(_PR_STACK_HOPS):
+        trunk = str(((cur.get("baseRepository") or {}).get("defaultBranchRef") or {}).get("name") or "")
+        if not cur.get("baseRefName") or cur["baseRefName"] == trunk:
+            return above, [], False
+        repo_id, nodes = _stack_nodes(cwd, owner, name, f"pullRequests(headRefName: {json.dumps(cur['baseRefName'])}, "
+                                      "first: 10, orderBy: {field: CREATED_AT, direction: DESC})")
+        own = [n for n in nodes if repo_id and _repo_id(n.get("headRepository")) == repo_id]
+        pick = [n for n in own if n.get("state") == "OPEN"] or own
+        if len(pick) > 1:
+            return above, [_stack_entry(n) for n in pick], False
+        if not pick or pick[0].get("number") in seen:
+            return above, [], False
+        cur = pick[0]
+        seen.add(cur["number"])
+        above.insert(0, cur)
+    return above, [], True
+
+
+def _stack_children(cwd: str, owner: str, name: str, focus: dict, seen: set) -> tuple[list[dict], list[dict], bool]:
+    """Walk away from the trunk while the line is single; a branch point comes back as `children`.
+    Only a PR whose head is the base repo's own branch can have children: open PRs here that
+    target its branch name target OUR branch of that name, not the fork's."""
+    below: list[dict] = []
+    cur = focus
+    for _ in range(_PR_STACK_HOPS):
+        if not _repo_id(cur.get("headRepository")) or (
+                _repo_id(cur.get("headRepository")) != _repo_id(cur.get("baseRepository"))):
+            return below, [], False
+        _repo, nodes = _stack_nodes(cwd, owner, name, f"pullRequests(baseRefName: {json.dumps(cur['headRefName'])}, "
+                                    "states: [OPEN], first: 10, orderBy: {field: CREATED_AT, direction: ASC})")
+        nodes = [n for n in nodes if n.get("number") not in seen]
+        if len(nodes) != 1:
+            return below, [_stack_entry(n) for n in nodes], False
+        cur = nodes[0]
+        seen.add(cur["number"])
+        below.append(cur)
+    return below, [], True
+
+
+def review_pr_stack(cwd: str, number: int) -> dict:
+    """The chain of PRs a PR depends on and that depend on it, read from each PR's base and head
+    repository IDs and refs (never from titles). Reads only; checkout untouched."""
+    not_ready = {"ghReady": False, "stack": None}
+    if not _is_dir(cwd) or not number or _git_argv0_unusable(["git"], cwd=cwd):
+        return not_ready
+    repo_ok, repo_out, _repo_err = _gh(cwd, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
+    owner, _, name = repo_out.strip().partition("/")
+    if not repo_ok or not owner or not name:
+        return not_ready
+    focus = (_stack_request(cwd, owner, name, f"pullRequest(number: {int(number)}) {{ {_PR_NODE_FIELDS} }}")
+             or {}).get("hit")
+    if not focus or not focus.get("headRefName"):
+        return {"ghReady": True, "stack": None}
+    above, ambiguous, cut_above = _stack_parents(cwd, owner, name, focus)
+    below, children, cut_below = _stack_children(cwd, owner, name, focus, {focus["number"], *(p["number"] for p in above)})
+    chain = [_stack_entry(pr) for pr in (*above, focus, *below)]
+    return {"ghReady": True, "stack": {
+        "ambiguousParents": ambiguous, "chain": chain, "children": children, "focus": focus["number"],
+        "root": chain[0]["base"], "truncated": cut_above or cut_below}}
 
 
 def review_create_pr(cwd: str) -> dict:

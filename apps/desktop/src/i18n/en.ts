@@ -4032,6 +4032,13 @@ export const en: Translations = {
       branchInFolder: (branch, folder) => `${branch}, checked out in ${folder}`,
       sessionBranches: count => (count === 1 ? '1 branch' : `${count} branches`),
       sessionBranchesTitle: 'Branches this chat is working on',
+      prStackPosition: (position, total) => `Stack ${position}/${total}`,
+      prStackTitle: 'Pull request stack',
+      prStackBase: branch => `Targets ${branch}`,
+      prStackThis: 'This branch',
+      prStackAmbiguous: branch => `Several pull requests use ${branch}; not linked`,
+      prStackChildren: 'Also built on this',
+      prStackTruncated: 'The stack continues past what is shown',
       mainLane: 'This chat',
       worktrees: 'Worktrees'
     }

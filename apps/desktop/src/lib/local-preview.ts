@@ -690,18 +690,51 @@ export function validatedRemoteHtmlDataUrl(value: string): string | null {
   }
 }
 
-export function remoteHtmlPreviewDocument(dataUrl: string): string | null {
+export function decodeRemoteHtml(dataUrl: string): string | null {
   const validated = validatedRemoteHtmlDataUrl(dataUrl)
 
   if (!validated) {
     return null
   }
 
-  const html = new TextDecoder().decode(
+  return new TextDecoder().decode(
     Uint8Array.from(atob(validated.slice(validated.indexOf(',') + 1)), char => char.charCodeAt(0))
   )
+}
 
-  return sanitizeRemoteHtml(html)
+/** Keep the existing static sanitizer for plain reports. This check is only a
+ * rendering hint: the isolation boundary must hold for any input. */
+export function composeRemotePreview(html: string | null) {
+  if (html === null) {
+    return null
+  }
+
+  if (!/<script[\s/>]|\son[a-z]+\s*=/i.test(html)) {
+    return { document: sanitizeRemoteHtml(html), scripts: false }
+  }
+
+  // Apply policy in a trusted, opaque shell. Its frame-src also constrains
+  // navigation of the child itself, which sandbox alone would not block.
+  // Setting srcdoc as a DOM attribute keeps every byte of untrusted markup
+  // out of the shell's parser, even for malformed documents and end tags.
+  const child = document.createElement('iframe')
+  child.setAttribute('sandbox', 'allow-scripts')
+  child.referrerPolicy = 'no-referrer'
+  child.title = 'HTML'
+  child.srcdoc = html
+  // An unqualified #fragment in srcdoc would otherwise resolve to the app URL.
+  const policy = [
+    "default-src 'none'; frame-src 'none'; base-uri about:; form-action 'none'",
+    "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:"
+  ].join('; ')
+  const shell = [
+    `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">`,
+    '<meta name="referrer" content="no-referrer"><base href="about:srcdoc">',
+    '<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style>',
+    child.outerHTML
+  ].join('')
+
+  return { document: shell, scripts: true }
 }
 
 export function sanitizeRemoteHtml(html: string): string {

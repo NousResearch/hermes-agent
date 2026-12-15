@@ -39,7 +39,7 @@ from agent.surface_switch import (
 from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
-from agent.turn_retry_state import TurnRetryState
+from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
 # skewed phase mid-turn.
@@ -1508,6 +1508,8 @@ class _LoopState:
     _pending_verification_response_previewed: bool = False
     # MoA guidance retained across a pre-API compression, rebased next iteration (no second fan-out).
     pending_moa_prepared_request: Any = None
+    # Failed requests on the current route this turn (on_session_end ``failure_attempts``).
+    route_attempts: RouteAttemptTally = field(default_factory=RouteAttemptTally)
     # Per-iteration slots.
     request_logger: Any = None
     api_messages: Any = None

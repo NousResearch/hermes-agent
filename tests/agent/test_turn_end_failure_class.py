@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from hermes_cli import lifecycle
-from tests.fakes.fake_llm_provider import Error
+from tests.fakes.fake_llm_provider import Error, Text
 
 _FAILURE_KEYS = {"failure_class", "failure_retryable", "failure_resets_at", "failure_attempts"}
 _PROVIDER_TEXT = "slow down: provider-body-marker-7f3a"
@@ -87,6 +87,9 @@ def test_exhausted_rate_limit_is_one_classified_event_without_provider_text(tmp_
     # The reasoning repair retries once without the disable, then the route refuses again.
     ([Error(400, "Reasoning is mandatory for this endpoint and cannot be disabled.")] * 4, 0, 2,
      "reasoning_mandatory"),
+    # A 429, then an HTTP 200 safety refusal on the same route: both requests count.
+    ([Error(429, _PROVIDER_TEXT), Text("refused", finish_reason="content_filter")], 0, 2,
+     "content_policy_blocked"),
 ])
 def test_failure_attempts_counts_every_failed_request_on_the_route(
         tmp_path, monkeypatch, script, cycles, attempts, failure_class):

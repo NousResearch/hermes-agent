@@ -1,0 +1,240 @@
+"""Compile a declarative workflow spec into a frozen, digest-bound plan.
+
+A spec is plain data the model writes: named agent stages, the toolsets each may use, the route each runs on,
+the stages each waits for, the committed conversation events each receives, and a spend ceiling. Compiling
+refuses anything else (unknown keys, embedded shell, cycles, a stage count over the ceiling), so what the user
+approves is exactly what runs. The digest covers every consent-bearing field; any change to a stage, route,
+toolset, event selection or ceiling yields a different digest and therefore a fresh approval.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from typing import Any, Mapping, Optional
+
+MAX_STAGES = 16
+MAX_GOAL_CHARS = 8000
+MAX_CONTEXT_CHARS = 16000
+MAX_EVENTS_PER_STAGE = 20
+
+# Keys that would smuggle a command past the agent-stage model. A workflow is a graph of agent tasks; a stage
+# that needs a command asks its child to run it, where the child's own tool approvals apply.
+_SHELL_KEYS = frozenset({"shell", "command", "cmd", "run", "script", "exec", "bash", "sh", "code", "steps"})
+
+# Toolsets that cannot change files, processes or the outside world. Anything else (including a toolset this
+# list does not know) counts as a write scope, so an unknown plugin toolset is shown to the user as one.
+_READ_ONLY_TOOLSETS = frozenset({"web", "search", "vision", "session_search", "skills", "todo", "clarify"})
+
+_STAGE_KEYS = frozenset({"id", "goal", "context", "toolsets", "model", "provider", "after", "events"})
+_SPEC_KEYS = frozenset({"name", "budget", "stages"})
+_BUDGET_KEYS = frozenset({"max_children", "max_cost_usd"})
+_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+
+
+class PlanError(ValueError):
+    """The spec cannot become an approvable plan."""
+
+
+@dataclass(frozen=True)
+class EventRef:
+    """One committed conversation event a stage receives: its row id and the hash of its redacted text."""
+
+    id: int
+    kind: str
+    tool: Optional[str]
+    sha256: str
+    text: str  # redacted and capped; the bytes the child receives
+
+
+@dataclass(frozen=True)
+class Stage:
+    id: str
+    goal: str
+    context: str
+    toolsets: tuple[str, ...]
+    model: Optional[str]
+    provider: Optional[str]
+    after: tuple[str, ...]
+    events: tuple[EventRef, ...]
+
+    @property
+    def write_scopes(self) -> tuple[str, ...]:
+        return tuple(name for name in self.toolsets if name not in _READ_ONLY_TOOLSETS)
+
+
+@dataclass(frozen=True)
+class Plan:
+    name: str
+    max_children: int
+    max_cost_usd: Optional[float]
+    stages: tuple[Stage, ...]
+    waves: tuple[tuple[str, ...], ...]
+    digest: str
+
+    def stage(self, stage_id: str) -> Stage:
+        return next(s for s in self.stages if s.id == stage_id)
+
+
+def _refuse_shell(where: str, raw: Mapping[str, Any]) -> None:
+    smuggled = sorted(k for k in raw if isinstance(k, str) and k.lower() in _SHELL_KEYS)
+    if smuggled:
+        raise PlanError(
+            f"{where}: embedded shell is not allowed ({', '.join(smuggled)}). A workflow stage is an agent task; "
+            "put the work in its goal and give it the 'terminal' toolset, where the child's own command "
+            "approvals apply.")
+
+
+def _only_keys(where: str, raw: Any, allowed: frozenset[str]) -> Mapping[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise PlanError(f"{where} must be an object.")
+    _refuse_shell(where, raw)
+    unknown = sorted(str(k) for k in raw if k not in allowed)
+    if unknown:
+        raise PlanError(f"{where}: unknown field(s) {', '.join(unknown)}.")
+    return raw
+
+
+def _text(where: str, value: Any, limit: int, *, required: bool) -> str:
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str) or (required and not value.strip()) or len(value) > limit:
+        raise PlanError(f"{where} must be {'a non-empty' if required else 'a'} string of at most {limit} characters.")
+    return value.strip()
+
+
+def _opt_name(where: str, value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > 128:
+        raise PlanError(f"{where} must be a non-empty string of at most 128 characters.")
+    return value.strip()
+
+
+def _str_list(where: str, value: Any, *, required: bool) -> tuple[str, ...]:
+    if value is None and not required:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise PlanError(f"{where} must be a list of names.")
+    return tuple(dict.fromkeys(v.strip() for v in value))
+
+
+def _budget(raw: Any) -> tuple[int, Optional[float]]:
+    budget = _only_keys("budget", raw, _BUDGET_KEYS)
+    max_children = budget.get("max_children")
+    if type(max_children) is not int or not 1 <= max_children <= MAX_STAGES:
+        raise PlanError(f"budget.max_children must be an integer from 1 to {MAX_STAGES}.")
+    cost = budget.get("max_cost_usd")
+    if cost is not None and (isinstance(cost, bool) or not isinstance(cost, (int, float)) or not 0 < cost <= 1000):
+        raise PlanError("budget.max_cost_usd must be a number above 0 and at most 1000.")
+    return max_children, (float(cost) if cost is not None else None)
+
+
+def _waves(stages: list[Stage]) -> tuple[tuple[str, ...], ...]:
+    """Topological layers in spec order; a stage runs once every stage it waits for has run."""
+    pending = {s.id: set(s.after) for s in stages}
+    done: set[str] = set()
+    waves: list[tuple[str, ...]] = []
+    while pending:
+        ready = tuple(sid for sid, deps in pending.items() if deps <= done)
+        if not ready:
+            raise PlanError(f"stages {', '.join(sorted(pending))} wait on each other (a cycle).")
+        waves.append(ready)
+        done.update(ready)
+        for sid in ready:
+            del pending[sid]
+    return tuple(waves)
+
+
+def _stage(index: int, raw: Any, resolve_events) -> Stage:
+    where = f"stages[{index}]"
+    body = _only_keys(where, raw, _STAGE_KEYS)
+    sid = body.get("id")
+    if not isinstance(sid, str) or not _ID_RE.match(sid):
+        raise PlanError(f"{where}.id must match {_ID_RE.pattern}.")
+    toolsets = _str_list(f"{where}.toolsets", body.get("toolsets"), required=True)
+    if "agent_workflows" in toolsets:
+        raise PlanError(f"{where}: a stage cannot start workflows of its own.")
+    event_ids = body.get("events")
+    if event_ids is not None and (not isinstance(event_ids, list) or len(event_ids) > MAX_EVENTS_PER_STAGE
+                                  or not all(type(e) is int for e in event_ids)):
+        raise PlanError(f"{where}.events must be a list of at most {MAX_EVENTS_PER_STAGE} event ids.")
+    return Stage(
+        id=sid,
+        goal=_text(f"{where}.goal", body.get("goal"), MAX_GOAL_CHARS, required=True),
+        context=_text(f"{where}.context", body.get("context"), MAX_CONTEXT_CHARS, required=False),
+        toolsets=toolsets,
+        model=_opt_name(f"{where}.model", body.get("model")),
+        provider=_opt_name(f"{where}.provider", body.get("provider")),
+        after=_str_list(f"{where}.after", body.get("after"), required=False),
+        events=tuple(resolve_events(list(dict.fromkeys(event_ids)))) if event_ids else (),
+    )
+
+
+def _digest(name: str, max_children: int, max_cost: Optional[float], stages: tuple[Stage, ...]) -> str:
+    canonical = {
+        "name": name, "max_children": max_children, "max_cost_usd": max_cost,
+        "stages": [{
+            "id": s.id, "goal": s.goal, "context": s.context, "toolsets": list(s.toolsets), "model": s.model,
+            "provider": s.provider, "after": list(s.after), "events": [[e.id, e.sha256] for e in s.events],
+        } for s in stages],
+    }
+    return hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def compile_plan(spec: Any, resolve_events) -> Plan:
+    """Validate *spec* and return its frozen plan. *resolve_events* maps a list of event ids to ``EventRef``s
+    from the calling conversation, raising ``PlanError`` for any id it does not own."""
+    body = _only_keys("spec", spec, _SPEC_KEYS)
+    name = _text("name", body.get("name"), 80, required=True)
+    max_children, max_cost = _budget(body.get("budget"))
+    raw_stages = body.get("stages")
+    if not isinstance(raw_stages, list) or not raw_stages:
+        raise PlanError("stages must be a non-empty list.")
+    if len(raw_stages) > MAX_STAGES:
+        raise PlanError(f"at most {MAX_STAGES} stages.")
+    stages = [_stage(i, raw, resolve_events) for i, raw in enumerate(raw_stages)]
+    ids = [s.id for s in stages]
+    if len(set(ids)) != len(ids):
+        raise PlanError("stage ids must be unique.")
+    for s in stages:
+        missing = [d for d in s.after if d not in ids]
+        if missing or s.id in s.after:
+            raise PlanError(f"stage '{s.id}' waits for unknown stage(s) {', '.join(missing or [s.id])}.")
+    if len(stages) > max_children:
+        raise PlanError(f"{len(stages)} stages need {len(stages)} subagents, over budget.max_children={max_children}.")
+    frozen = tuple(stages)
+    return Plan(name, max_children, max_cost, frozen, _waves(stages), _digest(name, max_children, max_cost, frozen))
+
+
+def describe(plan: Plan) -> str:
+    """The consent text: everything the approval binds, in plain words."""
+    ceiling = f", spend ceiling ${plan.max_cost_usd:.2f}" if plan.max_cost_usd is not None else ""
+    lines = [f"Run workflow '{plan.name}' (digest {plan.digest[:16]}): {len(plan.stages)} stage(s), "
+             f"at most {plan.max_children} subagent(s){ceiling}."]
+    for n, s in enumerate(plan.stages, 1):
+        scope = f"WRITES via {', '.join(s.write_scopes)}" if s.write_scopes else "read-only"
+        route = "/".join(p for p in (s.provider, s.model) if p) or "default route"
+        extras = [f"after {', '.join(s.after)}"] if s.after else []
+        if s.events:
+            extras.append(f"receives {len(s.events)} committed event(s) #{', #'.join(str(e.id) for e in s.events)}")
+        lines.append(f"  {n}. {s.id}: {scope}; toolsets {', '.join(s.toolsets)}; {route}"
+                     + (f"; {'; '.join(extras)}" if extras else ""))
+    lines.append("Approval covers this one run only; any change to a stage, route, toolset, event or ceiling asks again. "
+                 "Each subagent's own tool approvals still apply.")
+    return "\n".join(lines)
+
+
+def to_dict(plan: Plan) -> dict[str, Any]:
+    return {
+        "name": plan.name, "digest": plan.digest, "max_children": plan.max_children,
+        "max_cost_usd": plan.max_cost_usd, "waves": [list(w) for w in plan.waves],
+        "stages": [{
+            "id": s.id, "toolsets": list(s.toolsets), "write_scopes": list(s.write_scopes),
+            "route": {"provider": s.provider, "model": s.model}, "after": list(s.after),
+            "events": [{"id": e.id, "kind": e.kind, "tool": e.tool, "sha256": e.sha256, "bytes": len(e.text.encode())}
+                       for e in s.events],
+        } for s in plan.stages],
+    }

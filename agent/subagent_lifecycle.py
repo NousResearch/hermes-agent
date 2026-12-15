@@ -429,7 +429,8 @@ class SubagentLifecycleService:
             fields: dict[str, Any] = dict(
                 summary=_clip(raw.get("summary")), error_message=_clip(raw.get("error") or None),
                 error_classification=None if state == SubagentState.SUCCEEDED else status.upper(),
-                usage_metadata={"api_calls": raw.get("api_calls", 0)} if is_dict else {},
+                usage_metadata={"api_calls": raw.get("api_calls", 0), "cost_usd": raw.get("cost_usd"),
+                                "cost_status": raw.get("cost_status")} if is_dict else {},
                 tool_execution_summary={"duration_seconds": raw.get("duration_seconds", 0)} if is_dict else {},
             )
         except Exception as exc:

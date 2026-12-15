@@ -223,7 +223,11 @@ export function useTranscriptEdgePaging({
 
         // A no-op PageDown at the live bottom must not escape sticky follow: the
         // browser will clamp the write and emit no scroll event to re-lock it.
-        if (direction > 0 && !isHistorical && threadScrollStateFromMetrics(el).kind === 'bottom') {
+        if (direction > 0 && !isHistorical && threadScrollStateFromMetrics(el, 1).kind === 'bottom') {
+          if (!atLiveBottom) {
+            requestToLatest()
+          }
+
           return
         }
 
@@ -279,6 +283,7 @@ export function useTranscriptEdgePaging({
       loadSettledRef,
       newerAvailable,
       olderAvailable,
+      requestToLatest,
       restoreFromBottomRef,
       scrollRef,
       sessionKey,

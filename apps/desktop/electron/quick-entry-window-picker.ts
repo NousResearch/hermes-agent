@@ -32,8 +32,8 @@ interface LabelledWindow {
 }
 
 // Neither a recycled window ID nor two absent owner IDs establish identity.
-function hasOwner(window: EnumeratedWindow): boolean {
-  return Number.isSafeInteger(window.pid) && window.pid > 0 && window.pid <= 0xffffffff
+function hasIdentity(window: EnumeratedWindow): boolean {
+  return window.x11ParentId !== null && Number.isSafeInteger(window.pid) && window.pid > 0 && window.pid <= 0xffffffff
 }
 
 function candidate(window: EnumeratedWindow, selfPid: number) {
@@ -47,7 +47,7 @@ function candidate(window: EnumeratedWindow, selfPid: number) {
  * distinguishable; the same title in two apps is already told apart by app.
  */
 export function labelPickableWindows(windows: EnumeratedWindow[], selfPid: number): LabelledWindow[] {
-  const pickable = windows.filter(w => candidate(w, selfPid) && hasOwner(w))
+  const pickable = windows.filter(w => candidate(w, selfPid) && hasIdentity(w))
 
   const base = (w: EnumeratedWindow) => `${w.app.trim() || '?'} \u2014 ${w.title.trim()}`
   const totals = new Map<string, number>()
@@ -112,7 +112,7 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
     const current = windows.find(w => w.id === expected.id)
 
     return current &&
-      hasOwner(current) &&
+      hasIdentity(current) &&
       current.pid === expected.pid &&
       current.x11ParentId === expected.x11ParentId &&
       current.app === expected.app &&
@@ -148,8 +148,14 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
       }
 
       const pickable = labelPickableWindows(windows, deps.selfPid)
-      if (!pickable.length && windows.some(w => candidate(w, deps.selfPid))) {
-        return { ok: false, reason: 'owner-unavailable' }
+      if (!pickable.length) {
+        const candidates = windows.filter(w => candidate(w, deps.selfPid))
+        if (candidates.some(w => w.x11ParentId === null)) {
+          return { ok: false, reason: 'x11-frame-unavailable' }
+        }
+        if (candidates.length) {
+          return { ok: false, reason: 'owner-unavailable' }
+        }
       }
       const expires = now() + CHOICE_TTL_MS
 

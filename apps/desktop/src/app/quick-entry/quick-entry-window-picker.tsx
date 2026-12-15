@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { isImeComposing, isSubmitEnter } from '@/lib/ime'
 import type { QuickEntryWindowAttachment } from '@/store/quick-entry'
 
@@ -16,6 +16,15 @@ export const QUICK_ENTRY_SMALL_BUTTON_STYLE = {
   fontSize: 11,
   padding: '2px 6px'
 }
+
+type CopyKey = keyof Translations['settings']['quickEntry']
+
+const LIST_FAILURE_COPY = new Map<string, CopyKey>([
+  ['owner-unavailable', 'windowOwnerUnavailable'],
+  ['screen-permission', 'windowPermission'],
+  ['x11-frame-unavailable', 'windowX11FrameUnavailable'],
+  ['x11-unavailable', 'windowX11Unavailable']
+])
 
 const CAPTURE_FAILURE_COPY = {
   expired: 'windowExpired',
@@ -47,7 +56,7 @@ export function QuickEntryWindowPicker({
   const copy = useI18n().t.settings.quickEntry
   const searchRef = useRef<HTMLInputElement>(null)
   const [choices, setChoices] = useState<QuickEntryWindowChoice[] | null>(null)
-  const [error, setError] = useState<null | string>(null)
+  const [error, setError] = useState<CopyKey | null>(null)
   const [query, setQuery] = useState('')
   const cancelled = useRef(false)
   const [revision, refresh] = useState(0)
@@ -62,25 +71,15 @@ export function QuickEntryWindowPicker({
       .then(result => {
         if (live) {
           setChoices(result.ok ? result.windows : [])
-          setError(
-            result.ok
-              ? null
-              : result.reason === 'screen-permission'
-                ? copy.windowPermission
-                : result.reason === 'owner-unavailable'
-                  ? copy.windowOwnerUnavailable
-                  : result.reason === 'x11-unavailable'
-                    ? copy.windowX11Unavailable
-                    : copy.windowListFailed
-          )
+          setError(result.ok ? null : (LIST_FAILURE_COPY.get(result.reason) ?? 'windowListFailed'))
         }
       })
-      .catch(() => live && setError(copy.windowListFailed))
+      .catch(() => live && setError('windowListFailed'))
 
     return () => {
       live = false
     }
-  }, [copy.windowListFailed, copy.windowOwnerUnavailable, copy.windowPermission, copy.windowX11Unavailable, revision])
+  }, [revision])
 
   const pick = async (choice: QuickEntryWindowChoice) => {
     if (busy) {
@@ -109,9 +108,9 @@ export function QuickEntryWindowPicker({
         refresh(value => value + 1)
       }
 
-      setError(copy[CAPTURE_FAILURE_COPY[result?.reason ?? 'unavailable']])
+      setError(CAPTURE_FAILURE_COPY[result?.reason ?? 'unavailable'])
     } catch {
-      setError(copy.windowCaptureFailed)
+      setError('windowCaptureFailed')
     } finally {
       setBusy(false)
     }
@@ -183,7 +182,7 @@ export function QuickEntryWindowPicker({
       </div>
       {error ? (
         <div role="alert" style={{ color: 'var(--destructive, #ef4444)', fontSize: 11 }}>
-          {error}
+          {copy[error]}
         </div>
       ) : null}
     </div>

@@ -58,6 +58,21 @@ describe('Quick Entry window picker', () => {
     expect(getSources).not.toHaveBeenCalled()
   })
 
+  it('withholds unframed X11 windows, including in a mixed list with a framed choice', async () => {
+    const { getSources, picker, windows } = setup()
+    windows.splice(1, windows.length, { ...win(12, 'Notes', 'Untitled', 201), x11ParentId: null })
+    expect(await picker.list(7)).toEqual({ ok: false, reason: 'x11-frame-unavailable' })
+    windows.push({ ...win(11, 'Notes', 'Untitled', 201), x11ParentId: 500 })
+    const listed = await picker.list(7)
+    if (!listed.ok) {
+      throw Error('list failed')
+    }
+    expect(listed.windows).toHaveLength(1)
+    windows[2].x11ParentId = null
+    expect(await picker.capture(7, listed.windows[0].id)).toEqual({ ok: false, reason: 'unavailable' })
+    expect(getSources).not.toHaveBeenCalled()
+  })
+
   it('refuses a recycled XID even within one process when the WM frame changed', async () => {
     const { getSources, picker, windows } = setup()
     Object.assign(windows[2], { x11ParentId: 500 })

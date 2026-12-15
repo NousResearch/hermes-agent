@@ -5971,6 +5971,7 @@
     "settings.quickEntry.windowReattach",
     "settings.quickEntry.windowRemove",
     "settings.quickEntry.windowSearch",
+    "settings.quickEntry.windowX11FrameUnavailable",
     "settings.quickEntry.windowX11Unavailable",
     "settings.quickEntry.wrongChat",
     "settings.resetConfirm",

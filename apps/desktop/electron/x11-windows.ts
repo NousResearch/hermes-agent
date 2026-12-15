@@ -69,6 +69,22 @@ function properties(stdout: string): Map<string, string> {
   return props
 }
 
+// A client can reconnect with the same PID, XID, title and class. On a
+// non-reparenting WM (e.g. bspwm) every top-level window has the same root
+// parent, so there is no independent frame to bind a choice to. Keep the row
+// for the unavailable explanation, but never issue a choice for it.
+function frameId(id: number, geometry: string): number | null {
+  const roots = [...geometry.matchAll(/^[ \t]*Root window id:[ \t]+(0x[\da-f]{1,8})(?=\s|$)/gim)]
+  const parents = [...geometry.matchAll(/^[ \t]*Parent window id:[ \t]+(0x[\da-f]{1,8})(?=\s|$)/gim)]
+  if (roots.length !== 1 || parents.length !== 1) {
+    return null
+  }
+
+  const root = Number(roots[0][1])
+  const parent = Number(parents[0][1])
+  return root && parent && parent !== root && parent !== id && root !== id ? parent : null
+}
+
 /**
  * One window from `xprop -id <id>` and `xwininfo -id <id>`. The app is the
  * WM_CLASS class name (what the X11 path of get-windows reports too); a window
@@ -93,9 +109,7 @@ export function parseX11Window(id: number, propsStdout: string, geometryStdout: 
     id,
     pid: pid > 0 && pid <= 0xffffffff ? pid : 0,
     title,
-    // A process can reconnect to X and obtain the same XID, even with
-    // identical title and class. Also bind the independently allocated frame.
-    x11ParentId: Number(/^\s*Parent window id:\s+(0x[\da-f]+)/im.exec(geometryStdout)?.[1])
+    x11ParentId: frameId(id, geometryStdout)
   }
 }
 
@@ -133,8 +147,7 @@ export async function readX11Windows(
       ])
 
       // A window that closed between the list and this read is simply gone.
-      const window = props && geometry ? parseX11Window(id, props, geometry) : null
-      return window?.x11ParentId ? window : null
+      return props && geometry ? parseX11Window(id, props, geometry) : null
     })
   )
 

@@ -1788,6 +1788,7 @@ export const esOverrides = {
       windowExpired: 'Esa lista de ventanas está desactualizada. Busca de nuevo.',
       windowPermission: 'Permite la grabación de pantalla a Hermes para capturar la ventana de otra app.',
       windowOwnerUnavailable: 'No se puede verificar a qué aplicación pertenecen estas ventanas. Prueba con una ventana de otra aplicación.',
+      windowX11FrameUnavailable: 'No se pueden verificar los marcos de X11. Usa un gestor que asigne un marco a cada ventana o envía solo texto.',
       windowX11Unavailable: 'No se pueden listar las ventanas. Comprueba que X11 o XWayland esté activo y que xprop y xwininfo estén instalados.',
       windowListFailed: 'No se pudieron listar las ventanas abiertas.',
       windowReattach: 'La imagen de la ventana no se envió. Vuelve a adjuntar la ventana para incluirla.'

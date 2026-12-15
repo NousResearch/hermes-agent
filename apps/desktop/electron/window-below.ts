@@ -26,8 +26,8 @@ export interface EnumeratedWindow {
   id: number
   pid: number
   title: string
-  /** Reparenting X11 WMs allocate a separate frame for each managed window. */
-  x11ParentId?: number
+  /** X11: independent frame, or null when unverifiable. Omitted on other backends. */
+  x11ParentId?: number | null
 }
 
 export interface WindowBelowResult {

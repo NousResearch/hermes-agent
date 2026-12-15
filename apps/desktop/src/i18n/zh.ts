@@ -1493,6 +1493,7 @@ export const zhOverrides = {
       windowExpired: '窗口列表已过期。请重新搜索。',
       windowPermission: '请允许 Hermes 录制屏幕，以截取其他应用的窗口。',
       windowOwnerUnavailable: '无法确认这些窗口属于哪个应用。请尝试其他应用的窗口。',
+      windowX11FrameUnavailable: '无法验证 X11 窗口边框。请使用为每个窗口提供独立边框的窗口管理器，或仅发送文本。',
       windowX11Unavailable: '无法列出窗口。请确认 X11 或 XWayland 正在运行，且已安装 xprop 和 xwininfo。',
       windowListFailed: '无法列出已打开的窗口。',
       windowReattach: '窗口图像未发送。请重新附加该窗口以包含它。'

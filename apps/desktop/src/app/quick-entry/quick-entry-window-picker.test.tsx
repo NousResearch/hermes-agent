@@ -6,8 +6,29 @@ import { expect, it, vi } from 'vitest'
 import { QuickEntryWindowPicker } from './quick-entry-window-picker'
 
 vi.mock('@/i18n', () => ({
-  useI18n: () => ({ t: { settings: { quickEntry: { windowPermission: 'Permission needed' } } } })
+  useI18n: () => ({
+    t: {
+      settings: {
+        quickEntry: { windowPermission: 'Permission needed', windowX11FrameUnavailable: 'Cannot verify X11 frames' }
+      }
+    }
+  })
 }))
+
+it('explains why a non-reparenting X11 session offers no capture', async () => {
+  const host = window.document.createElement('div')
+  const root = createRoot(host)
+  const listWindows = async () => ({ ok: false, reason: 'x11-frame-unavailable' })
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('hermesDesktop', { quickEntry: { listWindows } })
+  try {
+    await act(async () => root.render(<QuickEntryWindowPicker onCancel={vi.fn()} onPicked={vi.fn()} />))
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Cannot verify X11 frames')
+  } finally {
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
 
 it('refreshes stale choices and releases a late capture after Escape without attaching it', async () => {
   const { document } = window

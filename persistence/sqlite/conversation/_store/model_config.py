@@ -129,13 +129,22 @@ def marker_listing(db, query) -> dict[str, Any]:
     item. The page is ``marker_page_sql`` and the counts one aggregate over the same partial index, so
     no caller materialises the kept rows.
     """
+    from dataclasses import replace
     from persistence.sqlite.conversation._store.sessions import _parse_model_config
     state = _marker_state_sql(query)
-    with db._read_ctx() as conn:
-        rows = conn.execute(*marker_page_sql(query)).fetchall()
-        counts = conn.execute(
-            f"SELECT COUNT(*), TOTAL({state['unread']}), TOTAL({state['needs_review']}) FROM sessions "
-            f"WHERE {_marker_live_sql(query)}").fetchone()
+    while True:
+        with db.transcript_read_snapshot() as consistent, db._read_ctx() as conn:
+            narrowed = query
+            if query.session_id is not None:
+                # An id listed before its run compressed names the live tip's item (the write paths resolve
+                # it the same way); one row needs no counts over every kept result.
+                narrowed = replace(query, session_id=_compression_tip_on(db, conn, query.session_id))
+            rows = conn.execute(*marker_page_sql(narrowed)).fetchall()
+            counts = (0, 0, 0) if query.session_id is not None else conn.execute(
+                f"SELECT COUNT(*), TOTAL({state['unread']}), TOTAL({state['needs_review']}) FROM sessions "
+                f"WHERE {_marker_live_sql(query)}").fetchone()
+            if consistent():
+                break
     return {"rows": [{"session_id": row["id"], "order_at": float(row["order_at"] or 0),
                       "unread": bool(row["unread"]), "running": bool(row["running"]),
                       "needs_review": bool(row["needs_review"]), "archived": bool(row["archived"]),

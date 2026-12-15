@@ -300,6 +300,29 @@ async def test_a_compressed_run_is_listed_once_at_its_live_tip(owner, tmp_path):
     listed = await list_items(_connection(owner), None, {})
     assert [item['session_id'] for item in listed['items']] == [child]
 
+
+@pytest.mark.asyncio
+async def test_a_row_listed_before_its_run_compressed_still_takes_read_and_review(owner, tmp_path):
+    """A client still showing the root id (listed before the rotation) acts on the live tip, never
+    ``not_found``: the write paths already resolve the tip, so the item lookup must too."""
+    from gateway.session_inbox import mark_read, review
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import SessionId
+
+    sid = _filed_run(owner, tmp_path, ended=False)
+    child = f'{sid}-2'
+    owner.persistence.messages.append(sid, NewMessage.from_live({'role': 'user', 'content': 'standup'}))
+    owner.persistence.lineage.publish_compression_child(
+        sid, CompressionChild(session_id=SessionId(child), source='cron'),
+        [NewMessage.from_live({'role': 'user', 'content': 'standup'})], require_compression_lease=False)
+    owner.persistence.sessions.end(child, 'cron_complete')
+    read = await mark_read(_connection(owner), None, {'session_id': sid, 'read': True})
+    assert (read['applied'], read['unread']) == (True, False)
+    decided = await review(_connection(owner), None, {'session_id': sid, 'reviewed': True, 'revision': 0})
+    assert (decided['applied'], decided['reviewed']) == (True, True)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('opened', ['root', 'tip'])
 async def test_a_compressed_run_continues_from_its_live_tip(owner, tmp_path, monkeypatch, opened):

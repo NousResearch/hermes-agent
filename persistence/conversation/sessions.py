@@ -649,7 +649,8 @@ class MarkerListingQuery:
     Read state is the session's watermark; a session flagged ``continued_key`` is the user's own chat,
     so only an explicit mark-unread (watermark ``0``) makes it unread. ``review_key`` holds
     ``{reviewed: bool}``; a finished, unreviewed result needs review. ``session_id`` narrows the page to
-    that one row."""
+    that id's live compression tip (an id listed before a rotation still finds its item); a narrowed
+    page carries zero counts, since one row's caller never reads them."""
 
     marker: str
     order_field: str

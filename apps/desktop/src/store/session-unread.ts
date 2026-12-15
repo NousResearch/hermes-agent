@@ -666,6 +666,32 @@ export function forgetSessionUnread(
   }
 }
 
+// A list refresh can seed a whole page at once. Copy each changed profile only
+// on its first write. Later rows must see earlier writes to the same lineage,
+// while subscribers holding the old snapshot must never see it mutate.
+function seenCountBatch() {
+  const seen = $sessionSeenCounts.get()
+  const changed = new Map<string, Record<string, number>>()
+
+  const bucketFor = (profile: string) => changed.get(profile) ?? seen[profile]
+
+  function write(profile: string, durableId: string, count: number) {
+    let bucket = changed.get(profile)
+
+    if (!bucket) {
+      bucket = { ...seen[profile] }
+      changed.set(profile, bucket)
+    }
+
+    // Caller-supplied ids, including "__proto__", are own data properties.
+    Object.defineProperty(bucket, durableId, { configurable: true, enumerable: true, value: count, writable: true })
+  }
+
+  const snapshot = (): null | SeenCounts => (changed.size ? { ...seen, ...Object.fromEntries(changed) } : null)
+
+  return { bucketFor, snapshot, write }
+}
+
 /** Seed/refresh watermarks from freshly loaded lists: the SELECTED session
  *  tracks its live count (it's on screen — nothing there is unread), and a
  *  session never seen before seeds at its current count instead of lighting
@@ -675,13 +701,7 @@ function ingestRows(rows: readonly SessionInfo[]): void {
   // Only the OWNING profile's row counts as on-screen: a same-id row in
   // another profile is a different session and keeps its unread gap.
   const onScreen = onScreenIds().map(id => ({ id, profile: focusedTileOwner(id) ?? resolveSelectedOwnerProfile(id) }))
-  const seen = $sessionSeenCounts.get()
-  let next: null | SeenCounts = null
-
-  const write = (profile: string, durableId: string, count: number): void => {
-    next ??= { ...seen }
-    next[profile] = { ...next[profile], [durableId]: count }
-  }
+  const batch = seenCountBatch()
 
   for (const row of rows) {
     if (!Number.isFinite(row.message_count)) {
@@ -690,11 +710,11 @@ function ingestRows(rows: readonly SessionInfo[]): void {
 
     const profile = profileKeyForRow(row)
     const durableId = sessionPinId(row)
-    const bucket = next?.[profile] ?? seen[profile]
+    const bucket = batch.bucketFor(profile)
 
     if (onScreen.some(s => s.profile === profile && isSelected(row, s.id))) {
       if (bucket?.[durableId] !== row.message_count) {
-        write(profile, durableId, row.message_count)
+        batch.write(profile, durableId, row.message_count)
       }
 
       // Any lingering explicit marker for the on-screen session is stale.
@@ -708,9 +728,11 @@ function ingestRows(rows: readonly SessionInfo[]): void {
         }
       }
     } else if (!bucket || !(durableId in bucket)) {
-      write(profile, durableId, row.message_count)
+      batch.write(profile, durableId, row.message_count)
     }
   }
+
+  const next = batch.snapshot()
 
   if (next) {
     $sessionSeenCounts.set(pruneSeenCounts(next, rows))

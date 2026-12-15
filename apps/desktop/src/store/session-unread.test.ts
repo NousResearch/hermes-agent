@@ -66,6 +66,27 @@ describe('persisted unread (session-unread)', () => {
     expect($sessionSeenCounts.get()).toEqual({ default: { s1: 5 } })
   })
 
+  it('seeds a mixed-profile page once per lineage without mutating prior watermarks', () => {
+    const seen = { alpha: { known: 2 }, idle: { kept: 5 } }
+
+    $sessionSeenCounts.set(seen)
+    setSessions([
+      session({ id: 'first', _lineage_root_id: 'root', profile: 'alpha', message_count: 4 }),
+      session({ id: 'other', _lineage_root_id: 'root', profile: 'beta', message_count: 7 }),
+      session({ id: 'later', _lineage_root_id: 'root', profile: 'alpha', message_count: 8 }),
+      session({ id: 'new', profile: 'alpha', message_count: 1 })
+    ])
+
+    expect(seen.alpha).toEqual({ known: 2 })
+    expect($sessionSeenCounts.get()).toEqual({
+      alpha: { known: 2, root: 4, new: 1 },
+      beta: { root: 7 },
+      idle: { kept: 5 }
+    })
+    expect($sessionSeenCounts.get().idle).toBe(seen.idle)
+    expect($unreadFinishedSessionIds.get()).toEqual(['later'])
+  })
+
   it('keeps a live-edge marker across a transient wipe (gateway/profile switch)', () => {
     setSessions([session({ id: 's1', message_count: 4 })])
     markSessionUnreadFinished('s1')

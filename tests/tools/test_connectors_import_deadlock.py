@@ -26,7 +26,7 @@ loaded = sorted(k for k in sys.modules if k.startswith("tools.connectors."))
 print("\\n".join(loaded))
 """
 
-_REGISTER_WITHOUT_OAUTH = """
+_REGISTER_ONLY = """
 import sys
 import tools.connectors.tool
 from tools.registry import registry
@@ -35,6 +35,7 @@ assert registry.get_entry("manage_connections") is not None
 assert registry.get_entry("manage_catalog") is not None
 assert "tools.mcp.auth.coordinator" not in sys.modules
 assert "mcp" not in sys.modules
+assert "fastapi" not in sys.modules
 """
 
 _RACE = """
@@ -86,9 +87,9 @@ def test_package_import_does_not_load_submodules():
     assert proc.stdout.strip() == "", f"eagerly imported: {proc.stdout.strip()}"
 
 
-def test_registering_connector_tools_does_not_initialize_mcp_sdk():
+def test_registering_connector_tools_does_not_initialize_mcp_sdk_or_dashboard():
     """Discovery runs on every cold agent start, including profiles with no MCP servers."""
-    proc = _run_snippet(_REGISTER_WITHOUT_OAUTH)
+    proc = _run_snippet(_REGISTER_ONLY)
     assert proc.returncode == 0, proc.stderr
 
 

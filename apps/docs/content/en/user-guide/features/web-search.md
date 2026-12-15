@@ -319,6 +319,10 @@ larger task. For the query `"Hermes Agent setup"`, an objective might be
 
 **Keenable** accepts the same `objective` (free tier and key). It is trimmed, capped at 1,000
 characters and never logged.
+Keenable requests (search and fetch, free tier and key) also carry `X-Keenable-Session-Id`, a random
+token generated once per conversation (never derived from a user, account, device or Hermes id, and
+not persisted), so one conversation's calls group together, and `X-Keenable-Client-Model`, the model
+name from `model.default`. Set `web.keenable_context: false` to send neither.
 
 ```bash
 # ~/.hermes/.env

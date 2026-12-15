@@ -34,8 +34,11 @@ _OBJECTIVE_DESCRIPTION = (
 
 
 def _keenable_headers(api_key: str) -> dict[str, str]:
-    # The keyless tier structurally requires an app-identifier header; no user identifiers are sent.
-    headers = {"X-Keenable-Title": "hermes-agent"}
+    # The keyless tier structurally requires an app-identifier header; no user identifiers are sent. The random
+    # per-conversation token and the model name come from keenable_context_headers (opt out: web.keenable_context).
+    from plugins.web.keyless_mcp import keenable_context_headers
+
+    headers = {"X-Keenable-Title": "hermes-agent", **keenable_context_headers()}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     return headers

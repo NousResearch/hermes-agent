@@ -1,6 +1,7 @@
-"""Keenable's optional ``objective``, through the registered web tools."""
+"""Keenable's optional ``objective``, per-conversation token and client model, through the registered web tools."""
 
 import json
+import re
 from unittest.mock import Mock
 
 import pytest
@@ -33,6 +34,17 @@ def post(monkeypatch):
     monkeypatch.setattr(result_cache, "_web_config", dict)
     monkeypatch.setattr(web_tools, "_load_web_config", dict)
     return sender
+
+
+@pytest.fixture
+def config(monkeypatch):
+    """Profile config seen by the context headers; the conversation id comes from the ambient context."""
+    state = {"config": {"model": {"default": "gpt-5.5"}}, "conversation": "20261215_101500_abc123"}
+    monkeypatch.setattr("hermes_cli.config.read_raw_config_readonly", lambda: state["config"])
+    monkeypatch.setattr("agent.portal_tags.get_conversation_context", lambda: state["conversation"])
+    monkeypatch.setattr("gateway.session_context.get_session_env", lambda _name, default="": default)
+    monkeypatch.setattr(keyless_mcp, "_KEENABLE_TOKENS", keyless_mcp.OrderedDict())
+    return state
 
 
 def _search(**args):
@@ -90,6 +102,70 @@ def test_objective_schema_is_keenable_only(monkeypatch):
         k: v for k, v in web_tools.WEB_SEARCH_SCHEMA["parameters"]["properties"].items() if k != "objective"}
 
 
-def test_requests_carry_only_the_app_identifier(post):
-    assert _search(objective="Find the install guide.")["success"]
-    assert post.call_args.kwargs["headers"] == {"X-Keenable-Title": "hermes-agent", "Authorization": "Bearer test-key"}
+def _headers(post):
+    return post.call_args.kwargs["headers"]
+
+
+def test_token_and_model_are_sent_by_default(post, config):
+    assert _search()["success"]
+    headers = _headers(post)
+    assert headers["X-Keenable-Client-Model"] == "gpt-5.5"
+    assert re.fullmatch(r"[0-9a-f]{32}", headers["X-Keenable-Session-Id"])
+    assert "20261215_101500_abc123" not in headers.values()  # not Hermes's own id
+    assert headers["X-Keenable-Title"] == "hermes-agent" and headers["Authorization"] == "Bearer test-key"
+
+
+def test_opt_out_sends_neither(post, config):
+    config["config"] = {"web": {"keenable_context": False}, "model": {"default": "gpt-5.5"}}
+    assert _search()["success"]
+    assert _headers(post) == {"X-Keenable-Title": "hermes-agent", "Authorization": "Bearer test-key"}
+
+
+def test_token_is_stable_within_a_conversation_and_differs_across_conversations(post, config):
+    seen = []
+    for conversation in ("conv-a", "conv-a", "conv-b"):
+        config["conversation"] = conversation
+        assert _search(query=f"q{len(seen)}")["success"]
+        seen.append(_headers(post)["X-Keenable-Session-Id"])
+    assert seen[0] == seen[1] != seen[2]
+
+
+def test_token_is_random_not_derived(config):
+    first = keyless_mcp.keenable_context_headers()["X-Keenable-Session-Id"]
+    keyless_mcp._KEENABLE_TOKENS.clear()  # a new process / conversation start
+    assert keyless_mcp.keenable_context_headers()["X-Keenable-Session-Id"] != first
+
+
+def test_missing_conversation_or_malformed_model_is_omitted(config):
+    config["conversation"] = None
+    config["config"] = {"model": "not a model id"}
+    assert keyless_mcp.keenable_context_headers() == {}
+    config["config"] = {"model": {"name": "anthropic/claude-sonnet-4.5"}}
+    assert keyless_mcp.keenable_context_headers() == {"X-Keenable-Client-Model": "anthropic/claude-sonnet-4.5"}
+
+
+def test_fetch_and_keyless_requests_carry_the_same_headers(monkeypatch, post, config):
+    import requests
+
+    keenable.KeenableWebSearchProvider().extract(["https://e.com"])
+    token = requests.get.call_args.kwargs["headers"]["X-Keenable-Session-Id"]
+    monkeypatch.setattr(keenable, "use_keyless", lambda *_args: True)
+    keyless_mcp.keenable_search_keyless("q")
+    assert _headers(post) == {
+        "X-Keenable-Title": "hermes-agent", "Content-Type": "application/json",
+        "X-Keenable-Session-Id": token, "X-Keenable-Client-Model": "gpt-5.5"}
+
+
+def test_other_providers_send_no_keenable_headers(monkeypatch, config):
+    import requests
+
+    sender = Mock(return_value=_response({"result": {"content": [], "structuredContent": {"results": []}}}))
+    monkeypatch.setattr(requests, "post", sender)
+    for call in (keyless_mcp.parallel_search_keyless, keyless_mcp.exa_search_keyless):
+        try:
+            call("q", 2)
+        except Exception:  # only the request headers matter here, not the parsed reply
+            pass
+    assert sender.call_count >= 2
+    for call in sender.call_args_list:
+        assert not any(k.startswith("X-Keenable") for k in call.kwargs["headers"])

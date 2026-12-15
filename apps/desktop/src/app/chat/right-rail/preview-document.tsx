@@ -161,6 +161,11 @@ const DOCUMENT_CSS = `
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
+.${DOCUMENT_PREVIEW_CLASS} .doc-formula {
+  color: var(--color-muted-foreground);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-style: italic;
+}
 .${DOCUMENT_PREVIEW_CLASS} .doc-rownum {
   background: var(--color-muted);
   color: var(--color-muted-foreground);

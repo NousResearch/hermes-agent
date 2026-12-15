@@ -817,10 +817,52 @@ interface SpreadsheetStyles {
   customFormats: Map<number, string>
 }
 
-const BUILTIN_DATE_FORMAT_IDS = new Set([
-  14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56,
-  57, 58
-])
+/** What a date/time number format shows; `auto` = locale-dependent built-in (date, plus time when present). */
+interface SerialFormat {
+  ampm: boolean
+  auto: boolean
+  date: boolean
+  /** `[h]`/`[m]`/`[s]`: a duration counted past 24 h, never a calendar date. */
+  elapsed: '' | 'h' | 'm' | 's'
+  /** Digits after the seconds (`ss.0` = 1). */
+  fraction: number
+  /** `mm:ss` shows no hour field. */
+  hours: boolean
+  seconds: boolean
+  time: boolean
+}
+
+// ECMA-376 §18.8.30 built-ins. 27–31, 34–36 and 50–58 differ per locale (dates in
+// one, times in another), so they take the `auto` shape.
+const BUILTIN_SERIAL_FORMATS: Record<number, string> = {
+  14: 'yyyy-mm-dd',
+  15: 'd-mmm-yy',
+  16: 'd-mmm',
+  17: 'mmm-yy',
+  18: 'h:mm AM/PM',
+  19: 'h:mm:ss AM/PM',
+  20: 'h:mm',
+  21: 'h:mm:ss',
+  22: 'yyyy-mm-dd h:mm',
+  32: 'h:mm',
+  33: 'h:mm:ss',
+  45: 'mm:ss',
+  46: '[h]:mm:ss',
+  47: 'mm:ss.0'
+}
+
+const LOCALE_SERIAL_FORMAT_IDS = new Set([27, 28, 29, 30, 31, 34, 35, 36, 50, 51, 52, 53, 54, 55, 56, 57, 58])
+
+const AUTO_SERIAL_FORMAT: SerialFormat = {
+  ampm: false,
+  auto: true,
+  date: true,
+  elapsed: '',
+  fraction: 0,
+  hours: true,
+  seconds: false,
+  time: false
+}
 
 function readSpreadsheetStyles(zip: Record<string, Uint8Array>): SpreadsheetStyles {
   const source = zip['xl/styles.xml']
@@ -846,47 +888,141 @@ function readSpreadsheetStyles(zip: Record<string, Uint8Array>): SpreadsheetStyl
   return { customFormats, formats }
 }
 
-function isDateFormat(formatId: number, styles: SpreadsheetStyles): boolean {
-  if (BUILTIN_DATE_FORMAT_IDS.has(formatId)) {
-    return true
-  }
+/** `workbookPr date1904` moves serial 0 from 1900-01-00 to 1904-01-01. */
+function usesDate1904(workbook: Document): boolean {
+  const flag = descendantsNamed(workbook.documentElement, 'workbookPr')[0]?.getAttribute('date1904') ?? ''
 
-  const code = styles.customFormats.get(formatId)
-
-  if (!code) {
-    return false
-  }
-
-  // Drop literals and locale blocks: only the token region decides.
-  const tokens = code
-    .replace(/"[^"]*"/g, '')
-    .replace(/\[[^\]]*\]/g, '')
-    .replace(/[\\_*]./g, '')
-
-  return /[ymdhs]/i.test(tokens) && !/[#0]/.test(tokens.replace(/[ymdhs]/gi, ''))
+  return flag === '1' || flag.toLowerCase() === 'true'
 }
 
-function excelSerial(value: number): string {
-  if (!Number.isFinite(value)) {
-    return ''
+function serialFormatFor(formatId: number, styles: SpreadsheetStyles): null | SerialFormat {
+  const code = styles.customFormats.get(formatId) ?? BUILTIN_SERIAL_FORMATS[formatId]
+
+  if (code !== undefined) {
+    return parseSerialFormat(code)
   }
 
-  const days = value - 25569
-  const date = new Date(Math.round(days * 86400000))
+  return LOCALE_SERIAL_FORMAT_IDS.has(formatId) ? AUTO_SERIAL_FORMAT : null
+}
 
-  if (Number.isNaN(date.getTime())) {
-    return String(value)
+function parseSerialFormat(code: string): null | SerialFormat {
+  // Only the first (positive) section decides; literals, escapes and padding never do.
+  const section = (code.match(/^(?:"[^"]*"|\\.|[^;])*/)?.[0] ?? '').replace(/"[^"]*"/g, '').replace(/[\\_*]./g, '')
+  const elapsed = (/\[(h+|m+|s+)\]/i.exec(section)?.[1][0].toLowerCase() ?? '') as SerialFormat['elapsed']
+  const ampm = /AM\/PM|A\/P/i.test(section)
+  // Locale and colour blocks drop out; `[h]`-style duration brackets stay.
+  const tokens = section
+    .replace(/\[(?!(?:h+|m+|s+)\])[^\]]*\]/gi, '')
+    .replace(/AM\/PM|A\/P/gi, '')
+    .toLowerCase()
+  const fraction = /s+\.(0+)/.exec(tokens)?.[1].length ?? 0
+
+  if (!/[ymdhs]/.test(tokens) || /[#0?]/.test(tokens.replace(/s+\.0+/g, '').replace(/[ymdhs]/g, ''))) {
+    return null
   }
 
-  const pad = (input: number) => String(input).padStart(2, '0')
-  const day = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`
-  const fraction = Math.abs(days - Math.floor(days))
+  const time = /[hs]/.test(tokens) || elapsed !== ''
 
-  if (fraction < 1 / 86400) {
-    return day
+  return {
+    ampm,
+    auto: false,
+    // 'm' is a month unless it sits beside hours or seconds.
+    date: /[yd]/.test(tokens) || (/m/.test(tokens) && !time),
+    elapsed,
+    fraction,
+    hours: /h/.test(tokens),
+    seconds: /s/.test(tokens),
+    time
+  }
+}
+
+const pad2 = (input: number) => String(input).padStart(2, '0')
+
+/** Excel serial day → `YYYY-MM-DD`, honouring the 1900 system's fictitious 1900-02-29. */
+function serialDay(day: number, date1904: boolean): null | string {
+  if (!date1904 && day === 0) {
+    return '1900-01-00'
   }
 
-  return `${day} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`
+  if (!date1904 && day === 60) {
+    return '1900-02-29'
+  }
+
+  const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, day < 60 ? 31 : 30)
+  const date = new Date(epoch + day * 86400000)
+  const year = date.getUTCFullYear()
+
+  if (Number.isNaN(date.getTime()) || year > 9999) {
+    return null
+  }
+
+  return `${year}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`
+}
+
+function clockText(seconds: number, fraction: string, format: SerialFormat): string {
+  const hours = Math.floor(seconds / 3600)
+  const minutes = pad2(Math.floor((seconds % 3600) / 60))
+  const tail = format.seconds ? `:${pad2(seconds % 60)}${fraction}` : ''
+
+  if (!format.hours) {
+    return `${minutes}${tail}`
+  }
+
+  if (format.ampm) {
+    return `${hours % 12 || 12}:${minutes}${tail} ${hours < 12 ? 'AM' : 'PM'}`
+  }
+
+  return `${pad2(hours)}:${minutes}${tail}`
+}
+
+function elapsedText(seconds: number, fraction: string, format: SerialFormat): string {
+  const tail = format.seconds ? `:${pad2(seconds % 60)}${fraction}` : ''
+
+  if (format.elapsed === 'h') {
+    return `${Math.floor(seconds / 3600)}:${pad2(Math.floor((seconds % 3600) / 60))}${tail}`
+  }
+
+  if (format.elapsed === 'm') {
+    return `${Math.floor(seconds / 60)}${tail}`
+  }
+
+  return `${seconds}${fraction}`
+}
+
+/** A serial number as its format shows it, or null when Excel would show `####`. */
+function formatSerial(value: number, format: SerialFormat, date1904: boolean): null | string {
+  const scale = 10 ** format.fraction
+  const units = Math.round(Math.abs(value) * 86400 * scale)
+  const seconds = Math.floor(units / scale)
+  const fraction = format.fraction > 0 ? `.${String(units % scale).padStart(format.fraction, '0')}` : ''
+
+  if (format.elapsed) {
+    return `${value < 0 ? '-' : ''}${elapsedText(seconds, fraction, format)}`
+  }
+
+  if (value < 0) {
+    return null
+  }
+
+  const day = Math.floor(seconds / 86400)
+  const clock = seconds % 86400
+  const parts: string[] = []
+
+  if (format.date) {
+    const text = serialDay(day, date1904)
+
+    if (text === null) {
+      return null
+    }
+
+    parts.push(text)
+  }
+
+  if (format.time || (format.auto && (clock > 0 || units % scale > 0))) {
+    parts.push(clockText(clock, fraction, format))
+  }
+
+  return parts.join(' ')
 }
 
 function columnIndex(reference: string): number {
@@ -929,6 +1065,7 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): RenderedBody {
   const relationships = readRelationships(zip, 'xl/_rels/workbook.xml.rels', 'xl/workbook.xml')
   const sharedStrings = readSharedStrings(zip)
   const styles = readSpreadsheetStyles(zip)
+  const date1904 = usesDate1904(workbook)
   const sheets = descendantsNamed(workbook.documentElement, 'sheet')
   const out: string[] = []
   const anchors: DocumentAnchor[] = []
@@ -951,7 +1088,7 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): RenderedBody {
 
     for (const row of rows.slice(0, MAX_SHEET_ROWS)) {
       const cells = descendantsNamed(row, 'c')
-      const values: Array<{ html: string; numeric: boolean; ref: string }> = []
+      const values: Array<RenderedCell & { ref: string }> = []
 
       for (const cell of cells) {
         const index = columnIndex(cell.getAttribute('r') ?? '')
@@ -962,7 +1099,7 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): RenderedBody {
         }
 
         columns = Math.max(columns, index + 1)
-        values[index] = { ...renderCell(cell, sharedStrings, styles), ref: cell.getAttribute('r') ?? '' }
+        values[index] = { ...renderCell(cell, sharedStrings, styles, date1904), ref: cell.getAttribute('r') ?? '' }
       }
 
       const rowNumber = escapeHtml(row.getAttribute('r') ?? '')
@@ -975,8 +1112,8 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): RenderedBody {
 
         const cellRef = /^[A-Z]{1,3}[0-9]{1,7}$/i.test(value.ref) ? ` data-cell="${value.ref.toUpperCase()}"` : ''
 
-        return value.numeric
-          ? `<td class="doc-number"${cellRef}>${value.html}</td>`
+        return value.className
+          ? `<td class="${value.className}"${cellRef}>${value.html}</td>`
           : `<td${cellRef}>${value.html}</td>`
       })
 
@@ -1009,55 +1146,80 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): RenderedBody {
   return { anchors, html: out.join(''), truncated }
 }
 
+interface RenderedCell {
+  /** `doc-number` right-aligns figures; `doc-formula` marks a formula whose result was never saved. */
+  className: '' | 'doc-formula' | 'doc-number'
+  html: string
+}
+
+const textCell = (text: string): RenderedCell => ({ className: '', html: escapeHtml(text) })
+
 function renderCell(
   cell: Element,
   sharedStrings: string[],
-  styles: SpreadsheetStyles
-): { html: string; numeric: boolean } {
+  styles: SpreadsheetStyles,
+  date1904: boolean
+): RenderedCell {
   const type = cell.getAttribute('t') ?? ''
-  const raw = descendantsNamed(cell, 'v')[0]?.textContent ?? ''
+  const cached = descendantsNamed(cell, 'v')[0]
+  const raw = cached?.textContent ?? ''
 
   if (type === 's') {
-    return { html: escapeHtml(sharedStrings[Number(raw)] ?? ''), numeric: false }
+    return textCell(sharedStrings[Number(raw)] ?? '')
   }
 
   if (type === 'inlineStr') {
-    const text = descendantsNamed(cell, 't')
-      .map(node => node.textContent ?? '')
-      .join('')
-
-    return { html: escapeHtml(text), numeric: false }
+    return textCell(
+      descendantsNamed(cell, 't')
+        .map(node => node.textContent ?? '')
+        .join('')
+    )
   }
 
-  if (type === 'b') {
-    return { html: raw === '1' ? 'TRUE' : raw === '0' ? 'FALSE' : escapeHtml(raw), numeric: false }
+  // A formula's string result (`str`, an empty one included), an error, or an
+  // ISO date cell is stored text: a style never turns it into a number.
+  if (type === 'str' && cached) {
+    return textCell(raw)
+  }
+
+  if (type === 'b' && raw !== '') {
+    return textCell(raw === '1' ? 'TRUE' : raw === '0' ? 'FALSE' : raw)
+  }
+
+  if (type === 'e' || type === 'd') {
+    return textCell(raw)
   }
 
   if (raw === '') {
-    return { html: '', numeric: false }
+    const formula = descendantsNamed(cell, 'f')[0]
+
+    // Saved without a calculated result (openpyxl never computes one): show the
+    // formula itself rather than an empty cell. Shared-formula followers carry
+    // no text of their own. Nothing is evaluated.
+    return formula
+      ? { className: 'doc-formula', html: escapeHtml(`=${formula.textContent?.trim() || '…'}`) }
+      : textCell('')
   }
 
   const styleIndex = Number(cell.getAttribute('s') ?? '-1')
+  const numeric = Number(raw)
+
+  if (raw.trim() === '' || !Number.isFinite(numeric)) {
+    return textCell(raw)
+  }
 
   if (Number.isInteger(styleIndex) && styleIndex >= 0 && styleIndex < styles.formats.length) {
-    if (isDateFormat(styles.formats[styleIndex], styles)) {
-      const serial = Number(raw)
+    const format = serialFormatFor(styles.formats[styleIndex], styles)
+    const text = format ? formatSerial(numeric, format, date1904) : null
 
-      if (Number.isFinite(serial)) {
-        return { html: escapeHtml(excelSerial(serial)), numeric: true }
-      }
+    if (text !== null) {
+      return { className: 'doc-number', html: escapeHtml(text) }
     }
   }
 
   // Raw stored digits: an accountant wants the exact figure, not a rounded or
   // locale-reformatted string.
-  const numeric = Number(raw)
-
-  if (Number.isFinite(numeric) && raw.trim() !== '') {
-    return { html: escapeHtml(raw), numeric: true }
-  }
-
-  return { html: escapeHtml(raw), numeric: false }
+  return { className: 'doc-number', html: escapeHtml(raw) }
 }
 
 // ---------------------------------------------------------------------------

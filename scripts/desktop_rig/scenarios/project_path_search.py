@@ -113,14 +113,15 @@ def run(leg):
     tok = f"r{int(time.time())}"
     data = Path(leg.out_dir).parent / "ux14-data" / leg.name / tok
     for rel, text in {"alpha/Notes.md": "# Project A notes\n\nLaunch on Friday.\n", "alpha/docs/plan.md": "plan\n",
-                      "beta/Notes.md": "# Project B notes\n\nBudget review.\n"}.items():
+                      "beta/Notes.md": "# Project B notes\n\nBudget review.\n", "atlas/Budget.md": "budget\n"}.items():
         (data / rel).parent.mkdir(parents=True, exist_ok=True)
         (data / rel).write_text(text, encoding="utf-8")
     for project in rpc(leg, "projects.list", {})["projects"]:
-        if project["name"] in ("Project A", "Project B"):
+        if project["name"] in ("Project A", "Project B", "Atlas"):
             rpc(leg, "projects.delete", {"id": project["id"]})
     pa = rpc(leg, "projects.create", {"name": "Project A", "folders": [str(data / "alpha")]})["project"]
     rpc(leg, "projects.create", {"name": "Project B", "folders": [str(data / "beta")]})
+    rpc(leg, "projects.create", {"name": "Atlas", "folders": [str(data / "atlas")]})
 
     new_chat(leg, f"Summarize Project A/Notes.md for the launch post {tok}")
     leg.goto("/")
@@ -138,12 +139,18 @@ def run(leg):
         leg.record("opened_preview", True)
         leg.shot("file-opened")
 
-    # Same file name in the other project, and no chat mentions it: only the path answers, so the
-    # sidebar must list it instead of its "no match" note.
-    search(leg, frames, "Project B/Notes")
-    leg.record("b_qualified", ",".join(path_rows(leg, frames, True)))
+    # No chat, agent or project word matches "Atlas/Budget": only the path answers, so the sidebar
+    # must list it instead of its "no match" note.
+    search(leg, frames, "Atlas/Budget")
+    leg.record("path_only", ",".join(path_rows(leg, frames, True)))
+    leg.record("path_only_chats", leg.eval(CHAT_ROWS))
     leg.record("empty_note", leg.eval(EMPTY_NOTE))
     leg.shot("only-path-matches")
+
+    # The same file name in the other project resolves to that project's own file.
+    search(leg, frames, "Project B/Notes")
+    leg.record("b_qualified", ",".join(path_rows(leg, frames, True)))
+    leg.shot("b-qualified-search")
     if leg.eval(PATH_ROWS):
         leg.eval("""document.querySelector('[data-slot="project-path-results"] [data-kind="file"]').click()""")
         leg.wait_for("document.body.innerText.includes('Budget review')", 20, "Project B's file preview")

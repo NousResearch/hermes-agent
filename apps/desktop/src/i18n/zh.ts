@@ -45,7 +45,14 @@ export const zhOverrides = {
     evidence: '此处引用的来源',
     noEvidence: '此部分未引用列表中的来源。',
     citedIn: '引用于',
-    goToParagraph: '转到段落'
+    goToParagraph: '转到段落',
+    fetched: '本对话中读取:',
+    notFetched: '本对话未读取此地址。',
+    read: '已读取',
+    failed: '失败',
+    pending: '加载中',
+    unknown: '结果未显示',
+    quoteFound: '已在页面中找到引文'
   },
   githubPrLink: {
     stateMerged: '已合并',

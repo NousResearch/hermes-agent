@@ -44,7 +44,14 @@ export const ruOverrides = {
     evidence: 'Источники в этом разделе',
     noEvidence: 'Этот раздел не ссылается на источники из списка.',
     citedIn: 'Цитируется в',
-    goToParagraph: 'К абзацу'
+    goToParagraph: 'К абзацу',
+    fetched: 'Прочитано в этом чате:',
+    notFetched: 'В этом чате этот адрес не читался.',
+    read: 'Прочитано',
+    failed: 'ошибка',
+    pending: 'загрузка',
+    unknown: 'результат недоступен',
+    quoteFound: 'цитата найдена на странице'
   },
   githubPrLink: {
     stateMerged: 'Слит',

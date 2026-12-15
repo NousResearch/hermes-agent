@@ -1,6 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ChatMessage } from '@/lib/chat-messages/types'
+import { $messages } from '@/store/session'
+
 import { MarkdownPreview } from './preview-file'
 import { ReportReader } from './report-reader'
 
@@ -45,7 +48,10 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  $messages.set([])
+})
 
 describe('ReportReader', () => {
   it('jumps to the exact duplicated heading, shows what that section cites and returns to its paragraph', async () => {
@@ -93,5 +99,69 @@ describe('ReportReader', () => {
 
     expect(container.querySelector('[data-slot="report-reader"]')).toBeNull()
     expect(screen.getByRole('heading', { name: 'Findings' })).toBeTruthy()
+  })
+
+  it('credits each cited source only with its own page entry in this chat, never the page text', async () => {
+    const PRIVATE = 'PRIVATE-PAGE-BODY reasoning-secret'
+
+    const read = (id: string, urls: string[], results: unknown[]) => ({
+      args: { urls },
+      result: JSON.stringify({ results }),
+      timestamp: 1_700_000_000,
+      toolCallId: id,
+      toolName: 'web_extract',
+      type: 'tool-call'
+    })
+
+    $messages.set([
+      {
+        id: 'a1',
+        parts: [
+          { type: 'reasoning', text: PRIVATE },
+          // One call, two pages: the density page loaded, the ice page's own entry failed.
+          read(
+            't1',
+            ['https://www.example.org/density/#table', 'https://example.com/ice'],
+            [
+              { content: `${PRIVATE} Liquid  water is densest\nnear four degrees.`, error: null, url: 'https://example.org/density' },
+              { content: '', error: 'HTTP 404', url: 'https://example.com/ice' }
+            ]
+          ),
+          // Another port is another page, even when its path matches.
+          read('t2', ['https://example.org:8443/density'], [{ content: PRIVATE, error: null, url: 'https://example.org:8443/density' }]),
+          // A lone entry naming another page is not this read's outcome, even by position.
+          read('t4', ['https://example.org/density'], [
+            { content: 'liquid water is densest near four degrees', error: null, url: 'https://example.com/other' }
+          ]),
+          { args: { command: 'curl https://example.com/ice' }, result: PRIVATE, toolCallId: 't3', toolName: 'terminal', type: 'tool-call' }
+        ],
+        role: 'assistant'
+      } as unknown as ChatMessage
+    ])
+
+    const { container } = renderReader(REPORT)
+
+    fireEvent.click(container.querySelector<HTMLElement>('[data-slot="report-outline-toggle"]')!)
+
+    const chips = async (index: number, id: string) => {
+      const nav = await waitFor(() => container.querySelector<HTMLElement>('[data-slot="report-outline"]')!)
+
+      fireEvent.click(within(nav).getAllByRole('button', { name: 'Findings' })[index])
+
+      const entry = container.querySelector<HTMLElement>(`[data-slot="report-evidence"] [data-citation-id="${id}"]`)!
+
+      return [...entry.querySelectorAll<HTMLElement>('[data-retrieval-status]')].map(chip => [
+        chip.dataset.retrievalStatus,
+        chip.dataset.quoteFound ?? null
+      ])
+    }
+
+    expect(await chips(0, '1')).toEqual([['failed', null]])
+    expect(await chips(1, '2')).toEqual([
+      ['ok', 'true'],
+      ['unknown', null]
+    ])
+    expect(container.textContent).not.toContain('PRIVATE-PAGE-BODY')
+    expect(container.textContent).not.toContain('reasoning-secret')
   })
 })

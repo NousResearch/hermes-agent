@@ -54,7 +54,14 @@ export const deOverrides = {
     evidence: 'Hier zitierte Quellen',
     noEvidence: 'Dieser Abschnitt zitiert keine gelistete Quelle.',
     citedIn: 'Zitiert in',
-    goToParagraph: 'Zu Absatz'
+    goToParagraph: 'Zu Absatz',
+    fetched: 'Gelesen in diesem Chat:',
+    notFetched: 'In diesem Chat wurde diese Adresse nicht gelesen.',
+    read: 'Gelesen',
+    failed: 'fehlgeschlagen',
+    pending: 'lädt',
+    unknown: 'Ergebnis nicht verfügbar',
+    quoteFound: 'Zitat auf der Seite gefunden'
   },
   githubPrLink: {
     stateMerged: 'Gemergt',

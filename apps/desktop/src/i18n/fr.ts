@@ -54,7 +54,14 @@ export const frOverrides = {
     evidence: 'Sources citées ici',
     noEvidence: 'Cette section ne cite aucune source de la liste.',
     citedIn: 'Citée dans',
-    goToParagraph: 'Aller au paragraphe'
+    goToParagraph: 'Aller au paragraphe',
+    fetched: 'Lu dans cette discussion :',
+    notFetched: 'Cette discussion n’a pas lu cette adresse.',
+    read: 'Lu',
+    failed: 'échec',
+    pending: 'chargement',
+    unknown: 'résultat non affiché',
+    quoteFound: 'citation trouvée dans la page'
   },
   githubPrLink: {
     stateMerged: 'Fusionnée',

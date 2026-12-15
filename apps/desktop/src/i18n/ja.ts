@@ -46,7 +46,14 @@ export const jaOverrides = {
     evidence: 'このセクションの出典',
     noEvidence: 'このセクションはリストの出典を引用していません。',
     citedIn: '引用箇所',
-    goToParagraph: '段落へ移動'
+    goToParagraph: '段落へ移動',
+    fetched: 'このチャットで読み込み:',
+    notFetched: 'このチャットではこのアドレスを読み込んでいません。',
+    read: '読み取り',
+    failed: '失敗',
+    pending: '読み込み中',
+    unknown: '結果は表示できません',
+    quoteFound: 'ページ内で引用を確認'
   },
   githubPrLink: {
     stateMerged: 'マージ済み',

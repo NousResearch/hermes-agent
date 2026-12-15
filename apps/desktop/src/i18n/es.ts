@@ -54,7 +54,14 @@ export const esOverrides = {
     evidence: 'Fuentes citadas aquí',
     noEvidence: 'Esta sección no cita ninguna fuente de la lista.',
     citedIn: 'Citada en',
-    goToParagraph: 'Ir al párrafo'
+    goToParagraph: 'Ir al párrafo',
+    fetched: 'Leído en este chat:',
+    notFetched: 'Este chat no leyó esta dirección.',
+    read: 'Leído',
+    failed: 'falló',
+    pending: 'cargando',
+    unknown: 'resultado no disponible',
+    quoteFound: 'cita encontrada en la página'
   },
   githubPrLink: {
     stateMerged: 'Fusionado',

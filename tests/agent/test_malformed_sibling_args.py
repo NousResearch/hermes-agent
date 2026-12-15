@@ -42,9 +42,9 @@ def _agent(retries=0):
     )
 
 
-def _validate(agent, calls, messages):
+def _validate(agent, calls, messages, finish_reason="tool_calls"):
     return validate_tool_calls(
-        agent, SimpleNamespace(content="", tool_calls=calls), "tool_calls",
+        agent, SimpleNamespace(content="", tool_calls=calls), finish_reason,
         messages=messages, conversation_history=[], api_call_count=1, effective_task_id="t1",
     )
 
@@ -71,6 +71,14 @@ def test_malformed_read_is_isolated_by_id_and_its_sibling_read_runs_once(agent_e
     assert list(results) == ["call_0", "call_1"]
     assert "sibling-read-ok" in results["call_0"]
     assert "tool was not executed" in results["call_1"] and "sibling-read-ok" not in results["call_1"]
+
+
+def test_read_only_batch_cut_at_the_output_cap_is_not_dispatched():
+    good = _call("call_good", "read_file", '{"path": "a.txt"}')
+    bad = _call("call_bad", "read_file", '{"path": b.txt}')
+
+    # Same read-only batch, but the provider reported a length cutoff: nothing runs from it.
+    assert _validate(_agent(), [good, bad], [], finish_reason="length").action == "continue"
 
 
 def test_write_sibling_is_never_run_and_recovery_pairs_errors_by_id():

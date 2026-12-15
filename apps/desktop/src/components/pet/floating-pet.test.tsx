@@ -7,7 +7,7 @@ import { $petOverlayActive } from '@/store/pet-overlay'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { FloatingPet } from './floating-pet'
-import { PET_POSITION_KEY } from './pet-bounds'
+import { PET_FEET_DROP_PX, PET_POSITION_KEY } from './pet-bounds'
 
 // The pet's gateway/theme plumbing is unrelated to bounds; the sprite is a canvas
 // jsdom can't paint, so stand it in with a stable test node.
@@ -53,7 +53,9 @@ const inside = (pet: HTMLElement, width: number, height: number): boolean => {
   const x = Number.parseFloat(pet.style.left)
   const y = Number.parseFloat(pet.style.top)
 
-  return x >= 0 && y >= 0 && x <= width - PET_W + 0.01 && y <= height - PET_H + 0.01
+  // The sprite's transparent foot padding may hang just past the bottom edge so
+  // a resting pet's visible feet meet the floor (see `clampPetPoint`).
+  return x >= 0 && y >= 0 && x <= width - PET_W + 0.01 && y <= height - PET_H + PET_FEET_DROP_PX + 0.01
 }
 
 describe('FloatingPet titlebar rescue', () => {

@@ -15,6 +15,12 @@ export const PET_POSITION_KEY = 'hermes.desktop.pet-position.v2'
 // Stand-in pet size for the pre-load clamp (real size flows in with `info`).
 export const NOMINAL_PET_PX = 96
 
+// Sprites carry a few px of transparent padding below the feet; resting sinks
+// the pet by this much so the visible feet meet the surface instead of hovering.
+// The resting position therefore hangs this far past a surface flush with the
+// window bottom, and the clamp must allow it (#167865 review).
+export const PET_FEET_DROP_PX = 4
+
 export interface PetPoint {
   x: number
   y: number
@@ -38,9 +44,12 @@ export function petViewport(): PetViewportSize {
 }
 
 /**
- * Clamp a pet's top-left so the whole sprite stays on-screen and below the
- * native drag chrome. `top` wins over `height - petH` in a window too short to
- * hold both, so the pet is always reachable rather than parked under the band.
+ * Clamp a pet's top-left so the whole visible sprite stays on-screen and below
+ * the native drag chrome. The transparent foot padding may sit
+ * `PET_FEET_DROP_PX` past the bottom edge, so a pet resting on the window floor
+ * (`groundTop`) is not clamped above its resting line and pushed into a fall
+ * loop. `top` wins over `height - petH` in a window too short to hold both, so
+ * the pet is always reachable rather than parked under the band.
  */
 export function clampPetPoint(
   x: number,
@@ -52,7 +61,7 @@ export function clampPetPoint(
 ): PetPoint {
   return {
     x: Math.min(Math.max(0, x), Math.max(0, viewport.width - petW)),
-    y: Math.min(Math.max(top, y), Math.max(top, viewport.height - petH))
+    y: Math.min(Math.max(top, y), Math.max(top, viewport.height - petH + PET_FEET_DROP_PX))
   }
 }
 

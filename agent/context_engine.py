@@ -264,3 +264,18 @@ class ContextEngine(ABC):
             model, getattr(self, "model_thresholds", {}), self._config_threshold_percent, provider)
         self.threshold_percent = self._base_threshold_percent
         self.threshold_tokens = int(context_length * self.threshold_percent)
+
+    def set_session_compression_threshold(self, tokens: int | None) -> None:
+        """Apply or clear a session-selected absolute trigger without changing the real window."""
+        if tokens is not None and (type(tokens) is not int or tokens not in {262_144, 524_288}):
+            raise ValueError("session compression threshold must be None, 262144 or 524288")
+        self.session_compression_threshold_tokens = tokens
+        if tokens is None:
+            self.threshold_percent = getattr(self, '_base_threshold_percent', self.threshold_percent)
+            self.threshold_tokens = int(self.context_length * self.threshold_percent)
+            return
+        usable = self.context_length
+        effective = min(tokens, max(1, int(usable * 0.85))) if usable > 0 and tokens >= usable else tokens
+        self.threshold_tokens = effective
+        if self.context_length > 0:
+            self.threshold_percent = effective / self.context_length

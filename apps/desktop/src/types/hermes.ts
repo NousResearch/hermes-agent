@@ -1110,6 +1110,8 @@ export interface ContextBreakdown {
   context_used: number
   estimated_total: number
   model?: string
+  compression_threshold_tokens?: number | null
+  effective_compression_threshold_tokens?: number | null
   context_files?: ContextFileSource[]
 }
 

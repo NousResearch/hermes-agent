@@ -577,6 +577,8 @@ class SessionContextBreakdownResult(Result):
     context_estimated: bool
     context_source: str
     model: str
+    compression_threshold_tokens: int | None = None
+    effective_compression_threshold_tokens: int | None = None
     context_files: list[ContextFileSource] = []
     prompt_cache: PromptCacheWindow | None = None
 

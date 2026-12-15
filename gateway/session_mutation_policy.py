@@ -97,4 +97,19 @@ async def prepare_edit_policy(authority, live, payload, prepared):
     return _rebind(authority, prepared, old, replace(old, edit_approval_policy=payload['policy']))
 
 
-PREPARE = {'reasoning': prepare_reasoning, 'workspace': prepare_workspace, 'edit_policy': prepare_edit_policy}
+async def prepare_compression_threshold(authority, live, payload, prepared):
+    """Pin the exact automatic-compression trigger for this session's next agent generation."""
+    from gateway.session_policy import restore_policy
+    old = restore_policy(prepared['snapshot']['receipt']['policy'])
+    frozen = old.config()
+    compression = frozen.get('compression')
+    compression = dict(compression) if isinstance(compression, dict) else {}
+    if compression.get('session_threshold_tokens') == payload['tokens']:
+        return {'status': 'noop', 'compression_threshold_tokens': payload['tokens']}
+    compression['session_threshold_tokens'] = payload['tokens']
+    frozen['compression'] = compression
+    return _rebind(authority, prepared, old, replace(old, config_json=json.dumps(frozen)))
+
+
+PREPARE = {'reasoning': prepare_reasoning, 'workspace': prepare_workspace, 'edit_policy': prepare_edit_policy,
+           'compression_threshold': prepare_compression_threshold}

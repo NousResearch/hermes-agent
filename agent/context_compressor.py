@@ -2126,8 +2126,11 @@ class ContextCompressor(
         if self._threshold_tokens is None:
             # Resolve the window first: it may floor threshold_percent as a side effect.
             _ctx = self.context_length
-            self._threshold_tokens = self._compute_threshold_tokens(_ctx, self.threshold_percent, self.max_tokens)
-            self._apply_threshold_tokens_cap()
+            self._base_threshold_percent, self.threshold_percent, self._threshold_tokens = self._derive_trigger(
+                self.model, _ctx, self.provider,
+            )
+            if self.session_compression_threshold_tokens is None:
+                self._apply_threshold_tokens_cap()
         return self._threshold_tokens
 
     @threshold_tokens.setter
@@ -2532,10 +2535,23 @@ class ContextCompressor(
         """``(base_percent, effective_percent, threshold_tokens)`` for a model/window, from the raw config
         value so a switch away from an overridden model falls back correctly. Pure: the one place the
         trigger math lives, shared by ``update_model`` and the switch guard's preview so the number the
-        guard quotes is the number the compressor installs (#83450). Excludes the auxiliary-summariser
-        ceiling, which the feasibility probe re-derives per runtime."""
+        guard quotes is the number the compressor installs (#83450). The feasibility probe derives the
+        auxiliary-summariser ceiling per runtime; once installed, a session tier must continue to honor it."""
         base_percent = resolve_model_threshold(model, self.model_thresholds, self._config_threshold_percent, provider)
         effective_percent = self._effective_threshold_percent(context_length, base_percent)
+        session_threshold = self.session_compression_threshold_tokens
+        if session_threshold is not None:
+            usable = self._effective_input_window(context_length, self.max_tokens)
+            threshold = min(session_threshold, usable)
+            if usable > 0 and threshold >= usable:
+                threshold = max(1, min(int(usable * self._MIN_CTX_TRIGGER_RATIO), usable - 1))
+            # An explicit tier outranks the user's global threshold_tokens cap, but not the window of
+            # the model that must actually summarise it. The feasibility probe installs this durable
+            # runtime ceiling and reused agents re-apply the same tier on every turn (#114707).
+            aux_ceiling = self._aux_context_ceiling
+            if isinstance(aux_ceiling, int) and 0 < aux_ceiling < threshold:
+                threshold = aux_ceiling
+            return base_percent, threshold / context_length if context_length > 0 else effective_percent, threshold
         threshold = self._compute_threshold_tokens(context_length, effective_percent, self.max_tokens)
         cap = self._effective_threshold_cap(context_length)
         if cap is not None:
@@ -2546,6 +2562,18 @@ class ContextCompressor(
         """The configured ``threshold_tokens`` cap clamped to the window; None when no cap is configured."""
         cap = self.threshold_tokens_cap
         return min(cap, context_length) if cap is not None and cap > 0 else None
+
+    def set_session_compression_threshold(self, tokens: int | None) -> None:
+        """Install or clear the session override and recompute every trigger-derived budget."""
+        if tokens is not None and (type(tokens) is not int or tokens not in {262_144, 524_288}):
+            raise ValueError("session compression threshold must be None, 262144 or 524288")
+        self.session_compression_threshold_tokens = tokens
+        self._base_threshold_percent, self.threshold_percent, self.threshold_tokens = self._derive_trigger(
+            self.model, self.context_length, self.provider)
+        if tokens is None:
+            self._apply_threshold_tokens_cap()
+        self._tail_token_budget = None
+        _ = self.tail_token_budget
 
     def preview_threshold_tokens(self, model: str, context_length: int, provider: str = "") -> int:
         """The trigger ``update_model`` would install, without mutating state."""
@@ -2570,7 +2598,8 @@ class ContextCompressor(
             self._aux_context_ceiling = None
         self._base_threshold_percent, self.threshold_percent, self.threshold_tokens = self._derive_trigger(
             model, context_length, provider)
-        self._apply_threshold_tokens_cap()
+        if self.session_compression_threshold_tokens is None:
+            self._apply_threshold_tokens_cap()
         # Reset to None so the property recomputes via the mode-aware path (not the legacy formula).
         self._tail_token_budget = None
         _ = self.tail_token_budget  # eager recompute, same timing as before
@@ -2704,6 +2733,7 @@ class ContextCompressor(
         self.threshold_percent = self._base_threshold_percent
         # Effective trigger = min(ratio threshold, cap); re-applied in update_model().
         self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(threshold_tokens_cap)
+        self.session_compression_threshold_tokens: int | None = None
         # Aux summariser window installed by the feasibility probe; None until it runs.
         self._aux_context_ceiling: int | None = None
         self.protect_first_n, self.protect_last_n = protect_first_n, protect_last_n

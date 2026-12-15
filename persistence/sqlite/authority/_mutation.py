@@ -53,7 +53,8 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
     parse_mutation(operation, payload)
     if expected_generation is not None and (type(expected_generation) is not int or expected_generation < 0):
         raise AuthorityRefusal('invalid_params')
-    if operation in {'delete', 'rewind', 'reset', 'branch', 'model', 'compress'} and expected_generation is None:
+    if operation in {'delete', 'rewind', 'reset', 'branch', 'model', 'compress',
+                     'compression_threshold'} and expected_generation is None:
         raise AuthorityRefusal('invalid_params')
     # Snapshot caller data before waiting for the writer lock.
     payload = json.loads(_json(payload))
@@ -120,7 +121,8 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
     if operation == 'compress':
         from ._mutation_publish import compress_in_transaction
         return compress_in_transaction(holder, conn, session_id, payload, prepared)
-    if operation in {'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy'}:
+    if operation in {'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy',
+                     'compression_threshold'}:
         from ._runtime_picks import POLICY_HANDLERS
         return POLICY_HANDLERS[operation](holder, conn, session_id, payload, prepared)
     if operation == 'branch':

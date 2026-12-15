@@ -555,6 +555,30 @@ Without `--yes` the command asks for confirmation, and it refuses (exit code 2) 
 The lost input stays in the transcript. Some of its actions may already have run, so check their effects before
 you resend it. Inputs queued behind it run once it is discarded.
 
+### Stop a Running Turn from Outside the Session
+
+A session whose turn is still running cannot be reopened from another surface, and stopping the gateway
+interrupts every session. `hermes sessions cancel` stops only that session's running turn, by ID or title,
+without attaching to it. It sends the same stop as the editor's Stop button and waits until the turn has
+ended:
+
+```bash
+# Stop the running turn; inputs queued behind it then run as usual
+hermes sessions cancel 20250305_091523_a1b2c3d4 --yes
+
+# Also withdraw everything queued behind it, so the session goes idle
+hermes sessions cancel "debugging auth flow" --queued --yes
+
+# Wait at most 10 seconds for the turn to end, and print a JSON result
+hermes sessions cancel 20250305_091523_a1b2c3d4 --yes --timeout 10 --json
+```
+
+Without `--yes` the command shows the running turn (and, with `--queued`, the queued inputs) and asks for
+confirmation. It refuses when stdin is not a terminal. The exit code is 0 when the turn stopped, 1 when the
+session has no running turn (or on an error), 2 when confirmation is needed on a non-interactive stdin, and
+3 when the turn did not end within `--timeout` (default 30 seconds). Actions the turn already ran are not
+undone. Use `hermes sessions discard` instead for a turn that was lost in a gateway crash.
+
 ### Pin a Session
 
 Pinning sets a durable "keep" flag: pinned sessions are exempt from the

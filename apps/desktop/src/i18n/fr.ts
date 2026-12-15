@@ -2905,8 +2905,11 @@ export const frOverrides = {
     stopLeftRunning:
       'Arrêté avant la fin de l’étape en cours ; cette étape peut encore se terminer d’elle-même',
     stopOverdue: seconds => `Toujours en cours d’arrêt après ${seconds} s : l’étape actuelle n’est pas terminée`,
-    stopReceipt: (finished, skipped, unknown) =>
-      `Arrêté — terminés : ${finished}, non démarrés : ${skipped}, résultat inconnu : ${unknown}. Rien n’a été annulé.`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `Arrêté — réussis : ${succeeded}, en échec : ${failed}, non démarrés : ${skipped}, résultat inconnu : ${unknown}. Rien n’a été annulé.`,
+    stopCallsFailed: 'En échec',
+    stopCallsUnknown: 'Inconnu',
+    stopCallsSkipped: 'Non démarré',
     requestRejected: "Le sous-agent n'a pas accepté la demande",
     delegation: index => `Délégation ${index}`,
     workers: count => `${count} travailleurs`,

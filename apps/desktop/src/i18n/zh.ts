@@ -2456,8 +2456,11 @@ export const zhOverrides = {
     stopLeftRunning:
       '在当前步骤结束前已停止；该步骤仍可能自行完成',
     stopOverdue: seconds => `${seconds} 秒后仍在停止：当前步骤尚未结束`,
-    stopReceipt: (finished, skipped, unknown) =>
-      `已停止 — 已完成：${finished}，未开始：${skipped}，结果未知：${unknown}。没有撤销任何操作。`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `已停止 — 成功：${succeeded}，失败：${failed}，未开始：${skipped}，结果未知：${unknown}。没有撤销任何操作。`,
+    stopCallsFailed: '失败',
+    stopCallsUnknown: '未知',
+    stopCallsSkipped: '未开始',
     requestRejected: '子代理未接受请求',
     delegation: index => `派发 ${index}`,
     workers: count => `${count} 个工作单元`,

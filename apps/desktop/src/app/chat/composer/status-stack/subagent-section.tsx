@@ -12,7 +12,7 @@ import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import type { SubagentPopoverTask } from '@/store/session-subagent-summary'
-import { $subagentsBySession, type SubagentProgress } from '@/store/subagents'
+import { $subagentsBySession, isSubagentStillRunning, type SubagentProgress } from '@/store/subagents'
 
 import { SubagentControls } from './subagent-controls'
 import { SubagentTranscript } from './subagent-transcript'
@@ -115,7 +115,7 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
   // The branch each child works on, from the conversation's checkout record (`session.worktrees`).
   // Polled here too: the coding row (and its chip) is hidden while the chat's own folder is no checkout.
   const worktrees = useSessionWorktrees(sessionId)
-  const live = items.filter(item => item.status === 'running' || item.status === 'queued')
+  const live = items.filter(isSubagentStillRunning)
   const seeds = live.length === 0 && seedCount > 0 ? seedRowModels(sessionId, seedCount, seedTasks) : []
   const [selected, setSelected] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<string, string>>({})

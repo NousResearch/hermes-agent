@@ -2663,6 +2663,7 @@ export interface SubagentSnapshot {
   last_tool?: string | null
   accepting_steer?: boolean | null
   stop_requested_at?: number | null
+  cleanup?: 'pending' | null
   child_session_id?: string | null
 }
 /** Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
@@ -6744,11 +6745,20 @@ export interface SubagentOutputTailEntry {
   preview: string
   is_error: boolean
 }
-/** ``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome. */
+/** ``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome. ``succeeded`` is the tool's own report (returned without an error), not an independent effect check. */
 export interface SubagentStopReceipt {
-  finished: number
+  succeeded: number
+  failed: number
   skipped: number
   unknown: number
+  calls?: SubagentStopReceiptCall[]
+}
+/** One call behind a stop-receipt count. ``target`` is the call's sanitized side-effect target (a path). */
+export interface SubagentStopReceiptCall {
+  tool: string
+  outcome: 'succeeded' | 'failed' | 'skipped' | 'unknown'
+  call_id: string
+  target?: string | null
 }
 /** ``tool_progress._progress_moa_reference``. */
 export interface MoaReferencePayload {

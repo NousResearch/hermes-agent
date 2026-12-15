@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 from agent.completion_notices.rendering import _format_batch_delegation
 from agent.subagents.batch import _Batch, _run_children_parallel
-from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
+from agent.subagents.child_run import _ChildRun, _SchemaOutcome, _build_result_entry
 from agent.subagents.registry import (
     _register_subagent, _unregister_subagent, interrupt_subagent, list_active_subagents,
 )
@@ -50,26 +50,38 @@ def _records():
     return {r["subagent_id"]: r for r in list_active_subagents()}
 
 
-def test_stopping_one_wedged_child_is_tracked_until_its_worker_exits():
+class _Heartbeat:
+    def stop(self):
+        pass
+
+
+def test_stopped_child_stays_live_until_its_abandoned_tool_worker_exits():
+    """The child's loop gave up on a tool that ignores the stop and settled; the tool's worker thread runs on.
+    Its record stays live as cleanup pending (sibling untouched, cleanup never blocks), and the worker's own
+    exit closes the record and the child's resources once, with no second completion."""
     wedged, sibling = _DeafChild("sa-wedged"), _DeafChild("sa-sibling")
+    wedged._tool_worker_threads, wedged._tool_worker_threads_lock = {12345}, threading.Lock()
+    closed, completions = [], []
+    wedged.close = lambda: closed.append(time.time())
     for child in (wedged, sibling):
         _register_subagent({"subagent_id": child._subagent_id, "agent": child, "status": "running",
                             "started_at": time.time()})
+    run = _ChildRun(wedged, SimpleNamespace(), 0, "task", "sa-wedged", lambda *a, **k: completions.append(a))
     try:
-        before = time.time()
         assert interrupt_subagent("sa-wedged") is True
-        records = _records()
-        # Request recorded on the stopped child only; the sibling keeps running untouched.
-        assert records["sa-wedged"]["stop_requested_at"] >= before
-        assert "stop_requested_at" not in records["sa-sibling"]
-        assert sibling._interrupt_requested is False
-        # A second stop request keeps the first request time (overdue is measured from it).
-        first = records["sa-wedged"]["stop_requested_at"]
-        assert interrupt_subagent("sa-wedged") is True
-        assert _records()["sa-wedged"]["stop_requested_at"] == first
-        # Late cleanup: the worker finally exits and closes its record; the sibling is still live.
-        _unregister_subagent("sa-wedged", agent=wedged, stopping=True)
-        assert set(_records()) == {"sa-sibling"}
+        stop_at = _records()["sa-wedged"]["stop_requested_at"]
+        assert "stop_requested_at" not in _records()["sa-sibling"] and sibling._interrupt_requested is False
+        began = time.monotonic()
+        run.cleanup(heartbeat=_Heartbeat(), child_pool=None, leased_cred_id=None, close_deferred=False)
+        assert time.monotonic() - began < 2, "cleanup blocked on the wedged worker"
+        held = _records()["sa-wedged"]
+        assert held["cleanup"] == "pending" and held["stop_requested_at"] == stop_at
+        assert closed == [] and set(_records()) == {"sa-wedged", "sa-sibling"}
+        with wedged._tool_worker_threads_lock:
+            wedged._tool_worker_threads.clear()  # the deaf tool finally returns
+        wait_until(lambda: "sa-wedged" not in _records(), timeout=5, what="late cleanup")
+        wait_until(lambda: closed, timeout=5, what="child close after worker exit")
+        assert set(_records()) == {"sa-sibling"} and len(closed) == 1 and completions == []
     finally:
         _unregister_subagent("sa-wedged", agent=wedged)
         _unregister_subagent("sa-sibling", agent=sibling)
@@ -122,18 +134,22 @@ def test_parent_interrupt_reports_cleanup_pending_and_late_exit_adds_no_result()
         driver.join(timeout=5)
 
 
-def _tool_call(cid, name):
-    return {"id": cid, "type": "function", "function": {"name": name, "arguments": "{}"}}
+def _tool_call(cid, name, arguments="{}"):
+    return {"id": cid, "type": "function", "function": {"name": name, "arguments": arguments}}
 
 
-def test_stopped_child_reports_finished_skipped_and_unknown_calls():
-    """Stop lands between two writes while a third call was never acknowledged."""
+def test_stopped_child_receipt_separates_success_error_skipped_and_unknown():
+    """Stop lands between two writes while a later call was never acknowledged. A write that returned an
+    error is not counted as done, and every count names the calls behind it."""
     messages = [
-        {"role": "user", "content": "write three files"},
-        {"role": "assistant", "content": "", "tool_calls": [_tool_call("c1", "write_file")]},
+        {"role": "user", "content": "write four files"},
+        {"role": "assistant", "content": "", "tool_calls": [_tool_call("c1", "write_file", '{"path": "a.txt"}')]},
         {"role": "tool", "tool_call_id": "c1", "content": '{"bytes_written": 3}'},
+        {"role": "assistant", "content": "", "tool_calls": [_tool_call("c0", "write_file", '{"path": "ro.txt"}')]},
+        {"role": "tool", "tool_call_id": "c0", "content": '{"error": "Permission denied: ro.txt"}'},
         {"role": "assistant", "content": "", "tool_calls": [
-            _tool_call("c2", "write_file"), _tool_call("c3", "write_file"), _tool_call("c4", "terminal")]},
+            _tool_call("c2", "write_file", '{"path": "b.txt"}'), _tool_call("c3", "write_file"),
+            _tool_call("c4", "terminal")]},
         {"role": "tool", "tool_call_id": "c2", "content": "interrupted; effects are unknown",
          "effect_disposition": "unknown"},
         {"role": "tool", "tool_call_id": "c3", "content": "skipped", "effect_disposition": "none"},
@@ -143,16 +159,21 @@ def test_stopped_child_reports_finished_skipped_and_unknown_calls():
     schema = _SchemaOutcome(schema=None, valid=None, errors=[], retries=0)
     entry = _build_result_entry(child, {"interrupted": True, "final_response": "Operation interrupted.",
                                         "messages": messages, "api_calls": 2}, 0, 4.0, schema)
-    assert entry["status"] == "interrupted"
+    receipt = entry["stop_receipt"]
     # c4 has no result row at all: nothing says whether it ran, so it is unknown, never "skipped".
-    assert entry["stop_receipt"] == {"finished": 1, "skipped": 1, "unknown": 2}
+    assert {k: receipt[k] for k in ("succeeded", "failed", "skipped", "unknown")} == {
+        "succeeded": 1, "failed": 1, "skipped": 1, "unknown": 2}
+    assert [(c["call_id"], c["outcome"]) for c in receipt["calls"]] == [
+        ("c1", "succeeded"), ("c0", "failed"), ("c2", "unknown"), ("c3", "skipped"), ("c4", "unknown")]
+    assert receipt["calls"][0]["tool"] == "write_file" and receipt["calls"][0]["target"] == "a.txt"
 
     done = _build_result_entry(child, {"completed": True, "final_response": "ok", "messages": messages[:3],
                                        "api_calls": 1}, 0, 1.0, schema)
     assert "stop_receipt" not in done
 
-    # A background unit's completion is how the parent hears about it: the receipt is spelled out there.
-    notice = _format_batch_delegation({"goals": ["write three files"], "results": [{**entry, "task_index": 0}]},
+    # The stored completion notice is the durable receipt the parent (and a reopened chat) reads.
+    notice = _format_batch_delegation({"goals": ["write four files"], "results": [{**entry, "task_index": 0}]},
                                       "deleg_x", time.time())
-    assert "Stop receipt: 1 tool call(s) finished, 1 never started, 2 with an unknown outcome" in notice
-    assert "Stopping undid nothing." in notice
+    assert "Stop receipt: 1 succeeded, 1 failed, 1 never started, 2 unknown" in notice
+    assert "failed: write_file (ro.txt)" in notice and "unknown: write_file (b.txt), terminal" in notice
+    assert "Stopping undid nothing" in notice

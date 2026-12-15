@@ -2457,8 +2457,11 @@ export const en: Translations = {
     stopLeftRunning:
       'Stopped before its current step exited; that step may still finish on its own',
     stopOverdue: seconds => `Still stopping after ${seconds}s: its current step has not exited`,
-    stopReceipt: (finished, skipped, unknown) =>
-      `Stopped — finished: ${finished}, not started: ${skipped}, outcome unknown: ${unknown}. Nothing was undone.`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `Stopped — succeeded: ${succeeded}, failed: ${failed}, not started: ${skipped}, outcome unknown: ${unknown}. Nothing was undone.`,
+    stopCallsFailed: 'Failed',
+    stopCallsUnknown: 'Unknown',
+    stopCallsSkipped: 'Not started',
     requestRejected: 'The subagent did not accept the request',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} workers`,

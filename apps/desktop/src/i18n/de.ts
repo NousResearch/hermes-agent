@@ -2896,8 +2896,11 @@ export const deOverrides = {
     stopLeftRunning:
       'Gestoppt, bevor der aktuelle Schritt endete; dieser Schritt kann noch von selbst abschließen',
     stopOverdue: seconds => `Stoppt noch nach ${seconds} s: Der aktuelle Schritt ist nicht beendet`,
-    stopReceipt: (finished, skipped, unknown) =>
-      `Gestoppt – abgeschlossen: ${finished}, nicht gestartet: ${skipped}, Ergebnis unbekannt: ${unknown}. Nichts wurde rückgängig gemacht.`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `Gestoppt – erfolgreich: ${succeeded}, fehlgeschlagen: ${failed}, nicht gestartet: ${skipped}, Ergebnis unbekannt: ${unknown}. Nichts wurde rückgängig gemacht.`,
+    stopCallsFailed: 'Fehlgeschlagen',
+    stopCallsUnknown: 'Unbekannt',
+    stopCallsSkipped: 'Nicht gestartet',
     requestRejected: 'Der Subagent hat die Anfrage nicht angenommen',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} Worker`,

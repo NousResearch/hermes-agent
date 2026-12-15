@@ -715,6 +715,9 @@ class SubagentSnapshot(Result):
     #: Epoch seconds of the first accepted stop. Set means the stop was accepted but the child's worker has not
     #: exited yet (a tool ignoring cancellation); the row disappears once that worker's cleanup finishes.
     stop_requested_at: float | None = None
+    #: ``pending`` once the child's run settled (its completion already reported) while a tool worker that
+    #: ignored the stop is still alive; the row leaves the roster when that worker exits.
+    cleanup: Literal["pending"] | None = None
     #: The child's own stored session (``session.transcript`` reads it by ``subagent_id``); None until it has one.
     child_session_id: str | None = None
 

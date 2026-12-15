@@ -48821,6 +48821,19 @@
             "default": null,
             "title": "Stop Requested At"
           },
+          "cleanup": {
+            "anyOf": [
+              {
+                "const": "pending",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cleanup"
+          },
           "child_session_id": {
             "anyOf": [
               {
@@ -48916,10 +48929,14 @@
       },
       "SubagentStopReceipt": {
         "additionalProperties": false,
-        "description": "``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome.",
+        "description": "``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome.\n``succeeded`` is the tool's own report (returned without an error), not an independent effect check.",
         "properties": {
-          "finished": {
-            "title": "Finished",
+          "succeeded": {
+            "title": "Succeeded",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
             "type": "integer"
           },
           "skipped": {
@@ -48929,14 +48946,66 @@
           "unknown": {
             "title": "Unknown",
             "type": "integer"
+          },
+          "calls": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SubagentStopReceiptCall"
+            },
+            "title": "Calls",
+            "type": "array"
           }
         },
         "required": [
-          "finished",
+          "succeeded",
+          "failed",
           "skipped",
           "unknown"
         ],
         "title": "SubagentStopReceipt",
+        "type": "object"
+      },
+      "SubagentStopReceiptCall": {
+        "additionalProperties": false,
+        "description": "One call behind a stop-receipt count. ``target`` is the call's sanitized side-effect target (a path).",
+        "properties": {
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "skipped",
+              "unknown"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "call_id": {
+            "title": "Call Id",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target"
+          }
+        },
+        "required": [
+          "tool",
+          "outcome",
+          "call_id"
+        ],
+        "title": "SubagentStopReceiptCall",
         "type": "object"
       },
       "SubagentTailResult": {

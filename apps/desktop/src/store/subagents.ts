@@ -42,11 +42,25 @@ export interface SubagentProgress {
   stopRequestedAt?: number
   /** A stopped child's tool calls by recorded outcome (never a rollback claim). */
   stopReceipt?: StopReceipt
+  /** The run already reported, but a tool worker that ignored the stop is still alive (roster `cleanup`). */
+  cleanupPending?: boolean
 }
 
+export type StopOutcome = 'failed' | 'skipped' | 'succeeded' | 'unknown'
+
+export interface StopReceiptCall {
+  callId: string
+  outcome: StopOutcome
+  target?: string
+  tool: string
+}
+
+/** `succeeded` is the tool's own report (returned without an error), never an independent effect check. */
 export interface StopReceipt {
-  finished: number
+  calls: StopReceiptCall[]
+  failed: number
   skipped: number
+  succeeded: number
   unknown: number
 }
 
@@ -224,11 +238,39 @@ export function asStopReceipt(value: unknown): StopReceipt | undefined {
   }
 
   const record = value as Record<string, unknown>
-  const [finished, skipped, unknown] = [num(record.finished), num(record.skipped), num(record.unknown)]
+  const counts = [num(record.succeeded), num(record.failed), num(record.skipped), num(record.unknown)]
 
-  return finished === undefined || skipped === undefined || unknown === undefined
-    ? undefined
-    : { finished, skipped, unknown }
+  if (counts.some(count => count === undefined)) {
+    return undefined
+  }
+
+  const [succeeded, failed, skipped, unknown] = counts as number[]
+
+  return { calls: stopReceiptCalls(record.calls), failed, skipped, succeeded, unknown }
+}
+
+const STOP_OUTCOMES: ReadonlySet<string> = new Set(['failed', 'skipped', 'succeeded', 'unknown'])
+
+function stopReceiptCalls(value: unknown): StopReceiptCall[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+
+  return value.flatMap(item => {
+    const call = item && typeof item === 'object' ? (item as Record<string, unknown>) : {}
+    const outcome = str(call.outcome)
+
+    return STOP_OUTCOMES.has(outcome) && str(call.tool)
+      ? [
+          {
+            callId: str(call.call_id),
+            outcome: outcome as StopOutcome,
+            tool: str(call.tool),
+            ...(str(call.target) ? { target: str(call.target) } : {})
+          }
+        ]
+      : []
+  })
 }
 
 function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType = ''): SubagentProgress {
@@ -262,7 +304,8 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     summary: str(payload.summary) || timeoutSummary(payload) || prev?.summary || undefined,
     currentTool: TERMINAL.has(status) ? undefined : tool || prev?.currentTool,
     stopRequestedAt: (num(payload.stop_requested_at) ?? 0) * 1000 || prev?.stopRequestedAt,
-    stopReceipt: asStopReceipt(payload.stop_receipt) ?? prev?.stopReceipt
+    stopReceipt: asStopReceipt(payload.stop_receipt) ?? prev?.stopReceipt,
+    ...(prev?.cleanupPending ? { cleanupPending: true } : {})
   }
 }
 
@@ -284,15 +327,25 @@ export function reconcileSubagentSnapshot(
 
   for (const payload of children) {
     const id = str(payload.subagent_id)
+    const index = id ? next.findIndex(item => item.id === id) : -1
+    const prev = next[index]
 
-    if (!id || retiredSubagents.get(previous)?.has(id)) {
+    // A settled row only learns whether its stopped worker is still alive; the roster never reopens it.
+    if (prev && TERMINAL.has(prev.status)) {
+      const cleanupPending = str(payload.cleanup) === 'pending'
+
+      if (Boolean(prev.cleanupPending) !== cleanupPending) {
+        next[index] = {
+          ...prev,
+          cleanupPending,
+          stopRequestedAt: (num(payload.stop_requested_at) ?? 0) * 1000 || prev.stopRequestedAt
+        }
+      }
+
       continue
     }
 
-    const index = next.findIndex(item => item.id === id)
-    const prev = next[index]
-
-    if (prev && TERMINAL.has(prev.status)) {
+    if (!id || retiredSubagents.get(previous)?.has(id)) {
       continue
     }
 
@@ -312,6 +365,13 @@ export function reconcileSubagentSnapshot(
       next[index] = JSON.stringify(prev) === JSON.stringify(projected) ? prev : projected
     }
   }
+
+  // The stopped worker exited (its record left the roster): close the row's cleanup without a new completion.
+  next.forEach((item, index) => {
+    if (item.cleanupPending && !ids.has(item.id)) {
+      next[index] = { ...item, cleanupPending: false }
+    }
+  })
 
   for (const payload of failedDelegations) {
     const id = failedDelegationId(payload)
@@ -374,7 +434,8 @@ export function pruneFinishedSessionSubagents(sid: string) {
     return
   }
 
-  const next = list.filter(item => item.status === 'running' || item.status === 'queued')
+  // A stopped row whose worker is still alive stays: that worker can still act.
+  const next = list.filter(isSubagentStillRunning)
 
   if (next.length === list.length) {
     return
@@ -472,8 +533,11 @@ export function buildSubagentTree(items: readonly SubagentProgress[]): SubagentN
   return roots
 }
 
-export const activeSubagentCount = (items: readonly SubagentProgress[]) =>
-  items.filter(item => item.status === 'queued' || item.status === 'running').length
+/** Queued, running, or stopped while a step that ignored the stop is still alive (it can still act). */
+export const isSubagentStillRunning = (item: SubagentProgress): boolean =>
+  item.status === 'queued' || item.status === 'running' || Boolean(item.cleanupPending)
+
+export const activeSubagentCount = (items: readonly SubagentProgress[]) => items.filter(isSubagentStillRunning).length
 
 /** Spawn-tree panel scope (#75505): running/queued rows from EVERY session —
  *  cross-session visibility is the point, a background session's live work
@@ -486,7 +550,7 @@ export const subagentsForPanel = (
   activeSessionId: string | null
 ): SubagentProgress[] =>
   Object.entries(bySession).flatMap(([sid, items]) =>
-    sid === activeSessionId ? items : items.filter(item => item.status === 'running' || item.status === 'queued')
+    sid === activeSessionId ? items : items.filter(isSubagentStillRunning)
   )
 
 export const failedSubagentCount = (items: readonly SubagentProgress[]) =>

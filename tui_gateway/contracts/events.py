@@ -688,12 +688,24 @@ class SubagentOutputTailEntry(Payload):
     is_error: bool
 
 
-class SubagentStopReceipt(Payload):
-    """``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome."""
+class SubagentStopReceiptCall(Payload):
+    """One call behind a stop-receipt count. ``target`` is the call's sanitized side-effect target (a path)."""
 
-    finished: int
+    tool: str
+    outcome: Literal["succeeded", "failed", "skipped", "unknown"]
+    call_id: str
+    target: str | None = None
+
+
+class SubagentStopReceipt(Payload):
+    """``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome.
+    ``succeeded`` is the tool's own report (returned without an error), not an independent effect check."""
+
+    succeeded: int
+    failed: int
     skipped: int
     unknown: int
+    calls: list[SubagentStopReceiptCall] = []
 
 
 class SubagentEventPayload(Payload):

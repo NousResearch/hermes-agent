@@ -111,8 +111,11 @@ export const arCapabilities = {
     stopping: 'جارٍ الإيقاف — بانتظار انتهاء الخطوة الحالية',
     stopLeftRunning: 'تم الإيقاف قبل انتهاء الخطوة الحالية؛ قد تكتمل هذه الخطوة من تلقاء نفسها',
     stopOverdue: seconds => `لا يزال الإيقاف جاريًا بعد ${seconds} ث: لم تنتهِ الخطوة الحالية`,
-    stopReceipt: (finished, skipped, unknown) =>
-      `تم الإيقاف — مكتملة: ${finished}، لم تبدأ: ${skipped}، النتيجة غير معروفة: ${unknown}. لم يتم التراجع عن أي شيء.`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `تم الإيقاف — نجحت: ${succeeded}، فشلت: ${failed}، لم تبدأ: ${skipped}، النتيجة غير معروفة: ${unknown}. لم يتم التراجع عن أي شيء.`,
+    stopCallsFailed: 'فشلت',
+    stopCallsUnknown: 'غير معروفة',
+    stopCallsSkipped: 'لم تبدأ',
     requestRejected: 'لم يقبل الوكيل الفرعي الطلب',
     delegation: index => `التفويض ${index}`,
     workers: count => `${count} عامل`,

@@ -1719,8 +1719,11 @@ export const jaOverrides = {
     stopLeftRunning:
       '現在のステップが終了する前に停止しました。そのステップは自然に完了する可能性があります',
     stopOverdue: seconds => `${seconds} 秒経っても停止中: 現在のステップが終了していません`,
-    stopReceipt: (finished, skipped, unknown) =>
-      `停止しました — 完了: ${finished}、未開始: ${skipped}、結果不明: ${unknown}。元に戻された操作はありません。`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `停止しました — 成功: ${succeeded}、失敗: ${failed}、未開始: ${skipped}、結果不明: ${unknown}。元に戻された操作はありません。`,
+    stopCallsFailed: '失敗',
+    stopCallsUnknown: '不明',
+    stopCallsSkipped: '未開始',
     requestRejected: 'サブエージェントが要求を受け付けませんでした',
     delegation: index => `委任 ${index}`,
     workers: count => `${count} ワーカー`,

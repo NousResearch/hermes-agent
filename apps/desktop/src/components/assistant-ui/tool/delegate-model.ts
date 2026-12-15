@@ -22,7 +22,7 @@ export interface DelegateRow {
   /** The child's own session id, when it reported one — opens its window. */
   sessionId?: string
   status: DelegateRowStatus
-  /** The parent stopped waiting while the child's worker was still inside a step that ignored the stop. */
+  /** The child already reported, but a step that ignored the stop is still running (it may still act). */
   cleanupPending?: boolean
   /** Epoch ms of the first accepted stop on a child that is still live. */
   stopRequestedAt?: number
@@ -125,7 +125,8 @@ function fromSubagent(live: SubagentProgress, fallbackId: string, fallbackGoal: 
     sessionId: live.sessionId,
     status: live.status,
     stopReceipt: live.stopReceipt,
-    stopRequestedAt: live.stopRequestedAt
+    stopRequestedAt: live.stopRequestedAt,
+    ...(live.cleanupPending ? { cleanupPending: true } : {})
   }
 }
 
@@ -223,4 +224,30 @@ export function stopPendingText(stopRequestedAt: number, nowMs: number, copy: St
   const waited = nowMs - stopRequestedAt
 
   return waited >= STOP_OVERDUE_MS ? copy.stopOverdue(Math.floor(waited / 1000)) : copy.stopping
+}
+
+interface ReceiptCopy {
+  stopCallsFailed: string
+  stopCallsSkipped: string
+  stopCallsUnknown: string
+}
+
+/** The calls behind each non-success count, e.g. "Failed: write_file (ro.txt) · Unknown: terminal". */
+export function stopReceiptDetail(receipt: StopReceipt, copy: ReceiptCopy): string {
+  const groups: [StopReceipt['calls'][number]['outcome'], string][] = [
+    ['failed', copy.stopCallsFailed],
+    ['unknown', copy.stopCallsUnknown],
+    ['skipped', copy.stopCallsSkipped]
+  ]
+
+  return groups
+    .map(([outcome, label]) => {
+      const calls = receipt.calls.filter(call => call.outcome === outcome)
+
+      return calls.length
+        ? `${label}: ${calls.map(call => (call.target ? `${call.tool} (${call.target})` : call.tool)).join(', ')}`
+        : ''
+    })
+    .filter(Boolean)
+    .join(' · ')
 }

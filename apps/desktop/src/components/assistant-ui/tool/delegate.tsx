@@ -24,7 +24,8 @@ import {
   type DelegateRowStatus,
   isDelegateRowLive,
   mergeDelegateRows,
-  stopPendingText
+  stopPendingText,
+  stopReceiptDetail
 } from './delegate-model'
 import { formatDurationSeconds, type ToolPart } from './fallback-model'
 import { ToolRunTicker } from './run-ticker'
@@ -71,12 +72,16 @@ function StopPendingNote({ stopRequestedAt }: { stopRequestedAt: number }) {
 }
 
 /** After a stop: what the child's tool calls did, from their recorded outcomes. Never offers a replay. */
-function stopSettledText(row: DelegateRow, agents: ReturnType<typeof useI18n>['t']['agents']): string {
-  if (row.stopReceipt) {
-    return agents.stopReceipt(row.stopReceipt.finished, row.stopReceipt.skipped, row.stopReceipt.unknown)
+function stopSettledText(row: DelegateRow, agents: ReturnType<typeof useI18n>['t']['agents']): string[] {
+  const receipt = row.stopReceipt
+
+  if (!receipt) {
+    return row.cleanupPending && !row.stopRequestedAt ? [agents.stopLeftRunning] : []
   }
 
-  return row.cleanupPending ? agents.stopLeftRunning : ''
+  const detail = stopReceiptDetail(receipt, agents)
+
+  return [agents.stopReceipt(receipt.succeeded, receipt.failed, receipt.skipped, receipt.unknown), ...(detail ? [detail] : [])]
 }
 
 /**
@@ -97,7 +102,7 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
   const live = isDelegateRowLive(row.status)
   const elapsed = useElapsedSeconds(live, `delegate:${row.id}`)
   const activity = row.activity.slice(-TICKER_DEPTH)
-  const settledStop = live ? '' : stopSettledText(row, t.agents)
+  const settledStop = live ? [] : stopSettledText(row, t.agents)
 
   const statusLabel = live
     ? copy.statusRunning
@@ -152,20 +157,22 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
           </ToolRunTicker>
         </div>
       )}
-      {live && row.stopRequestedAt ? (
-        <div className="min-w-0 max-w-full pl-5">
-          <StopPendingNote stopRequestedAt={row.stopRequestedAt} />
+      {settledStop.length > 0 ? (
+        <div className="min-w-0 max-w-full pl-5" data-slot="delegate-stop-receipt">
+          {settledStop.map(line => (
+            <p
+              className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)')}
+              data-selectable-text="true"
+              key={line}
+            >
+              {line}
+            </p>
+          ))}
         </div>
       ) : null}
-      {settledStop ? (
+      {row.stopRequestedAt && (live || row.cleanupPending) ? (
         <div className="min-w-0 max-w-full pl-5">
-          <p
-            className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)')}
-            data-selectable-text="true"
-            data-slot="delegate-stop-receipt"
-          >
-            {settledStop}
-          </p>
+          <StopPendingNote stopRequestedAt={row.stopRequestedAt} />
         </div>
       ) : null}
     </div>

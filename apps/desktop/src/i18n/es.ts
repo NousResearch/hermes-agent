@@ -2889,8 +2889,11 @@ export const esOverrides = {
     stopLeftRunning:
       'Detenido antes de que terminara el paso actual; ese paso aún puede terminar por sí solo',
     stopOverdue: seconds => `Sigue deteniéndose tras ${seconds} s: el paso actual no ha terminado`,
-    stopReceipt: (finished, skipped, unknown) =>
-      `Detenido: completados: ${finished}, sin iniciar: ${skipped}, resultado desconocido: ${unknown}. No se deshizo nada.`,
+    stopReceipt: (succeeded, failed, skipped, unknown) =>
+      `Detenido: correctos: ${succeeded}, con error: ${failed}, sin iniciar: ${skipped}, resultado desconocido: ${unknown}. No se deshizo nada.`,
+    stopCallsFailed: 'Con error',
+    stopCallsUnknown: 'Desconocido',
+    stopCallsSkipped: 'Sin iniciar',
     requestRejected: 'El subagente no aceptó la solicitud',
     delegation: index => `Delegación ${index}`,
     workers: count => `${count} ${count === 1 ? 'trabajador' : 'trabajadores'}`,

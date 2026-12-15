@@ -9,6 +9,7 @@ import { $activeSessionId } from '@/store/session'
 import {
   $subagentsBySession,
   clearSessionSubagents,
+  pruneFinishedSessionSubagents,
   reconcileSubagentSnapshot,
   upsertSubagent
 } from '@/store/subagents'
@@ -79,12 +80,29 @@ describe('delegate card after a stop', () => {
     )
   })
 
-  it('reports what a stopped child did once it settles, without implying a rollback', () => {
+  it('reports what a stopped child did once it settles, naming the calls behind each count, without a rollback claim', () => {
     $activeSessionId.set(SESSION)
     upsertSubagent(SESSION, { goal: GOAL, status: 'running', subagent_id: 'sa-2', stop_requested_at: 5 })
     upsertSubagent(
       SESSION,
-      { goal: GOAL, status: 'interrupted', subagent_id: 'sa-2', stop_receipt: { finished: 1, skipped: 1, unknown: 2 } },
+      {
+        goal: GOAL,
+        status: 'interrupted',
+        stop_receipt: {
+          calls: [
+            { call_id: 'c1', outcome: 'succeeded', target: 'a.txt', tool: 'write_file' },
+            { call_id: 'c0', outcome: 'failed', target: 'ro.txt', tool: 'write_file' },
+            { call_id: 'c2', outcome: 'unknown', target: 'b.txt', tool: 'write_file' },
+            { call_id: 'c3', outcome: 'skipped', tool: 'write_file' },
+            { call_id: 'c4', outcome: 'unknown', tool: 'terminal' }
+          ],
+          failed: 1,
+          skipped: 1,
+          succeeded: 1,
+          unknown: 2
+        },
+        subagent_id: 'sa-2'
+      },
       false,
       'subagent.complete'
     )
@@ -92,8 +110,47 @@ describe('delegate card after a stop', () => {
     const { container } = renderCard()
     expect(text(container, 'delegate-stop-note')).toBeUndefined()
     expect(text(container, 'delegate-stop-receipt')).toBe(
-      'Stopped — finished: 1, not started: 1, outcome unknown: 2. Nothing was undone.'
+      'Stopped — succeeded: 1, failed: 1, not started: 1, outcome unknown: 2. Nothing was undone.' +
+        'Failed: write_file (ro.txt) · Unknown: write_file (b.txt), terminal · Not started: write_file'
     )
+    expect(container.textContent).not.toMatch(/retry|rerun|undo it/i)
+  })
+
+  it('keeps a settled child "still stopping" while its worker lives, then closes it without a second completion', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+    $activeSessionId.set(SESSION)
+    upsertSubagent(SESSION, { goal: GOAL, status: 'running', subagent_id: 'sa-3', stop_requested_at: 960 })
+    upsertSubagent(
+      SESSION,
+      {
+        goal: GOAL,
+        status: 'interrupted',
+        stop_receipt: { failed: 0, skipped: 0, succeeded: 0, unknown: 1 },
+        subagent_id: 'sa-3'
+      },
+      false,
+      'subagent.complete'
+    )
+    // The roster still lists it: its run reported, but the step that ignored the stop has not exited.
+    reconcileSubagentSnapshot(SESSION, [
+      { cleanup: 'pending', goal: GOAL, status: 'running', subagent_id: 'sa-3', stop_requested_at: 960 }
+    ])
+    // A new turn prunes finished rows, never one whose worker can still act.
+    pruneFinishedSessionSubagents(SESSION)
+    expect($subagentsBySession.get()[SESSION]?.[0]).toMatchObject({ cleanupPending: true, status: 'interrupted' })
+
+    const pending = renderCard()
+    expect(text(pending.container, 'delegate-stop-note')).toBe(
+      'Still stopping after 40s: its current step has not exited'
+    )
+    pending.unmount()
+
+    // The worker exits: its record leaves the roster. Same row, same status, no new completion row.
+    reconcileSubagentSnapshot(SESSION, [])
+    const rows = $subagentsBySession.get()[SESSION] ?? []
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ cleanupPending: false, status: 'interrupted' })
+    expect(text(renderCard().container, 'delegate-stop-note')).toBeUndefined()
   })
 
   it('tells a reloaded transcript that an abandoned step may still finish on its own', () => {

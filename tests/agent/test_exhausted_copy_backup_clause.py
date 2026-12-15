@@ -1,10 +1,12 @@
 """Terminal replies describe the backup chain that was actually tried."""
 
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from agent.error_classifier import classify_api_error
+from agent.nous_rate_guard import NousCooldown
 from agent.stream_max_lifetime import StreamLifetimeExceeded
 from agent.turn_api_call import nous_rate_limit_guard
 from agent.turn_failure_copy import exhausted_copy
@@ -122,7 +124,10 @@ def test_exhausted_copy_without_new_kwarg_preserves_exact_text():
 def test_signed_in_nous_guard_backup_advice(monkeypatch, walked):
     monkeypatch.setattr("hermes_cli.anon_auth.apply_model_switch", lambda agent: None)
     monkeypatch.setattr("hermes_cli.anon_auth.is_anonymous_agent", lambda agent: False)
-    monkeypatch.setattr("agent.nous_rate_guard.nous_rate_limit_remaining", lambda **kwargs: 600)
+    monkeypatch.setattr(
+        "agent.nous_rate_guard.active_nous_cooldown",
+        lambda **kwargs: NousCooldown(reset_at=time.time() + 600),
+    )
     agent = _agent(provider="nous")
     if walked:
         agent._fallback_chain = [{"provider": "openrouter", "model": "b"}]

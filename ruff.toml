@@ -20,6 +20,9 @@ skip-magic-trailing-comma = false
 line-ending = "auto"
 
 [lint]
+# Preview is on only for the preview rules this file selects by exact code (PLW1514 below).
+preview = true
+explicit-preview-rules = true
 exclude = [
     ".bzr",
     ".git",
@@ -55,6 +58,7 @@ select = [
   "ASYNC115",
   "ASYNC116",
   "ASYNC210",
+  "ASYNC212",
   "ASYNC220",
   "ASYNC221",
   "ASYNC222",
@@ -63,6 +67,40 @@ select = [
   #  "S102",
   #  "S110",
   #  "S112",
+  "S113",
+  "S202",
+  "S301",
+  "S302",
+  "S303",
+  "S304",
+  "S305",
+  "S306",
+  "S307",
+  "S312",
+  "S313",
+  "S314",
+  "S315",
+  "S316",
+  "S317",
+  "S318",
+  "S319",
+  "S321",
+  "S323",
+  "S324",
+  "S501",
+  "S502",
+  "S503",
+  "S504",
+  "S505",
+  "S506",
+  "S507",
+  "S601",
+  "S602",
+  "S604",
+  "S605",
+  "S609",
+  "S612",
+  "S701",
   #  "BLE001",
   "B002",
   "B003",
@@ -78,21 +116,22 @@ select = [
   "B015",
   "B016",
   #  "B017",
-  #  "B018",
+  "B018",
   "B019",
   "B020",
   "B021",
-  #  "B022",
+  "B022",
   #  "B023",
   "B025",
-  #  "B026",
+  "B026",
   "B029",
-  #  "B030",
+  "B030",
   "B031",
   "B032",
   "B033",
+  "B034",
   "B035",
-  #  "B039",
+  "B039",
   "C400",
   #  "C401",
   #  "C402",
@@ -113,7 +152,7 @@ select = [
   #  "C901",
   #  "DTZ001",
   "DTZ002",
-  #  "DTZ003",
+  "DTZ003",
   "DTZ004",
   #  "DTZ005",
   #  "DTZ006",
@@ -135,7 +174,7 @@ select = [
   #  "LOG001",
   "LOG002",
   "LOG009",
-  #  "LOG014",
+  "LOG014",
   #  "LOG015",
   "G010",
   "G101",
@@ -236,12 +275,13 @@ select = [
   "PERF101",
   #  "PERF102",
   "PERF402",
+  "E721",
   "E722",
   "E902",
   "W605",
   "D419",
   #  "F401",
-  #  "F402",
+  "F402",
   "F404",
   "F407",
   "F501",
@@ -303,7 +343,7 @@ select = [
   "PLE0604",
   #  "PLE0605",
   "PLE0643",
-  #  "PLE0704",
+  "PLE0704",
   "PLE1132",
   "PLE1142",
   "PLE1205",
@@ -315,7 +355,7 @@ select = [
   "PLE1519",
   "PLE1520",
   "PLE1700",
-  #  "PLE2502",
+  "PLE2502",
   "PLE2510",
   "PLE2512",
   "PLE2513",
@@ -350,9 +390,10 @@ select = [
   "PLW0711",
   "PLW1501",
   "PLW1507",
-  #  "PLW1508",
+  "PLW1508",
   "PLW1509",
   "PLW1510",
+  "PLW1514",
   "PLW2101",
   "UP001",
   "UP003",
@@ -448,6 +489,7 @@ select = [
   "RUF068",
   "RUF100",
   "RUF101",
+  "RUF102",
   "RUF200",
   #  "TRY002",
   #  "TRY004",
@@ -467,8 +509,17 @@ select = [
 
 [lint.per-file-ignores]
 "apps/desktop/electron/fixtures/**" = ["TID251"]
-"pm/**" = ["TID251"]
 "tests/pm/**" = ["TID251"]
+# PLW1514: a text-mode open() without an encoding uses the locale codec on Windows (cp1252 on
+# US installs) and corrupts non-ASCII content. Tests exercise locale edge cases on purpose, and
+# skills and plugins follow their authors' conventions.
+"tests/**" = ["PLW1514"]
+"skills/**" = ["PLW1514"]
+"optional-skills/**" = ["PLW1514"]
+"plugins/**" = ["PLW1514"]
+# The CodeQL canaries are deliberately insecure (each EXPECT ALERT case must keep the flaw CodeQL should
+# report) and are never imported or run.
+".github/codeql/canaries/**" = ["S"]
 
 [lint.mccabe]
 max-complexity = 20

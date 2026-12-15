@@ -21,12 +21,14 @@ import mimetypes
 import os
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Optional
 
 from gateway.platforms.event import clean_attachment_filename
 from gateway.relay.auth import make_upgrade_token
+from hermes_cli.urllib_security import open_credentialed_url, require_tls_or_loopback
 
 logger = logging.getLogger(__name__)
 
@@ -53,14 +55,17 @@ _MEDIA_USER_AGENT = "HermesAgent-Relay/1.0 (+https://github.com/NousResearch/her
 
 
 def media_base_url(relay_dial_url: str) -> str:
-    """Map the ``ws(s)://…/relay`` dial URL to the ``http(s)://…`` connector base."""
+    """Map the ``ws(s)://…/relay`` dial URL to the ``http(s)://…`` connector base.
+
+    Every connector HTTP route carries a bearer, so a plaintext base off loopback
+    raises ``ValueError`` (``require_tls_or_loopback``)."""
     raw = (relay_dial_url or "").strip().rstrip("/")
     if raw.startswith("ws://"):
         raw = "http://" + raw[len("ws://") :]
     elif raw.startswith("wss://"):
         raw = "https://" + raw[len("wss://") :]
     raw = raw.removesuffix("/relay")
-    return raw
+    return require_tls_or_loopback(raw)
 
 
 class RelayMediaClient:
@@ -70,6 +75,7 @@ class RelayMediaClient:
         self._base_url = base_url.rstrip("/")
         self._gateway_id = gateway_id or ""
         self._secret = secret or ""
+        self._warned_foreign_rehosts: set[tuple] = set()
 
     @property
     def enabled(self) -> bool:
@@ -80,8 +86,60 @@ class RelayMediaClient:
         return make_upgrade_token(self._gateway_id, self._secret)
 
     def is_relay_media_url(self, url: str) -> bool:
-        """Is ``url`` a connector re-host reference (needs our bearer to GET)?"""
-        return "/relay/media/" in (url or "")
+        """Is ``url`` a connector re-host reference (needs our bearer to GET)?
+
+        Only a URL on the connector's own origin (scheme, host, effective port) under
+        its ``{base path}/relay/media/`` gets the bearer: inbound ``media_urls`` are
+        platform-influenced, so a bare path-substring match would hand the bearer to
+        any host that names that path. Userinfo is refused outright so a parser
+        differential (``https://evil\\@connector/…``) cannot split host and target.
+        """
+        from hermes_cli.urllib_security import dials_loopback, url_origin
+
+        try:
+            candidate = urllib.parse.urlsplit(url or "")
+            base = urllib.parse.urlsplit(self._base_url)
+            origin, base_origin = url_origin(url), url_origin(self._base_url)
+        except ValueError:
+            return False
+        if "@" in candidate.netloc or "\\" in candidate.netloc or origin[0] not in ("http", "https"):
+            return False
+        if not origin[1] or origin != base_origin:
+            return False
+        # Plaintext only to a host the credentialed opener dials directly (``127.0.0.1.``
+        # matches the origin but keeps the installed proxy, which would see the bearer).
+        if origin[0] == "http" and not dials_loopback(url):
+            return False
+        # A normalizing proxy in front of a multi-tenant connector would resolve `..`
+        # (also `%2e%2e`, `..%5c`) out of this base path with this tenant's bearer.
+        if ".." in urllib.parse.unquote(candidate.path).replace("\\", "/").split("/"):
+            return False
+        return candidate.path.startswith(f"{base.path.rstrip('/')}/relay/media/")
+
+    def _warn_foreign_rehost(self, url: str) -> None:
+        """Say once per origin when a re-host-shaped URL gets no bearer.
+
+        The connector mints re-hosts from its ``PUBLIC_BASE_URL``, which a deployment can
+        set apart from the ``GATEWAY_RELAY_URL`` this client is built from; those downloads
+        then 401 and the attachment is lost, so name both origins instead of failing quietly.
+        """
+        from hermes_cli.urllib_security import url_origin
+
+        try:
+            parts = urllib.parse.urlsplit(url)
+            origin = url_origin(url)
+            if origin == url_origin(self._base_url):
+                return
+        except ValueError:
+            return
+        if "/relay/media/" not in parts.path or origin in self._warned_foreign_rehosts:
+            return
+        self._warned_foreign_rehosts.add(origin)
+        logger.warning(
+            "relay media: %s://%s serves a /relay/media/ path but is not on the relay origin %s, "
+            "so it is fetched without the gateway bearer; if it is the connector, its "
+            "PUBLIC_BASE_URL must share GATEWAY_RELAY_URL's origin", parts.scheme, parts.netloc, self._base_url,
+        )
 
     async def upload(
         self, file_path: str, *, mime: Optional[str] = None, filename: Optional[str] = None
@@ -127,7 +185,7 @@ class RelayMediaClient:
             }
             req = urllib.request.Request(url, data=data, headers=headers, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=_REQUEST_TIMEOUT_S) as resp:
+                with open_credentialed_url(req, timeout=_REQUEST_TIMEOUT_S) as resp:
                     media_id = json.loads(resp.read().decode("utf-8")).get("id")
                     if media_id:
                         return f"{self._base_url}/relay/media/{media_id}", "", False
@@ -184,6 +242,8 @@ class RelayMediaClient:
         if not url:
             return None
         needs_auth = self.is_relay_media_url(url)
+        if not needs_auth:
+            self._warn_foreign_rehost(url)
         if needs_auth and not self.enabled:
             return None
         headers = {"User-Agent": _MEDIA_USER_AGENT}
@@ -191,13 +251,20 @@ class RelayMediaClient:
             headers["Authorization"] = f"Bearer {self._bearer()}"
 
         def _get() -> Optional[tuple[str, str]]:
-            req = urllib.request.Request(url, headers=headers)
             try:
-                with urllib.request.urlopen(req, timeout=_REQUEST_TIMEOUT_S) as resp:
-                    if int(resp.headers.get("Content-Length") or 0) > MEDIA_MAX_BYTES:
+                # Inside the try: a malformed URL (`https://[::1/…`) raises ValueError here.
+                req = urllib.request.Request(url, headers=headers)
+                with open_credentialed_url(req, timeout=_REQUEST_TIMEOUT_S) as resp:
+                    length = resp.headers.get("Content-Length")
+                    declared = int(length) if length else None
+                    if declared is not None and declared > MEDIA_MAX_BYTES:
                         logger.warning("relay media download too large: %s", url)
                         return None
                     data = resp.read(MEDIA_MAX_BYTES + 1)
+                    # A bounded read returns a short fixed-length body without raising.
+                    if declared is not None and len(data) != declared:
+                        logger.warning("relay media download incomplete: %s", url)
+                        return None
                     if not data or len(data) > MEDIA_MAX_BYTES:
                         return None
                     # Extension matters: vision/file tools sniff by extension.
@@ -215,7 +282,7 @@ class RelayMediaClient:
                     with os.fdopen(fd, "wb") as fh:
                         fh.write(data)
                     return tmp_path, name
-            except (urllib.error.URLError, ValueError, OSError) as exc:
+            except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as exc:
                 logger.warning("relay media download failed for %s: %s", url, exc)
                 return None
 

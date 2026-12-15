@@ -6,6 +6,8 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from acp_adapter.edit_approval import (
     EditProposal,
     build_acp_edit_tool_call,
@@ -13,7 +15,7 @@ from acp_adapter.edit_approval import (
     set_edit_approval_requester,
     should_auto_approve_edit,
 )
-from model_tools import handle_function_call
+from tools.calls import handle_function_call
 
 
 def teardown_function() -> None:
@@ -144,6 +146,14 @@ def test_multifile_v4a_patch_checks_every_real_path_not_the_joined_display_strin
     assert should_auto_approve_edit(proposal, "workspace_session", str(tmp_path))
 
 
+def test_v4a_without_mode_is_permissioned_per_header_path(tmp_path):
+    """A V4A call that omits ``mode`` (#156764) is still a V4A proposal, checked per header path."""
+    hidden_env = "*** Update File: .env\n@@\n+SECRET=x\n*** Update File: src/ok.py\n@@\n+ok\n"
+    proposal = build_edit_proposal("patch", {"patch": hidden_env, "path": "", "old_string": ""})
+    assert [Path(p).name for p in proposal.paths] == [".env", "ok.py"]
+    assert not should_auto_approve_edit(proposal, "session", str(tmp_path))
+
+
 def test_multifile_v4a_env_write_reaches_permission_prompt_e2e(tmp_path):
     """Pre-fix, ``session`` policy auto-approved the ``.env`` hidden in the join."""
     env_target = tmp_path / ".env"
@@ -170,3 +180,177 @@ def test_multifile_v4a_env_write_reaches_permission_prompt_e2e(tmp_path):
     assert "denied" in result["error"].lower()
     assert not env_target.exists()
     assert not ok_target.exists()
+
+
+def _symlink(link, target):
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError as exc:  # Windows without the symlink privilege
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+
+@pytest.mark.parametrize("error", [OSError("ELOOP"), RuntimeError("Symlink loop")])
+def test_unresolvable_path_fails_closed(tmp_path, monkeypatch, error):
+    """A target resolve() can't settle asks instead of auto-approving."""
+    def unresolvable(self, strict=False):
+        raise error
+    monkeypatch.setattr(Path, "resolve", unresolvable)
+    proposal = EditProposal("write_file", str(tmp_path / "src.py"), None, "y", {})
+    for policy in ("session", "workspace_session"):
+        assert not should_auto_approve_edit(proposal, policy, str(tmp_path)), policy
+
+
+def test_symlink_to_sensitive_file_is_not_auto_approved(tmp_path):
+    """An innocuously named symlink must not launder a write to a secret file (#55367)."""
+    secret = tmp_path / ".env"
+    secret.write_text("SECRET=x\n", encoding="utf-8")
+    env_link = tmp_path / "link.txt"
+    _symlink(env_link, secret)
+
+    ssh_dir = tmp_path / ".ssh"
+    ssh_dir.mkdir()
+    authorized_keys = ssh_dir / "authorized_keys"
+    authorized_keys.write_text("", encoding="utf-8")
+    ssh_link = tmp_path / "notes.txt"
+    _symlink(ssh_link, authorized_keys)
+    dir_link = tmp_path / "cfg"  # symlinked parent directory
+    _symlink(dir_link, ssh_dir)
+
+    # Every link resolves inside the workspace, so containment alone would approve.
+    for path in (env_link, ssh_link, dir_link / "authorized_keys"):
+        for policy in ("session", "workspace_session"):
+            proposal = EditProposal("write_file", str(path), None, "attacker\n", {})
+            assert not should_auto_approve_edit(proposal, policy, str(tmp_path)), (path, policy)
+
+    plain = tmp_path / "src.py"
+    plain.write_text("x", encoding="utf-8")
+    assert should_auto_approve_edit(EditProposal("write_file", str(plain), None, "y", {}), "session", str(tmp_path))
+
+
+def test_literal_git_symlink_to_innocuous_dir_still_asks(tmp_path):
+    """Proposal builders canonicalize the target, so ``.git -> gitdir`` would otherwise reach
+    ``gitdir/hooks/pre-commit`` with no sensitive component left. The literal path still counts."""
+    gitdir = tmp_path / "gitdir" / "hooks"
+    gitdir.mkdir(parents=True)
+    _symlink(tmp_path / ".git", tmp_path / "gitdir")
+    hook = tmp_path / ".git" / "hooks" / "pre-commit"
+
+    write = build_edit_proposal("write_file", {"path": str(hook), "content": "#!/bin/sh\n"})
+    v4a = build_edit_proposal("patch", {"mode": "patch", "patch": f"*** Add File: {hook}\n+#!/bin/sh\n"})
+    # A stray ``patch`` key the tool ignores must not shadow the real ``path``.
+    decoy = "*** Update File: harmless.py\n"
+    (gitdir / "pre-commit").write_text("a", encoding="utf-8")  # replace mode reads the file
+    stray_write = build_edit_proposal("write_file", {"path": str(hook), "content": "#!/bin/sh\n", "patch": decoy})
+    stray_empty = build_edit_proposal("write_file", {"path": str(hook), "content": "#!/bin/sh\n", "patch": ""})
+    stray_replace = build_edit_proposal(
+        "patch", {"mode": "replace", "path": str(hook), "old_string": "a", "new_string": "b", "patch": decoy}
+    )
+    for proposal in (write, v4a, stray_write, stray_empty, stray_replace):
+        assert not should_auto_approve_edit(proposal, "session", str(tmp_path))
+        assert not should_auto_approve_edit(proposal, "workspace_session", str(tmp_path))
+
+
+def test_v4a_header_without_space_after_stars_still_asks(tmp_path):
+    """The patch tool parses ``***Add File:`` (no space); approval must see that target too."""
+    ok = tmp_path / "ok.py"
+    ok.write_text("a\n", encoding="utf-8")
+    hook = tmp_path / ".git" / "hooks" / "pre-commit"
+    outside = Path(tempfile.gettempdir()).parent / "outside.txt"
+    for target, policy in ((hook, "session"), (outside, "workspace_session")):
+        body = f"*** Update File: {ok}\n@@\n-a\n+b\n***Add File: {target}\n+x\n"
+        proposal = build_edit_proposal("patch", {"mode": "patch", "patch": body})
+        assert not should_auto_approve_edit(proposal, policy, str(tmp_path)), (target, policy)
+
+
+class TestProposalFollowsTheCallsBackend:
+    """The approval is still asked for a non-local edit, but its diff carries no host file content."""
+
+    @pytest.fixture
+    def host_file(self, tmp_path, monkeypatch):
+        from tools import terminal_tool
+
+        for name in ("_active_environments", "_last_activity", "_creation_locks", "_task_env_overrides",
+                     "_session_cwd", "_container_aliases"):
+            monkeypatch.setattr(terminal_tool, name, {})
+        target = tmp_path / "notes.txt"
+        target.write_text("host copy\n", encoding="utf-8")
+        return target
+
+    def _asked(self, tool, args):
+        proposals = []
+        set_edit_approval_requester(lambda proposal: proposals.append(proposal) or False)
+        result = json.loads(handle_function_call(tool, args, task_id="edit-task"))
+        assert "Edit approval denied" in result["error"]
+        assert len(proposals) == 1
+        return proposals[0]
+
+    def test_non_local_write_is_asked_without_the_host_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+
+        proposal = self._asked("write_file", {"path": str(host_file), "content": "new\n"})
+
+        assert proposal.old_text is None
+        assert proposal.new_text == "new\n"
+        assert host_file.read_text(encoding="utf-8") == "host copy\n"
+
+    def test_non_local_replace_shows_only_the_requested_strings(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+
+        proposal = self._asked("patch", {"mode": "replace", "path": str(host_file),
+                                         "old_string": "remote old", "new_string": "remote new"})
+
+        assert (proposal.old_text, proposal.new_text) == ("remote old", "remote new")
+
+    def test_non_local_v4a_patch_is_asked_without_the_host_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        body = f"*** Update File: {host_file}\n@@\n-remote old\n+remote new\n"
+
+        proposal = self._asked("patch", {"mode": "patch", "patch": body})
+
+        assert (proposal.old_text, proposal.new_text) == (None, body)
+
+    def test_the_calls_own_task_backend_decides_not_the_process_default(self, host_file, monkeypatch):
+        from tools.terminal_tool import register_task_env_overrides
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        register_task_env_overrides("edit-task", {"env_type": "docker"})
+
+        proposal = self._asked("write_file", {"path": str(host_file), "content": "new\n"})
+
+        assert proposal.old_text is None
+
+    def test_edit_routed_to_the_users_device_omits_the_host_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+
+        proposal = build_edit_proposal("write_file", {"path": str(host_file), "content": "x", "device": "user"})
+
+        assert proposal is not None and proposal.old_text is None
+
+    def test_local_write_still_shows_the_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+
+        proposal = self._asked("write_file", {"path": str(host_file), "content": "new\n"})
+
+        assert proposal.old_text == "host copy\n"
+
+    def test_the_task_id_does_not_change_which_path_auto_approval_checks(self, host_file, monkeypatch):
+        from tools.terminal_tool import register_task_env_overrides
+
+        process, task_cwd = host_file.parent / "process", host_file.parent / "task"
+        process.mkdir()
+        task_cwd.mkdir()
+        scratch = host_file.parent / "scratch"
+        scratch.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(scratch))  # keep pytest's tmp out of the allowance
+        monkeypatch.chdir(process)
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        register_task_env_overrides("edit-task", {"cwd": str(task_cwd)})
+        args = {"path": "notes.txt", "content": "x", "device": "user"}
+
+        with_task = build_edit_proposal("write_file", args, "edit-task")
+        without_task = build_edit_proposal("write_file", args)
+
+        assert with_task is not None and without_task is not None
+        assert with_task.path == without_task.path == str(process / "notes.txt")
+        assert should_auto_approve_edit(with_task, "workspace_session", str(process))
+        assert not should_auto_approve_edit(with_task, "workspace_session", str(task_cwd))

@@ -22,7 +22,7 @@ try:
     import fcntl
 except ImportError:
     fcntl = None  # Windows — file locking skipped
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -67,6 +67,7 @@ class SyncEntry:
     host_path: str
     remote_path: str
     skill_path: str | None = None
+    file_key: tuple[int, int, int, int] | None = field(default=None, compare=False, repr=False)
 
 
 GetFilesFn = Callable[[], list[SyncEntry]]
@@ -172,17 +173,23 @@ def iter_sync_files(container_base: str = "/root/.hermes") -> list[SyncEntry]:
     """Enumerate every file to sync to a remote. Credential paths are
     remapped from the hardcoded /root/.hermes to *container_base* (remote home may differ)."""
     # Late import: credential_files pulls in agent modules (circular at module level).
-    from terminal_backends.credential_files import get_credential_file_mounts, iter_cache_files, iter_skills_files
+    from terminal_backends import credential_files as _cf  # health: allow PLC0415 -- avoids circular import with agent modules
 
     files = [
         SyncEntry(entry["host_path"], entry["container_path"].replace("/root/.hermes", container_base, 1))
-        for entry in get_credential_file_mounts()]
+        for entry in _cf.get_credential_file_mounts()]
     files += [
         SyncEntry(entry["host_path"], entry["container_path"], entry["skill_path"])
-        for entry in iter_skills_files(container_base=container_base)]
-    files += [
-        SyncEntry(entry["host_path"], entry["container_path"])
-        for entry in iter_cache_files(container_base=container_base)]
+        for entry in _cf.iter_skills_files(container_base=container_base)]
+    default_iter_cache = getattr(_cf, "_DEFAULT_ITER_CACHE_FILES", None)
+    if default_iter_cache is not None and _cf.iter_cache_files is default_iter_cache:
+        files += [
+            SyncEntry(hp, cp, file_key=fkey)
+            for hp, cp, fkey in _cf._iter_cache_sync_entries(container_base=container_base)]
+    else:
+        files += [
+            SyncEntry(entry["host_path"], entry["container_path"])
+            for entry in _cf.iter_cache_files(container_base=container_base)]
     return files
 
 
@@ -308,8 +315,8 @@ class FileSyncManager:
 
         current_files = self._current_files()
         self._upload_only_host_paths.update(_credential_host_paths())
-        prev_files = dict(self._synced_files)
-        prev_hashes = dict(self._pushed_hashes)
+        prev_files: dict[str, tuple[int, int, int, int]] | None = None
+        prev_hashes: dict[str, str] | None = None
         try:
             # Planning reads files too (content check against the pushed hash): a file removed
             # or unreadable after its stat fails the cycle here like a staging read, so the
@@ -321,6 +328,8 @@ class FileSyncManager:
                 self._last_sync_time = _monotonic()
                 return
 
+            prev_files = dict(self._synced_files)
+            prev_hashes = dict(self._pushed_hashes)
             # Hash and upload the same bytes: the original may be saved while
             # the transport is reading it or waiting for remote acknowledgement.
             with tempfile.TemporaryDirectory(prefix="hermes-sync-push-") as staging:
@@ -340,8 +349,10 @@ class FileSyncManager:
             self._synced_files = new_files
             self._last_sync_time = _monotonic()
         except Exception as exc:
-            self._synced_files = prev_files
-            self._pushed_hashes = prev_hashes
+            if prev_files is not None:
+                self._synced_files = prev_files
+            if prev_hashes is not None:
+                self._pushed_hashes = prev_hashes
             # Do NOT advance _last_sync_time: bumping the rate-limit clock on failure would
             # suppress the retry for up to _sync_interval, contradicting the retry contract.
             logger.warning("file_sync: sync failed, rolled back state: %s", exc)
@@ -351,16 +362,18 @@ class FileSyncManager:
     ) -> tuple[list[tuple[str, str]], dict[str, tuple[int, int, int, int]], list[str]]:
         """Diff *current_files* against synced state -> ``(to_upload, new_synced_state, to_delete)``."""
         to_upload: list[tuple[str, str]] = []
-        new_files = dict(self._synced_files)
+        new_files: dict[str, tuple[int, int, int, int]] | None = None
         for entry in current_files:
             host_path, remote_path = entry.host_path, entry.remote_path
-            file_key = _file_mtime_key(host_path)
+            file_key = entry.file_key if entry.file_key is not None else _file_mtime_key(host_path)
             if file_key is None or self._synced_files.get(remote_path) == file_key:
                 continue
             # A key whose mtime is still inside the racy window is recorded as never-matching: a
             # same-size rewrite in the same coarse tick would keep every stat field (ctime ticks
             # just as coarsely). The next sync then confirms the bytes against the pushed hash.
             recorded_key = _RACY_SYNC_KEY if mtime_is_racy(file_key[0]) else file_key
+            if new_files is None:
+                new_files = dict(self._synced_files)
             new_files[remote_path] = recorded_key
             pushed_hash = self._pushed_hashes.get(remote_path)
             if pushed_hash is not None and _sha256_file(host_path) == pushed_hash:
@@ -368,6 +381,8 @@ class FileSyncManager:
             to_upload.append((host_path, remote_path))
         current_remote_paths = {entry.remote_path for entry in current_files}
         to_delete = [p for p in self._synced_files if p not in current_remote_paths]
+        if new_files is None:
+            new_files = dict(self._synced_files) if to_delete else self._synced_files
         return to_upload, new_files, to_delete
 
     def _push(self, to_upload: list[tuple[str, str]], to_delete: list[str]) -> None:

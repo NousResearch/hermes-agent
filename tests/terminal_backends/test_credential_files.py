@@ -622,6 +622,124 @@ class TestIterCacheFiles:
 
         assert iter_cache_files() == []
 
+    def test_pruned_and_spillover_age_bounded(self, tmp_path, monkeypatch):
+        """Session-retained archive dirs (cache/pruned, cache/spillover) sync only recent files."""
+        hermes_home = tmp_path / ".hermes"
+        old = time.time() - 25 * 3600
+        for subdir, fresh_name, stale_name in (
+            ("pruned", "fresh_pruned.txt", "stale_pruned.txt"),
+            ("spillover", "fresh_spill.txt", "stale_spill.txt"),
+        ):
+            d = hermes_home / "cache" / subdir
+            d.mkdir(parents=True)
+            (d / fresh_name).write_text("fresh")
+            stale = d / stale_name
+            stale.write_text("stale")
+            os.utime(stale, (old, old))
+        # Non-archive media caches keep older files until the housekeeping sweep removes them.
+        doc_dir = hermes_home / "cache" / "documents"
+        doc_dir.mkdir(parents=True)
+        old_doc = doc_dir / "old_doc.pdf"
+        old_doc.write_bytes(b"%PDF-1.4")
+        os.utime(old_doc, (old, old))
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        names = {Path(e["container_path"]).name for e in iter_cache_files()}
+        assert {"fresh_pruned.txt", "fresh_spill.txt", "old_doc.pdf"} <= names
+        assert "stale_pruned.txt" not in names
+        assert "stale_spill.txt" not in names
+
+    def test_unchanged_age_bounded_dir_reuses_snapshot_without_scandir(self, tmp_path, monkeypatch):
+        """Unchanged age-bounded cache dirs are served from snapshot without re-walking."""
+        import terminal_backends.credential_files as cred_mod
+
+        hermes_home = tmp_path / ".hermes"
+        pruned_dir = hermes_home / "cache" / "pruned"
+        pruned_dir.mkdir(parents=True)
+        base_now = time.time()
+        fresh = pruned_dir / "fresh.txt"
+        fresh.write_text("fresh")
+        os.utime(fresh, (base_now - 60, base_now - 60))
+        stale = pruned_dir / "stale.txt"
+        stale.write_text("stale")
+        os.utime(stale, (base_now - 25 * 3600, base_now - 25 * 3600))
+        # Backdate the directory mtime outside the racy window so the snapshot is cacheable.
+        os.utime(pruned_dir, (base_now - 10, base_now - 10))
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        clock = {"t": base_now}
+        monkeypatch.setattr(cred_mod.time, "time", lambda: clock["t"])
+
+        first = {Path(e["container_path"]).name for e in iter_cache_files()}
+        assert first == {"fresh.txt"}
+
+        scanned: list[str] = []
+        real_scandir = os.scandir
+
+        def counting_scandir(path="."):
+            scanned.append(os.fspath(path))
+            return real_scandir(path)
+
+        monkeypatch.setattr(cred_mod.os, "scandir", counting_scandir)
+        second = {Path(e["container_path"]).name for e in iter_cache_files()}
+        assert second == {"fresh.txt"}
+        assert str(pruned_dir) not in scanned
+
+        # Advancing time past the 24h cutoff drops the aged-out file without re-walking.
+        clock["t"] = base_now + 25 * 3600
+        third = iter_cache_files()
+        assert third == []
+        assert str(pruned_dir) not in scanned
+
+        # Rewinding the clock before the cached cutoff invalidates the snapshot and rescans.
+        clock["t"] = base_now - 2 * 3600
+        fourth = {Path(e["container_path"]).name for e in iter_cache_files()}
+        assert fourth == {"fresh.txt", "stale.txt"}
+        assert str(pruned_dir) in scanned
+        clock["t"] = base_now
+
+        # Adding a file changes the directory signature and invalidates the snapshot.
+        scanned.clear()
+        newer = pruned_dir / "newer.txt"
+        newer.write_text("newer")
+        fifth = {Path(e["container_path"]).name for e in iter_cache_files()}
+        assert fifth == {"fresh.txt", "newer.txt"}
+        assert str(pruned_dir) in scanned
+
+    def test_racy_mtime_dir_is_not_cached(self, tmp_path, monkeypatch):
+        """A directory whose mtime is still in the racy window is not cached."""
+        import terminal_backends.credential_files as cred_mod
+
+        hermes_home = tmp_path / ".hermes"
+        pruned_dir = hermes_home / "cache" / "pruned"
+        pruned_dir.mkdir(parents=True)
+        (pruned_dir / "a.txt").write_text("a")
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        assert {Path(e["container_path"]).name for e in iter_cache_files()} == {"a.txt"}
+        assert (str(pruned_dir), "/root/.hermes/cache/pruned") not in cred_mod._cache_dir_snapshots
+
+    def test_same_subpath_cache_dir_skips_legacy_probe(self, tmp_path, monkeypatch):
+        """Entries without a distinct legacy dir name must not call get_hermes_dir()."""
+        import terminal_backends.credential_files as cred_mod
+
+        hermes_home = tmp_path / ".hermes"
+        (hermes_home / "cache" / "pruned").mkdir(parents=True)
+        (hermes_home / "cache" / "pruned" / "x.txt").write_text("x")
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        probed: list[tuple[str, str]] = []
+        real_get_hermes_dir = cred_mod.get_hermes_dir
+
+        def tracking_get_hermes_dir(new_subpath, old_name, **kwargs):
+            probed.append((new_subpath, old_name))
+            return real_get_hermes_dir(new_subpath, old_name, **kwargs)
+
+        monkeypatch.setattr(cred_mod, "get_hermes_dir", tracking_get_hermes_dir)
+        entries = iter_cache_files()
+        assert len(entries) == 1
+        assert all(new != old for new, old in probed), probed
+
 
 class TestMasterCredentialStoresAreNeverMountable:
     """Containment is not enough — HERMES_HOME *is* where the keys live.

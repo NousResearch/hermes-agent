@@ -466,3 +466,39 @@ class TestBulkUpload:
         mgr.sync(force=True)
         bulk_upload.assert_called_once()
         assert len(bulk_upload.call_args[0][0]) == 3
+
+
+class TestPrefetchedFileKey:
+    def test_plan_sync_uses_prefetched_file_key_without_restatting(self, tmp_path, monkeypatch):
+        """Entries carrying a pre-fetched file_key skip a redundant _file_mtime_key stat."""
+        import terminal_backends.file_sync as fs_mod
+
+        hermes_home = tmp_path / ".hermes"
+        doc_dir = hermes_home / "cache" / "documents"
+        doc_dir.mkdir(parents=True)
+        doc = doc_dir / "note.txt"
+        doc.write_text("hello", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        entries = iter_sync_files("/root/.hermes")
+        assert len(entries) == 1
+        assert entries[0] == SyncEntry(str(doc), "/root/.hermes/cache/documents/note.txt")
+        assert entries[0].file_key is not None
+
+        stat_calls: list[str] = []
+        real_mtime_key = fs_mod._file_mtime_key
+
+        def counting_mtime_key(path: str):
+            stat_calls.append(path)
+            return real_mtime_key(path)
+
+        monkeypatch.setattr(fs_mod, "_file_mtime_key", counting_mtime_key)
+        upload = MagicMock()
+        mgr = FileSyncManager(
+            get_files_fn=lambda: iter_sync_files("/root/.hermes"),
+            upload_fn=upload,
+            delete_fn=MagicMock(),
+        )
+        mgr.sync(force=True)
+        assert upload.call_count == 1
+        assert stat_calls == []

@@ -391,3 +391,31 @@ Closing text.
                    'Final qualification.', 'Appendix', 'Closing text.'):
         assert marker in rest, (marker, rendered)
         rest = rest.split(marker, 1)[1]
+
+
+@pytest.mark.parametrize('fmt', ['docx', 'pdf'])
+def test_table_ends_before_heading_with_pipe(tmp_path, fmt):
+    if fmt == 'pdf' and not shutil.which('soffice'):
+        pytest.skip('LibreOffice not installed')
+    text = '| Phase | Time |\n| --- | --- |\nPilot | 2d\n## Pilot | production\nNext step.\n'
+    code, result = run(tmp_path, text, '--formats', fmt)
+    assert code == 0, result
+    path = result['outputs'][fmt]['path']
+    if fmt == 'docx':
+        from docx import Document
+        doc = Document(path)
+        assert len(doc.tables[0].rows) == 2
+        assert [(p.style.name, p.text) for p in doc.paragraphs if p.style.name.startswith('Heading')] == [
+            ('Heading 2', 'Pilot | production')]
+    else:
+        from pypdf import PdfReader
+        rendered = ' '.join(p.extract_text() for p in PdfReader(path).pages)
+        assert 'Pilot | production' in rendered and '## Pilot' not in rendered
+
+
+def test_table_does_not_swallow_piped_list_quote_or_fenced_example():
+    from report_md import parse_report
+    for following in ('- X | Y', '1. X | Y', '> X | Y', '```sh | example\na | b\n```'):
+        report = parse_report('X | Y\n---|---\n-5 | 6\n' + following)
+        assert len(report.blocks[0].rows) == 2, following
+        assert len(report.blocks) == 2, following

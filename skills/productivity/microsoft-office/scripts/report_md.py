@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field, replace
 
-_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 _BULLET = re.compile(r"^\s*[-*+]\s+(.*)$")
 _NUMBERED = re.compile(r"^\s*\d+[.)]\s+(.*)$")
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
@@ -159,7 +159,13 @@ def _take_table(lines, i, blocks):
     rows = [_split_row(lines[i])]
     i += 2  # header + rule
     while i < len(lines) and "|" in lines[i]:
-        rows.append(_split_row(lines[i]))
+        # A pipe is ordinary text inside a new Markdown block; neither leading
+        # nor trailing pipes are required for a genuine table row.
+        line = lines[i]
+        if line.lstrip().startswith(">") or any(pattern.match(line) for pattern in (
+                _HEADING, _BULLET, _NUMBERED, _FENCE, _SOURCE_LINE)):
+            break
+        rows.append(_split_row(line))
         i += 1
     blocks.append(Block("table", rows=rows))
     return i

@@ -37,7 +37,10 @@ function renderSection() {
 
 describe('ReviewPrAutomation merge when ready', () => {
   beforeEach(() => {
-    $reviewShipInfo.set({ ghReady: true, pr: { number: 42, state: 'OPEN', url: 'https://github.com/acme/widgets/pull/42' } })
+    $reviewShipInfo.set({
+      ghReady: true,
+      pr: { number: 42, state: 'OPEN', url: 'https://github.com/acme/widgets/pull/42' }
+    })
   })
 
   afterEach(() => {

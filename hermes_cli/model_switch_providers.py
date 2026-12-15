@@ -1515,6 +1515,25 @@ def user_alias_table(cfg: Any, reserved: Any = ()) -> dict[str, tuple[str, Any]]
     return table
 
 
+def named_alias_needs_custom_route(target: str, base_url: str, credential: dict[str, str]) -> bool:
+    """Keep a matching named route: bare ``custom`` may itself name an unrelated entry."""
+    from hermes_cli.config import read_user_config_raw
+    from hermes_cli.profile_model_seed import _routing_view
+    from hermes_cli.route_identity import normalize_route_base_url
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+
+    # Expand routing fields only: compare the runtime's normalized endpoint and stripped
+    # references, not today's credential values, which can rotate independently.
+    view = _routing_view(read_user_config_raw())
+    entry = _get_named_custom_provider(target, config=view, resolve_credentials=False)
+    if not entry:
+        return False
+    url = normalize_route_base_url(entry["base_url"])
+    # A key_cmd outranks key_env at launch, so the alias's reference never matches it.
+    fields = {k: entry[k] for k in ("api_key", "key_env", "key_cmd") if entry.get(k)}
+    return url != normalize_route_base_url(base_url) or fields != credential
+
+
 def alias_route_provider(target: str, user_providers: Any) -> str:
     """The provider a URL-bearing alias pick that brings its OWN key persists under.
 

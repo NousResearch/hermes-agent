@@ -211,6 +211,14 @@ class FsWriteText(BaseModel):
     session_id: Optional[str] = None
 
 
+class ReportExportBody(BaseModel):
+    """A previewed Markdown report to export: *content* is the exact text the user approved."""
+    path: str
+    content: str
+    formats: list[str] = ["md", "docx", "pdf"]
+    session_id: Optional[str] = None
+
+
 class FsRename(BaseModel):
     path: str
     name: str

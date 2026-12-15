@@ -809,7 +809,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               </span>
             )}
             {!isFileEdit && !isPending && view.durationLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">{view.durationLabel}</span>}
-            <UserDeviceBadge args={stablePart.args} />
+            <UserDeviceBadge args={stablePart.args} innerToolName={innerToolName} toolName={toolName} />
           </span>
         </DisclosureRow>
       </div>
@@ -1314,7 +1314,7 @@ function useToolRun(startIndex: number, endIndex: number): ToolRunState {
             undefined
           ),
           summary: summarizeToolRun(tools, live),
-          userDevice: tools.some(tool => ranOnUserDevice(tool.args))
+          userDevice: tools.some(ranOnUserDevice)
         }
       }
     }

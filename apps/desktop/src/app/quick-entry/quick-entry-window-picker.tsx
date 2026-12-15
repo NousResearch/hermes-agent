@@ -48,6 +48,8 @@ export function QuickEntryWindowPicker({
   const [choices, setChoices] = useState<QuickEntryWindowChoice[] | null>(null)
   const [error, setError] = useState<null | string>(null)
   const [query, setQuery] = useState('')
+  const cancelled = useRef(false)
+  const [revision, refresh] = useState(0)
   const [busy, setBusy] = useState(false)
   const matches = useMemo(() => filterWindowChoices(choices ?? [], query), [choices, query])
 
@@ -59,7 +61,13 @@ export function QuickEntryWindowPicker({
       .then(result => {
         if (live) {
           setChoices(result.ok ? result.windows : [])
-          setError(result.ok ? null : `${copy.windowListFailed} ${result.reason}`)
+          setError(
+            result.ok
+              ? null
+              : result.reason === 'screen-permission'
+                ? copy.windowPermission
+                : `${copy.windowListFailed} ${result.reason}`
+          )
         }
       })
       .catch(() => live && setError(copy.windowListFailed))
@@ -67,7 +75,7 @@ export function QuickEntryWindowPicker({
     return () => {
       live = false
     }
-  }, [copy.windowListFailed])
+  }, [copy.windowListFailed, copy.windowPermission, revision])
 
   const pick = async (choice: QuickEntryWindowChoice) => {
     if (busy) {
@@ -80,9 +88,20 @@ export function QuickEntryWindowPicker({
       const result = await window.hermesDesktop?.quickEntry?.captureWindow(choice.id)
 
       if (result?.ok) {
+        if (cancelled.current || !searchRef.current) {
+          void window.hermesDesktop?.quickEntry?.releaseWindow(result.attachmentId)
+
+          return
+        }
+
         onPicked({ id: result.attachmentId, label: result.label, preview: result.preview })
 
         return
+      }
+
+      if (result?.reason === 'expired') {
+        setChoices(null)
+        refresh(value => value + 1)
       }
 
       setError(copy[CAPTURE_FAILURE_COPY[result?.reason ?? 'unavailable']])
@@ -102,6 +121,7 @@ export function QuickEntryWindowPicker({
           if (event.key === 'Escape') {
             event.preventDefault()
             event.stopPropagation()
+            cancelled.current = true
             onCancel()
           } else if (event.key === 'Enter' && matches[0]) {
             event.preventDefault()
@@ -133,6 +153,7 @@ export function QuickEntryWindowPicker({
               border: 'none',
               color: 'var(--foreground, #eee)',
               cursor: 'pointer',
+              flexShrink: 0,
               fontSize: 12,
               overflow: 'hidden',
               padding: '3px 2px',

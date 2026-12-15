@@ -8,7 +8,7 @@
 // The Quick Entry window picker captures by exact id and must never fall back
 // to a similarly titled window, so it needs the managed window's own id.
 // This provider reads `_NET_CLIENT_LIST_STACKING` and keeps those ids; the
-// picking logic stays in window-below.ts and quick-entry-window-picker.ts.
+// picking logic stays in quick-entry-window-picker.ts.
 
 import { execFile } from 'node:child_process'
 
@@ -95,8 +95,8 @@ export function parseX11Window(id: number, propsStdout: string, geometryStdout: 
 
 /**
  * Every managed window front-to-back with its own X id, or null when this is
- * not an X11 session (or xprop is missing): the caller then falls back to
- * get-windows, which also needs xprop and reports why it could not run.
+ * not an X11 session or no managed X windows can be enumerated. Never
+ * substitute compositor addresses or client leader ids for capture.
  */
 export async function readX11Windows(
   env: NodeJS.ProcessEnv = process.env,

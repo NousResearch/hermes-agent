@@ -7,6 +7,7 @@ import type { IpcMainInvokeEvent, WebContents } from 'electron'
 import { createScreenshotCapture } from './command-screenshot-capture'
 import { createQuickEntryWindowPicker } from './quick-entry-window-picker'
 import { enumerateWindowsFrontToBack } from './window-below'
+import { readX11Windows } from './x11-windows'
 
 // macOS shows other apps' titles and pixels only with Screen Recording; never
 // prompt for it here. Elsewhere titles and window capture need no grant.
@@ -18,8 +19,22 @@ export function installQuickEntryWindowPicker(
   writeImage: (png: Buffer) => Promise<string>
 ) {
   const picker = createQuickEntryWindowPicker({
-    capture: createScreenshotCapture({ getSources: options => desktopCapturer.getSources(options), hasScreenPermission }),
-    enumerate: () => enumerateWindowsFrontToBack(process.pid, hasScreenPermission()),
+    capture: createScreenshotCapture({
+      getSources: options => desktopCapturer.getSources(options),
+      hasScreenPermission
+    }),
+    enumerate: async () => {
+      if (!hasScreenPermission()) {
+        return { reason: 'screen-permission' }
+      }
+
+      // desktopCapturer matches X ids, not Hyprland compositor addresses.
+      if (process.platform === 'linux') {
+        return (await readX11Windows()) ?? []
+      }
+
+      return enumerateWindowsFrontToBack(process.pid, true)
+    },
     preview: png => nativeImage.createFromBuffer(Buffer.from(png)).resize({ height: 96 }).toDataURL(),
     save: png => writeImage(Buffer.from(png)).catch(() => ''),
     selfPid: process.pid

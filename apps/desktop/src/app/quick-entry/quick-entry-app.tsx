@@ -269,7 +269,11 @@ export function QuickEntryApp() {
               <img
                 alt=""
                 src={state.window.preview}
-                style={{ border: '1px solid var(--ui-stroke-secondary, rgba(127,127,127,0.35))', borderRadius: 4, height: 24 }}
+                style={{
+                  border: '1px solid var(--ui-stroke-secondary, rgba(127,127,127,0.35))',
+                  borderRadius: 4,
+                  height: 24
+                }}
               />
               <span
                 style={{
@@ -305,7 +309,9 @@ export function QuickEntryApp() {
         {state.error ? (
           <div role="alert" style={{ color: 'var(--destructive, #ef4444)', fontSize: 11 }}>
             {state.error}
-            {state.windowSpent ? <div data-slot="quick-entry-window-spent">{copy.windowReattach}</div> : null}
+            {state.windowSpent && state.unknownSubmitId === null ? (
+              <div data-slot="quick-entry-window-spent">{copy.windowReattach}</div>
+            ) : null}
           </div>
         ) : null}
       </div>

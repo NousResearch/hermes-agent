@@ -846,7 +846,8 @@ def _migrate_from_source_locked(
             )
         )
 
-    pruned_keys = _prune_stale_update_installs(home, inspection.stale_install_keys, warnings)
+    # A retained checkout still resolves its update channel from this record.
+    pruned_keys = _prune_stale_update_installs(home, inspection.stale_install_keys, warnings) if deleted_checkout else []
 
     return MigrationResult(
         ok=True,

@@ -72,6 +72,21 @@ timeouts are explicitly rejected until Hermes can
 support them without weakening isolation. Use `allowed_toolsets` to narrow a
 child; Hermes's existing unsafe-tool block remains enforced.
 
+`allowed_toolsets` is checked against the parent session before any child is
+built, so a refused request makes no model call:
+
+- An unknown name is refused with the closest real one
+  (`Unknown toolsets: fiel (did you mean 'file'?)`).
+- A parent running on a composite toolset (`hermes-cli`, `debugging`) holds
+  its parts, so asking for `file` under it is allowed.
+- A list whose own toolsets give the child none of the parent's tools (the
+  session disables or lacks every tool in them) is refused. Without this the
+  child would run on the parent's MCP toolsets alone.
+
+The parent's MCP toolsets are still added to a narrowed child unless
+`delegation.inherit_mcp_toolsets` is `false`; set it to `false` when a
+subagent must get exactly the toolsets you list.
+
 ## Routing
 
 Children follow the `delegation` config (`provider`, `model`, `base_url`,

@@ -7,7 +7,7 @@ the same spec through ``capabilities()`` to advertise and refuse params, and thi
 the strict payload the endpoint (and the Nous gateway's per-endpoint schema) accepts.
 
 Media URLs on the managed route must be the caller's own: a local file or ``data:`` URL is
-uploaded first (``tools.fal_media_inputs.prepare_media_batch``: all of a job's media validated before any upload, speech before face), and a clip from an earlier
+uploaded first (``agent.video_gen_provider.prepare_media_batch``: all of a job's media validated before any upload, speech before face), and a clip from an earlier
 managed generation is named by its ``source_request_id``. The gateway refuses anything else
 before billing (``FAL_VIDEO_SOURCE_NOT_OWNED``). The direct route takes any fetchable URL.
 """
@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Optional
 
-from tools.fal_media_inputs import prepare_media_batch
+from agent.video_gen_provider import prepare_media_batch
 
 logger = logging.getLogger(__name__)
 

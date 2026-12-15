@@ -13,9 +13,11 @@ from types import SimpleNamespace
 import pytest
 
 from agent.turn_tool_validation import validate_tool_calls
-from tests.agent.test_empty_tool_name_loop_dampening import (  # agent_env is a fixture
-    _batch_tc_resp, _text_resp, agent_env,
-)
+from tests.agent import test_empty_tool_name_loop_dampening as loop_harness
+
+# Real AIAgent against an in-process OpenAI-compatible endpoint, isolated HERMES_HOME.
+agent_env = loop_harness.agent_env
+_batch_tc_resp, _text_resp = loop_harness._batch_tc_resp, loop_harness._text_resp
 
 
 @pytest.fixture(autouse=True)

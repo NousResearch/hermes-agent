@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { en } from '@/i18n/en'
+import { setInterfaceMode } from '@/store/interface-mode'
 import {
   $sidebarOrdering,
+  $sidebarRowMeta,
   $sidebarShowArchived,
   $sidebarStatusFilter,
   setSidebarOrdering,
@@ -25,6 +27,7 @@ beforeEach(() => {
   $sessions.set([])
   resetSidebarMessagingStateForTests()
   resetPortalSidebarFilters()
+  $sidebarRowMeta.set(['preview', 'updated'])
 })
 
 afterEach(() => {
@@ -167,5 +170,27 @@ describe('PortalFilterMenu & PortalActiveFilterBar (HADESK-247)', () => {
     expect(screen.queryByRole('status')).toBeNull()
     resetPortalSidebarFilters()
     expect($sidebarOrdering.get()).toBe('manual')
+  })
+
+  it('offers the row readouts under Show and writes the shared rowMeta preference', async () => {
+    setInterfaceMode('advanced')
+    $sidebarRowMeta.set(['preview', 'updated'])
+    $sessions.set([makeSessionInfo({ actual_cost_usd: 0.25, id: 'paid' })])
+
+    render(
+      <RootTooltipProvider>
+        <PortalFilterMenu />
+      </RootTooltipProvider>
+    )
+
+    openMenu()
+    expect(screen.getByText(en.sidebar.filter.show)).toBeTruthy()
+
+    const cost = await screen.findByRole('menuitemcheckbox', { name: en.sidebar.filter.cost })
+    fireEvent.click(cost)
+    expect($sidebarRowMeta.get()).toContain('cost')
+
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: en.sidebar.filter.tokens }))
+    expect($sidebarRowMeta.get()).toContain('tokens')
   })
 })

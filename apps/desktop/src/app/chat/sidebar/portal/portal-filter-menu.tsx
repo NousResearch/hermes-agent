@@ -19,13 +19,18 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { type DesktopActionVia } from '@/store/desktop-metrics'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import {
+  $sidebarCardRows,
   $sidebarOrdering,
+  $sidebarRowMeta,
   $sidebarShowArchived,
   $sidebarStatusFilter,
   setSidebarOrdering,
   setSidebarShowArchived,
   type SidebarOrdering,
+  type SidebarRowMeta,
+  toggleSidebarRowMeta,
   toggleSidebarStatusFilter
 } from '@/store/layout'
 import type { SessionStatusBucket } from '@/store/session-dot-state'
@@ -87,7 +92,33 @@ export function PortalFilterMenu() {
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const hasCost = useStore($sessionsHaveCost)
+  const rowMeta = useStore($sidebarRowMeta)
+  const cardRows = useStore($sidebarCardRows)
+  const showsAdvancedChrome = useStore($showsAdvancedChrome)
   const customized = usePortalFilterCustomized()
+
+  // Same options and the same gates as the classic menu (`sidebar/filter-menu.tsx`): cost is offered
+  // once some session reports spend, preview only when rows render as cards, and the whole group is
+  // Advanced-mode chrome — Simple pins the readouts to `preview` + `updated`.
+  const rowMetaAll: FilterOption<SidebarRowMeta>[] = [
+    { icon: 'clock', id: 'updated', label: f.updated },
+    { icon: 'comment', id: 'preview', label: f.preview },
+    { icon: 'symbol-numeric', id: 'tokens', label: f.tokens },
+    { icon: 'credit-card', id: 'cost', label: f.cost },
+    { icon: 'account', id: 'profile', label: f.profile }
+  ]
+
+  const rowMetaOptions = rowMetaAll.filter(option => {
+    if (option.id === 'cost') {
+      return hasCost || rowMeta.includes('cost')
+    }
+
+    if (option.id === 'preview') {
+      return cardRows
+    }
+
+    return true
+  })
 
   const orderings: FilterOption<SidebarOrdering>[] = [
     { icon: 'clock', id: 'updated', label: f.updated },
@@ -158,6 +189,32 @@ export function PortalFilterMenu() {
         </DropdownMenuGroup>
 
         <DropdownMenuSeparator />
+
+        {/* The row readouts the classic sidebar offers under `filters → Show`. The redesign's rows
+            read the same `$sidebarRowMeta`, so this is the only door to them: without it a stored
+            `tokens`/`cost` preference renders nothing and cannot be switched on (issue #166861). */}
+        {showsAdvancedChrome ? (
+          <>
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{f.show}</DropdownMenuLabel>
+              {rowMetaOptions.map(option => (
+                <DropdownMenuCheckboxItem
+                  checked={rowMeta.includes(option.id)}
+                  key={option.id}
+                  onSelect={event => {
+                    keepOpen(event)
+                    toggleSidebarRowMeta(option.id)
+                  }}
+                >
+                  <OptionGlyph option={option} />
+                  {option.label}
+                </DropdownMenuCheckboxItem>
+              ))}
+            </DropdownMenuGroup>
+
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
 
         <DropdownMenuGroup>
           <DropdownMenuCheckboxItem

@@ -11,6 +11,7 @@ import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { setInterfaceMode } from '@/store/interface-mode'
+import { $sidebarRowMeta } from '@/store/layout'
 import { $liveWorkRoster } from '@/store/live-work-roster'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId, $sessions, sessionPinId } from '@/store/session'
@@ -1042,5 +1043,41 @@ describe('branched chat markers (HADESK-585)', () => {
     expect(
       screen.getByRole('button', { name: 'Make day 2 a beach day, branch of Plan a long weekend in Lisbon' })
     ).toBeTruthy()
+  })
+})
+
+describe('row readouts (issue #166861)', () => {
+  it('draws the tokens and spend the Show options ask for, in the classic readout order', () => {
+    setInterfaceMode('advanced')
+    $sidebarRowMeta.set(['preview', 'updated', 'tokens', 'cost'])
+
+    const { container } = mount([
+      makeCwdSession('/www/app', { actual_cost_usd: 12.5, input_tokens: 86_000, output_tokens: 400 })
+    ])
+
+    expect(container.querySelector('[data-slot="session-meta-figures"]')?.textContent).toBe('86.4k · $12.50')
+  })
+
+  it('says nothing for spend under a cent and for a chat with no tokens counted', () => {
+    setInterfaceMode('advanced')
+    $sidebarRowMeta.set(['preview', 'updated', 'tokens', 'cost'])
+
+    const { container } = mount([
+      makeCwdSession('/www/app', { actual_cost_usd: 0.004, input_tokens: 0, output_tokens: 0 })
+    ])
+
+    expect(container.querySelector('[data-slot="session-meta-figures"]')).toBeNull()
+  })
+
+  it('honours the stored preference: no readouts with cost switched off', () => {
+    setInterfaceMode('advanced')
+    $sidebarRowMeta.set(['preview', 'updated'])
+
+    const { container } = mount([
+      makeCwdSession('/www/app', { actual_cost_usd: 12.5, input_tokens: 86_000, output_tokens: 400 })
+    ])
+
+    expect(container.querySelector('[data-slot="session-meta-figures"]')).toBeNull()
+    expect(container.textContent).not.toContain('$12.50')
   })
 })

@@ -87,7 +87,7 @@ export function EvidenceReplayFrames({
                   .filter(index => index < total)
                   .map(index => (
                     <span
-                      className="absolute h-1 w-1 -translate-x-1/2 rounded-full bg-amber-500"
+                      className="absolute h-1 w-1 -translate-x-1/2 rounded-full bg-ds-warning"
                       data-evidence-omission-tick={index}
                       key={index}
                       style={{ left: `${(index / (total - 1)) * 100}%` }}
@@ -111,7 +111,7 @@ export function EvidenceReplayFrames({
             </button>
           </div>
           {ranges.length > 0 ? (
-            <span className="text-amber-600" data-evidence-omissions={formatOmissionRanges(ranges)}>
+            <span className="text-ds-warning" data-evidence-omissions={formatOmissionRanges(ranges)}>
               {copy.omittedSummary(formatOmissionRanges(ranges))} · {copy.omissionNote}
             </span>
           ) : null}
@@ -128,7 +128,7 @@ export function EvidenceReplayFrames({
                 className={cn(
                   'rounded-md border border-border px-1.5 py-0.5 text-left hover:bg-accent',
                   step.frame === shown && 'bg-accent',
-                  omitted.has(Math.min(step.frame, total - 1)) && 'border-amber-500'
+                  omitted.has(Math.min(step.frame, total - 1)) && 'border-ds-warning'
                 )}
                 disabled={total === 0}
                 onClick={() => setFrameIndex(Math.min(step.frame, total - 1))}
@@ -254,7 +254,7 @@ export function EvidenceDriftWarning({ copy, drift }: { copy: EvidenceReplayCopy
 
   return (
     <div
-      className="rounded-md border border-amber-500 bg-amber-500/10 px-2 py-1 text-amber-700 dark:text-amber-400"
+      className="rounded-md border border-ds-warning bg-ds-warning/10 px-2 py-1 text-ds-warning"
       data-evidence-drift={drift.kind}
       role="alert"
     >

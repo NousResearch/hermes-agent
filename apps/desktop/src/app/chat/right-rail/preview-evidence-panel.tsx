@@ -168,7 +168,7 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
           onClick={() => void start()}
           type="button"
         >
-          <span aria-hidden className="size-2 rounded-full bg-red-500" />
+          <span aria-hidden className="size-2 rounded-full bg-ds-danger" />
           {copy.start}
         </button>
       </div>
@@ -180,7 +180,7 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
 
     return (
       <div
-        className="absolute inset-x-0 top-0 z-20 flex flex-col gap-1 border-b-2 border-red-500 bg-background px-3 py-1.5 text-xs shadow-md"
+        className="absolute inset-x-0 top-0 z-20 flex flex-col gap-1 border-b-2 border-ds-danger bg-background px-3 py-1.5 text-xs shadow-md"
         data-evidence-frames={snap.frames.length}
         data-evidence-status={snap.status}
         data-slot="preview-evidence"
@@ -191,7 +191,7 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
             aria-hidden
             className={cn(
               'size-2.5 shrink-0 rounded-full',
-              snap.status === 'paused' ? 'bg-amber-500' : 'animate-pulse bg-red-500'
+              snap.status === 'paused' ? 'bg-ds-warning' : 'animate-pulse bg-ds-danger'
             )}
           />
           <span className="min-w-0 flex-1 font-semibold" data-evidence-indicator>
@@ -206,7 +206,7 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
             {copy.stop}
           </button>
           <button
-            className="shrink-0 rounded-md px-1.5 py-0.5 text-red-500 hover:bg-accent"
+            className="shrink-0 rounded-md px-1.5 py-0.5 text-ds-danger hover:bg-accent"
             data-evidence-action="cancel"
             onClick={discard}
             type="button"
@@ -255,7 +255,7 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
           {snap.revision ? copy.revision(snap.revision) : copy.revisionUnknown}
         </span>
         <span className="opacity-70">{snap.endReason ? copy.ended(snap.endReason) : null}</span>
-        {snap.heldBack > 0 ? <span className="text-amber-600">{copy.heldBack(snap.heldBack)}</span> : null}
+        {snap.heldBack > 0 ? <span className="text-ds-warning">{copy.heldBack(snap.heldBack)}</span> : null}
         <span className="opacity-60">{copy.localOnly}</span>
         <span className="ml-auto flex gap-1">
           <button
@@ -267,7 +267,7 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
             {copy.recordAgain}
           </button>
           <button
-            className="rounded-md px-2 py-0.5 text-red-500 hover:bg-accent"
+            className="rounded-md px-2 py-0.5 text-ds-danger hover:bg-accent"
             data-evidence-action="discard"
             onClick={discard}
             type="button"

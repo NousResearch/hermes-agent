@@ -1,7 +1,9 @@
 """Explicit same-task continuation through HTTP and stale delivery callbacks."""
 import asyncio
 import json
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +15,232 @@ from tests.waiting import async_wait_until
 adapter = lifecycle.adapter
 params = lifecycle.params
 request = lifecycle.request
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
+def test_delayed_clarification_recorder_preserves_full_history(adapter, monkeypatch, forwarded):
+    entered, release = threading.Event(), threading.Event()
+    persist = protocol.persist_message
+    at_dispatch = []
+
+    def delayed(context_id, role, text, *args, **kwargs):
+        if text == "Which colour?":
+            entered.set()
+            assert release.wait(5)
+        return persist(context_id, role, text, *args, **kwargs)
+
+    monkeypatch.setattr(protocol, "persist_message", delayed)
+
+    def history(context_id):
+        return [(row["role"], row["text"]) for row in protocol.load_conversation(context_id, limit=0)]
+
+    def outcome(context_id, text):
+        if "Blue" in text:
+            at_dispatch.extend(history(context_id))
+            return "Blue result"
+        return "[INPUT_REQUIRED] Which colour?"
+
+    async def forward(agent, peer, context_id, text, *, input_id):
+        return outcome(context_id, text), protocol.STATE_COMPLETED
+
+    async def handle(event):
+        return outcome(event.source.chat_id, event.text)
+
+    async def run():
+        adapter._loop = asyncio.get_running_loop()
+        adapter.set_message_handler(handle)
+        monkeypatch.setattr(adapter, "_forward_to_profile_async", forward)
+        agent = {"local": False, "slug": "remote"} if forwarded else None
+        try:
+            first = (await asyncio.to_thread(adapter._rpc_message_send, 1, params("Paint"), "peer", agent))["result"]
+            assert first["status"]["state"] == protocol.STATE_INPUT_REQUIRED
+            assert await asyncio.to_thread(entered.wait, 5)
+            answer = params("Blue", returnImmediately=True)
+            answer["message"]["taskId"] = first["id"]
+            response = await asyncio.wait_for(asyncio.to_thread(adapter._rpc_message_send, 2, answer, "peer", agent), 2)
+            assert response["result"]["id"] == first["id"]
+            release.set()
+            await async_wait_until(lambda: adapter.tasks.get(first["id"])["state"] == protocol.STATE_COMPLETED, timeout=5)
+        finally:
+            release.set()
+            await adapter.cancel_background_tasks()
+            await adapter.disconnect()
+        expected = [("user", "Paint"), ("agent", "Which colour?"), ("user", "Blue")]
+        assert history(first["contextId"]) == expected + [("agent", "Blue result")]
+        assert at_dispatch == expected
+
+    asyncio.run(run())
+
+
+def test_failed_continuation_append_settles_without_dispatch(adapter, monkeypatch):
+    persist = protocol.persist_message
+    dispatched = []
+
+    def append(context_id, role, text, *args, **kwargs):
+        if role == "user":
+            return False
+        return persist(context_id, role, text, *args, **kwargs)
+
+    async def handle(event):
+        dispatched.append(event)
+        return "unexpected"
+
+    async def run():
+        adapter._loop = asyncio.get_running_loop()
+        adapter.set_message_handler(handle)
+        adapter.tasks.create("t", "c", "peer")
+        adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
+        monkeypatch.setattr(protocol, "persist_message", append)
+        answer = params("Blue")
+        answer["message"]["taskId"] = "t"
+        try:
+            response = await asyncio.wait_for(asyncio.to_thread(adapter._rpc_message_send, 1, answer, "peer"), 5)
+            assert response["result"]["status"]["state"] == protocol.STATE_FAILED
+            assert adapter.tasks.get("t")["reply"] == "Could not record continuation input."
+            assert not dispatched
+        finally:
+            await adapter.disconnect()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
+def test_cancel_dispatch_while_continuation_append_is_held(adapter, monkeypatch, forwarded):
+    entered, release = threading.Event(), threading.Event()
+    persist = protocol.persist_message
+    scheduled, dispatched = [], []
+
+    def append(context_id, role, text, *args, **kwargs):
+        if role == "user":
+            entered.set()
+            assert release.wait(5)
+        return persist(context_id, role, text, *args, **kwargs)
+
+    async def dispatch(*args, **kwargs):
+        dispatched.append(args)
+
+    async def run():
+        adapter._loop = asyncio.get_running_loop()
+        adapter._message_handler = dispatch
+        monkeypatch.setattr(adapter, "handle_message", dispatch)
+        monkeypatch.setattr(adapter, "_forward_to_profile_async", dispatch)
+        monkeypatch.setattr(adapter, "_schedule_dispatch", scheduled.append)
+        monkeypatch.setattr(protocol, "persist_message", append)
+        agent = {"local": False, "slug": "remote"} if forwarded else None
+        scope = adapter._task_scope(agent, "peer")
+        adapter.tasks.create("t", "c", "peer", scope.agent_slug, scope.tenant)
+        adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
+        answer = params("Blue")
+        answer["message"]["taskId"] = "t"
+        task = None
+        try:
+            _, pending = adapter._prepare_task(answer, "peer", agent)
+            assert await asyncio.to_thread(entered.wait, 5)
+            task = asyncio.create_task(scheduled.pop())
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert pending["future"].result(timeout=0).snapshot["state"] == protocol.STATE_FAILED
+            assert not dispatched
+            assert not adapter._pending and not adapter._attempt_tasks and not adapter._pending_order
+        finally:
+            release.set()
+            await adapter.disconnect()
+        assert not adapter._completion_io._reserved
+
+    asyncio.run(run())
+
+
+def test_cancel_old_dispatch_preserves_committed_result_and_successor(adapter, monkeypatch):
+    from plugins.platforms.a2a.continuation import _admit
+
+    entered, release = threading.Event(), threading.Event()
+    scheduled = []
+    persist = protocol.persist_message
+
+    def append(context_id, role, text, *args, **kwargs):
+        if role == "user":
+            entered.set()
+            assert release.wait(5)
+        return persist(context_id, role, text, *args, **kwargs)
+
+    async def run():
+        adapter._loop = asyncio.get_running_loop()
+        adapter._message_handler = lambda event: None
+        monkeypatch.setattr(adapter, "_schedule_dispatch", scheduled.append)
+        monkeypatch.setattr(protocol, "persist_message", append)
+        adapter.tasks.create("t", "c", "peer")
+        adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "First?")
+        answer = params("answer")
+        answer["message"]["taskId"] = "t"
+        try:
+            _, pending = adapter._prepare_task(answer, "peer")
+            assert await asyncio.to_thread(entered.wait, 5)
+            old_id = adapter.tasks.get("t")["attempt_id"]
+            task = asyncio.create_task(scheduled.pop())
+            await asyncio.sleep(0)
+            assert adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Next?", attempt_id=old_id)
+            rec, successor, error, retry = _admit(adapter, "t", None, protocol.TaskScope("", "", ""),
+                                                   adapter._generation, "next")
+            assert error is None and not retry
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert pending["future"].result(timeout=0).snapshot["reply"] == "Next?"
+            assert adapter.tasks.get("t")["attempt_id"] == rec["attempt_id"]
+            assert not successor.done()
+            assert adapter._attempt_tasks[rec["attempt_id"]] == "t"
+        finally:
+            release.set()
+            await adapter.disconnect()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("configuration", [[], "invalid", {"taskPushNotificationConfig": False},
+                                          {"taskPushNotificationConfig": {"pushNotificationConfig": [1]}}])
+def test_invalid_send_configuration_leaves_task_and_continuation_untouched(adapter, stream, configuration):
+    async def run():
+        async def handle(event):
+            return "accepted answer"
+
+        adapter._loop = asyncio.get_running_loop()
+        adapter.set_message_handler(handle)
+        adapter.tasks.create("t", "c", "peer")
+        adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
+        original = adapter.tasks.get("t")
+
+        def send(arguments):
+            if not stream:
+                return adapter._rpc_message_send(1, arguments, "peer")
+            responses = []
+            handler = SimpleNamespace(_json=lambda status, body: responses.append(body))
+            adapter._rpc_message_stream(handler, 1, arguments, "peer")
+            return responses[0]
+
+        try:
+            bad = dict(params("bad input"), configuration=configuration)
+            assert (await asyncio.to_thread(send, bad))["error"]["code"] == protocol.ERR_INVALID_PARAMS
+            bad["message"]["taskId"] = None
+            assert (await asyncio.to_thread(send, bad))["error"]["message"] == "taskId must be a nonempty string"
+            bad["message"]["taskId"] = "t"
+            assert (await asyncio.to_thread(send, bad))["error"]["code"] == protocol.ERR_INVALID_PARAMS
+            assert adapter.tasks.get("t") == original
+            assert adapter.tasks.list(with_total=True)[2] == 1
+            assert not adapter._pending and not adapter._completion_io._reserved
+            valid = dict(params("good input"), configuration=None)
+            valid["message"]["taskId"] = "t"
+            result = await asyncio.to_thread(adapter._rpc_message_send, 2, valid, "peer")
+            assert result["result"]["id"] == "t"
+            assert result["result"]["status"]["state"] == protocol.STATE_COMPLETED
+        finally:
+            await adapter.cancel_background_tasks()
+            await adapter.disconnect()
+        assert [row["text"] for row in protocol.load_conversation("c", limit=0) if row["role"] == "user"] == ["good input"]
+
+    asyncio.run(run())
 
 
 @pytest.mark.integration
@@ -92,7 +320,6 @@ def test_unavailable_gateway_after_resume_records_failure_and_releases_observer(
         result = adapter._rpc_message_send(1, arguments, "peer")
         assert result["result"]["status"]["state"] == protocol.STATE_FAILED
         assert not adapter._pending
-        assert not adapter._owned_tasks
         assert not adapter.tasks._watchers
     finally:
         asyncio.run(adapter.disconnect())
@@ -126,6 +353,56 @@ def test_continuation_respects_context_turn_cap_without_stranding_question(adapt
         assert adapter.tasks.get("t")["state"] == protocol.STATE_INPUT_REQUIRED
         assert not adapter._pending
         assert not adapter.tasks._watchers
+    finally:
+        asyncio.run(adapter.disconnect())
+
+
+@pytest.mark.parametrize("field", ["taskId", "contextId", "messageId", "top_contextId"])
+@pytest.mark.parametrize("continuation", [False, True])
+def test_invalid_unicode_identifier_rejected_before_admission(adapter, monkeypatch, field, continuation):
+    monkeypatch.setenv("A2A_MAX_PINGPONG_TURNS", "1")
+    adapter.tasks.create("t", "c", "peer")
+    adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
+    bad = params("bad")
+    if continuation:
+        bad["message"]["taskId"] = "t"
+    if field == "top_contextId":
+        bad["contextId"] = "\ud800"
+    else:
+        bad["message"][field] = "\ud800"
+    agent = {"local": False}
+    monkeypatch.setattr(adapter, "_forward_to_profile", lambda *args, **kwargs: ("done", protocol.STATE_COMPLETED))
+    try:
+        result = adapter._rpc_message_send(1, bad, "peer", agent)
+        assert result["error"]["code"] == protocol.ERR_INVALID_PARAMS
+        good = params("good")
+        good["message"]["taskId"] = "t"
+        assert adapter._rpc_message_send(2, good, "peer", agent)["result"]["status"]["state"] == protocol.STATE_COMPLETED
+    finally:
+        asyncio.run(adapter.disconnect())
+
+
+def test_enqueue_failure_does_not_consume_context_turn(adapter, monkeypatch):
+    monkeypatch.setenv("A2A_MAX_PINGPONG_TURNS", "1")
+    adapter.tasks.create("t", "c", "peer")
+    adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
+    record_input = adapter._completion_io.record_input
+
+    def reject(*args):
+        raise RuntimeError("executor rejected submission")
+
+    monkeypatch.setattr(adapter._completion_io, "record_input", reject)
+    monkeypatch.setattr(adapter, "_forward_to_profile", lambda *args, **kwargs: ("done", protocol.STATE_COMPLETED))
+    answer = params("answer")
+    answer["message"]["taskId"] = "t"
+    try:
+        with pytest.raises(RuntimeError, match="executor rejected"):
+            adapter._rpc_message_send(1, answer, "peer", {"local": False})
+        assert adapter.tasks.get("t")["state"] == protocol.STATE_INPUT_REQUIRED
+        assert not adapter._completion_io._reserved
+        monkeypatch.setattr(adapter._completion_io, "record_input", record_input)
+        result = adapter._rpc_message_send(2, answer, "peer", {"local": False})
+        assert result["result"]["status"]["state"] == protocol.STATE_COMPLETED
     finally:
         asyncio.run(adapter.disconnect())
 
@@ -220,7 +497,7 @@ def test_shutdown_between_resume_admission_and_dispatch_releases_attempt(adapter
             result = await asyncio.wait_for(waiting, 5)
             assert result["result"]["status"]["state"] == protocol.STATE_FAILED
             assert not adapter._pending
-            assert not adapter._owned_tasks
+            assert not adapter._attempt_tasks and not adapter._pending_order
             assert not adapter.tasks._watchers
             assert not adapter._completion_io._reserved
             assert not seen

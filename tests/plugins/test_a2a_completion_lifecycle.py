@@ -436,7 +436,7 @@ def test_unexpected_forward_failure_settles_and_releases_observer(adapter, monke
             task_id = result["result"]["id"]
             stored = adapter._rpc_tasks_get(1, {"id": task_id}, agent, peer="peer")["result"]
             assert stored["status"]["state"] == protocol.STATE_FAILED
-            assert task_id not in adapter._owned_tasks and task_id not in adapter._pending
+            assert task_id not in adapter._pending
             assert not adapter._completion_io._reserved
             assert len(calls) == 1
         finally:
@@ -517,6 +517,36 @@ def test_http_dispatch_and_completion_io_keep_adapter_profile(adapter, monkeypat
             await scoped.disconnect()
 
     asyncio.run(run())
+
+
+def test_settlement_records_in_adapter_profile_from_wrong_ambient_profile(tmp_path, monkeypatch):
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+
+    launch = tmp_path / ".hermes"
+    secondary = launch / "profiles" / "secondary"
+    secondary.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    token = set_hermes_home_override(secondary)
+    try:
+        scoped = module.A2AAdapter(PlatformConfig(enabled=True))
+        scoped.tasks.create("t", "conversation", "peer")
+    finally:
+        reset_hermes_home_override(token)
+
+    token = set_hermes_home_override(launch)
+    try:
+        assert scoped._resolve_task("t", protocol.STATE_COMPLETED, "secondary result")
+        asyncio.run(scoped.disconnect())
+    finally:
+        reset_hermes_home_override(token)
+
+    path = Path("a2a_conversations/conversation.jsonl")
+    assert json.loads((secondary / path).read_text())["text"] == "secondary result"
+    audit = json.loads((secondary / "a2a_audit.jsonl").read_text())
+    assert (audit["direction"], audit["task_id"], audit["summary"]) == ("outbound", "t", "secondary result")
+    assert not (launch / path).exists()
+    assert not (launch / "a2a_audit.jsonl").exists()
 
 
 def test_watchdog_does_not_fail_a_live_accepted_turn(adapter):
@@ -607,7 +637,7 @@ def test_real_base_queued_turns_keep_task_identity_and_watchdog_ownership(adapte
             first = await send("first")
             await asyncio.wait_for(first_entered.wait(), 5)
             second = await send("second")
-            await async_wait_until(lambda: len(adapter._owned_tasks) == 2, timeout=5)
+            await async_wait_until(lambda: len(adapter._pending) == 2, timeout=5)
             for tid in (first, second):
                 with adapter.tasks._lock:
                     adapter.tasks._tasks[tid]["created_at"] -= module._orphan_timeout() + 1
@@ -646,8 +676,8 @@ def test_real_base_refusal_releases_execution_ownership(adapter, monkeypatch):
             result = await asyncio.to_thread(adapter._rpc_message_send, 1, params(returnImmediately=True), "peer")
             tid = result["result"]["id"]
             await async_wait_until(lambda: adapter.tasks.get(tid)["state"] == protocol.STATE_FAILED, timeout=2)
-            assert tid not in adapter._owned_tasks
             assert tid not in adapter._pending
+            assert tid not in adapter._attempt_tasks
         finally:
             await adapter.disconnect()
 

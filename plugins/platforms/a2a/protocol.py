@@ -261,13 +261,15 @@ class TurnTracker:
         with self._lock:
             self._turns.pop(context_id, None)
 
-    def admit(self, context_id: str, limit: int) -> bool:
+    def admit(self, context_id: str, limit: int, enqueue: Callable[[], None] | None = None) -> bool:
         with self._lock:
             now = time.time()
             count, last_seen = self._turns.get(context_id, (0, now))
             count = count if now - last_seen <= self._TTL else 0
             if count >= limit:
                 return False
+            if enqueue is not None:
+                enqueue()
             self._turns[context_id] = (count + 1, now)
             return True
 
@@ -736,16 +738,17 @@ def is_file_safe_context_id(context_id: str) -> bool:
     return context_id.isascii() and _file_stem(context_id) == context_id
 
 
-def persist_message(context_id: str, role: str, text: str, task_id: str = "", input_id: str = "") -> None:
-    """Append one message to the context's on-disk conversation log. Never raises."""
+def persist_message(context_id: str, role: str, text: str, task_id: str = "", input_id: str = "") -> bool:
+    """Append one message to the context's on-disk conversation log; report success."""
     try:
         path = _conv_path(context_id)
         mkdir_under_hermes_home(path.parent)
         entry = {"ts": time.time(), "role": role, "text": text, "task_id": task_id, **({"input_id": input_id} if input_id else {})}
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return True
     except Exception:
-        pass
+        return False
 
 
 def _owner_line(owner: str, context_id: str) -> str:

@@ -128,7 +128,11 @@ Peers resolved from `config.yaml` → `a2a_agents`, or a direct URL.
     Capacity exhaustion refuses new execution. Recording is queued atomically with
     the winning transition. Its worker waits on a commit gate released outside the
     task lock, before observers wake; no disk I/O or Future callbacks run under that
-    lock. This uses one recording worker, not a waiting thread per task.
+    lock. Continuation input shares the resumed attempt's reservation and goes
+    through the same worker, after the previous question and before dispatch.
+    A failed input append fails the resumed attempt without dispatching it.
+    Immediate observers need not wait for the append. These writes use the
+    adapter's profile, even when shutdown runs from a different profile.
     Two independent push workers allow at most
    128 jobs; overload or shutdown may drop only optional pushes. The owning profile
    context is copied per job. Shutdown joins running workers. Push URLs are

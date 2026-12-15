@@ -18,11 +18,13 @@ import threading
 import time
 import urllib.parse
 from collections import OrderedDict, deque
-from concurrent.futures import TimeoutError as FuturesTimeout
+from concurrent.futures import Future, TimeoutError as FuturesTimeout
 from contextvars import ContextVar, copy_context
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional
 
+from agent.memory_provider import spawn_context_thread
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.config import Platform
@@ -30,9 +32,18 @@ from gateway.platforms._shared import coerce_port as _to_int, get_scoped_secret 
 
 from . import protocol, security
 from .completion import CompletionIO
+from .continuation import prepare_continuation, validate_identifiers
 
 logger = logging.getLogger(__name__)
 _delivery_task: ContextVar[str | None] = ContextVar("a2a_delivery_task", default="")
+
+
+@dataclass(frozen=True)
+class PendingAttempt:
+    context_id: str
+    watcher: protocol.AttemptWatcher
+    attempt_id: str
+
 
 _DEFAULT_PORT = 9900
 # seconds: orphan grace floor / ceiling / watchdog period. The ceiling keeps the sweep
@@ -86,7 +97,6 @@ def _default_agent_name() -> str:
     if name:
         return name
     try:
-        import socket
         return f"hermes-{socket.gethostname()}"
     except Exception:
         return "hermes-agent"
@@ -143,7 +153,6 @@ def _http_server_class(host: str) -> type:
 
 
 def _daemon_thread(target, name: str) -> threading.Thread:
-    from agent.memory_provider import spawn_context_thread
     thread = spawn_context_thread(target, name=name)
     thread.start()
     return thread
@@ -325,11 +334,11 @@ class A2AAdapter(BasePlatformAdapter):
             input_wait_timeout_seconds=extra.get("input_wait_timeout_seconds", 86400),
             task_retention_seconds=extra.get("task_retention_seconds", 86400))
         self._turns, self._rate_limiter = protocol.TurnTracker(), protocol.RateLimiter()
-        # Pending reply futures: task_id -> (context_id, Future). _pending_order keeps per-context
+        # _pending_order keeps per-context
         # FIFO so adapter.send() — which only knows the context — resolves the oldest task.
-        self._pending: dict[str, tuple[str, protocol.AttemptWatcher]] = {}
+        self._pending: dict[str, PendingAttempt] = {}
         self._pending_order: dict[str, deque[str]] = {}
-        self._owned_tasks: set[str] = set()
+
         # Admission ids this process already forwarded; a resend of one is a retry, not a new turn.
         self._forwarded_inputs: OrderedDict[str, None] = OrderedDict()
         # contextId -> owner key, so two clients naming one new contextId cannot both be admitted
@@ -342,8 +351,7 @@ class A2AAdapter(BasePlatformAdapter):
         self._admission_closed = False
         self._generation = 0
         self._local_lanes = {}
-        self._pending_attempts = {}
-        self._attempt_tasks = {}
+        self._attempt_tasks: dict[str, str] = {}
 
     @property
     def name(self) -> str:
@@ -409,8 +417,6 @@ class A2AAdapter(BasePlatformAdapter):
         with self._pending_lock:
             self._pending.clear()
             self._pending_order.clear()
-            self._owned_tasks.clear()
-            self._pending_attempts.clear()
             self._attempt_tasks.clear()
         await asyncio.to_thread(self._completion_io.close)
 
@@ -426,19 +432,11 @@ class A2AAdapter(BasePlatformAdapter):
         """Fail stale records without an execution owner, independently of HTTP observers."""
         timeout = _orphan_timeout()
         with self._pending_lock:
-            owned = set(self._owned_tasks)
+            owned = set(self._pending)
         stale = self.tasks.stale_ids(timeout, exclude=owned, with_attempts=True)
         self._expire_waits()
-        failed = [tid for tid, attempt_id in stale if self._resolve_task(
+        return [tid for tid, attempt_id in stale if self._resolve_task(
             tid, protocol.STATE_FAILED, "[task orphaned — no reply produced]", attempt_id=attempt_id)]
-        with self._pending_lock:
-            pending_ids = [tid for tid in self._pending if tid not in self._owned_tasks]
-        for tid in pending_ids:
-            rec = self.tasks.get(tid)
-            if rec is None or (rec["state"] in protocol.TERMINAL_STATES
-                               and time.time() - rec["created_at"] > timeout):
-                self._pop_pending(tid)
-        return failed
 
     def _expire_waits(self):
         for task_id, attempt_id, state in self.tasks.expired_waits():
@@ -560,14 +558,18 @@ class A2AAdapter(BasePlatformAdapter):
             if (self._admission_closed or (generation is not None and generation != self._generation)
                     or not self._completion_io.reserve(task_id)):
                 return False
-            self._owned_tasks.add(task_id)
-            self._pending_attempts[task_id] = task_id
-            self._attempt_tasks[task_id] = task_id
-            self._pending[task_id] = (context_id, fut)
-            self._pending_order.setdefault(context_id, deque()).append(task_id)
+            self._register_pending(task_id, context_id, task_id, fut)
             return True
         with self._pending_lock:
             return self.tasks.admit_initial(task_id, admit, observer)
+
+    def _register_pending(self, task_id: str, context_id: str, attempt_id: str, watcher: protocol.AttemptWatcher) -> None:
+        if previous := self._pending.get(task_id):
+            self._attempt_tasks.pop(previous.attempt_id, None)
+        else:
+            self._pending_order.setdefault(context_id, deque()).append(task_id)
+        self._pending[task_id] = PendingAttempt(context_id, watcher, attempt_id)
+        self._attempt_tasks[attempt_id] = task_id
 
     _MAX_FORWARDED_INPUTS = 1000
 
@@ -614,18 +616,15 @@ class A2AAdapter(BasePlatformAdapter):
 
     def _pop_pending(self, task_id: str, attempt_id=None) -> None:
         with self._pending_lock:
-            current = self._pending_attempts.get(task_id)
-            if attempt_id is not None and current != attempt_id:
+            entry = self._pending.get(task_id)
+            if entry is None or (attempt_id is not None and entry.attempt_id != attempt_id):
                 return
-            self._pending_attempts.pop(task_id, None)
-            self._attempt_tasks.pop(current, None)
-            self._owned_tasks.discard(task_id)
-            entry = self._pending.pop(task_id, None)
-            order = self._pending_order.get(entry[0]) if entry else None
-            if order and task_id in order:
-                order.remove(task_id)
-            if entry is not None and order is not None and not order:
-                self._pending_order.pop(entry[0], None)
+            del self._pending[task_id]
+            del self._attempt_tasks[entry.attempt_id]
+            order = self._pending_order[entry.context_id]
+            order.remove(task_id)
+            if not order:
+                del self._pending_order[entry.context_id]
 
     def _resolve_task(self, task_id: str, state: str, text: str, *, attempt_id=None, expired_only=False) -> bool:
         return self._settle_task(task_id, state, text, attempt_id=attempt_id, expired_only=expired_only) is not None
@@ -637,7 +636,8 @@ class A2AAdapter(BasePlatformAdapter):
         if state == protocol.STATE_COMPLETED and stripped.upper().startswith(protocol.INPUT_REQUIRED_MARKER):
             state, text = protocol.STATE_INPUT_REQUIRED, stripped[len(protocol.INPUT_REQUIRED_MARKER):].strip()
         rec = self.tasks.complete(task_id, state, text, consume_push=True, attempt_id=attempt_id, expired_only=expired_only, scope=scope,
-                                  record_outcome=lambda outcome: self._completion_io.record(self._outcome_io, outcome))
+                                  record_outcome=lambda outcome: self._profile_context.copy().run(
+                                      self._completion_io.record, self._outcome_io, outcome))
         if rec is None:
             return None
         m = protocol.metrics
@@ -679,7 +679,8 @@ class A2AAdapter(BasePlatformAdapter):
                   observer: protocol.AttemptWatcher | None = None) -> tuple[dict, None]:
         """Complete a task immediately (rejected / not ready) and build its terminal Task."""
         with self._pending_lock:
-            admitted = self._pending_attempts.get(rec["task_id"]) == rec["attempt_id"]
+            pending = self._pending.get(rec["task_id"])
+            admitted = pending is not None and pending.attempt_id == rec["attempt_id"]
         if admitted:
             self._resolve_task(rec["task_id"], state, stored_reply or text, attempt_id=rec["attempt_id"])
             self._pop_pending(rec["task_id"], rec["attempt_id"])
@@ -698,10 +699,16 @@ class A2AAdapter(BasePlatformAdapter):
         (terminal_task, None) when it ends immediately, else (None, pending) with the future to wait on."""
         agent = agent or self._agents[""]
         generation = self._generation
-        from .continuation import prepare_continuation, validate_identifiers
         error = validate_identifiers(params)
         if error:
             return {"error": error}, None
+        config = params
+        for field in ("configuration", "taskPushNotificationConfig", "pushNotificationConfig"):
+            config = config.get(field)
+            if config is None:
+                break
+            if not isinstance(config, dict):
+                return {"error": {"code": protocol.ERR_INVALID_PARAMS, "message": f"{field} must be an object"}}, None
         if "taskId" in (params.get("message") or {}):
             return prepare_continuation(self, params, peer, agent, generation)
         text = protocol.extract_text(params)
@@ -753,7 +760,8 @@ class A2AAdapter(BasePlatformAdapter):
         self._register_inline_push(task_id, params, agent=agent, peer=peer)
         return self._dispatch_prepared(rec, params, peer, agent, framed, generation, input_id or task_id, observer=observer)
 
-    def _dispatch_prepared(self, rec, params, peer, agent, framed, generation, input_id, future=None, observer=None):
+    def _dispatch_prepared(self, rec, params, peer, agent, framed, generation, input_id, future=None, observer=None,
+                           *, recorded: Future[bool] | None = None):
         task_id, context_id, attempt_id = rec["task_id"], rec["context_id"], rec["attempt_id"]
         fut = future if future is not None else self._add_pending(task_id, context_id, generation, observer=observer)
         if fut is None:
@@ -765,12 +773,24 @@ class A2AAdapter(BasePlatformAdapter):
             return protocol.TaskStore.to_task(outcome.snapshot), None
         if not agent.get("local", True):
             if self._loop is not None:
-                asyncio.run_coroutine_threadsafe(
-                    self._dispatch_forward(task_id, agent, peer, context_id, framed, input_id, attempt_id), self._loop)
+                try:
+                    args = (task_id, agent, peer, context_id, framed, input_id, attempt_id)
+                    extra = () if recorded is None else (recorded,)
+                    self._schedule_dispatch(self._dispatch_forward(*args, *extra))
+                except RuntimeError:
+                    return self._end_task(rec, protocol.STATE_FAILED, "Agent gateway not ready to accept A2A tasks.", observer=fut)
                 return None, {"task_id": task_id, "context_id": context_id, "peer": peer,
                               "future": fut, "created_iso": rec["created_iso"], "started": rec["created_at"], "initial_snapshot": rec}
 
             try:
+                if recorded is not None:
+                    try:
+                        input_saved = recorded.result()
+                    except Exception:
+                        logger.exception("A2A: continuation recording failed")
+                        input_saved = False
+                    if not input_saved:
+                        return self._end_task(rec, protocol.STATE_FAILED, "Could not record continuation input.", observer=fut)
                 if self.tasks.handoff_forward(task_id, attempt_id):
                     try:
                         reply, state = self._forward_to_profile(agent, peer, context_id, framed, input_id=input_id or task_id)
@@ -788,7 +808,8 @@ class A2AAdapter(BasePlatformAdapter):
         event._a2a_task_id = task_id  # ty: ignore[missing-attribute]
         try:
             self.tasks.set_state(task_id, protocol.STATE_WORKING)
-            asyncio.run_coroutine_threadsafe(self._dispatch_local(event), self._loop)
+            extra = () if recorded is None else (recorded,)
+            self._schedule_dispatch(self._dispatch_local(event, *extra))
         except Exception as e:
             logger.exception("A2A: task dispatch failed")
             msg = security.redact_outbound(f"Dispatch failed: {e}")
@@ -798,18 +819,43 @@ class A2AAdapter(BasePlatformAdapter):
                 self._pop_pending(task_id, attempt_id)
         return None, {"task_id": task_id, "context_id": context_id, "peer": peer, "future": fut, "created_iso": rec["created_iso"], "started": time.time(), "initial_snapshot": rec}
 
+    def _schedule_dispatch(self, coroutine):
+        try:
+            asyncio.run_coroutine_threadsafe(coroutine, self._loop)
+        except RuntimeError:
+            coroutine.close()
+            raise
+
     def _forward_to_profile(self, agent: dict, peer: str, context_id: str, framed_text: str,
                              *, input_id: Optional[str] = None) -> tuple[str, str]:
         return asyncio.run(self._forward_to_profile_async(agent, peer, context_id, framed_text, input_id=input_id))
 
-    async def _dispatch_local(self, event):
+    async def _await_recorded_input(self, recorded: Future[bool], task_id: str, attempt_id: str) -> bool:
+        try:
+            if await asyncio.shield(asyncio.wrap_future(recorded)):
+                return True
+        except asyncio.CancelledError:
+            if self._resolve_task(task_id, protocol.STATE_FAILED, "Continuation dispatch cancelled before handoff.",
+                                  attempt_id=attempt_id):
+                self._pop_pending(task_id, attempt_id)
+            raise
+        except Exception:
+            logger.exception("A2A: continuation recording failed")
+        self._resolve_task(task_id, protocol.STATE_FAILED, "Could not record continuation input.", attempt_id=attempt_id)
+        self._pop_pending(task_id, attempt_id)
+        return False
+
+    async def _dispatch_local(self, event, recorded: Future[bool] | None = None):
         context_id = event.source.chat_id
         lane = self._local_lanes.setdefault(context_id, [asyncio.Lock(), 0])
         lane[1] += 1
         token = _delivery_task.set(event.message_id)
         try:
             async with lane[0]:
-                rec = self.tasks.get(getattr(event, "_a2a_task_id", event.message_id))
+                task_id = getattr(event, "_a2a_task_id", event.message_id)
+                if recorded is not None and not await self._await_recorded_input(recorded, task_id, event.message_id):
+                    return
+                rec = self.tasks.get(task_id)
                 if not rec or rec["attempt_id"] != event.message_id or rec["state"] in protocol.OBSERVABLE_OUTCOMES:
                     self._finish_delivery(event)
                     return
@@ -830,7 +876,10 @@ class A2AAdapter(BasePlatformAdapter):
             if not lane[1]:
                 self._local_lanes.pop(context_id, None)
 
-    async def _dispatch_forward(self, task_id, agent, peer, context_id, framed_text, input_id, attempt_id):
+    async def _dispatch_forward(self, task_id, agent, peer, context_id, framed_text, input_id, attempt_id,
+                                recorded: Future[bool] | None = None):
+        if recorded is not None and not await self._await_recorded_input(recorded, task_id, attempt_id):
+            return
         if not self.tasks.handoff_forward(task_id, attempt_id):
             self._pop_pending(task_id, attempt_id)
             return

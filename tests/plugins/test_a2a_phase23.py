@@ -571,7 +571,7 @@ class TestTaskStore:
         assert adapter.tasks.get("t-live")["reply"] == "later"
         asyncio.run(adapter.disconnect())
         assert "t-live" not in adapter._pending
-        assert "t-live" not in adapter._pending
+        assert "t-live" not in adapter._attempt_tasks
 
     def test_list_newest_first_with_filters(self):
         store = protocol.TaskStore()

@@ -39,6 +39,12 @@ class CompletionIO:
                 self._reserved.remove(attempt_id)
                 self._record_slots.release()
 
+    def record_input(self, attempt_id: str, callback: Callable[[], bool]) -> Future[bool]:
+        # The attempt's slot covers both jobs. Its outcome is enqueued later on this same lane.
+        with self._lock:
+            assert not self._closed and attempt_id in self._reserved
+            return self._records.submit(copy_context().run, callback)
+
     def record(self, callback: Callable[[Record], object], record: Record) -> Literal[False] | Callable[[], None]:
         task_id = cast(str, record.get("recording_id", record["task_id"]))
         with self._lock:

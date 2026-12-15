@@ -1,4 +1,4 @@
-import type { ConnectionAnswer, ConnectorAccountsResult, ConnectorPolicyGetResult } from '@hermes/shared'
+import type { ConnectorAccountsResult, ConnectorPolicyGetResult } from '@hermes/shared'
 import { useCallback, useRef, useState } from 'react'
 
 import type { ProfileScope } from '@/hermes'
@@ -22,6 +22,7 @@ import {
   asConnectorError,
   connectAccountConnectors,
   connectorAccounts,
+  connectorOwner,
   connectorPolicy,
   type ConnectorRpcError,
   isConnectorReason,
@@ -323,6 +324,8 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
   const connect = useCallback(
     async (slug: string, options?: ConnectOptions): Promise<ConnectOutcome> => {
       setPending(slug)
+      // The machine this sign-in starts on, fixed before any await: its later calls go there too.
+      const owner = connectorOwner(scope)
 
       try {
         const request = {
@@ -331,24 +334,21 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
           reconnect: options?.reconnect ?? false
         }
 
-        const snapshot = await connectAccountConnectors(scope, [slug], request.reconnect, request)
+        const snapshot = await connectAccountConnectors(owner, [slug], request.reconnect, request)
 
         // The start already lists the new or repaired account as pending; the list must not wait for the settle.
         invalidateConnectors(scope, 'accounts')
 
-        return { ok: true, operation: startAccountOperation(scope, [slug], snapshot, request, options?.returnRoute) }
+        return {
+          ok: true,
+          operation: startAccountOperation(scope, [slug], snapshot, request, options?.returnRoute, owner)
+        }
       } catch (error) {
         return { error: asConnectorError(error), ok: false }
       } finally {
         setPending(null)
       }
     },
-    [scope]
-  )
-
-  const respond = useCallback(
-    (opId: string, answer: ConnectionAnswer): Promise<WriteOutcome> =>
-      attempt(() => respondToAccountOperation(scope, opId, answer)),
     [scope]
   )
 
@@ -359,13 +359,16 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
       abandonConnect(operation?.connectors ?? [])
       clearAccountOperation(opId)
 
-      const outcome = await respond(opId, { settled_by: 'continue' })
+      // The cancel goes to the machine holding the sign-in, wherever the window is now.
+      const outcome = await attempt(() =>
+        respondToAccountOperation(operation?.owner ?? scope, opId, { settled_by: 'continue' })
+      )
 
       // Only a new sign-in's provisional account goes. A reconnect repairs an account the user already has, so
       // giving up on it (even once its link failed or expired) must leave that account in place.
       for (const target of operation?.request.reconnect ? [] : (operation?.targets ?? [])) {
         if (target.state !== 'connected' && target.connectionId) {
-          await attempt(() => removeConnectorAccount(scope, target.connectionId))
+          await attempt(() => removeConnectorAccount(operation?.owner ?? scope, target.connectionId))
         }
       }
 
@@ -373,7 +376,7 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
 
       return outcome
     },
-    [respond, scope]
+    [scope]
   )
 
   return { connect, giveUp, pending }

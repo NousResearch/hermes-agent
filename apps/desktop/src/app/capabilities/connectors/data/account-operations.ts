@@ -27,6 +27,8 @@ export interface AccountOperation {
   deadlineAt: number
   opId: string
   request: AccountOperationRequest
+  /** The machine and profile the sign-in started on (`connectorOwner`): every later call goes there. */
+  owner?: ProfileScope
   /** Where the browser's return shows the user; absent means the app's Connectors page. */
   returnRoute?: string
   scope: ProfileScope
@@ -105,12 +107,14 @@ export function startAccountOperation(
   connectors: readonly string[],
   snapshot: ConnectorsConnectResult,
   request: AccountOperationRequest = { reconnect: false },
-  returnRoute?: string
+  returnRoute?: string,
+  owner?: ProfileScope
 ): AccountOperation {
   const operation: AccountOperation = {
     connectors: [...connectors],
     deadlineAt: snapshot.deadline_at,
     opId: snapshot.op_id,
+    owner,
     request,
     returnRoute,
     scope,
@@ -190,7 +194,7 @@ export async function syncAccountOperation(opId: string): Promise<void> {
   }
 
   try {
-    const status = await accountOperationStatus(operation.scope, opId)
+    const status = await accountOperationStatus(operation.owner ?? operation.scope, opId)
     applySnapshot(opId, status, 'reply')
     // eslint-disable-next-line no-empty
   } catch {}

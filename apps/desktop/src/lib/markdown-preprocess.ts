@@ -498,6 +498,9 @@ function stripReasoningBlocks(text: string, segments: MarkdownSegment[]): string
   // Mask tag starts at the same offsets. Reasoning can enclose whole listings,
   // but a tag written inside a listing is not a reasoning opener. An unfinished
   // listing in private reasoning must not hide the reasoning's own closing tag.
+  // Known gap (#133845): fences are paired before reasoning is located, so that
+  // unfinished listing can pair with a later closer in the answer, mask the
+  // closing tag, and strip the answer as reasoning. Fix at reasoning extraction.
   const masked = segments.map(part => part.code
     ? part.text.replace(part.unclosed ? /<(?!\/)/g : /</g, ' ')
     : part.text).join('')

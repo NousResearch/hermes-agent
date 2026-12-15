@@ -37,6 +37,8 @@ from hermes_cli.config_env_routing import note_loaded_plugin_env
 from hermes_cli.middleware import VALID_MIDDLEWARE
 from hermes_cli.plugin_capabilities import plugin_capability_granted
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV, legacy_relay_plugin_keys
+from hermes_cli.plugin_activity import record_tool
+from tools.registry import registry as _tool_registry
 # Sibling modules' names are re-exported here (origin) so plugins and tests keep one import path.
 from hermes_cli.plugins_manifest import (
     _CONFIG_SCHEMA_TYPES, SUPPORTED_MANIFEST_VERSION, PluginManifest, _portable_data_namespace,
@@ -1517,12 +1519,25 @@ def get_plugin_context_engine():
 def get_plugin_command_handler(name: str) -> Optional[Callable]:
     """Return the handler for a plugin-registered slash command, or ``None``."""
     entry = _ensure_plugins_discovered()._plugin_commands.get(name)
-    if not entry:
-        return None
-    if isinstance(owner := entry.get("plugin_key") or entry.get("plugin"), str):
-        from hermes_cli.plugin_activity import record_command
-        record_command(owner, name)  # resolving a handler errs toward "in use", never toward idle
-    return entry["handler"]
+    return entry["handler"] if entry else None
+
+
+def plugin_command_owner(handler: Callable) -> Optional[tuple[str, str]]:
+    """``(owner plugin key, registered name)`` of the loaded command whose handler IS *handler*, else
+    None. Read without discovery: a handler being invoked was already loaded by this home's manager."""
+    for name, entry in list(get_plugin_manager()._plugin_commands.items()):
+        if isinstance(entry, dict) and entry.get("handler") is handler:
+            owner = entry.get("plugin_key") or entry.get("plugin")
+            return (owner, name) if isinstance(owner, str) and owner else None
+    return None
+
+
+def _note_plugin_tool_dispatch(name: str, toolset: str) -> None:
+    """Tool-dispatch observer (``tools.registry``): credit a plugin-owned tool's run to its owner key."""
+    record_tool(get_plugin_manager().plugin_tool_owner(name, toolset), name)
+
+
+_tool_registry.set_dispatch_observer(_note_plugin_tool_dispatch)
 
 
 def registered_plugin_command(name: str) -> Optional[str]:

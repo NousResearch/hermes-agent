@@ -80,6 +80,43 @@ def test_list_reports_only_tools_the_package_itself_registered():
     assert rows["meshy-ish"]["tools"] == ["mcp__meshy_3d__download"]
 
 
+def _list_rows() -> dict[str, dict]:
+    with patch("hermes_cli.plugins_cmd_catalog.catalog_rows_maps", return_value=({}, {}, {})):
+        resp = server.handle_request({"id": "1", "method": "plugins.manage", "params": {"action": "list"}})
+    assert "error" not in resp, resp  # HERMES_TEST_ISOLATION: a contract violation raises instead
+    return {row["name"]: row for row in resp["result"]["plugins"]}
+
+
+def test_list_activity_passes_the_strict_wire_contract_and_restarts_after_disable():
+    from hermes_cli import plugin_activity
+    from hermes_cli.plugins import get_plugin_manager
+    from tools.registry import registry
+    from tui_gateway.contracts.tools_mcp_plugins import AgentPluginRow
+
+    root = Path(os.environ["HERMES_HOME"]) / "plugins"
+    _native_plugin(root, "busy", "busy_tool")
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": ["busy"]}
+    save_config(cfg)
+
+    _list_rows()  # opens busy's observation window
+    registry.dispatch("busy_tool", {})  # a real run of the plugin's own tool
+    row = _list_rows()["busy"]
+    AgentPluginRow.model_validate(row)  # extra="forbid" all the way down
+    assert row["activity"]["state"] == "active"
+    assert [c["component"] for c in row["activity"]["components"]] == ["tool:busy_tool"]
+    key = next(k for k, loaded in get_plugin_manager()._plugins.items() if loaded.manifest.name == "busy")
+    assert row["key"] == key and set(plugin_activity.load()["plugins"][key]["components"]) == {"tool:busy_tool"}
+
+    cfg["plugins"] = {"enabled": [], "disabled": ["busy"]}
+    save_config(cfg)
+    assert _list_rows()["busy"]["activity"]["state"] == "unknown"
+    cfg["plugins"] = {"enabled": ["busy"]}
+    save_config(cfg)
+    again = _list_rows()["busy"]["activity"]  # re-enabled: a fresh window, none of the old observations
+    assert again["state"] == "unknown" and again["components"] == [] and again["last_used"] is None
+
+
 def _list_meshy_tools(live: list[str] | None = None, lazy: list[str] | None = None,
                       native: dict | None = None, args: list[str] | None = None) -> list[str]:
     root = Path(os.environ["HERMES_HOME"]) / "plugins"

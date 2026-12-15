@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
+from hermes_cli.plugin_activity import record_hook
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -324,10 +325,17 @@ class PluginDispatchMixin:
 
     def _note_hook_activity(self, hook_name: str, cb: Callable) -> None:
         """A plugin's hook ran: background use counts toward "still useful" (content-free, local)."""
-        owner = self._tracked_hook_owner(hook_name, cb)
-        if owner is not None:
-            from hermes_cli.plugin_activity import record_hook
-            record_hook(owner, hook_name)
+        record_hook(self._tracked_hook_owner(hook_name, cb), hook_name)
+
+    def plugin_tool_owner(self, name: str, toolset: str) -> Optional[str]:
+        """The loaded plugin key that owns tool *name*, else None: the one plugin whose own code
+        registered it, or the portable package an ``mcp-<server>`` toolset's server belongs to. A name
+        two plugins registered, a core tool and the user's own MCP servers belong to no plugin."""
+        if toolset.startswith("mcp-"):
+            return self._portable_mcp_server_plugins.get(toolset[len("mcp-"):])
+        owners = [key for key, loaded in list(self._plugins.items())
+                  if name in (getattr(loaded, "tools_registered", None) or ())]
+        return owners[0] if len(owners) == 1 else None
 
     def _tracked_hook_owner(self, hook_name: str, cb: Callable) -> Optional[str]:
         """Return the owning plugin id recorded by :meth:`track_hook`, or ``None`` if untracked."""

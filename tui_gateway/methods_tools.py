@@ -1652,14 +1652,18 @@ def _plugin_rows() -> list[dict]:
     owned_tools = _plugin_tool_ownership()
     entries = pc._discover_all_plugins()
     keys = {entry[5] for entry in entries}
+    # Bundled backends/platforms/providers and the live memory provider run without an explicit
+    # enable: _plugin_status reports the truthful default instead of "not enabled" (reads as OFF).
+    statuses = {key: pc._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir,
+                                       active=active, keys=keys)
+                for name, _v, _d, source, _dir, key in entries}
     activity = _tools_mod("hermes_cli.plugin_activity")
-    activity.note_present(keys)  # a first listing opens the observation window: fresh installs read unknown
+    # Records follow the enabled set: a fresh install opens its window (unknown, never idle), and a
+    # disabled or removed plugin's observations are dropped so re-enabling it starts clean.
+    activity.reconcile(k for k, s in statuses.items() if s == "enabled")
     activity_data = activity.load()
     for name, version, desc, source, _dir, key in sorted(entries):
-        # Bundled backends/platforms/providers and the live memory provider run without an explicit
-        # enable: _plugin_status reports the truthful default instead of "not enabled" (reads as OFF).
-        status = pc._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active,
-                                   keys=keys)
+        status = statuses[key]
         # key = canonical registry key (names collide across category dirs); portable = Agent Plugins v1.
         # ``has_desktop_half``: the package also ships a Desktop UI half (``desktop_source``: a root or
         # ``desktop/`` plugin.js). The app pairs its app-level copy of that half with this ONE row.
@@ -1678,7 +1682,7 @@ def _plugin_rows() -> list[dict]:
             # Last observed use by component (hooks, tools; no content). Default-on bundled plugins and the
             # selected category provider are required: never offered as "may no longer be useful".
             "activity": activity.classify(
-                key, tools=owned_tools.get(key, []), data=activity_data,
+                key, data=activity_data,
                 required=bool((_dir_path and pc._default_on(_dir_path, source)) or {name, key} & active)),
             **cat.catalog_row_fields(_dir, pins, versions),
             **({"update_available": True, "update_target": target}

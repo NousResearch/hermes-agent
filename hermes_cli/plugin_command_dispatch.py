@@ -5,6 +5,9 @@ from __future__ import annotations
 import inspect
 from typing import Any, Callable
 
+from hermes_cli.plugin_activity import record_command
+from hermes_cli.plugins import plugin_command_owner
+
 _KEYWORD_KINDS = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
 # Named explicitly, never through ``**kwargs``: issuing it captures the whole conversation.
 SIDE_QUESTION_TOKEN = "side_question_token"
@@ -22,6 +25,9 @@ def invoke_plugin_command(handler: Callable, raw_args: str, *, session_agent: An
     live agent, or None) for ``ctx.side_question`` / ``ctx.fork_session``
     (:func:`agent.side_question_lease.issue_command_token`), or None when there is nothing to lease.
     """
+    # Running the handler is use; resolving or looking it up (catalogs, routing) never is.
+    if (owned := plugin_command_owner(handler)) is not None:
+        record_command(*owned)
     try:
         parameters = list(inspect.signature(handler).parameters.values())
     except (TypeError, ValueError):

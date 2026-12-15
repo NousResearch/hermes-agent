@@ -1,29 +1,37 @@
 """Local, content-free record of when each plugin component was last observed doing work.
 
 Desktop uses it to surface plugins that may no longer be useful. Only component identities and
-timestamps are stored (``hook:pre_tool_call``, ``tool:<name>``), never arguments, results or
-session text, and nothing leaves the machine.
+timestamps are stored (``hook:pre_tool_call``, ``tool:<name>``, ``command:<name>``), never
+arguments, results or session text, and nothing leaves the machine.
 
-Three rules keep the verdict honest:
+Rules that keep the verdict honest:
 
-* A plugin with no observation window yet (first seen recently, e.g. a fresh install or a home
-  that only just started recording) is ``unknown``, never ``idle``: absence of evidence is not
-  inactivity.
+* Observations are keyed by the OWNING plugin's registry key at record time; nothing that is not
+  plugin-owned (core tools, the user's own MCP servers) is ever written.
+* A plugin with no observation window yet (a fresh install, or one just enabled again) is
+  ``unknown``, never ``idle``: absence of evidence is not inactivity. Enabling or disabling a
+  plugin forgets its record, so a re-enabled plugin never starts out with stale observations.
 * Any component counts. A hook that fires in the background is use, even if nothing the user
-  typed ever named the plugin.
+  typed ever named the plugin. Looking a command up is not use; running it is.
 * Plugins Hermes needs to run (default-on bundled backends/platforms, the selected category
   provider) are ``required`` and never offered for disable.
+* Processes sharing a home (gateway, CLI, TUI backend) write through the cross-process plugin
+  state lock, and a malformed file reads as empty instead of failing the listing.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
+
+from hermes_constants import get_hermes_home
+from hermes_cli.plugins_state import _locked_plugin_state
 
 logger = logging.getLogger(__name__)
 
@@ -34,122 +42,166 @@ IDLE_WINDOW_SECONDS = 30 * 24 * 3600
 #: Repeat observations of one component inside this window skip the disk write.
 _WRITE_THROTTLE_SECONDS = 300
 
-_lock = threading.Lock()
-_last_written: dict[tuple[str, str], float] = {}
+_throttle_lock = threading.Lock()
+_last_written: dict[tuple[str, str, str], float] = {}
 
 
 def _path() -> Path:
-    from hermes_constants import get_hermes_home
-
     return Path(get_hermes_home()) / FILE_NAME
 
 
+def _stamp(value: Any) -> Optional[float]:
+    """A finite numeric timestamp, else None (bools and strings are malformed, not times)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _empty_row() -> dict[str, Any]:
+    return {"observed_since": None, "components": {}}
+
+
+def _clean_row(row: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(row, Mapping):
+        return None
+    components = row.get("components")
+    pairs = components.items() if isinstance(components, Mapping) else ()
+    clean = {k: s for k, v in pairs if isinstance(k, str) and (s := _stamp(v)) is not None}
+    return {"observed_since": _stamp(row.get("observed_since")), "components": clean}
+
+
 def _load(path: Path) -> dict[str, Any]:
+    """The stored record with every malformed part dropped (BOM-tolerant: Windows tools add one)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        return {"version": SCHEMA_VERSION, "plugins": {}, "tools": {}}
-    if not isinstance(data, dict):
-        return {"version": SCHEMA_VERSION, "plugins": {}, "tools": {}}
-    data.setdefault("plugins", {})
-    data.setdefault("tools", {})
-    return data
+        data = None
+    plugins = data.get("plugins") if isinstance(data, Mapping) else None
+    pairs = plugins.items() if isinstance(plugins, Mapping) else ()
+    rows = {k: r for k, v in pairs if isinstance(k, str) and k and (r := _clean_row(v)) is not None}
+    return {"version": SCHEMA_VERSION, "plugins": rows}
 
 
 def _save(path: Path, data: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
     os.replace(tmp, path)
 
 
-def _record(bucket: str, owner: str, component: str, now: Optional[float]) -> None:
-    stamp = time.time() if now is None else now
+def _mutate(mutator: Callable[[dict[str, Any]], bool]) -> None:
+    """Read-modify-write under the cross-process lock: a concurrent writer's observations survive."""
     path = _path()
-    throttle_key = (f"{path}:{bucket}:{owner}", component)
-    with _lock:
-        if now is None and stamp - _last_written.get(throttle_key, 0.0) < _WRITE_THROTTLE_SECONDS:
-            return
+    with _locked_plugin_state(path):
         data = _load(path)
-        if bucket == "tools":
-            data["tools"][component] = stamp
-        else:
-            row = data["plugins"].setdefault(owner, {})
-            row.setdefault("observed_since", stamp)
-            row.setdefault("components", {})[component] = stamp
-        _save(path, data)
+        if mutator(data["plugins"]):
+            _save(path, data)
+
+
+def _record(owner: str, component: str, now: Optional[float]) -> None:
+    stamp = time.time() if now is None else now
+    throttle_key = (str(_path()), owner, component)
+    with _throttle_lock:
+        if now is None and stamp - _last_written.get(throttle_key, float("-inf")) < _WRITE_THROTTLE_SECONDS:
+            return
+
+    def _apply(plugins: dict[str, Any]) -> bool:
+        row = plugins.setdefault(owner, _empty_row())
+        if row["observed_since"] is None:
+            row["observed_since"] = stamp
+        row["components"][component] = max(stamp, row["components"].get(component, stamp))
+        return True
+
+    _mutate(_apply)
+    with _throttle_lock:
         _last_written[throttle_key] = stamp
 
 
-def record_hook(plugin_key: str, hook_name: str, *, now: Optional[float] = None) -> None:
-    """A hook callback owned by *plugin_key* ran. Never raises: observation must not break dispatch."""
-    if not plugin_key or not hook_name:
+def _safe_record(owner: Optional[str], kind: str, name: str, now: Optional[float]) -> None:
+    """Never raises: observation must not break dispatch."""
+    if not owner or not name:
         return
     try:
-        _record("plugins", plugin_key, f"hook:{hook_name}", now)
+        _record(owner, f"{kind}:{name}", now)
     except Exception:  # health: allow BLE001 -- best-effort local bookkeeping on a hot path
-        logger.debug("plugin activity: could not record hook %s for %s", hook_name, plugin_key, exc_info=True)
+        logger.debug("plugin activity: could not record %s %s for %s", kind, name, owner, exc_info=True)
 
 
-def record_command(plugin_key: str, command: str, *, now: Optional[float] = None) -> None:
-    """A slash command owned by *plugin_key* was resolved for dispatch. Never raises."""
-    if not plugin_key or not command:
+def record_hook(plugin_key: Optional[str], hook_name: str, *, now: Optional[float] = None) -> None:
+    """A hook callback owned by *plugin_key* ran."""
+    _safe_record(plugin_key, "hook", hook_name, now)
+
+
+def record_command(plugin_key: Optional[str], command: str, *, now: Optional[float] = None) -> None:
+    """A slash command owned by *plugin_key* was invoked (never a mere lookup)."""
+    _safe_record(plugin_key, "command", command, now)
+
+
+def record_tool(plugin_key: Optional[str], tool_name: str, *, now: Optional[float] = None) -> None:
+    """A tool owned by *plugin_key* ran (the caller resolves the owner; unowned tools are skipped)."""
+    _safe_record(plugin_key, "tool", tool_name, now)
+
+
+def forget(plugin_keys: Iterable[str]) -> None:
+    """Drop the record of plugins just enabled, disabled or removed: their next window starts fresh."""
+    keys = {k for k in plugin_keys if k}
+    if not keys:
         return
+    with _throttle_lock:
+        for throttle_key in [t for t in _last_written if t[1] in keys]:
+            del _last_written[throttle_key]
+
+    def _apply(plugins: dict[str, Any]) -> bool:
+        gone = keys & set(plugins)
+        for key in gone:
+            del plugins[key]
+        return bool(gone)
+
     try:
-        _record("plugins", plugin_key, f"command:{command}", now)
-    except Exception:  # health: allow BLE001 -- best-effort local bookkeeping on a hot path
-        logger.debug("plugin activity: could not record command %s for %s", command, plugin_key, exc_info=True)
+        _mutate(_apply)
+    except Exception:  # health: allow BLE001 -- a read-only home must not break enable/disable
+        logger.debug("plugin activity: could not forget %s", sorted(keys), exc_info=True)
 
 
-def record_tool(tool_name: str, *, now: Optional[float] = None) -> None:
-    """A tool ran; attributed to its owning plugin when the listing knows the owner."""
-    if not tool_name:
-        return
-    try:
-        _record("tools", "", tool_name, now)
-    except Exception:  # health: allow BLE001 -- best-effort local bookkeeping on a hot path
-        logger.debug("plugin activity: could not record tool %s", tool_name, exc_info=True)
-
-
-def note_present(plugin_keys: Iterable[str], *, now: Optional[float] = None) -> None:
-    """Start the observation window for plugins seen for the first time (install or first listing)."""
+def reconcile(enabled_keys: Iterable[str], *, now: Optional[float] = None) -> None:
+    """Keep records only for enabled plugins; open a window for enabled ones seen for the first time."""
     stamp = time.time() if now is None else now
+    live = {k for k in enabled_keys if k}
+
+    def _apply(plugins: dict[str, Any]) -> bool:
+        stale = set(plugins) - live
+        for key in stale:
+            del plugins[key]
+        fresh = [k for k in live if plugins.setdefault(k, _empty_row())["observed_since"] is None]
+        for key in fresh:
+            plugins[key]["observed_since"] = stamp
+        return bool(stale or fresh)
+
     try:
-        path = _path()
-        with _lock:
-            data = _load(path)
-            fresh = [k for k in plugin_keys if k and k not in data["plugins"]]
-            if not fresh:
-                return
-            for key in fresh:
-                data["plugins"][key] = {"observed_since": stamp, "components": {}}
-            _save(path, data)
+        _mutate(_apply)
     except Exception:  # health: allow BLE001 -- a read-only home must not break the listing
-        logger.debug("plugin activity: could not note new plugins", exc_info=True)
+        logger.debug("plugin activity: could not reconcile the plugin record", exc_info=True)
 
 
-def classify(plugin_key: str, *, tools: Iterable[str] = (), required: bool = False,
-             now: Optional[float] = None, data: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+def classify(plugin_key: str, *, required: bool = False, now: Optional[float] = None,
+             data: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Activity verdict for one plugin: ``required`` | ``active`` | ``idle`` | ``unknown``.
 
-    ``last_used`` is the newest observation across hooks and owned tools; ``components`` lists each
+    ``last_used`` is the newest observation across its components; ``components`` lists each
     observed component with its own timestamp (newest first) for the dependency review.
     """
     stamp = time.time() if now is None else now
-    store = data if data is not None else _load(_path())
-    row = store.get("plugins", {}).get(plugin_key) or {}
-    components = {k: float(v) for k, v in (row.get("components") or {}).items()}
-    tool_marks = store.get("tools", {})
-    for name in tools:
-        if name in tool_marks:
-            components[f"tool:{name}"] = float(tool_marks[name])
+    store = data if data is not None else load()
+    plugins = store.get("plugins")
+    row = _clean_row(plugins.get(plugin_key) if isinstance(plugins, Mapping) else None) or _empty_row()
+    components = row["components"]
     last_used = max(components.values(), default=None)
-    observed_since = row.get("observed_since")
+    observed_since = row["observed_since"]
     if required:
         state = "required"
     elif last_used is not None and stamp - last_used < IDLE_WINDOW_SECONDS:
         state = "active"
-    elif observed_since is None or stamp - float(observed_since) < IDLE_WINDOW_SECONDS:
+    elif observed_since is None or stamp - observed_since < IDLE_WINDOW_SECONDS:
         state = "unknown"
     else:
         state = "idle"

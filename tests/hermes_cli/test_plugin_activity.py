@@ -1,11 +1,19 @@
-"""Plugin activity: background hooks count as use; no observation window is unknown, not idle."""
+"""Plugin activity: real use (hooks, invoked commands, owned tools) counts under the owner's key;
+lookups, core tools and the user's own MCP servers never do; storage survives concurrent processes,
+BOMs and malformed content; no observation window is unknown, never idle."""
 
+import json
+import os
+import subprocess
+import sys
 import textwrap
+from pathlib import Path
 
 from hermes_cli import plugin_activity
 from hermes_cli.plugins import PluginManager
 
 DAY = 86400.0
+REPO = Path(__file__).resolve().parents[2]
 
 
 def _write_plugin(home, name, body):
@@ -13,6 +21,10 @@ def _write_plugin(home, name, body):
     pdir.mkdir(parents=True)
     (pdir / "plugin.yaml").write_text(f"name: {name}\nversion: 0.1.0\ndescription: fixture\n", encoding="utf-8")
     (pdir / "__init__.py").write_text(textwrap.dedent(body), encoding="utf-8")
+
+
+def _components(key):
+    return set(plugin_activity.load()["plugins"].get(key, {}).get("components", {}))
 
 
 def test_hook_only_plugin_fired_in_background_is_active_not_idle(tmp_path, monkeypatch):
@@ -31,13 +43,12 @@ def test_hook_only_plugin_fired_in_background_is_active_not_idle(tmp_path, monke
 
     # Both plugins were observed for 60 days before this run; neither was ever invoked by name.
     old = 1_000_000.0
-    plugin_activity.note_present(["hookonly", "quiet"], now=old)
+    plugin_activity.reconcile(["hookonly", "quiet"], now=old)
 
     manager = PluginManager()
     manager.discover_and_load()
     manager.invoke_hook("on_session_start", session_id="s1")  # background hook, no slash invocation
 
-    now = old + 60 * DAY
     data = plugin_activity.load()
     hook_row = data["plugins"]["hookonly"]
     assert set(hook_row["components"]) == {"hook:on_session_start"}
@@ -46,19 +57,107 @@ def test_hook_only_plugin_fired_in_background_is_active_not_idle(tmp_path, monke
 
     hooked = plugin_activity.classify("hookonly", data=data, now=hook_row["components"]["hook:on_session_start"] + DAY)
     assert hooked["state"] == "active"
+    now = old + 60 * DAY
     assert plugin_activity.classify("quiet", data=data, now=now)["state"] == "idle"
     assert plugin_activity.classify("quiet", data=data, now=now, required=True)["state"] == "required"
 
 
-def test_new_install_without_observation_window_is_unknown(tmp_path, monkeypatch):
+def test_command_lookup_is_not_use_but_invocation_is_under_the_owner_key(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _write_plugin(home, "cmdplug", """
+        def register(ctx):
+            ctx.register_command("ping-me", lambda raw: "pong", description="d")
+    """)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [cmdplug]\n", encoding="utf-8")
+
+    from hermes_cli.observability.shared_metrics_catalog import slash_command_metric_name
+    from hermes_cli.plugin_command_dispatch import invoke_plugin_command
+    from hermes_cli.plugins import get_plugin_command_handler, get_plugin_manager, registered_plugin_command
+
+    # Every lookup path (metrics catalog naming, the typed-spelling resolver, handler resolution).
+    assert slash_command_metric_name("ping-me") == "plugin"
+    assert registered_plugin_command("ping_me") == "ping-me"
+    handler = get_plugin_command_handler("ping-me")
+    assert handler is not None
+    assert not plugin_activity.load()["plugins"]  # looked up three ways, never run: no use recorded
+
+    assert invoke_plugin_command(handler, "") == "pong"
+    owner = next(key for key, loaded in get_plugin_manager()._plugins.items() if loaded.manifest.name == "cmdplug")
+    assert _components(owner) == {"command:ping-me"}
+
+
+def test_only_plugin_owned_tools_are_recorded(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _write_plugin(home, "toolplug", """
+        def _h(args, **_kw):
+            return "{}"
+
+        def register(ctx):
+            ctx.register_tool(name="toolplug_go", toolset="toolplug", handler=_h,
+                              schema={"name": "toolplug_go", "description": "d",
+                                      "parameters": {"type": "object", "properties": {}}})
+    """)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [toolplug]\n", encoding="utf-8")
+
+    from hermes_cli.plugins import _note_plugin_tool_dispatch, discover_plugins, get_plugin_manager
+    from tools.registry import registry
+
+    discover_plugins()
+    owner = next(key for key, loaded in get_plugin_manager()._plugins.items() if loaded.manifest.name == "toolplug")
+    registry.dispatch("toolplug_go", {})
+    assert plugin_activity.load()["plugins"].keys() == {owner}
+    assert _components(owner) == {"tool:toolplug_go"}
+
+    # The user's own MCP server and a core-looking name nobody's plugin registered credit nobody.
+    _note_plugin_tool_dispatch("mcp__mine__do", "mcp-mine")
+    _note_plugin_tool_dispatch("web_search", "web")
+    assert plugin_activity.load()["plugins"].keys() == {owner}
+
+
+def test_storage_tolerates_bom_and_malformed_parts(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    plugin_activity.note_present(["fresh"], now=5 * DAY)
+    path = tmp_path / plugin_activity.FILE_NAME
+    good = {"observed_since": 1.0, "components": {"hook:x": 5.0, "tool:bad": "yesterday", "tool:flag": True}}
+    payload = {"plugins": {"ok": good, "junk": [1, 2], "": good, "nan": {"observed_since": "x", "components": 3}}}
+    path.write_bytes(b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8"))
+
     data = plugin_activity.load()
-    assert plugin_activity.classify("fresh", data=data, now=6 * DAY)["state"] == "unknown"
-    # Never seen at all (no record): also unknown, never idle.
-    assert plugin_activity.classify("ghost", data=data, now=600 * DAY)["state"] == "unknown"
-    # An owned tool call attributes use to the plugin even though the tool record is keyed by name.
-    plugin_activity.record_tool("fresh_tool", now=40 * DAY)
+    assert data["plugins"] == {"ok": {"observed_since": 1.0, "components": {"hook:x": 5.0}},
+                               "nan": {"observed_since": None, "components": {}}}
+    assert plugin_activity.classify("nan", data=data, now=600 * DAY)["state"] == "unknown"
+    # A list at the top level, or a malformed row handed straight in, reads as empty.
+    path.write_text("[1, 2, 3]", encoding="utf-8")
+    assert plugin_activity.load()["plugins"] == {}
+    assert plugin_activity.classify("x", data={"plugins": {"x": "oops"}}, now=DAY)["state"] == "unknown"
+    plugin_activity.record_hook("ok", "on_session_start", now=7.0)  # rewrite over garbage keeps working
+    assert _components("ok") == {"hook:on_session_start"}
+
+
+def test_concurrent_processes_keep_every_observation(tmp_path):
+    script = ("import sys; from hermes_cli import plugin_activity as a\n"
+              "for i in range(5): a.record_hook('p', f'h{sys.argv[1]}_{i}', now=1000.0 + i)\n")
+    env = {**os.environ, "HERMES_HOME": str(tmp_path), "PYTHONPATH": str(REPO)}
+    procs = [subprocess.Popen([sys.executable, "-c", script, str(n)], cwd=str(REPO), env=env) for n in range(6)]
+    assert [p.wait(timeout=120) for p in procs] == [0] * 6
+
+    data = json.loads((tmp_path / plugin_activity.FILE_NAME).read_text(encoding="utf-8"))
+    assert len(data["plugins"]["p"]["components"]) == 30  # no writer's observations lost
+
+
+def test_disable_and_reenable_start_a_fresh_window(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    plugin_activity.reconcile(["a", "b"], now=DAY)
+    plugin_activity.record_hook("a", "on_session_start", now=2 * DAY)
+    plugin_activity.record_hook("b", "on_session_start", now=2 * DAY)
+
+    plugin_activity.forget(["a"])  # the enable/disable write path
+    plugin_activity.reconcile(["a"], now=100 * DAY)  # listing after re-enable; b was removed/disabled
     data = plugin_activity.load()
-    used = plugin_activity.classify("fresh", tools=["fresh_tool"], data=data, now=41 * DAY)
-    assert used["state"] == "active" and used["components"][0]["component"] == "tool:fresh_tool"
+    assert set(data["plugins"]) == {"a"}
+    fresh = plugin_activity.classify("a", data=data, now=101 * DAY)
+    assert fresh == {"state": "unknown", "last_used": None, "observed_since": 100 * DAY,
+                     "window_days": 30, "components": []}

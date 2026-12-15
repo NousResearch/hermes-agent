@@ -18,6 +18,7 @@ from typing import Any, NoReturn, Optional
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
 from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
+from hermes_cli.plugin_activity import forget as forget_plugin_activity
 from hermes_cli.plugin_capabilities import _child_dict
 from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
@@ -721,6 +722,8 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
                                    action=f"{'Enable' if enable else 'Disable'} '{name}'",
                                    expected_config=expected_config, plugin=name if enable else None,
                                    settled=(name, *aliases))
+    # Either way its observation window restarts: a re-enabled plugin never carries stale use.
+    forget_plugin_activity((name, *aliases))
     return True
 
 

@@ -254,6 +254,14 @@ def is_repairable_managed_shim(shim: Path, hermes_home: Path, platform: str) -> 
     must be exactly ``<home>/hermes-agent`` and be gone. Custom, foreign, or retained checkouts and
     unrelated links are never authorized.
     """
+    managed = hermes_home / "hermes-agent"
+    if managed.exists() or managed.is_symlink():
+        return False
+    return is_managed_source_shim(shim, hermes_home, platform, require_dangling=True)
+
+
+def is_managed_source_shim(shim: Path, hermes_home: Path, platform: str, *, require_dangling: bool = False) -> bool:
+    """Prove this user's launcher actually invokes the managed checkout, present or not."""
     owner = hermes_home if platform == "win32" else Path.home()
     bin_dir = owner / "bin" if platform == "win32" else owner / ".local" / "bin"
     if _lexical_path_key(shim.parent) != _lexical_path_key(bin_dir):
@@ -264,10 +272,8 @@ def is_repairable_managed_shim(shim: Path, hermes_home: Path, platform: str) -> 
     except OSError:
         return False
     managed = hermes_home / "hermes-agent"
-    if managed.exists() or managed.is_symlink():
-        return False
     root, dangling = _source_root_from_shim(shim, hermes_home)
-    if not (dangling and root is not None and _norm_path_key(root) == _norm_path_key(managed)):
+    if (require_dangling and not dangling) or root is None or _norm_path_key(root) != _norm_path_key(managed):
         return False
     if shim.is_symlink() or (platform == "win32" and shim.suffix.lower() == ".exe"):
         return True

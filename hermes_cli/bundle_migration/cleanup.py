@@ -29,6 +29,7 @@ from hermes_cli.bundle_migration.service_handoff import (
     _reregister_bundled_services,
     _stop_source_gateway_pids,
 )
+from hermes_cli.bundle_migration.shim_repair import desktop_launcher_blocker, switch_desktop_launcher
 
 
 def _remove_path_safe(path: Path) -> bool:
@@ -44,9 +45,17 @@ def _remove_path_safe(path: Path) -> bool:
     return True
 
 
-def _remove_source_shims(shim_paths: tuple[str, ...], *, platform: str, warnings: list[str]) -> list[str]:
+def _remove_source_shims(
+    shim_paths: tuple[str, ...], *, platform: str, warnings: list[str], desktop_home: Path | None = None,
+) -> list[str]:
     removed: list[str] = []
     for raw in shim_paths:
+        if desktop_home is not None:
+            if reason := switch_desktop_launcher(Path(raw), desktop_home, platform):
+                warnings.append(reason)
+            else:
+                removed.append(raw)
+            continue
         shim = Path(raw)
         if not (shim.exists() or shim.is_symlink()):
             continue
@@ -388,6 +397,7 @@ def _cleanup_dangling_artifacts_only(
     remove_service_fn: Callable[[SourceServiceRef, str, list[str]], bool] | None,
     reregister_service_fn: Callable[[str, bool, Path], bool] | None,
     warnings: list[str],
+    desktop_switch: bool,
 ) -> MigrationResult:
     if not inspection.dangling_shims and not inspection.services:
         return MigrationResult(
@@ -473,7 +483,9 @@ def _cleanup_dangling_artifacts_only(
         reregister_service_fn=reregister_service_fn,
         warnings=warnings,
     )
-    removed_shims = _remove_source_shims(inspection.dangling_shims, platform=platform, warnings=warnings)
+    removed_shims = _remove_source_shims(
+        inspection.dangling_shims, platform=platform, warnings=warnings, desktop_home=home if desktop_switch else None,
+    )
     cleaned_path = (
         _clean_windows_source_env(
             home,
@@ -494,6 +506,8 @@ def _cleanup_dangling_artifacts_only(
         re_register_service=re_register_service,
         clear_failures=clear_failures,
     )
+    if desktop_switch and len(removed_shims) != len(inspection.dangling_shims):
+        handoff_failures.append("Could not replace all source launchers")
     if handoff_failures:
         return MigrationResult(
             ok=False,
@@ -640,6 +654,15 @@ def _migrate_from_source_locked(
             warnings=tuple(warnings),
         )
 
+    all_shims = tuple(dict.fromkeys((*inspection.cli_shims, *inspection.dangling_shims)))
+    if desktop_switch:
+        for raw in all_shims:
+            if reason := desktop_launcher_blocker(Path(raw), home, plat):
+                return MigrationResult(
+                    ok=False, status="deferred", source_root=inspection.source_root, deleted_checkout=False,
+                    error=reason,
+                )
+
     if not inspection.found:
         if source_root is not None:
             return MigrationResult(
@@ -653,6 +676,7 @@ def _migrate_from_source_locked(
         return _cleanup_dangling_artifacts_only(
             inspection,
             home=home,
+            desktop_switch=desktop_switch,
             platform=plat,
             force_stop=force_stop,
             re_register_service=re_register_service,
@@ -768,8 +792,16 @@ def _migrate_from_source_locked(
         )
 
     # 3. Remove source-owned CLI shims & source-only PATH entries (keeping ~/.local/bin intact).
-    all_shims = tuple(dict.fromkeys((*inspection.cli_shims, *inspection.dangling_shims)))
-    removed_shims = _remove_source_shims(all_shims, platform=plat, warnings=warnings)
+    removed_shims = _remove_source_shims(
+        all_shims, platform=plat, warnings=warnings, desktop_home=home if desktop_switch else None,
+    )
+    if desktop_switch and len(removed_shims) != len(all_shims):
+        return MigrationResult(
+            ok=False, status="failed", source_root=str(target_root), deleted_checkout=False,
+            stopped_pids=tuple(stopped_pids), removed_services=tuple(removed_services),
+            reregistered_services=tuple(reregistered), removed_shims=tuple(removed_shims),
+            warnings=tuple(warnings), error="Could not replace all source launchers.",
+        )
     cleaned_path_entries: list[str] = []
     repointed_wrappers: list[str] = []
     if plat != "win32":

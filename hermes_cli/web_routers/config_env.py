@@ -29,6 +29,7 @@ from hermes_cli.config import DEFAULT_CONFIG, format_managed_message, is_managed
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
+from hermes_cli.providers import user_provider_base_url
 from hermes_cli.web_models import ConfigUpdate, EnvVarUpdate, EnvVarDelete, EnvVarReveal, CustomEndpointUpdate
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -1014,7 +1015,7 @@ def activate_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
 
             models = _models_from_custom_endpoint_entry(entry)
             model = str(entry.get("model") or entry.get("default_model") or (models[0] if models else "")).strip()
-            base_url = str(entry.get("base_url") or entry.get("api") or "").strip()
+            base_url = str(user_provider_base_url(entry)).strip()
             if not model or not base_url:
                 raise HTTPException(status_code=400, detail="custom endpoint is incomplete")
 

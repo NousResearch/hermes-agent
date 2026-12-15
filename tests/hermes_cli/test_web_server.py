@@ -1999,6 +1999,22 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         model_cfg = load_config()["model"]
         assert model_cfg["api_key"] == "sk-legacy"
 
+    def test_activating_an_endpoint_accepts_every_address_spelling(self):
+        """A ``providers:`` entry may spell its address ``api``, ``url`` or ``base_url`` (#169928);
+        the list renders all three, so Use must activate all three instead of 400ing on ``url``."""
+        from hermes_cli.config import load_config, save_config
+
+        for field in ("api", "url", "base_url"):
+            cfg = load_config()
+            cfg["providers"] = {"box": {"name": "Box", field: "https://llm.box.com/v1", "model": "m",
+                                        "models": {"m": {}}}}
+            save_config(cfg)
+
+            activated = self.client.post("/api/providers/custom-endpoints/box/activate", json={})
+            assert activated.status_code == 200, (field, activated.text)
+            model_cfg = load_config()["model"]
+            assert (model_cfg["provider"], model_cfg["base_url"]) == ("box", "https://llm.box.com/v1"), field
+
     def test_saving_legacy_custom_provider_keeps_key_env(self):
         """Save on a legacy row must carry key_env onto providers and drop the list row.
 

@@ -2,7 +2,8 @@
 import asyncio
 import contextlib
 from contextlib import closing
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
+from functools import partial
 import threading
 import json
 from pathlib import Path
@@ -26,7 +27,7 @@ def build_kanban_policy(connection, params, config):
     try:
         board = kb._require_slug(params['board'])
         path = Path(params['db']).resolve(strict=True) if 'db' in params else kb.kanban_db_path(board=board).resolve()
-        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as conn:
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=30.0)) as conn:
             conn.row_factory = sqlite3.Row
             task = kb.get_task(conn, params['task_id'])
             run = conn.execute('SELECT * FROM task_runs WHERE id=?', (params['run_id'],)).fetchone()
@@ -82,39 +83,96 @@ def kanban_launch_policy(task, cwd, config, private=None):
     return policy
 
 
+@dataclass(slots=True)
+class _AttemptLockEntry:
+    lock: asyncio.Lock
+    waiters: int = 0
+
+
+@contextlib.asynccontextmanager
+async def _kanban_attempt_lock(authority, sid: str):
+    """Serialize exact retries of the same Kanban attempt without blocking distinct cards."""
+    locks: dict[str, _AttemptLockEntry] | None = getattr(authority, '_kanban_attempt_locks', None)
+    if locks is None:
+        locks = {}
+        authority._kanban_attempt_locks = locks
+    entry = locks.get(sid)
+    if entry is None:
+        entry = _AttemptLockEntry(lock=asyncio.Lock())
+        locks[sid] = entry
+    entry.waiters += 1
+    try:
+        async with entry.lock:
+            yield
+    finally:
+        entry.waiters -= 1
+        if entry.waiters == 0 and locks.get(sid) is entry:
+            locks.pop(sid, None)
+
+
+def _saved_kanban_receipt(store, sid: str):
+    return store.bindings.receipt(sid) if store.sessions.get(sid) is not None else None
+
+
+def _build_kanban_policy_from_gateway(connection, params):
+    from gateway.run import _load_gateway_config
+    return build_kanban_policy(connection, params, _load_gateway_config())
+
+
+def _prepare_kanban_restore(authority, sid: str):
+    from gateway.session_local_recovery import prepare_local_session, prove_route
+    prepared = prepare_local_session(authority, sid)
+    proof = prove_route(authority, authority.runner.session_store, prepared[2], prepared[0])
+    return prepared, proof
+
+
+async def _restore_kanban_session_off_loop(authority, sid: str):
+    from gateway.session_local_adoption import adopt_before_restore
+    from gateway.session_local_recovery import publish_local_session
+    await adopt_before_restore(authority, sid)
+    prepared, proof = await asyncio.to_thread(_prepare_kanban_restore, authority, sid)
+    return publish_local_session(authority, sid, prepared, route_proof=proof)
+
+
 async def run_task(connection, params):
     if not connection.native_owner or 'session:create' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    from gateway.run import _load_gateway_config
-    from gateway.session_local import create_local_session
+    from gateway.session_local import commit_local_session, stage_local_session
     from gateway.session_contract import Submission
+    from gateway.session_runtime_workers import tracked_write
     from persistence.authority.bindings import local_session_id
     from gateway.session_persistence import authority_persistence
     from gateway.session_policy import restore_policy
     from persistence_assembly import store_location
     authority = connection.authority
     store = authority_persistence(authority)
-    # Resolved off-loop up front: no await separates the saved-claim check from session
-    # creation. The Kanban claim check and its marker share one off-loop transaction; a
-    # concurrent retry of the same attempt meets that marker (same session) or a stale claim.
+    # Resolved off-loop up front: the Kanban claim check, policy load and local-session commit
+    # all run off the owner loop under a per-attempt lock so a contended SQLite lock never stalls
+    # /health or unrelated sessions, while exact retries of the same attempt still serialize.
     owner_db = str(await asyncio.to_thread((store_location(store.scope) or store.scope.profile_dir).resolve))
     # The dispatcher attempt is the durable request identity, including after the
     # task closes. Retry checks the saved claim, never reinterprets updated cards.
     request_id = 'kanban:' + json.dumps([params.get('board'), params.get('task_id'), params.get('run_id')], separators=(',', ':'))
     sid = local_session_id(authority.profile_id, connection.actor.subject, request_id)
-    saved = store.bindings.receipt(sid) if store.sessions.get(sid) is not None else None
-    if saved is not None:
-        policy = restore_policy(saved.policy)
-        context = json.loads(policy.kanban_json or '{}')
-        if (not connection.native_owner or set(params) not in ({'board', 'task_id', 'run_id', 'claim_lock'}, {'board', 'task_id', 'run_id', 'claim_lock', 'db'})
-                or any(params[k] != context.get(k) for k in params)):
-            raise AuthorityRefusal('permission_denied')
-        from gateway.session_local_recovery import restore_local_session
-        ref = restore_local_session(authority, sid)
-    else:
-        policy, private = build_kanban_policy(connection, params, _load_gateway_config())
-        ref = create_local_session(authority, connection.actor, {'request_id': request_id},
-                                   trusted_policy=policy, trusted_secrets=private)
+    async with _kanban_attempt_lock(authority, sid):
+        saved = await asyncio.to_thread(_saved_kanban_receipt, store, sid)
+        if saved is not None:
+            policy = restore_policy(saved.policy)
+            context = json.loads(policy.kanban_json or '{}')
+            if (not connection.native_owner or set(params) not in ({'board', 'task_id', 'run_id', 'claim_lock'}, {'board', 'task_id', 'run_id', 'claim_lock', 'db'})
+                    or any(params[k] != context.get(k) for k in params)):
+                raise AuthorityRefusal('permission_denied')
+            ref = await _restore_kanban_session_off_loop(authority, sid)
+        else:
+            policy, private = await asyncio.to_thread(_build_kanban_policy_from_gateway, connection, params)
+            staged = await asyncio.to_thread(
+                stage_local_session, authority, connection.actor, {'request_id': request_id},
+                trusted_policy=policy, trusted_secrets=private)
+            if isinstance(staged, dict):
+                await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=staged))
+                ref = await _restore_kanban_session_off_loop(authority, staged['session_id'])
+            else:
+                ref = staged
     from hermes_cli.kanban_db_connect import connect_closing
     from hermes_cli import kanban_db as kb
     import os

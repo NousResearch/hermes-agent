@@ -91,6 +91,7 @@ export function PromptZone({
       <PromptCell cols={cols} id="approval">
         <ApprovalPrompt
           cols={cols}
+          key={overlay.approval.requestId}
           onChoice={onApprovalChoice}
           onTell={onApprovalTell}
           req={overlay.approval}

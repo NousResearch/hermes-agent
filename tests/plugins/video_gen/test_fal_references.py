@@ -33,7 +33,7 @@ def _full_refs(limits, max_total):
     counts = {kind: limits.get(kind, 0) for kind in ("image", "video", "audio")}
     if max_total:
         counts["image"] -= max(0, sum(counts.values()) - max_total)
-    return {kind: [f"https://example.com/{kind}{i}" for i in range(n)] for kind, n in counts.items() if n > 0}
+    return {kind: [f"https://v3.fal.media/files/{kind}{i}" for i in range(n)] for kind, n in counts.items() if n > 0}
 
 
 @pytest.mark.parametrize("managed", [True, False], ids=["managed", "direct"])
@@ -79,6 +79,9 @@ def test_reference_jobs_use_the_reference_endpoint_and_the_routes_field_names(mo
     (False, "seedance-2.0", {"reference_audio_urls": ["https://e/a.mp3"]}, "audio_reference_without_visual"),
     (False, "happy-horse", {"reference_image_urls": []}, None),  # empty list = no references: plain text-to-video
     (False, "happy-wan", {"reference_image_urls": ["https://e/a.png"], "image_url": "https://e/s.png"}, "conflicting_inputs"),
+    (True, "happy-wan", {"reference_video_urls": ["https://v3.fal.media/files/v.mp4"], "duration": 5}, "reference_unsupported"),
+    (True, "happy-wan", {"reference_audio_urls": ["https://v3.fal.media/files/a.mp3"]}, "reference_needs_duration"),
+    (True, "happy-wan-prime", {"reference_audio_urls": ["https://e.com/a.mp3"], "duration": 5}, "reference_not_owned"),
 ])
 def test_references_the_route_cannot_honour_are_refused_before_submitting(monkeypatch, managed, family_id, refs, error_type):
     from plugins.video_gen import fal as fal_plugin

@@ -313,6 +313,8 @@ hermes cron pause <job_id_or_name>
 hermes cron resume <job_id_or_name>
 hermes cron run <job_id_or_name>
 hermes cron cancel <job_id_or_name>
+hermes cron rehearse <job_id_or_name>
+hermes cron grants <job_id_or_name> [--allow N | --revoke ID|all]
 hermes cron remove <job_id_or_name>
 hermes cron edit <job_id_or_name> [...flags]
 hermes cron status
@@ -325,6 +327,7 @@ What they do:
 - `resume` — re-enable the job. A recurring job whose slot came due while it was paused keeps that slot due, so the next tick fires one catch-up run (or logs the skip when `cron.catch_up_missed: false`) instead of silently jumping to the next occurrence; otherwise the next future run is computed
 - `run` — trigger the job on the next scheduler tick. A manual run is an extra fire: the scheduled run still happens and the `repeat` count is not spent, so test-firing an `in 30m` reminder keeps the real one (a run once the slot is already due is that scheduled run)
 - `cancel` — stop the job's **current** run (see [Stopping a run in flight](#stopping-a-run-in-flight-hermes-cron-cancel))
+- `rehearse` / `grants` — try the job once without arming it, then allow exact commands its runs were refused (see [Rehearse a job](#rehearse-a-job-and-allow-what-it-needs-hermes-cron-rehearse--hermes-cron-grants))
 - `remove` — delete it entirely
 - `edit` — modify schedule, prompt, delivery, etc.
 - `tick` — run one scheduler pass and exit (for a system crontab or other external
@@ -398,6 +401,48 @@ The same `paused` boolean and optional `paused_reason` string are accepted by
 future run. Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run
 the job. It is not a security boundary against an operator who can run jobs.
+
+### Rehearse a job and allow what it needs: `hermes cron rehearse` / `hermes cron grants`
+
+Nobody is there to answer an approval prompt during a scheduled run, so with
+`approvals.cron_mode: deny` (the default) a cron run refuses every command the
+[approval gate](../security.md) would ask about. To find out what a job will actually
+try before you turn it on, rehearse it:
+
+```bash
+hermes cron create "0 9 * * *" "Summarise today's inbox file" --name inbox-digest --paused
+hermes cron rehearse inbox-digest
+```
+
+A rehearsal is one trial run now under the same policy as the job's scheduled runs.
+Nothing is approved during it and nothing is delivered; the job's schedule, run
+counters and paused state stay as they are (`hermes cron run` instead resumes a paused
+job and delivers). Afterwards it lists each command the policy refused and, at a
+terminal, asks whether to allow each one for this job.
+
+```bash
+hermes cron grants inbox-digest              # what it may run, and what its runs were refused
+hermes cron grants inbox-digest --allow 1    # allow refused command 1 for this job only
+hermes cron grants inbox-digest --revoke all # or --revoke <grant id>
+```
+
+A grant is narrower than `command_allowlist` (which applies to every job and every
+chat):
+
+- It is the exact command text. The same command aimed at another file or host is a
+  different command: the run refuses it and lists it for review.
+- It belongs to one job in one profile, and to that version of the job. Editing the
+  job (prompt, skills, model, script, schedule...) voids its grants; `grants` shows
+  them as "no longer applies" until you rehearse and allow again.
+- It is read every time the gate checks a command, so a revoke holds before the next run.
+- Stricter rules still win: [`approvals.deny`](../security.md) and the hardline
+  blocklist are checked before any approval and are never waived by a grant.
+
+Each job keeps its last 20 refused commands. Grants and refusals live in
+`~/.hermes/cron/grants.json`, which the agent's file tools may not write, and the
+agent cannot run `hermes cron rehearse` or `hermes cron grants --allow` without your
+approval, so a job cannot grant itself. A grant covers terminal commands only; an
+`execute_code` script in a cron run still follows `cron_mode`.
 
 ## Agent-managed scheduling (cron jobs that manage cron jobs)
 

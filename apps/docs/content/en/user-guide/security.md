@@ -395,6 +395,12 @@ unattended ones: a cron job, `hermes chat -q` run or webhook session under
 `cron_mode`/`single_query_mode`/`unattended_mode: deny` still runs a command whose
 detected rule key is in `command_allowlist`.
 
+To let one cron job run one exact command it was refused, without widening the
+allowlist for every job and chat, use `hermes cron rehearse <job>` and
+`hermes cron grants <job> --allow N` ([Rehearse a job](./features/cron.md#rehearse-a-job-and-allow-what-it-needs-hermes-cron-rehearse--hermes-cron-grants)).
+Such a grant is bound to that job's current definition and profile, is voided by any
+edit, and never overrides `approvals.deny` or the hardline floor.
+
 The setting must be a list of strings. Legacy installs that stored a list as a
 quoted YAML/JSON string recover that list at load time and log a warning to
 re-save it with `hermes config edit`. Other malformed values are ignored with

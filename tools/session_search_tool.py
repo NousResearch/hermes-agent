@@ -27,8 +27,7 @@ from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView
 from persistence.conversation.search import SearchHit, SearchSort
-from persistence.conversation.sessions import BOUNDARY_END_REASONS, RecentBrowseQuery, SessionRecord
-from persistence.sqlite._state.common import _PREVIEW_MAX_CHARS
+from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
 from tools.connectors.data_use import record_data_use
 
 # Hidden from browsing/searching — integrations (HERMES_SESSION_SOURCE=tool), delegate
@@ -828,10 +827,10 @@ def _read_scoped(persistence, sid: str, profile: Optional[str]) -> str:
 
 
 def _derived_preview(preview: Any) -> str:
-    """Strictly redacted browse preview. ``_shape_preview`` cut it at ``_PREVIEW_MAX_CHARS``, which can
+    """Strictly redacted browse preview. ``_shape_preview`` cut it at ``PREVIEW_MAX_CHARS``, which can
     leave a fixed-length key (``AKIA…``, ``AIza…``) too short for its pattern: drop the cut word first."""
     text = "" if preview is None else str(preview)
-    if len(text) == _PREVIEW_MAX_CHARS + 3 and text.endswith("..."):
+    if len(text) == PREVIEW_MAX_CHARS + 3 and text.endswith("..."):
         text = re.sub(r"\S*$", "", text[:-3]) + "..."
     return redact_derived_text(text)
 

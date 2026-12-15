@@ -13,6 +13,7 @@ Regression for issue #15305.
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -100,11 +101,10 @@ def test_already_wrapped_source_double_wraps_harmlessly(gen_module):
 
 def test_generator_roots_follow_the_relocated_layout(gen_module):
     """The app moved website/ → apps/docs/; docs content lives at
-    apps/docs/content/{en,zh-Hans} and navigation at src/lib/navigation-data.ts.
+    apps/docs/content/{en,zh-Hans}.
     A stale root arithmetic silently writes pages into a dead tree."""
     assert gen_module.DOCS == gen_module.REPO / "apps" / "docs" / "content" / "en"
     assert gen_module.ZH_HANS_DOCS == gen_module.REPO / "apps" / "docs" / "content" / "zh-Hans"
-    assert gen_module.NAVIGATION_DATA == gen_module.REPO / "apps" / "docs" / "src" / "lib" / "navigation-data.ts"
 
 def test_generated_page_carries_an_invisible_markdown_comment(gen_module):
     """Per-skill pages are plain .md; `{/* ... */}` is MDX-only and would
@@ -127,55 +127,20 @@ def test_generated_page_body_is_fumadocs_normalized(gen_module):
     assert "## Setup [#setup]" in page
     assert "## Setup {#setup}" not in page
 
-NAVIGATION_TEMPLATE = """import type {{ NavigationConfig }} from './navigation-types';
 
-const navigation: NavigationConfig = {{
-  docs: [
-    'user-stories',
-    // <skills-tree-generated>
-    // stale generated content
-    // </skills-tree-generated>
-    {{
-      type: 'category',
-      label: 'Getting Started',
-      items: ['getting-started/quickstart'],
-    }},
-  ],
-}};
-
-export default navigation;
-"""
-
-
-def test_write_sidebar_replaces_only_the_generated_block(gen_module, tmp_path):
-    """The generated Skills subtree is fenced by explicit markers in
-    navigation-data.ts; the hand-curated tree around it must survive."""
-    nav = tmp_path / "navigation-data.ts"
-    nav.write_text(NAVIGATION_TEMPLATE, encoding="utf-8")
-    entries = [{
-        "source_kind": "bundled",
-        "category": "apple",
-        "sub": None,
-        "slug": "apple-notes",
-    }]
-
-    gen_module.write_sidebar([(meta, None) for meta in entries], navigation_path=nav)
-
-    text = nav.read_text(encoding="utf-8")
-    assert "// <skills-tree-generated>" in text and "// </skills-tree-generated>" in text
-    assert "stale generated content" not in text
-    assert "label: 'Skills'" in text
-    assert "label: 'apple'" in text
-    assert "'user-guide/skills/bundled/apple/apple-apple-notes'" in text
-    # The hand-curated tree is untouched.
-    assert "label: 'Getting Started'" in text
-    assert "'getting-started/quickstart'" in text
-    assert "export default navigation;" in text
-
-def test_write_sidebar_requires_the_markers(gen_module, tmp_path):
-    """A navigation-data.ts without markers must fail loudly, not silently
-    skip the update (the sidebar would drift from the shipped skills)."""
-    nav = tmp_path / "navigation-data.ts"
-    nav.write_text("const navigation: NavigationConfig = { docs: [] };\n", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="skills-tree-generated"):
-        gen_module.write_sidebar([], navigation_path=nav)
+def test_skill_navigation_orders_by_slug_and_removes_retired_categories(gen_module, tmp_path, monkeypatch):
+    monkeypatch.setattr(gen_module, "SKILLS_PAGES", tmp_path)
+    category = tmp_path / "optional" / "mlops"
+    category.mkdir(parents=True)
+    entries = [
+        ({"source_kind": "optional", "category": "mlops", "sub": sub, "slug": slug}, None)
+        for sub, slug in [(None, "chroma"), ("training", "axolotl")]
+    ]
+    gen_module.write_sidebar(entries)
+    meta = category / "meta.json"
+    assert json.loads(meta.read_text()) == {
+        "title": "mlops",
+        "pages": ["mlops-training-axolotl", "mlops-chroma"],
+    }
+    gen_module.write_sidebar([])
+    assert not meta.exists()

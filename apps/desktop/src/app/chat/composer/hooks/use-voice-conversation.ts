@@ -225,7 +225,7 @@ function whenCallCannotSpeak(call: { current: Conversation | null }): void {
     .then(config => {
       if (call.current === conversation && config?.tts.available === false) {
         conversation.speaks = false
-        reportVoiceSpeechUnavailable()
+        reportVoiceSpeechUnavailable(conversation.owner)
       }
     })
     .catch(() => undefined)
@@ -402,6 +402,9 @@ export function useVoiceConversation({
       ackGate.reset()
       const conversation = conversationRef.current
       conversationRef.current = null
+      // A reply still starting (live stream lookup, sentence fallback) checks this id after each
+      // await: clear it so nothing begins speaking from an unmounted composer.
+      responseIdRef.current = null
       takeRef.current?.cancel()
       bargeTakeRef.current?.cancel()
       listener.releaseMic()
@@ -754,6 +757,8 @@ export function useVoiceConversation({
           onFatalError?.()
         },
         onMeterFailure: () => void handleTurn(),
+        // The OS ended the capture: close the turn with what was heard; the next listen opens a fresh stream.
+        onCaptureEnded: () => void handleTurn(),
         onSilence: () => void handleTurn()
       })
 

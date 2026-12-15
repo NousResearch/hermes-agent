@@ -10,6 +10,7 @@ import { extractImageRefs } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { dedupeGeneratedImageEchoesInParts } from '@/lib/generated-images'
 import { splitFencedCode } from '@/lib/markdown-preprocess'
+import { liftMediaHints } from '@/lib/media-attachments'
 import { isTodoToolName } from '@/lib/todos'
 import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
@@ -24,11 +25,11 @@ import {
 } from './parts'
 import { parsePluginCard } from './plugin-card'
 import { storedRendererId, storedRowId } from './stored-ids'
+import { textFromUnknown } from './text-coerce'
 import {
   applyStoredToolResult,
   applyStoredToolResultToParts,
   storedToolMessagePart,
-  textFromUnknown,
   toolPartFromStoredCall,
   withUniqueToolCallIds
 } from './tool-parts'
@@ -114,10 +115,11 @@ function persistedMediaRefs(text: string) {
 /** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
  *  the leading `@file:` block, voice notes and other `MEDIA:` files, then `@image:` refs. */
 function userTurnAttachmentRefs(text: string) {
-  const images = persistedImageRefs(text)
+  const clips = liftMediaHints(text, formatRefValue)
+  const images = persistedImageRefs(clips.text)
   const media = persistedMediaRefs(images.cleanedText)
   const files = splitLeadingAttachmentRefs(media?.cleanedText ?? images.cleanedText)
-  const refs = [...files.refs, ...(media?.refs ?? []), ...images.refs]
+  const refs = [...files.refs, ...(media?.refs ?? []), ...images.refs, ...clips.refs]
 
   return { refs: refs.length ? refs : undefined, text: files.text }
 }
@@ -832,7 +834,10 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     const rawReasoning =
       message.reasoning || message.reasoning_content || reasoningTextFromDetails(message.reasoning_details)
 
-    const reasoning = message.display_reasoning !== undefined ? message.display_reasoning : rawReasoning
+    // The gateway passes stored reasoning through as it was written, so it is made text here.
+    const reasoning = textFromUnknown(
+      message.display_reasoning !== undefined ? message.display_reasoning : rawReasoning
+    )
 
     if (reasoning && message.role === 'assistant') {
       parts.push(reasoningPart(reasoning, message.timestamp))

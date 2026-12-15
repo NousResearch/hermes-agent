@@ -20,6 +20,15 @@ export function catalogProviderMatches(provider: CatalogProviderIdentity, curren
   )
 }
 
+/** The picker's provider order on every surface: Nous Portal first when the catalog has it, then
+ *  alphabetical by name. Stable across switches (the backend floats the CURRENT provider first). */
+export function compareCatalogProviders(
+  a: Pick<ModelOptionProvider, 'name' | 'slug'>,
+  b: Pick<ModelOptionProvider, 'name' | 'slug'>
+): number {
+  return Number(b.slug === 'nous') - Number(a.slug === 'nous') || a.name.localeCompare(b.name)
+}
+
 /** A row connected by pasting a key: the onboarding key catalog's rule (no auth type, or `api_key`). */
 export function connectsWithApiKey(row: Pick<ModelOptionProvider, 'auth_type'>): boolean {
   return !row.auth_type || row.auth_type === 'api_key'

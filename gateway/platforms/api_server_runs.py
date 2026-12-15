@@ -777,7 +777,7 @@ async def _admit_run_to_authority(
         with self._profile_scope(launch.request_profile):
             launch.admission = await admit_api_turn_async(self, user_message=launch.user_message,
                 conversation_history=launch.conversation_history, active_run_id=run_id,
-                run_owner_scope=self._run_owners[run_id],
+                run_owner_scope=self._run_owners[run_id], durable_approvals=True,
                 turn_author=launch.turn_author,
                 history_from_session=session_history_delivery,
                 session_history_delivery='1' if session_history_delivery else '',
@@ -1527,18 +1527,18 @@ async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.R
         return _json_error(
             _openai_error, f"Run did not accept steer text: {run_id}", code="steer_not_accepted", status=409)
     if owned is not None:
-        _person_steer_joined(owned)
+        _person_steer_joined(owned, agent)
     _mark_run_event(self, run_id, "run.steered", accepted=True)
     return web.json_response({"object": "hermes.run.steer", "run_id": run_id, "accepted": True})
 
 
-def _person_steer_joined(owned):
+def _person_steer_joined(owned, agent=None):
     """An accepted steer into an owned run's turn: it now carries the caller's input too."""
     from gateway.session_busy_controls import person_input_joined
     from gateway.session_contract import SessionRef
     authority, row = owned
     try:
-        person_input_joined(authority, SessionRef(authority.profile_id, row['target_session_id']))
+        person_input_joined(authority, SessionRef(authority.profile_id, row['target_session_id']), agent)
     except KeyError:
         pass  # the session left the authority meanwhile: no turn to clear
 

@@ -14,6 +14,7 @@ def bot_chain(monkeypatch):
     from agent import bot_chain
 
     monkeypatch.setattr(bot_chain, "_CHAINS", {})
+    monkeypatch.setattr(bot_chain, "_PERSON_JOINED", {})
     monkeypatch.setattr(bot_chain, "_settings", lambda: BotLoopGuardSettings(max_hops=4))
     return bot_chain
 
@@ -163,3 +164,32 @@ def test_a_disabled_guard_turns_the_bot_mode_rules_off(bot_chain, monkeypatch):
               message=f"{NO_REPLY_MARKER} hi")
         refusal, envelope, notify_only = _send(bot_chain, beta, "bot:alpha", "same")
         assert (refusal, envelope, notify_only) == (None, {}, False)
+
+
+def test_a_person_joining_a_running_turn_ends_the_chain(bot_chain, monkeypatch):
+    """#167953: a steer/redirect folded into a bot-authored turn resets the count, so the
+    send the person's message asked for is hop 1, not refused at max_hops."""
+    _settings(bot_chain, monkeypatch, max_hops=1)
+    alpha = _agent("alpha-chat")
+    _turn(bot_chain, alpha, {"id": "bot:beta", "name": "beta", "is_bot": True, "hops": 1})
+    assert "max_hops" in _send(bot_chain, alpha, "bot:gamma", "ping")[0]
+
+    bot_chain.on_person_joined(alpha)  # the person steered the running turn
+    refusal, envelope, _ = _send(bot_chain, alpha, "bot:gamma", "ping")
+    assert refusal is None and envelope == {}
+
+
+def test_a_latched_person_steer_is_not_reseeded_at_turn_start(bot_chain, monkeypatch):
+    """#167953: a steer latched before the turn adopts its agent joins before on_turn_start;
+    the bot envelope must not re-seed the ended chain. A send after it still spends the
+    fresh chain, so the next bot turn keeps counting."""
+    _settings(bot_chain, monkeypatch, max_hops=1, bot_replies_expect_reply=True)
+    alpha = _agent("alpha-chat")
+    _turn(bot_chain, alpha, {"id": "bot:beta", "name": "beta", "is_bot": True, "hops": 1})
+    bot_chain.on_person_joined(alpha)  # latched, delivered in adopt_agent before turn start
+    _turn(bot_chain, alpha, {"id": "bot:beta", "name": "beta", "is_bot": True, "hops": 1})
+    refusal, envelope, _ = _send(bot_chain, alpha, "bot:gamma", "ping")
+    assert refusal is None and envelope == {}
+
+    _turn(bot_chain, alpha, {"id": "bot:gamma", "name": "gamma", "is_bot": True, "hops": 1})
+    assert "max_hops" in _send(bot_chain, alpha, "bot:delta", "again")[0]

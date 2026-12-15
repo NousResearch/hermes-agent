@@ -288,7 +288,7 @@ class SubagentLedger(Protocol):
         ...
 
     def supersede_subagents_for_session(self, *, note: str, session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "", promised_only: bool = False) -> int:
-        """A person stopped, reset or closed a conversation, in one write: every child row of a ledger unit matching any given selector (``origin_session``, ``origin_ui_session_id``, ``parent_session_id``) that is ``claimed``, ``resumable`` (owed only with ``promised_only``) or owed ``expired`` is noted ``superseded`` (an unstarted automatic claim included), or its expired debt cancelled, or a manual claim's cancel recorded. Returns how many; no selector is 0 with no write."""
+        """A person stopped, reset or closed a conversation, in one write: every child row of a ledger unit matching any given selector (``origin_session``, ``origin_ui_session_id``, ``parent_session_id``) that is ``claimed``, ``resumable`` (owed only with ``promised_only``) or owed ``expired`` is noted ``superseded`` (an unstarted automatic claim included), or its expired debt cancelled, or a manual claim's cancel recorded. Unless ``promised_only``, a ``running`` child of such a unit is marked in place (``auto_cancel`` ``{state: superseded, note}``, nothing else moved, not counted): when its run's stop (:meth:`put_subagent`) or its dead owner's boot recovery later writes it ``resumable``, the same write notes it ``superseded`` with its debt cleared; any other outcome is written as given. Returns how many; no selector is 0 with no write."""
         ...
 
     def dismiss_subagent(self, *, expected: SubagentRecord, note: str, now: Optional[float] = None) -> Optional[Literal["dismissed", "recorded"]]:

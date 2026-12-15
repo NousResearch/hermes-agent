@@ -472,6 +472,37 @@ def test_supersede_for_session_cancels_every_waiting_child_of_its_units(coord):
     assert coord.get_subagent(subagent_id="other").state is S.RESUMABLE
 
 
+def test_supersede_marks_a_running_child_so_its_late_resumable_stop_lands_cancelled(coord):
+    _dispatch(coord, "u-1", parent="p-1", origin_session="sk-1")
+    _dispatch(coord, "u-2", parent="p-2", origin_session="sk-2")
+    for sid, unit in (("late", "u-1"), ("done", "u-1"), ("dead", "u-1"), ("other", "u-2")):
+        seed(coord, sid, S.RUNNING, now=T0, unit_id=unit)
+    stale = coord.get_subagent(subagent_id="dead")  # a recovery plan computed before the stop
+    # CONTRACT: a running child is marked, not counted; another session's is untouched.
+    assert coord.supersede_subagents_for_session(note="n", session_key="sk-1") == 0
+    assert coord.get_subagent(subagent_id="late").state is S.RUNNING and doc(coord, "late")["auto_cancel"] == {"state": "superseded", "note": "n"}
+    assert "auto_cancel" not in doc(coord, "other")
+    limited = write(S.RESUMABLE, unit_id="u-1", auto_promised=True)
+    assert coord.put_subagent(subagent_id="late", write=limited, expected=coord.get_subagent(subagent_id="late"), now=T0 + 1)
+    assert coord.put_subagent(subagent_id="done", write=write(S.COMPLETED, unit_id="u-1"), expected=coord.get_subagent(subagent_id="done"), now=T0 + 1)
+    assert coord.put_subagent(subagent_id="other", write=limited, expected=coord.get_subagent(subagent_id="other"), now=T0 + 1)
+    # CONTRACT: the late resumable stop lands superseded with its debt cleared and its pin kept; a completed outcome stands.
+    late = coord.get_subagent(subagent_id="late")
+    assert (late.state, late.pinned, late.owed, late.document["auto_note"]) == (S.SUPERSEDED, True, False, "n")
+    assert coord.get_subagent(subagent_id="done").state is S.COMPLETED
+    assert coord.get_subagent(subagent_id="other").state is S.RESUMABLE and coord.get_subagent(subagent_id="other").owed
+    assert stale.state is S.RUNNING
+    unit = next(r for r in coord.list_inflight_delegations() if r.delegation_id == "u-1")
+    recovery = DelegationRecovery(delegation_id=DelegationId("u-1"), expected_state="running", expected_updated_at=unit.updated_at, completed_at=T0 + 5,
+                                  event={"delegation_id": "u-1"}, result={"status": "unknown"}, delivery="delivered")
+    coord.recover_abandoned_delegations(recoveries=[recovery], subagent_recoveries=(
+        SubagentRecovery(subagent_id="dead", owner_pid=PID, owner_started_at=BIRTH, write=limited),), limits=LIMITS)
+    # CONTRACT: dead-owner recovery planned before the stop lands the same cancel.
+    dead = coord.get_subagent(subagent_id="dead")
+    assert (dead.state, dead.owed) == (S.SUPERSEDED, False)
+    assert coord.list_auto_resume_candidates(owed_only=True) == (coord.get_subagent(subagent_id="other"),)
+
+
 def test_dismiss_under_compare_and_swap(coord):
     seed(coord, "res", S.RESUMABLE, now=T0, auto_promised=True)
     expected = coord.get_subagent(subagent_id="res")

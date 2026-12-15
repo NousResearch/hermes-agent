@@ -149,18 +149,18 @@ hermes -w -z "Fix issue #123"     # 在 worktree 中以单次查询模式运行
 ```yaml
 # ~/.hermes/config.yaml
 quick_commands:
-  status:
+  svc:
     type: exec
     command: systemctl status hermes-agent
   gpu:
     type: exec
     command: nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader
-  restart:
+  plat:
     type: alias
-    target: /gateway restart
+    target: /platforms list
 ```
 
-然后在任意聊天中输入 `/status`、`/gpu` 或 `/restart`。更多示例参见[配置指南](./configuration.mdx#quick-commands)。
+然后在任意聊天中输入 `/svc`、`/gpu` 或 `/plat`。CLI 中同名的内置命令会优先于快捷命令运行，因此快捷命令的名称不要与 `/status`、`/restart` 等内置命令重名。更多示例参见[配置指南](./configuration.mdx#quick-commands)。
 
 ## 启动时预加载 Skill
 

@@ -355,18 +355,18 @@ You can define custom commands that run shell commands instantly without invokin
 ```yaml
 # ~/.hermes/config.yaml
 quick_commands:
-  status:
+  svc:
     type: exec
     command: systemctl status hermes-agent
   gpu:
     type: exec
     command: nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader
-  restart:
+  plat:
     type: alias
-    target: /gateway restart
+    target: /platforms list
 ```
 
-Then type `/status`, `/gpu`, or `/restart` in any chat. See the [Configuration guide](./configuration.mdx#quick-commands) for more examples.
+Then type `/svc`, `/gpu`, or `/plat` in any chat. The CLI runs a built-in command before a quick command of the same name, so give quick commands names that do not match a built-in such as `/status` or `/restart`. See the [Configuration guide](./configuration.mdx#quick-commands) for more examples.
 
 ## Preloading Skills at Launch
 

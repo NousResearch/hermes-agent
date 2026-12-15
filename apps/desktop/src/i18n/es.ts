@@ -4341,6 +4341,10 @@ export const esOverrides = {
     steerUnansweredBody: 'Tu corrección se envió, pero el turno terminó antes de que el agente respondiera. No se volvió a enviar: comprueba si tuvo efecto antes de repetirla.',
     steerUnknownTitle: 'No se pudo confirmar la corrección',
     steerUnknownBody: 'Se cortó la conexión antes de que Hermes confirmara tu corrección y no se puede verificar su entrega. No se volvió a enviar: revisa el chat antes de repetirla.',
+    steerRanSeparatelyTitle: 'Enviado como mensaje propio',
+    steerRanSeparatelyBody: 'Se cortó la conexión antes de que Hermes dirigiera tu corrección al turno en curso, así que la cola la ejecutó como un turno propio. Se entregó y no se vuelve a enviar: su respuesta está en el chat.',
+    steerRanSeparatelyFailedTitle: 'Enviado como mensaje propio, con error',
+    steerRanSeparatelyFailedBody: 'Se cortó la conexión antes de que Hermes dirigiera tu corrección al turno en curso, así que la cola la ejecutó como un turno propio, y ese turno terminó con un error. Se entregó y no se vuelve a enviar: revisa el error en el chat.',
     queueLostDiscard: 'Descartar',
     queueLostDiscardTip:
       'El gateway se reinició a mitad del turno y no puede terminarlo. Descártalo para que se ejecuten los turnos en cola que esperan detrás.',

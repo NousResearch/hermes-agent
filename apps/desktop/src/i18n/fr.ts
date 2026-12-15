@@ -4356,6 +4356,10 @@ export const frOverrides = {
     steerUnansweredBody: 'Votre correction a été envoyée, mais le tour s\'est terminé avant que l\'agent n\'y réponde. Elle n\'a pas été renvoyée — vérifiez si elle a eu un effet avant de la répéter.',
     steerUnknownTitle: 'Correction non confirmée',
     steerUnknownBody: 'La connexion a été coupée avant que Hermes ne confirme votre correction, et sa livraison ne peut pas être vérifiée. Elle n\'a pas été renvoyée — consultez la conversation avant de la répéter.',
+    steerRanSeparatelyTitle: 'Envoyé comme message distinct',
+    steerRanSeparatelyBody: 'La connexion a été coupée avant que Hermes n\'oriente votre correction dans le tour en cours : la file l\'a donc exécutée comme un tour distinct. Elle a été livrée et n\'est pas renvoyée — sa réponse est dans la conversation.',
+    steerRanSeparatelyFailedTitle: 'Envoyé comme message distinct, en échec',
+    steerRanSeparatelyFailedBody: 'La connexion a été coupée avant que Hermes n\'oriente votre correction dans le tour en cours : la file l\'a donc exécutée comme un tour distinct, qui s\'est terminé par une erreur. Elle a été livrée et n\'est pas renvoyée — consultez l\'erreur dans la conversation.',
     queueLostDiscard: 'Ignorer',
     queueLostDiscardTip:
       "La passerelle a redémarré en plein tour et ne peut pas le terminer. Ignorez-le pour que les tours en file d'attente derrière lui s'exécutent.",

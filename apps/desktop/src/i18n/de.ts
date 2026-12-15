@@ -4349,6 +4349,10 @@ export const deOverrides = {
     steerUnansweredBody: 'Deine Korrektur wurde gesendet, aber der Zug endete, bevor der Agent darauf antwortete. Sie wurde nicht erneut gesendet – prüfe, ob sie gewirkt hat, bevor du sie wiederholst.',
     steerUnknownTitle: 'Korrektur nicht bestätigt',
     steerUnknownBody: 'Die Verbindung brach ab, bevor Hermes deine Korrektur bestätigte; die Zustellung lässt sich nicht prüfen. Sie wurde nicht erneut gesendet – sieh im Chat nach, bevor du sie wiederholst.',
+    steerRanSeparatelyTitle: 'Als eigene Nachricht gesendet',
+    steerRanSeparatelyBody: 'Die Verbindung brach ab, bevor Hermes deine Korrektur in den laufenden Zug lenken konnte, daher hat die Warteschlange sie als eigenen Zug ausgeführt. Sie wurde zugestellt und wird nicht erneut gesendet – die Antwort steht im Chat.',
+    steerRanSeparatelyFailedTitle: 'Als eigene Nachricht gesendet, fehlgeschlagen',
+    steerRanSeparatelyFailedBody: 'Die Verbindung brach ab, bevor Hermes deine Korrektur in den laufenden Zug lenken konnte, daher hat die Warteschlange sie als eigenen Zug ausgeführt, und dieser Zug endete mit einem Fehler. Sie wurde zugestellt und wird nicht erneut gesendet – sieh dir den Fehler im Chat an.',
     queueLostDiscard: 'Verwerfen',
     queueLostDiscardTip:
       'Das Gateway wurde mitten im Turn neu gestartet und kann ihn nicht abschließen. Verwirf ihn, damit die eingereihten Turns dahinter laufen.',

@@ -347,6 +347,28 @@ it.each([
   expect(notice).toMatchObject({ kind: 'warning', title })
 })
 
+// The steer never reached the turn, but the queue then ran the message as its own turn: it was
+// delivered, so it is never reported "not sent" (which invites a duplicate), and never resent.
+it.each([
+  ['completed', 'info', en.composer.steerRanSeparatelyTitle],
+  ['failed', 'warning', en.composer.steerRanSeparatelyFailedTitle]
+])('a lost steer acknowledgement whose message ran as its own turn (%s) says so', async (outcome, kind, title) => {
+  const notice = await steerWithLostAck(params => ({ admission_id: params.admission_id, status: 'terminal', outcome }))
+
+  expect(notice).toMatchObject({ kind, title })
+  expect(notice.title).not.toBe(en.composer.queueStuckTitle)
+})
+
+it.each([
+  ['a terminal outcome this client does not know', { status: 'terminal', outcome: 'expired' }],
+  ['a terminal receipt with no outcome', { status: 'terminal', outcome: null }],
+  ['a status this client does not know', { status: 'archived', outcome: null }]
+])('a lost steer acknowledgement read back as %s is unconfirmed, never not sent', async (_name, receipt) => {
+  const notice = await steerWithLostAck(params => ({ admission_id: params.admission_id, ...receipt }))
+
+  expect(notice).toMatchObject({ kind: 'warning', title: en.composer.steerUnknownTitle })
+})
+
 it('a lost steer acknowledgement whose chat changed owner meanwhile is unknown, not the old owner\'s evidence', async () => {
   const notice = await steerWithLostAck(params => {
     $sessions.set([{ id: 'stored', connection_id: 'elsewhere', profile: 'other' }] as never)
@@ -428,7 +450,7 @@ it('a lost ack still queued is not reported not sent from the local turn state, 
   const request = await steerWithOpenDelivery(lost, [
     () => ({ status: 'queued' }),
     () => ({ status: 'queued' }),
-    () => ({ status: 'terminal', outcome: 'completed' })
+    () => ({ status: 'terminal', outcome: 'cancelled' })
   ])
   await Promise.resolve()
   expect($notifications.get()).toEqual([])
@@ -439,7 +461,7 @@ it('a lost ack still queued is not reported not sent from the local turn state, 
   await new Promise(resolve => setTimeout(resolve, 0))
   expect($notifications.get()).toEqual([])
 
-  // The queue then runs it as its own turn: now the owner shows the steer never landed.
+  // The card then leaves the queue withdrawn: now the owner shows it never reached any turn.
   reconcilePendingSubmissions('stored', [{ admission_id: 'adm-1', status: 'started', user: 'later please', controls: [] }])
   await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
   expect($notifications.get()[0]).toMatchObject({ kind: 'error', title: en.composer.queueStuckTitle })

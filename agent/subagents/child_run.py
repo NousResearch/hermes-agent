@@ -576,7 +576,7 @@ def _defer_close_after_timeout(child: Any, child_future: Any, *, cleanup: Any = 
 
 def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
     """Lease a credential from the child's pool (if any) and bind it; ``(pool, lease_id)``. The bound entry must
-    serve the child's endpoint: on a mixed same-provider pool the least-leased pick may target another host, so it is
+    serve the child's endpoint: on a mixed same-provider pool the pool's pick may target another host, so it is
     released and an endpoint-matching entry is leased by id instead (#68237). Child work, so it runs in the child's
     profile scope: a lease may refresh that profile's OAuth entries, and ``_swap_credential`` re-reads TLS/header
     config for the bound endpoint."""

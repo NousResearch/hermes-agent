@@ -253,13 +253,13 @@ describe('ReviewPane whitespace filter', () => {
 
     chip.focus()
     fireEvent.click(chip)
-    expect(document.activeElement).toBe(chip)
+    expect(chip.ownerDocument.activeElement).toBe(chip)
     expect(chip.getAttribute('aria-busy')).toBe('true')
     const pendingCount = requests.length
     fireEvent.click(chip)
     expect(requests).toHaveLength(pendingCount)
     await waitFor(() => expect(chip.getAttribute('aria-busy')).toBe('false'))
-    expect(document.activeElement).toBe(chip)
+    expect(chip.ownerDocument.activeElement).toBe(chip)
     expect(requests.at(-1)).toEqual({ ignoreWhitespace: false, path: 'guard.js' })
     expect((await screen.findByRole('button', { name: 'Hide whitespace in this file' })).textContent).toBe(
       'Whitespace shown'

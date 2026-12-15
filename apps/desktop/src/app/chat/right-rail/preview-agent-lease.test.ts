@@ -4,12 +4,20 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup, noteHoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { $previewTabs, closeRightRail, closeRightRailTab, type PreviewTab } from '@/store/preview'
+import {
+  handBackPreviewTab,
+  releaseAgentLease,
+  takeControlOfPreviewTab,
+  trackAgentAction
+} from '@/store/preview-lease'
 
 import { actOnActivePreview } from './preview-act'
 import { registerPreviewScriptRunner } from './preview-script-runner'
 
 // The agent of session s-1, as server-requests.ts addresses it.
 const AGENT = { profile: null, runtimeId: 'rt-1', sessionId: 's-1' }
+// A second lane of the same session.
+const LANE_2 = { profile: null, runtimeId: 'rt-2', sessionId: 's-1' }
 
 function browserTab(id: `url:${string}`, url: string): PreviewTab {
   return { id, pinned: false, sessionId: 's-1', target: { kind: 'url', label: 'Browser', source: url, url } }
@@ -32,6 +40,10 @@ describe('an agent stays in the tab it is working in', () => {
 
     cleanups = []
     hits.length = 0
+    releaseAgentLease('rt-1')
+    releaseAgentLease('rt-2')
+    handBackPreviewTab('url:browser-agent')
+    handBackPreviewTab('url:browser-user')
     closeRightRail()
     window.localStorage.clear()
     noteHoveredTreeGroup(null)
@@ -69,5 +81,49 @@ describe('an agent stays in the tab it is working in', () => {
 
     expect(result.success).toBe(false)
     expect(hits).toEqual([])
+  })
+
+  it('taking control of one lane’s tab stops that lane and leaves the other running', async () => {
+    await actOnActivePreview({ kind: 'elements' }, undefined, AGENT)
+    noteActiveTreeGroup('grp-user')
+    await actOnActivePreview({ kind: 'elements' }, undefined, LANE_2)
+    hits.length = 0
+
+    const running = trackAgentAction('url:browser-agent')
+
+    takeControlOfPreviewTab('url:browser-agent', 'https://a.test')
+
+    expect(running.signal.aborted).toBe(true)
+    running.done()
+
+    const refused = await actOnActivePreview({ kind: 'click', ref: 'e1' }, undefined, AGENT)
+    const other = await actOnActivePreview({ kind: 'elements' }, undefined, LANE_2)
+
+    expect(refused.success).toBe(false)
+    expect(other.success).toBe(true)
+    expect(hits).toEqual(['url:browser-user'])
+  })
+
+  it('a fresh lane never resolves a tab the user holds', async () => {
+    takeControlOfPreviewTab('url:browser-agent', 'https://a.test')
+    await actOnActivePreview({ kind: 'elements' }, undefined, AGENT)
+
+    expect(hits).toEqual(['url:browser-user'])
+  })
+
+  it('after a hand-back on another site the lane must look before it acts', async () => {
+    await actOnActivePreview({ kind: 'elements' }, undefined, AGENT)
+    takeControlOfPreviewTab('url:browser-agent', 'https://elsewhere.test')
+    handBackPreviewTab('url:browser-agent')
+    hits.length = 0
+
+    const blind = await actOnActivePreview({ kind: 'click', ref: 'e1' }, undefined, AGENT)
+
+    expect(blind.success).toBe(false)
+    expect(hits).toEqual([])
+
+    const look = await actOnActivePreview({ kind: 'elements' }, undefined, AGENT)
+
+    expect(look.success).toBe(true)
   })
 })

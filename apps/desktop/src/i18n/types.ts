@@ -4139,6 +4139,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       commentTitle: (n: number) => string
       saveComment: string
       cancelComment: string
+      agentLeaseWorking: string
+      agentTakeControl: string
+      agentHandBack: string
       vaultFill: string
       vaultTitle: (site: string) => string
       vaultLoading: string

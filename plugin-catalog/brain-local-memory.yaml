@@ -1,13 +1,13 @@
 name: brain-local-memory
 repo: https://github.com/dakshbhatia/hermes-brain-local-memory
-sha: 7834408d6c96ef322f335ad245090c43d80bf809
-version: "0.4.4"
+sha: 84905a8d287db5417588a69c61e7e246108a33aa
+version: "0.4.5"
 description: "After dashboard approval, save new personal terminal messages and completed Hermes replies on this device. Later chats on the approved model route can cite Originals. Open, export or erase saved messages in the dashboard, or disable memory."
 maintainer: dakshbhatia
 tier: community
 category: memory
 requires_hermes: ">=0.23.6"
-docs_url: https://github.com/dakshbhatia/hermes-brain-local-memory/blob/7834408d6c96ef322f335ad245090c43d80bf809/README.md
+docs_url: https://github.com/dakshbhatia/hermes-brain-local-memory/blob/84905a8d287db5417588a69c61e7e246108a33aa/README.md
 known_issues:
   - "Capture supports foreground personal CLI chats on macOS and Linux. If Hermes calls the setup tool, it directs the owner to the dashboard. A completed supported model request supplies the provider, endpoint and transport for review. A route change pauses memory and requires approval again."
   - "Brain reads session and request events and transforms the visible final reply. A matched promise lookup returns a dashboard link to the Original. Other answers may gain up to three related links. Hermes can stream a draft first. Brain does not add retained words to model inputs."

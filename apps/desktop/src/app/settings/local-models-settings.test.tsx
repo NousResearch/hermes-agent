@@ -693,7 +693,7 @@ describe('added-by-you rows', () => {
     await screen.findByText('Hermes-4.3-36B-Q5_K_M')
 
     // Full management surface: Use, eject, delete, live placement pill.
-    expect(screen.getByText(/added by you/i)).toBeTruthy()
+    expect(screen.getByText(/added by you · not tested by hermes/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /use/i })).toBeTruthy()
     expect(screen.getByText(/96K/)).toBeTruthy()
     const buttons = screen.getAllByRole('button')

@@ -300,6 +300,8 @@ def image_problems(report, base_dir):
             problems.append(f"{target}: {os.path.splitext(rel)[1] or 'no extension'} is not one of {', '.join(IMAGE_TYPES)}")
         elif not os.path.isfile(os.path.join(base_dir, rel)):
             problems.append(f"{target}: file not found beside the report")
+        elif not os.path.realpath(os.path.join(base_dir, rel)).startswith(os.path.realpath(base_dir) + os.sep):
+            problems.append(f"{target}: links outside the report's folder")
     return problems
 
 

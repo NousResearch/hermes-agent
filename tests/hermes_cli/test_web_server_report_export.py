@@ -5,6 +5,7 @@ and the export writes the text the preview showed, not whatever is on disk by
 then. Runs the real bundled helper.
 """
 
+import json
 import sys
 
 import pytest
@@ -67,6 +68,32 @@ def test_without_a_documents_environment_markdown_is_kept_and_the_rest_explained
     assert body["formats"]["docx"]["reason"] == "documents_env_missing"
     assert not (out / "review.docx").exists()
     assert not [p for p in report.parent.iterdir() if p.name.startswith(".hermes-export-")]
+    # The same helper ran: its reopen check and manifest exist here too, naming files, not host paths.
+    assert body["outputs"]["md"]["verified"] is True
+    record = json.loads((out / "review.export.json").read_text(encoding="utf-8"))
+    assert record["outputs"]["md"]["path"] == "review.md" and str(report.parent) not in json.dumps(record)
+
+
+def test_dangling_citation_is_refused_with_or_without_the_documents_environment(client, report, monkeypatch):
+    dangling = APPROVED.replace("fell 32%.[1]", "fell 32%.[2]")
+    for python in (lambda: None, lambda: sys.executable):
+        monkeypatch.setattr(report_export, "_documents_python", python)
+        resp = client.post("/api/fs/export-report", json={"path": str(report), "content": dangling})
+        assert resp.status_code == 422 and "citations without a Sources entry" in resp.text, resp.text
+        assert not (report.parent / "review-export").exists()
+
+
+def test_every_helper_write_passes_the_save_checks(client, report):
+    """The manifest is not a requested format, but a link planted at its path is refused all the same."""
+    secret = report.parent / ".env"
+    secret.write_text("OPENAI_API_KEY=sk-test\n", encoding="utf-8")
+    out = report.parent / "review-export"
+    out.mkdir()
+    (out / "review.export.json").symlink_to(secret)
+    resp = client.post("/api/fs/export-report", json={"path": str(report), "content": APPROVED})
+    assert resp.status_code == 403, resp.text
+    assert secret.read_text(encoding="utf-8") == "OPENAI_API_KEY=sk-test\n"
+    assert not (out / "review.md").exists()  # refused before the helper started
 
 
 def test_with_converters_every_format_is_built_from_the_snapshot(client, report, monkeypatch):

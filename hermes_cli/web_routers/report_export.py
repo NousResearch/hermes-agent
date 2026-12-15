@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Optional
@@ -111,13 +111,19 @@ async def export_report_preflight(path: str, profile: Optional[str] = None, sess
     return {"formats": _availability(formats, preflight)}
 
 
-def _export(python: Optional[Path], snapshot: Path, out_dir: Path, formats: list[str]) -> dict:
-    if python is None:  # Markdown needs no converter: write the snapshot as it is
-        out_dir.mkdir(exist_ok=True)
-        shutil.copyfile(snapshot, out_dir / snapshot.name)
-        return {"ok": True, "outputs": {"md": {"path": str(out_dir / snapshot.name), "verified": True}},
-                "unavailable_codes": {f: _DOCUMENTS_MISSING for f in formats if f != "md"}}
-    return _run_helper(python, [str(snapshot), "--out-dir", str(out_dir), "--formats", ",".join(formats)])
+def _helper_route(python: Optional[Path], formats: list[str]) -> tuple[Path, list[str], dict]:
+    """(interpreter, formats it runs, formats it cannot) for this host.
+
+    Without the documents environment the same helper still runs, under this server's interpreter, for
+    Markdown only: its citation check, image check, manifest and reopen check need no third-party
+    library, so a report refused on one machine is refused on every machine."""
+    if python is not None:
+        return python, formats, {}
+    return Path(sys.executable), ["md"], {f: _DOCUMENTS_MISSING for f in formats if f != "md"}
+
+
+def _with_codes(result: dict, missing: dict) -> dict:
+    return {**result, "unavailable_codes": {**(result.get("unavailable_codes") or {}), **missing}}
 
 
 @router.post("/api/fs/export-report")
@@ -128,17 +134,29 @@ async def export_report(payload: ReportExportBody, profile: Optional[str] = None
     session = await _fs_owned_session(payload.session_id, profile)
     if await asyncio.to_thread(_remote_fs_backend, payload.path, profile) is not None:
         raise HTTPException(status_code=409, detail=_REMOTE_WORKSPACE)
-    source = await _fs_download_path(payload.path, profile, payload.session_id, session=session)
+    # Resolve like the spot editor's save: the session's own copy only, so a missing one can never
+    # redirect the export into another workspace's folder.
+    source = await _fs_download_path(
+        payload.path, profile, payload.session_id, session=session, decode_fallback=False, own_sandbox_only=True,
+    )
     out_dir = source.parent / f"{source.stem}-export"
-    for name in (f"{source.stem}.{f}" for f in formats):
-        await _guard_host_write(out_dir / name, str(out_dir / name), session, payload.session_id, profile)
     if not source.parent.is_dir():
         raise HTTPException(status_code=400, detail="Parent directory does not exist")
     with _config_profile_scope(profile):
-        python = await asyncio.to_thread(_documents_python)
+        python, run_formats, missing = _helper_route(await asyncio.to_thread(_documents_python), formats)
         with tempfile.TemporaryDirectory(prefix=".hermes-export-", dir=source.parent) as staging:
             snapshot = Path(staging) / f"{source.stem}.md"
             snapshot.write_bytes(payload.content.encode("utf-8"))
-            result = await asyncio.to_thread(_export, python, snapshot, out_dir, formats)
+            args = [str(snapshot), "--base-dir", str(source.parent), "--formats", ",".join(run_formats)]
+            plan = await asyncio.to_thread(_run_helper, python, [*args, "--plan"])
+            if not plan.get("ok"):  # dangling citation, unexportable image: refused before any write
+                raise HTTPException(status_code=422, detail=plan.get("error") or "report cannot be exported")
+            # Every file the helper will write (manifest, PDF's Word input, copied images too) passes the
+            # same checks as a spot-editor save before the helper starts.
+            for name in plan.get("writes") or []:
+                target = out_dir / name
+                await _guard_host_write(target, str(target), session, payload.session_id, profile)
+            result = await asyncio.to_thread(_run_helper, python, [*args, "--out-dir", str(out_dir)])
+    result = _with_codes(result, missing)
     result.pop("source", None)  # the staging copy, gone by now
     return {**result, "out_dir": str(out_dir), "formats": _availability(formats, result)}

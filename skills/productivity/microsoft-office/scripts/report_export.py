@@ -218,7 +218,11 @@ def read_docx_links(path):
             anchors[link.get(qn("w:anchor"))] += 1
     for mark in body.iter(qn("w:bookmarkStart")):
         bookmarks.add(mark.get(qn("w:name")))
-    text = "\n".join("".join(t.text or "" for t in p.iter(qn("w:t"))) for p in body.iter(qn("w:p")))
+    # Runs encode evidence newlines as w:br, not as characters in w:t.
+    controls = {qn("w:br"): "\n", qn("w:cr"): "\n", qn("w:tab"): "\t"}
+    text_tag = qn("w:t")
+    text = "\n".join("".join(controls.get(node.tag, node.text or "")
+                             for node in p.iter(text_tag, *controls)) for p in body.iter(qn("w:p")))
     images = sum(1 for _ in body.iter("{http://schemas.openxmlformats.org/drawingml/2006/picture}pic"))
     return {"external": external, "anchors": set(anchors), "anchor_counts": anchors, "bookmarks": bookmarks,
             "tables": len(doc.tables), "text": text, "images": images}

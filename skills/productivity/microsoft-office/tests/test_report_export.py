@@ -479,3 +479,50 @@ def test_table_header_cannot_override_a_markdown_block_start():
         assert report.blocks[0].kind == kind, line
     assert parse_report('X | Y\n--- | ---\n').blocks[0].kind == 'table'
     assert parse_report('X | Y\n---\n').blocks[0].kind != 'table'
+
+
+@pytest.mark.parametrize('literal', [2, 17])
+def test_multiline_ledger_quote_never_links_a_literal_reference(tmp_path, literal):
+    from docx import Document
+    from report_export import read_docx_links, read_pdf_links
+    quote = f'In the pilot subgroup,\n> 90% completed the course [{literal}].'
+    text = ('Pilot [1]. Budget [2].\n\n## Sources\n\n[1] https://example.org/pilot — Pilot\n'
+            f'    > "{quote}"\n[2] https://example.org/budget — Venue budget\n'
+            '    > "The venue cost was capped."\n')
+    formats = 'docx,pdf' if shutil.which('soffice') else 'docx'
+    code, result = run(tmp_path, text, '--formats', formats)
+    assert code == 0, result
+    word = result['outputs']['docx']
+    assert read_docx_links(word['path'])['anchor_counts'] == {'source_1': 1, 'source_2': 1}
+    assert word['verified'] and word['supporting_quotes'] == 2
+    assert f'"{quote}"' in [p.text for p in Document(word['path']).paragraphs]
+    if 'pdf' in formats:
+        pdf = result['outputs']['pdf']
+        assert pdf['verified'] and read_pdf_links(pdf['path'])[1] == 2
+
+
+def test_evidence_frame_preserves_blank_lines_and_inner_quotes_then_resumes_citations():
+    from report_md import parse_report, missing_sources
+    quote = '"They called it "complete"\n\n> 90% [17].\n# Literal [3].\nThen said "done.""'
+    report = parse_report('## Sources\n[1] https://example.org/pilot\n    > ' + quote +
+                          '\n> Actual caveat [37].\n')
+    assert report.sources[1]['quotes'] == [quote]
+    assert missing_sources(report) == [37]
+
+
+def test_incomplete_evidence_cannot_hide_a_caveat_or_consume_the_next_source():
+    from report_md import parse_report, missing_sources
+    report = parse_report('## Sources\n[1] https://example.org/a\n    > "Unclosed excerpt.\n'
+                          '> Ordinary caveat [37].\n[2] https://example.org/b — Another "study"\n'
+                          '    > "Another quote [42]."\n')
+    assert missing_sources(report) == [37]
+    assert report.problems and 'unterminated' in report.problems[0]
+    assert report.sources[2]['quotes'] == ['"Another quote [42]."']
+
+
+def test_unframed_indented_quote_does_not_suppress_a_caveat_citation():
+    from report_md import parse_report, missing_sources
+    report = parse_report('## Sources\n[1] https://example.org/a\n    > "Exact quote [8]."\n'
+                          '    > A separate qualification [37].\n')
+    assert report.sources[1]['quotes'] == ['"Exact quote [8]."']
+    assert missing_sources(report) == [37]

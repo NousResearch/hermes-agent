@@ -230,19 +230,35 @@ def _source_block(sid, source):
     return Block("source", runs, source_id=sid)
 
 
-def _take_evidence(lines, i, source, blocks):
-    # The evidence renderer prefixes only the first line of a verbatim quote.
-    quote = lines[i].strip()[1:].strip()
-    if quote.startswith('"'):
-        while not quote.endswith('"', 1) and i + 1 < len(lines):
-            following = lines[i + 1]
-            if _source_entry(following) or following.lstrip().startswith((">", "#")):
-                break
-            i += 1
-            quote += " " + following.strip()
+_EVIDENCE_PREFIX = '    > "'
+
+
+def _evidence_end(lines, start):
+    # citation_ledger.render_sources wraps the entire excerpt in one pair of
+    # double quotes. The prefix is on the first line only. A paired quotation
+    # inside the excerpt may itself end a line; it does not close the frame.
+    quotes = 0
+    for n in range(start, len(lines)):
+        line = lines[n].rstrip()
+        if n > start and line.startswith(_EVIDENCE_PREFIX):
+            break  # a new ledger frame, not a closing delimiter
+        quotes += line.count('"')
+        if line.endswith('"') and quotes % 2 == 0:
+            return n
+    return None
+
+
+def _take_evidence(lines, i, source, blocks, problems):
+    end = _evidence_end(lines, i)
+    if end is None:
+        problems.append(f"unterminated evidence quote at line {i + 1}")
+        return i
+    # Do not strip blank lines, indentation or literal Markdown block markers
+    # from continuations. Citation-looking text belongs to the source here.
+    quote = "\n".join(lines[i:end + 1]).removeprefix("    > ").rstrip()
     source["quotes"].append(quote)
     blocks.append(Block("quote", parse_inline(quote, citations=False)))
-    return i
+    return end
 
 
 def _starts_sources(lines, i):
@@ -281,8 +297,8 @@ def parse_report(text: str) -> Report:
             _flush(blocks, para)
             # render_sources(style="evidence") indents its verbatim quotes.
             # Ordinary Markdown blockquotes contain live citations, even here.
-            if evidence_source is not None and line.expandtabs(4).startswith("    "):
-                i = _take_evidence(lines, i, evidence_source, blocks)
+            if evidence_source is not None and line.startswith(_EVIDENCE_PREFIX):
+                i = _take_evidence(lines, i, evidence_source, blocks, problems)
             else:
                 blocks.append(Block("quote", parse_inline(line.strip()[1:].strip())))
         elif _starts_sources(lines, i):

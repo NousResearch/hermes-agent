@@ -182,15 +182,104 @@ function announce(fresh: InboxItem[]): void {
 
   notify({ icon: 'inbox', kind: 'info', message: body, title })
   // Global: a cron result belongs to no open chat. Fires only while Hermes is
-  // in the background; a click lands on the Inbox page via the activate path.
-  dispatchNativeNotification({
+  // in the background. A batch click lands on the Inbox page via the activate
+  // path; a single result also carries a notify id naming its exact result and
+  // owner, so the click opens that run (`resolveInboxAlert`). The Inbox route
+  // stays the fallback for a window that never saw this alert.
+  const owner = currentScope()
+  const notifyId = single ? `inbox:${first.session_id}:${(alertSerial += 1)}` : undefined
+
+  const fired = dispatchNativeNotification({
     activate: INBOX_ROUTE,
     body,
     global: true,
     kind: 'inbox',
+    notifyId,
     tag: single ? `inbox:${first.session_id}` : 'inbox',
     title
   })
+
+  if (fired && notifyId) {
+    alertTargets.set(notifyId, {
+      connectionId: owner.connectionId,
+      deliveredAt: first.delivered_at,
+      jobId: first.job_id,
+      profile: owner.profile,
+      sessionId: first.session_id
+    })
+
+    while (alertTargets.size > MAX_ALERT_TARGETS) {
+      alertTargets.delete(alertTargets.keys().next().value as string)
+    }
+  }
+}
+
+/** The exact result one single-result alert names, with the inbox it came from. */
+interface InboxAlertTarget {
+  connectionId: null | string
+  deliveredAt: number
+  jobId: string
+  profile: string
+  sessionId: string
+}
+
+// Clicks arrive long after the alert; keep the newest few targets only.
+const MAX_ALERT_TARGETS = 50
+const alertTargets = new Map<string, InboxAlertTarget>()
+let alertSerial = 0
+
+export type InboxAlertResolution =
+  /** Open this result (its continuation when compression moved it). */
+  | { kind: 'open'; item: InboxItem; profile: string }
+  /** Land on the Inbox and say why the exact result could not be opened. */
+  | { kind: 'inbox'; reason: 'otherOwner' | 'removed' | 'unavailable'; profile: string }
+
+/**
+ * Where a click on a single-result alert goes. Null when the notify id names
+ * no inbox alert of this window (a batch, a plugin, an alert from another
+ * window): the caller keeps the default Inbox navigation.
+ *
+ * Every read is the alert owner's own `inbox.list`: a result of another agent
+ * or connection is never looked up through the scope on screen now, and the
+ * owner's list is only read while that owner is the scope on screen (else the
+ * click lands on the Inbox with `otherOwner`). A compressed run moves its
+ * Inbox marker to the continuation child, so a missing id is matched by its
+ * marker (job and delivery time) before it counts as removed.
+ */
+export async function resolveInboxAlert(notifyId: null | string | undefined): Promise<InboxAlertResolution | null> {
+  const target = notifyId ? alertTargets.get(notifyId) : undefined
+
+  if (!target) {
+    return null
+  }
+
+  const now = currentScope()
+
+  if (now.connectionId !== target.connectionId || now.profile !== target.profile) {
+    return { kind: 'inbox', profile: target.profile, reason: 'otherOwner' }
+  }
+
+  let items: InboxItem[]
+
+  try {
+    const response = await requestGatewayForAgent<InboxListResponse>(target.connectionId, target.profile, 'inbox.list', {
+      limit: INBOX_LIST_LIMIT
+    })
+
+    items = response.items ?? []
+  } catch {
+    return { kind: 'inbox', profile: target.profile, reason: 'unavailable' }
+  }
+
+  const item =
+    items.find(entry => entry.session_id === target.sessionId) ??
+    items.find(entry => entry.job_id === target.jobId && entry.delivered_at === target.deliveredAt)
+
+  if (!item) {
+    return { kind: 'inbox', profile: target.profile, reason: 'removed' }
+  }
+
+  return { item, kind: 'open', profile: target.profile }
 }
 
 /** A listed item with the reviews we wrote and no page has confirmed yet (a page read before the
@@ -647,6 +736,7 @@ export function _resetInboxForTests(): void {
   inFlight = null
   rerunRequested = false
   announces = true
+  alertTargets.clear()
   $inboxItems.set([])
   $inboxUnreadCount.set(0)
   $inboxNeedsReviewCount.set(0)

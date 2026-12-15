@@ -49,6 +49,7 @@ import {
   markInboxItemRead,
   markInboxItemReadOnceDisplayed,
   refreshInbox,
+  resolveInboxAlert,
   reviewInboxItem,
   watchInbox
 } from './inbox'
@@ -505,5 +506,68 @@ describe('inbox store: stale replies and paging (PR #170300 review)', () => {
     release({ items: [item('a')], next_cursor: 'c1', unread_count: 2 })
     await refreshing
     expect($inboxItems.get().map(row => row.session_id)).toEqual(['a', 'b'])
+  })
+})
+
+describe('single-result alert click target', () => {
+  const alertIdFor = (sessionId: string) =>
+    dispatchNativeNotification.mock.calls
+      .map(([input]) => input as { notifyId?: string; tag?: string })
+      .find(input => input.tag === `inbox:${sessionId}`)?.notifyId
+
+  beforeEach(() => dispatchNativeNotification.mockReturnValue(true))
+
+  it('opens the exact first result after a second alert lands, and keeps a batch on the Inbox', async () => {
+    serveList([])
+    await refreshInbox()
+    // Agent A's run finishes, then agent B's, before the user clicks A's alert.
+    serveList([item('a', { delivered_at: 1 })])
+    await refreshInbox()
+    serveList([item('b', { delivered_at: 2 }), item('a', { delivered_at: 1 })])
+    await refreshInbox()
+
+    serveList([item('b', { delivered_at: 2 }), item('a', { delivered_at: 1 })])
+    const first = await resolveInboxAlert(alertIdFor('a'))
+
+    expect(first).toMatchObject({ item: { session_id: 'a' }, kind: 'open', profile: 'default' })
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.list', { limit: 200 })
+
+    // Two results in one refresh: one batch alert with no exact target.
+    serveList([item('c'), item('d'), item('b'), item('a')])
+    await refreshInbox()
+    const batch = dispatchNativeNotification.mock.calls.at(-1)?.[0] as { activate?: string; notifyId?: string }
+
+    expect(batch).toMatchObject({ activate: '/inbox', tag: 'inbox' })
+    expect(batch.notifyId).toBeUndefined()
+    expect(await resolveInboxAlert(batch.notifyId)).toBeNull()
+  })
+
+  it('follows a compressed continuation, and lands a removed result on its owner inbox with a reason', async () => {
+    serveList([])
+    await refreshInbox()
+    serveList([item('a', { delivered_at: 5 })])
+    await refreshInbox()
+    const id = alertIdFor('a')
+
+    // Compression moved the marker to the continuation child.
+    serveList([item('a-cont', { delivered_at: 5, job_id: 'job-a' })])
+    expect(await resolveInboxAlert(id)).toMatchObject({ item: { session_id: 'a-cont' }, kind: 'open' })
+
+    serveList([])
+    expect(await resolveInboxAlert(id)).toEqual({ kind: 'inbox', profile: 'default', reason: 'removed' })
+  })
+
+  it('never reads another profile: a click after a switch lands on the Inbox naming the owner', async () => {
+    serveList([])
+    await refreshInbox()
+    serveList([item('a')])
+    await refreshInbox()
+    const id = alertIdFor('a')
+
+    $activeGatewayProfile.set('other')
+    requestGatewayForAgent.mockClear()
+
+    expect(await resolveInboxAlert(id)).toEqual({ kind: 'inbox', profile: 'default', reason: 'otherOwner' })
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
   })
 })

@@ -48,7 +48,7 @@ class Layer(str, enum.Enum):
     process-global name the managed ``.env`` also sets takes the managed file's value)."""
     SECRET_SOURCES = "secret_sources"
     """The names a secret source applied over the ``.env`` (``override_existing`` on, not in
-    ``preserve_existing``) where its two records agree (``get_secret_source_overrides``), as
+    ``preserve_existing``) where its two records agree (``get_secret_source_record``), as
     ``load_hermes_dotenv`` / ``hydrate_profile_secret_sources`` recorded them."""
     MANAGED_DOTENV = "managed_dotenv"
     """The administrator-managed ``.env``: policy beats a user's own value, as in the launch process."""
@@ -166,9 +166,8 @@ def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Ma
     dotenv = dotenv_layer(Layer.PROFILE_DOTENV, profile_env.load_env_file(home / ".env"))
     managed = dotenv_layer(Layer.MANAGED_DOTENV, load_managed_env())
     try:
-        from hermes_cli.env_loader import get_secret_source_overrides, get_secret_source_values
-        sources = get_secret_source_values(home)
-        overrides = get_secret_source_overrides(home, sources)
+        from hermes_cli.env_loader import get_secret_source_record
+        sources, overrides = get_secret_source_record(home)
     except Exception:  # health: allow BLE001 -- moved as is from build_profile_secret_scope: a scope builds without sources
         sources, overrides = {}, frozenset()
     sources = {k: v for k, v in sources.items() if not profile_env.is_global_env(k)}

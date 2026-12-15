@@ -362,3 +362,36 @@ def test_a_foreign_home_override_expands_no_managed_process_global_into_its_file
     monkeypatch.setattr("hermes_cli.secret_snapshot._owns", lambda _home, _process_home: False)
 
     assert get_env_value_prefer_dotenv("TERMINAL_VERCEL_RUNTIME") == "live"
+
+
+def test_a_hydration_replaces_a_homes_source_values_and_authority_as_one_pair(home, monkeypatch):
+    from agent.secret_sources import registry
+    from agent.secret_sources.base import FetchResult, SecretSource
+
+    class _Vault(SecretSource):
+        name, label, shape = "pairprobe", "Pair probe", "bulk"
+
+        def fetch(self, cfg, home_path):
+            return FetchResult(secrets={"PAIR_PROBE_API_KEY": "vault"})
+
+    class _Locked(dict):
+        def __setitem__(self, key, value):
+            held.append(env_loader._SECRET_SOURCE_RECORD_LOCK.locked())
+            super().__setitem__(key, value)
+
+    held: list[bool] = []
+    monkeypatch.setattr(env_loader, "_SECRET_SOURCE_VALUES_BY_HOME", _Locked())
+    monkeypatch.setattr(env_loader, "_SECRET_SOURCE_RESTORE_BY_HOME", _Locked())
+    (home / "config.yaml").write_text("secrets:\n  pairprobe:\n    enabled: true\n    override_existing: true\n")
+    (home / ".env").write_text("PAIR_PROBE_API_KEY=dotenv\n")
+    registry._reset_registry_for_tests()
+    registry.register_source(_Vault(), replace=True)
+    env_loader.reset_secret_source_cache()
+    try:
+        env_loader.hydrate_profile_secret_sources(home)
+        values, overrides = env_loader.get_secret_source_record(home)
+    finally:
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()
+
+    assert (held, values, overrides) == ([True, True], {"PAIR_PROBE_API_KEY": "vault"}, {"PAIR_PROBE_API_KEY"})

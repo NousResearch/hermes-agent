@@ -16,6 +16,7 @@ hermes_bootstrap.harden_import_path()
 
 import argparse
 import contextlib
+from typing import Any
 import io
 import json
 import logging
@@ -128,17 +129,18 @@ def _run(cli: "HermesCLI", command: str) -> str:
     # the console's file so self.console.print() is captured. cli._cprint is likewise redirected.
     cli.console = Console(file=buf, force_terminal=True, width=120)
     old = getattr(cli_mod, "_cprint", None)
+    cli_mod_any: Any = cli_mod
     if old is not None:
-        cli_mod._cprint = lambda text: print(text)
+        cli_mod_any._cprint = lambda text, *, raw="": print(text)
     try:
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             cli.process_command(cmd if cmd.startswith("/") else f"/{cmd}")
     finally:
         if old is not None:
-            cli_mod._cprint = old
+            cli_mod_any._cprint = old
     # Desktop chat bubbles render plain text, not ANSI. A command that emits Rich color (e.g. /journey
     # under the gateway's inherited COLORTERM) would leak raw escapes; strip at this single choke point.
-    from tools.ansi_strip import strip_ansi
+    from utils.text import strip_ansi
     output = strip_ansi(buf.getvalue().rstrip())
     cli._harvested_seed, cli._pending_agent_seed = getattr(cli, "_pending_agent_seed", None) or "", None
     return output
@@ -158,6 +160,7 @@ def main():
     p.add_argument("--session-key", required=True)
     p.add_argument("--model", default="")
     p.add_argument("--provider", default="")
+    p.add_argument("--base-url", default="")
     # Passed only by a gateway started before the owned-child update (see the legacy watchdog).
     p.add_argument("--parent-pid", type=int, default=0, help=argparse.SUPPRESS)
     args = p.parse_args()
@@ -176,6 +179,8 @@ def main():
         # MoA preset NAME to the configured real provider (#57283).
         cli = HermesCLI(model=args.model or None, provider=args.provider or None,
                         compact=True, resume=args.session_key, verbose=False)
+    if args.base_url:  # a seed, not launch policy: HermesCLI seeds the default provider's model.base_url (#141953)
+        cli.base_url = args.base_url
     cli._slash_metrics_surface = None  # the TUI/Desktop client already counted the typed command
     cli.is_slash_worker = True
     # Spurious stdin-EOF recovery (same shared-file-description O_NONBLOCK issue as the gateway entry

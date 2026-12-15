@@ -52,7 +52,7 @@ def _sid_text(sid) -> str:
     if not convert(sid, ctypes.byref(text)):
         raise PermissionError('cannot encode bootstrap peer identity')
     try:
-        return text.value
+        return text.value or ''
     finally:
         _api(k, 'LocalFree', ctypes.c_void_p, [ctypes.c_void_p])(ctypes.cast(text, ctypes.c_void_p))
 
@@ -107,9 +107,12 @@ def _pipe_security(handle) -> tuple[str, tuple[tuple[int, str], ...]]:
             ace = ctypes.c_void_p()
             if not get_ace(dacl, index, ctypes.byref(ace)):
                 raise PermissionError('cannot read named-pipe DACL')
-            kind = ctypes.c_ubyte.from_address(ace.value).value
+            ace_addr = ace.value
+            if ace_addr is None:
+                raise PermissionError('cannot read named-pipe DACL')
+            kind = ctypes.c_ubyte.from_address(ace_addr).value
             # ACCESS_ALLOWED_ACE / ACCESS_DENIED_ACE: 4-byte ACE_HEADER, 4-byte mask, then the SID.
-            aces.append((kind, _sid_text(ace.value + 8) if kind in (0, 1) else ''))
+            aces.append((kind, _sid_text(ace_addr + 8) if kind in (0, 1) else ''))
         return _sid_text(owner.value), tuple(aces)
     finally:
         _api(k, 'LocalFree', ctypes.c_void_p, [ctypes.c_void_p])(descriptor)

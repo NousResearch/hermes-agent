@@ -11,7 +11,7 @@ This file exercises the integrated ``_capture_response`` flow with
 deterministic stubs for:
 
 * ``_native_tool_result_images`` (the shared policy decision)
-* ``_run_async`` (sync->async bridge)
+* ``run_async`` (sync->async bridge)
 * ``vision_analyze_tool`` (the aux LLM call)
 * ``hermes_constants.get_hermes_dir`` (cache path)
 
@@ -150,7 +150,7 @@ class TestCaptureResponseRoutedToAuxVision:
 
         with patch.object(cu_tool, "_should_route_through_aux_vision",
                           return_value=True), \
-             patch("model_tools._run_async", side_effect=_fake_run_async), \
+             patch("tools.context.run_async", side_effect=_fake_run_async), \
              patch("tools.vision_tools.vision_analyze_tool",
                    new_callable=lambda: fake_vat):
             resp = cu_tool._capture_response(cap)
@@ -194,7 +194,7 @@ class TestCaptureResponseRoutedToAuxVision:
 
         with patch.object(cu_tool, "_should_route_through_aux_vision",
                           return_value=True), \
-             patch("model_tools._run_async", side_effect=_fake_run_async), \
+             patch("tools.context.run_async", side_effect=_fake_run_async), \
              patch("tools.vision_tools.vision_analyze_tool",
                    new_callable=lambda: fake_vat):
             resp = cu_tool._capture_response(cap)

@@ -5,7 +5,8 @@ import { useI18n } from '@/i18n'
 import { attachmentId } from '@/lib/chat-runtime'
 import { type ComposerAttachment, createComposerAttachmentOccurrenceId } from '@/store/composer'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $activeProfile } from '@/store/profile'
+import { chatAgentOwner } from '@/store/focused-agent'
+import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import {
   initQuickEntryBridge,
   QUICK_TARGET_CURRENT,
@@ -17,7 +18,14 @@ import {
   sameQuickEntryRecipient,
   setQuickEntrySubmitHandler
 } from '@/store/quick-entry'
-import { $activeSessionId, $connection, $gatewayState, $selectedStoredSessionId, $sessions } from '@/store/session'
+import {
+  $activeSessionId,
+  $connection,
+  $gatewayState,
+  $selectedStoredSessionId,
+  $sessionOwnerHintsVersion,
+  $sessions
+} from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
 import { isAuxiliaryWindow } from '@/store/windows'
 
@@ -96,17 +104,27 @@ export function quickEntryFileAttachment(file: QuickEntryWindowImage): ComposerA
   }
 }
 
-/** The chat in front of this window right now: which chat, on which machine,
- *  as which agent. Staged Quick Entry files are pinned to this at drop. */
-export function quickEntryCurrentRecipient(): QuickEntryRecipient {
-  const chat = $selectedStoredSessionId.get() ?? $activeSessionId.get() ?? null
-  const machine = $connection.get()?.connectionId ?? 'local'
+/** The chat in front of this window right now, and the agent and machine its
+ *  Send goes to: the same owner lookup Send uses (`chatAgentOwner`), which for
+ *  a fresh draft is `resolveNewChatOwnerRoute`. Null when that owner is
+ *  unknown or ambiguous, so nothing can be pinned to a guess. Staged Quick
+ *  Entry files are pinned to this at drop and re-checked at send. */
+export function quickEntryCurrentRecipient(): null | QuickEntryRecipient {
+  const stored = $selectedStoredSessionId.get()
+  const chat = stored ?? $activeSessionId.get() ?? null
+  const owner = chatAgentOwner(stored)
+
+  if (!owner) {
+    return null
+  }
+
+  const machine = owner.connectionId || 'local'
   const session = chat ? $sessions.get().find(row => row.id === chat) : undefined
   const machineLabel = $connectionsRegistry.get()?.connections.find(row => row.id === machine)?.label
   const title = session?.title?.trim() || session?.preview?.trim()
 
   return {
-    agent: $activeProfile.get(),
+    agent: owner.profile,
     chat,
     machine,
     ...(machineLabel ? { machineLabel } : {}),
@@ -333,11 +351,22 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
 
     push()
 
-    // Every atom the recipient reads, so the pinned name and the send-time
-    // check always see the chat actually in front.
-    const offs = [$gatewayState, $sessions, $activeSessionId, $selectedStoredSessionId, $connection, $activeProfile].map(
-      store => (store as { listen: (cb: () => void) => () => void }).listen(push)
-    )
+    // Every atom the recipient's owner lookup reads (the chat, its owner hints
+    // and rows, and for a draft the new-chat route, pin and source), so the
+    // pinned name and the send-time check always see where Send would go.
+    const offs = [
+      $gatewayState,
+      $sessions,
+      $activeSessionId,
+      $selectedStoredSessionId,
+      $sessionOwnerHintsVersion,
+      $connection,
+      $connectionsRegistry,
+      $activeGatewayProfile,
+      $newChatRoute,
+      $newChatProfile,
+      $newChatConnectionId
+    ].map(store => (store as { listen: (cb: () => void) => () => void }).listen(push))
 
     return () => offs.forEach(off => off())
   }, [locale])

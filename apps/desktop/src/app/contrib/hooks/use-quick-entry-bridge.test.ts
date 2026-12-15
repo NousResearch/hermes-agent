@@ -3,9 +3,9 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $activeProfile } from '@/store/profile'
+import { $newChatRoute } from '@/store/profile'
 import type * as QuickEntryModule from '@/store/quick-entry'
-import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $activeSessionId, $selectedStoredSessionId, $sessions } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
 
 import { quickEntryCurrentRecipient, quickEntrySubmitAck, useQuickEntryBridge } from './use-quick-entry-bridge'
@@ -104,46 +104,55 @@ describe('useQuickEntryBridge', () => {
     container.remove()
   })
 
-  it('sends staged files only while the pinned chat, machine and agent are still in front', async () => {
+  it('pins staged files to the owner Send uses, the draft route included, and refuses once it moves', async () => {
     const ackSubmit = vi.fn()
     window.hermesDesktop = { quickEntry: { ackSubmit, pushState: vi.fn() } } as unknown as typeof window.hermesDesktop
-    $activeProfile.set('coder')
+    const row = (id: string, profile: string) => ({ connection_id: 'studio', id, profile }) as never
+    // The window's own agent is `default`; chat-a belongs to `coder` on `studio`.
+    $sessions.set([row('chat-a', 'coder'), row('chat-b', 'coder')])
     $selectedStoredSessionId.set('chat-a')
     const pinned = quickEntryCurrentRecipient()
-    expect(pinned).toMatchObject({ agent: 'coder', chat: 'chat-a', machine: 'local' })
+    expect(pinned).toMatchObject({ agent: 'coder', chat: 'chat-a', machine: 'studio' })
+    // A fresh draft: the agent its Send goes to is the draft route, not the window's.
+    $selectedStoredSessionId.set(null)
+    $newChatRoute.set({ connectionId: 'studio', profile: 'coder' })
+    const draftPin = quickEntryCurrentRecipient()
+    expect(draftPin).toMatchObject({ agent: 'coder', chat: null, machine: 'studio' })
     const submitText = vi.fn(() => true)
     const { container, submit } = await renderBridge(submitText)
     const files = [{ label: 'report.pdf', path: '/home/u/report.pdf' }]
-
-    // Another chat (or another agent) came to the front: refused, nothing uploaded.
-    for (const change of [() => $selectedStoredSessionId.set('chat-b'), () => $activeProfile.set('writer')]) {
-      $selectedStoredSessionId.set('chat-a')
-      $activeProfile.set('coder')
-      change()
-      await act(async () => {
-        await submit({ correlationId: 'moved', files, recipient: pinned, target: 'current', text: 'summarize' })
+    const send = async (correlationId: string, recipient = pinned) =>
+      act(async () => {
+        await submit({ correlationId, files, ...(recipient ? { recipient } : {}), target: 'current', text: 'summarize' })
       })
-    }
-    // A payload with files but no pin is refused the same way.
-    $activeProfile.set('coder')
-    $selectedStoredSessionId.set('chat-a')
-    await act(async () => {
-      await submit({ correlationId: 'unpinned', files, target: 'current', text: 'summarize' })
-    })
-    expect(submitText).not.toHaveBeenCalled()
-    expect(ackSubmit.mock.calls.map(([, result]) => [result.code, result.retryable])).toEqual([
-      ['target-changed', true],
-      ['target-changed', true],
-      ['target-changed', true]
-    ])
 
-    await act(async () => {
-      await submit({ correlationId: 'same', files, recipient: pinned, target: 'current', text: 'summarize' })
-    })
-    expect(submitText).toHaveBeenCalledTimes(1)
+    // Another chat came to the front; the chat's owner moved; the draft's Send moved: refused.
+    $selectedStoredSessionId.set('chat-b')
+    await send('other-chat')
+    $selectedStoredSessionId.set('chat-a')
+    $sessions.set([row('chat-a', 'writer')])
+    await send('other-owner')
+    $sessions.set([row('chat-a', 'coder')])
+    $selectedStoredSessionId.set(null)
+    $newChatRoute.set({ connectionId: 'studio', profile: 'writer' })
+    await send('draft-moved', draftPin)
+    // A payload with files but no pin is refused the same way.
+    $selectedStoredSessionId.set('chat-a')
+    await send('unpinned', null)
+    expect(submitText).not.toHaveBeenCalled()
+    expect(ackSubmit.mock.calls.map(([, result]) => [result.code, result.retryable])).toEqual(
+      Array(4).fill(['target-changed', true])
+    )
+
+    await send('same')
+    $selectedStoredSessionId.set(null)
+    $newChatRoute.set({ connectionId: 'studio', profile: 'coder' })
+    await send('same-draft', draftPin)
+    expect(submitText).toHaveBeenCalledTimes(2)
     $selectedStoredSessionId.set(null)
     $activeSessionId.set(null)
-    $activeProfile.set('default')
+    $newChatRoute.set(null)
+    $sessions.set([])
     container.remove()
   })
 

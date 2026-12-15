@@ -21,7 +21,6 @@ from typing import Any, Iterable, Optional
 
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
-from cron import job_grants
 from approval import context as approval_context
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
@@ -883,6 +882,10 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     # A cron job may run an exact command a person allowed for that job (cron/job_grants.py);
     # every other refusal of a cron run is recorded there for them to review.
     is_cron = ctx.name == "cron"
+    if is_cron:
+        # Late: importing the cron package at gate import would load the cron store module (it binds
+        # the profile home at import) into every terminal-tool importer, mocked homes included.
+        from cron import job_grants
     job_granted = is_cron and job_grants.covers(command)
 
     def approved(key: str) -> bool:

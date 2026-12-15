@@ -40,7 +40,13 @@ and the sanitized copy. ``<home>`` is ``--home``, else ``$HERMES_HOME``, else
 writing.
 
 ``check`` compares a filled file against the bundle: locked layout unchanged
-and no ``{{token}}`` left. Fill with the format's own helper first
+and no ``{{token}}`` left in any part (charts, comments and formulas too).
+
+Fields are replaced in one pass: where examples overlap (``Jane`` and
+``Jane Doe``) the longest wins, one value given to two fields is refused, and
+a field that ends up with no token, or a token the fill helper cannot reach
+(pptx_from_template.py fills slides, tables, notes, masters and layouts),
+blocks the save. Fill with the format's own helper first
 (``pptx_from_template.py``, ``docx_template.py``, ``xlsx_edit.py --set``).
 
 Exit codes: 0 ok, 1 refused (findings, residue, layout drift, unfilled tokens),
@@ -165,20 +171,9 @@ def _format_of(path: Path) -> str:
 # ---- text segments per format: (location, text, editable) -------------------
 
 def _pptx_frames(prs):
-    from pptx_edit import iter_text_frames
-    for master_no, master in enumerate(prs.slide_masters, start=1):
-        for shape in master.shapes:
-            if shape.has_text_frame:
-                yield f"master {master_no} {shape.name}", shape.text_frame
-        for layout in master.slide_layouts:
-            for shape in layout.shapes:
-                if shape.has_text_frame:
-                    yield f"layout {layout.name!r} {shape.name}", shape.text_frame
-    for number, slide in enumerate(prs.slides, start=1):
-        notes = slide.notes_slide.notes_text_frame._txBody if slide.has_notes_slide else None
-        for tf in iter_text_frames(slide):
-            where = "notes" if tf._txBody is notes else "body"
-            yield f"slide {number} {where}", tf
+    # The same walk pptx_from_template.py fills, so every token made here is fillable.
+    from pptx_edit import iter_deck_text_frames
+    yield from iter_deck_text_frames(prs)
 
 
 def _docx_paragraphs(doc):
@@ -289,6 +284,7 @@ def _parse_fields(pairs: list[str]) -> dict[str, list[str]]:
             fields[name].append(example)
     if not fields:
         raise BadInput("give at least one --field NAME=EXAMPLE")
+    Plan(fields)  # one value mapped to two fields is refused up front
     return fields
 
 
@@ -363,20 +359,104 @@ def residue(package: Path, examples: list[str]) -> list[dict]:
     return hits
 
 
+class Plan:
+    """One replacement pass for every field at once: at each position the longest
+    example wins (``Jane Doe`` before ``Jane``), and existing ``{{tokens}}`` are
+    matched first and kept, so inserted tokens are never rescanned."""
+
+    def __init__(self, fields: dict[str, list[str]]):
+        self.owner: dict[str, str] = {}
+        for name, examples in fields.items():
+            for ex in examples:
+                if self.owner.setdefault(ex, name) != name:
+                    raise BadInput(f"{ex!r} is an example of both {self.owner[ex]!r} and "
+                                   f"{name!r}; give each value to one field only")
+        alts = "|".join(re.escape(ex) for ex in sorted(self.owner, key=len, reverse=True))
+        self.rx = re.compile(r"\{\{\s*[A-Za-z0-9_.-]+\s*\}\}|" + alts)
+
+    def matches(self, text: str):
+        """(start, end, field name) of every example the pass replaces."""
+        return [(m.start(), m.end(), self.owner[m.group(0)])
+                for m in self.rx.finditer(text) if m.group(0) in self.owner]
+
+    def sub(self, text: str) -> str:
+        return self.rx.sub(lambda m: f"{{{{{self.owner[m.group(0)]}}}}}"
+                           if m.group(0) in self.owner else m.group(0), text)
+
+    def apply_runs(self, runs) -> int:
+        """Replace in a paragraph's runs: a match inside one run keeps that run's
+        formatting; one spanning runs goes into the run where it starts."""
+        runs = list(runs)
+        found = self.matches("".join(r.text for r in runs))
+        for start, end, name in reversed(found):
+            pos, first = 0, True
+            for run in runs:
+                text = run.text
+                r_start, r_end = pos, pos + len(text)
+                pos = r_end
+                if r_end <= start or r_start >= end:
+                    continue
+                cs, ce = max(start, r_start) - r_start, min(end, r_end) - r_start
+                run.text = text[:cs] + (f"{{{{{name}}}}}" if first else "") + text[ce:]
+                first = False
+        return len(found)
+
+
+def package_tokens(package: Path) -> list[dict]:
+    """Every ``{{token}}`` in any part (charts, comments, formulas, nested packages
+    too), in attribute values and raw text and with runs joined."""
+    found = []
+    for part, raw in _xml_parts(package):
+        names = {m.group(0) for text in (html.unescape(raw), _flat_text(raw))
+                 for m in TOKEN_RE.finditer(text)}
+        found += [{"part": part, "token": t} for t in sorted(names)]
+    return found
+
+
+def token_findings(copy: Path, fmt: str, fields) -> list[dict]:
+    """A sanitized copy is only reusable when every field became a token and every
+    token sits where the format's fill helper reaches. Package-wide occurrences
+    beyond the fillable text (a chart title, a comment, a group shape) block."""
+    reachable: dict[str, int] = {}
+    for _, text in segments(fmt, copy):
+        for m in TOKEN_RE.finditer(text):
+            reachable[m.group(1)] = reachable.get(m.group(1), 0) + 1
+    everywhere: dict[str, list[str]] = {}
+    for part, raw in _xml_parts(copy):
+        for m in TOKEN_RE.finditer(_flat_text(raw)):
+            everywhere.setdefault(m.group(1), []).append(part)
+    findings = [{"kind": "field_lost", "field": name, "blocking": True,
+                 "detail": f"no {{{{{name}}}}} is left in the copy after sanitizing; another "
+                           "field's example covers every occurrence of this one"}
+                for name in fields if not reachable.get(name)]
+    findings += [{"kind": "unfillable_token", "field": name, "location": ", ".join(sorted(set(parts))),
+                  "blocking": True,
+                  "detail": f"{{{{{name}}}}} occurs {len(parts)} times in "
+                            f"{', '.join(sorted(set(parts)))} but the fill helper reaches "
+                            f"{reachable.get(name, 0)} (charts, comments, formulas and grouped "
+                            "shapes stay unfilled); remove it from a working copy first"}
+                 for name, parts in everywhere.items() if len(parts) > reachable.get(name, 0)]
+    return findings
+
+
 def _field_hits(fields, segs):
     report, findings = [], []
+    plan = Plan(fields)
     for name, examples in fields.items():
-        where = [{"location": loc, "example": ex, "count": text.count(ex)}
-                 for ex in examples for loc, text in segs if ex in text]
+        where = []
+        for loc, text in segs:
+            hits = [text[s:e] for s, e, owner in plan.matches(text) if owner == name]
+            where += [{"location": loc, "example": ex, "count": hits.count(ex)}
+                      for ex in examples if ex in hits]
         report.append({"name": name, "token": f"{{{{{name}}}}}", "examples": examples,
                        "occurrences": where})
         if not where:
             findings.append({"kind": "field_not_found", "field": name, "blocking": True,
-                             "detail": f"no example of {name!r} occurs in the visible text"})
+                             "detail": f"no example of {name!r} occurs in the visible text "
+                                       "on its own (a longer example of another field may "
+                                       "cover it)"})
         for loc, text in segs:
-            rest = text
-            for ex in sorted(examples, key=len, reverse=True):
-                rest = rest.replace(ex, "")
+            rest = plan.rx.sub("", text)
             for ex in examples:
                 if ex.casefold() in rest.casefold():
                     # Informational: the dry-run residue finding is what blocks.
@@ -418,7 +498,8 @@ def _part_findings(source: Path, fmt: str, fields, notes_policy) -> list[dict]:
         shutil.copyfile(source, copy)
         sanitize(fmt, copy, fields, notes_policy)
         hits = residue(copy, examples)
-    return [{"kind": "residue_after_sanitize", "location": h["part"], "blocking": True,
+        tokens = token_findings(copy, fmt, fields)
+    return tokens + [{"kind": "residue_after_sanitize", "location": h["part"], "blocking": True,
              "detail": f"{h['example']!r} would still be in {h['part']} after sanitizing"
                        + (" (a part the helpers cannot rewrite)" if _uneditable(h["part"]) else "")
                        + "; add that spelling as another --field example, use --notes strip "
@@ -572,15 +653,14 @@ def _scrub_app_props(package) -> None:
 
 def _sanitize_pptx(path: Path, fields, notes_policy) -> None:
     from pptx import Presentation
-    from pptx_edit import replace_in_text_frame
+    plan = Plan(fields)
     prs = Presentation(path)
     for where, tf in _pptx_frames(prs):
         if notes_policy == "strip" and where.endswith(" notes"):
             tf.text = ""
             continue
-        for name, examples in fields.items():
-            for ex in sorted(examples, key=len, reverse=True):
-                replace_in_text_frame(tf, ex, f"{{{{{name}}}}}")
+        for para in tf.paragraphs:
+            plan.apply_runs(para.runs)
     _clear_core(prs.core_properties)
     _scrub_app_props(prs.part.package)
     prs.save(path)
@@ -588,12 +668,10 @@ def _sanitize_pptx(path: Path, fields, notes_policy) -> None:
 
 def _sanitize_docx(path: Path, fields: dict[str, list[str]], _notes) -> None:
     from docx import Document
-    from docx_common import replace_in_paragraph
+    plan = Plan(fields)
     doc = Document(path)
     for _, para in _docx_paragraphs(doc):
-        for name, examples in fields.items():
-            for ex in sorted(examples, key=len, reverse=True):
-                replace_in_paragraph(para, ex, f"{{{{{name}}}}}")
+        plan.apply_runs(para.runs)
     _clear_core(doc.core_properties)
     _scrub_app_props(doc.part.package)
     doc.save(path)
@@ -601,13 +679,10 @@ def _sanitize_docx(path: Path, fields: dict[str, list[str]], _notes) -> None:
 
 def _sanitize_xlsx(path: Path, fields, _notes) -> None:
     from openpyxl import load_workbook
+    plan = Plan(fields)
     wb = load_workbook(path)
     for _, cell in _xlsx_cells(wb):
-        value = cell.value
-        for name, examples in fields.items():
-            for ex in sorted(examples, key=len, reverse=True):
-                value = value.replace(ex, f"{{{{{name}}}}}")
-        cell.value = value
+        cell.value = plan.sub(cell.value)
     _clear_core(wb.properties)
     wb.save(path)
 
@@ -745,6 +820,9 @@ def save(proposal_path: Path, slug: str, token: str | None, home_arg, want_previ
         left = residue(template, examples)
         if left:
             raise Refused(json.dumps({"residue_in_copy": left}, ensure_ascii=False))
+        unfillable = token_findings(template, proposal["format"], fields)
+        if unfillable:
+            raise Refused(json.dumps({"template_fields": unfillable}, ensure_ascii=False))
         if LOCKS[proposal["format"]](template) != proposal["locked_layout"]:
             raise Refused("locked layout changed while sanitizing; nothing saved")
         manifest = {"version": 1, "title": proposal["title"], "format": proposal["format"],
@@ -787,9 +865,8 @@ def check(bundle: Path, filled: Path) -> tuple[int, dict]:
         if want[key] != got.get(key):
             problems.append({"kind": "layout_changed", "what": key,
                              "template": want[key], "filled": got.get(key)})
-    for loc, text in segments(fmt, filled):
-        for m in TOKEN_RE.finditer(text):
-            problems.append({"kind": "unfilled_token", "token": m.group(0), "location": loc})
+    problems += [{"kind": "unfilled_token", "token": t["token"], "location": t["part"]}
+                 for t in package_tokens(filled)]
     return (1 if problems else 0), {"ok": not problems, "problems": problems}
 
 

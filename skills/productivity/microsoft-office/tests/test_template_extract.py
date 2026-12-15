@@ -226,3 +226,77 @@ def test_original_saved_mid_run_publishes_nothing(qbr, tmp_path, monkeypatch):
     with pytest.raises(ote.Refused):
         ote.save(proposal, "qbr", p["approval_token"], str(home), False)
     assert os.listdir(home / "office-templates") == []
+
+
+def test_master_text_and_overlapping_examples_fill_into_the_right_fields(tmp_path):
+    prs = pptx.Presentation()
+    scratch = prs.slides.add_slide(prs.slide_layouts[6])
+    box = scratch.shapes.add_textbox(Inches(0.3), Inches(7), Inches(5), Inches(0.4))
+    box.text_frame.text = "Prepared for Acme Corp"
+    prs.slide_masters[0].shapes._spTree.append(copy.deepcopy(box._element))
+    sld = prs.slides._sldIdLst[0]
+    prs.part.drop_rel(sld.rId)
+    prs.slides._sldIdLst.remove(sld)
+    s = prs.slides.add_slide(prs.slide_layouts[1])
+    s.shapes.title.text = "Renewal"
+    s.placeholders[1].text_frame.text = "Contact Jane, signed by Jane Doe"
+    src = tmp_path / "renewal.pptx"
+    prs.save(src)
+    proposal, home = tmp_path / "p.json", tmp_path / "home"
+    code, out = run("office_template_extract.py", "propose", str(src), "--field", "a=Jane",
+                    "--field", "b=Jane")
+    assert code == 2 and "both" in out["error"]
+    code, p = run("office_template_extract.py", "propose", str(src), "--field",
+                  "customer=Acme Corp", "--field", "contact=Jane", "--field",
+                  "signer=Jane Doe", "--title", "Renewal", "--out", str(proposal))
+    assert code == 0, p["findings"]
+    code, out = run("office_template_extract.py", "save", str(proposal), "--slug", "renewal",
+                    "--home", str(home), "--approve", p["approval_token"])
+    assert code == 0, out
+    bundle = home / "office-templates" / "renewal"
+    text = all_parts_text((bundle / "renewal.pptx").read_bytes())
+    assert "Prepared for {{customer}}" in text
+    assert "Contact {{contact}}, signed by {{signer}}" in text
+    values = tmp_path / "v.json"
+    values.write_text(json.dumps({"customer": "Globex", "contact": "Hank",
+                                  "signer": "Hank Scorpio"}), encoding="utf-8")
+    filled = tmp_path / "globex.pptx"
+    assert run("pptx_from_template.py", str(bundle / "renewal.pptx"), str(filled),
+               "--values", str(values))[0] == 0
+    text = all_parts_text(filled.read_bytes())
+    assert "Prepared for Globex" in text and "Contact Hank, signed by Hank Scorpio" in text
+    assert "{{" not in text
+    assert run("office_template_extract.py", "check", str(bundle), str(filled)) == (
+        0, {"ok": True, "problems": []})
+
+
+def test_tokens_outside_fillable_text_block_save_and_fail_check(tmp_path):
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    prs = pptx.Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[5])
+    s.shapes.title.text = "Acme Corp results"
+    data = CategoryChartData()
+    data.categories = ["a", "b"]
+    data.add_series("{{quarter}} revenue", (1, 2))
+    s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(2), Inches(4),
+                       Inches(3), data)
+    src = tmp_path / "chart.pptx"
+    prs.save(src)
+    code, p = run("office_template_extract.py", "propose", str(src), "--field",
+                  "customer=Acme Corp", "--title", "Results")
+    assert code == 1
+    assert any(f["kind"] == "unfillable_token" and "quarter" in f["detail"]
+               for f in p["findings"] if f["blocking"])
+    # A bundle built by hand around such a copy: check sees the chart token.
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "manifest.json").write_text(json.dumps(
+        {"version": 1, "title": "R", "format": "pptx", "template": "chart.pptx",
+         "fields": [], "instructions": ""}), encoding="utf-8")
+    (bundle / "chart.pptx").write_bytes(src.read_bytes())
+    code, report = run("office_template_extract.py", "check", str(bundle), str(src))
+    assert code == 1
+    assert {(q["token"], q["kind"]) for q in report["problems"]} == {
+        ("{{quarter}}", "unfilled_token")}
+    assert any("charts/" in q["location"] for q in report["problems"])

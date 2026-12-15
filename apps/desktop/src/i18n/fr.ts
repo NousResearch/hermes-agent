@@ -4440,6 +4440,8 @@ export const frOverrides = {
       continuationBusy:
         "Objectif repris — session occupée, arrêtez d'abord la réponse en cours (bouton Stop ou Échap) pour poursuivre",
       controlUnavailable: msg => `Commandes de session indisponibles : ${msg}`,
+      refreshTimeout: 'Impossible d’actualiser les commandes de discussion. Votre agent travaille peut-être encore.',
+      refreshTimeoutWorking: 'Impossible d’actualiser les commandes de discussion. Votre agent travaille toujours.',
       dismissError: "Masquer l'erreur",
       add: 'Ajouter'
     },

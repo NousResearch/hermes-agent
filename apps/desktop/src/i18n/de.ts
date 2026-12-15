@@ -4432,6 +4432,8 @@ export const deOverrides = {
       continuationBusy:
         'Ziel fortgesetzt — Session ist beschäftigt; stoppe zuerst die aktuelle Antwort (Stopp-Button oder Esc), um fortzufahren',
       controlUnavailable: msg => `Session-Steuerung nicht verfügbar: ${msg}`,
+      refreshTimeout: 'Die Chat-Steuerung konnte nicht aktualisiert werden. Dein Agent arbeitet möglicherweise noch.',
+      refreshTimeoutWorking: 'Die Chat-Steuerung konnte nicht aktualisiert werden. Dein Agent arbeitet noch.',
       dismissError: 'Fehler verwerfen',
       add: 'Hinzufügen'
     },

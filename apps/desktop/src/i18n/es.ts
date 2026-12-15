@@ -4423,6 +4423,8 @@ export const esOverrides = {
       continuationBusy:
         'Objetivo reanudado: la sesión está ocupada; detén primero la respuesta actual (botón Stop o Esc) para continuar',
       controlUnavailable: (msg: string) => `Controles de sesión no disponibles: ${msg}`,
+      refreshTimeout: 'No se pudieron actualizar los controles del chat. Es posible que tu agente siga trabajando.',
+      refreshTimeoutWorking: 'No se pudieron actualizar los controles del chat. Tu agente sigue trabajando.',
       dismissError: 'Descartar error',
       add: 'Añadir'
     },

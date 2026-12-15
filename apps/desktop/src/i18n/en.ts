@@ -3956,6 +3956,8 @@ export const en: Translations = {
       continuationQueued: 'Goal resumed — continuation queued until the current turn finishes',
       continuationBusy: 'Goal resumed — session busy, stop the current reply first (Stop button or Esc) to continue',
       controlUnavailable: msg => `Session controls unavailable: ${msg}`,
+      refreshTimeout: "Couldn't refresh chat controls. Your agent may still be working.",
+      refreshTimeoutWorking: "Couldn't refresh chat controls. Your agent is still working.",
       dismissError: 'Dismiss error',
       add: 'Add'
     },

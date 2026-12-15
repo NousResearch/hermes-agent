@@ -3876,6 +3876,8 @@ export const zhOverrides = {
       continuationQueued: '目标已恢复 — 后续内容已排队，将在当前回合结束后发送',
       continuationBusy: '目标已恢复 — 会话正忙，请先停止当前回复（Stop 按钮或 Esc）以继续',
       controlUnavailable: msg => `会话控制不可用: ${msg}`,
+      refreshTimeout: '无法刷新对话控件。你的智能体可能仍在工作。',
+      refreshTimeoutWorking: '无法刷新对话控件。你的智能体仍在工作。',
       dismissError: '关闭错误',
       add: '添加'
     },

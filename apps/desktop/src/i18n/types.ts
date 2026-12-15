@@ -3410,6 +3410,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       continuationQueued: string
       continuationBusy: string
       controlUnavailable: (msg: string) => string
+      refreshTimeout: string
+      refreshTimeoutWorking: string
       dismissError: string
       add: string
     }

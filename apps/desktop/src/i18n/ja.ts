@@ -3026,6 +3026,8 @@ export const jaOverrides = {
       continuationBusy:
         'ゴールを再開しました — セッションが実行中です。続行するには、まず現在の応答を停止してください（Stop ボタンまたは Esc）',
       controlUnavailable: msg => `セッション制御を利用できません: ${msg}`,
+      refreshTimeout: 'チャットの操作項目を更新できませんでした。エージェントはまだ作業中の可能性があります。',
+      refreshTimeoutWorking: 'チャットの操作項目を更新できませんでした。エージェントは引き続き作業中です。',
       dismissError: 'エラーを閉じる',
       add: '追加'
     },

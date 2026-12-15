@@ -368,6 +368,8 @@ export const zhHantChat = {
       continuationQueued: '目標已恢復 — 延續內容已排隊，將在目前回合結束後送出',
       continuationBusy: '目標已恢復 — 會話忙碌中，請先停止目前回覆（Stop 按鈕或 Esc）以繼續',
       controlUnavailable: msg => `會話控制無法使用: ${msg}`,
+      refreshTimeout: '無法更新對話控制項。你的代理可能仍在工作。',
+      refreshTimeoutWorking: '無法更新對話控制項。你的代理仍在工作。',
       dismissError: '關閉錯誤',
       add: '新增'
     },

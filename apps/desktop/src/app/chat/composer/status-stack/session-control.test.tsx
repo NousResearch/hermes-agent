@@ -41,6 +41,7 @@ import {
   type SessionControlLoop,
   type SessionControlSnapshot
 } from '@/store/session-control'
+import { resetBackgroundPollingGuardAfterRebind } from '@/store/session-gone-latch'
 import { $sessionStates } from '@/store/session-states'
 import { $todosBySession } from '@/store/todos'
 
@@ -288,6 +289,28 @@ describe('ComposerStatusStack session-control UI', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('offers a read-only retry and only confirms work for a live turn in this chat', () => {
+    const error = 'request timed out after 30s: session.control.read'
+    $sessionControlBySession.set({ [SID]: mockEntry({ error, snapshot: null }) })
+    $sessionStates.set({ [SID]: { busy: true, turnLive: false } as never })
+    renderStack()
+
+    expect(screen.getByText(/Your agent may still be working/).closest('[role="status"]')).toBeTruthy()
+    expect(screen.queryByText(/session.control.read/)).toBeNull()
+    act(() => $sessionStates.set({ [SID]: { busy: true, turnLive: true } as never }))
+    expect(screen.getByText(/Your agent is still working/)).toBeTruthy()
+    mockRefreshSessionControl.mockClear()
+    resetBackgroundPollingGuardAfterRebind('session.resume', { session_id: 'other' }, {})
+    resetBackgroundPollingGuardAfterRebind('session.resume', { session_id: SID }, {})
+    expect(mockRefreshSessionControl).toHaveBeenCalledExactlyOnceWith(SID)
+    mockRefreshSessionControl.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(mockRefreshSessionControl).toHaveBeenCalledExactlyOnceWith(SID, { retry: false })
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByText(/still working/)).toBeNull()
   })
 
   // 13. action rejection produces alert/live feedback

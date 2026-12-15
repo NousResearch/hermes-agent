@@ -121,6 +121,7 @@ export interface SessionControlEntry {
 
 interface RefreshOptions {
   background?: boolean
+  retry?: boolean
 }
 
 type UnknownRecord = Record<string, unknown>
@@ -641,7 +642,8 @@ function beginRead(sessionId: string, background: boolean): number {
   publishEntry(sessionId, {
     ...current,
     error: null,
-    loading: background ? current.loading : true
+    // Keep stale goal actions guarded when clearing the timeout to try again.
+    loading: !background || current.loading || isControlReadTimeout(current.error)
   })
 
   return token
@@ -735,6 +737,11 @@ function isMethodNotFound(error: unknown): boolean {
   return message.toLowerCase().includes('method not found') || message.toLowerCase().includes('method-not-found')
 }
 
+/** Both gateway readiness and the RPC channel report their deadline without an error code. */
+export function isControlReadTimeout(message: string | null): boolean {
+  return /^request timed out after \d+s: session\.control\.read$/.test(message ?? '')
+}
+
 /** Hydrates one session's structured controls; background refreshes never flash a loading state. */
 export async function refreshSessionControl(
   sessionId: string,
@@ -794,6 +801,14 @@ export async function refreshSessionControl(
       finishGoneRequest(sessionId, token, false)
 
       return $sessionControlBySession.get()[sessionId]
+    }
+
+    const message = boundedError(error)
+    if (isControlReadTimeout(message)) {
+      console.warn(`[session-control] ${message}`)
+      if (options.retry !== false && gateway === $gateway.get()) {
+        return refreshSessionControl(sessionId, { retry: false })
+      }
     }
 
     publishFailure(sessionId, token, error, false)
@@ -867,9 +882,10 @@ export async function runSessionControlAction(
   }
 }
 
-/** Refreshes only sessions already proven to support the structured-control RPC. */
+/** A timeout on first load leaves support unknown. Give it another chance when the turn settles. */
 export async function refreshSupportedSessionControlAfterTurn(sessionId: string): Promise<void> {
-  if (!sessionId || $sessionControlBySession.get()[sessionId]?.capability !== 'supported') {
+  const entry = $sessionControlBySession.get()[sessionId]
+  if (!entry || (entry.capability !== 'supported' && !isControlReadTimeout(entry.error))) {
     return
   }
 

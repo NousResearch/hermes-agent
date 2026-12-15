@@ -1,4 +1,4 @@
-"""The worker family's shared vocabulary: the execution-id separator, the message fields the worker wire carries, the row annotation keys, the sidecar and constructor key sets and the receipt bounds.
+"""The worker family's shared vocabulary: the execution-id separator, the message fields the worker wire carries, the row annotation keys, the names of the ``model_config`` keys a worker writes, the sidecar and constructor key sets and the receipt bounds.
 """
 
 from __future__ import annotations
@@ -6,14 +6,23 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 __all__ = [
+    "ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY",
     "CHILD_SEPARATOR",
+    "CODEX_THREAD_ID_MODEL_CONFIG_KEY",
+    "CONTEXT_ROUTE_MODEL_CONFIG_KEY",
+    "FALLBACK_PROBE_AT_MODEL_CONFIG_KEY",
     "HANDOFF_MESSAGE_FIELDS",
+    "PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY",
+    "PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY",
+    "REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY",
     "RECEIPT_PAYLOAD_MAX_BYTES",
     "ROW_ANNOTATION_KEYS",
     "SIDECAR_KEYS",
     "TRANSCRIPT_BATCH_MAX",
+    "USAGE_ANCHOR_MODEL_CONFIG_KEY",
     "WORKER_CONSTRUCTOR_CONFIG_KEYS",
     "WORKER_MESSAGE_FIELDS",
+    "WORKTREES_MODEL_CONFIG_KEY",
     "row_annotations",
 ]
 
@@ -43,9 +52,28 @@ HANDOFF_MESSAGE_FIELDS = WORKER_MESSAGE_FIELDS | {"_compressed_summary_has_user_
 #: The row state the owner stamps on each written message and returns to the worker, ``None`` meaning absent.
 ROW_ANNOTATION_KEYS = ("_row_id", "timestamp", "_db_row_snapshot", "_canonical_row", "message_uid", "_tool_call_uids", "_tool_call_uid")
 
+# Each ``model_config`` key that code running in a managed worker writes is named here once, and its writer
+# imports the name, so a new worker-written key is added where SIDECAR_KEYS is built. A key written under any
+# other name is refused by the owner and fails the worker.
+USAGE_ANCHOR_MODEL_CONFIG_KEY = "_usage_anchor"
+# The route the session's last API call ran on (model, provider, base_url): an idle reader's endpoint, which
+# the runtime resolver chose with credentials and env no reader without a turn should repeat.
+CONTEXT_ROUTE_MODEL_CONFIG_KEY = "_context_route"
+PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY = "_proactive_prune_rearm_tokens"
+PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY = "_proactive_prune_cold_credit"
+ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY = "_anthropic_rejected_thinking"
+WORKTREES_MODEL_CONFIG_KEY = "_worktrees"
+FALLBACK_PROBE_AT_MODEL_CONFIG_KEY = "_fallback_probe_at"
+CODEX_THREAD_ID_MODEL_CONFIG_KEY = "codex_thread_id"
+REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY = "reasoning_rejected_carriers"
+
 #: The ``model_config`` keys a worker may patch (``patch_session_sidecars`` and a compaction's ``model_config_patch``).
-SIDECAR_KEYS = frozenset({"_usage_anchor", "_context_route", "_proactive_prune_rearm_tokens",
-                          "_proactive_prune_cold_credit", "_anthropic_rejected_thinking", "_worktrees"})
+SIDECAR_KEYS = frozenset({
+    USAGE_ANCHOR_MODEL_CONFIG_KEY, CONTEXT_ROUTE_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY,
+    PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY,
+    WORKTREES_MODEL_CONFIG_KEY, FALLBACK_PROBE_AT_MODEL_CONFIG_KEY, CODEX_THREAD_ID_MODEL_CONFIG_KEY,
+    REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY,
+})
 
 #: The ``model_config`` keys the worker's constructor upsert accepts.
 WORKER_CONSTRUCTOR_CONFIG_KEYS = frozenset({"max_iterations", "max_tokens", "reasoning_config", "yolo_mode"})

@@ -2720,42 +2720,23 @@ class TestNewEndpoints:
     # --- New profiles endpoints: active / description / model / describe-auto ---
 
 
-    def test_discord_toolsets_read_and_write_discord_platform(self):
-        """Platform-restricted toolsets must not be saved as successful CLI no-ops."""
-        from hermes_cli.config import load_config
+    def test_the_toolset_list_and_toggle_leave_out_the_context_engine_and_discord(self):
+        """The context engine follows ``context.engine`` and the Discord toolsets serve the Discord adapter's
+        own sessions: none of them is a row in the list Desktop/dashboard switch from, nor toggleable."""
+        from hermes_cli.config import load_config, save_config
 
-        listing = {t["name"]: t for t in self.client.get("/api/tools/toolsets").json()}
-        assert listing["discord"]["platform"] == "discord"
-        assert listing["discord"]["platform_label"] == "Discord"
-        assert listing["discord"]["enabled"] is False
+        save_config({"context": {"engine": "lcm"}, "platform_toolsets": {"discord": ["hermes-discord"]}})
+        before = load_config().get("platform_toolsets")
 
-        resp = self.client.put("/api/tools/toolsets/discord", json={"enabled": True})
-        assert resp.status_code == 200
-        assert resp.json() == {
-            "ok": True,
-            "name": "discord",
-            "platform": "discord",
-            "enabled": True,
-            # Install-on-enable: no provider post_setup pending for discord.
-            "post_setup_started": None,
-        }
+        names = {t["name"] for t in self.client.get("/api/tools/toolsets").json()}
+        assert "web" in names
+        assert names.isdisjoint({"context_engine", "discord", "discord_admin"})
 
-        config = load_config()
-        assert "discord" in config["platform_toolsets"]["discord"]
-        assert "discord" not in config["platform_toolsets"].get("cli", [])
-
-        listing = {t["name"]: t for t in self.client.get("/api/tools/toolsets").json()}
-        assert listing["discord"]["enabled"] is True
-        assert listing["discord_admin"]["enabled"] is False
-
-        resp = self.client.put(
-            "/api/tools/toolsets/discord_admin", json={"enabled": True}
-        )
-        assert resp.status_code == 200
-        config = load_config()
-        assert {"discord", "discord_admin"} <= set(
-            config["platform_toolsets"]["discord"]
-        )
+        for name in ("context_engine", "discord", "discord_admin"):
+            for enabled in (True, False):
+                resp = self.client.put(f"/api/tools/toolsets/{name}", json={"enabled": enabled})
+                assert resp.status_code == 400, (name, enabled)
+        assert load_config().get("platform_toolsets") == before
 
 
     def test_get_toolset_config_returns_provider_matrix(self):
@@ -4958,34 +4939,11 @@ class TestServeIndexMissingIndex:
         assert resp.status_code == 200
         assert "SPA-rebuilt" in resp.text
 
-    def test_index_uses_ssh_token_applied_after_spa_mount(
-        self, tmp_path, monkeypatch
-    ):
-        import hermes_cli.web_server as ws
 
-        monkeypatch.setattr(ws, "_SESSION_TOKEN", "before-mount")
-        client, _dist = self._client_with_dist(
-            tmp_path, monkeypatch, write_index=True
-        )
-
-        ws._apply_ssh_session_token("after-mount")
-        resp = client.get("/chat")
-
-        assert resp.status_code == 200
-        assert 'window.__HERMES_SESSION_TOKEN__="after-mount"' in resp.text
-
-
-class TestHeadlessServeTokenPage:
-    """Headless `hermes serve` must serve the Desktop token handshake page
-    at `/` when the dashboard auth gate is off (#94227).
-
-    The Electron renderer boots by fetching `/` and extracting
-    ``window.__HERMES_SESSION_TOKEN__`` for WebSocket auth. Headless serve
-    used to 404 every path, so after an update replaced the backend (and
-    the spawn-token env pin no longer matched the token the new backend
-    generated) the renderer was stuck with a stale token, /api/ws rejected
-    it, and the window white-screened (#95575).
-    """
+class TestHeadlessServeRoot:
+    """Headless `hermes serve` answers every path, `/` included, with the 404 JSON and never its
+    session token: whoever spawned it provisioned the token, and any process that can reach the
+    port could read a page carrying it."""
 
     @staticmethod
     def _headless_client(monkeypatch, *, gated: bool):
@@ -4999,44 +4957,11 @@ class TestHeadlessServeTokenPage:
         _web_server_dashboard.mount_spa(spa_app)
         return TestClient(spa_app), ws
 
-    def test_root_serves_token_page_when_not_gated(self, monkeypatch):
-        import re
-
+    def test_root_stays_404_json_when_not_gated(self, monkeypatch):
         client, ws = self._headless_client(monkeypatch, gated=False)
         resp = client.get("/")
-        assert resp.status_code == 200
-        assert resp.headers["content-type"].startswith("text/html")
-        assert "no-store" in resp.headers.get("cache-control", "")
-        # Must match the desktop's extraction regex exactly
-        # (apps/desktop/electron/dashboard-token.ts).
-        match = re.search(
-            r'window\.__HERMES_SESSION_TOKEN__\s*=\s*("(?:\\.|[^"\\])*")',
-            resp.text,
-        )
-        assert match, resp.text
-        import json as _json
-
-        assert _json.loads(match.group(1)) == ws._SESSION_TOKEN
-        assert "window.__HERMES_AUTH_REQUIRED__=false" in resp.text
-
-    def test_root_uses_ssh_token_applied_after_spa_mount(self, monkeypatch):
-        import json
-        import re
-
-        import hermes_cli.web_server as ws
-
-        monkeypatch.setattr(ws, "_SESSION_TOKEN", "before-mount")
-        client, ws = self._headless_client(monkeypatch, gated=False)
-
-        ws._apply_ssh_session_token("after-mount")
-        resp = client.get("/")
-        match = re.search(
-            r'window\.__HERMES_SESSION_TOKEN__\s*=\s*("(?:\\.|[^"\\])*")',
-            resp.text,
-        )
-
-        assert match, resp.text
-        assert json.loads(match.group(1)) == "after-mount"
+        assert resp.status_code == 404
+        assert ws._SESSION_TOKEN not in resp.text
 
     def test_root_stays_404_json_when_auth_gated(self, monkeypatch):
         client, ws = self._headless_client(monkeypatch, gated=True)

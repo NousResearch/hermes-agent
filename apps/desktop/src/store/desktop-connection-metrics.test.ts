@@ -132,6 +132,22 @@ describe('desktop connection metrics', () => {
     expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toBeNull()
   })
 
+  it('drops pending outcomes when another profile is published before consent resolves', async () => {
+    releaseConnectionScope('hold')
+    noteConnectionSwitch('ssh', false, 'ok', DAY1)
+    releaseConnectionScope('hold')
+    noteConnectionSwitch('remote', false, 'ok', DAY1)
+    await activateConnectionScope('scope-remote')
+    await purgeConnectionMetrics('scope-ssh') // The first profile's off result arrives late.
+
+    const { calls, request } = recorder()
+
+    await flushConnectionDays(request, 'scope-remote', DAY2)
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0].params.switches).toEqual([{ count: 1, kind: 'remote', outcome: 'ok', trigger: 'switch' }])
+  })
+
   it('a profile that is off keeps nothing: what it contributed, under any name, and what it saw', async () => {
     await noteConnectionInUse('scope-local', null, DAY1)
     await noteConnectionInUse('scope-old-name', 'c-ssh', DAY1)

@@ -15,7 +15,7 @@ between ``HERMES_BACKEND_READY`` and the first prompt. Fix 1 (the Copilot
 # ─── Fix 2: resolve_skin runs via to_thread in handle_ws ───────────────
 
 
-def test_handle_ws_resolves_skin_off_the_loop_thread(monkeypatch):
+def test_handle_ws_resolves_skin_off_the_loop_thread(monkeypatch, tmp_path):
     """Driving the real handle_ws: resolve_skin runs on a worker thread, never the
     event-loop thread, and its result still reaches the gateway.ready frame
     (#60800 cold-start stall; #72720 salvage)."""
@@ -32,8 +32,10 @@ def test_handle_ws_resolves_skin_off_the_loop_thread(monkeypatch):
         idents["skin"] = threading.get_ident()
         return {"palette": "wired"}
 
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
     monkeypatch.setattr(server, "resolve_skin", _resolve_skin)
     monkeypatch.setattr(server, "_ensure_skin_watcher", lambda: None)
+    monkeypatch.setattr(server, "_ensure_lease_watcher", lambda: None)
     monkeypatch.setattr(server, "register_live_transport", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_start_backend_heartbeat_refresher", lambda: None)
     monkeypatch.setattr(server, "_schedule_startup_orphan_sweep", lambda: None, raising=False)

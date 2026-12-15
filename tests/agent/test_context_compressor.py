@@ -694,7 +694,7 @@ class TestCompress:
             {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}", "_db_persisted": True}
             for i in range(10)
         ]
-        fake_llm.push_aux(Error(500, "no provider"))
+        fake_llm.push_aux(Text("summary"))
         result = compressor.compress(msgs)
         assert len(result) < len(msgs)
         assert all("_db_persisted" not in msg for msg in result)
@@ -812,7 +812,7 @@ class TestGenerateSummaryNoneContent:
             {"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"}
             for i in range(10)
         ]
-        fake_llm.push_aux(Error(500, "no provider"))
+        fake_llm.push_aux(Text("summary"))
         result = c.compress(msgs)
         assert len(result) < len(msgs)
 
@@ -1905,7 +1905,7 @@ class TestSummaryTargetRatio:
             + [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"}
                for i in range(8)]
         )
-        fake_llm.push_aux(Error(500, "no provider"))
+        fake_llm.push_aux(Text("summary"))
         result = c.compress(msgs)
         # System prompt (msg[0]) survives as head
         assert result[0]["role"] == "system"

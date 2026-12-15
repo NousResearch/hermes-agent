@@ -111,6 +111,7 @@ _TRIGGER_EVERYTHING = {
     "platforms": {"dingtalk": {"enabled": True}},
     "moa": {"presets": {"p": {"reference_models": [{"provider": "openai-codex", "model": "gpt-5.5"}],
                               "aggregator": {"provider": "openrouter", "model": "m"}}}},
+    "voice": {"gpt_live": {"model": "gpt-live-1"}},
 }
 
 

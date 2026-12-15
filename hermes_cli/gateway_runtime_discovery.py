@@ -226,17 +226,21 @@ def _identify_response(data: bytes) -> dict:
     return response["result"]
 
 
-def _private_lock(lock: Path) -> None:
+def _private_lock(lock: Path, *, repair: bool | None = None) -> None:
     """Validate ``gateway.lock``; narrow an upgraded same-owner lock to 0600 first.
 
     Main created the inode with ``open(path, "a+")`` under the umask (0644), and lock inodes are
     never replaced, so without this an upgraded home reads ``inaccessible`` forever and nothing
     auto-starts its owner. Only the mode is touched, only on a regular single-link inode this user
-    owns, through a NOFOLLOW descriptor; a foreign or non-regular node still raises."""
+    owns, through a NOFOLLOW descriptor; a foreign or non-regular node still raises. Without *repair*
+    (``gateway_lock_repair.decided``: the request's held decision, else the one for the lock's home)
+    nothing is narrowed: it raises."""
+    from hermes_cli.gateway_lock_repair import decided
+    repair = decided(lock.parent, repair)
     try:
         _private_node(lock, kind="file")
     except DiscoveryError as exc:
-        if exc.reason != "unsafe_control_permissions":
+        if exc.reason != "unsafe_control_permissions" or not repair:
             raise
         from gateway.runtime_ownership import tighten_lock_mode
         fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # windows-footgun: ok — POSIX lock only
@@ -247,13 +251,16 @@ def _private_lock(lock: Path) -> None:
         _private_node(lock, kind="file")
 
 
-def missing_owner_state(home: Path) -> Literal["starting", "absent", "inaccessible"]:
-    """A reservation before PID/control publication already excludes a new owner."""
+def missing_owner_state(home: Path, *, repair: bool | None = None) -> Literal["starting", "absent", "inaccessible"]:
+    """A reservation before PID/control publication already excludes a new owner. *repair*: as for
+    :func:`_private_lock`, decided for *home* when not passed."""
     from gateway.status import _is_gateway_runtime_lock_active_strict
+    from hermes_cli.gateway_lock_repair import decided
+    repair = decided(home, repair)
     lock = home / "gateway.lock"
     try:
         if os.name != "nt":
-            _private_lock(lock)
+            _private_lock(lock, repair=repair)
         return "starting" if _is_gateway_runtime_lock_active_strict(lock) else "absent"
     except FileNotFoundError:
         return "absent"

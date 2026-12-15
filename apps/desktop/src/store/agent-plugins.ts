@@ -249,6 +249,20 @@ interface ToggleReply extends PrerequisiteReplyFields {
   plugin?: AgentPluginRow | null
 }
 
+/** Patch the toggled row from the reply's refreshed copy, only in a list loaded for the profile the
+ *  toggle targeted; turning on its prerequisites changed other rows too, so that reloads the list. */
+async function patchToggledRow(request: GatewayRequest, key: string, result: ToggleReply, profile?: string | null) {
+  const refreshed = result.plugin
+
+  if (refreshed && $agentPluginsProfile.get() === (profile ?? null) && !result.prerequisites_enabled?.length) {
+    const snapshot = normalizeAgentPluginRow(refreshed)
+
+    $agentPlugins.set($agentPlugins.get().map(row => (row.key === key ? { ...row, ...snapshot } : row)))
+  } else {
+    await loadAgentPlugins(request, profile)
+  }
+}
+
 /** Flip a backend plugin on/off and patch the row from the RPC's refreshed
  *  copy. Addressed by canonical key ONLY — bare names collide across category
  *  dirs (image_gen/fal vs video_gen/fal), which is exactly why the backend
@@ -312,19 +326,8 @@ export async function toggleAgentPlugin(
       ...(missingIn.length ? { missingIn } : {})
     }
 
-    if (generation !== loadGeneration || $agentPluginsOwnerKey.get() !== request.ownerKey) {
-      return outcome
-    }
-
-    const refreshed = result.plugin
-
-    // Patch only a list loaded for the profile this toggle targeted; prerequisites changed other rows too.
-    if (refreshed && $agentPluginsProfile.get() === scope && !result.prerequisites_enabled?.length) {
-      const snapshot = normalizeAgentPluginRow(refreshed)
-
-      $agentPlugins.set($agentPlugins.get().map(row => (row.key === key ? { ...row, ...snapshot } : row)))
-    } else {
-      await loadAgentPlugins(request, profile)
+    if (generation === loadGeneration && $agentPluginsOwnerKey.get() === request.ownerKey) {
+      await patchToggledRow(request, key, result, profile)
     }
 
     return outcome

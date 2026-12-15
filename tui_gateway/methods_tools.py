@@ -1727,22 +1727,26 @@ def _plugins_toggle(rid, params):
     result = toggle(ident, enabled=bool(params.get("enable")),
                     approve_prerequisites=str(params.get("approve_prerequisites") or "") or None,
                     confirm_dependents=bool(params.get("confirm_dependents")))
-    if result.get("prerequisites_required") or result.get("dependents"):
-        # Nothing changed: the client shows the plan (or the plugins that need this one) and retries.
-        keys = ("ok", "name", "error", "prerequisites_required", "prerequisites", "dependents")
-        return _ok(rid, {k: result[k] for k in keys if k in result})
-    if not result.get("ok"):
+    asking = result.get("prerequisites_required") or result.get("dependents")
+    if not result.get("ok") and not asking:
         return _err(rid, 5026, result.get("error") or "toggle failed")
+    return _ok(rid, _toggle_payload(result, ident) if not asking else {  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        # Nothing changed: the client shows the plan (or the plugins that need this one) and retries.
+        k: result[k] for k in ("ok", "name", "error", "prerequisites_required", "prerequisites", "dependents")
+        if k in result})
+
+
+def _toggle_payload(result: dict, ident: str) -> dict:
     # The toggle resolves a bare leaf / manifest name to the canonical key it wrote; report that key.
     key = result.get("name") or ident
     row = next((r for r in _plugin_rows() if key in (r["key"], r["name"])), None)
-    return _ok(rid, _with_activation({
+    return _with_activation({
         "ok": True, "unchanged": bool(result.get("unchanged")),
         "restart_required": bool(result.get("restart_required")),
         "gateway_reloaded": bool(result.get("gateway_reloaded")), "activation": result.get("activation"),
         "name": key, "plugin": row,
         **({"prerequisites_enabled": result["prerequisites_enabled"]} if result.get("prerequisites_enabled") else {})},
-        key))
+        key)
 
 
 def _refusal_data(result: dict) -> dict | None:

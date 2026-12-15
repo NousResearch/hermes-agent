@@ -76,7 +76,9 @@ it('an exact retry answered `unknown` keeps the bubble, retires the retry identi
   })
 
   expect(onDeliveryUnknown).toHaveBeenCalledTimes(1)
-  expect(requestGateway.mock.calls.map(([, params]) => params?.attachments)).toEqual([[], []])
+  // Explicit [] isolates the composer. The canonical gateway requires the wire
+  // field to be absent for a text-only send (an empty array is invalid).
+  expect(requestGateway.mock.calls.map(([, params]) => params?.attachments)).toEqual([undefined, undefined])
   expect(requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')).toHaveLength(2)
   expect(state.messages.filter(message => message.role === 'user')).toHaveLength(1)
   expect(state.busy).toBe(false)

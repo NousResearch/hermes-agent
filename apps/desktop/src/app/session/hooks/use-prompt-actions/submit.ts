@@ -1358,7 +1358,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           text,
           submission_id: submissionId,
           ...agentOnlyTextParam(text, options),
-          ...((imageAttachments.length || options?.attachments?.length === 0) && { attachments: imageAttachments }),
+          ...(imageAttachments.length && { attachments: imageAttachments }),
           ...(interrupted && { interrupted }),
           // Off-screen widget intent: the gateway types the persisted user
           // row display_kind=hidden so no client renders it as a bubble.

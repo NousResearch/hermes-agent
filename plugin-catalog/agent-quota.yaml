@@ -1,8 +1,9 @@
 name: agent-quota
 title: Agent Quota
 repo: https://github.com/kooleelee/agent-quota
-sha: "fd538ec2361a4f11a697829656d70b5fecfd4ac8"
-version: "2.0.0"
+sha: "1e46c7935cde6621dcca22ef479c963bc7819593"
+version: "2.5.1"
+requires_hermes: ">=0.21.6"
 description: >-
   Check remaining Codex, Claude Code and Antigravity (Gemini) quotas and reset times with /acc in
   chat. On macOS 14+, compiles the included Swift source locally with Swift 6 and runs signed-in
@@ -16,7 +17,7 @@ maintainer: kooleelee
 tier: community
 category: tools
 platforms: [macos]
-docs_url: https://github.com/kooleelee/agent-quota/blob/fd538ec2361a4f11a697829656d70b5fecfd4ac8/README.en.md
+docs_url: https://github.com/kooleelee/agent-quota/blob/1e46c7935cde6621dcca22ef479c963bc7819593/README.en.md
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -56,9 +56,11 @@ export interface QuickEntryWindowImage {
  */
 export async function parseQuickEntrySubmit(
   payload: unknown,
-  claimImage: (attachmentId: unknown) => Promise<null | QuickEntryWindowImage>
+  claimImage: (attachmentId: unknown) => Promise<null | QuickEntryWindowImage>,
+  claimFiles?: (ids: unknown) => Promise<{ files: QuickEntryWindowImage[] } | { expired: true } | { missing: string[] }>
 ): Promise<
-  { image: null | QuickEntryWindowImage; target: string; text: string } | { refusal: QuickEntrySubmitRelayResult }
+  | { files?: QuickEntryWindowImage[]; image: null | QuickEntryWindowImage; target: string; text: string }
+  | { refusal: QuickEntrySubmitRelayResult }
 > {
   const record = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {}
   const raw = typeof payload === 'string' ? payload : record.text
@@ -75,7 +77,30 @@ export async function parseQuickEntrySubmit(
     return { refusal: { code: 'window-expired', message: 'That window capture expired.', ok: false, retryable: false } }
   }
 
-  return { image, target, text }
+  if (!('fileAttachments' in record)) {
+    return { image, target, text }
+  }
+
+  // Staged files go to the chat in front only, and each must still be on disk.
+  const claimed = target === 'current' && claimFiles ? await claimFiles(record.fileAttachments) : { expired: true as const }
+
+  if ('missing' in claimed) {
+    return {
+      refusal: {
+        code: 'file-missing',
+        message: `${claimed.missing.join(', ')} is no longer on disk.`,
+        missing: claimed.missing,
+        ok: false,
+        retryable: true
+      }
+    }
+  }
+
+  if ('expired' in claimed) {
+    return { refusal: { code: 'file-expired', message: 'Those files are no longer attached.', ok: false, retryable: false } }
+  }
+
+  return { files: claimed.files, image, target, text }
 }
 
 export function createQuickEntrySubmitRelay(options: {

@@ -54,6 +54,12 @@ function deliveryMessage(result: QuickEntrySubmitResult, copy: Translations['set
   if (result.code === 'window-expired') {
     return copy.captureExpired
   }
+  if (result.code === 'file-missing') {
+    return copy.fileMissing.replace('{files}', (result.missing ?? []).join(', '))
+  }
+  if (result.code === 'file-expired') {
+    return copy.fileExpired
+  }
   if (result.code === 'submit-identity-mismatch') {
     return copy.wrongChat
   }
@@ -64,6 +70,7 @@ function QuickComposer() {
   const inputRef = useRef<HTMLInputElement>(null)
   const submitIdRef = useRef(0)
   const [picking, setPicking] = useState(false)
+  const [fileError, setFileError] = useState<null | string>(null)
   const { setLocale, t } = useI18n()
   const copy = t.settings.quickEntry
   const copyRef = useRef(copy)
@@ -117,6 +124,38 @@ function QuickComposer() {
     }
   }, [state.visible])
 
+  // A drop only stages the file's local path in main: nothing is uploaded
+  // until Enter, and the chip can be removed or the window dismissed first.
+  const stageFiles = useCallback(async (files: File[]) => {
+    const api = window.hermesDesktop
+
+    for (const file of files) {
+      const filePath = api?.getPathForFile?.(file) ?? ''
+      const staged = filePath ? await api?.quickEntry?.stageFile?.(filePath).catch(() => null) : null
+
+      if (staged) {
+        dispatch({ file: staged, type: 'file' })
+      } else {
+        setFileError(copyRef.current.fileUnavailable.replace('{file}', file.name || '?'))
+      }
+    }
+    requestAnimationFrame(() => inputRef.current?.focus())
+  }, [dispatch])
+
+  const removeFile = useCallback(
+    (id: string) => {
+      dispatch({ id, type: 'file-remove' })
+      void window.hermesDesktop?.quickEntry?.releaseFile?.(id)
+    },
+    [dispatch]
+  )
+
+  useEffect(() => {
+    if (!state.visible || state.files.length) {
+      setFileError(null)
+    }
+  }, [state.visible, state.files.length])
+
   // Re-summoned by the chord: the shell reuses the window, so reset the draft
   // and take the keyboard back for a fresh capture. Also adopt gateway-state
   // pushes (connection + recent sessions) relayed from the primary renderer.
@@ -167,6 +206,18 @@ function QuickComposer() {
 
   return (
     <div
+      data-slot="quick-entry-drop"
+      onDragOver={event => {
+        // Without this the window navigates to a dropped file.
+        event.preventDefault()
+      }}
+      onDrop={event => {
+        event.preventDefault()
+
+        if (state.connected && !state.submitting && state.unknownSubmitId === null) {
+          void stageFiles(Array.from(event.dataTransfer.files))
+        }
+      }}
       onKeyDownCapture={event => {
         // Holding Enter can outlive a list refresh or move focus from a pick to the draft.
         // Intercept it before input handlers and the browser's native button activation.
@@ -275,7 +326,13 @@ function QuickComposer() {
           </label>
           <select
             aria-label={copy.targetSession}
-            disabled={!state.connected || state.window !== null || state.submitting || state.unknownSubmitId !== null}
+            disabled={
+              !state.connected ||
+              state.window !== null ||
+              state.files.length > 0 ||
+              state.submitting ||
+              state.unknownSubmitId !== null
+            }
             id="quick-entry-target"
             onChange={event => dispatch({ target: event.target.value, type: 'target' })}
             onKeyDown={event => {
@@ -313,6 +370,34 @@ function QuickComposer() {
             ))}
           </select>
           <span style={{ flex: 1 }} />
+          {state.files.map(file => (
+            <span
+              data-slot="quick-entry-file"
+              key={file.id}
+              style={{ alignItems: 'center', display: 'flex', gap: 4, maxWidth: 180, minWidth: 0 }}
+            >
+              <span
+                style={{
+                  color: 'var(--foreground, #eee)',
+                  fontSize: 11,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                {file.label}
+              </span>
+              <button
+                aria-label={copy.fileRemove.replace('{file}', file.label)}
+                disabled={state.submitting || state.unknownSubmitId !== null}
+                onClick={() => removeFile(file.id)}
+                style={QUICK_ENTRY_SMALL_BUTTON_STYLE}
+                type="button"
+              >
+                ×
+              </button>
+            </span>
+          ))}
           {state.window ? (
             <span
               data-slot="quick-entry-window"
@@ -358,6 +443,11 @@ function QuickComposer() {
             </button>
           ) : null}
         </div>
+        {fileError && !state.error ? (
+          <div role="alert" style={{ color: 'var(--destructive, #ef4444)', fontSize: 11 }}>
+            {fileError}
+          </div>
+        ) : null}
         {state.error ? (
           <div role="alert" style={{ color: 'var(--destructive, #ef4444)', fontSize: 11 }}>
             {state.error}

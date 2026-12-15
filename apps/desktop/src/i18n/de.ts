@@ -1793,7 +1793,11 @@ export const deOverrides = {
       windowX11FrameUnavailable: 'X11-Fensterrahmen nicht überprüfbar. Verwende einen Fenstermanager mit eigenem Rahmen pro Fenster oder sende nur Text.',
       windowX11Unavailable: 'Fenster können nicht aufgelistet werden. Prüfe, ob X11 oder XWayland läuft und xprop und xwininfo installiert sind.',
       windowListFailed: 'Offene Fenster konnten nicht aufgelistet werden.',
-      windowReattach: 'Das Fensterbild wurde nicht gesendet. Hänge das Fenster erneut an, um es mitzuschicken.'
+      windowReattach: 'Das Fensterbild wurde nicht gesendet. Hänge das Fenster erneut an, um es mitzuschicken.',
+      fileMissing: '{files} ist nicht mehr auf dem Datenträger. Dein Entwurf bleibt erhalten: Entferne die Datei oder lege sie erneut ab.',
+      fileExpired: 'Diese Dateien sind nicht mehr angehängt. Lege sie erneut ab, um sie mitzuschicken.',
+      fileUnavailable: '{file} konnte nicht angehängt werden. Lege eine Datei von diesem Computer ab.',
+      fileRemove: '{file} entfernen'
     },
     credentials: {
       pasteKey: 'Schlüssel einfügen',

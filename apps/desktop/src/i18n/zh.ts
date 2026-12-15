@@ -1498,7 +1498,11 @@ export const zhOverrides = {
       windowX11FrameUnavailable: '无法验证 X11 窗口边框。请使用为每个窗口提供独立边框的窗口管理器，或仅发送文本。',
       windowX11Unavailable: '无法列出窗口。请确认 X11 或 XWayland 正在运行，且已安装 xprop 和 xwininfo。',
       windowListFailed: '无法列出已打开的窗口。',
-      windowReattach: '窗口图像未发送。请重新附加该窗口以包含它。'
+      windowReattach: '窗口图像未发送。请重新附加该窗口以包含它。',
+      fileMissing: '{files} 已不在磁盘上。草稿已保留：请移除该文件或重新拖入。',
+      fileExpired: '这些文件已不再附加。请重新拖入以包含它们。',
+      fileUnavailable: '无法附加 {file}。请拖入此电脑上的文件。',
+      fileRemove: '移除 {file}'
     },
     credentials: {
       pasteKey: '粘贴密钥',

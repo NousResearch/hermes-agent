@@ -27,6 +27,7 @@ import type {
   PetOverlayStatePayload
 } from './store/pet-overlay'
 import type {
+  QuickEntryFileAttachment,
   QuickEntryStatePush,
   QuickEntryStatus,
   QuickEntrySubmitPayload,
@@ -229,6 +230,9 @@ declare global {
         listWindows: () => Promise<QuickEntryWindowList>
         captureWindow: (choiceId: string) => Promise<QuickEntryWindowCaptureResult>
         releaseWindow: (attachmentId: string) => Promise<void>
+        // Quick window only: hold a dropped file locally (no upload) until send.
+        stageFile?: (filePath: string) => Promise<null | QuickEntryFileAttachment>
+        releaseFile?: (id: string) => Promise<void>
         // Primary renderer → main → quick window: gateway connection state +
         // the recent-session options. Main caches the latest push and replays
         // it to a quick window spawned later.

@@ -1798,7 +1798,11 @@ export const frOverrides = {
       windowX11FrameUnavailable: 'Impossible de vérifier les cadres X11. Utilisez un gestionnaire qui attribue un cadre à chaque fenêtre ou envoyez seulement le texte.',
       windowX11Unavailable: 'Liste des fenêtres indisponible. Vérifiez que X11 ou XWayland fonctionne et que xprop et xwininfo sont installés.',
       windowListFailed: 'Impossible de lister les fenêtres ouvertes.',
-      windowReattach: 'L’image de la fenêtre n’a pas été envoyée. Joignez de nouveau la fenêtre pour l’inclure.'
+      windowReattach: 'L’image de la fenêtre n’a pas été envoyée. Joignez de nouveau la fenêtre pour l’inclure.',
+      fileMissing: '{files} n’est plus sur le disque. Votre brouillon est conservé : retirez le fichier ou déposez-le à nouveau.',
+      fileExpired: 'Ces fichiers ne sont plus joints. Déposez-les à nouveau pour les inclure.',
+      fileUnavailable: 'Impossible de joindre {file}. Déposez un fichier de cet ordinateur.',
+      fileRemove: 'Retirer {file}'
     },
     credentials: {
       pasteKey: 'Coller la clé',

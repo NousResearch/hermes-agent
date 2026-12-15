@@ -783,7 +783,11 @@ export const arSettings = {
       windowX11FrameUnavailable: 'تعذّر التحقّق من إطارات نوافذ X11. استخدم مدير نوافذ يخصّص إطارًا لكل نافذة أو أرسل النص فقط.',
       windowX11Unavailable: 'تعذّر عرض النوافذ. تأكد من تشغيل X11 أو XWayland وتثبيت xprop وxwininfo.',
       windowListFailed: 'تعذر عرض النوافذ المفتوحة.',
-      windowReattach: 'لم تُرسل صورة النافذة. أرفق النافذة مرة أخرى لتضمينها.'
+      windowReattach: 'لم تُرسل صورة النافذة. أرفق النافذة مرة أخرى لتضمينها.',
+      fileMissing: '{files} لم يعد موجودًا على القرص. تم الاحتفاظ بمسودتك: أزل الملف أو أفلته مرة أخرى.',
+      fileExpired: 'لم تعد هذه الملفات مرفقة. أفلتها مرة أخرى لتضمينها.',
+      fileUnavailable: 'تعذّر إرفاق {file}. أفلت ملفًا من هذا الكمبيوتر.',
+      fileRemove: 'إزالة {file}'
     },
     credentials: {
       pasteKey: 'لصق المفتاح',

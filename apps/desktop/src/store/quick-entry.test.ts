@@ -52,6 +52,7 @@ describe('quickComposerReducer', () => {
       connected: false,
       draft: '',
       error: null,
+      files: [],
       lastSubmitText: '',
       orphanedFailure: null,
       pendingSubmitId: null,
@@ -63,6 +64,34 @@ describe('quickComposerReducer', () => {
       window: null,
       windowSpent: false
     })
+  })
+
+  it('keeps dropped files local until send, pins them to the chat in front, and keeps the draft when one vanished', () => {
+    const report = { id: 'f1', label: 'report.pdf' }
+    const session = { id: 's1', title: 'Older chat' }
+    const online: QuickComposerEvent = { connected: true, sessions: [session], type: 'state' }
+
+    // A file chip pins the target to the chat in front; changing it is refused.
+    const staged = run([online, { target: 's1', type: 'target' }, { file: report, type: 'file' }, { target: QUICK_TARGET_NEW, type: 'target' }])
+    expect(staged.state.files).toEqual([report])
+    expect(staged.state.target).toBe(QUICK_TARGET_CURRENT)
+    expect(staged.sent).toEqual([])
+
+    // Cancel sends nothing and clears the chip.
+    const cancelled = run([{ type: 'dismiss' }], staged.state)
+    expect(cancelled.sent).toEqual([])
+    expect(cancelled.state.files).toEqual([])
+
+    const sent = run([{ draft: 'summarize', type: 'edit' }, { submitId: 1, type: 'submit' }], staged.state)
+    expect(sent.sent).toEqual([{ fileAttachments: ['f1'], target: QUICK_TARGET_CURRENT, text: 'summarize' }])
+
+    // The file vanished before main resolved it: the draft and chip stay and the error names it.
+    const missing = quickComposerReducer(
+      sent.state,
+      quickEntryResultEvent({ code: 'file-missing', message: 'report.pdf is no longer there.', ok: false, retryable: true }, 1)
+    ).state
+    expect(missing).toMatchObject({ draft: 'summarize', error: 'report.pdf is no longer there.', files: [report], submitting: false, visible: true })
+    expect(run([{ id: 'f1', type: 'file-remove' }], missing).state.files).toEqual([])
   })
 
   it('sends a reviewed window capture with the next submit only, to the chat in front', () => {

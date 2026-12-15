@@ -150,6 +150,13 @@ export interface QuickEntryWindowAttachment {
   preview: string
 }
 
+/** A file dropped on Quick Entry: main holds the local path behind this
+ *  handle, and nothing is uploaded until the user sends. */
+export interface QuickEntryFileAttachment {
+  id: string
+  label: string
+}
+
 /** What a quick-window submit carries back to the primary renderer. */
 export interface QuickEntrySubmitPayload {
   /** QUICK_TARGET_CURRENT, QUICK_TARGET_NEW, or a stored session id. */
@@ -157,8 +164,12 @@ export interface QuickEntrySubmitPayload {
   text: string
   /** Quick window → main: the reviewed window capture to send with the text. */
   windowAttachment?: string
+  /** Quick window → main: handles of the staged files to send with the text. */
+  fileAttachments?: string[]
   /** Main → primary renderer: that capture, resolved by main. */
   image?: QuickEntryWindowImage
+  /** Main → primary renderer: the staged files, re-checked on disk by main. */
+  files?: QuickEntryWindowImage[]
 }
 
 export interface QuickEntrySubmitResult {
@@ -166,6 +177,8 @@ export interface QuickEntrySubmitResult {
   ok: boolean
   code?: string
   message?: string
+  /** Labels of staged files that were gone from disk at send. */
+  missing?: string[]
   retryable?: boolean
   sessionId?: string | null
   runtimeSessionId?: string | null
@@ -183,6 +196,8 @@ export interface QuickComposerState {
   /** Last pushed gateway truth. False (the initial value) disables submit. */
   connected: boolean
   draft: string
+  /** Files staged locally for the next send; they stay until it succeeds. */
+  files: QuickEntryFileAttachment[]
   /** Recent sessions the picker offers, pushed by the primary renderer. */
   sessions: QuickEntrySessionOption[]
   /** True between a send and its acknowledgement. Blocks a double-send. */
@@ -225,6 +240,8 @@ export type QuickComposerEvent =
   | { type: 'submit-ok'; submitId: number }
   | { type: 'target'; target: string }
   | { type: 'window'; window: null | QuickEntryWindowAttachment }
+  | { type: 'file'; file: QuickEntryFileAttachment }
+  | { type: 'file-remove'; id: string }
 
 export function isQuickEntryUnconfirmed(result: QuickEntrySubmitResult) {
   return result.code === 'timeout' || result.code === 'delivery-unknown' ||
@@ -269,6 +286,7 @@ export const initialQuickComposerState: QuickComposerState = {
   connected: false,
   draft: '',
   error: null,
+  files: [],
   lastSubmitText: '',
   orphanedFailure: null,
   pendingSubmitId: null,
@@ -309,6 +327,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
               ...state,
               draft: '',
               error: null,
+              files: [],
               lastSubmitText: '',
               orphanedFailure: null,
               pendingSubmitId: null,
@@ -341,6 +360,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
           ...state,
           draft: state.orphanedFailure?.text ?? '',
           error: state.orphanedFailure?.message ?? null,
+          files: [],
           lastSubmitText: '',
           orphanedFailure: null,
           pendingSubmitId: null,
@@ -417,6 +437,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
               ...state,
               draft: '',
               error: null,
+              files: [],
               lastSubmitText: '',
               // A successful newer generation does not erase an older
               // generation's already-recorded late failure.
@@ -525,6 +546,18 @@ function reconcileLateResult(
 // A window capture goes to the chat in front, so the target is pinned there
 // while one is attached, and the capture rides the next submit only.
 function pickReducer(state: QuickComposerState, event: QuickComposerEvent): QuickComposerState {
+  // Staged files follow the same rule: they go to the chat in front, so a
+  // target change cannot quietly send them somewhere the chip did not show.
+  if (event.type === 'file') {
+    return state.files.some(file => file.id === event.file.id)
+      ? state
+      : { ...state, error: null, files: [...state.files, event.file], target: QUICK_TARGET_CURRENT }
+  }
+
+  if (event.type === 'file-remove') {
+    return { ...state, files: state.files.filter(file => file.id !== event.id) }
+  }
+
   if (event.type === 'window') {
     return {
       ...state,
@@ -534,13 +567,17 @@ function pickReducer(state: QuickComposerState, event: QuickComposerEvent): Quic
     }
   }
 
-  return event.type === 'target' && !state.window ? { ...state, target: event.target } : state
+  return event.type === 'target' && !state.window && !state.files.length ? { ...state, target: event.target } : state
 }
 
 function submitPayload(state: QuickComposerState, text: string): QuickEntrySubmitPayload {
+  const files = state.files.length ? { fileAttachments: state.files.map(file => file.id) } : {}
+
   return state.window
-    ? { target: QUICK_TARGET_CURRENT, text, windowAttachment: state.window.id }
-    : { target: state.target, text }
+    ? { ...files, target: QUICK_TARGET_CURRENT, text, windowAttachment: state.window.id }
+    : state.files.length
+      ? { ...files, target: QUICK_TARGET_CURRENT, text }
+      : { target: state.target, text }
 }
 
 // ── Primary-renderer bridge ────────────────────────────────────────────────
@@ -578,13 +615,19 @@ function normalizeSubmitPayload(raw: unknown): null | QuickEntrySubmitPayload {
   }
 
   const image = record.image as Partial<QuickEntryWindowImage> | null | undefined
+  const files = Array.isArray(record.files)
+    ? (record.files as Partial<QuickEntryWindowImage>[]).filter(
+        (file): file is QuickEntryWindowImage => typeof file?.path === 'string' && !!file.path && typeof file.label === 'string'
+      )
+    : []
 
   return {
     target: typeof record.target === 'string' && record.target ? record.target : QUICK_TARGET_CURRENT,
     text,
     ...(typeof image?.path === 'string' && image.path && typeof image.label === 'string'
       ? { image: { label: image.label, path: image.path } }
-      : {})
+      : {}),
+    ...(files.length ? { files } : {})
   }
 }
 

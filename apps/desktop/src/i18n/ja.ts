@@ -1203,7 +1203,11 @@ export const jaOverrides = {
       windowX11FrameUnavailable: 'X11 のウィンドウ枠を確認できません。各ウィンドウに個別の枠を割り当てるウィンドウマネージャーを使うか、テキストのみを送信してください。',
       windowX11Unavailable: 'ウィンドウを一覧表示できません。X11 または XWayland が動作中で、xprop と xwininfo がインストールされているか確認してください。',
       windowListFailed: '開いているウィンドウを一覧表示できませんでした。',
-      windowReattach: 'ウィンドウの画像は送信されませんでした。含めるにはウィンドウをもう一度添付してください。'
+      windowReattach: 'ウィンドウの画像は送信されませんでした。含めるにはウィンドウをもう一度添付してください。',
+      fileMissing: '{files} はディスク上にありません。下書きは保持されています。ファイルを削除するか、もう一度ドロップしてください。',
+      fileExpired: 'これらのファイルは添付されていません。含めるにはもう一度ドロップしてください。',
+      fileUnavailable: '{file} を添付できませんでした。このコンピューター上のファイルをドロップしてください。',
+      fileRemove: '{file} を削除'
     },
     credentials: {
       pasteKey: 'キーを貼り付け',

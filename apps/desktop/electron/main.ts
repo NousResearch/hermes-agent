@@ -516,6 +516,7 @@ import {
   quickEntryWindowBounds,
   sanitizeQuickEntrySettings
 } from './quick-entry'
+import { installQuickEntryFiles } from './quick-entry-files-ipc'
 import { installQuickEntryWindowPicker } from './quick-entry-window-picker-ipc'
 import { createQuitFinalization } from './quit-finalization'
 import {
@@ -12660,6 +12661,7 @@ function spawnQuickEntryWindow() {
   wireCommonWindowHandlers(win, zoomWiringForWindowKind('quickEntry'))
 
   windowPicker.bind(win)
+  quickEntryFiles.bind(win)
   installWindowRendererLifecycle(win, { kind: 'quick', callbacks: { log: rememberLog } })
 
   // Hide on blur. The window must never hold the user's focus captive — losing
@@ -15931,7 +15933,11 @@ ipcMain.handle('hermes:quick-entry:submit', async (event, payload) => {
   }
 
   const primary = mainWindow.webContents.mainFrame
-  const request = await parseQuickEntrySubmit(payload, id => windowPicker.claim(event.sender.id, id))
+  const request = await parseQuickEntrySubmit(
+    payload,
+    id => windowPicker.claim(event.sender.id, id),
+    ids => quickEntryFiles.claim(event.sender.id, ids)
+  )
 
   if ('refusal' in request) {
     return request.refusal
@@ -15943,6 +15949,7 @@ ipcMain.handle('hermes:quick-entry:submit', async (event, payload) => {
 })
 
 const windowPicker = installQuickEntryWindowPicker(sender => !!quickEntryWindow?.isVisible() && sender === quickEntryWindow.webContents, writeComposerImage)
+const quickEntryFiles = installQuickEntryFiles(sender => !!quickEntryWindow?.isVisible() && sender === quickEntryWindow.webContents)
 
 // Main cannot invoke the primary renderer, so the primary returns by id. Stale
 // or duplicate acknowledgements are intentionally ignored (#85590).

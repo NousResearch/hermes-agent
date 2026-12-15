@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 
+import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { useI18n } from '@/i18n'
 import { attachmentId } from '@/lib/chat-runtime'
 import { type ComposerAttachment, createComposerAttachmentOccurrenceId } from '@/store/composer'
@@ -77,6 +78,20 @@ export function quickEntryWindowAttachment(image: QuickEntryWindowImage): Compos
   }
 }
 
+/** A file staged in Quick Entry, sent with this one prompt the same way a
+ *  file picked in the main composer is: as an explicit attachment. */
+export function quickEntryFileAttachment(file: QuickEntryWindowImage): ComposerAttachment {
+  return {
+    detail: file.path,
+    id: attachmentId('file', file.path),
+    kind: 'file',
+    label: file.label,
+    occurrenceId: createComposerAttachmentOccurrenceId(),
+    path: file.path,
+    refText: `@file:${formatRefValue(file.path)}`
+  }
+}
+
 function sessionOptions(): QuickEntrySessionOption[] {
   return $sessions
     .get()
@@ -119,7 +134,7 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       return
     }
 
-    setQuickEntrySubmitHandler(async ({ correlationId, image, target, text }) => {
+    setQuickEntrySubmitHandler(async ({ correlationId, files, image, target, text }) => {
       let acknowledged = false
 
       const ack = (result: QuickEntrySubmitResult) => {
@@ -223,7 +238,10 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       try {
         const submitted = await submitTextRef.current(text, {
           // Omission would inherit the primary composer’s staged files.
-          attachments: image ? [quickEntryWindowAttachment(image)] : [],
+          attachments: [
+            ...(image ? [quickEntryWindowAttachment(image)] : []),
+            ...(files ?? []).map(quickEntryFileAttachment)
+          ],
           onDeliveryUnknown: () => {
             uncertain = true
           },

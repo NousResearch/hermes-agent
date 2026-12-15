@@ -1368,7 +1368,11 @@ export const en: Translations = {
       windowX11FrameUnavailable: 'Cannot verify X11 window frames. Use a window manager that gives each window its own frame, or send text only.',
       windowX11Unavailable: 'Cannot list windows. Check that X11 or XWayland is running and xprop and xwininfo are installed.',
       windowListFailed: 'Could not list open windows.',
-      windowReattach: 'The window image was not sent. Attach the window again to include it.'
+      windowReattach: 'The window image was not sent. Attach the window again to include it.',
+      fileMissing: '{files} is no longer on disk. Your draft is kept: remove the file or drop it again.',
+      fileExpired: 'Those files are no longer attached. Drop them again to include them.',
+      fileUnavailable: '{file} could not be attached. Drop a file from this computer.',
+      fileRemove: 'Remove {file}'
     },
     credentials: {
       pasteKey: 'Paste key',

@@ -992,7 +992,11 @@ export const zhHantSettings = {
       windowX11FrameUnavailable: '無法驗證 X11 視窗外框。請使用為每個視窗提供獨立外框的視窗管理員，或只傳送文字。',
       windowX11Unavailable: '無法列出視窗。請確認 X11 或 XWayland 正在執行，且已安裝 xprop 和 xwininfo。',
       windowListFailed: '無法列出已開啟的視窗。',
-      windowReattach: '視窗影像未傳送。請重新附加該視窗以包含它。'
+      windowReattach: '視窗影像未傳送。請重新附加該視窗以包含它。',
+      fileMissing: '{files} 已不在磁碟上。草稿已保留：請移除該檔案或重新拖入。',
+      fileExpired: '這些檔案已不再附加。請重新拖入以包含它們。',
+      fileUnavailable: '無法附加 {file}。請拖入此電腦上的檔案。',
+      fileRemove: '移除 {file}'
     },
     credentials: {
       pasteKey: '貼上金鑰',

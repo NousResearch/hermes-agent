@@ -262,6 +262,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     listWindows: () => ipcRenderer.invoke('hermes:quick-entry:windows'),
     captureWindow: choiceId => ipcRenderer.invoke('hermes:quick-entry:capture-window', choiceId),
     releaseWindow: attachmentId => ipcRenderer.invoke('hermes:quick-entry:release-window', attachmentId),
+    // Quick window only: hold a dropped file locally until send, or drop it.
+    stageFile: filePath => ipcRenderer.invoke('hermes:quick-entry:stage-file', filePath),
+    releaseFile: id => ipcRenderer.invoke('hermes:quick-entry:release-file', id),
     // Primary renderer → main → quick window: gateway connection state + the
     // recent-session options the target picker offers. Main caches the latest
     // payload so a freshly spawned quick window starts from truth.

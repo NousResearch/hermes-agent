@@ -106,9 +106,9 @@ def config_write_locks(configs: Iterable[Path]):
 
     paths = {path.parent.resolve() / path.name for path in configs}
     locks = {store_lock_path(path, append_suffix=True).resolve() for path in paths}
-    # Publication replaces a link unless its target is itself in the batch. Keep the
-    # replacement's lock through any rollback, alongside the original target's lock.
-    locks.update(path.with_name(path.name + ".lock").resolve() for path in paths if path.resolve() not in paths)
+    # Publication replaces each link, even when its target is also in the batch.
+    # Keep the replacement's lock through rollback alongside the original target's.
+    locks.update(path.with_name(path.name + ".lock").resolve() for path in paths)
     with ExitStack() as stack:
         for path in sorted(locks):
             handle = stack.enter_context(open_lock_file(path, "a+"))

@@ -186,7 +186,7 @@ export function PreviewDownloadQueue() {
 
   return (
     <div
-      className="pointer-events-none fixed right-4 bottom-4 z-40 flex max-h-[60vh] w-80 flex-col justify-end"
+      className="pointer-events-none fixed right-4 bottom-12 z-40 flex max-h-[min(32rem,calc(100vh-8rem))] w-80 flex-col justify-end"
       data-slot="preview-downloads-window"
     >
       <DownloadList views={orphaned} />

@@ -462,6 +462,8 @@ export const en: Translations = {
       codeSkewRestartRequired:
         'Hermes was updated but is still running the old version. Restart it to finish the update.',
       rpcOutOfSync: 'The app and the backend are on different versions. Update both.',
+      lostTurnBlocks:
+        'A turn in this chat was lost when Hermes stopped. Open the chat, press Discard on the lost turn above the message box, then try again.',
       restartHermesFailed: "Couldn't restart Hermes"
     },
     actions: {

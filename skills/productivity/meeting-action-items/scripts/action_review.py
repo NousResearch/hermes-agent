@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Review proposed meeting actions locally and start one scoped draft each.
+
+Companion to minutes.py; it reads a meeting workspace and never edits
+minutes.json, notes.md or sources.json.
+
+  serve <ws> [--port N]   local interactive HTML review on 127.0.0.1: each
+                          proposal shows its source span, editable owner and
+                          due date, duplicate warnings and Start draft.
+  start <ws> <id> [--owner O] [--due D]   the same Start from the shell.
+  list <ws>               proposals with edits, duplicates and draft state.
+
+Workspace files this script owns:
+  review.json   owner/due edits, each bound to the generated action it edits.
+  drafts/<id>.json  one draft per action, claimed with O_EXCL: a double-click
+                or a racing second Start returns the same draft.
+The optional tickets.json ([{id, title, status, owner, due}], written by the
+tracker reconcile step) marks a proposal as an existing ticket: it gets a
+review panel and never a draft, so nothing is recreated.
+
+A draft carries only the selected action (outcome, owner, due, source span
+and optional quote) plus the meeting title and date. Private notes, other
+actions, transcript pointers and ticket data never enter it. Drafts are
+local files: any write or send still needs its own approval. Stdlib only;
+the server binds 127.0.0.1 and this script makes no outbound connection.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import html
+import json
+import os
+import re
+import secrets
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+MINUTES, NOTES, REVIEW, TICKETS, DRAFTS = "minutes.json", "notes.md", "review.json", "tickets.json", "drafts"
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+APPROVAL_NOTE = "Draft only. Any ticket write, message or send needs its own approval."
+
+
+class Refused(Exception):
+    """User-visible refusal; nothing changed."""
+
+    def __init__(self, message: str, status: int = 409):
+        super().__init__(message)
+        self.status = status
+
+
+def _read_json(path: Path, default):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+
+
+def _write_json(path: Path, obj) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    tmp.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _norm(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", str(text).lower()).split())
+
+
+def _fp(action: dict) -> str:
+    raw = json.dumps([action.get("outcome"), action.get("owner"), action.get("due")], sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _minutes(ws: Path) -> dict:
+    cur = _read_json(ws / MINUTES, None)
+    if cur is None:
+        raise Refused(f"{ws} is not a meeting workspace (run minutes.py init)", 404)
+    return cur
+
+
+def _ticket_match(action: dict, tickets: list[dict]) -> dict | None:
+    want = action.get("ticket")
+    outcome = _norm(action.get("outcome", ""))
+    for ticket in tickets:
+        title = _norm(ticket.get("title", ""))
+        if (want and want == ticket.get("id")) or (title and outcome and (title in outcome or outcome in title)):
+            return ticket
+    return None
+
+
+def proposals(ws: Path) -> list[dict]:
+    """Generated actions with edits, duplicate warnings, ticket matches and draft state."""
+    cur = _minutes(ws)
+    edits = _read_json(ws / REVIEW, {}).get("edits", {})
+    tickets = _read_json(ws / TICKETS, [])
+    actions = cur["generated"]["actions"]
+    seen: dict[str, str] = {}
+    rows = []
+    for action in actions:
+        edit = edits.get(action["id"])
+        stale = bool(edit) and edit.get("base") != _fp(action)
+        live = edit if edit and not stale else {}
+        key = _norm(action["outcome"])
+        draft = _read_json(ws / DRAFTS / f"{action['id']}.json", None)
+        rows.append({
+            "id": action["id"], "outcome": action["outcome"], "source": action.get("source", ""),
+            "quote": action.get("quote", ""),
+            "owner": live.get("owner", action.get("owner") or "unresolved"),
+            "due": live.get("due", action.get("due") or "unresolved"),
+            "edited": bool(live), "stale_edit": stale,
+            "private_note": bool(action.get("private_note")),
+            "duplicate_of": seen.get(key), "ticket": _ticket_match(action, tickets),
+            "draft_id": draft["draft_id"] if draft else None,
+        })
+        seen.setdefault(key, action["id"])
+    return rows
+
+
+def _valid_date(text: str) -> bool:
+    try:
+        return bool(DATE_RE.match(text)) and 2000 <= datetime.date.fromisoformat(text).year <= 2199
+    except ValueError:
+        return False
+
+
+def _check_fields(owner: str | None, due: str | None) -> None:
+    if owner is not None and (not owner.strip() or len(owner) > 80 or "\n" in owner):
+        raise Refused("owner must be a name of 1-80 characters or 'unresolved'", 400)
+    if due is not None and due != "unresolved" and not _valid_date(due):
+        raise Refused("due must be a YYYY-MM-DD date or 'unresolved'; never invent one", 400)
+
+
+def save_edit(ws: Path, aid: str, owner: str | None, due: str | None) -> dict:
+    _check_fields(owner, due)
+    actions = {a["id"]: a for a in _minutes(ws)["generated"]["actions"]}
+    if aid not in actions:
+        raise Refused(f"no proposed action {aid}", 404)
+    review = _read_json(ws / REVIEW, {"edits": {}})
+    edit = review["edits"].get(aid) or {}
+    if edit.get("base") != _fp(actions[aid]):
+        edit = {}
+    edit.update(base=_fp(actions[aid]), at=time.time())
+    if owner is not None:
+        edit["owner"] = owner.strip()
+    if due is not None:
+        edit["due"] = due
+    review["edits"][aid] = edit
+    _write_json(ws / REVIEW, review)
+    return next(p for p in proposals(ws) if p["id"] == aid)
+
+
+def _startable(row: dict | None, aid: str) -> dict:
+    if row is None:
+        raise Refused(f"no proposed action {aid}", 404)
+    if row["ticket"]:
+        raise Refused(f"{aid} matches existing ticket {row['ticket'].get('id')}: review it, "
+                      "nothing is recreated")
+    if row["private_note"]:
+        raise Refused(f"{aid} repeats your private note; it stays yours and is never drafted")
+    return row
+
+
+def _await_draft(path: Path, aid: str) -> dict:
+    """Read a claimed draft, waiting briefly while its winner is still writing it."""
+    for _ in range(100):
+        text = path.read_text(encoding="utf-8")
+        try:
+            return json.loads(text)
+        except ValueError:
+            time.sleep(0.02)
+    raise Refused(f"draft for {aid} is still being written; reload")
+
+
+def start_draft(ws: Path, aid: str, owner: str | None = None, due: str | None = None) -> tuple[dict, bool]:
+    """Create the one draft for an action. Returns (draft, created)."""
+    path = ws / DRAFTS / f"{aid}.json"
+    if path.exists():
+        return _await_draft(path, aid), False
+    _startable(next((p for p in proposals(ws) if p["id"] == aid), None), aid)
+    if owner is not None or due is not None:
+        save_edit(ws, aid, owner, due)
+    row = next(p for p in proposals(ws) if p["id"] == aid)
+    cur = _minutes(ws)
+    draft = {
+        "draft_id": f"draft-{aid}-{secrets.token_hex(4)}", "status": "draft", "created_at": time.time(),
+        "action": {k: row[k] for k in ("id", "outcome", "owner", "due")},
+        "context": {"meeting": cur["title"], "date": cur["date"], "source_span": row["source"],
+                    "quote": row["quote"]},
+        "approval": APPROVAL_NOTE, "external_effects": [],
+    }
+    (ws / DRAFTS).mkdir(exist_ok=True)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:  # a racing Start won; return its draft
+        return _await_draft(path, aid), False
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(draft, indent=2, ensure_ascii=False) + "\n")
+    return draft, True
+
+
+# --- HTML -----------------------------------------------------------------
+
+PAGE = """<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; connect-src 'self'; form-action 'none'">
+<title>Proposed actions - {title}</title><style>
+body{{font:15px system-ui,sans-serif;margin:24px;max-width:980px;color:#1d232b}}
+.card{{border:1px solid #cfd6de;border-radius:8px;padding:12px 16px;margin:12px 0}}
+.card.sel{{border-color:#2457c5;box-shadow:0 0 0 2px #2457c533}}
+.src{{color:#555;font-size:13px}} .src q{{font-style:italic}}
+.warn{{background:#fff4d6;border-radius:4px;padding:4px 8px;margin:6px 0;font-size:13px}}
+label{{margin-right:12px}} input[type=text],input[type=date]{{font:inherit;padding:2px 6px}}
+button{{font:inherit;padding:4px 12px;margin-right:8px}} .ok{{color:#16733a}} .err{{color:#b3261e}}
+#panel{{border:2px solid #2457c5;border-radius:8px;padding:12px 16px;display:none}} pre{{white-space:pre-wrap}}
+</style></head><body>
+<h1>Proposed actions</h1><p class="src">{title} - {date}. Local review only: nothing is sent; a draft
+needs its own approval before any write or send.</p>
+<div id="list"></div><div id="panel"></div>
+<script nonce="{nonce}">
+const TOKEN = {token};
+let rows = {rows};
+const inflight = new Set();
+let selected = null;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}})[c]);
+async function call(path, body) {{
+  const r = await fetch(path, {{method: "POST", headers: {{"Content-Type": "application/json", "X-Review-Token": TOKEN}},
+    body: JSON.stringify(body)}});
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || r.status);
+  return data;
+}}
+function card(p) {{
+  const warns = [];
+  if (p.duplicate_of) warns.push(`Possible duplicate of ${{esc(p.duplicate_of)}}`);
+  if (p.ticket) warns.push(`Existing ticket ${{esc(p.ticket.id)}}: ${{esc(p.ticket.title)}} (${{esc(p.ticket.status)}}) - review it instead of creating a new one`);
+  if (p.stale_edit) warns.push("Your earlier edit was dropped: the minutes changed this action");
+  if (p.private_note) warns.push("Repeats your private note - it stays yours and is never drafted");
+  const due = p.due === "unresolved" ? "" : p.due;
+  const btn = p.ticket ? `<button data-act="review" data-id="${{esc(p.id)}}">Review existing ticket</button>`
+    : p.draft_id ? `<button data-act="open" data-id="${{esc(p.id)}}">Open draft</button>`
+    : `<button data-act="start" data-id="${{esc(p.id)}}" ${{p.private_note ? "disabled" : ""}}>Start draft</button>`;
+  const sel = p.id === selected;
+  return `<div class="card${{sel ? " sel" : ""}}" id="c-${{esc(p.id)}}"><label><input type="radio" name="sel" value="${{esc(p.id)}}" ${{sel ? "checked" : ""}}> <b>${{esc(p.id)}}</b></label>
+  ${{esc(p.outcome)}}<div class="src">Source: ${{esc(p.source)}} ${{p.quote ? `<q>${{esc(p.quote)}}</q>` : ""}}</div>
+  ${{warns.map(w => `<div class="warn">${{w}}</div>`).join("")}}
+  <label>Owner <input type="text" data-f="owner" value="${{esc(p.owner)}}"></label>
+  <label>Due <input type="date" data-f="due" value="${{esc(due)}}"></label>
+  ${{p.edited ? '<span class="ok">edited</span> ' : ""}}${{btn}}<span class="msg" id="m-${{esc(p.id)}}"></span></div>`;
+}}
+function render() {{
+  document.getElementById("list").innerHTML = rows.map(card).join("");
+}}
+function fields(id) {{
+  const c = document.getElementById("c-" + id);
+  return {{owner: c.querySelector('[data-f=owner]').value || "unresolved", due: c.querySelector('[data-f=due]').value || "unresolved"}};
+}}
+function show(html) {{ const p = document.getElementById("panel"); p.innerHTML = html; p.style.display = "block"; }}
+function showDraft(d, created) {{
+  show(`<h2>Draft ${{esc(d.draft_id)}} ${{created ? "opened" : "(already open)"}}</h2><p>${{esc(d.approval)}}</p>
+  <pre id="draft-json">${{esc(JSON.stringify(d, null, 2))}}</pre>`);
+}}
+document.addEventListener("change", ev => {{
+  if (ev.target.name !== "sel") return;
+  selected = ev.target.value;
+  const card = ev.target.closest(".card");
+  document.querySelectorAll(".card").forEach(c => c.classList.toggle("sel", c === card));
+}});
+document.addEventListener("focusout", ev => {{  // commit an edit once, when the field is left
+  const card = ev.target.closest(".card");
+  if (!card || !ev.target.dataset.f) return;
+  const id = card.id.slice(2), msg = document.getElementById("m-" + id);
+  call("/edit", {{id, ...fields(id)}}).then(p => {{
+    rows = rows.map(r => r.id === id ? p : r); msg.innerHTML = '<span class="ok"> saved</span>';
+  }}).catch(e => {{ msg.innerHTML = `<span class="err"> ${{esc(e.message)}}</span>`; }});
+}});
+document.addEventListener("click", async ev => {{
+  const b = ev.target.closest("button[data-act]");
+  if (!b) return;
+  const id = b.dataset.id, row = rows.find(r => r.id === id);
+  if (b.dataset.act === "review") {{
+    const t = row.ticket;
+    show(`<h2>Existing ticket ${{esc(t.id)}}</h2><p>${{esc(t.title)}} - status ${{esc(t.status)}}, owner ${{esc(t.owner || "unknown")}}, due ${{esc(t.due || "unknown")}}</p>
+    <p>Proposal ${{esc(id)}}: owner ${{esc(row.owner)}}, due ${{esc(row.due)}}. Nothing is created; any update to the ticket needs its own approval.</p>`);
+    return;
+  }}
+  if (inflight.has(id)) return;  // a double-click starts one draft
+  inflight.add(id); b.disabled = true;
+  try {{
+    const res = await call("/start", {{id, ...(b.dataset.act === "start" ? fields(id) : {{}})}});
+    rows = rows.map(r => r.id === id ? {{...r, draft_id: res.draft.draft_id, owner: res.draft.action.owner, due: res.draft.action.due}} : r);
+    render(); showDraft(res.draft, res.created);
+  }} catch (e) {{
+    document.getElementById("m-" + id).innerHTML = `<span class="err"> ${{esc(e.message)}}</span>`; b.disabled = false;
+  }} finally {{ inflight.delete(id); }}
+}});
+render();
+</script></body></html>"""
+
+
+def render_page(ws: Path, token: str) -> str:
+    cur = _minutes(ws)
+
+    def js(obj) -> str:
+        return json.dumps(obj).replace("<", "\\u003c")
+
+    return PAGE.format(nonce=secrets.token_urlsafe(12), title=html.escape(cur["title"]),
+                       date=html.escape(cur["date"]), token=js(token), rows=js(proposals(ws)))
+
+
+def make_handler(ws: Path, token: str, port_ref: list):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # quiet: no request log
+            pass
+
+        def _send(self, status: int, body: str, ctype: str = "application/json") -> None:
+            data = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _host_ok(self) -> bool:  # blocks DNS-rebinding pages from reaching the server
+            return self.headers.get("Host") in (f"127.0.0.1:{port_ref[0]}", f"localhost:{port_ref[0]}")
+
+        def do_GET(self):
+            if not self._host_ok() or self.path not in ("/", "/index.html"):
+                return self._send(404, json.dumps({"error": "not found"}))
+            self._send(200, render_page(ws, token), "text/html")
+
+        def do_POST(self):
+            if not self._host_ok() or not secrets.compare_digest(self.headers.get("X-Review-Token", ""), token):
+                return self._send(403, json.dumps({"error": "forbidden"}))
+            try:
+                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 65536)) or b"{}")
+                aid = str(body.get("id", ""))
+                if self.path == "/edit":
+                    out = save_edit(ws, aid, body.get("owner"), body.get("due"))
+                elif self.path == "/start":
+                    draft, created = start_draft(ws, aid, body.get("owner"), body.get("due"))
+                    out = {"draft": draft, "created": created}
+                else:
+                    raise Refused("not found", 404)
+            except Refused as exc:
+                return self._send(exc.status, json.dumps({"error": str(exc)}))
+            except (ValueError, TypeError):
+                return self._send(400, json.dumps({"error": "bad request"}))
+            self._send(200, json.dumps(out))
+
+    return Handler
+
+
+def cmd_serve(args) -> None:
+    ws = Path(args.workspace)
+    _minutes(ws)
+    token, port_ref = secrets.token_urlsafe(24), [args.port]
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(ws, token, port_ref))
+    port_ref[0] = server.server_address[1]
+    print(f"review at http://127.0.0.1:{port_ref[0]}/  (local only; Ctrl-C to stop)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+def cmd_start(args) -> None:
+    draft, created = start_draft(Path(args.workspace), args.id, args.owner, args.due)
+    print(f"{'started' if created else 'already started'} {draft['draft_id']} for {args.id} "
+          f"(owner {draft['action']['owner']}, due {draft['action']['due']}); {APPROVAL_NOTE}")
+
+
+def cmd_list(args) -> None:
+    for p in proposals(Path(args.workspace)):
+        notes = [f"duplicate of {p['duplicate_of']}"] if p["duplicate_of"] else []
+        notes += [f"existing ticket {p['ticket'].get('id')}"] if p["ticket"] else []
+        notes += [f"draft {p['draft_id']}"] if p["draft_id"] else []
+        print(f"{p['id']}: {p['outcome']} | owner {p['owner']} | due {p['due']} <- {p['source']}"
+              + (f"  [{'; '.join(notes)}]" if notes else ""))
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="action_review.py", description=__doc__.splitlines()[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("serve"); s.add_argument("workspace"); s.add_argument("--port", type=int, default=0)
+    s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("start"); s.add_argument("workspace"); s.add_argument("id")
+    s.add_argument("--owner"); s.add_argument("--due"); s.set_defaults(fn=cmd_start)
+    s = sub.add_parser("list"); s.add_argument("workspace"); s.set_defaults(fn=cmd_list)
+    args = p.parse_args(argv)
+    try:
+        args.fn(args)
+    except Refused as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

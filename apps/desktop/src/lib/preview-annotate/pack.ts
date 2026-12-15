@@ -1,6 +1,6 @@
 import { type AnnotateGroup, groupAnnotations } from './group'
 import { type CompactIdentity, formatIdentityLine } from './identity'
-import type { AnnotatePin } from './stack'
+import type { AnnotateAdjustment, AnnotatePin } from './stack'
 
 export interface ComposerReadyAnnotation {
   identity?: CompactIdentity
@@ -29,6 +29,33 @@ function cssBlock(identity: CompactIdentity): string {
 }
 
 /**
+ * What the user tried on the live page, as page value → tried value. Only the
+ * fields that changed: the agent edits source to match, it does not replay a
+ * whole style sheet. The page itself was never written.
+ */
+function adjustBlock(adjust: AnnotateAdjustment | undefined): string {
+  if (!adjust) {
+    return ''
+  }
+
+  const changes = Object.entries(adjust.after.styles)
+    .filter(([name, value]) => adjust.before.styles[name] !== value)
+    .map(([name, value]) => `${name}: ${adjust.before.styles[name] ?? '(unset)'} → ${value}`)
+
+  if (adjust.after.text !== undefined && adjust.after.text !== adjust.before.text) {
+    changes.push(`text: "${adjust.before.text ?? ''}" → "${adjust.after.text}"`)
+  }
+
+  if (!changes.length) {
+    return ''
+  }
+
+  const stale = adjust.stale ? ' (the element re-rendered after this was tried, so the page no longer shows it)' : ''
+
+  return `Tried in preview (not saved to any file): ${changes.join('; ')}${stale}`
+}
+
+/**
  * One comment, as much as the agent needs to find the element in source.
  *
  * The human-readable target line stays first and stays prose — it is what the
@@ -48,6 +75,7 @@ export function packageAnnotatePin(pin: AnnotatePin): ComposerReadyAnnotation {
     identity?.selector ? `Selector: ${identity.selector}` : '',
     identity?.html ? `HTML: ${identity.html}` : '',
     identity ? cssBlock(identity) : '',
+    adjustBlock(pin.adjust),
     note ? `Note: ${note}` : '',
     `Image ${pin.number} marks the target in blue.`
   ]

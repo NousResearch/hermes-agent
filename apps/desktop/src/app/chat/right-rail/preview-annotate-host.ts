@@ -5,6 +5,9 @@
 
 import {
   ANNOTATE_CROP_PAD,
+  type AnnotateAdjustRequest,
+  type AnnotateAdjustResult,
+  type AnnotateAdjustValues,
   annotateInPageSource,
   type AnnotatePageEvent,
   type AnnotatePinChrome
@@ -166,6 +169,36 @@ export async function showAnnotateDraft(
 export async function hideAnnotateDraft(guest: PreviewAnnotateGuest): Promise<void> {
   await guest.executeJavaScript(`
     window.__hermesAnnotate && window.__hermesAnnotate.hideDraft()
+  `)
+}
+
+/** Current values of the picked element, or null when there is no live element to adjust. */
+export async function readAnnotateAdjust(guest: PreviewAnnotateGuest): Promise<AnnotateAdjustValues | null> {
+  const values = await guest.executeJavaScript(`
+    window.__hermesAnnotate && window.__hermesAnnotate.readAdjust ? window.__hermesAnnotate.readAdjust() : null
+  `)
+
+  return (values as AnnotateAdjustValues | null) ?? null
+}
+
+/** Try values on the picked element. The guest validates; JSON keeps the request inert. */
+export async function applyAnnotateAdjust(
+  guest: PreviewAnnotateGuest,
+  request: AnnotateAdjustRequest
+): Promise<AnnotateAdjustResult> {
+  const result = await guest.executeJavaScript(`
+    window.__hermesAnnotate && window.__hermesAnnotate.adjust
+      ? window.__hermesAnnotate.adjust(${JSON.stringify(request)})
+      : { ok: false, reason: 'no-element' }
+  `)
+
+  return result as AnnotateAdjustResult
+}
+
+/** Keep the draft's try-out on screen as comment `number` instead of reverting it with the draft. */
+export async function commitAnnotateAdjust(guest: PreviewAnnotateGuest, number: number): Promise<void> {
+  await guest.executeJavaScript(`
+    window.__hermesAnnotate && window.__hermesAnnotate.commitAdjust && window.__hermesAnnotate.commitAdjust(${Number(number)})
   `)
 }
 

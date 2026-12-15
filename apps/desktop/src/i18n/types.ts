@@ -4162,6 +4162,19 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       commentTitle: (n: number) => string
       saveComment: string
       cancelComment: string
+      adjust: string
+      adjustHint: string
+      adjustText: string
+      adjustFontSize: string
+      adjustFontWeight: string
+      adjustLineHeight: string
+      adjustLetterSpacing: string
+      adjustColor: string
+      adjustPadding: string
+      adjustMargin: string
+      adjustReset: string
+      adjustRejected: string
+      adjustStale: string
       vaultFill: string
       vaultTitle: (site: string) => string
       vaultLoading: string

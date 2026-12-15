@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -19,12 +19,23 @@ interface AnnotateCardPlacement {
 }
 
 interface PlaceAnnotateCardInput {
+  /** Total height the card needs, e.g. with the Adjust panel open. */
+  height?: number
   paneHeight: number
   paneWidth: number
   rect: { height: number; width: number; x: number; y: number }
 }
 
+/** Optional "Adjust" control: only element picks offer it. */
+interface AnnotateCardAdjust {
+  label: string
+  onToggle: () => void
+  open: boolean
+  panel: ReactNode
+}
+
 interface PreviewAnnotateCardProps extends AnnotateCardPlacement {
+  adjust?: AnnotateCardAdjust
   note: string
   number: number
   onCancel: () => void
@@ -35,10 +46,15 @@ interface PreviewAnnotateCardProps extends AnnotateCardPlacement {
   title: string
 }
 
-export function placeAnnotateCard({ paneHeight, paneWidth, rect }: PlaceAnnotateCardInput): AnnotateCardPlacement {
+export function placeAnnotateCard({
+  height = ANNOTATE_CARD_HEIGHT,
+  paneHeight,
+  paneWidth,
+  rect
+}: PlaceAnnotateCardInput): AnnotateCardPlacement {
   const width = Math.min(ANNOTATE_CARD_WIDTH, Math.max(0, paneWidth - PAD * 2))
   const maxLeft = Math.max(PAD, paneWidth - width - PAD)
-  const maxTop = Math.max(PAD, paneHeight - ANNOTATE_CARD_HEIGHT - PAD)
+  const maxTop = Math.max(PAD, paneHeight - height - PAD)
   const pinRight = rect.x + ANNOTATE_MARKER_SIZE / 2
   const preferRight = pinRight + GAP
   const preferLeft = rect.x - ANNOTATE_MARKER_SIZE / 2 - GAP - width
@@ -54,6 +70,7 @@ export function placeAnnotateCard({ paneHeight, paneWidth, rect }: PlaceAnnotate
 }
 
 export function PreviewAnnotateCard({
+  adjust,
   left,
   note,
   number,
@@ -72,48 +89,64 @@ export function PreviewAnnotateCard({
   }, [number])
 
   return (
-    <form
-      aria-label={title}
-      className="absolute z-20 flex h-11 w-[min(17.5rem,calc(100%-1.5rem))] items-center gap-1 rounded-full pl-4 pr-1 shadow-nous"
-      data-annotate-card="true"
-      data-annotate-number={number}
-      onSubmit={event => {
-        event.preventDefault()
-        onSave()
+    <div
+      className="absolute z-20 w-[min(17.5rem,calc(100%-1.5rem))]"
+      onKeyDown={event => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          onCancel()
+        }
       }}
-      style={{
-        background: ANNOTATE_PILL_BG,
-        boxShadow: '0 10px 28px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.08)',
-        color: ANNOTATE_PILL_FG,
-        left,
-        top
-      }}
+      style={{ left, top }}
     >
-      <input
-        aria-label={placeholder}
-        autoComplete="off"
-        className="min-w-0 flex-1 bg-transparent text-[0.8125rem] leading-5 placeholder:text-white/45"
-        onChange={event => onChange(event.target.value)}
-        onKeyDown={event => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            onCancel()
-          }
+      <form
+        aria-label={title}
+        className="flex h-11 w-full items-center gap-1 rounded-full pl-4 pr-1 shadow-nous"
+        data-annotate-card="true"
+        data-annotate-number={number}
+        onSubmit={event => {
+          event.preventDefault()
+          onSave()
         }}
-        placeholder={placeholder}
-        ref={field}
-        spellCheck
-        style={{ caretColor: ANNOTATE_PILL_FG, color: ANNOTATE_PILL_FG, colorScheme: 'dark' }}
-        value={note}
-      />
-      <button
-        aria-label={saveLabel}
-        className="grid size-8 shrink-0 place-items-center rounded-full text-white/85 hover:text-white"
-        style={{ background: ANNOTATE_PILL_SEND }}
-        type="submit"
+        style={{
+          background: ANNOTATE_PILL_BG,
+          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.08)',
+          color: ANNOTATE_PILL_FG
+        }}
       >
-        <Codicon name="arrow-up" size="0.875rem" />
-      </button>
-    </form>
+        <input
+          aria-label={placeholder}
+          autoComplete="off"
+          className="min-w-0 flex-1 bg-transparent text-[0.8125rem] leading-5 placeholder:text-white/45"
+          onChange={event => onChange(event.target.value)}
+          placeholder={placeholder}
+          ref={field}
+          spellCheck
+          style={{ caretColor: ANNOTATE_PILL_FG, color: ANNOTATE_PILL_FG, colorScheme: 'dark' }}
+          value={note}
+        />
+        {adjust ? (
+          <button
+            aria-expanded={adjust.open}
+            aria-label={adjust.label}
+            className="grid size-8 shrink-0 place-items-center rounded-full text-white/70 hover:bg-white/10 hover:text-white aria-expanded:bg-white/15 aria-expanded:text-white"
+            data-annotate-adjust-toggle="true"
+            onClick={adjust.onToggle}
+            type="button"
+          >
+            <Codicon name="text-size" size="0.875rem" />
+          </button>
+        ) : null}
+        <button
+          aria-label={saveLabel}
+          className="grid size-8 shrink-0 place-items-center rounded-full text-white/85 hover:text-white"
+          style={{ background: ANNOTATE_PILL_SEND }}
+          type="submit"
+        >
+          <Codicon name="arrow-up" size="0.875rem" />
+        </button>
+      </form>
+      {adjust?.open ? adjust.panel : null}
+    </div>
   )
 }

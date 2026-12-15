@@ -47,7 +47,7 @@ optional_env:
     prompt: "Allow all users? (true/false)"
     password: false
   - name: BUZZ_IGNORE_AGENT_NOTICES
-    description: "Ignore other agents' Hermes status notices (💾 review, model fallback, silence warning): true (default) or false. People still see them."
+    description: "Ignore other agents' Hermes status notices (💾 review, model fallback, silence warning, background-task receipts): true (default) or false. People still see them."
     prompt: "Ignore other agents' status notices? (true/false)"
     password: false
   - name: BUZZ_POLL_INTERVAL

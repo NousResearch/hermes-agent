@@ -47,6 +47,10 @@ NOTICES = [
     "💾 Self-improvement review: Memory updated",
     "💾 Skill 'gate-ops-workflow' patched.",
     "💾 Revisión de automejora: memoria actualizada",
+    "✅ Background task finished — `pytest -q tests/gateway` (12s)",
+    "❌ Background task failed — `make build` (3s, exit 2). Last output:\n```\nerror\n```\nAsk me to rerun it or show the full log.",
+    "⏳ Background task still running — `sleep 100`\n\nRecent output:\n```\ntick\n```",
+    "✅ Background task finished",
     "⚠️ Model fallback: grok-4.7 via xai-oauth could not respond (HTTP 402); using gpt-6.1-terra via openai-codex.",
     "✅ Primary model restored: grok-4.7 via xai-oauth; fallback ended.",
     "⚠️ The model returned only a silence marker for a message that needed a reply. Try again or rephrase.",
@@ -140,14 +144,15 @@ async def test_a_notice_never_reaches_a_busy_session():
     "💾 Database migration failed; please stop the rollout.",
     "💾 Saved the draft to docs/plan.md",
     "💾 Self-improvement reviews are noisy, can we turn them off?",
+    "✅ Background task finished, and the numbers look good: 42 rows migrated.",
 ])
-async def test_an_agent_message_opening_with_the_icon_still_reaches_us(text):
+async def test_an_agent_message_opening_like_a_notice_still_reaches_us(text):
     unaddressed = _ev("u", content=text)
     addressed = _ev("a", content=text, p=[SELF_PUBKEY], created_at=12)
     assert await _admitted(_make_adapter(), unaddressed, addressed) == {"u", "a"}
 
 
-def test_every_bundled_locale_review_summary_is_recognised():
+def test_every_bundled_locale_notice_is_recognised():
     from agent.i18n import supported_languages, t
     from plugins.platforms.buzz.adapter import _is_hermes_notice_text
 
@@ -156,3 +161,8 @@ def test_every_bundled_locale_review_summary_is_recognised():
     for lang in languages:
         notice = t("display.review.summary_callback", lang=lang, summary="Skill 'x' patched")
         assert _is_hermes_notice_text(notice), (lang, notice)
+        for key in ("task_finished", "task_failed", "still_running"):
+            label = t(f"gateway.background.{key}", lang=lang)
+            for notice in (label, f"{label} — `make build` (3s)", f"{label}\n\nRecent output:\n```\nx\n```"):
+                assert _is_hermes_notice_text(notice), (lang, notice)
+            assert not _is_hermes_notice_text(f"{label}, and here is what I found."), (lang, label)

@@ -507,6 +507,27 @@ _REVIEW_SUMMARY_LABELS = (
     "Revisão de autoaperfeiçoamento", "Ревью самосовершенствования", "Kendini geliştirme incelemesi",
     "Перевірка самовдосконалення", "自我改進檢閱", "自我改进回顾",
 )
+# Background-process receipts (``gateway.background.task_finished`` / ``task_failed`` / ``still_running``)
+# in each bundled locale, one locale per row; the same test renders them in every supported language.
+_BACKGROUND_TASK_LABELS = (
+    '✅ Background task finished', '❌ Background task failed', '⏳ Background task still running',
+    '✅ Agtergrondtaak voltooi', '❌ Agtergrondtaak het misluk', '⏳ Agtergrondtaak loop nog',
+    '✅ انتهت المهمة في الخلفية', '❌ فشلت المهمة في الخلفية', '⏳ المهمة في الخلفية لا تزال قيد التشغيل',
+    '✅ Hintergrund-Aufgabe abgeschlossen', '❌ Hintergrund-Aufgabe fehlgeschlagen', '⏳ Hintergrund-Aufgabe läuft noch',
+    '✅ Tarea en segundo plano terminada', '❌ La tarea en segundo plano falló', '⏳ La tarea en segundo plano sigue en ejecución',
+    "✅ Tâche d'arrière-plan terminée", "❌ Échec de la tâche d'arrière-plan", "⏳ Tâche d'arrière-plan toujours en cours",
+    '✅ Tasc cúlra críochnaithe', '❌ Theip ar an tasc cúlra', '⏳ Tasc cúlra fós ag rith',
+    '✅ A háttérfeladat befejeződött', '❌ A háttérfeladat sikertelen', '⏳ A háttérfeladat még fut',
+    '✅ Attività in background terminata', '❌ Attività in background non riuscita', '⏳ Attività in background ancora in esecuzione',
+    '✅ バックグラウンドタスクが終了しました', '❌ バックグラウンドタスクが失敗しました', '⏳ バックグラウンドタスクはまだ実行中です',
+    '✅ 백그라운드 작업이 끝났어요', '❌ 백그라운드 작업이 실패했어요', '⏳ 백그라운드 작업이 아직 실행 중이에요',
+    '✅ Tarefa em segundo plano finalizada', '❌ Tarefa em segundo plano falhou', '⏳ Tarefa em segundo plano ainda em execução',
+    '✅ Фоновая задача завершена', '❌ Фоновая задача завершилась с ошибкой', '⏳ Фоновая задача ещё выполняется',
+    '✅ Arka plan görevi tamamlandı', '❌ Arka plan görevi başarısız oldu', '⏳ Arka plan görevi hâlâ çalışıyor',
+    '✅ Фонове завдання завершено', '❌ Фонове завдання завершилося з помилкою', '⏳ Фонове завдання ще виконується',
+    '✅ 后台任务已完成', '❌ 后台任务失败', '⏳ 后台任务仍在运行',
+    '✅ 背景任務已完成', '❌ 背景任務失敗', '⏳ 背景任務仍在執行',
+)
 _HERMES_NOTICE_PATTERNS = (
     # The background-review summary (locale key ``display.review.summary_callback``, "💾 Self-improvement
     # review: …") in every bundled locale, and Discord's legacy skill line. Never a bare 💾 prefix: an
@@ -516,6 +537,12 @@ _HERMES_NOTICE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(r"^\s*💾\s+Skill\s+['\"].+?['\"]\s+(?:created|updated|improved|patched)\.?\s*$", re.IGNORECASE),
+    # A receipt is the label alone, or the label then " — `command`", "(duration)" or a new line, never
+    # an ordinary sentence that happens to open with the same words.
+    re.compile(
+        r"^\s*(?:" + "|".join(re.escape(label) for label in _BACKGROUND_TASK_LABELS) + r")(?:\s+—\s+`|\s*\(|\s*\n|\s*$)",
+        re.IGNORECASE,
+    ),
     re.compile(r"^\s*⚠️?\s*Model fallback:", re.IGNORECASE),
     re.compile(r"^\s*✅\s*Primary model restored:", re.IGNORECASE),
     re.compile(r"^\s*⚠️?\s*The model returned only a silence marker\b", re.IGNORECASE),

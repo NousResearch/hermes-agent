@@ -39,6 +39,7 @@ from ..conversation._store.write_guards import _guarded_ids, _write_guards_rejec
 from ..gateway._routes import _sql_session_last_active
 from ._portability import SessionPortability
 from ._retirement import prune_retired_tombstones
+from ._retry_caches import reclaim_admission_results, reclaim_stranded_policies, reclaim_worker_receipts, result_horizon_s
 from ._settled_results import compact_settled_results, settled_results_due
 
 __all__ = ["SQLiteSessionMaintenance"]
@@ -405,6 +406,11 @@ class SQLiteSessionMaintenance(SessionPortability):
                 # Phase 3: reclaim expired tombstones and any newly unreferenced system prompts.
                 def _do_cleanup(conn):
                     prune_retired_tombstones(conn)
+                    horizon = (result_horizon_s(older_than_days) if older_than_days is not None
+                               and source is None and criteria == PruneCriteria() else None)
+                    reclaim_worker_receipts(conn, older_than_days=older_than_days)
+                    reclaim_admission_results(conn, older_than=horizon)
+                    reclaim_stranded_policies(conn)
                     if removed_ids:
                         _delete_unreferenced_system_prompts(conn)
                 try:

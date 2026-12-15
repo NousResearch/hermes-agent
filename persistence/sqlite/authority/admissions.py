@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import builtins
 from dataclasses import fields
-from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Sequence, overload
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Sequence, overload
 
 from persistence.authority.admissions import (
     ANY_HEAD,
@@ -200,15 +200,16 @@ class SQLiteAdmissionRepository:
                                                           payload_marker=payload_marker))
 
     def settled_result(self, *, admission_id: str, epoch: int | None = None,
-                       generation: int | None = None) -> AdmissionResult | None:
+                       generation: int | None = None,
+                       transform: Callable[[Any], Any] | None = None) -> AdmissionResult | None:
         if (epoch is None) != (generation is None):
             raise ValueError("settled_result takes epoch and generation together or not at all")
         with refused():
             if epoch is None:
-                found = owner.admission_result(self._store.holder(), admission_id)
+                found = owner.admission_result(self._store.holder(), admission_id, transform=transform)
             else:
                 found = owner.finish_result_precheck(self._store.holder(), epoch=epoch, admission_id=admission_id,
-                                                     generation=generation)
+                                                     generation=generation, transform=transform)
         return None if found is None else AdmissionResult(record=_record(found[0]), result=found[1])
 
     def retired_replay(self, *, epoch: int, principal_id: str, session_id: str, request_id: str,

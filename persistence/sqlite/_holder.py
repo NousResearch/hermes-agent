@@ -552,7 +552,16 @@ class StoreHolder:
         )
         try:
             conn.row_factory = sqlite3.Row
-            mode = apply_wal_with_fallback(conn, db_label="state.db")
+            # auto_vacuum writes page 1. Capture freshness before it so WAL setup does not
+            # mistake a new store for an existing journal-mode choice.
+            has_content = None
+            try:
+                has_content = conn.execute("PRAGMA page_count").fetchone()[0] > 0
+                if not has_content:
+                    conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+            except sqlite3.OperationalError:
+                pass  # a blocked header belongs to an existing store
+            mode = apply_wal_with_fallback(conn, db_label="state.db", has_content=has_content)
             # "wal" is also the *assumed* mode when the on-disk probe was blocked by a concurrent opener
             # (#86515): the lock-free mode=ro read pool needs a confirmed WAL header, so confirm it here.
             # Unknown -> reads queue on the writer lock (slow but correct) instead of racing SQLITE_BUSY

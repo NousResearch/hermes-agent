@@ -49,8 +49,13 @@ def apps_root() -> Path:
     return get_hermes_home() / "apps"
 
 
-_thread_lock = threading.RLock()
-_holder = threading.local()
+_locks: dict[str, tuple[threading.RLock, threading.local]] = {}
+_locks_guard = threading.Lock()
+
+
+def _lock_for(root: Path) -> tuple[threading.RLock, threading.local]:
+    with _locks_guard:
+        return _locks.setdefault(str(root.resolve()), (threading.RLock(), threading.local()))
 
 
 @contextmanager
@@ -58,10 +63,13 @@ def _apps_lock():
     """One writer at a time per profile, across threads and processes (each WebSocket has its own
     request lane, and the CLI or another window may write too). Held over the whole source lookup
     and revision write, so two updates never pick the same revision number and the published page
-    always matches the ``app.json`` written with it."""
+    always matches the ``app.json`` written with it. Keyed by the profile's apps directory, so a
+    save waiting on one agent's disk lock never holds up another agent's apps."""
     from hermes_cli.auth import _file_lock
-    with _thread_lock, _file_lock(apps_root() / ".lock", _holder, 10.0,
-                                  "Timed out waiting for another save of a kept app"):
+    root = apps_root()
+    thread_lock, holder = _lock_for(root)
+    with thread_lock, _file_lock(root / ".lock", holder, 10.0,
+                                 "Timed out waiting for another save of a kept app"):
         yield
 
 

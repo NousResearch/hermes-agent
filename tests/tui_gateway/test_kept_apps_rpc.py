@@ -3,6 +3,8 @@ new revision of its page."""
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from hermes_constants import get_hermes_home
@@ -115,6 +117,38 @@ def test_concurrent_updates_each_get_their_own_revision(monkeypatch):
     # The page and the record it is published with come from the same update.
     assert opened["app"]["revision"] == 7
     assert opened["html"] == (app_dir / "revisions" / "7.html").read_text()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="holds the disk lock with fcntl.flock")
+def test_a_save_stuck_behind_one_agent_never_delays_another_agent():
+    import fcntl
+    import threading
+    import time
+
+    launch = get_hermes_home()
+    work = launch / "profiles" / "work"
+    work.mkdir(parents=True)
+    (work / "config.yaml").write_text("model:\n  default: fixture\n")
+    (launch / "apps").mkdir()
+    # Another process (a CLI, a second window) is mid-save of the launch agent's apps. flock on a
+    # separately opened file conflicts exactly like a second process holding it.
+    holder = open(launch / "apps" / ".lock", "a+", encoding="utf-8")
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    try:
+        stuck = threading.Thread(target=server._methods["apps.keep"], args=(1, {
+            "title": "Mine", "html": "<p>m</p>", "upkeep": "static"}), daemon=True)
+        stuck.start()
+        stuck.join(0.5)  # the launch agent's save is now parked on the other process's lock
+        assert stuck.is_alive()
+        began = time.monotonic()
+        kept = _call("apps.keep", {"title": "Work log", "html": "<p>w</p>", "upkeep": "static",
+                                   "profile": "work"})["app"]
+        assert time.monotonic() - began < 2.0
+        assert (work / "apps" / kept["id"] / "index.html").is_file()
+    finally:
+        holder.close()
+    stuck.join(10)
+    assert [a["title"] for a in _call("apps.list")["apps"]] == ["Mine"]
 
 
 def test_published_error_codes_are_the_ones_the_handlers_return():

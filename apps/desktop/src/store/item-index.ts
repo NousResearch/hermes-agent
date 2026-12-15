@@ -115,7 +115,10 @@ export function peekOwnerIndex(owner: string): OwnerIndex {
   }
 
   // The Library would otherwise skip a recently checked, outputs-only snapshot on mount.
-  if ($indexUploads.get() && Object.values(read.snapshot.chats).some(chat => !chat.marker?.startsWith(markerPrefix()))) {
+  if (
+    $indexUploads.get() &&
+    Object.values(read.snapshot.chats).some(chat => !chat.marker?.startsWith(markerPrefix()))
+  ) {
     read.snapshot = { ...read.snapshot, checkedAt: null }
   }
   hydrated.set(owner, read)
@@ -418,8 +421,10 @@ async function readChat(row: SessionInfo) {
   const profile = row.profile || 'default'
   const scope = row.connection_id ? { connectionId: row.connection_id, profile } : profile
 
-  const result = await loadArtifactsForSessions([row], (session, page) =>
-    getSessionMessages(session.id, scope, { ...page, includeCompacted: true, order: 'oldest' })
+  const result = await loadArtifactsForSessions(
+    [row],
+    (session, page) => getSessionMessages(session.id, scope, { ...page, includeCompacted: true, order: 'oldest' }),
+    { occurrence: 'latest' }
   )
 
   return { ...result, artifacts: indexable(result.artifacts) }
@@ -604,7 +609,7 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
     started_at: nowSeconds
   } as SessionInfo
 
-  const items = indexable(collectArtifactsForSession(session, messages))
+  const items = indexable(collectArtifactsForSession(session, messages, 'latest'))
 
   if (!items.length) {
     return
@@ -642,12 +647,14 @@ export function ownerItems(snapshot: ItemIndexSnapshot, origin: ArtifactOriginFi
 
   return Object.values(snapshot.chats)
     .flatMap(chat =>
-      chat.items.filter(item => origin === 'any' || artifactOrigin(item) === origin).map(item => {
-        const identity = artifactIdentity(item.value)
+      chat.items
+        .filter(item => origin === 'any' || artifactOrigin(item) === origin)
+        .map(item => {
+          const identity = artifactIdentity(item.value)
 
-        // The same path on two machines is two files; a web address is one page everywhere.
-        return { item, key: /^(?:https?|data):/i.test(identity) ? identity : `${chat.connectionId}\n${identity}` }
-      })
+          // The same path on two machines is two files; a web address is one page everywhere.
+          return { item, key: /^(?:https?|data):/i.test(identity) ? identity : `${chat.connectionId}\n${identity}` }
+        })
     )
     .sort((left, right) => right.item.timestamp - left.item.timestamp)
     .filter(({ key }) => {

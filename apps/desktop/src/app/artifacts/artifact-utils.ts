@@ -772,7 +772,11 @@ export function artifactRecordId(sessionId: string, value: string, origin: Artif
   return origin === 'generated' ? id : `${id}\n${origin}`
 }
 
-export function collectArtifactsForSession(session: SessionInfo, messages: SessionMessage[]): ArtifactRecord[] {
+export function collectArtifactsForSession(
+  session: SessionInfo,
+  messages: SessionMessage[],
+  occurrence: 'first' | 'latest' = 'first'
+): ArtifactRecord[] {
   const found = new Map<string, ArtifactRecord>()
   const title = artifactSessionTitle(session)
 
@@ -795,7 +799,10 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
       const timestamp = artifactTimestamp(message, session)
       const previous = found.get(key)
 
-      if (previous && previous.timestamp >= timestamp) {
+      if (previous) {
+        if (occurrence === 'latest' && timestamp > previous.timestamp) {
+          previous.timestamp = timestamp
+        }
         return
       }
 
@@ -823,7 +830,11 @@ export async function loadArtifactsForSessions(
     session: SessionInfo,
     page: { limit: number; offset: number }
   ) => Promise<Pick<SessionMessagesResponse, 'messages' | 'pagination'>>,
-  options: { maxPageJsonChars?: number; onProgress?: (artifacts: ArtifactRecord[]) => void } = {}
+  options: {
+    occurrence?: 'first' | 'latest'
+    maxPageJsonChars?: number
+    onProgress?: (artifacts: ArtifactRecord[]) => void
+  } = {}
 ): Promise<ArtifactLoadResult> {
   const artifacts: ArtifactRecord[] = []
   const failures: ArtifactLoadFailure[] = []
@@ -848,10 +859,12 @@ export async function loadArtifactsForSessions(
           )
         }
 
-        for (const artifact of collectArtifactsForSession(session, page.messages)) {
+        for (const artifact of collectArtifactsForSession(session, page.messages, options.occurrence)) {
           const previous = sessionArtifacts.get(artifact.id)
-          if (!previous || artifact.timestamp > previous.timestamp) {
+          if (!previous) {
             sessionArtifacts.set(artifact.id, artifact)
+          } else if (options.occurrence === 'latest') {
+            previous.timestamp = Math.max(previous.timestamp, artifact.timestamp)
           }
         }
 

@@ -55,16 +55,20 @@ describe('artifact origin and format facets', () => {
     const origins = (records: ArtifactRecord[]) => records.map(record => `${record.origin}:${record.value}`).sort()
     const expected = ['generated:/work/chart.png', 'uploaded:/work/chart.png']
 
-    const records = collectArtifactsForSession(session, shared)
+    const records = collectArtifactsForSession(session, shared, 'latest')
 
     expect(origins(records)).toEqual(expected)
     expect(new Set(records.map(record => record.id)).size).toBe(2)
 
     // One message per page: the upload and the output arrive in different pages.
-    const paged = await loadArtifactsForSessions([session], async (_row, page) => ({
-      messages: shared.slice(page.offset, page.offset + 1),
-      pagination: { limit: 1, offset: page.offset, order: 'oldest', returned: 1 }
-    }))
+    const paged = await loadArtifactsForSessions(
+      [session],
+      async (_row, page) => ({
+        messages: shared.slice(page.offset, page.offset + 1),
+        pagination: { limit: 1, offset: page.offset, order: 'oldest', returned: 1 }
+      }),
+      { occurrence: 'latest' }
+    )
 
     expect(origins(paged.artifacts)).toEqual(expected)
     for (const items of [records, paged.artifacts]) {

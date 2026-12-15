@@ -105,7 +105,7 @@ def test_nonblocking_stdin_waits_for_input_and_a_read_error_ends_the_run(capsys,
         session = DuplexSession(_Gate(terminal_ids={"m1"}), {"stored_session_id": SID}, StreamJsonEmitter(),
                                 stdin=os.fdopen(read_fd, "r", closefd=False))
         run = asyncio.ensure_future(session.run())
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.3)  # health: allow HX013 -- the reader must hit the empty pipe before the write
         os.write(write_fd, b'{"type":"user","id":"m1","text":"later"}\n')
         os.close(write_fd)
         return await asyncio.wait_for(run, 5)

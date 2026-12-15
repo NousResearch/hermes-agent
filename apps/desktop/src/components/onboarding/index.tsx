@@ -2,6 +2,7 @@ import type { ModelOptionProvider } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { noteFirstUseChoice } from '@/app/contrib/hooks/desktop-onboarding-metrics'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -679,6 +680,10 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   // Release the guide before closing its picker, but retain durable progress.
   // The standing resume offer lets the user finish configuring local models first.
   const openLocalModels = () => {
+    if (!manual) {
+      noteFirstUseChoice('local')
+    }
+
     suspendOnboarding()
     if (manual) {
       closeManualOnboarding()

@@ -307,7 +307,21 @@ export function longFrameBucket(durationMs: number): LongFrameBucket | null {
 export type DesktopFrictionDetail =
   BackendDisconnectDetail | DesktopNoticeId | ErrorToastCategory | 'free_plan_limit' | RendererCrashDetail | SlowFrameBucket
 
+/** The ordered first-use funnel (DESKTOP_FIRST_USE_REQUIRES in shared_metrics_desktop_contract.py). */
+export type DesktopFirstUseStep =
+  | 'agent_ready'
+  | 'auth_cancel'
+  | 'auth_error'
+  | 'auth_return'
+  | 'auth_start'
+  | 'choice_hosted'
+  | 'choice_local'
+  | 'choice_other'
+  | 'first_exposure'
+  | 'first_reply'
+
 export type DesktopOnboardingStep =
+  | DesktopFirstUseStep
   | 'choose_later'
   | 'consent'
   | 'first_message'
@@ -320,6 +334,12 @@ export type DesktopOnboardingStep =
   | 'provider_oauth'
   | 'provider_setup'
   | 'sign_in'
+
+/** Counts only after one `after` key (`step:event`) was recorded for this profile and while no `unless` key was. */
+export interface OnboardingOrder {
+  after?: readonly string[]
+  unless?: readonly string[]
+}
 
 export type DesktopOnboardingEvent = 'abandoned' | 'completed' | 'reached'
 
@@ -1381,7 +1401,18 @@ function heldForConsent(replay: () => void): boolean {
   return true
 }
 
-function updateOnboarding(current: MetricsState, step: DesktopOnboardingStep, event: DesktopOnboardingEvent): boolean {
+function updateOnboarding(
+  current: MetricsState,
+  step: DesktopOnboardingStep,
+  event: DesktopOnboardingEvent,
+  order: OnboardingOrder = {}
+): boolean {
+  const { sent } = current.onboarding
+
+  if ((order.after && !order.after.some(key => sent.includes(key))) || order.unless?.some(key => sent.includes(key))) {
+    return false
+  }
+
   if (event === 'reached') {
     current.onboarding.open[step] = LAUNCH_ID
   } else {
@@ -1401,12 +1432,12 @@ function updateOnboarding(current: MetricsState, step: DesktopOnboardingStep, ev
 /** One first-run step transition, once per (step, event) per profile. A step
  *  reached but not completed is remembered; if it is still open on a later
  *  load, it was abandoned. */
-export function recordOnboarding(step: DesktopOnboardingStep, event: DesktopOnboardingEvent): void {
-  if (heldForConsent(() => recordOnboarding(step, event))) {
+export function recordOnboarding(step: DesktopOnboardingStep, event: DesktopOnboardingEvent, order?: OnboardingOrder): void {
+  if (heldForConsent(() => recordOnboarding(step, event, order))) {
     return
   }
 
-  void withMetaState(current => updateOnboarding(current, step, event), fresh => {
+  void withMetaState(current => updateOnboarding(current, step, event, order), fresh => {
     if (fresh) {
       send('shared_metrics.desktop_onboarding', { event, step })
     }

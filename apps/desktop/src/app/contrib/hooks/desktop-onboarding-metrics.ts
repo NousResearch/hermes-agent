@@ -3,26 +3,83 @@
  * onboarding stores' own transitions — the provider picker, first-run
  * onboarding, free-tier sign-in — and maps them onto the closed step set; nothing here
  * changes onboarding behavior. Manual (Settings "add provider") flows are not
- * first run and are ignored.
+ * first run and are ignored, except that they can make the agent ready.
+ *
+ * The first-use funnel rides the same opt-in metric, latches and consent hold (no attempt id:
+ * the profile's first run is the attempt): first_exposure -> one choice (hosted / local / other)
+ * -> auth_start -> one outcome (return / error / cancel) -> agent_ready -> first_reply. Each step
+ * counts only after its parent and only the first sibling counts, here and again in the backend
+ * (DESKTOP_FIRST_USE_REQUIRES), so every numerator is a subset of its base.
  */
 
-import { closeOnboardingStep, recordDislike, recordOnboarding } from '@/store/desktop-metrics'
+import { closeOnboardingStep, type DesktopFirstUseStep, recordDislike, recordOnboarding } from '@/store/desktop-metrics'
 import { $freeTierSignIn, type FreeTierSignInState } from '@/store/free-tier-sign-in'
 import { $desktopOnboarding, type DesktopOnboardingState } from '@/store/onboarding'
 import { $onboardingPhase, type OnboardingPhase } from '@/store/onboarding-phase'
 
 const OAUTH_PENDING = new Set(['awaiting_user', 'error', 'external_pending', 'polling', 'starting', 'submitting'])
+const OAUTH_RETURNED = new Set(['cli_account_done', 'confirming_model', 'success'])
+const HOSTED_PROVIDER = 'nous'
+
+const CHOICES = ['choice_hosted:completed', 'choice_local:completed', 'choice_other:completed']
+const AUTH_OUTCOMES = ['auth_cancel:completed', 'auth_error:completed', 'auth_return:completed']
+
+function firstExposure(): void {
+  recordOnboarding('first_exposure', 'reached')
+}
+
+/** The first explicit choice on a first-run surface: Nous (hosted), this machine (local) or another provider. */
+export function noteFirstUseChoice(choice: 'hosted' | 'local' | 'other'): void {
+  recordOnboarding(`choice_${choice}`, 'completed', { after: ['first_exposure:reached'], unless: CHOICES })
+}
+
+function authStart(): void {
+  recordOnboarding('auth_start', 'reached', { after: ['choice_hosted:completed', 'choice_other:completed'] })
+}
+
+/** The sign-in's first outcome; a retry's later outcome does not replace it. */
+function authOutcome(step: Extract<DesktopFirstUseStep, 'auth_cancel' | 'auth_error' | 'auth_return'>): void {
+  recordOnboarding(step, 'completed', { after: ['auth_start:reached'], unless: AUTH_OUTCOMES })
+  closeOnboardingStep('auth_start')
+}
+
+function agentReady(): void {
+  recordOnboarding('agent_ready', 'completed', { after: ['first_exposure:reached'] })
+  closeOnboardingStep('first_exposure')
+}
+
+/** A turn finished with an answer (not an error or a stop): the first one after the agent was ready. */
+export function noteFirstReply(): void {
+  recordOnboarding('first_reply', 'completed', { after: ['agent_ready:completed'] })
+}
+
+function oauthFunnel(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
+  if (next.flow.status === 'starting') {
+    noteFirstUseChoice(next.flow.provider.id === HOSTED_PROVIDER ? 'hosted' : 'other')
+    authStart()
+  } else if (OAUTH_RETURNED.has(next.flow.status) && OAUTH_PENDING.has(prev.flow.status)) {
+    authOutcome('auth_return')
+  } else if (next.flow.status === 'error') {
+    authOutcome('auth_error')
+  }
+}
 
 function providerStepFor(state: DesktopOnboardingState): 'provider_api_key' | 'provider_local' | null {
   return state.localEndpoint ? 'provider_local' : state.mode === 'apikey' ? 'provider_api_key' : null
 }
 
 export function onboardingTransition(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
+  // The agent becomes usable on the picker or later from Settings (after "choose later").
+  if (next.configured === true && prev.configured === false) {
+    agentReady()
+  }
+
   if (prev.manual || next.manual) {
     return
   }
 
   if (next.configured === false && prev.configured !== false && !next.firstRunSkipped) {
+    firstExposure()
     recordOnboarding('provider_setup', 'reached')
   }
 
@@ -30,10 +87,13 @@ export function onboardingTransition(prev: DesktopOnboardingState, next: Desktop
   const nextStep = providerStepFor(next)
 
   if (next.configured === false && nextStep && nextStep !== prevStep) {
+    noteFirstUseChoice(nextStep === 'provider_local' ? 'local' : 'other')
     recordOnboarding(nextStep, 'reached')
   }
 
   if (next.flow.status !== prev.flow.status) {
+    oauthFunnel(prev, next)
+
     if (next.flow.status === 'starting') {
       recordOnboarding('provider_oauth', 'reached')
     } else if (next.flow.status === 'success') {
@@ -47,6 +107,7 @@ export function onboardingTransition(prev: DesktopOnboardingState, next: Desktop
       !next.firstRunSkipped
     ) {
       // The sign-in was backed out of (Cancel / Back), not finished.
+      authOutcome('auth_cancel')
       recordDislike('cancelled', 'provider_oauth')
       closeOnboardingStep('provider_oauth')
     }
@@ -69,7 +130,9 @@ export function onboardingTransition(prev: DesktopOnboardingState, next: Desktop
   if (next.firstRunSkipped && !prev.firstRunSkipped) {
     recordOnboarding('choose_later', 'completed')
 
+    // An explicit exit, not an attempt that went quiet: `first_exposure` is never reported abandoned.
     for (const step of [
+      'first_exposure',
       'provider_setup',
       'provider_oauth',
       'provider_api_key',
@@ -81,6 +144,12 @@ export function onboardingTransition(prev: DesktopOnboardingState, next: Desktop
   }
 
   if (next.freeTierReady !== prev.freeTierReady) {
+    // The free tier carries inference with no choice made: the "Hermes is ready" screen is the first one.
+    if (next.freeTierReady) {
+      firstExposure()
+      agentReady()
+    }
+
     recordOnboarding('free_tier_ready', next.freeTierReady ? 'reached' : 'completed')
   }
 }
@@ -92,6 +161,7 @@ export function guidePhaseTransition(prev: OnboardingPhase, next: OnboardingPhas
   }
 
   if (next === 'shown') {
+    firstExposure()
     recordOnboarding('guide', 'reached')
   } else if (next === 'skipped') {
     recordOnboarding('guide_skip', 'completed')
@@ -110,15 +180,25 @@ export function signInTransition(prev: FreeTierSignInState, next: FreeTierSignIn
     return
   }
 
+  // Signing in to Nous is the hosted choice (a no-op once another choice counted).
+  if (next.status === 'setting_up' && prev.status !== 'failed') {
+    noteFirstUseChoice('hosted')
+    authStart()
+  }
+
   // The offer reaches the step too: its Sign in goes straight to `setting_up`, never through
   // `requested`. "Not now" closes the step without counting as a cancelled sign-in.
   if (next.status === 'requested' || next.status === 'offer') {
     recordOnboarding('sign_in', 'reached')
   } else if (next.status === 'completed' || next.status === 'already_signed_in') {
+    authOutcome('auth_return')
     recordOnboarding('sign_in', 'completed')
+  } else if (next.status === 'failed') {
+    authOutcome('auth_error')
   } else if (next.status === 'closed' && prev.status === 'offer') {
     closeOnboardingStep('sign_in')
   } else if (next.status === 'closed' && SIGN_IN_OPEN.has(prev.status)) {
+    authOutcome('auth_cancel')
     recordDislike('cancelled', 'free_tier_sign_in')
     closeOnboardingStep('sign_in')
   }

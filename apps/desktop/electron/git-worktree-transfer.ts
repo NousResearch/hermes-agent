@@ -180,10 +180,40 @@ function existsNoFollow(file: string): fs.Stats | null {
 }
 
 /**
+ * True when the folder `dir` holds only tracked files the switch deletes (or
+ * files in `skip`), so replacing it with a file loses nothing. Anything else
+ * in it (ignored or untracked data, symlinks, other entry types, an empty
+ * folder, a path that cannot be read) fails closed.
+ */
+function onlyRemovedFiles(root: string, dir: string, removed: Set<string>, skip: Set<string>): boolean {
+  let entries: fs.Dirent[]
+
+  try {
+    entries = fs.readdirSync(path.join(root, dir), { withFileTypes: true })
+  } catch {
+    return false
+  }
+
+  return (
+    entries.length > 0 &&
+    entries.every(entry => {
+      const rel = `${dir}/${entry.name}`
+
+      if (entry.isDirectory()) {
+        return onlyRemovedFiles(root, rel, removed, skip)
+      }
+
+      return entry.isFile() && (removed.has(rel) || skip.has(rel))
+    })
+  )
+}
+
+/**
  * Local files under `root` that switching from `fromCommit` to `toCommit`
  * would silently replace: Git treats ignored files as expendable on a
- * checkout. A path the switch adds that already exists on disk, or whose
- * parent exists as a non-folder Git does not track, is a collision.
+ * checkout. A path the switch adds that already exists on disk (unless it is
+ * a folder of tracked files the switch deletes), or whose parent exists as a
+ * non-folder Git does not track, is a collision.
  * `skip` names files that are removed before the switch.
  */
 async function ignoredCollisions(
@@ -221,8 +251,10 @@ async function ignoredCollisions(
       return false
     }
 
-    if (existsNoFollow(path.join(root, file))) {
-      return true
+    const stat = existsNoFollow(path.join(root, file))
+
+    if (stat) {
+      return !(stat.isDirectory() && onlyRemovedFiles(root, file, removed, skip))
     }
 
     const parts = file.split('/')

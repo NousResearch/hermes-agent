@@ -183,6 +183,70 @@ test('an ignored destination file the branch would replace refuses the move and 
   assert.equal(status(wt), wtBefore)
 })
 
+// `main` tracks the folder `config/`; `feat` has a file `config` in its place.
+function repoReplacingFolderWithFile() {
+  const { main, wt } = repoWithWorktree()
+  fs.mkdirSync(path.join(main, 'config', 'nested'), { recursive: true })
+  fs.writeFileSync(path.join(main, 'config', 'settings.json'), '{}\n')
+  fs.writeFileSync(path.join(main, 'config', 'nested', 'deep.json'), '[]\n')
+  sh(main, 'add', 'config')
+  sh(main, 'commit', '-qm', 'config folder')
+  fs.writeFileSync(path.join(wt, 'config'), 'flat\n')
+  sh(wt, 'add', 'config')
+  // Commit only `config`: the fixture's staged a.txt stays staged.
+  sh(wt, 'commit', '-qm', 'config becomes a file', '--', 'config')
+
+  return { main, wt }
+}
+
+test('a clean folder of tracked files the branch replaces with a file moves, and moves back', async () => {
+  const { main, wt } = repoReplacingFolderWithFile()
+  const before = status(wt)
+
+  assert.deepEqual((await previewHandoff(wt, main, 'git')).blockers, [])
+  await handoffWork(wt, main, 'git')
+  assert.equal(branchOf(main), 'feat')
+  assert.equal(read(main, 'config'), 'flat\n')
+  assert.equal(status(main), before)
+
+  await handoffWork(main, wt, 'git')
+  assert.equal(branchOf(main), 'main')
+  assert.equal(read(main, 'config/settings.json'), '{}\n')
+  assert.equal(status(wt), before)
+})
+
+test('local data inside a folder the branch replaces refuses the move: untracked, ignored, symlink, unreadable', async () => {
+  const cases: Record<string, (main: string) => void> = {
+    untracked: main => fs.writeFileSync(path.join(main, 'config', 'notes.txt'), 'draft\n'),
+    ignored: main => fs.writeFileSync(path.join(main, 'config', 'nested', '.env'), 'MINE=1\n'),
+    symlink: main => fs.symlinkSync('../a.txt', path.join(main, 'config', '.env')),
+    unreadable: main => {
+      fs.mkdirSync(path.join(main, 'config', '.env'))
+      fs.writeFileSync(path.join(main, 'config', '.env', 'key'), 'MINE=1\n')
+      fs.chmodSync(path.join(main, 'config', '.env'), 0o000)
+    }
+  }
+
+  for (const [name, plant] of Object.entries(cases)) {
+    const { main, wt } = repoReplacingFolderWithFile()
+    plant(main)
+    const before = { main: status(main), wt: status(wt) }
+
+    try {
+      const preview = await previewHandoff(wt, main, 'git')
+      const paths = name === 'untracked' ? ['config/notes.txt', 'config'] : ['config']
+      assert.deepEqual(preview.blockers, [{ code: 'destination-dirty', overlapping: [], paths }], name)
+      await assert.rejects(handoffWork(wt, main, 'git'), (err: TransferError) => err.code === 'blocked')
+    } finally {
+      name === 'unreadable' && fs.chmodSync(path.join(main, 'config', '.env'), 0o755)
+    }
+
+    assert.equal(branchOf(main), 'main', name)
+    assert.equal(read(main, 'config/settings.json'), '{}\n', name)
+    assert.deepEqual({ main: status(main), wt: status(wt) }, before, name)
+  }
+})
+
 test('moving work back returns the main checkout to the branch it had, read from any subfolder', async () => {
   const { main, wt } = repoWithWorktree()
   sh(main, 'switch', '-q', '-c', 'release/2.1')

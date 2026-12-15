@@ -15,6 +15,9 @@ import {
   type EvidenceRecorder,
   type EvidenceSnapshot
 } from './preview-evidence'
+import { EvidencePatchColumn, EvidenceReplayFrames } from './preview-evidence-replay'
+import { evidenceReplayCopy } from './preview-evidence-replay-copy'
+import { captureEvidenceWorkspace, type EvidenceWorkspace, workspaceRevisionLabel } from './preview-evidence-replay-model'
 
 interface EvidenceWebview {
   executeJavaScript?: (code: string) => Promise<unknown>
@@ -60,31 +63,6 @@ export function createPreviewEvidenceGuest(webview: EvidenceWebview | null): Evi
   }
 }
 
-/** HEAD of the workspace the tab is tested against, plus uncommitted paths.
- *  Null when the workspace is not a local git repo: the replay says so
- *  instead of guessing. */
-async function resolveEvidenceRevision(cwd: string): Promise<null | string> {
-  const git = window.hermesDesktop?.git
-
-  if (!cwd || !git?.review?.revParse) {
-    return null
-  }
-
-  try {
-    const [sha, status] = await Promise.all([git.review.revParse(cwd, 'HEAD'), git.repoStatus?.(cwd) ?? null])
-
-    if (!sha) {
-      return null
-    }
-
-    const short = sha.slice(0, 12)
-
-    return status && status.changed > 0 ? `${short} +${status.changed} uncommitted` : short
-  } catch {
-    return null
-  }
-}
-
 const clock = (ms: number) => {
   const total = Math.max(0, Math.floor(ms / 1000))
 
@@ -98,13 +76,15 @@ const clock = (ms: number) => {
  * recording, and unmounting (tab closed) discards it.
  */
 export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGuest | null; tabId?: string }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const copy = t.preview.web.evidence
+  const replayCopy = evidenceReplayCopy(locale)
   const cwd = useStore($currentCwd)
   const recorderRef = useRef<EvidenceRecorder | null>(null)
   const [snap, setSnap] = useState<EvidenceSnapshot | null>(null)
   const [stepLabel, setStepLabel] = useState('')
-  const [frameIndex, setFrameIndex] = useState(0)
+  const [workspace, setWorkspace] = useState<EvidenceWorkspace | null>(null)
+  const [omitted, setOmitted] = useState<ReadonlySet<number>>(() => new Set())
   const [now, setNow] = useState(() => Date.now())
   const live = snap?.status === 'recording' || snap?.status === 'paused'
   const paneVisible = usePaneVisible()
@@ -146,16 +126,33 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
     recorderRef.current?.cancel()
     const recorder = createEvidenceRecorder({ guest: target, onChange: setSnap })
     recorderRef.current = recorder
-    setFrameIndex(0)
+    setOmitted(new Set())
     setStepLabel('')
-    recorder.start(await resolveEvidenceRevision(cwd))
+    // The folder, HEAD and uncommitted files the tab is tested against, so the
+    // replay can show that patch and warn when the workspace moves after.
+    const captured = await captureEvidenceWorkspace(window.hermesDesktop?.git, cwd)
+    setWorkspace(captured)
+    recorder.start(captured ? workspaceRevisionLabel(captured) : null)
   }
 
   const discard = () => {
     recorderRef.current?.cancel()
     recorderRef.current = null
     setSnap(null)
+    setWorkspace(null)
+    setOmitted(new Set())
   }
+
+  const toggleOmit = (index: number) =>
+    setOmitted(previous => {
+      const next = new Set(previous)
+
+      if (!next.delete(index)) {
+        next.add(index)
+      }
+
+      return next
+    })
 
   const markStep = () => {
     if (recorderRef.current?.mark(stepLabel)) {
@@ -248,10 +245,6 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
     )
   }
 
-  const total = snap.frames.length
-  const shown = Math.min(frameIndex, Math.max(0, total - 1))
-  const frame = snap.frames[shown]
-
   return (
     <div
       className="absolute inset-0 z-20 flex flex-col gap-2 overflow-hidden bg-background p-3 text-xs"
@@ -285,52 +278,20 @@ export function PreviewEvidencePanel({ guest, tabId }: { guest: () => EvidenceGu
           </button>
         </span>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-2">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5">
-          {frame ? (
-            <>
-              <img
-                alt={copy.frameOf(shown + 1, total)}
-                className="min-h-0 flex-1 object-contain object-top"
-                data-evidence-frame={shown}
-                src={frame.dataUrl}
-              />
-              <input
-                aria-label={copy.frameOf(shown + 1, total)}
-                max={total - 1}
-                min={0}
-                onChange={event => setFrameIndex(Number(event.target.value))}
-                type="range"
-                value={shown}
-              />
-              <span className="truncate opacity-70">
-                {copy.frameOf(shown + 1, total)} · {clock(frame.at - (snap.startedAt ?? frame.at))} · {frame.url}
-              </span>
-            </>
-          ) : (
-            <span className="opacity-70">{copy.noFrames}</span>
-          )}
+      <div className="flex min-h-0 flex-1 flex-wrap gap-3 overflow-auto" data-evidence-replay-beside>
+        <div className="flex min-h-48 min-w-64 flex-1 basis-1/2 flex-col">
+          <EvidenceReplayFrames
+            copy={replayCopy}
+            frameCopy={copy}
+            key={snap.startedAt ?? 0}
+            omitted={omitted}
+            onToggleOmit={toggleOmit}
+            snap={snap}
+          />
         </div>
-        {snap.steps.length > 0 ? (
-          <ol className="flex max-h-24 shrink-0 flex-wrap gap-1 overflow-auto" data-evidence-steps>
-            <li className="px-1.5 py-0.5 font-semibold">{copy.steps}</li>
-            {snap.steps.map((step, index) => (
-              <li key={`${step.at}-${index}`}>
-                <button
-                  className={cn(
-                    'rounded-md border border-border px-1.5 py-0.5 text-left hover:bg-accent',
-                    step.frame === shown && 'bg-accent'
-                  )}
-                  disabled={total === 0}
-                  onClick={() => setFrameIndex(Math.min(step.frame, total - 1))}
-                  type="button"
-                >
-                  {index + 1}. {step.label}
-                </button>
-              </li>
-            ))}
-          </ol>
-        ) : null}
+        <div className="flex min-h-48 min-w-64 flex-1 basis-1/2 flex-col border-border border-l pl-3">
+          <EvidencePatchColumn copy={replayCopy} workspace={workspace} />
+        </div>
       </div>
     </div>
   )

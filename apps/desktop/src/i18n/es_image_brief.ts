@@ -10,7 +10,7 @@ export const esImageBrief: ImageBriefCopy = {
   shapeUnset: 'Sin definir',
   textLabel: 'Texto que se mantiene exacto',
   textPlaceholder: 'p. ej. REBAJAS DE VERANO',
-  textHint: 'Aparece palabra por palabra en la imagen.',
+  textHint: 'Solo se guarda en este borrador: menciónalo en el chat si la imagen lo necesita.',
   referenceLabel: 'Imagen de referencia',
   referencePlaceholder: 'Ruta o URL',
   optional: '(opcional)',
@@ -42,5 +42,12 @@ export const esImageBrief: ImageBriefCopy = {
   confirmChanged: 'Confirmar nuevo destino',
   clear: 'Borrar brief',
   working: 'Procesando…',
-  loadFailed: 'No se pudo cargar el brief de imagen desde este backend.'
+  loadFailed: 'No se pudo cargar el brief de imagen desde este backend.',
+  draftOnly:
+    'El texto, la referencia y la plantilla son solo notas del borrador: no se envían al modelo ni al backend de imágenes. Al confirmar solo se fijan el backend, el formato y el tamaño de abajo.',
+  resolved: (shape, size) => `Se generará: ${shape} (${size})`,
+  resolvedUnset: (shape, size) => `Formato sin definir: se generará ${shape} (${size})`,
+  resolvedDefault: 'Se generará con el formato y el tamaño predeterminados del backend',
+  staleWarning:
+    'El brief o el backend de imágenes cambió antes de que llegara tu confirmación. No se confirmó nada: revisa los datos actualizados y vuelve a confirmar.'
 }

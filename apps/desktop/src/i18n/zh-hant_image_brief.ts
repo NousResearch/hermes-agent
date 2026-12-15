@@ -9,7 +9,7 @@ export const zhHantImageBrief: ImageBriefCopy = {
   shapeUnset: '未設定',
   textLabel: '需原樣保留的文字',
   textPlaceholder: '例如：夏季特賣',
-  textHint: '將逐字顯示在圖像中。',
+  textHint: '僅儲存在此草稿中：如果圖像需要，請在聊天中說明。',
   referenceLabel: '參考圖像',
   referencePlaceholder: '路徑或 URL',
   optional: '（選填）',
@@ -40,5 +40,12 @@ export const zhHantImageBrief: ImageBriefCopy = {
   confirmChanged: '確認新目標',
   clear: '清除簡報',
   working: '處理中…',
-  loadFailed: '無法從此後端載入圖像簡報。'
+  loadFailed: '無法從此後端載入圖像簡報。',
+  draftOnly:
+    '文字、參考圖像和起始範本只是草稿備註：不會傳送給模型或圖像後端。確認只會鎖定下方的後端、形狀和尺寸。',
+  resolved: (shape, size) => `將產生：${shape}（${size}）`,
+  resolvedUnset: (shape, size) => `未設定形狀：將產生 ${shape}（${size}）`,
+  resolvedDefault: '將使用後端預設的形狀和尺寸產生',
+  staleWarning:
+    '在你的確認送達之前，簡報或圖像後端已變更。未確認任何內容：請檢查更新後的資訊，然後重新確認。'
 }

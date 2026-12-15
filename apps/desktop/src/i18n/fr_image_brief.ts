@@ -10,7 +10,7 @@ export const frImageBrief: ImageBriefCopy = {
   shapeUnset: 'Non défini',
   textLabel: 'Texte à conserver tel quel',
   textPlaceholder: 'ex. SOLDES D’ÉTÉ',
-  textHint: 'Affiché mot pour mot dans l’image.',
+  textHint: 'Conservé uniquement dans ce brouillon : mentionnez-le dans le chat si l’image en a besoin.',
   referenceLabel: 'Image de référence',
   referencePlaceholder: 'Chemin ou URL',
   optional: '(facultatif)',
@@ -42,5 +42,12 @@ export const frImageBrief: ImageBriefCopy = {
   confirmChanged: 'Confirmer la nouvelle cible',
   clear: 'Effacer le brief',
   working: 'En cours…',
-  loadFailed: 'Impossible de charger le brief d’image depuis ce backend.'
+  loadFailed: 'Impossible de charger le brief d’image depuis ce backend.',
+  draftOnly:
+    'Le texte, la référence et le modèle de départ sont de simples notes de brouillon : ils ne sont envoyés ni au modèle ni au backend d’images. La confirmation ne fixe que le backend, le format et la taille ci-dessous.',
+  resolved: (shape, size) => `Rendu prévu : ${shape} (${size})`,
+  resolvedUnset: (shape, size) => `Format non défini : rendu prévu en ${shape} (${size})`,
+  resolvedDefault: 'Rendu au format et à la taille par défaut du backend',
+  staleWarning:
+    'Le brief ou le backend d’images a changé avant l’arrivée de votre confirmation. Rien n’a été confirmé : vérifiez les informations mises à jour, puis confirmez à nouveau.'
 }

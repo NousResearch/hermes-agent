@@ -32,4 +32,9 @@ export interface ImageBriefCopy {
   clear: string
   working: string
   loadFailed: string
+  draftOnly: string
+  resolved: (shape: string, size: string) => string
+  resolvedUnset: (shape: string, size: string) => string
+  resolvedDefault: string
+  staleWarning: string
 }

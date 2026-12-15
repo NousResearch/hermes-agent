@@ -9,7 +9,7 @@ export const jaImageBrief: ImageBriefCopy = {
   shapeUnset: '未設定',
   textLabel: 'そのまま残すテキスト',
   textPlaceholder: '例：SUMMER SALE',
-  textHint: '画像内に一字一句そのまま表示されます。',
+  textHint: 'この下書きにのみ保存されます。画像に必要ならチャットで伝えてください。',
   referenceLabel: '参照画像',
   referencePlaceholder: 'パスまたは URL',
   optional: '（任意）',
@@ -41,5 +41,12 @@ export const jaImageBrief: ImageBriefCopy = {
   confirmChanged: '新しい対象を確認',
   clear: 'ブリーフを消去',
   working: '処理中…',
-  loadFailed: 'このバックエンドから画像ブリーフを読み込めませんでした。'
+  loadFailed: 'このバックエンドから画像ブリーフを読み込めませんでした。',
+  draftOnly:
+    'テキスト、参照画像、スターターは下書きのメモです。モデルにも画像バックエンドにも送信されません。確認で固定されるのは下のバックエンド、形状、サイズだけです。',
+  resolved: (shape, size) => `生成される形状：${shape}（${size}）`,
+  resolvedUnset: (shape, size) => `形状は未設定：${shape}（${size}）で生成されます`,
+  resolvedDefault: 'バックエンドの既定の形状とサイズで生成されます',
+  staleWarning:
+    '確認が届く前にブリーフまたは画像バックエンドが変更されました。何も確認されていません。更新された内容を確認してから、もう一度確認してください。'
 }

@@ -10,7 +10,7 @@ export const deImageBrief: ImageBriefCopy = {
   shapeUnset: 'Nicht gesetzt',
   textLabel: 'Exakt zu übernehmender Text',
   textPlaceholder: 'z. B. SOMMERSCHLUSSVERKAUF',
-  textHint: 'Erscheint wörtlich im Bild.',
+  textHint: 'Nur in diesem Entwurf gespeichert: Erwähne ihn im Chat, wenn das Bild ihn braucht.',
   referenceLabel: 'Referenzbild',
   referencePlaceholder: 'Pfad oder URL',
   optional: '(optional)',
@@ -42,5 +42,12 @@ export const deImageBrief: ImageBriefCopy = {
   confirmChanged: 'Neues Ziel bestätigen',
   clear: 'Briefing löschen',
   working: 'Wird ausgeführt…',
-  loadFailed: 'Das Bild-Briefing konnte von diesem Backend nicht geladen werden.'
+  loadFailed: 'Das Bild-Briefing konnte von diesem Backend nicht geladen werden.',
+  draftOnly:
+    'Text, Referenz und Vorlage sind nur Entwurfsnotizen: Sie werden weder an das Modell noch an das Bild-Backend gesendet. Beim Bestätigen werden nur Backend, Format und Größe unten festgelegt.',
+  resolved: (shape, size) => `Wird gerendert als: ${shape} (${size})`,
+  resolvedUnset: (shape, size) => `Kein Format gesetzt: wird als ${shape} (${size}) gerendert`,
+  resolvedDefault: 'Wird im Standardformat und in der Standardgröße des Backends gerendert',
+  staleWarning:
+    'Das Briefing oder das Bild-Backend hat sich geändert, bevor deine Bestätigung ankam. Es wurde nichts bestätigt: Prüfe die aktualisierten Angaben und bestätige dann erneut.'
 }

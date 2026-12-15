@@ -50,6 +50,10 @@ describe('image brief dialog', () => {
     expect(screen.getByTestId('image-brief-backend').textContent).toContain('Square fixture · square-1')
     expect(screen.getByTestId('image-brief-converted').textContent).toContain('Square (1024x1024)')
     expect((screen.getByLabelText(/Text to keep exactly/) as HTMLTextAreaElement).value).toBe('SUMMER SALE')
+    // Text, reference and starter are notes: the dialog never claims they reach the image.
+    expect(screen.getByTestId('image-brief-draft-only').textContent).toContain('not sent')
+    expect(screen.getByTestId('image-brief-dialog').textContent).not.toContain('word for word')
+    expect(screen.getByTestId('image-brief-resolved').textContent).toBe('Will render: Square (1024x1024)')
 
     fireEvent.change(screen.getByLabelText(/Reference image/), { target: { value: '~/ref.png' } })
     // Unsaved edits cannot be confirmed: the user confirms what is saved.
@@ -83,12 +87,35 @@ describe('image brief dialog', () => {
     const confirm = screen.getByTestId('image-brief-confirm')
     expect(confirm.textContent).toBe('Confirm new target')
 
+    expect(screen.queryByTestId('image-brief-stale')).toBeNull()
+
     fireEvent.click(confirm)
     await waitFor(() => expect(screen.getByTestId('image-brief-status').textContent).toBe('Draft, not confirmed'))
+    // The refusal is visible, not a silent re-render: nothing was confirmed and the user must review.
+    const stale = screen.getByTestId('image-brief-stale')
+    expect(stale.getAttribute('role')).toBe('alert')
+    expect(stale.textContent).toContain('Nothing was confirmed')
     expect(api.calls.find(c => c.method === 'POST')).toMatchObject({
       body: { brief: PORTRAIT_BRIEF, target: { provider: 'Square fixture', shape: 'square', size: '1024x1024' } },
       path: '/api/image-brief/confirm?profile=work'
     })
+  })
+
+  it('always names the resolved shape and size, including when no shape is set', async () => {
+    api.reply.mockResolvedValue(
+      state({
+        brief: { ...PORTRAIT_BRIEF, shape: '' },
+        plan: { ...state().plan, converted: false, intent: '' }
+      })
+    )
+    render(<ImageBriefDialog onOpenChange={() => {}} open scope={{ profile: 'work' }} />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId('image-brief-resolved').textContent).toBe(
+        'Shape not set: will render Square (1024x1024)'
+      )
+    )
+    expect(screen.queryByTestId('image-brief-converted')).toBeNull()
   })
 })
 

@@ -42,6 +42,7 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
   const [draft, setDraft] = useState<ImageBriefDraft>(EMPTY_DRAFT)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [stale, setStale] = useState(false)
 
   const adopt = useCallback((next: ImageBriefState) => {
     setState(next)
@@ -52,12 +53,15 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
     async (action: () => Promise<ImageBriefState>) => {
       setBusy(true)
       setError('')
+      setStale(false)
 
       try {
         adopt(await action())
       } catch (err) {
         if (err instanceof ImageBriefStaleError) {
+          // Nothing was confirmed: show what changed and make the user look before confirming again.
           adopt(err.state)
+          setStale(true)
         } else {
           setError(c.loadFailed)
         }
@@ -102,6 +106,10 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
             />
           </Field>
 
+          <p className="m-0 text-xs text-muted-foreground" data-testid="image-brief-draft-only">
+            {c.draftOnly}
+          </p>
+
           <Field htmlFor="image-brief-text" label={c.textLabel} optional optionalLabel={c.optional}>
             <Textarea
               disabled={fieldsDisabled}
@@ -138,6 +146,15 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
             />
           </Field>
 
+          {stale && (
+            <p
+              className="m-0 rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-xs text-warning"
+              data-testid="image-brief-stale"
+              role="alert"
+            >
+              {c.staleWarning}
+            </p>
+          )}
           {state && <BackendPanel copy={c} state={state} />}
           {error && <FieldHint error>{error}</FieldHint>}
         </div>
@@ -201,6 +218,9 @@ function BackendPanel({ copy: c, state }: { copy: ImageBriefCopy; state: ImageBr
         {backend.provider ? c.backendValue(backend.provider, backend.model) : c.backendNone}
       </div>
       {shapes && <div className="text-muted-foreground">{c.backendShapes(shapes)}</div>}
+      <div className="font-medium text-foreground" data-testid="image-brief-resolved">
+        {resolvedLabel(c, state)}
+      </div>
       {state.converted && state.intent && (
         <div className="text-foreground" data-testid="image-brief-converted">
           {c.converted(shapeName(c, state.intent), shapeName(c, target.shape), target.size || c.providerSize)}
@@ -216,6 +236,17 @@ function BackendPanel({ copy: c, state }: { copy: ImageBriefCopy; state: ImageBr
       </div>
     </div>
   )
+}
+
+/** The shape and size the next image renders at, named even when the brief sets no shape. */
+function resolvedLabel(c: ImageBriefCopy, { intent, target }: ImageBriefState) {
+  if (!target.shape) {
+    return c.resolvedDefault
+  }
+
+  const label = intent ? c.resolved : c.resolvedUnset
+
+  return label(shapeName(c, target.shape), target.size || c.providerSize)
 }
 
 function statusLabel(c: ImageBriefCopy, state: ImageBriefState) {

@@ -10,7 +10,7 @@ export const arImageBrief: ImageBriefCopy = {
   shapeUnset: 'غير محدد',
   textLabel: 'نص يُحفظ كما هو',
   textPlaceholder: 'مثال: تخفيضات الصيف',
-  textHint: 'يظهر حرفيًا في الصورة.',
+  textHint: 'يُحفظ في هذه المسودة فقط: اذكره في المحادثة إذا احتاجته الصورة.',
   referenceLabel: 'صورة مرجعية',
   referencePlaceholder: 'مسار أو رابط',
   optional: '(اختياري)',
@@ -41,5 +41,12 @@ export const arImageBrief: ImageBriefCopy = {
   confirmChanged: 'تأكيد الهدف الجديد',
   clear: 'مسح الموجز',
   working: 'جارٍ التنفيذ…',
-  loadFailed: 'تعذّر تحميل موجز الصورة من هذه الواجهة.'
+  loadFailed: 'تعذّر تحميل موجز الصورة من هذه الواجهة.',
+  draftOnly:
+    'النص والمرجع وقالب البداية ملاحظات مسودة فقط: لا تُرسل إلى النموذج ولا إلى واجهة الصور. التأكيد يثبّت الواجهة والشكل والحجم أدناه فقط.',
+  resolved: (shape, size) => `سيُنشأ بالشكل: ${shape} (${size})`,
+  resolvedUnset: (shape, size) => `لم يُحدَّد شكل: سيُنشأ بالشكل ${shape} (${size})`,
+  resolvedDefault: 'سيُنشأ بالشكل والحجم الافتراضيين للواجهة',
+  staleWarning:
+    'تغيّر الموجز أو واجهة الصور قبل وصول تأكيدك. لم يُؤكَّد أي شيء: راجع التفاصيل المحدّثة ثم أكّد مرة أخرى.'
 }

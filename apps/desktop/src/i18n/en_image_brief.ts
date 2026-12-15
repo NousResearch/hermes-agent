@@ -10,7 +10,7 @@ export const enImageBrief: ImageBriefCopy = {
   shapeUnset: 'Not set',
   textLabel: 'Text to keep exactly',
   textPlaceholder: 'e.g. SUMMER SALE',
-  textHint: 'Shown word for word in the image.',
+  textHint: 'Kept in this draft only: mention it in chat if the image needs it.',
   referenceLabel: 'Reference image',
   referencePlaceholder: 'Path or URL',
   optional: '(optional)',
@@ -41,5 +41,12 @@ export const enImageBrief: ImageBriefCopy = {
   confirmChanged: 'Confirm new target',
   clear: 'Clear brief',
   working: 'Working…',
-  loadFailed: 'Could not load the image brief from this backend.'
+  loadFailed: 'Could not load the image brief from this backend.',
+  draftOnly:
+    'Text, reference and starter are draft notes only: they are not sent to the model or the image backend. Confirming pins only the backend, shape and size below.',
+  resolved: (shape, size) => `Will render: ${shape} (${size})`,
+  resolvedUnset: (shape, size) => `Shape not set: will render ${shape} (${size})`,
+  resolvedDefault: 'Will render at the backend’s default shape and size',
+  staleWarning:
+    'The brief or the image backend changed before your confirmation arrived. Nothing was confirmed: review the updated details, then confirm again.'
 }

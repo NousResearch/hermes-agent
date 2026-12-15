@@ -1,9 +1,10 @@
 """``cron/bot_chat_pending``: Bot Chat outputs whose target owner was not running yet.
 
-``defer`` parks one (a cross-profile target whose gateway is down or still starting), and
+``defer`` parks one (a target whose gateway is down or still starting, or that refused the send
+for its own state: ``bots.failure_reasons.OWNER_STATE_REFUSALS``), and
 the retired CLI lane left records of the same shape behind. Each still-``queued`` record is handed,
 under its own id, to the target profile's live owner through the canonical
-``tools.bot_live_delivery.deliver_to_live_owner`` door (idempotent per id). Records are
+``bots.live_delivery.deliver_to_live_owner`` door (idempotent per id). Records are
 never deleted: they keep their final status as evidence, exactly as the old drain did.
 A ``claimed`` record was an uncertain CLI turn and is never resent.
 """
@@ -29,7 +30,7 @@ def defer(key: str, job: dict, content: str, home: Path, *, for_failure: bool) -
     path = root / f"{key}.json"
     if not path.exists():  # an existing record (queued or already transferred) keeps its status
         atomic_json_write(path, dict(
-            id=key, status="queued", job={k: job[k] for k in ("id", "name") if k in job}, content=content,
+            id=key, status="queued", job={k: job[k] for k in ("id", "name", "execution_id") if k in job}, content=content,
             home=str(home), for_failure=for_failure, sequence=time.time_ns()), fsync_dir=True, mode=0o600)
 
 
@@ -50,6 +51,39 @@ def _queued(root: Path) -> list[tuple[Path, dict]]:
     return sorted(found, key=lambda item: (item[1].get("sequence", 0), item[0].name))
 
 
+def parked_execution(execution_id: str) -> bool:
+    """True while a run's Bot Chat output still waits here: its delivery reached nobody yet, so the
+    run must not settle as delivered (``cron.delivery_outcome``)."""
+    root = get_hermes_home().resolve() / "cron" / "bot_chat_pending"
+    return root.is_dir() and any(
+        (record.get("job") or {}).get("execution_id") == execution_id for _, record in _queued(root))
+
+
+def deferrable_failure(exc: Exception) -> str | None:
+    """Why a failed ``bot_relay.deliver`` admitted nothing a same-id resend cannot finish, or None.
+
+    An owner-state refusal (``OWNER_STATE_REFUSALS``: a drain for restart or update, a full FIFO,
+    compression busy, a live CLI holding the chat, ...) leaves the id resendable on the authority,
+    and a ``PreDialError`` never reached it. The door is idempotent per id, so the defer lane's
+    later resend admits at most once (#141890). A failure after the dial and every other refusal
+    keep the unverified outcome."""
+    from hermes_cli.gateway_client import GatewayRPCError
+    from bots.failure_reasons import OWNER_STATE_REFUSALS
+    from bots.live_delivery import PreDialError
+    if isinstance(exc, PreDialError):
+        return "target authority unreachable before the send"
+    if isinstance(exc, GatewayRPCError) and str(exc) in OWNER_STATE_REFUSALS:
+        return f"target owner busy ({exc})"
+    return None
+
+
+def park(job: dict, key: str, content: str, home: Path, target: str, *, for_failure: bool, why: str) -> str:
+    """Park a never-admitted output under its delivery id; a later tick admits it (``drain_legacy_pending``)."""
+    defer(key, job, content, home, for_failure=for_failure)
+    job.setdefault("_bot_chat_delivery_receipts", {})[target] = {"status": "queued", "delivery_id": key}
+    return f"{target} queued (receipt {key}): {why}; admitted once it clears"
+
+
 def _malformed(record: dict) -> str:
     """Why *record* can never be handed off (empty when its required fields are usable)."""
     missing = [key for key in ("id", "home", "content")
@@ -66,7 +100,7 @@ def _dispose(path: Path, record: dict) -> bool:
     from cron.scheduler_delivery import BOT_CHAT_POLICY_PLATFORM, bot_chat_message
     from gateway.warning_notifications import warning_notifications_enabled
     from hermes_cli.config_effective import load_user_config_effective
-    from tools.bot_live_delivery import deliver_to_live_owner, find_canonical_live_owner
+    from bots.live_delivery import deliver_to_live_owner, find_canonical_live_owner
 
     if reason := _malformed(record):
         record.update(status="ambiguous", error=reason)
@@ -121,3 +155,8 @@ def drain_legacy_pending() -> None:
             _warned.add(path)
             continue
         logger.info("Legacy Bot Chat pending record %s -> %s", path.name, record["status"])
+        job = record.get("job") or {}
+        if record["status"] in ("transferred", "suppressed") and job.get("execution_id"):
+            # The run was held at ``delivery_queued`` while parked; the hand-off is its outcome.
+            from cron.delivery_outcome import settle_quietly
+            settle_quietly(job.get("id"), job["execution_id"])

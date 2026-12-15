@@ -82,8 +82,8 @@ def _account_gate_closed(rid):
 
 
 def _account_identity_error(rid):
-    """Opening the Connectors page or connecting from it is the user asking for apps: create the
-    guest identity here when the user has none. Operation polls never call this."""
+    """Connecting from the Connectors page is the user asking for apps: create the guest identity
+    here when the user has none. Page reads and operation polls never call this."""
     from tools.connectors import ensure_guest_identity
     from tui_gateway.contracts.connectors import ConnectorErrorReason
 
@@ -111,14 +111,14 @@ def _connector_params(rid, params, model):
     return request, session, error
 
 
-def _session_connector_gate(rid, session, action):
-    import model_tools
+def _session_connector_gate(rid, session, action, *, require_hosted: bool = True):
+    from tools import toolsets
     from tools.connectors import connectors_available
 
     agent = session.get("agent")
     enabled = agent.enabled_toolsets if agent is not None else _load_enabled_toolsets(_resolve_agent_platform(_session_source(session)))
     disabled = agent.disabled_toolsets if agent is not None else None
-    if "manage_connections" not in model_tools._select_tool_names(enabled, disabled, quiet_mode=True) or not connectors_available():
+    if "manage_connections" not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or (require_hosted and not connectors_available()):
         if action == "status":
             return enabled, disabled, _ok(rid, {"available": False, "connectors": []})
         return enabled, disabled, _connector_rpc_error(
@@ -129,7 +129,7 @@ def _session_connector_gate(rid, session, action):
 
 def _session_connector_rpc(rid, request, session, action):
     import json
-    import model_tools
+    from tools import calls as call_path
     import uuid
 
     from tools.connectors import live
@@ -137,7 +137,12 @@ def _session_connector_rpc(rid, request, session, action):
     from tui_gateway.contracts.connectors import ConnectorErrorReason
 
     sid = request.owner.session_id
-    enabled, disabled, error = _session_connector_gate(rid, session, action)
+    open_op = live.current(session["session_key"], profile_home=session.get("profile_home")) if action == "connect" else None
+    is_non_hosted = (
+        action == "connect" and open_op is not None and bool(request.connectors)
+        and all((t := open_op.target(name)) is not None and t.kind != "connector" for name in request.connectors)
+    )
+    enabled, disabled, error = _session_connector_gate(rid, session, action, require_hosted=not is_non_hosted)
     if error:
         return error
     if not _connector_owner_matches(sid, session, session.get("profile_home")):
@@ -159,7 +164,7 @@ def _session_connector_rpc(rid, request, session, action):
                 for name in request.connectors):
             return _connector_rpc_error(rid, *_refusals().UNKNOWN_TARGET_REFUSAL)
         return _reissue(rid, operation, args)
-    raw = model_tools.handle_function_call(
+    raw = call_path.handle_function_call(
         "manage_connections",
         args,
         task_id=session["session_key"],
@@ -190,10 +195,18 @@ def _connector_rows(rows):
     ])
 
 
-def _account_connector_list(rid):
-    from tools.connectors.managed import managed_client
+# Whether each account-owned action of the Connectors page may create the guest identity.
+_ACCOUNT_CREATES_GUEST = {"status": False, "connect": True}
 
-    return _ok(rid, {"available": True, "connectors": _connector_rows(managed_client().list_connectors())})
+
+def _account_connector_list(rid):
+    from hermes_cli.free_tier_offer import note_connected_apps_seen
+    from tools.connectors.managed import managed_client
+    from tools.managed_tool_gateway import read_nous_access_token
+
+    rows = managed_client(creates_guest=False).list_connectors() if read_nous_access_token() else []
+    note_connected_apps_seen(rows)
+    return _ok(rid, {"available": True, "connectors": _connector_rows(rows)})
 
 
 def _account_connector_connect(rid, request):
@@ -232,7 +245,7 @@ def _connector_rpc(rid, params, action):
         with _account_scope(request):
             if closed := _account_gate_closed(rid):
                 return _ok(rid, {"available": False, "connectors": []}) if action == "status" else closed
-            if setup_error := _account_identity_error(rid):
+            if _ACCOUNT_CREATES_GUEST[action] and (setup_error := _account_identity_error(rid)):
                 return setup_error
             return _account_connector_list(rid) if action == "status" else _account_connector_connect(rid, request)
 

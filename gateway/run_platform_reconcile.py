@@ -142,10 +142,12 @@ def _requirements_met(entry: Any) -> Optional[bool]:
     return False
 
 
-def platform_build_print(platform: Any, platform_config: Any, home: Optional[Path]) -> BuildPrint:
+def platform_build_print(platform: Any, platform_config: Any, home: Optional[Path], *,
+                         dotenv: Optional[dict] = None) -> BuildPrint:
     """The :class:`BuildPrint` of building ``platform`` from ``platform_config`` with ``home``'s ``.env``
-    (None: config only). Blocking (reads ``.env``, may resolve a deferred plugin entry, runs the entry's
-    requirements probe): run off-loop."""
+    (None: config only), or with ``dotenv``, the ``.env`` values already in the environment adapters
+    read. Blocking (reads ``.env``, may resolve a deferred plugin entry, runs the entry's requirements
+    probe): run off-loop."""
     from gateway.platform_registry import platform_registry
     from hermes_cli.plugins import settled_plugin_registrations
     # Read between sweeps: mid force-reload (another plugin installed or enabled) every plugin platform is
@@ -165,7 +167,9 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
     from hermes_cli.profile_channels import platform_env_prefixes
     skip = _runner_read_env(entry)
     prefixes = platform_env_prefixes(platform.value)
-    owned = {k: v for k, v in load_env_file(Path(home) / ".env").items()
+    if dotenv is None:
+        dotenv = load_env_file(Path(home) / ".env")
+    owned = {k: v for k, v in dotenv.items()
              if k.startswith(prefixes) and k not in skip and not k.startswith(tuple(f"{n}_" for n in skip))}
     return BuildPrint(config, _digest(owned), _requirements_met(entry), plugin)
 
@@ -616,7 +620,9 @@ class GatewayPlatformReconcileMixin:
             from gateway.run import _profile_runtime_scope
             with _profile_runtime_scope(home):
                 return platform_build_print(platform, platform_config, home)
-        return platform_build_print(platform, platform_config, home)
+        # Standalone adapters read os.environ: hash the .env values the last read put there (boot's are
+        # the baseline's), not the file now, or an edit since that read is in the print and no adapter.
+        return platform_build_print(platform, platform_config, home, dotenv=self._primary_dotenv)
 
     async def _prepare_primary_adapter(self, platform, platform_config, build_print: BuildPrint):
         """Create + wire one primary adapter (no connect): boot's per-platform step, shared with a

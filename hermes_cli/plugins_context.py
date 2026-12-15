@@ -738,6 +738,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         if not key:
             raise self._refuse("a platform handler factory with an empty platform name")
         self._manager._platform_handler_factories.setdefault(key, []).append((factory, self.manifest.name))
+        self._track("platform_handler", key, lambda: None)  # ownership only: its use is not observed
         _facade().logger.debug("Plugin %s registered %s handler factory: %s", self.manifest.name, key,
                                getattr(factory, "__name__", repr(factory)))
 
@@ -783,6 +784,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             _facade().logger.warning("Plugin '%s' redaction pattern registration failed: %s", self.manifest.name, exc)
             return 0
         _facade().logger.debug("Plugin %s registered %d redaction pattern(s)", self.manifest.name, count)
+        if count:
+            self._track("redaction_patterns", str(count), lambda: None)  # ownership only, like platform_handler
         return count
 
     def redact_text(self, text: str, *, force: bool = False) -> str:
@@ -845,9 +848,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def register_middleware(self, kind: str, callback: Callable) -> PluginRegistration:
         """Register behavior-changing middleware (request kinds rewrite the payload, execution kinds
         wrap the callback). Unknown kinds warn but are stored."""
-        return self._track_callback(
+        handle = self._track_callback(
             "middleware", kind, callback, self._manager._middleware, _facade().VALID_MIDDLEWARE
         )
+        # Owner for activity: middleware runs on every request, so its calls count as use.
+        self._manager._hook_owners[(f"middleware:{kind}", id(callback))] = self.plugin_id
+        return handle
 
     def register_session_env(self, names, resolver: Callable[[str], Any]) -> PluginRegistration:
         """Each session's tool subprocesses get ``resolver(session_id)``'s ``names``, resolved at spawn."""

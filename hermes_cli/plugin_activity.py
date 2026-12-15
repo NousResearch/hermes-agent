@@ -13,8 +13,11 @@ Rules that keep the verdict honest:
   plugin forgets its record, so a re-enabled plugin never starts out with stale observations.
 * Any component counts. A hook that fires in the background is use, even if nothing the user
   typed ever named the plugin. Looking a command up is not use; running it is.
-* Plugins Hermes needs to run (default-on bundled backends/platforms, the selected category
-  provider) are ``required`` and never offered for disable.
+* Plugins Hermes needs to run (default-on bundled backends/platforms, the selected memory provider
+  or context engine) are ``required`` and never offered for disable.
+* Only what is counted can go idle: a plugin whose registrations (the loader's ownership ledger)
+  include anything beyond tools, hooks, middleware and commands, or that this process did not load
+  as a general plugin, stays ``unknown`` (:func:`observable`).
 * Processes sharing a home (gateway, CLI, TUI backend) write through the cross-process plugin
   state lock, and a malformed file reads as empty instead of failing the listing.
 """
@@ -134,6 +137,11 @@ def record_command(plugin_key: Optional[str], command: str, *, now: Optional[flo
     _safe_record(plugin_key, "command", command, now)
 
 
+def record_middleware(plugin_key: Optional[str], kind: str, *, now: Optional[float] = None) -> None:
+    """A middleware callback owned by *plugin_key* ran (request or execution middleware)."""
+    _safe_record(plugin_key, "middleware", kind, now)
+
+
 def record_tool(plugin_key: Optional[str], tool_name: str, *, now: Optional[float] = None) -> None:
     """A tool owned by *plugin_key* ran (the caller resolves the owner; unowned tools are skipped)."""
     _safe_record(plugin_key, "tool", tool_name, now)
@@ -180,12 +188,40 @@ def reconcile(enabled_keys: Iterable[str], *, now: Optional[float] = None) -> No
         logger.debug("plugin activity: could not reconcile the plugin record", exc_info=True)
 
 
+#: Registration kinds whose every use is recorded here (a portable package's MCP tools are credited
+#: as tool use). Anything else a plugin registered (providers, context engines, skills, prompt
+#: sections, platform handlers, ...) does work Hermes does not count, so its silence proves nothing.
+MEASURED_KINDS = frozenset({"tool", "hook", "middleware", "command", "portable_mcp"})
+#: Loader bookkeeping every plugin carries (cleanup callbacks, the per-module override policy).
+_BOOKKEEPING_KINDS = frozenset({"on_unload", "tool_override_policy"})
+
+
+def observable(manager: Any, plugin_key: str) -> bool:
+    """True only when *manager* loaded *plugin_key* as a general plugin and everything it registered
+    is a measured kind, so a silent record really means unused.
+
+    Read from the loader's ownership ledger, never the manifest: a plugin this process did not load
+    (or loaded deferred / failed), a backend, platform, memory or model-provider package, and one
+    that registered nothing the ledger can see all stay unobservable (``unknown``, never ``idle``).
+    """
+    loaded = getattr(manager, "_plugins", {}).get(plugin_key)
+    if loaded is None or not loaded.enabled or loaded.deferred or loaded.load_failed:
+        return False
+    if getattr(loaded.manifest, "kind", "standalone") != "standalone":
+        return False
+    ledger = getattr(manager, "_ownership_ledger", {}).get(plugin_key, ())
+    kinds = {r.kind for r in ledger if r.active} - _BOOKKEEPING_KINDS
+    return bool(kinds) and kinds <= MEASURED_KINDS
+
+
 def classify(plugin_key: str, *, required: bool = False, now: Optional[float] = None,
-             data: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+             data: Optional[Mapping[str, Any]] = None, measured: bool = True) -> dict[str, Any]:
     """Activity verdict for one plugin: ``required`` | ``active`` | ``idle`` | ``unknown``.
 
     ``last_used`` is the newest observation across its components; ``components`` lists each
     observed component with its own timestamp (newest first) for the dependency review.
+    ``measured=False`` (see :func:`observable`): the plugin does work Hermes does not count, so a
+    silent record is never ``idle``.
     """
     stamp = time.time() if now is None else now
     store = data if data is not None else load()
@@ -198,7 +234,7 @@ def classify(plugin_key: str, *, required: bool = False, now: Optional[float] = 
         state = "required"
     elif last_used is not None and stamp - last_used < IDLE_WINDOW_SECONDS:
         state = "active"
-    elif observed_since is None or stamp - observed_since < IDLE_WINDOW_SECONDS:
+    elif not measured or observed_since is None or stamp - observed_since < IDLE_WINDOW_SECONDS:
         state = "unknown"
     else:
         state = "idle"

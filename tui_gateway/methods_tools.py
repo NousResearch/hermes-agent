@@ -1649,6 +1649,8 @@ def _plugin_rows() -> list[dict]:
     git_updates = _tools_mod("hermes_cli.plugins_cadence").cached_git_updates(ref_pins)
     out = []
     active = pc._category_active_names()
+    # The selected context engine runs every turn without plugins.enabled: never "may no longer be useful".
+    selected = active | ({engine} if (engine := pc._get_current_context_engine()) != "compressor" else set())
     owned_tools, native = _plugin_tool_ownership()  # ty: ignore[unresolved-reference]  # bound by method_ctx
     entries = pc._discover_all_plugins()
     keys = {entry[5] for entry in entries}
@@ -1662,6 +1664,7 @@ def _plugin_rows() -> list[dict]:
     # disabled or removed plugin's observations are dropped so re-enabling it starts clean.
     activity.reconcile(k for k, s in statuses.items() if s == "enabled")
     activity_data = activity.load()
+    manager = _tools_mod("hermes_cli.plugins").get_plugin_manager()  # loaded by _plugin_tool_ownership
     for name, version, desc, source, _dir, key in sorted(entries):
         status = statuses[key]
         # key = canonical registry key (names collide across category dirs); portable = Agent Plugins v1.
@@ -1679,11 +1682,12 @@ def _plugin_rows() -> list[dict]:
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, native=native, catalog_titles=titles),  # ty: ignore[unresolved-reference]  # bound by method_ctx
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
-            # Last observed use by component (hooks, tools; no content). Default-on bundled plugins and the
-            # selected category provider are required: never offered as "may no longer be useful".
+            # Last observed use by component (hooks, tools, middleware, commands; no content). Default-on
+            # bundled plugins and selected category providers are required; a plugin doing work Hermes
+            # does not count (providers, skills, ...: ``observable``) stays unknown, never idle.
             "activity": activity.classify(
-                key, data=activity_data,
-                required=bool((_dir_path and pc._default_on(_dir_path, source)) or {name, key} & active)),
+                key, data=activity_data, measured=activity.observable(manager, key),
+                required=bool((_dir_path and pc._default_on(_dir_path, source)) or {name, key} & selected)),
             **cat.catalog_row_fields(_dir, pins, versions),
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),

@@ -117,6 +117,39 @@ def test_list_activity_passes_the_strict_wire_contract_and_restarts_after_disabl
     assert again["state"] == "unknown" and again["components"] == [] and again["last_used"] is None
 
 
+def _bare_plugin(root: Path, name: str, body: str) -> None:
+    plugin = root / name
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text(f"name: {name}\nversion: '1.0'\ndescription: d\n")
+    (plugin / "__init__.py").write_text(f"def register(ctx):\n    {body}\n")
+
+
+def test_only_fully_measured_plugins_can_go_idle():
+    """Silence means unused only when every registration is counted: llm_request middleware calls are
+    use, a plugin doing uncounted work stays unknown, the selected context engine is required."""
+    import time
+
+    from hermes_cli import plugin_activity
+    from hermes_cli.middleware import apply_llm_request_middleware
+
+    root = Path(os.environ["HERMES_HOME"]) / "plugins"
+    _bare_plugin(root, "quiethook", 'ctx.register_hook("on_session_start", lambda **kw: None)')
+    _bare_plugin(root, "mwonly", 'ctx.register_middleware("llm_request", lambda **kw: None)')
+    _bare_plugin(root, "prompted", 'ctx.register_system_prompt_section("prompted.x", "be nice")')
+    _bare_plugin(root, "engine", 'ctx.register_hook("on_session_start", lambda **kw: None)')
+    names = ["quiethook", "mwonly", "prompted", "engine"]
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": names}
+    cfg.setdefault("context", {})["engine"] = "engine"
+    save_config(cfg)
+    plugin_activity.reconcile(names, now=time.time() - 60 * 86400)  # watched, silent, for 60 days
+
+    _list_rows()  # loads the plugins in this process
+    apply_llm_request_middleware({"model": "m", "messages": []})  # one real model request
+    states = {n: row["activity"]["state"] for n, row in _list_rows().items() if n in names}
+    assert states == {"quiethook": "idle", "mwonly": "active", "prompted": "unknown", "engine": "required"}
+
+
 def _list_meshy_tools(live: list[str] | None = None, lazy: list[str] | None = None,
                       native: dict | None = None, args: list[str] | None = None) -> list[str]:
     root = Path(os.environ["HERMES_HOME"]) / "plugins"

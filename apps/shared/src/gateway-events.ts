@@ -44,12 +44,13 @@ export interface ClientLocalGatewayEventMap {
   'gateway.start_timeout': { cwd?: string; python?: string; stderr_tail?: string }
   'gateway.stderr': { line: string }
   /** Synthetic on the client: a live frame skipped past this session's applied cursor on an open
-   * socket (`behind`), and how the scoped catch-up for the missing window ended. */
+   * socket (`behind`), and how the scoped catch-up for the missing window ended (`interrupted`: the
+   * socket dropped first and reconnect replay took over). */
   'session.catch_up': {
     advertised_seq?: number
     applied_seq?: number
     last_confirmed_at?: number
-    state: 'behind' | 'current' | 'failed' | 'snapshot'
+    state: 'behind' | 'current' | 'failed' | 'interrupted' | 'snapshot'
   }
   /** Synthetic on the client (a reconnect replay could not cover the gap: epoch changed /
    * ring truncated) AND emitted by canonical gateways on fanout overflow

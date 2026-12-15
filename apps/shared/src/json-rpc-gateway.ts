@@ -88,6 +88,8 @@ const isGatewayReady = (event: GatewayEvent): event is GatewayEvent<'gateway.rea
 // Replay fetch after reconnect: bounded so a wedged backend can't hold the
 // guard open; generous enough for a 512-frame ring to drain.
 const REPLAY_REQUEST_TIMEOUT_MS = 10_000
+/** Reads one live catch-up may spend on a hole before escalating it to a snapshot. */
+const LIVE_CATCH_UP_READS = 2
 // A reconnect after sleep/wake must not hang forever in 'connecting' (which
 // keeps the composer disabled and stuck on "Starting Hermes..."). If the open
 // handshake doesn't land in this window, fail to 'error' so callers can retry.
@@ -772,32 +774,80 @@ export class JsonRpcGatewayClient {
     }
 
     this.holdSession(sid, parked)
-    const lastSeen = this.lastSeenSeq.get(sid) ?? 0
+    let behind = false
+
+    const announce = (advertisedSeq?: number) => {
+      if (!behind) {
+        behind = true
+        this.dispatchCatchUp(sid, 'behind', advertisedSeq)
+      }
+    }
 
     if (parked) {
-      this.dispatchCatchUp(sid, 'behind', parked.seq)
+      announce(parked.seq)
     }
 
-    const answer = await this.fetchSessionReplay(sid, lastSeen, generation)
+    let answer: ReplayFrame | null = null
+    let outcome: Exclude<SessionCatchUpOutcome, 'skipped'> = 'failed'
+    let hole: GatewayEvent | undefined
 
-    if (this.replayGeneration !== generation) {
-      return 'skipped'
+    // Frames that park while the read is pending can reveal a hole the answer did not cover (it was
+    // already stale, or it failed). Applying them would advance the cursor over the hole for good,
+    // so the hole is asked about once more from the same cursor and otherwise escalated.
+    for (let attempt = 0; attempt < LIVE_CATCH_UP_READS; attempt += 1) {
+      const lastSeen = this.lastSeenSeq.get(sid) ?? 0
+
+      answer = await this.fetchSessionReplay(sid, lastSeen, generation, false)
+
+      if (this.replayGeneration !== generation) {
+        // The socket went away mid catch-up; reconnect replay owns this session now.
+        if (behind) { this.dispatchCatchUp(sid, 'interrupted') }
+
+        return 'skipped'
+      }
+
+      outcome = catchUpOutcome(answer, lastSeen)
+      hole = this.heldHole(sid)
+
+      if (!hole || outcome === 'failed' || outcome === 'snapshot') {
+        break
+      }
+
+      announce(hole.seq)
     }
 
-    const outcome = catchUpOutcome(answer, lastSeen)
+    if (hole) {
+      announce(hole.seq)
+
+      if (outcome !== 'failed') { outcome = 'snapshot' }
+    }
+
+    this.flushReplayHold(sid, generation)
 
     // Lost frames nothing replayed (a known hole the owner did not answer, or a window it evicted):
     // only a snapshot can show them. A canonical `snapshot_required` answer already raised this
     // gap in applyReplayEpochs; a legacy `truncated` one skipped the window silently.
-    if ((parked && outcome === 'failed') || (outcome === 'snapshot' && answer?.snapshot_required !== true)) {
+    if (hole || (behind && outcome === 'failed') || (outcome === 'snapshot' && answer?.snapshot_required !== true)) {
       this.dispatchEvent({ type: 'session.replay_gap', session_id: sid, payload: { latest_seq: answer?.latest_seq } })
     }
 
-    if (parked) {
+    if (behind) {
       this.dispatchCatchUp(sid, outcome === 'recovered' || outcome === 'current' ? 'current' : outcome)
     }
 
     return outcome
+  }
+
+  /** The earliest parked frame for *sid* when it does not follow the applied cursor. */
+  private heldHole(sid: string): GatewayEvent | undefined {
+    const cursor = this.lastSeenSeq.get(sid) ?? 0
+
+    const next = this.replayHold
+      ?.get(sid)
+      ?.events.filter(event => typeof event.seq === 'number' && event.seq > cursor)
+      .sort((left, right) => (left.seq as number) - (right.seq as number))[0]
+
+    return next && this.opensLiveGap(sid, next.seq as number, next.replay_epoch) ? next : undefined
   }
 
   private dispatchParkedFrame(event: GatewayEvent): void {
@@ -806,7 +856,7 @@ export class JsonRpcGatewayClient {
     this.dispatchEvent(event)
   }
 
-  private dispatchCatchUp(sid: string, state: 'behind' | 'current' | 'failed' | 'snapshot', advertisedSeq?: number): void {
+  private dispatchCatchUp(sid: string, state: NonNullable<GatewayEvent<'session.catch_up'>['payload']>['state'], advertisedSeq?: number): void {
     this.dispatchEvent({
       type: 'session.catch_up',
       session_id: sid,
@@ -1158,7 +1208,12 @@ export class JsonRpcGatewayClient {
   }
 
   /** The owner's answer for one session's window (null when it refused or did not answer). */
-  private async fetchSessionReplay(sid: string, lastSeen: number, replayGeneration: number): Promise<ReplayFrame | null> {
+  private async fetchSessionReplay(
+    sid: string,
+    lastSeen: number,
+    replayGeneration: number,
+    releaseHold = true
+  ): Promise<ReplayFrame | null> {
     if (this.replayGeneration !== replayGeneration) {
       return null
     }
@@ -1199,7 +1254,7 @@ export class JsonRpcGatewayClient {
 
       return null
     } finally {
-      if (this.replayGeneration === replayGeneration) {
+      if (releaseHold && this.replayGeneration === replayGeneration) {
         this.flushReplayHold(sid, replayGeneration)
       }
     }

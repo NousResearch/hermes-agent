@@ -24,7 +24,7 @@ class FakeWebSocket extends EventTarget {
 
   close(): void {
     this.readyState = 3
-    this.dispatchEvent(new CloseEvent('close'))
+    this.dispatchEvent(Object.assign(new Event('close'), { code: 1006, reason: '', wasClean: false }))
   }
 
   open(): void {
@@ -157,6 +157,57 @@ describe('live catch-up on an open socket', () => {
 
     await vi.waitFor(() => expect(seen).toContain('A:catch_up:failed'))
     expect(seen).toEqual(['A:1', 'A:catch_up:behind', 'A:4', 'A:replay_gap', 'A:catch_up:failed'])
+    client.close()
+  })
+
+  it('never advances over a hole that opened while a quiet check was in flight', async () => {
+    for (const answer of [
+      { error: { code: 4001, message: 'owner unavailable' } },
+      { result: { events: [], latest_seq: 1 } }
+    ]) {
+      const { client, seen, socket } = await openClient()
+
+      socket.event('A', 1)
+      const quiet = client.catchUpSession('A')
+      // A:2 is lost while the read is pending; B keeps streaming and A:3 parks behind the read.
+      socket.event('B', 1)
+      socket.event('A', 3, 'message.complete')
+      socket.frame({ id: socket.requests('session.events.since')[0]!.id, jsonrpc: '2.0', ...answer })
+
+      if (!('error' in answer)) {
+        // The first answer was already stale: the hole is asked about again from the same cursor.
+        await vi.waitFor(() => expect(socket.requests('session.events.since')).toHaveLength(2))
+        const retry = socket.requests('session.events.since')[1]!
+
+        expect(retry.params).toMatchObject({ last_seen: 1, session_id: 'A' })
+        socket.frame({
+          id: retry.id,
+          jsonrpc: '2.0',
+          result: { events: [{ seq: 2, session_id: 'A', type: 'message.delta' }], latest_seq: 3 }
+        })
+        await expect(quiet).resolves.toBe('recovered')
+        expect(seen).toEqual(['A:1', 'B:1', 'A:catch_up:behind', 'A:2', 'A:3', 'A:catch_up:current'])
+      } else {
+        await expect(quiet).resolves.toBe('failed')
+        // Nothing can fill A:2 now: the hole escalates to a snapshot instead of being skipped silently.
+        expect(seen).toEqual(['A:1', 'B:1', 'A:catch_up:behind', 'A:3', 'A:replay_gap', 'A:catch_up:failed'])
+      }
+
+      expect(socket.requests('prompt.submit')).toHaveLength(0)
+      client.close()
+    }
+  })
+
+  it('retires the catch-up notice when the socket drops mid catch-up', async () => {
+    const { client, seen, socket } = await openClient()
+
+    socket.event('A', 1)
+    socket.event('A', 3)
+    expect(seen).toEqual(['A:1', 'A:catch_up:behind'])
+
+    socket.close()
+
+    await vi.waitFor(() => expect(seen).toContain('A:catch_up:interrupted'))
     client.close()
   })
 

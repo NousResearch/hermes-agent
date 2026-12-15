@@ -240,6 +240,13 @@ const backendKey = (url: string): string => {
 const replaySessionGone = (error: unknown): boolean =>
   (error as { data?: { reason?: unknown } } | null)?.data?.reason === 'not_found'
 
+/** One live catch-up read: the owner's answer, what it says, and a hole parked frames still leave. */
+interface CatchUpRead {
+  answer: ReplayFrame | null
+  hole?: GatewayEvent
+  outcome: Exclude<SessionCatchUpOutcome, 'skipped'>
+}
+
 /** What one live catch-up answer says, given the cursor it was asked from. */
 function catchUpOutcome(answer: ReplayFrame | null, lastSeen: number): Exclude<SessionCatchUpOutcome, 'skipped'> {
   if (!answer || answer.error) {
@@ -787,37 +794,19 @@ export class JsonRpcGatewayClient {
       announce(parked.seq)
     }
 
-    let answer: ReplayFrame | null = null
-    let outcome: Exclude<SessionCatchUpOutcome, 'skipped'> = 'failed'
-    let hole: GatewayEvent | undefined
+    const read = await this.readCatchUpWindow(sid, generation, announce)
 
-    // Frames that park while the read is pending can reveal a hole the answer did not cover (it was
-    // already stale, or it failed). Applying them would advance the cursor over the hole for good,
-    // so the hole is asked about once more from the same cursor and otherwise escalated.
-    for (let attempt = 0; attempt < LIVE_CATCH_UP_READS; attempt += 1) {
-      const lastSeen = this.lastSeenSeq.get(sid) ?? 0
+    if (!read) {
+      // The socket went away mid catch-up; reconnect replay owns this session now.
+      if (behind) { this.dispatchCatchUp(sid, 'interrupted') }
 
-      answer = await this.fetchSessionReplay(sid, lastSeen, generation, false)
-
-      if (this.replayGeneration !== generation) {
-        // The socket went away mid catch-up; reconnect replay owns this session now.
-        if (behind) { this.dispatchCatchUp(sid, 'interrupted') }
-
-        return 'skipped'
-      }
-
-      outcome = catchUpOutcome(answer, lastSeen)
-      hole = this.heldHole(sid)
-
-      if (!hole || outcome === 'failed' || outcome === 'snapshot') {
-        break
-      }
-
-      announce(hole.seq)
+      return 'skipped'
     }
 
-    if (hole) {
-      announce(hole.seq)
+    let { outcome } = read
+
+    if (read.hole) {
+      announce(read.hole.seq)
 
       if (outcome !== 'failed') { outcome = 'snapshot' }
     }
@@ -827,8 +816,8 @@ export class JsonRpcGatewayClient {
     // Lost frames nothing replayed (a known hole the owner did not answer, or a window it evicted):
     // only a snapshot can show them. A canonical `snapshot_required` answer already raised this
     // gap in applyReplayEpochs; a legacy `truncated` one skipped the window silently.
-    if (hole || (behind && outcome === 'failed') || (outcome === 'snapshot' && answer?.snapshot_required !== true)) {
-      this.dispatchEvent({ type: 'session.replay_gap', session_id: sid, payload: { latest_seq: answer?.latest_seq } })
+    if (read.hole || (behind && outcome === 'failed') || (outcome === 'snapshot' && read.answer?.snapshot_required !== true)) {
+      this.dispatchEvent({ type: 'session.replay_gap', session_id: sid, payload: { latest_seq: read.answer?.latest_seq } })
     }
 
     if (behind) {
@@ -836,6 +825,39 @@ export class JsonRpcGatewayClient {
     }
 
     return outcome
+  }
+
+  /**
+   * Read one held session's missing window. Frames that park while the read is pending can reveal a
+   * hole the answer did not cover (it was already stale, or it failed); applying them would advance
+   * the cursor over the hole for good, so the hole is asked about once more from the same cursor and
+   * returned when it is still open. Null when the socket generation changed underneath.
+   */
+  private async readCatchUpWindow(
+    sid: string,
+    generation: number,
+    announce: (advertisedSeq?: number) => void
+  ): Promise<CatchUpRead | null> {
+    let read: CatchUpRead = { answer: null, outcome: 'failed' }
+
+    for (let attempt = 0; attempt < LIVE_CATCH_UP_READS; attempt += 1) {
+      const lastSeen = this.lastSeenSeq.get(sid) ?? 0
+      const answer = await this.fetchSessionReplay(sid, lastSeen, generation, false)
+
+      if (this.replayGeneration !== generation) {
+        return null
+      }
+
+      read = { answer, hole: this.heldHole(sid), outcome: catchUpOutcome(answer, lastSeen) }
+
+      if (!read.hole || read.outcome === 'failed' || read.outcome === 'snapshot') {
+        break
+      }
+
+      announce(read.hole.seq)
+    }
+
+    return read
   }
 
   /** The earliest parked frame for *sid* when it does not follow the applied cursor. */

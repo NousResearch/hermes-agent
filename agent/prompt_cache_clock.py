@@ -18,10 +18,13 @@ per-vendor lifetime table):
   (``prompt_cache_spec``): Hermes asked for no tier there, so only a reply's split proves one.
 - OpenAI spec: every other request with no marker on a cached route (OpenAI of any generation, DeepSeek,
   Qwen's implicit cache, GLM, Gemini, xAI, any OpenAI-compatible endpoint) is one automatic prefix
-  cache treated as 30 minutes, renewed by a read: ``deadline = max(existing, read + 30m)``. A proven
-  12h write (Responses ``ttl_12h_tokens``) is fixed at ``write + 12h``: a read only extends the
-  30-minute floor. On non-OpenAI vendors the 30 minutes is an assumption; the warmer stops for the
-  session at its first missed keep-alive.
+  cache treated as 30 minutes, renewed by a read: ``deadline = max(existing, read + 30m)``. A route
+  whose cached prefix outlives that floor declares it in config (``prompt_caching.implicit_ttl:
+  {<provider>: "72h"}``, e.g. DeepSeek's 72-hour prefix cache): the configured tier replaces the 30-minute
+  floor as the tier every automatic cache on that route is held at, and a read renews it the same
+  way (``deadline = max(existing, read + 72h)``). A proven 12h write (Responses ``ttl_12h_tokens``)
+  is fixed at ``write + 12h``: a read only extends the configured floor. On non-OpenAI vendors the
+  floor is an assumption; the warmer stops for the session at its first missed keep-alive.
 
 Two ends per window, because a documented minimum is not an expiry:
 
@@ -65,7 +68,7 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable, Optional
 
-from agent.prompt_caching import TTL_SECONDS, declared_cache_spec, route_ttl_ceiling
+from agent.prompt_caching import TTL_SECONDS, declared_cache_spec, route_implicit_ttl, route_ttl_ceiling
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +125,7 @@ class _Ctx:
     write_tiers: dict[str, int]
     write_tokens: int
     ceiling: Optional[str]
+    implicit_ttl: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -233,11 +237,13 @@ def _rule_anthropic_spec(ctx: _Ctx) -> _Verdict:
 
 def _rule_openai_spec(ctx: _Ctx) -> _Verdict:
     """One automatic prefix cache, 30 minutes renewed by a read (OpenAI's documented GPT-5.6 minimum,
-    https://developers.openai.com/api/docs/guides/prompt-caching , applied to every OpenAI-spec route).
+    https://developers.openai.com/api/docs/guides/prompt-caching , applied to every OpenAI-spec route),
+    or the route's configured ``implicit_ttl`` when it declares the cache lives longer (DeepSeek: 72h).
     An assumption on non-OpenAI vendors: the first keep-alive that misses stops warming for the session."""
     if proven := _written_tiers(ctx.write_tiers):
         return _Verdict(proven, PROVEN, "openai_write_tier")
-    return _Verdict((_OPENAI_READ_FLOOR,), DECLARED, "openai_spec_30m")
+    tier = ctx.implicit_ttl or _OPENAI_READ_FLOOR
+    return _Verdict((tier,), DECLARED, f"openai_spec_{tier}")
 
 
 _RULES: dict[str, Callable[[_Ctx], _Verdict]] = {
@@ -246,38 +252,48 @@ _RULES: dict[str, Callable[[_Ctx], _Verdict]] = {
 }
 
 
-def _refresh_restart(deadline: float, tier: str, at: float) -> float:
+def _refresh_restart(deadline: float, tier: str, at: float, ctx: _Ctx) -> float:
     return at + TTL_SECONDS[tier]
 
 
-def _refresh_openai(deadline: float, tier: str, at: float) -> float:
-    return max(deadline, at + TTL_SECONDS[_OPENAI_READ_FLOOR])
+def _refresh_openai(deadline: float, tier: str, at: float, ctx: _Ctx) -> float:
+    return max(deadline, at + TTL_SECONDS[ctx.implicit_ttl or _OPENAI_READ_FLOOR])
 
 
 # How a read moves a covered tier's deadline; route classes absent here never hold coverage.
-_REFRESH: dict[str, Callable[[float, str, float], float]] = {
+_REFRESH: dict[str, Callable[[float, str, float, _Ctx], float]] = {
     "anthropic_spec": _refresh_restart, "openai_spec": _refresh_openai,
 }
 
 
 def _fold_coverage(previous: Optional[CacheEvent], verdict: _Verdict, route_class: str, at: float,
-                   read: int, write: int) -> tuple[dict[str, float], bool]:
-    """``(coverage after this response, whether any earlier coverage carried over)``. A read refreshes
-    every still-live tier by the route's rule; a write (or a read with nothing carried) adds the
-    tiers it guarantees. A tier present twice keeps the EARLIER deadline."""
+                   read: int, write: int, ctx: _Ctx) -> tuple[dict[str, float], bool, bool]:
+    """``(coverage after this response, whether any earlier coverage carried over, whether a carried
+    tier was relabelled to the route's configured implicit_ttl)``. A read refreshes every still-live
+    tier by the route's rule; a write (or a read with nothing carried) adds the tiers it guarantees.
+    A tier present twice keeps the EARLIER deadline."""
     refresh = _REFRESH.get(route_class)
     if refresh is None:
-        return {}, False
+        return {}, False, False
     coverage: dict[str, float] = {}
+    relabelled = False
     if read > 0 and previous is not None:
-        coverage = {tier: refresh(deadline, tier, at) for tier, deadline in previous.coverage.items()
-                    if tier in TTL_SECONDS and deadline > at}
+        for tier, deadline in previous.coverage.items():
+            if tier not in TTL_SECONDS or deadline <= at:
+                continue
+            # A route that declares a longer implicit lifetime than the floor its carried entry was
+            # labelled with (DeepSeek: 30m -> 72h) carries that entry at the configured tier from now.
+            label = ctx.implicit_ttl if (route_class == "openai_spec" and ctx.implicit_ttl
+                                         and tier == _OPENAI_READ_FLOOR) else tier
+            relabelled = relabelled or label != tier
+            deadline = refresh(deadline, label, at, ctx)
+            coverage[label] = min(coverage.get(label, deadline), deadline)
     carried = bool(coverage)
     if write > 0 or not carried:
         for tier in verdict.tiers:
             deadline = at + TTL_SECONDS[tier]
             coverage[tier] = min(coverage.get(tier, deadline), deadline)
-    return coverage, carried
+    return coverage, carried, relabelled
 
 
 def _ends(coverage: dict[str, float]) -> tuple[Optional[float], Optional[float]]:
@@ -321,13 +337,15 @@ def _managed_unload_end(base_url: str, idle_from: float) -> Optional[float]:
     return idle_from + LlamaServerSupervisor.IDLE_UNLOAD_S + 2 * _SWEEP_EVERY_S
 
 
-def _confidence(verdict: _Verdict, previous: Optional[CacheEvent], carried: bool, write: int) -> tuple[str, str]:
-    """A pure read keeps the carried proof (the entry it hit was written at that tier); a write on
+def _confidence(verdict: _Verdict, previous: Optional[CacheEvent], carried: bool, write: int,
+                relabelled: bool = False) -> tuple[str, str]:
+    """A pure read keeps the carried proof (the entry it hit was written at that tier); a carried tier
+    relabelled to the route's configured implicit_ttl takes the current verdict's reason. A write on
     top of carried coverage is only as sure as the weaker of the two."""
     if not carried or previous is None:
         return verdict.confidence, verdict.reason
     if write == 0:
-        return previous.confidence, previous.reason
+        return previous.confidence, verdict.reason if relabelled else previous.reason
     return min(verdict.confidence, previous.confidence, key=_CONFIDENCE_RANK.__getitem__), verdict.reason
 
 
@@ -545,7 +563,7 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
     ctx = _Ctx(
         route_class=route_class, requested_ttl=attempt.get("marker_ttl") or openai_ttl, retention=retention,
         write_tiers=dict(getattr(usage, "cache_write_by_ttl", ()) or ()), write_tokens=write,
-        ceiling=route_ttl_ceiling(provider, base_url),
+        ceiling=route_ttl_ceiling(provider, base_url), implicit_ttl=route_implicit_ttl(provider, base_url),
     )
     verdict = _RULES[ctx.route_class](ctx)
     destination = _route_key(provider, base_url, model)
@@ -553,13 +571,13 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
         previous = None
     at = float(attempt.get("sent_at") or time.time())
     _learn(previous, provider, base_url, model, attempt, read, write, at, upstream=upstream, session_id=session_id)
-    coverage, carried = _fold_coverage(previous, verdict, ctx.route_class, at, read, write)
+    coverage, carried, relabelled = _fold_coverage(previous, verdict, ctx.route_class, at, read, write, ctx)
     guaranteed = _ends(coverage)[0]
     estimated = _estimated_end(coverage, provider=provider, base_url=base_url, retention=ctx.retention, at=at,
                                previous=previous, carried=carried, idle_from=time.time())
     if guaranteed is not None and estimated is not None:
         guaranteed = min(guaranteed, estimated)  # never warm past the moment the entry is certainly gone
-    confidence, reason = _confidence(verdict, previous, carried, write)
+    confidence, reason = _confidence(verdict, previous, carried, write, relabelled)
     event = CacheEvent(
         route=route, destination=destination, route_class=ctx.route_class,
         requested_ttl=ctx.requested_ttl, sent_at=at, read_tokens=read, write_tokens=write,
@@ -609,7 +627,7 @@ def _payload_tier(api_kwargs: Any, write_tokens: int, *, provider: str, base_url
 def _declared_tier(route_class: str, requested_ttl: Optional[str], write_tokens: int, provider: str,
                    base_url: str) -> Optional[str]:
     verdict = _RULES[route_class](_Ctx(route_class, requested_ttl, None, {}, write_tokens,
-                                       route_ttl_ceiling(provider, base_url)))
+                                       route_ttl_ceiling(provider, base_url), route_implicit_ttl(provider, base_url)))
     return verdict.tiers[-1] if verdict.confidence == DECLARED and verdict.tiers else None
 
 
@@ -661,7 +679,8 @@ def _fallback_event(agent: Any, last_assistant_at: float, generation: Optional[i
                                     base_url=base_url, auto=getattr(agent, "_cache_ttl_auto", False)) if caching else None
     route_class = classify_route(provider=provider, base_url=base_url, api_mode=str(getattr(agent, "api_mode", "") or ""),
                                  model=model, has_markers=caching, retention=None)
-    verdict = _RULES[route_class](_Ctx(route_class, requested, None, {}, 0, route_ttl_ceiling(provider, base_url)))
+    verdict = _RULES[route_class](_Ctx(route_class, requested, None, {}, 0, route_ttl_ceiling(provider, base_url),
+                                       route_implicit_ttl(provider, base_url)))
     seconds = max((TTL_SECONDS[t] for t in verdict.tiers), default=0)
     route = _display_route(agent)
     return CacheEvent(

@@ -231,7 +231,7 @@ def effective_cache_ttl(ttl: str | None, *, model: str = "", provider: str = "",
 
 
 # Seconds per tier name: Anthropic markers (5m/1h), OpenAI GPT-5.6+ ``prompt_cache_options.ttl`` (30m/12h).
-TTL_SECONDS = {"5m": 300, "30m": 1800, "1h": 3600, "12h": 43200}
+TTL_SECONDS = {"5m": 300, "30m": 1800, "1h": 3600, "12h": 43200, "72h": 259200}
 _CEILING_TIERS = ("5m", "1h")
 #: The prompt-cache clock's specs a provider profile may declare (``prompt_cache_spec``).
 _CACHE_SPECS = ("anthropic_spec", "openai_spec")
@@ -328,6 +328,28 @@ def declared_cache_spec(provider: str, base_url: str = "") -> str | None:
         spec = getattr(get_provider_profile(name), "prompt_cache_spec", None)
         if spec in _CACHE_SPECS:
             return spec
+    return None
+
+
+def route_implicit_ttl(provider: str, base_url: str = "") -> str | None:
+    """How long an automatic (marker-less) prefix cache on this route keeps entries, when the route
+    declares it beyond the OpenAI-spec 30-minute floor.
+
+    Data, not code: config ``prompt_caching.implicit_ttl: {<provider>: <TTL_SECONDS name>}`` (e.g.
+    ``{deepseek: 72h}``). ``None`` when unconfigured: the prompt-cache clock keeps its 30-minute
+    assumption.
+    """
+    from hermes_cli.config import load_config_readonly
+
+    section = load_config_readonly().get("prompt_caching")
+    # Runs on every send: a malformed (non-mapping) section or override table counts as absent.
+    overrides = section.get("implicit_ttl") if isinstance(section, dict) else None
+    if not isinstance(overrides, dict):
+        return None
+    for name in _route_names(provider, base_url):
+        value = overrides.get(name)
+        if isinstance(value, str) and value in TTL_SECONDS:
+            return value
     return None
 
 

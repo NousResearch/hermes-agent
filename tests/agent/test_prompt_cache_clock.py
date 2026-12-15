@@ -118,6 +118,51 @@ def test_openai_spec_routes_hold_30_minutes_renewed_by_a_read(monkeypatch):
         assert cache_window(agent).guaranteed_until == 3_800.0
 
 
+def test_configured_implicit_ttl_holds_a_route_at_its_real_cache_lifetime(tmp_path, monkeypatch):
+    """DeepSeek's automatic prefix cache lives 72 hours: ``prompt_caching.implicit_ttl: {deepseek: 72h}``
+    replaces the 30-minute floor for that route only — a read renews the 72 hours — while other
+    OpenAI-spec routes keep the unconfigured 30-minute assumption."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 72h\n",
+                                          encoding="utf-8")
+    usage = {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}}
+    request = {"messages": [{"role": "user", "content": "hi"}]}
+    agent = _agent("deepseek", "https://api.deepseek.com/v1", "deepseek-chat")
+    agent._use_prompt_caching = False
+    _turn(agent, request, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    window = cache_window(agent)
+    assert (window.tier, window.confidence, window.guaranteed_until, window.estimated_until) == (
+        "72h", "declared", 1_000.0 + 259_200, 1_000.0 + 259_200)
+    assert window.reason == "openai_spec_72h"
+    assert not cache_certainly_cold(window, now=1_000.0 + 71 * 3600)
+    _turn(agent, request, usage, sent_at=2_000.0, monkeypatch=monkeypatch)  # a read renews the 72h too
+    assert cache_window(agent).guaranteed_until == 2_000.0 + 259_200
+
+    other = _agent("openai-api", "https://api.openai.com/v1", "gpt-4.1-mini")
+    other._use_prompt_caching = False
+    _turn(other, request, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(other) == ("30m", "declared", 2_800.0, 2_800.0)  # control: unconfigured route unchanged
+
+
+def test_a_carried_30m_entry_is_relabelled_to_the_configured_implicit_ttl(tmp_path, monkeypatch):
+    """A session whose stored clock was written before the config existed (tier 30m) carries its
+    entry at the configured tier on the next read, with the 72-hour deadline."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    usage = {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}}
+    request = {"messages": [{"role": "user", "content": "hi"}]}
+    agent = _agent("deepseek", "https://api.deepseek.com/v1", "deepseek-chat")
+    agent._use_prompt_caching = False
+    _turn(agent, request, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(agent)[0] == "30m"  # recorded before the config was set
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 72h\n",
+                                          encoding="utf-8")
+    _turn(agent, request, usage, sent_at=1_060.0, monkeypatch=monkeypatch)  # a read inside the old window
+    window = cache_window(agent)
+    assert window is not None
+    assert (window.tier, window.guaranteed_until) == ("72h", 1_060.0 + 259_200)
+    assert (window.confidence, window.reason) == ("declared", "openai_spec_72h")
+
+
 def test_the_cache_moves_with_the_full_route_and_dies_at_compaction(monkeypatch):
     agent = _agent("custom", "http://10.0.0.5:8000/v1", "anthropic/claude-sonnet-4.6")
     usage = {"prompt_tokens": 5000, "completion_tokens": 3,

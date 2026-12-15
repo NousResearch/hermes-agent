@@ -1163,12 +1163,14 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
         # A caller rebuilding the agent per turn (gateway api_server) hands back the session's initialized
         # manager: providers keep prefetch/retain state across turns, no initialize_all (#120116).
         agent._memory_manager = memory_manager
+        _bind_meeting_store(agent)
     elif not skip_memory:
         try:
             _mem_provider_name = mem_config.get("provider", "") if mem_config else ""
             if not is_core_memory_provider(_mem_provider_name):
                 from agent.memory_manager import MemoryManager as _MemoryManager
                 agent._memory_manager = _MemoryManager()
+                _bind_meeting_store(agent)
                 _mp = resolve_memory_provider(_mem_provider_name, say=agent._emit_startup_warning, agent=agent)
                 if _mp is not None:
                     agent._memory_manager.add_provider(_mp)
@@ -1184,6 +1186,13 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
 
     from agent.memory_manager_tools import inject_memory_provider_tools
     inject_memory_provider_tools(agent)
+
+
+def _bind_meeting_store(agent) -> None:
+    """Hand the manager the store its meeting tag lives in (WORK-043), before ``initialize_all``."""
+    bind = getattr(agent._memory_manager, "bind_session_store", None)
+    if callable(bind):  # a caller-supplied manager may predate the hook
+        bind(getattr(agent, "persistence", None) or getattr(agent, "_session_db", None))
 
 
 def _apply_agent_section(agent, _agent_cfg):

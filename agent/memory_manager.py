@@ -7,6 +7,7 @@ registered at a time (tool-schema bloat, conflicting backends).
 from __future__ import annotations
 
 import contextvars
+import importlib
 import inspect
 import json
 import logging
@@ -57,6 +58,32 @@ _PROBE_INTERVAL_S = 60.0
 # Hard cap on calls in flight per (home, provider), orphans included: failed probes pin one more thread
 # each, so admission (probes too) stops here and a backend that stays wedged pins a bounded number.
 _MAX_INFLIGHT_CALLS = 16
+
+
+def meeting_memory_blocked(store: Any, session_id: Optional[str]) -> bool:
+    """Whether automatic memory must leave ``session_id`` alone because its content is meeting-derived
+    (WORK-043: permission to record a meeting is not consent to recall it in unrelated chats).
+
+    ``agent.meeting_recall.is_meeting(store, session_id)`` owns the tag. Without a store, a session id or
+    that module, nothing is tagged and ordinary sessions keep every hook. A failing lookup blocks: a
+    skipped sync costs one turn's recall, a leaked meeting turn cannot be taken back."""
+    if store is None or not session_id:
+        return False
+    try:
+        meeting_recall = importlib.import_module("agent.meeting_recall")
+    except ModuleNotFoundError as exc:
+        if exc.name in ("agent.meeting_recall", "agent"):
+            return False
+        logger.warning("Meeting recall marker unavailable (%s); automatic memory paused for session", exc)
+        return True
+    except Exception as exc:
+        logger.warning("Meeting recall marker unavailable (%s); automatic memory paused for session", exc)
+        return True
+    try:
+        return bool(meeting_recall.is_meeting(store, session_id))
+    except Exception as exc:
+        logger.warning("Meeting recall lookup failed (%s); automatic memory paused for session", exc)
+        return True
 
 
 # -- Signature introspection (providers are duck-typed; call shapes vary) -----
@@ -269,6 +296,22 @@ class MemoryManager:
         self._agent_context = "primary"
         self._cron_retention = CronRunRetention()  # a quiet cron run hands nothing over (memory_cron_retention)
         self._tool_call_keywords_cache: dict[int, Optional[frozenset[str]]] = {}
+        # WORK-043: the session store the meeting tag lives in (``bind_session_store``) and the session the
+        # providers are currently bound to (``initialize_all`` / ``on_session_switch``). Per manager, never global.
+        self._session_store: Any = None
+        self._session_id = ""
+
+    def bind_session_store(self, store: Any) -> None:
+        """Name the store ``agent.meeting_recall.is_meeting`` reads; until bound, no session is a meeting."""
+        self._session_store = store
+
+    def _meeting_blocked(self, session_id: Optional[str] = None) -> bool:
+        """Automatic hooks skip a meeting-tagged session: no sync, prefetch, turn ticks, extraction,
+        checkpoint export, memory-write mirror or delegation note reaches a provider for it."""
+        blocked = meeting_memory_blocked(self._session_store, session_id or self._session_id)
+        if blocked:
+            logger.debug("Automatic memory skipped for meeting session %s", session_id or self._session_id)
+        return blocked
 
     def _each_provider(self, label: str, call: Callable[[MemoryProvider], Any], *, level: int = logging.DEBUG,
                        providers: Optional[list[MemoryProvider]] = None, exc_info: bool = False) -> list[Any]:
@@ -388,7 +431,7 @@ class MemoryManager:
 
     def prefetch_all(self, query: str, *, session_id: str = "") -> str:
         """Merge non-empty prefetch context from all providers (failures are non-fatal)."""
-        if self._fork_turn_hooks_suppressed():
+        if self._fork_turn_hooks_suppressed() or self._meeting_blocked(session_id):
             return ""
         clean_query = self._strip_skill_scaffolding(query)
         if not clean_query or not self._owner_allows("prefetch"):
@@ -468,6 +511,8 @@ class MemoryManager:
         """Queue background prefetch on all providers for the next turn (see ``sync_all``)."""
         if self._fork_turn_hooks_suppressed() or not self._cron_retention.admits_followups():
             return
+        if self._meeting_blocked(session_id):
+            return
         providers = list(self._providers)
         clean_query = self._strip_skill_scaffolding(query) if providers else None
         if not clean_query or not self._owner_allows("queue_prefetch"):
@@ -499,6 +544,8 @@ class MemoryManager:
         verbatim in a provider's store (#115104).
         """
         if self._fork_turn_hooks_suppressed() or not self._cron_retention.admit_turn(assistant_content):
+            return
+        if self._meeting_blocked(session_id):
             return
         providers = list(self._providers)
         clean_user_content = self._strip_skill_scaffolding(user_content) if providers else None
@@ -660,7 +707,8 @@ class MemoryManager:
         return result
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
-        if self._fork_turn_hooks_suppressed() or not self._owner_allows("on_turn_start"):
+        if (self._fork_turn_hooks_suppressed() or not self._owner_allows("on_turn_start")
+                or self._meeting_blocked()):
             return
         # previous_message is earlier user text, so it is scrubbed with the message (one learned-token set). The rest
         # are identity/runtime values, raw as in sync_all: masking a phone-number author_id merges two senders.
@@ -678,9 +726,10 @@ class MemoryManager:
 
         self._each_provider("on_turn_start failed", _tick)
 
-    def on_session_end(self, messages: list[dict[str, Any]]) -> None:
+    def on_session_end(self, messages: list[dict[str, Any]], *, session_id: str = "") -> None:
+        """End-of-session extraction for ``session_id`` (default: the session the providers are bound to)."""
         if (self._fork_turn_hooks_suppressed() or not self._cron_retention.admits_session_end(messages)
-                or not self._owner_allows("on_session_end")):
+                or not self._owner_allows("on_session_end") or self._meeting_blocked(session_id)):
             return
         redacted = _redact_messages_for_egress(messages or []) or []
         self._each_provider("on_session_end failed", lambda p: p.on_session_end(redacted), level=logging.WARNING,
@@ -706,10 +755,11 @@ class MemoryManager:
         if not self._providers or not self._owner_allows("session_boundary"):
             return
         snapshot = list(messages or [])
+        ending_session_id = self._session_id  # the switch below rebinds it; extraction judges the old one
 
         def _run() -> None:  # both hooks already guard per-provider
             try:
-                self.on_session_end(snapshot)
+                self.on_session_end(snapshot, session_id=ending_session_id)
             except Exception as e:  # pragma: no cover
                 logger.warning("Session-boundary extraction failed: %s", e)
             try:
@@ -724,7 +774,10 @@ class MemoryManager:
         """Notify providers that ``AIAgent.session_id`` rotated without teardown
         (``/resume``, ``/branch``, ``/reset``, ``/new``, compression). ``rewound=True``
         (``/undo``): same id, truncated transcript."""
-        if not new_session_id or not self._owner_allows("on_session_switch"):
+        if not new_session_id:
+            return
+        self._session_id = new_session_id
+        if not self._owner_allows("on_session_switch"):
             return
         if rewound:  # forward only when set so it never pollutes providers' **kwargs
             kwargs["rewound"] = True
@@ -760,6 +813,10 @@ class MemoryManager:
         if not self._owner_allows("on_pre_compress"):
             if require_checkpoint:  # the caller keeps the uncompressed transcript
                 raise RuntimeError("Memory pre-compress checkpoint refused; see `hermes logs errors`")
+            return ""
+        if self._meeting_blocked():
+            # Nothing of a meeting session may be exported, so there is nothing to checkpoint: compression
+            # proceeds without the provider instead of stalling on a checkpoint it must not take.
             return ""
         parts = []
         checkpoint_succeeded = False
@@ -805,7 +862,7 @@ class MemoryManager:
     def on_memory_write(self, action: str, target: str, content: str,
                         metadata: Optional[dict[str, Any]] = None) -> None:
         """Notify external providers when the built-in memory tool writes (skips builtin, the source)."""
-        if not self._owner_allows("on_memory_write"):
+        if not self._owner_allows("on_memory_write") or self._meeting_blocked():
             return
         content, metadata = _redact_for_provider(content, dict(metadata or {}))
 
@@ -888,7 +945,8 @@ class MemoryManager:
                 logger.debug("notify_memory_tool_write failed for op %s: %s", action, e)
 
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
-        if self._fork_turn_hooks_suppressed() or not self._owner_allows("on_delegation"):
+        if (self._fork_turn_hooks_suppressed() or not self._owner_allows("on_delegation")
+                or self._meeting_blocked()):
             return
         task, result = _redact_for_provider(task, result)
         self._each_provider(
@@ -983,6 +1041,7 @@ class MemoryManager:
             from hermes_constants import get_hermes_home
             kwargs["hermes_home"] = str(get_hermes_home())
         self._bound_scope = bound_scope(kwargs["hermes_home"], kwargs.get("agent_identity"))
+        self._session_id = session_id or ""
         _context = kwargs.get("agent_context")
         self._agent_context = _context if isinstance(_context, str) and _context.strip() else "primary"
         self._cron_retention = CronRunRetention(self._agent_context)

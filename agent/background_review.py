@@ -1461,6 +1461,15 @@ def _run_review_in_thread(
         _set_thread_approval_callback(None)
 
 
+def review_blocked_for_meeting(agent: Any, session_id: Optional[str] = None) -> bool:
+    """An automatic review of a meeting-tagged session (WORK-043) writes neither memories nor skills:
+    both would carry meeting content into unrelated future chats. ``session_id`` defaults to the agent's."""
+    from agent.memory_manager import meeting_memory_blocked
+
+    store = getattr(agent, "persistence", None) or getattr(agent, "_session_db", None)
+    return meeting_memory_blocked(store, session_id or getattr(agent, "session_id", None))
+
+
 # (review_memory, review_skills) -> prompt attribute name; skills-only is also the default.
 _PROMPT_NAME_BY_SCOPE = {
     (True, True): "_COMBINED_REVIEW_PROMPT", (True, False): "_MEMORY_REVIEW_PROMPT",
@@ -1491,7 +1500,14 @@ def spawn_background_review_thread(
             f"focus — prioritize it over the general instructions above:\n{focus}"
         )
 
+    # Captured now: a queued review may run after the agent rotated to another session.
+    session_id = getattr(agent, "session_id", None)
+
     def _target() -> None:  # resolves _run_review_in_thread at call time (tests patch it)
+        # Re-checked at run time: the meeting tag may have landed while the review waited.
+        if not explicit and review_blocked_for_meeting(agent, session_id):
+            finish_background_review_run(agent, review_run)
+            return
         _run_review_in_thread(
             agent, messages_snapshot, prompt, task_cfg=task_cfg, review_run=review_run,
             review_memory=review_memory, explicit=explicit)

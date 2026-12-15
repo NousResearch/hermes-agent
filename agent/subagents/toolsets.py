@@ -10,6 +10,7 @@ from tools.toolsets import (
     RETIRED_CORE_BUNDLES, TOOLSETS, _select_tool_names, get_all_toolsets, get_toolset, resolve_toolset, validate_toolset,
 )
 from agent.subagents.config import _get_inherit_mcp_toolsets
+from agent.tool_executor import _tool_search_scoped_names
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -155,8 +156,10 @@ def explicit_toolsets_error(parent_agent, requested: list[str], effective_role: 
     frozen = getattr(parent_agent, "valid_tool_names", None)
     if not isinstance(frozen, (set, frozenset, list, tuple)):
         return None
-    # Judge the request's own toolsets: MCP toolsets appended by inherit_mcp_toolsets are not what was asked for.
-    if _select_tool_names(list(requested), disabled, quiet_mode=True) & set(frozen):
+    # The parent holds its frozen tools[] plus what Tool Search defers behind the tool_call bridge. Judge the
+    # request's own toolsets: MCP toolsets appended by inherit_mcp_toolsets are not what was asked for.
+    held = set(frozen) | _tool_search_scoped_names(parent_agent)
+    if _select_tool_names(list(requested), disabled, quiet_mode=True) & held:
         return None
-    return (f"Toolsets {', '.join(requested)} give a subagent no tool in this session (it disables or lacks every "
-            "tool in them). Nothing was started.")
+    return (f"The requested toolsets ({', '.join(requested)}) give a subagent no tool in this session: it disables "
+            "or lacks every tool in them. Nothing was started.")

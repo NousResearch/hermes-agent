@@ -1,7 +1,7 @@
 name: gemini-live-inline
 title: "Gemini 4 Live (Inline)"
 repo: https://github.com/nicochase/hermes-gemini-live-inline
-sha: ff579e45e84fc8b9d615071f05e27086ff1c7e83
+sha: 42e215e47abb5f6980e9637f4c8d5666a53839a7
 description: >-
   Inline Gemini 4 Live (v1beta) voice and vision directly inside the Hermes composer, with no
   sidebar tab or separate call page. Adds a compact trigger beside Talk to Hermes and a live
@@ -24,11 +24,11 @@ description: >-
   local screencapture, sips, and CoreGraphics window listing (swift scripts/list_sources.swift)
   with Screen Recording permission; non-macOS hosts fall back to browser getDisplayMedia. When
   log_all_turns is on, non-delegated spoken turns are appended to the active profile's state.db.
-  On macOS, when screen_overlay is enabled, starting a call compiles and runs scripts/screen_overlay.swift locally as a non-daemon floating call pill and click-through annotation overlay (no Accessibility permission required) that exits when the call ends. An optional, off-by-default Desktop Control (Skydive) mode (desktop_control) lets Gemini click, type, scroll, and open apps via macOS CGEvent inside the same helper when enabled and granted macOS Accessibility permission, with mouse-override pause, double-Escape stop, and high-impact action confirmations. No telemetry, no background daemons, and no self-updater.
+  On macOS, when screen_overlay is enabled, starting a call compiles and runs scripts/screen_overlay.swift locally as a non-daemon floating call pill and click-through annotation overlay (no Accessibility permission required) that exits when the call ends. An optional, off-by-default Desktop Control (Skydive) mode (desktop_control) lets Gemini click, type, scroll, and open apps via macOS CGEvent inside the same helper when enabled and granted macOS Accessibility permission, with double-Escape stop, optional mouse-override pause (pause_on_mouse_move, off by default for tandem use), and high-impact action confirmations. No telemetry, no background daemons, and no self-updater.
 maintainer: nicochase
 tier: community
 category: voice
-version: "0.2.0"
+version: "0.2.1"
 requires_hermes: ">=0.22.5"
 docs_url: https://github.com/nicochase/hermes-gemini-live-inline#readme
 platforms: []

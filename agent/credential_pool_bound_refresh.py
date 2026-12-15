@@ -40,7 +40,16 @@ def _store_state(pool: Any, entry: PooledCredential) -> str:
     if entry.id not in pool._persisted_token_pairs:  # an in-memory pool that never read this row
         return "same"
     from hermes_cli.auth import _credential_token_pair, read_credential_pool
-    row = next((r for r in read_credential_pool(pool.provider) if isinstance(r, dict) and r.get("id") == entry.id), None)
+    if entry.id in getattr(pool, "_borrowed_root_ids", ()):
+        from hermes_cli.auth_oauth_grants import identify_borrowed_pool_rows, read_credential_pool_slice
+
+        rows, borrowed = read_credential_pool_slice(pool.provider)
+        if not borrowed:
+            return "removed"  # a new profile pool shadows the cached root selection
+        rows = identify_borrowed_pool_rows(pool.provider, rows)
+    else:
+        rows = read_credential_pool(pool.provider)
+    row = next((r for r in rows if isinstance(r, dict) and r.get("id") == entry.id), None)
     if row is None:
         return "removed"
     moved = (_credential_token_pair(row) != pool._persisted_token_pairs.get(entry.id)

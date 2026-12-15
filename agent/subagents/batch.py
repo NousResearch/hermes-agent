@@ -116,6 +116,8 @@ def _report_child_done(parent_agent, spinner_ref, entry, tag, task_labels, n_tas
     _err_line = (
         describe_subagent_failure(entry.get("failure_reason"), entry.get("error"), max_chars=120)
         if status in SUBAGENT_FAILURE_STATUSES else "")
+    if entry.get("not_started") and isinstance(entry.get("error"), str):  # never ran: say why (waves.py)
+        _err_line = entry["error"][:160]
     if schema_invalid:
         _err_line = "output_schema not satisfied — raw text returned (schema_valid=false)"
     if _err_line:

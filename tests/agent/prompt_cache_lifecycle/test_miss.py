@@ -171,6 +171,30 @@ def test_reads_without_write_counters_keep_counting_each_cold_reply_and_show_wri
     assert "3 of them did not report writes" in line, line
 
 
+def test_after_compaction_a_fully_cached_shorter_prompt_is_a_hit_and_repeated_cold_reads_stay_misses():
+    """Reads reported, writes not: compaction shrinks a 40,000-token prompt to 8,000. A reply reading all
+    8,000 is a hit; repeated cold reads stay misses. Only a reported prompt total proves the shrink: an
+    Anthropic-shape reply without its write counter (input excludes writes) or no total at all proves nothing."""
+    def run(reads, usage):
+        agent = _agent()
+        for turn, cached in enumerate(reads):
+            agent.context_compressor.compression_count = int(turn > 0)
+            observe_request(agent, _request(turns=turn + 1))
+            observe_response(agent, normalize_usage(usage(40_000 if turn == 0 else 8_000, cached), **route))
+        state = miss_payload(agent) or {}
+        return state["observed"], state["expected"], state["surprises"]
+
+    route = {"provider": "openrouter"}
+    chat = lambda total, cached: {"prompt_tokens": total, "prompt_tokens_details": {"cached_tokens": cached}}
+    assert run((40_000, 8_000, 8_000, 8_000), chat) == ("hit", 0, 0)
+    assert run((40_000, 0, 0, 0), chat) == ("miss", 1, 2)
+    no_total = lambda total, cached: {"prompt_tokens_details": {"cached_tokens": cached}}
+    assert run((40_000, 8_000, 8_000, 8_000), no_total)[0] == "miss"  # absent total is not a zero-size prompt
+    route = {"provider": "anthropic", "api_mode": "anthropic_messages"}
+    no_write = lambda total, cached: {"input_tokens": total - cached, "cache_read_input_tokens": cached}
+    assert run((40_000, 8_000, 8_000, 8_000), no_write)[0] == "miss"  # writes may hide outside input_tokens
+
+
 def test_a_background_review_fork_never_moves_its_chats_baseline_or_in_flight_request():
     """The review fork shares the chat's session id; its own requests and replies stay out of the chat's
     ledger, so a reply is always judged against the request that produced it."""

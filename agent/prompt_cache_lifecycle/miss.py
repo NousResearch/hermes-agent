@@ -8,7 +8,8 @@ back (:func:`observe_response`) the upstream that served it is noted, the cache 
 the previous answered request and the result is folded into a :class:`MissLedger` on the agent:
 
 - ``observed``: what the provider reported for the latest reply. ``hit``, ``miss`` (it read less than
-  half of what the previous request had cached), ``first`` (nothing to compare with yet) or
+  half of what the previous request had cached, or of its own prompt when the provider proved that prompt
+  is smaller, e.g. after compaction), ``first`` (nothing to compare with yet) or
   ``unreported`` (the reply named no cache counter at all, so a hit cannot be told from a miss; an
   explicit zero is a reported cold read).
 - For a miss, the cause and how sure Hermes is, in this order: ``expected`` when Hermes rewrote the
@@ -289,17 +290,22 @@ _CONFIDENCE = {"expected": "expected", "expired": "possible", UNEXPLAINED: "unkn
 
 
 def classify(ledger: MissLedger, current: RequestFacts, *, read: int, write: Optional[int], prompt: int,
-             reported: bool = True) -> Optional[MissReport]:
+             reported: bool = True, prompt_reported: bool = False) -> Optional[MissReport]:
     """Fold one answered request into ``ledger`` (pure: no agent, no clock); the new miss, if any.
     ``reported`` is False when the reply named no cache READ counter (a zero read then means nothing, even
-    beside a write); ``write`` is None when it named no write counter (unknown, never a reported zero)."""
+    beside a write); ``write`` is None when it named no write counter (unknown, never a reported zero).
+    ``prompt_reported`` is True only when ``prompt`` is the provider's whole prompt size (never an absent
+    total read as zero): a request cannot read more than its own prompt, so a shrunken one is judged on it."""
     previous, cached = ledger.answered, ledger.answered_cached
     ledger.in_flight, ledger.requests, ledger.scope = None, ledger.requests + 1, current.scope
     if not reported:
         ledger.observed = "unreported"
         return None  # the baseline stays the last reply that reported its cache
+    if prompt_reported and prompt > 0:
+        cached = min(cached, prompt)
     # What the next request can read: with no write counter only the read is known, so an earlier, larger
-    # baseline stands (a cold reply after a warm one must not reset it, or the next cold one reads "first").
+    # baseline stands (a cold reply after a warm one must not reset it, or the next cold one reads "first"),
+    # bounded by this request's own prompt when the provider proved its size.
     ledger.answered, ledger.answered_cached = current, read + write if write is not None else max(read, cached)
     if previous is None or cached <= 0:
         ledger.observed = "first"
@@ -350,7 +356,7 @@ def observe_response(agent: Any, usage: Any, *, upstream: Optional[str] = None) 
         if not getattr(usage, "cache_write_reported", bool(write)):
             write = None
         report = classify(ledger, replace(current, upstream=upstream), read=read, write=write, prompt=prompt,
-                          reported=reported)
+                          reported=reported, prompt_reported=bool(getattr(usage, "prompt_reported", False)))
         if report is not None and current.scope == "child":
             _fold_child(agent, report)
     except Exception:

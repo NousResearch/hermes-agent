@@ -181,6 +181,72 @@ def test_new_login_does_not_inherit_previous_accounts_throttle(monkeypatch, tmp_
         worker.join(10)
     assert _row_usage()["windows"][0]["used_percent"] == 23
 
+
+def test_legacy_openrouter_key_follows_runtime_across_swaps_and_origin_changes(monkeypatch, tmp_path):
+    from agent import credential_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile"))
+    for name in ("OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "CUSTOM_BASE_URL", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    keys = {letter: "sk-or-v1-synthetic-" + letter for letter in "ABC"}
+    keys["X"] = "sk-proj-synthetic-X"
+    for letter, origin, dedicated, expected in (
+        ("A", "", "", "A"), ("B", "", "", "B"), ("A", "", "", "A"),
+        ("A", "https://other.invalid", "", ""), ("A", "http://openrouter.ai", "", ""),
+        ("A", "https://openrouter.ai:8443", "", ""), ("X", "", "", ""),
+        ("B", "https://openrouter.ai:443/v1", "", "B"),
+        ("A", "", "C", "C"), ("B", "", "", "B"),
+    ):
+        monkeypatch.setenv("OPENAI_API_KEY", keys[letter])
+        monkeypatch.setenv("OPENAI_BASE_URL", origin)
+        monkeypatch.setenv("OPENROUTER_API_KEY", keys.get(dedicated, ""))
+        store = tmp_path / "profile" / "auth.json"
+        before = store.read_bytes() if store.exists() else None
+        with monkeypatch.context() as m:
+            m.setattr(credential_pool, "load_pool", lambda *_: pytest.fail("identity must not load a pool"))
+            login = cache._login_id("openrouter")
+            snapshot = cache.cached_account_usage("openrouter")
+        assert (store.read_bytes() if store.exists() else None) == before
+        token = resolve_runtime_provider(requested="openrouter")["api_key"]
+        assert (token or "") == keys.get(expected, "")
+        if not expected:
+            assert snapshot is None
+            continue
+        assert login == cache._token_identity("openrouter", token)
+        if snapshot:
+            assert snapshot.identity == login
+        cache.remember_account_usage("openrouter", dataclasses.replace(_good(92), identity=login))
+        saved = cache.cached_account_usage("openrouter")
+        assert saved and saved.identity == login
+        assert token not in repr(cache._snapshots)
+
+
+def test_legacy_openrouter_catalog_shows_cached_gauge_only_for_the_bound_host(monkeypatch, tmp_path):
+    from hermes_cli.inventory import ConfigContext, build_model_options_payload
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile"))
+    for name in ("OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "CUSTOM_BASE_URL", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    key = "sk-or-v1-synthetic-A"
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    ctx = ConfigContext("openrouter", "openai/gpt-4o", "", {}, [])
+    _answers(monkeypatch, None)
+    cache.remember_account_usage("openrouter", dataclasses.replace(_good(92), identity=cache._token_identity("openrouter", key)))
+
+    def catalog():
+        rows = build_model_options_payload(ctx, explicit_only=True)["providers"]
+        _join_workers()
+        return next(row for row in rows if row["slug"] == "openrouter")
+
+    row = catalog()
+    assert row["authenticated"] and row["usage"]["windows"][0]["used_percent"] == 92
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://other.invalid")
+    assert not catalog().get("usage")
+
+
 def test_env_only_anthropic_reload_cannot_reuse_the_previous_login(monkeypatch, tmp_path):
     from hermes_cli.config import reload_env
 
@@ -279,6 +345,21 @@ def borrowed_login(monkeypatch, tmp_path):
     monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload",
                         lambda key: {"five_hour": {"utilization": 0.92 if key == token else 0.23}})
     return root, profile, token, store
+
+
+def test_owned_native_url_preempts_borrowed_login_without_cold_config_writes(borrowed_login, monkeypatch):
+    _, profile, _, _ = borrowed_login
+    base = "https://api.anthropic.com/v1"
+    key = "sk-ant-api03-test-owner"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+    (profile / "config.yaml").write_text(json.dumps({
+        "model": {"provider": "anthropic", "base_url": base},
+        "providers": {"acme": {"base_url": base, "api_key": key, "api_mode": "anthropic_messages"}},
+    }))
+    monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload", lambda *_: pytest.fail("unrelated account"))
+    assert cache._login_id("anthropic") == cache._AMBIGUOUS
+    assert not (profile / "backups").exists()
+    assert account_usage.fetch_account_usage("anthropic") is None
 
 
 @pytest.mark.parametrize("other_login", [False, True])

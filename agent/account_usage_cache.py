@@ -126,6 +126,10 @@ def _login_id(provider: str) -> Optional[str]:
         if len(entries) > 1:
             return _AMBIGUOUS
         entry = PooledCredential.from_dict(provider, entries[0]) if entries else None
+        if provider == "openrouter":
+            from hermes_cli.runtime_provider_backends import openrouter_usage_key
+            token = openrouter_usage_key(entry)
+            return _token_identity(provider, token) if token else None
         if entry:
             # Env-backed rows deliberately store a reference, not the token. Resolve it the
             # same way as the pool seeder, without mutating the entry or using its old hash.

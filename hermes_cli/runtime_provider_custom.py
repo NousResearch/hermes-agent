@@ -709,7 +709,9 @@ def _owning_entry_credential(rp, base_url: str) -> tuple[bool, Any]:
     return True, _entry_credential(rp, entry, str(entry.get("name") or "custom"))
 
 
-def owned_config_url_credential(base_url: str, model_cfg: dict[str, Any], provider: str) -> tuple[bool, Any]:
+def owned_config_url_credential(
+    base_url: str, model_cfg: dict[str, Any], provider: str, *, declaration_only: bool = False,
+) -> tuple[bool, Any]:
     """:func:`_owning_entry_credential` for a built-in route running on ``model.base_url``: an entry
     that owns that URL and declares a credential supplies it, never the built-in's env/pool key.
     A built-in's own canonical endpoint is the exception: no ``providers:`` row owns that URL."""
@@ -724,6 +726,10 @@ def owned_config_url_credential(base_url: str, model_cfg: dict[str, Any], provid
     builtin = PROVIDER_REGISTRY.get(str(provider).strip().lower())
     if builtin and _clean(builtin.inference_base_url).rstrip("/") == cfg_url:
         return False, ""
+    if declaration_only:
+        # A preview must not resolve a key or construct a command token provider.
+        entry = _owning_entry(rp, base_url)
+        return entry is not None and entry_declares_credential(entry), ""
     return _owning_entry_credential(rp, base_url)
 
 

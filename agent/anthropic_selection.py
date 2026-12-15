@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from hermes_cli.config_store import without_config_backups
+
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential
 
 
+@without_config_backups()
 def anthropic_usage_rows() -> list[PooledCredential]:
     """Hydrate a detached snapshot, without load_pool's grant healing, writes or counters."""
     from agent.credential_pool import PooledCredential, hydrate_pool_rows
@@ -19,6 +22,7 @@ def anthropic_usage_rows() -> list[PooledCredential]:
     return sorted(entries, key=lambda entry: entry.priority)
 
 
+@without_config_backups()
 def anthropic_usage_token(rows: list[PooledCredential] | None = None, *, refresh: bool = False) -> str | None:
     """Preview the pool FIRST, including API keys, then the native runtime fallback.
 
@@ -33,9 +37,13 @@ def anthropic_usage_token(rows: list[PooledCredential] | None = None, *, refresh
     from agent.credential_pool_selection import eligible_pool_entries, pick_pool_entry
     from hermes_cli.auth_oauth_grants import anthropic_heal_pending
     from hermes_cli.runtime_provider import anthropic_catalog_route
+    from hermes_cli.runtime_provider_custom import owned_config_url_credential
 
     model = (_load_config_safe() or {}).get("model")
-    route = anthropic_catalog_route(model if isinstance(model, dict) else {})
+    model = model if isinstance(model, dict) else {}
+    route = anthropic_catalog_route(model)
+    if route["base_url"] and owned_config_url_credential(route["base_url"], model, "anthropic", declaration_only=True)[0]:
+        return None
     if route["api_key"] or not auth.is_native_anthropic_host(route["base_url"]) or anthropic_heal_pending():
         return None
 
@@ -62,7 +70,9 @@ def anthropic_usage_token(rows: list[PooledCredential] | None = None, *, refresh
         if not creds or creds.get("accessToken") != entry.access_token:
             return None
         return claude_token(creds)
-    if plugin_row_is_expiring(entry, unreadable=True):
+    # An explicit usage request can still try a near-expiry PKCE token and renew
+    # that exact grant on 401. A cache lookup must never initiate that exchange.
+    if not refresh and plugin_row_is_expiring(entry, unreadable=True):
         return None
     return entry.runtime_api_key
 

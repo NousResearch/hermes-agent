@@ -27,7 +27,7 @@ import threading
 import time
 from pathlib import Path
 
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect
 
 
@@ -84,6 +84,9 @@ class _Film:
         self.dir.mkdir(parents=True, exist_ok=True)
         self._ws = connect(f"ws://{host}:{port}{req.path}", max_size=128 * 1024 * 1024, open_timeout=20)
         self._frames: list[tuple[str, float]] = []
+        self._error: BaseException | None = None
+        self._started = threading.Event()
+        self._clean = False
         self._stop = threading.Event()
         self._ws.send(json.dumps({"id": 1, "method": "Page.startScreencast",
                                   "params": {"format": "png", "everyNthFrame": 1}}))
@@ -91,21 +94,32 @@ class _Film:
         self._thread.start()
 
     def _pump(self) -> None:
-        while not self._stop.is_set():
-            try:
-                msg = json.loads(self._ws.recv(timeout=0.5))
-            except TimeoutError:
-                continue
-            except ConnectionClosed:
-                return
-            if msg.get("method") != "Page.screencastFrame":
-                continue
-            params = msg["params"]
-            name = f"{len(self._frames):05d}.png"
-            (self.dir / name).write_bytes(base64.b64decode(params["data"]))
-            self._frames.append((name, params["metadata"].get("timestamp") or time.time()))
-            self._ws.send(json.dumps({"id": 2, "method": "Page.screencastFrameAck",
-                                      "params": {"sessionId": params["sessionId"]}}))
+        # Any way the stream stops early fails the recording: close() re-raises it, so the
+        # rig never reports success over an empty or shortened film.
+        try:
+            while not self._stop.is_set():
+                try:
+                    msg = json.loads(self._ws.recv(timeout=0.5))
+                except TimeoutError:
+                    continue
+                if msg.get("id") == 1:
+                    if "error" in msg:
+                        raise RuntimeError(f"Page.startScreencast refused: {msg['error']}")
+                    self._started.set()
+                if msg.get("method") != "Page.screencastFrame":
+                    continue
+                params = msg["params"]
+                name = f"{len(self._frames):05d}.png"
+                (self.dir / name).write_bytes(base64.b64decode(params["data"]))
+                self._frames.append((name, params["metadata"].get("timestamp") or time.time()))
+                self._ws.send(json.dumps({"id": 2, "method": "Page.screencastFrameAck",
+                                          "params": {"sessionId": params["sessionId"]}}))
+        except ConnectionClosed as exc:
+            self._error = RuntimeError(f"screencast socket closed before the flow ended: {exc}")
+        except (OSError, ValueError, KeyError, RuntimeError, WebSocketException) as exc:
+            self._error = exc
+        else:
+            self._clean = True  # anything else that ends the worker leaves this False
 
     def roll(self, seconds: float) -> None:
         time.sleep(seconds)  # the stream records continuously; this only holds the view on screen
@@ -114,6 +128,7 @@ class _Film:
         end = time.time()
         self._stop.set()
         self._thread.join(5)
+        stuck = self._thread.is_alive()
         self._ws.close()
         lines = ["ffconcat version 1.0"]
         for i, (name, ts) in enumerate(self._frames):
@@ -122,6 +137,16 @@ class _Film:
         if self._frames:
             lines.append(f"file {self._frames[-1][0]}")
         (self.dir / "frames.ffconcat").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if self._error is not None:
+            raise RuntimeError(f"recording failed after {len(self._frames)} frames") from self._error
+        if stuck:
+            raise RuntimeError("recording worker did not stop within 5 s")
+        if not self._clean:
+            raise RuntimeError("recording worker died (see its traceback above)")
+        if not self._started.is_set():
+            raise RuntimeError("Page.startScreencast never answered")
+        if not self._frames:
+            raise RuntimeError("recording captured no frames")
 
 
 def _pass(leg, film: _Film, repo: Path, branch: str, approve: bool) -> None:

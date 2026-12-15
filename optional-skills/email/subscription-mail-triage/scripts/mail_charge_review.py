@@ -46,7 +46,7 @@ _ATOM = r"[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+"
 def sender_domain(address: str) -> str:
     # Only the common single-mailbox forms. Ambiguous exports require review.
     value = str(address or "").strip()
-    named = re.fullmatch(r"[^@,;<>:\r\n]*<([^<>]+)>", value)
+    named = re.fullmatch(r'(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|[^"@,;<>:\r\n]*)[ \t]*<([^<>]+)>', value)
     local, _, domain = (named[1] if named else value).partition("@")
     if not re.fullmatch(rf"{_ATOM}(?:\.{_ATOM})*", local):
         return ""
@@ -66,7 +66,7 @@ def _truthy(value) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "y"}
 
 
-def load_rows(path: Path) -> list[dict]:
+def load_rows(path: Path, *, position: int = 0) -> list[dict]:
     text = path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".json":
         data = json.loads(text)
@@ -76,6 +76,8 @@ def load_rows(path: Path) -> list[dict]:
     else:
         rows = list(csv.DictReader(text.splitlines()))
     filename = path.name if re.fullmatch(r"[A-Za-z0-9_-]+[.](?:jsonl?|ndjson|csv)", path.name, re.IGNORECASE) else "export"
+    if position:
+        filename = f"mail-{position}-{filename}"
     for n, row in enumerate(rows, start=1):
         row["_source"] = f"{filename}#{n}"
     return rows
@@ -252,7 +254,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path)
     args = ap.parse_args(argv)
 
-    messages = [row for path in args.mail for row in load_rows(path)]
+    messages = [row for i, path in enumerate(args.mail, 1)
+                for row in load_rows(path, position=i if len(args.mail) > 1 else 0)]
     aliases = json.loads(args.aliases.read_text(encoding="utf-8")) if args.aliases else {}
     decisions = dict(parse_decision(d) for d in args.decide)
     review = build_review(messages, load_rows(args.subscriptions), aliases, decisions)

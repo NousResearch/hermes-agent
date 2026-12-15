@@ -88,6 +88,14 @@ def test_muting_promotions_keeps_receipts_and_leaves_the_charge_active(mcr, tmp_
     assert mcr.main([*cli, "--format", "json"]) == 0
     raw = capsys.readouterr().out
     assert "forged.example" not in raw and "hidden.example" not in raw
+    for filename in ("archive mail.json", "inbox mail.json"):
+        path = tmp_path / filename
+        path.write_text(json.dumps(rows[-1:]), encoding="utf-8")
+        cli.extend(["--mail", str(path)])
+    assert mcr.main([*cli, "--format", "json"]) == 0
+    multi = json.loads(capsys.readouterr().out)
+    unknown = next(e for e in multi["mail"] if e["stream"] == "unknown")
+    assert len({m["id"] for m in unknown["messages"]}) == 3
     promo = next(e for e in json.loads(raw)["mail"] if e["stream"] == "promotions")
     assert promo["sender"] == "Shop" and promo["recommendation"] == "mute" and promo["messages"][0]["id"] == "0"
 
@@ -109,6 +117,8 @@ def test_unknown_sender_is_reviewed_with_its_links_withheld(mcr, tmp_path, capsy
     assert index.match("news@other.example.org") is None
     assert index.match("news@shop.example.org") == "Shop"
     assert index.match("Shop <news@shop.example.org>") == "Shop"
+    assert index.match('"Shop, Inc." <news@shop.example.org>') == "Shop"
+    assert index.match('"Other, Inc." <a@other.example>, b@shop.example.org') is None
     for invalid in ("shop.example.org", "unknown@other.example, a@shop.example.org", "@shop.example.org"):
         assert index.match(invalid) is None
     with pytest.raises(SystemExit, match="unmatched"):

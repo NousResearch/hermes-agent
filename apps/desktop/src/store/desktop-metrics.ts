@@ -55,6 +55,13 @@ import {
 } from './desktop-connection-metrics'
 import { sendDesktopDaily } from './desktop-metrics-daily'
 import { type DesktopFrameConsent, DesktopFrameMetrics } from './desktop-metrics-frames'
+import {
+  ackOnboarding,
+  firstMessageStep,
+  noteUnackedOnboarding,
+  onboardingSettled,
+  readUnackedOnboarding
+} from './desktop-metrics-onboarding'
 import { IA_ACTION_IDS } from './ia-metrics-contract'
 import type { SharedMetricsRequester } from './shared-metrics'
 
@@ -311,6 +318,7 @@ export type DesktopOnboardingStep =
   | 'choose_later'
   | 'consent'
   | 'first_message'
+  | 'first_message_unattributed'
   | 'free_tier_ready'
   | 'guide'
   | 'guide_skip'
@@ -479,6 +487,8 @@ let queue: [string, Record<string, unknown>][] = []
 let flushingDays = false
 /** Onboarding transitions before the consent answer (memory only); null once the answer is known. */
 let preConsent: (() => void)[] | null = []
+/** `<scope>|<step>:<event>` onboarding sends awaiting a reply (one in flight per scope and key). */
+const onboardingInFlight = new Set<string>()
 let botCount = 0
 let lastInteractionAt = 0
 const areaOpenedAt = new Map<string, number>()
@@ -1324,16 +1334,13 @@ export function noteMessageSent(mode: DesktopMode = $workspaceMode.get()): void 
     const entry = (current.today.modes[mode] ??= { activeMs: 0, messages: 0 })
 
     entry.messages += 1
-
-    const storedSent = sanitizeMeta(readJson<MetaSource>(metaKey())).onboarding.sent
-    const sent = storedSent.length > 0 ? [...new Set([...storedSent, ...current.onboarding.sent])] : current.onboarding.sent
-
-    return !sent.includes('first_message:completed') && sent.some(key => !key.startsWith('first_message:'))
-  }, onboarded => {
-    if (onboarded) {
-      recordOnboarding('first_message', 'completed')
-    }
   })
+  // Decided under the metadata lock: a peer window's steps count as evidence, and only one window reports.
+  void withMetaState(current => {
+    const step = firstMessageStep(current.onboarding.sent)
+
+    return step && updateOnboarding(current, step, 'completed') ? step : null
+  }, step => step && sendOnboarding(step, 'completed'))
 }
 
 /** A batch of long animation frames seen while the window was visible (durations in ms). */
@@ -1393,9 +1400,38 @@ function updateOnboarding(current: MetricsState, step: DesktopOnboardingStep, ev
 
   if (fresh) {
     current.onboarding.sent.push(key)
+    noteUnackedOnboarding(stateKey(), key)
   }
 
   return fresh
+}
+
+/** Send one claimed transition; it stays unacknowledged (resent by flush/tick) until the backend
+ *  says its row committed. The reply is checked against the scope that sent it. */
+function sendOnboarding(step: string, event: string): void {
+  const owner = scope
+  const requester = request
+  const flight = `${owner}|${step}:${event}`
+
+  if (!desktopMetricsEnabled() || !requester || onboardingInFlight.has(flight)) {
+    return
+  }
+
+  onboardingInFlight.add(flight)
+  void requester('shared_metrics.desktop_onboarding', { event, step })
+    .then(result => {
+      if (onboardingSettled(result) && scope === owner) {
+        void withMetaState(() => ackOnboarding(stateKey(), `${step}:${event}`))
+      }
+    })
+    .catch(() => undefined)
+    .finally(() => onboardingInFlight.delete(flight))
+}
+
+function resendUnackedOnboarding(): void {
+  for (const key of readUnackedOnboarding(stateKey())) {
+    sendOnboarding(key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1))
+  }
 }
 
 /** One first-run step transition, once per (step, event) per profile. A step
@@ -1406,11 +1442,7 @@ export function recordOnboarding(step: DesktopOnboardingStep, event: DesktopOnbo
     return
   }
 
-  void withMetaState(current => updateOnboarding(current, step, event), fresh => {
-    if (fresh) {
-      send('shared_metrics.desktop_onboarding', { event, step })
-    }
-  })
+  void withMetaState(current => updateOnboarding(current, step, event), fresh => fresh && sendOnboarding(step, event))
 }
 
 /** A step ended without an event of its own (skipped past, cancelled): no
@@ -1443,7 +1475,7 @@ function reportAbandonedSteps(): void {
     return abandoned
   }, abandoned => {
     for (const step of abandoned) {
-      send('shared_metrics.desktop_onboarding', { event: 'abandoned', step })
+      sendOnboarding(step, 'abandoned')
     }
   })
 }
@@ -1665,6 +1697,7 @@ export function flushDesktopMetrics(): void {
     send(method, params)
   }
 
+  resendUnackedOnboarding()
   void flushPendingDays()
   void flushConnectionDays(request, scope)
   void drainRendererCrashes()
@@ -1924,6 +1957,7 @@ export function tickDesktopMetrics(): void {
   void flushPendingDays()
 
   if (desktopMetricsEnabled() && request && frameMetrics?.isCurrent()) {
+    resendUnackedOnboarding()
     void flushConnectionDays(request, scope)
   }
 }
@@ -1939,6 +1973,7 @@ export function resetDesktopMetricsForTests(): void {
   preConsent = []
   request = null
   queue = []
+  onboardingInFlight.clear()
   flushingDays = false
   botCount = 0
   lastInteractionAt = 0

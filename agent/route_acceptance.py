@@ -24,7 +24,6 @@ from agent.route_billing import (
 )
 
 _STORE_NAME = "paid_route_acceptance.json"
-_ACCEPT_HINT = "Review it with `hermes usage --routes`, then accept it with `hermes usage --routes --accept`."
 
 
 class PaidRouteNotAccepted(RuntimeError):
@@ -92,11 +91,31 @@ def refusal(*, role: str, provider: str, model: str, base_url: str, credential: 
     if billing not in PAID_CLASSES:
         return None
     digest = credential_digest(credential) or (hashlib.sha256(seat.encode("utf-8")).hexdigest() if seat else "")
-    if payer_key(provider, bind_url_secrets(digest, base_url), normalize_route_base_url(base_url)) in accepted_payers():
+    key = payer_key(provider, bind_url_secrets(digest, base_url), normalize_route_base_url(base_url))
+    if key in accepted_payers():
         return None
     how = "per token" if billing is RouteBilling.METERED else "on terms Hermes cannot see"
     return (f"The {role} route {provider} / {model} bills {how} to an account you have not accepted, and "
-            f"auth.require_paid_route_acceptance is on, so no model request was sent. {_ACCEPT_HINT}")
+            f"auth.require_paid_route_acceptance is on, so no model request was sent. {_accept_hint(key, config)}")
+
+
+def _accept_hint(key: str, config: Optional[dict[str, Any]]) -> str:
+    """The exact command that accepts this payer: the configured preview's fingerprint when a ready row
+    of that preview is this payer. A fingerprint is a digest, never a credential."""
+    from agent.route_billing import build_route_preview, preview_fingerprint
+    if config is None:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
+    try:
+        rows = build_route_preview(config)
+    except Exception:
+        rows = []
+    if any(row.available and row_payer_key(row) == key for row in rows):
+        return (f"Review it with `hermes usage --routes`; if those accounts are right, accept them with "
+                f"`hermes usage --routes --accept {preview_fingerprint(rows)}`.")
+    return ("Its account is not one the configured routes in `hermes usage --routes` would use (a key, URL or "
+            "provider set elsewhere), so accepting that preview does not cover it: configure the route, review "
+            "it there, then accept the fingerprint it shows.")
 
 
 def enforce(*, role: str, provider: str, model: str, base_url: str, credential: Any, api_mode: str = "",

@@ -49,6 +49,14 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         cast(_Relay, self.server).paths.append(self.path)
+        if not self.path.startswith("http://"):  # direct, not proxied: the local primary is rate limited
+            body = json.dumps({"error": {"message": "rate limited", "type": "rate_limit"}}).encode()
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if request.get("stream"):
             chunks = [{"choices": [{"index": 0, "delta": {"role": "assistant", "content": "relay answered"}}]},
                       {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
@@ -76,12 +84,12 @@ def relay(monkeypatch):
     for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.setenv(name, proxy)
     for name in ("NO_PROXY", "no_proxy"):
-        monkeypatch.setenv(name, "")
+        monkeypatch.setenv(name, "127.0.0.1")
     yield srv
     srv.shutdown()
 
 
-def _profile(accepted_url: str) -> Path:
+def _profile(accepted_url: str, routes: str = "", accept: bool = True) -> Path:
     """Profile with the gate on and the preview of ``accepted_url`` accepted, as `hermes usage --routes --accept`."""
     from agent.route_acceptance import accept_rows
     from agent.route_billing import build_route_preview
@@ -90,15 +98,16 @@ def _profile(accepted_url: str) -> Path:
     home = Path(os.environ["HERMES_HOME"])
     (home / "config.yaml").write_text(
         OFFLINE_CONFIG + NO_BACKGROUND_REVIEW + "auth: {require_paid_route_acceptance: true}\n"
-        f"model: {{provider: custom, default: m, base_url: '{accepted_url}', api_key: {_KEY}}}\n", encoding="utf-8")
-    assert accept_rows(build_route_preview(load_config_readonly()))
+        + (routes or f"model: {{provider: custom, default: m, base_url: '{accepted_url}', api_key: {_KEY}}}\n"),
+        encoding="utf-8")
+    assert not accept or accept_rows(build_route_preview(load_config_readonly()))
     return home
 
 
-def _chat(url: str):
+def _chat(url: str, **kw):
     from run_agent import AIAgent
     agent = AIAgent(provider="custom", base_url=url, api_key=_KEY, model="m", quiet_mode=True, platform="cli",
-                    skip_memory=True, session_id="relay-accept")
+                    skip_memory=True, session_id="relay-accept", **kw)
     try:
         return agent.run_conversation("hi", conversation_history=[], task_id="t")
     finally:
@@ -119,6 +128,35 @@ def test_accepted_query_relay_answers_and_a_changed_key_is_refused_first(relay, 
     # Same relay, same API key, another account chosen by the query (or the first repeated value reversed).
     changed = "?key=account-B" if sent == "?key=account-A" else "?key=account-B&key=account-A"
     relay.paths.clear()
-    with pytest.raises(PaidRouteNotAccepted):
+    with pytest.raises(PaidRouteNotAccepted) as refused:
         _chat(base + changed)
     assert not [p for p in relay.paths if "/chat/completions" in p], relay.paths
+    # The refusal names the exact command for the configured preview, never the query value.
+    from agent.route_billing import build_route_preview, preview_fingerprint
+    from hermes_cli.config import load_config_readonly
+    _profile(base + changed, accept=False)
+    with pytest.raises(PaidRouteNotAccepted) as configured:
+        _chat(base + changed)
+    fp = preview_fingerprint(build_route_preview(load_config_readonly()))
+    assert f"hermes usage --routes --accept {fp}`" in str(configured.value)
+    assert "hermes usage --routes" in str(refused.value)
+    assert "account-" not in str(refused.value) + str(configured.value)
+
+
+def test_a_fallback_switch_to_a_query_relay_follows_the_accepted_key(relay):
+    """A rate-limited local primary falls back to a relay billed by ?key=: the accepted key answers, another refuses."""
+    local = f"http://127.0.0.1:{relay.server_address[1]}/v1"
+    relay_url = "http://relay.example.test/v1?key=account-A"
+    routes = (f"model: {{provider: custom, default: m, base_url: '{local}', api_key: no-key-required}}\n"
+              f"fallback_providers:\n  - {{provider: custom, model: m, base_url: '{relay_url}', api_key: {_KEY}}}\n")
+    _profile("", routes)
+    fallback = [{"provider": "custom", "model": "m", "base_url": relay_url, "api_key": _KEY}]
+    result = _chat(local, fallback_model=fallback)
+    assert result.get("final_response") == "relay answered", result
+    assert any("relay.example.test/v1/chat/completions?key=account-A" in p for p in relay.paths), "\n".join(relay.paths)
+
+    relay.paths.clear()
+    changed = [{**fallback[0], "base_url": relay_url.replace("account-A", "account-B")}]
+    result = _chat(local, fallback_model=changed)
+    assert result.get("final_response") != "relay answered"
+    assert not [p for p in relay.paths if p.startswith("http://") and "/chat/completions" in p], relay.paths

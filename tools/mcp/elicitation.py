@@ -760,10 +760,30 @@ def _argument_matches(value: Any, pattern: Any, strict: bool) -> bool:
                for c in candidates)
 
 
+_MAX_DECODED_ARGUMENT = 65536
+
+
+def _decoded_json(text: str) -> Any:
+    """*text* parsed when it is a JSON list, mapping or string (a tool argument passed as encoded JSON),
+    else ``None``; bounded so a huge or deeply nested argument is matched as plain text only."""
+    stripped = text.strip()
+    if stripped[:1] not in ("[", "{", '"') or len(stripped) > _MAX_DECODED_ARGUMENT:
+        return None
+    try:
+        return json.loads(stripped)
+    except (ValueError, RecursionError):
+        return None
+
+
 def _nested_values(value: Any):
-    """The value itself, then every list element and mapping key and value under it, at any depth."""
+    """The value itself, then every list element and mapping key and value under it, at any depth,
+    including inside a string that holds encoded JSON."""
     yield value
-    if isinstance(value, list):
+    if isinstance(value, str):
+        decoded = _decoded_json(value)
+        if decoded is not None:
+            yield from _nested_values(decoded)
+    elif isinstance(value, list):
         for item in value:
             yield from _nested_values(item)
     elif isinstance(value, dict):
@@ -809,7 +829,7 @@ class ElicitationRule:
 
     def action_for(self, call: tuple[str, dict], message: str, unattended: bool) -> Optional[str]:
         """This rule's action when every matcher holds, else ``None``. A restrictive rule (``decline``,
-        ``cancel``, ``ask``) whose named argument is absent from the call, and whose other matchers hold,
+        ``cancel``, ``ask``) whose named argument is absent from the call or null, and whose other matchers hold,
         says ``ask``: the server may default that argument to the very value the rule restricts, so no
         broader ``accept`` below may answer."""
         if self.session != "any" and (self.session == "unattended") != unattended:
@@ -820,7 +840,9 @@ class ElicitationRule:
         if self.tool is not None and not fnmatch.fnmatchcase(tool_name, self.tool):
             return None
         strict = self.action == "accept"
-        present = [(name, pattern) for name, pattern in self.arguments if name in args]
+        # A null the rule does not name is a default too, so a restrictive rule treats it as omitted.
+        present = [(name, pattern) for name, pattern in self.arguments if name in args
+                   and (strict or args[name] is not None or _argument_matches(None, pattern, False))]
         if (strict and len(present) < len(self.arguments)) or not all(
                 _argument_matches(args[name], pattern, strict) for name, pattern in present):
             return None

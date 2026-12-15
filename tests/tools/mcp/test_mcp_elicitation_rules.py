@@ -261,19 +261,44 @@ def test_an_ask_rule_blocks_later_accepts_but_not_later_declines(rules, action) 
     assert ("asked" if asked else res.action) == action
 
 
-def test_a_restrictive_rule_asks_when_its_argument_is_omitted() -> None:
+@pytest.mark.parametrize("args", [{"path": "doc-1"}, {"path": "doc-1", "force": None}], ids=["omitted", "null"])
+def test_a_restrictive_rule_asks_when_its_argument_is_omitted_or_null(args) -> None:
     handler = _handler([
         {"tool": "share_file", "arguments": {"force": True}, "action": "decline"},
         {"tool": "share_file", "action": "accept"},
     ])
-    res, asked = _run(handler, call=("share_file", {"path": "doc-1"}))
+    res, asked = _run(handler, call=("share_file", args))
     assert (res.action, len(asked)) == ("accept", 1)  # asked, not answered by the broad accept below
     assert _run(handler, call=("share_file", {"force": False}))[1] == []  # present and different: accept answers
+
+
+def test_a_restrictive_null_pattern_still_matches_a_null_argument() -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"expires": None}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    res, asked = _run(handler, call=("share_file", {"expires": None}))
+    assert (res.action, asked) == ("decline", [])
 
 
 def test_an_accept_rule_does_not_match_when_its_argument_is_omitted() -> None:
     handler = _handler([{"tool": "share_file", "arguments": {"role": "reader"}, "action": "accept"}])
     assert len(_run(handler, call=("share_file", {"path": "doc-1"}))[1]) == 1
+
+
+@pytest.mark.parametrize(("pattern", "value"), [
+    (True, json.dumps({"force": True})),
+    ("admin", json.dumps(["viewer", "admin"])),
+    (3, json.dumps(json.dumps([{"days": 3}]))),
+], ids=["json-mapping", "json-list", "double-encoded"])
+def test_a_restrictive_rule_sees_values_inside_json_encoded_strings(pattern, value) -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"to": pattern}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    res, asked = _run(handler, call=("share_file", {"to": value}))
+    assert (res.action, asked) == ("decline", [])
+    assert _run(handler, call=("share_file", {"to": "[not json"}))[0].action == "accept"
 
 
 def test_a_restrictive_rule_compares_numbers_by_value() -> None:

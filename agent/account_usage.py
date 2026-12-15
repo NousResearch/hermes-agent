@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -498,12 +498,15 @@ def _fetch_codex_account_usage_read_only(
 
 def _fetch_codex_account_usage_impl(
     base_url: Optional[str] = None, api_key: Optional[str] = None, *, read_only: bool = False,
+    attempt: Optional[_UsageAttempt] = None,
 ) -> Optional[AccountUsageSnapshot]:
     try:
         token, resolved_base_url, account_id = _resolve_codex_usage_credentials(base_url, api_key)
     except NoCodexUsageCredential:
         return None  # not signed in: the same None as every fetcher with no credential, and not logged
     try:
+        if attempt is not None:
+            attempt.bind("openai-codex", token, resolved_base_url)
         payload = _get_json(
             _codex_backend_urls(resolved_base_url)[0], _codex_headers(token, account_id), timeout=15.0,
         )
@@ -516,6 +519,8 @@ def _fetch_codex_account_usage_impl(
         token, resolved_base_url, account_id = _resolve_codex_usage_credentials(
             base_url, api_key, force_refresh=True,
         )
+        if attempt is not None:
+            attempt.bind("openai-codex", token, resolved_base_url)
         payload = _get_json(
             _codex_backend_urls(resolved_base_url)[0], _codex_headers(token, account_id), timeout=15.0,
         )
@@ -710,6 +715,13 @@ class _UsageAttempt:
     """Per-fetch, non-secret identity, including when a retry raises instead of returning a snapshot."""
 
     identity: Optional[str] = None
+    base_url: Optional[str] = field(default=None, repr=False)
+
+    def bind(self, provider: str, token: str, base_url: str) -> None:
+        from agent.account_usage_cache import _token_identity
+
+        self.identity = _token_identity(provider, token)
+        self.base_url = base_url
 
     def anthropic_payload(self, token: str) -> dict:
         from agent.account_usage_cache import _token_identity
@@ -761,12 +773,17 @@ def _fetch_anthropic_account_usage(
     return _snapshot("anthropic", "oauth_usage_api", windows, details, identity=attempt.identity)
 
 
-def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[str]) -> Optional[AccountUsageSnapshot]:
-    runtime = resolve_runtime_provider(requested="openrouter", explicit_base_url=base_url, explicit_api_key=api_key)
+def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[str], *,
+                                    attempt: Optional[_UsageAttempt] = None) -> Optional[AccountUsageSnapshot]:
+    # A bound session must not select or even load an ambient pool.
+    runtime = ({"api_key": api_key, "base_url": base_url} if api_key and base_url else
+               resolve_runtime_provider(requested="openrouter", explicit_base_url=base_url, explicit_api_key=api_key))
     token = str(runtime.get("api_key", "") or "").strip()
     if not token:
         return None
     normalized = str(runtime.get("base_url", "") or "").rstrip("/")
+    if attempt is not None:
+        attempt.bind("openrouter", token, normalized)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     with httpx.Client(timeout=10.0) as client:
         def _data(path: str) -> dict:
@@ -889,6 +906,10 @@ def fetch_account_usage(
     try:
         if fetcher is _fetch_anthropic_account_usage:
             snapshot = _fetch_anthropic_account_usage(base_url, api_key, attempt=attempt)
+        elif fetcher is _fetch_openrouter_account_usage:
+            snapshot = _fetch_openrouter_account_usage(base_url, api_key, attempt=attempt)
+        elif fetcher is _fetch_codex_account_usage or fetcher is _fetch_codex_account_usage_read_only:
+            snapshot = _fetch_codex_account_usage_impl(base_url, api_key, read_only=read_only, attempt=attempt)
         elif fetcher:
             snapshot = fetcher(base_url, api_key)
         else:
@@ -906,7 +927,7 @@ def fetch_account_usage(
             from agent.account_usage_cache import note_rate_limited
 
             note_rate_limited(slug, limited.retry_after_s, identity_id=identity_id or attempt.identity or login_id,
-                              started_monotonic=started)
+                              started_monotonic=started, base_url=attempt.base_url or base_url)
             return _snapshot(slug, slug, [], [],
                              unavailable_reason=f"Rate limited; retry after {_format_reset(limited.reset_at)}")
         # No handler means logging setup failed: lastResort would add a second stderr line to the
@@ -924,8 +945,8 @@ def fetch_account_usage(
             return _snapshot(slug, slug, [], [], unavailable_reason=UNAVAILABLE_USAGE_TEXT)
         return None
     # CLI, per-turn and pooled reads all update the same slot for the resolved login.
-    remember_account_usage(provider, snapshot, identity_id=identity_id, base_url=base_url,
-                           started_monotonic=started, login_id=login_id)
+    remember_account_usage(provider, snapshot, identity_id=identity_id, base_url=attempt.base_url or base_url,
+                           started_monotonic=started, login_id=attempt.identity or login_id)
     return snapshot
 
 

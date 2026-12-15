@@ -40,10 +40,9 @@ function clamp(value: number) {
 function routeRow(options: ModelOptionsResult): ModelOptionProvider | undefined {
   const slug = options.provider?.trim().toLowerCase()
 
-  return (
-    (slug ? options.providers.find(row => row.slug === slug) : undefined) ??
-    options.providers.find(row => row.is_current)
-  )
+  const matches = options.providers.filter(row => (slug ? row.slug === slug : row.is_current))
+
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 function planWindows(row: ModelOptionProvider): RouteAllowanceWindow[] {

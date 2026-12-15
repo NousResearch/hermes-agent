@@ -469,8 +469,8 @@ export function useStatusbarItems({
   // fall back to it; the right-click menu's Plan usage row follows the same
   // gauge, so it does not silently disappear while the chat sits idle.
   // Read the exact entry the focused chat's composer fills: a tile's catalog lives under its own
-  // owner route (profile + connection), the primary's under the window's connection. The bare
-  // profile key stays as the fallback older writers use.
+  // owner route (profile + connection), the primary's under the window's connection. Never
+  // substitute a different owner's bare catalog while the focused route is loading.
   const focusedCatalogKey = useStoresSelector(
     [$sessionTiles, $sessions, $cronSessions, $messagingSessions, $connection],
     () => {
@@ -492,8 +492,9 @@ export function useStatusbarItems({
   const cachedModelOptions = useSyncExternalStore(
     subscribeQueryCache,
     () =>
-      queryClient.getQueryData<ModelOptionsResult>(JSON.parse(focusedCatalogKey) as unknown[]) ??
-      queryClient.getQueryData<ModelOptionsResult>(modelOptionsQueryKey(activeGatewayProfile, activeSessionId))
+      focusedStoredSessionId && !activeSessionId
+        ? undefined
+        : queryClient.getQueryData<ModelOptionsResult>(JSON.parse(focusedCatalogKey) as unknown[])
   )
   const accountPlanGauge = useMemo(
     () => planGaugeFromPlanUsage(cachedModelOptions?.providers.find(provider => provider.slug === 'nous')?.plan_usage),

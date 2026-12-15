@@ -51,6 +51,15 @@ describe('routeAllowance', () => {
     })
   })
 
+  it('does not guess a missing, conflicting or duplicate route from another current row', () => {
+    const other = { ...codex, is_current: true }
+
+    expect(routeAllowance(catalog('openrouter', [other]), NOW)).toBeUndefined()
+    expect(routeAllowance(catalog('openai-codex', [codex, codex]), NOW)).toBeUndefined()
+    expect(routeAllowance(catalog('', [other, other]), NOW)).toBeUndefined()
+    expect(routeAllowance(catalog('', [other]), NOW)?.state).toBe('live')
+  })
+
   it('shows no allowance for a route that has none', () => {
     const unmetered = [
       catalog('custom:local', [{ is_user_defined: true, name: 'Local', slug: 'custom:local' }, codex]),

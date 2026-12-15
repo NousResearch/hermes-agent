@@ -150,7 +150,7 @@ def _signed_in_for_usage(profile: Any, slug: str, has_credentials: Any) -> bool:
     return bool(has_credentials(slug))
 
 
-def on_demand_usage_payload() -> dict:
+def on_demand_usage_payload(*, exclude: Optional[str] = None) -> dict:
     """``model.options`` with ``picker_usage``: only the open picker's explicit usage read for
     on-demand providers. Never rebuilds or refreshes any catalog, and never serves a cached
     provider-wide gauge (it may belong to a previous login). Only normalized fields ride the wire."""
@@ -158,6 +158,8 @@ def on_demand_usage_payload() -> dict:
 
     providers: list[dict[str, Any]] = []
     for slug, name in on_demand_usage_providers().items():
+        if exclude in ("", slug):
+            continue
         policy = account_usage_policy(slug)
         snapshot = fetch_account_usage(slug)
         usage: dict[str, Any] = {"on_demand": True, **usage_display_config(policy), "unavailable": True}

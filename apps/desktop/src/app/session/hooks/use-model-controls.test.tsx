@@ -148,8 +148,13 @@ describe('useModelControls', () => {
       })
     )
 
+    const key = modelOptionsQueryKey('beta', null, 'source-a')
+    const row = { models: ['a/model'], name: 'A', slug: 'a' }
+
+    queryClient.setQueryData(key, { providers: [{ ...row, usage: { windows: [] }, plan_usage: {} }] })
     await act(() => result.current.selectModel({ model: 'a/model', provider: 'a' }))
 
+    expect(queryClient.getQueryData<{ providers: unknown[] }>(key)?.providers).toEqual([row])
     expect(queryClient.getQueryData(modelOptionsQueryKey('beta', null, 'source-a'))).toMatchObject({
       model: 'a/model',
       provider: 'a'

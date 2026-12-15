@@ -131,7 +131,7 @@ def _abs_completion_prefix_exists(path_part: str) -> bool:
         return False
 
 
-def _model_picker_context(agent):
+def _model_picker_context(agent, *, session_requested=False):
     """Layer live session state onto config without losing custom identity."""
     from hermes_cli.inventory import load_picker_context
     ctx = load_picker_context()
@@ -144,8 +144,15 @@ def _model_picker_context(agent):
                 requested=getattr(agent, "requested_provider", None)) or provider
         except Exception:
             logger.debug("custom provider identity recovery failed (model picker)", exc_info=True)
-    return ctx.with_overrides(
+    from dataclasses import replace
+    from agent.account_usage_route import SessionUsageRoute
+
+    ctx = ctx.with_overrides(
         current_provider=provider, current_model=model or _resolve_model(), current_base_url=base_url)
+    if agent is None and not session_requested:
+        return ctx
+    route = SessionUsageRoute.capture(provider, base_url, getattr(agent, "api_key", None))
+    return replace(ctx, session_route=route)
 
 
 def register(server) -> None:

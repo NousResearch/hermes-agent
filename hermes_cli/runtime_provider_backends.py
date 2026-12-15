@@ -170,7 +170,7 @@ def _openrouter_env_key(base_url: str) -> str:
     return next((str(key).strip() for key in keys if rp.has_usable_secret(key)), "")
 
 
-def openrouter_usage_key(entry=None) -> str:
+def openrouter_usage_route(entry=None) -> tuple[str, str]:
     """Preview an OpenRouter login without loading the pool or running a credential command."""
     from agent.credential_pool_selection import eligible_pool_entries
     from hermes_cli.config_store import ConfigStore
@@ -183,10 +183,21 @@ def openrouter_usage_key(entry=None) -> str:
     model = model if isinstance(model, dict) else {}
     if entry and not entry.source.startswith("env:") and rp._openrouter_should_use_pool("openrouter", model, None, None):
         if eligible_pool_entries([entry]):
-            return entry.runtime_api_key
+            # Use the already-read config. runtime_base_url would re-read it and can
+            # trigger local model discovery during what must be a pure preview.
+            base = (entry.base_url or OPENROUTER_BASE_URL).rstrip("/")
+            configured = rp._config_base_url_for_provider(model, "openrouter")
+            if (base == OPENROUTER_BASE_URL and configured.lower().startswith("https://")
+                    and base_url_host_matches(configured, "openrouter.ai")):
+                base = configured
+            return entry.runtime_api_key, base
     # Mirrors may have their own credential. Never infer a native account from one.
     base_url, _, native, _ = _openrouter_endpoint("openrouter", model, None)
-    return _openrouter_env_key(base_url) if native else ""
+    return (_openrouter_env_key(base_url) if native else ""), base_url
+
+
+def openrouter_usage_key(entry=None) -> str:
+    return openrouter_usage_route(entry)[0]
 
 
 def _resolve_openrouter_runtime(

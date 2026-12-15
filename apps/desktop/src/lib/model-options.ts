@@ -224,6 +224,11 @@ function modelOptionsParams({ explicitOnly, pickerUsage, profile, refresh, reque
   return params
 }
 
+/** A profile catalog or optimistic model pick can supply choices, never session-owned quotas. */
+export function withoutRouteUsage(providers: ModelOptionProvider[]): ModelOptionProvider[] {
+  return providers.map(({ usage: _usage, plan_usage: _planUsage, ...row }) => row)
+}
+
 export async function requestModelOptions({
   explicitOnly = true,
   gateway,
@@ -263,6 +268,7 @@ export async function requestModelOptions({
         if (hasSelectableModels(restOptions)) {
           return {
             ...restOptions,
+            ...(sessionId ? { providers: withoutRouteUsage(restOptions.providers) } : {}),
             ...(gatewayOptions?.provider ? { provider: gatewayOptions.provider } : {}),
             ...(gatewayOptions?.model ? { model: gatewayOptions.model } : {})
           }
@@ -280,5 +286,7 @@ export async function requestModelOptions({
     throw gatewayError
   }
 
-  return restModelOptions(explicitOnly, refresh, pickerUsage, profile)
+  const options = await restModelOptions(explicitOnly, refresh, pickerUsage, profile)
+
+  return sessionId ? { ...options, providers: withoutRouteUsage(options.providers) } : options
 }

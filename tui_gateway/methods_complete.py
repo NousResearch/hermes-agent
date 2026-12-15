@@ -328,7 +328,8 @@ def _(rid, params: dict) -> dict:
     # A spawned agent owns the live provider/model/base_url; empty attributes must
     # NOT clobber disk config (with_overrides is truthy-only).
     return _ok(rid, build_model_options_payload(
-        _model_picker_context(_session_agent(params)), explicit_only=bool(params.get("explicit_only")),
+        _model_picker_context(_session_agent(params), session_requested=bool(params.get("session_id"))),
+        explicit_only=bool(params.get("explicit_only")),
         picker_usage=params.get("picker_usage") is True,
         include_unconfigured=bool(params.get("include_unconfigured")), refresh=bool(params.get("refresh"))))
 

@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import logging
 from contextvars import copy_context
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from threading import Lock, Thread, current_thread
 from typing import Any, Optional
 from datetime import UTC
+
+from agent.account_usage_route import SessionUsageRoute
 
 _pricing_prewarm_lock = Lock()
 _pricing_prewarm_threads: dict[tuple[str, tuple[tuple[str, str], ...]], Thread] = {}
@@ -25,6 +27,11 @@ class ConfigContext:
     user_providers: dict
     custom_providers: list
     excluded_providers: Optional[list] = None
+    session_route: Optional[SessionUsageRoute] = field(default=None, repr=False)
+
+    def allow_nous_plan(self) -> bool:
+        route = self.session_route
+        return route is None or route.provider not in ("", "nous") or route.proven()
 
     def with_overrides(
         self, *, current_provider: Optional[str] = None, current_model: Optional[str] = None,
@@ -130,7 +137,8 @@ def build_models_payload(
     if canonical_order:
         rows = _reorder_canonical(rows)
     if pricing:
-        _apply_pricing(rows, force_fresh_nous_tier=force_fresh_nous_tier, cached_only=pricing_cache_only)
+        _apply_pricing(rows, force_fresh_nous_tier=force_fresh_nous_tier, cached_only=pricing_cache_only,
+                       allow_nous_plan=ctx.allow_nous_plan())
     # Both metadata decorators consult ``model_overrides``.  Snapshot the
     # read-only config once for this payload rather than letting each model
     # lookup reopen config.yaml through models_dev._cfg_get().
@@ -229,7 +237,7 @@ def build_model_options_payload(
     providers only; it builds no catalog."""
     if picker_usage:
         from hermes_cli.model_picker_usage import on_demand_usage_payload
-        return on_demand_usage_payload()
+        return on_demand_usage_payload(exclude=ctx.session_route.provider) if ctx.session_route else on_demand_usage_payload()
     refresh = bool(refresh)
     payload = build_models_payload(
         ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
@@ -241,7 +249,10 @@ def build_model_options_payload(
     _apply_limits(payload["providers"])
     _apply_usage(payload["providers"], context=ctx)
     if not refresh:
-        _prewarm_pricing_async(payload["providers"], current_provider=ctx.current_provider,
+        warm_rows = payload["providers"]
+        if not ctx.allow_nous_plan():
+            warm_rows = [row for row in warm_rows if row.get("slug") != "nous"]
+        _prewarm_pricing_async(warm_rows, current_provider=ctx.current_provider,
                                current_base_url=ctx.current_base_url)
     return payload
 
@@ -277,6 +288,30 @@ def _apply_limits(rows: list[dict]) -> None:
             row["limit"] = {"scope": "account", "resets_at": iso(state["resets_at"])}
         else:
             row["limit"] = {"scope": "models", "models": {m: iso(at) for m, at in state["models"].items()}}
+
+
+def _session_usage(row: dict, route: SessionUsageRoute, requests: list[dict]) -> None:
+    """Never fall back to a profile login when the session's route is missing or unsupported."""
+    from agent.account_usage_cache import _token_identity, cached_account_usage, last_known_account_usage, snapshot_is_stale
+    from hermes_cli.model_picker_usage import wire_last_known, wire_usage_windows
+
+    if not route.proven():
+        row.pop("usage", None)
+        row.pop("plan_usage", None)
+        return
+    if route.provider == "nous":
+        return  # _apply_pricing already attached the verified Portal plan.
+    row.pop("usage", None)
+    row.pop("plan_usage", None)
+    slug = route.provider
+    slot = {"identity_id": _token_identity(slug, route.credential), "base_url": route.base_url}
+    requests.append({"provider": slug, "api_key": route.credential, **slot})
+    snapshot = cached_account_usage(slug, session=True, **slot)
+    known = wire_last_known(last_known_account_usage(slug, snapshot, **slot))
+    if known:
+        row["usage"] = {"windows": [], "last_known": known}
+    elif snapshot and not snapshot_is_stale(snapshot):
+        row["usage"] = {"windows": wire_usage_windows(snapshot)}
 
 
 def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -> None:
@@ -325,7 +360,13 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
     pooled_sizes = {slug: len(entries) for slug, entries in read_credential_pool().items() if entries}
     for row in rows:
         slug = str(row.get("slug") or "")
-        if not slug or row.get("is_user_defined") or row.get("authenticated") is False:
+        if not slug or row.get("is_user_defined"):
+            continue
+        route = context.session_route if context else None
+        if route and route.provider in ("", slug):
+            _session_usage(row, route, entry_requests)
+            continue
+        if row.get("authenticated") is False:
             continue
         if slug == "anthropic" and context and context.current_provider == slug:
             from agent.anthropic_credentials import is_native_anthropic_host
@@ -433,7 +474,8 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
         # Never turn a metadata-only sibling into an unrelated OAuth poll or a live reading.
         can_poll = supports_usage and not is_dead and (
             slug != "anthropic" or (bool(active_token) and entry.runtime_api_key == active_token))
-        snapshot = cached_account_usage(slug, identity_id=identity_id) if can_poll else None
+        base_url = _pool_entry_route_base_url(slug, entry) if can_poll else None
+        snapshot = cached_account_usage(slug, identity_id=identity_id, base_url=base_url) if can_poll else None
         stale = snapshot_is_stale(snapshot)
         windows = wire_windows(snapshot) if not stale else []
         # 'limited' only when a live credential-wide cooldown benches this account or its
@@ -471,7 +513,7 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
         if can_poll:
             entry_requests.append({
                 "provider": slug, "identity_id": identity_id,
-                "base_url": _pool_entry_route_base_url(slug, entry), "api_key": entry.runtime_api_key,
+                "base_url": base_url, "api_key": entry.runtime_api_key,
             })
     return accounts or None
 
@@ -991,7 +1033,8 @@ def _plan_usage_window(g) -> dict:
 
 
 # health: allow CC -- usage-window plans: one branch attaches plan usage to the Nous row (built in _attach_nous_plan_usage); over target on main
-def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cached_only: bool = False) -> None:
+def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cached_only: bool = False,
+                   allow_nous_plan: bool = True) -> None:
     """Set ``row["pricing"] = {model_id: {input, output, cache | None, free}}``; for Nous also
     ``free_tier`` (account is free-tier) and ``unavailable_models`` (paid models a free user can't pick).
     ``cached_only`` never hits the network: unknown Nous entitlement fails closed (``free_tier_pending``,
@@ -1026,7 +1069,7 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
         except Exception:
             raw_pricing = {}
         cached_nous_tier: Optional[bool] = None
-        plan_usage = _attach_nous_plan_usage(row, warm=not cached_only) if slug == "nous" else None
+        plan_usage = _attach_nous_plan_usage(row, warm=not cached_only) if slug == "nous" and allow_nous_plan else None
         if slug == "nous" and cached_only:
             cached_nous_tier = get_cached_nous_free_tier()
             if cached_nous_tier is None:

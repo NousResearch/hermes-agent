@@ -130,7 +130,7 @@ def test_anthropic_non_429_errors_still_return_none(monkeypatch):
 
 def test_per_credential_429_blocks_both_the_account_and_the_legacy_slot(monkeypatch):
     """A pooled read carries the resolved URL; the deadline still lands on the keys the
-    background claims use (provider + identity, no URL), for the whole retry-after."""
+    background claims use (the native endpoint and identity), for the whole retry-after."""
     _fake_429(monkeypatch, "600")
     snapshot = fetch_account_usage(
         "anthropic", base_url="https://api.anthropic.com", api_key=_FAKE_OAUTH,
@@ -152,7 +152,8 @@ def test_openrouter_quota_429_is_not_a_successful_credits_only_read(monkeypatch)
     monkeypatch.setattr(httpx.Client, "get", response)
     snapshot = fetch_account_usage("openrouter", api_key="fake-key", base_url="https://usage.invalid")
     assert snapshot is not None and "Rate limited" in (snapshot.unavailable_reason or "")
-    assert not cache._claim_refresh(cache._key("openrouter"), time.monotonic() + 590)
+    assert not cache._claim_refresh(cache._key("openrouter", base_url="https://usage.invalid"), time.monotonic() + 590)
+    assert cache._claim_refresh(cache._key("openrouter"), time.monotonic() + 590)
 
 
 def test_shorter_response_cannot_shorten_outstanding_deadline():

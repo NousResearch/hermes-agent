@@ -11,7 +11,8 @@ import {
   customDefaultSupersedesPick,
   moaPickRemoved,
   modelOptionsQueryKey,
-  requestModelOptions
+  requestModelOptions,
+  withoutRouteUsage
 } from '@/lib/model-options'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
@@ -281,7 +282,7 @@ export function useModelControls({
         // Keep that optimistic cache structurally complete; the composer
         // interprets a response without `providers` as an empty catalog.
         const providers = prev?.providers?.length
-          ? prev.providers
+          ? withoutRouteUsage(prev.providers)
           : provider && model
             ? [{ models: [model], name: provider, slug: provider }]
             : []

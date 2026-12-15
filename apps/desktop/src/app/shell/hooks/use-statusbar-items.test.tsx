@@ -893,7 +893,7 @@ describe('plan usage chip', () => {
         storedSessionId: 'tile-b'
       }
     ] as never)
-    queryClient.setQueryData(modelOptionsQueryKey('work', 'rt-tile', 'gw-b'), codex(30))
+    queryClient.setQueryData(modelOptionsQueryKey($activeGatewayProfile.get(), 'rt-tile'), codex(92))
 
     const popover = () => {
       const item = renderStatusbarItems().statusbarItems.find(entry => entry.id === 'context-usage')
@@ -907,6 +907,8 @@ describe('plan usage chip', () => {
     // A local route has no allowance; the signed-in Nous plan next to it is not this route's.
     expect(popover()).toBeNull()
     focusPane('tile-b')
+    expect(popover()).toBeNull() // No owner result yet; the ambient account cannot stand in.
+    queryClient.setQueryData(modelOptionsQueryKey('work', 'rt-tile', 'gw-b'), codex(30))
     expect(popover()).toContain('OpenAI Codex')
     expect(popover()).toContain('30% used')
     focusPane(null)
@@ -928,4 +930,3 @@ describe('plan usage chip', () => {
     expect(item?.toggleLabel).toBeUndefined()
   })
 })
-

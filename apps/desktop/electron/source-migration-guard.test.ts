@@ -469,6 +469,15 @@ describe('guardSourceToBundleMigration', () => {
       return makeMigrationResult({ status: 'cleaned_dangling_shims', source_root: null, deleted_checkout: false })
     }
 
+    it('switches a new checkout after an earlier rootless cleanup', async () => {
+      const { deps, userDataDir, migrateSource, dialog } = makeDeps()
+      seed(userDataDir, { dismissed: true, outcome: 'cleaned-dangling', sourceRoot: null })
+
+      await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migrated-switched-over' })
+      expect(migrateSource).toHaveBeenCalledTimes(1)
+      expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    })
+
     it('never repairs while launcher provisioning is suppressed (Linux downgrade kept links unchanged)', async () => {
       const inspectSource = vi.fn(async () => danglingReport())
       const { deps, dialog, migrateSource, afterMigrate, userDataDir } = makeDeps({

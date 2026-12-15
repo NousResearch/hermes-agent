@@ -213,11 +213,13 @@ export function readSourceMigrationPreference(
     return saved[0] ?? null
   }
 
-  // A dangling launcher has no root. Another checkout's success cannot override a refusal.
-  const matching = saved.filter(item => !sourceRoot || !item.sourceRoot || item.sourceRoot === sourceRoot)
-  const refusal = matching.find(item => !item.outcome || item.outcome === 'declined')
+  // Rootless refusals cover every checkout. Rootless cleanups only cover dangling launchers.
+  const refused = (item: SourceMigrationPreference) => !item.outcome || item.outcome === 'declined'
+  const matching = saved.filter(
+    item => !sourceRoot || item.sourceRoot === sourceRoot || (!item.sourceRoot && refused(item))
+  )
 
-  return refusal ?? matching[0] ?? null
+  return matching.find(refused) ?? matching[0] ?? null
 }
 
 function readMigrationPreferences(userDataDir: string): SourceMigrationPreference[] {

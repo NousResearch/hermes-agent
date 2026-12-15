@@ -81,6 +81,9 @@ class CanonicalUsage:
     # alone says nothing about reads). ``cache_write_reported`` is the same for the write counter.
     cache_reported: bool = field(default=False, compare=False)
     cache_write_reported: bool = field(default=False, compare=False)
+    # ``prompt_tokens`` is the whole prompt as the provider counted it: the reply named its prompt total,
+    # and that total cannot leave out an unreported write (``prompt_size_reported``).
+    prompt_reported: bool = field(default=False, compare=False)
 
     @property
     def prompt_tokens(self) -> int:
@@ -102,7 +105,8 @@ class CanonicalUsage:
         })
 
 
-_PER_RESPONSE_FIELDS = frozenset({"raw_usage", "cache_write_by_ttl", "cache_reported", "cache_write_reported"})
+_PER_RESPONSE_FIELDS = frozenset({"raw_usage", "cache_write_by_ttl", "cache_reported", "cache_write_reported",
+                                  "prompt_reported"})
 
 
 @dataclass(frozen=True)
@@ -761,6 +765,19 @@ def cache_usage_reported(response_usage: Any, *, provider: Optional[str] = None,
     return bool(response_usage) and any(_field_present(response_usage, path) for path in paths)
 
 
+def prompt_size_reported(response_usage: Any, *, provider: Optional[str] = None,
+                         api_mode: Optional[str] = None) -> bool:
+    """The reply proves its whole prompt size. Chat Completions and Responses totals already include cached
+    reads and writes, so their total field is enough; Anthropic's ``input_tokens`` excludes both, so the
+    size is known only once the read and write counters are named too. An absent total is unknown, never 0."""
+    shape = _usage_shape(provider, api_mode)
+    if not response_usage or not any(_field_present(response_usage, path) for path in shape[0]):
+        return False
+    return shape is not _ANTHROPIC_USAGE_SHAPE or (
+        cache_usage_reported(response_usage, provider=provider, api_mode=api_mode)
+        and cache_usage_reported(response_usage, provider=provider, api_mode=api_mode, writes=True))
+
+
 def normalize_usage(
     response_usage: Any, *, provider: Optional[str] = None, api_mode: Optional[str] = None
 ) -> CanonicalUsage:
@@ -813,6 +830,7 @@ def normalize_usage(
         cache_write_by_ttl=cache_write_tiers(u),
         cache_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode),
         cache_write_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode, writes=True),
+        prompt_reported=prompt_size_reported(u, provider=provider, api_mode=api_mode),
     )
 
 

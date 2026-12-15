@@ -142,9 +142,6 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const [error, setError] = useState<DraftError | null>(null)
   const [saving, setSaving] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
-  // Set by Save paused for the one submit it starts; Enter and Create routine leave it false.
-  const stagePaused = useRef(false)
-  const form = useRef<HTMLFormElement>(null)
   const templates = useTemplates(source, draft.profile, !job && start === 'template')
   const set = (patch: Partial<RoutineDraft>) => setDraft(current => ({ ...current, ...patch }))
   const choosing = !job && start === 'template' && !template
@@ -164,10 +161,8 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     setDraft(current => draftFromTemplate(picked, current))
   }
 
-  async function submit(event: React.FormEvent) {
-    event.preventDefault()
-    const paused = !job && stagePaused.current
-    stagePaused.current = false
+  /** Validate and save; `paused` (Save paused) creates the routine paused in the same request. */
+  async function persist(paused: boolean) {
     const invalid = validateDraft(draft, job ?? undefined)
     setError(invalid)
 
@@ -186,7 +181,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     const recordFirstRoutine = firstRoutine ? captureIaRecorder('click') : null
 
     try {
-      const saved = await save(job, draft, source, paused)
+      const saved = await save(job, draft, source, !job && paused)
 
       if (saved) {
         recordFirstRoutine?.('ia.sticking.first_routine')
@@ -217,7 +212,10 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           <SheetTitle>{job ? copy.editTitle(routineTitle(job)) : copy.createTitle}</SheetTitle>
           <SheetDescription className="sr-only">{job ? routineTitle(job) : copy.emptyDescription}</SheetDescription>
         </SheetHeader>
-        <form className="routines-form" id={ROUTINE_FORM_ID} noValidate onSubmit={submit} ref={form}>
+        <form className="routines-form" id={ROUTINE_FORM_ID} noValidate onSubmit={event => {
+            event.preventDefault()
+            void persist(false)
+          }}>
           {agentChoice && (
             <AgentField locked={Boolean(job)} onChange={profile => set({ profile })} profile={draft.profile} />
           )}
@@ -265,10 +263,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
             onDelete(job)
           }
         }}
-        onSavePaused={() => {
-          stagePaused.current = true
-          form.current?.requestSubmit()
-        }}
+        onSavePaused={() => void persist(true)}
         ready={showFields}
         saving={saving}
         source={source}

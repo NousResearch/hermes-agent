@@ -75,6 +75,39 @@ def test_a_removed_link_reads_unavailable_and_is_never_resolved_by_title(server)
     ]
 
 
+def test_links_follow_compression_by_id_from_both_ends(server):
+    """A chat compacted after it was linked keeps its section, and the other chat returns to its
+    continuation. Matching walks the compression chain by id; a same-title chat never matches."""
+    from hermes_cli.goals import portfolio
+    from hermes_state import SessionDB
+
+    _sessions(("chat-plan", "Plan the Lisbon trip"), ("chat-flights", "Book flights"))
+    goal = portfolio.track("Lisbon in May")
+    portfolio.link_session(goal.id, "chat-plan")
+    portfolio.link_session(goal.id, "chat-flights")
+    db = SessionDB()
+    try:
+        db.end_session("chat-plan", "compression")
+        db.create_session("chat-plan-2", source="desktop", parent_session_id="chat-plan")
+        db.set_session_title("chat-plan-2", "Plan the Lisbon trip #2")
+        db.create_session("chat-lookalike", source="desktop")
+        db.set_session_title("chat-lookalike", "Plan the Lisbon trip")
+    finally:
+        db.close()
+
+    rows = lambda sid: [(c["session_id"], c["title"], c["available"], c["current"])
+                        for c in _related(server, sid)["result"]["goals"][0]["chats"]]
+    assert rows("chat-plan-2") == [
+        ("chat-plan-2", "Plan the Lisbon trip #2", True, True),
+        ("chat-flights", "Book flights", True, False),
+    ]
+    assert rows("chat-flights") == [
+        ("chat-plan-2", "Plan the Lisbon trip #2", True, False),
+        ("chat-flights", "Book flights", True, True),
+    ]
+    assert _related(server, "chat-lookalike")["result"] == {"goals": []}
+
+
 def test_a_profile_without_a_tracker_has_no_related_goals_and_gets_none_created(server):
     from hermes_cli.goals import portfolio
 

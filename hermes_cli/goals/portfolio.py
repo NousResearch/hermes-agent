@@ -22,7 +22,7 @@ import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Sequence
 
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 
@@ -411,16 +411,18 @@ def links(goal_id: str) -> list[str]:
             "SELECT session_id FROM goal_links WHERE goal_id = ? ORDER BY linked_at", (goal.id,))]
 
 
-def goals_linking(session_id: str) -> list[tuple[TrackedGoal, list[tuple[str, float]]]]:
-    """Unretired goals that link ``session_id``, in rank order, each with all of its links
-    ``(session_id, linked_at)`` oldest first. A profile with no tracker yet reads as none: this
-    read never creates ``portfolio.db``."""
-    if not portfolio_path().is_file():
+def goals_linking(session_ids: Sequence[str]) -> list[tuple[TrackedGoal, list[tuple[str, float]]]]:
+    """Unretired goals that link any of ``session_ids`` (one conversation's compression segments, by
+    exact id), in rank order, each with all of its links ``(session_id, linked_at)`` oldest first. A
+    profile with no tracker yet reads as none: this read never creates ``portfolio.db``."""
+    ids = [sid for sid in dict.fromkeys(session_ids) if sid]
+    if not ids or not portfolio_path().is_file():
         return []
     with _db(write=False) as conn:
         goals = [TrackedGoal(**dict(r)) for r in conn.execute(
             f"SELECT {_COLUMNS} FROM goals WHERE status != 'retired' AND id IN "
-            "(SELECT goal_id FROM goal_links WHERE session_id = ?) ORDER BY rank, created_at", (session_id,))]
+            f"(SELECT goal_id FROM goal_links WHERE session_id IN ({', '.join('?' * len(ids))})) "
+            "ORDER BY rank, created_at", ids)]
         return [(goal, [(r[0], r[1]) for r in conn.execute(
             "SELECT session_id, linked_at FROM goal_links WHERE goal_id = ? ORDER BY linked_at", (goal.id,))])
                 for goal in goals]

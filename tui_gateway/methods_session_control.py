@@ -288,8 +288,8 @@ def _(rid, params: dict) -> dict:
     if not stored_id:
         return _err(rid, 4001, "session_id is required")
     try:
-        with current_profile_sessions() as (profile, lookup):
-            goals = related_chats(stored_id, profile=profile, lookup=lookup)
+        with current_profile_sessions() as sessions:
+            goals = related_chats(stored_id, sessions)
         return _ok(rid, {"goals": [goal.to_dict() for goal in goals]})
     except Exception as exc:
         logger.debug("goals.related failed: %s", exc, exc_info=True)

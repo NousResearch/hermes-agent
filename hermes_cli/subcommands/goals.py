@@ -93,9 +93,9 @@ def _cmd_show(args, portfolio) -> int:
     print(f"  Milestones: {_rollup_text(portfolio.rollup(goal.id)) or 'none'}")
     from hermes_cli.goals.related import current_profile_sessions
 
-    with current_profile_sessions() as (_profile, lookup):
+    with current_profile_sessions() as sessions:
         for sid in linked:
-            row = lookup(sid)
+            row = sessions.lookup(sid)
             name = f" ({row['title']})" if row and row.get("title") else ""
             print(f"  Linked chat {sid}{name}: " + (_loop_status(sid) if row else "unavailable (chat removed)"))
     print("  History:")

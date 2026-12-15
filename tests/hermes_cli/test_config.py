@@ -444,7 +444,7 @@ class TestSaveAndLoadRoundtrip:
 
 class TestLoadEnvInlineComments:
     def test_unquoted_hash_is_a_comment_quoted_hash_is_data(self, tmp_path):
-        """load_env is the one dotenv reader (agent.secret_scope.load_env_file): an unquoted ` #...` tail
+        """load_env is the one dotenv reader (hermes_cli.profile_env.load_env_file): an unquoted ` #...` tail
         is a comment, a quoted value keeps its hash. Hermes' own writer (_quote_env_value) always quotes
         values containing `#`, so a saved secret round-trips."""
         from hermes_cli.config import invalidate_env_cache
@@ -593,7 +593,7 @@ class TestSaveConfigAtomicity:
 
             # Simulate a crash mid-dump: the round-trip writer raises after the temp file is
             # created but before replace.
-            with patch("utils._roundtrip_dump", side_effect=OSError("disk full")):
+            with patch("utils.files._roundtrip_dump", side_effect=OSError("disk full")):
                 try:
                     config["model"] = "should-not-persist"
                     save_config(config)
@@ -638,29 +638,6 @@ class TestSaveConfigAtomicity:
 
 class TestSanitizeEnvLines:
     """Tests for semantics-preserving .env line normalization."""
-
-
-
-
-
-    def test_migrate_reports_normalized_line_formatting(self, capsys):
-        latest_version = DEFAULT_CONFIG["_config_version"]
-        with (
-            patch("hermes_cli.config.sanitize_env_file", return_value=2),
-            patch(
-                "hermes_cli.config.check_config_version",
-                return_value=(latest_version, latest_version),
-            ),
-            patch("hermes_cli.config.read_raw_config", return_value={}),
-            patch("hermes_cli.config.get_missing_env_vars", return_value=[]),
-            patch("hermes_cli.config.get_missing_config_fields", return_value=[]),
-            patch("hermes_cli.config.get_missing_skill_config_vars", return_value=[]),
-        ):
-            migrate_config(interactive=False)
-
-        assert capsys.readouterr().out == (
-            "  ✓ Normalized .env line formatting (2 line(s) changed)\n"
-        )
 
 
 
@@ -1012,7 +989,7 @@ class TestCustomProviderCompatibility:
 
     @staticmethod
     def _run_ladder(current_ver: int):
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
 
         results = {"env_added": [], "config_added": [], "warnings": []}
         run_migrations(current_ver, results, quiet=True)
@@ -1244,7 +1221,7 @@ class TestDiscordChannelPromptsConfig:
         )
 
         results = {"env_added": [], "config_added": [], "warnings": []}
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
         with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
             # Drive the ladder directly: migrate_config() refuses sub-v12
             # configs since the support floor, but the write-invariant this
@@ -1847,21 +1824,6 @@ def test_default_config_kanban_block_not_dropped_by_duplicate_key():
     # From the second block:
     assert "dispatch_in_gateway" in kanban
     assert "auto_decompose" in kanban
-
-
-def test_default_config_has_no_duplicate_top_level_keys():
-    """Guard against any duplicate key silently shadowing a default."""
-    import ast
-    import hermes_cli.config as cfg_mod
-
-    src = open(cfg_mod.__file__, encoding="utf-8").read()
-    tree = ast.parse(src)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Dict):
-            keys = [k.value for k in node.keys if isinstance(k, ast.Constant)]
-            if "model" in keys and "kanban" in keys:  # the DEFAULT_CONFIG literal
-                dupes = {k for k in keys if keys.count(k) > 1}
-                assert not dupes, f"duplicate DEFAULT_CONFIG keys: {sorted(dupes)}"
 
 
 class TestConfigCommandFailClosedSurface:

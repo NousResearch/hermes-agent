@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Connection lifecycle for registry-scoped secondary gateways:
@@ -16,7 +17,9 @@ const gatewayMocks = vi.hoisted(() => {
   const instances: {
     close: ReturnType<typeof vi.fn>
     connectionState: string
+    dialTarget?: () => null | { connectionId?: null | string }
     emitState: (state: string) => void
+    requestHandler?: (request: unknown) => unknown
   }[] = []
 
   return {
@@ -52,6 +55,11 @@ vi.mock('@/hermes', () => ({
       this.emitState('open')
     }
     onEvent = vi.fn(() => () => {})
+    onRequest = (handler: (request: unknown) => unknown) => {
+      ;(this as { requestHandler?: unknown }).requestHandler = handler
+
+      return () => {}
+    }
     onState = vi.fn((listener: (state: string) => void) => {
       this.stateListener = listener
 
@@ -59,7 +67,8 @@ vi.mock('@/hermes', () => ({
         this.stateListener = null
       }
     })
-    constructor() {
+    constructor(options?: { dialTarget?: () => unknown }) {
+      ;(this as { dialTarget?: unknown }).dialTarget = options?.dialTarget
       gatewayMocks.instances.push(this as never)
     }
   }
@@ -69,6 +78,12 @@ vi.mock('@/store/session', () => ({
   setGatewayState: vi.fn()
 }))
 vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() }))
+// A redial lazily imports this; a stub keeps it from waiting on module loading under fake timers.
+vi.mock('@/store/session-states', () => ({
+  reconcileBusyStatesOnReconnect: vi.fn(),
+  resetRouteOwnedTileRuntimeBindings: vi.fn(),
+  resetTileRuntimeBindings: vi.fn()
+}))
 
 const {
   activeGateway,
@@ -78,6 +93,8 @@ const {
   ensureGatewayForProfile,
   openGatewayForAgent,
   pruneSecondaryGateways,
+  retainGatewayForAgent,
+  retainGatewayForSessionTurn,
   setPrimaryGateway
 } = await import('./gateway')
 
@@ -314,49 +331,48 @@ describe('secondary connection timeout (#93454)', () => {
     await pending
   })
 
-  it('does not let a wedged shared-primary-route probe block the secondary dial forever', async () => {
-    // Same unbounded-IPC hazard as above, but for sharedPrimaryRoute's own
-    // getConnection() probe, which runs BEFORE openSecondary on every route —
-    // a wedge there must resolve to "not the shared primary" and fall through
-    // to the ordinary secondary dial instead of hanging the whole route
-    // decision forever.
+  it('fails the switch when the shared-primary route lookup wedges, without dialing a second socket', async () => {
+    // A local profile rides the primary's one multiplexing gateway: main
+    // answers its route with `sharedPrimary: true`, typically while the
+    // primary is still cold-booting. Reading a timed-out lookup as "not
+    // shared" dialed a secondary whose own getConnection waited another 20 s
+    // and then joined the same in-flight boot — a second WebSocket to the
+    // shared process (#120005), or a second 20 s wait the user watched.
     vi.useFakeTimers()
 
-    let callCount = 0
-
-    const getConnection = vi.fn(({ profile }: { profile: string }) => {
-      callCount += 1
-
-      if (callCount === 1) {
-        return new Promise(() => undefined)
-      }
-
-      return Promise.resolve({
-        authMode: 'token',
-        baseUrl: `https://${profile}.invalid`,
-        mode: 'local',
-        profile,
-        token: 'fake-test-token',
-        wsUrl: `wss://${profile}.invalid/ws`
-      })
-    })
+    const getConnection = vi.fn(() => new Promise(() => undefined))
 
     installDesktop({ getConnection })
 
-    // The #92434 pin above leaves gatewayMocks.connect latched on a
-    // never-resolving mockImplementation (vi.clearAllMocks() clears calls, not
-    // implementations). Restore the default resolving dial for this test.
-    gatewayMocks.connect.mockImplementation(async () => undefined)
+    let outcome = 'pending'
 
-    const pending = ensureGatewayForProfile('work')
+    const pending = ensureGatewayForProfile('work').then(
+      () => {
+        outcome = 'resolved'
+      },
+      (error: Error) => {
+        outcome = error.message
+      }
+    )
 
     await vi.advanceTimersByTimeAsync(20_000)
     await pending
 
-    // The probe's own bound (not just openSecondary's) is what let this
-    // resolve after a single 20s timeout instead of two stacked ones.
-    expect(callCount).toBe(2)
-    expect(activeGateway()).toBe(gatewayMocks.instances[0])
+    expect(outcome).toBe('Timed out resolving the shared-primary route for profile "work"')
+    expect(getConnection).toHaveBeenCalledTimes(1)
+    expect(gatewayMocks.instances).toHaveLength(0)
+  })
+
+  it('surfaces a rejected shared-primary route lookup instead of retrying it as a secondary dial', async () => {
+    const getConnection = vi.fn(async () => {
+      throw new Error('Hermes gateway did not start')
+    })
+
+    installDesktop({ getConnection })
+
+    await expect(ensureGatewayForProfile('work')).rejects.toThrow('Hermes gateway did not start')
+    expect(getConnection).toHaveBeenCalledTimes(1)
+    expect(gatewayMocks.instances).toHaveLength(0)
   })
 
   it('waits out a slow registry bring-up instead of failing the dial at the reconnect budget', async () => {
@@ -412,6 +428,35 @@ describe('secondary connection timeout (#93454)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('a legacy secondary speaks for one connection', () => {
+  it('declares for the connection its requests are tagged with, not the one its profile route resolved to', async () => {
+    installDesktop({
+      getConnection: vi.fn(async ({ profile }: { profile: string }) => ({
+        authMode: 'token',
+        baseUrl: 'https://spark.invalid',
+        connectionId: 'spark',
+        mode: 'remote',
+        profile,
+        token: 'fake-test-token',
+        wsUrl: 'wss://spark.invalid/ws'
+      }))
+    })
+
+    const onServerRequest = vi.fn()
+
+    configureGatewayRegistry({ onEvent: vi.fn(), onServerRequest } as never)
+    await ensureGatewayForProfile('work')
+
+    const [secondary] = gatewayMocks.instances
+
+    secondary!.requestHandler!({ id: 'srq-1', method: 'device.authorize', params: {} })
+
+    const tagged = onServerRequest.mock.calls[0]![0].connectionId ?? null
+
+    expect(secondary!.dialTarget!()?.connectionId ?? null).toBe(tagged)
   })
 })
 
@@ -493,5 +538,139 @@ describe('secondary reconnect backoff (#83134)', () => {
     // Deterministic ladder 150/300/…/4800 ms ⇒ 6–7 redials in 12 s: alive, but climbing.
     expect(gatewayMocks.connect.mock.calls.length).toBeGreaterThanOrEqual(5)
     expect(gatewayMocks.connect.mock.calls.length).toBeLessThanOrEqual(10)
+  })
+})
+
+describe('one saved connection, several profile scopes (ws-ticket mint rate)', () => {
+  it('backs off per connection: sibling profile ladders do not each redial a gateway whose sockets keep dying', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5) // deterministic ladder: 150/300/600/…/7500 ms
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    // Every dial reaches the machine (its ws-ticket is minted with the connection) and the socket dies.
+    const getConnectionFor = vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
+      authMode: 'oauth',
+      connectionId,
+      profile,
+      wsUrl: `wss://${connectionId}.invalid/api/ws?ticket=t`
+    }))
+
+    // The renderer re-mints right before each connect: one fresh ticket per dial.
+    const getGatewayWsUrlFor = vi.fn(
+      async ({ connectionId }: { connectionId: string }) => `wss://${connectionId}.invalid/api/ws?ticket=fresh`
+    )
+
+    installDesktop({ getConnectionFor, getGatewayWsUrlFor })
+    gatewayMocks.connect.mockRejectedValue(new Error('socket closed before open'))
+
+    for (const profile of ['default', 'researcher', 'ops-bot']) {
+      await expect(openGatewayForAgent('studio', profile)).rejects.toThrow('socket closed before open')
+    }
+
+    getGatewayWsUrlFor.mockClear()
+    getConnectionFor.mockClear()
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    // One ladder alone climbs to ~13 dials a minute; three independent ladders made ~39 (every dial
+    // one ticket mint on the machine). Per connection the rate stays one ladder's.
+    expect(getGatewayWsUrlFor.mock.calls.length).toBeGreaterThanOrEqual(4)
+    expect(getGatewayWsUrlFor.mock.calls.length).toBeLessThanOrEqual(16)
+  })
+})
+
+describe('a sleeping Hermes Cloud machine', () => {
+  it('is never opened by a background open (hover prewarm, redial), only by the user', async () => {
+    const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+    const { $fleetRoster } = await import('@/store/fleet-roster')
+
+    $connectionsRegistry.set({
+      connections: [
+        { cloudAccountId: 'acct', cloudMachineId: 'm-sleep', id: 'night-owl', kind: 'cloud', label: 'Night owl' }
+      ],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2
+    } as never)
+    $fleetRoster.set({
+      agents: [],
+      sources: [
+        { connectionId: 'night-owl', error: 'connect-on-demand', kind: 'cloud', label: 'Night owl', reachable: true }
+      ]
+    })
+
+    const getConnectionFor = vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
+      authMode: 'oauth',
+      connectionId,
+      profile,
+      wsUrl: `wss://${connectionId}.invalid/api/ws?ticket=t`
+    }))
+
+    installDesktop({ getConnectionFor, getGatewayWsUrlFor: vi.fn(async () => 'wss://night-owl.invalid/api/ws') })
+    gatewayMocks.connect.mockRejectedValue(new Error('socket closed before open'))
+
+    try {
+      await expect(openGatewayForAgent('night-owl', 'default')).rejects.toThrow(/asleep/)
+      expect(getConnectionFor).not.toHaveBeenCalled()
+      expect(gatewayMocks.instances).toHaveLength(0)
+
+      // The user's open goes through (and wakes it).
+      await expect(openGatewayForAgent('night-owl', 'default', { spawnPriority: 'foreground' })).rejects.toThrow(
+        'socket closed before open'
+      )
+      expect(getConnectionFor).toHaveBeenCalled()
+    } finally {
+      $connectionsRegistry.set(null)
+      $fleetRoster.set(null)
+    }
+  })
+
+  it('is never opened by a background retainGatewayForAgent either, only by a foreground retain', async () => {
+    const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+    const { $fleetRoster } = await import('@/store/fleet-roster')
+
+    $connectionsRegistry.set({
+      connections: [
+        { cloudAccountId: 'acct', cloudMachineId: 'm-sleep', id: 'night-owl', kind: 'cloud', label: 'Night owl' }
+      ],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2
+    } as never)
+    $fleetRoster.set({
+      agents: [],
+      sources: [
+        { connectionId: 'night-owl', error: 'connect-on-demand', kind: 'cloud', label: 'Night owl', reachable: true }
+      ]
+    })
+
+    const getConnectionFor = vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
+      authMode: 'oauth',
+      connectionId,
+      profile,
+      wsUrl: `wss://${connectionId}.invalid/api/ws?ticket=t`
+    }))
+
+    installDesktop({ getConnectionFor, getGatewayWsUrlFor: vi.fn(async () => 'wss://night-owl.invalid/api/ws') })
+    gatewayMocks.connect.mockRejectedValue(new Error('socket closed before open'))
+
+    try {
+      await expect(retainGatewayForAgent('night-owl', 'default')).rejects.toThrow(/asleep/)
+      expect(getConnectionFor).not.toHaveBeenCalled()
+      expect(gatewayMocks.instances).toHaveLength(0)
+
+      // The user's own prompt turn dials (and wakes) it whatever its spawn priority.
+      await expect(retainGatewayForSessionTurn('night-owl', 'default', 'session-1')).rejects.toThrow(
+        'socket closed before open'
+      )
+      expect(getConnectionFor).toHaveBeenCalledTimes(1)
+
+      await expect(retainGatewayForAgent('night-owl', 'default', { spawnPriority: 'foreground' })).rejects.toThrow(
+        'socket closed before open'
+      )
+      expect(getConnectionFor).toHaveBeenCalledTimes(2)
+    } finally {
+      $connectionsRegistry.set(null)
+      $fleetRoster.set(null)
+    }
   })
 })

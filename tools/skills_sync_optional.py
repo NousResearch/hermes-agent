@@ -6,7 +6,7 @@ import logging
 from contextlib import suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path, PurePosixPath
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from agent.skill_utils import is_excluded_skill_path
 from utils import atomic_write_text
@@ -198,10 +198,8 @@ def _backfill_optional_provenance(quiet: bool = False) -> list[str]:
     optional_dir = ss._get_optional_dir()
     if not optional_dir.exists():
         return []
-    data = _load_hub_lock()
-    if data is None:
-        data = {"version": 1, "installed": {}}
-    installed = data.setdefault("installed", {})
+    data: dict[str, Any] = _load_hub_lock() or {"version": 1, "installed": {}}
+    installed: dict[str, Any] = data.setdefault("installed", {})
     existing_paths = {entry.get("install_path") for entry in _hub_lock_entries(data)}
     backfilled: list[str] = []
     installed_dir_index: Optional[dict[str, list[Path]]] = None

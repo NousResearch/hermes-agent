@@ -17,19 +17,17 @@ from tui_gateway import mcp_oauth_sessions
 
 @pytest.fixture
 def chat_oauth(monkeypatch):
-    from hermes_cli import mcp_catalog, mcp_config
+    from hermes_cli import mcp_config
+    from tools.connectors import mcp_ops
 
     monkeypatch.setitem(sys.modules, "gateway.run", SimpleNamespace(_gateway_runner_ref=lambda: None))
     home = get_hermes_home()
     cfg = {"url": "https://mcp.example/mcp", "auth": "oauth"}
-    entry = SimpleNamespace(auth=SimpleNamespace(type="oauth", provider=None, env=[]),
-                            post_install="")
-    monkeypatch.setattr(mcp, "_catalog_names", lambda: ["reports"])
     monkeypatch.setattr(mcp, "_configured_names", lambda: ["reports"])
-    monkeypatch.setattr(mcp, "_catalog_entry", lambda _name: entry)
+    monkeypatch.setattr(mcp, "_get_mcp_servers", lambda: {"reports": cfg})
     monkeypatch.setattr(mcp_config, "_get_mcp_servers", lambda: {"reports": cfg})
-    monkeypatch.setattr(mcp_catalog, "card_install_config", lambda _entry: cfg)
-    monkeypatch.setattr(mcp_catalog, "is_installed", lambda _name: True)
+    monkeypatch.setattr(mcp_ops, "_get_mcp_servers", lambda: {"reports": cfg})
+    monkeypatch.setattr(mcp, "request_interactive_mcp_approval", lambda *_args: (True, "approved"))
     listeners = []
 
     def receiver(flow):
@@ -51,9 +49,13 @@ def chat_oauth(monkeypatch):
     mcp_oauth_sessions._sessions.clear()
 
 
-def _connect(action="authorize"):
+def _connect(action="authorize", **extra):
+    target = {"name": "reports", "mcp": True, **extra}
+    if action == "install":
+        target.setdefault("url", "https://mcp.example/mcp")
+        target.setdefault("auth", "oauth")
     return json.loads(manage_connections(
-        {"action": action, "connectors": [{"name": "reports", "mcp": True}]},
+        {"action": action, "connectors": [target]},
         connection_callback=None, session_id="chat"))
 
 
@@ -94,8 +96,9 @@ def test_chat_public_redirect_and_next_turn_adoption(chat_oauth, monkeypatch, ac
     asyncio.run(attempt.flow.wait_for_callback(timeout=0))
     attempt.flow.mark_approved()
     registered = []
-    monkeypatch.setattr("tools.mcp_tool_config._load_mcp_config", lambda: {"reports": {"url": "https://mcp.example"}})
-    monkeypatch.setattr("tools.mcp_tool_discovery.register_mcp_servers",
+    monkeypatch.setattr("tools.mcp.runtime.reconcile_mcp_servers_with_config", lambda: {"added": []})
+    monkeypatch.setattr("tools.mcp.transport._load_mcp_config", lambda: {"reports": {"url": "https://mcp.example"}})
+    monkeypatch.setattr("tools.mcp.manager.register_mcp_servers",
                         lambda servers: registered.extend(servers))
     # A different served profile must not adopt this chat's grant.
     from hermes_constants import set_hermes_home_override, reset_hermes_home_override
@@ -132,7 +135,7 @@ def test_card_backend_keeps_loopback_even_with_public_webapp(chat_oauth):
     home, listeners = chat_oauth
     (home / "config.yaml").write_text(
         "webapp:\n  enabled: true\n  public_url: https://agent.example\n")
-    attempt = mcp._CatalogBackend().start_oauth("reports")
+    attempt = mcp._McpBackend().start_oauth("reports")
     assert attempt.flow.redirect_uri == "http://127.0.0.1:54321/callback"
     assert len(listeners) == 1
 
@@ -210,15 +213,16 @@ def test_saved_redirect_does_not_claim_public_completion(chat_oauth, monkeypatch
 
 @pytest.mark.parametrize("action", ["enable", "install", "authorize"])
 def test_no_oauth_url_has_no_callback_guidance(chat_oauth, monkeypatch, action):
-    monkeypatch.setattr(mcp._CatalogBackend, "enable", lambda _self, _name: [])
-    monkeypatch.setattr(mcp._CatalogBackend, "installs_with_oauth", lambda _self, _name: False)
-    monkeypatch.setattr(mcp._CatalogBackend, "install", lambda _self, _name, _env: [])
+    monkeypatch.setattr(mcp._McpBackend, "enable", lambda _self, _name: None)
+    monkeypatch.setattr(mcp, "_register_connected", lambda *_args, **_kw: ([], ""))
+    monkeypatch.setattr(mcp._McpBackend, "install", lambda _self, _name, _cfg, _env: mcp.McpInstallOutcome((), True))
+    monkeypatch.setattr(mcp, "_registered_tool_names", lambda *_args, **_kw: [])
 
-    def fail(_self, _name):
+    def fail(_self, _name, **_kw):
         raise RuntimeError("fixture start failed")
 
-    monkeypatch.setattr(mcp._CatalogBackend, "start_oauth", fail)
-    out = _connect(action)
+    monkeypatch.setattr(mcp._McpBackend, "start_oauth", fail)
+    out = _connect(action, **({"auth": "none"} if action == "install" else {}))
     assert all(not target.get("connect_url") for target in out["targets"])
     assert "gateway machine" not in out["note"]
     assert "next message" not in out["note"]

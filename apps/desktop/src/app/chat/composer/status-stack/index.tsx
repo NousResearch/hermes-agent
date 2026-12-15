@@ -42,6 +42,7 @@ import { GoalDialogsHost, useGoalDialogOwner } from './goal-dialogs'
 import { PreviewStatusRow } from './preview-row'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
+import { SnapshotRetry } from './snapshot-retry'
 import { StatusItemRow } from './status-row'
 import { SeededSubagentSection } from './subagent-section'
 import { insertTasksLine, useSimpleTasks } from './tasks-running-line'
@@ -187,7 +188,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
 
   // Hydrate always (delegate cards and session dots read the same store after
   // a reload); keep POLLING only while live subagents exist for this session.
-  useSubagentSnapshot(sessionId, tasks.pollSubagents, storedSessionId)
+  const snapshotRetry = useSubagentSnapshot(sessionId, tasks.pollSubagents, storedSessionId)
 
   useBackgroundProcessSync(sessionId, hasRunningBackground, storedSessionId)
 
@@ -312,6 +313,10 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
         </StatusSection>
       )
     })
+  }
+
+  if (snapshotRetry) {
+    sections.push({ key: 'snapshot-retry', node: <SnapshotRetry {...snapshotRetry} /> })
   }
 
   insertTasksLine(sections, tasks)

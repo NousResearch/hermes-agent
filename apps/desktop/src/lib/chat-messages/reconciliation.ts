@@ -267,9 +267,9 @@ const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
 // so repeated reasoning, text and tool ids retain their original order.
 function indexTimelineParts(parts: ChatMessagePart[], start: number) {
   const byType = {
-    'tool-call': new Map<string, ChatMessagePart[]>(),
-    reasoning: new Map<string, ChatMessagePart[]>(),
-    text: new Map<string, ChatMessagePart[]>()
+    'tool-call': new Map<string | undefined, ChatMessagePart[]>(),
+    reasoning: new Map<string | undefined, ChatMessagePart[]>(),
+    text: new Map<string | undefined, ChatMessagePart[]>()
   }
 
   function bucket(part: ChatMessagePart) {
@@ -302,10 +302,10 @@ function indexTimelineParts(parts: ChatMessagePart[], start: number) {
 // and a row passed by the backwards cursor can never become eligible again.
 function indexAssistantTimeline(messages: ChatMessage[], end: number) {
   const ids = new Map<string, number[]>()
-  const calls = new Map<string, number[]>()
+  const calls = new Map<string | undefined, number[]>()
   const texts = new Map<string, number[]>()
 
-  function add(index: Map<string, number[]>, key: string, position: number) {
+  function add<K>(index: Map<K, number[]>, key: K, position: number) {
     const positions = index.get(key)
 
     if (positions) {
@@ -425,17 +425,15 @@ export function reconcileLocalAssistantTimeline(
       const part = message.parts[partIndex]
 
       const aligned = local.parts[partIndex]
-      let localPart = aligned
 
       if (takePart || !aligned || !timelinePartMatch(part, aligned)) {
         takePart ??= indexTimelineParts(local.parts, partIndex)
-        const match = takePart(part)
+      }
 
-        if (!match) {
-          continue
-        }
+      const localPart = takePart ? takePart(part) : aligned
 
-        localPart = match
+      if (!localPart) {
+        continue
       }
 
       const completedAt = latestBoundary(part.completedAt, localPart.completedAt)

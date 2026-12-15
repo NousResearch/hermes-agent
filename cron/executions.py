@@ -677,6 +677,33 @@ def list_executions(
     return [dict(row) for row in rows]
 
 
+# Every attempt of one job, live ones included, numbered within its scheduled occurrence in claim
+# order. The one ranking both the period counts and the run history's retry labels read.
+_ATTEMPTS_CTE = """WITH attempts AS (
+       SELECT id, status, scheduled_instant, COALESCE(finished_at, started_at, claimed_at) AS last_at,
+              COALESCE(started_at, claimed_at) AS attempt_at,
+              ROW_NUMBER() OVER (
+                  PARTITION BY scheduled_instant
+                  ORDER BY julianday(claimed_at), claimed_at, id
+              ) AS attempt_number
+       FROM executions WHERE job_id=? AND status != 'missed'
+   )
+   """
+
+
+def retry_attempt_numbers(job_id: str) -> dict[str, int]:
+    """``{execution id: 2, 3, ...}`` for each attempt that re-tried a scheduled occurrence an earlier
+    attempt already fired, over the job's whole ledger (running attempts too), so a history page
+    limit never restarts the numbering."""
+    with _transaction() as conn:
+        rows = conn.execute(
+            _ATTEMPTS_CTE + "SELECT id, attempt_number FROM attempts "
+            "WHERE scheduled_instant IS NOT NULL AND attempt_number > 1",
+            (str(job_id),),
+        ).fetchall()
+    return {str(row["id"]): int(row["attempt_number"]) for row in rows}
+
+
 def execution_analytics(job_id: str, *, since: str) -> dict[str, Any]:
     """Period attempt counts of one job, with an explicit warning for bounded audit history.
 
@@ -691,16 +718,7 @@ def execution_analytics(job_id: str, *, since: str) -> dict[str, Any]:
             _TERMINAL_STATES,
         ).fetchone()[0]
         rows = conn.execute(
-            """WITH attempts AS (
-                   SELECT status, scheduled_instant, COALESCE(finished_at, started_at, claimed_at) AS last_at,
-                          COALESCE(started_at, claimed_at) AS attempt_at,
-                          ROW_NUMBER() OVER (
-                              PARTITION BY scheduled_instant
-                              ORDER BY julianday(claimed_at), claimed_at, id
-                          ) AS attempt_number
-                   FROM executions WHERE job_id=? AND status != 'missed'
-               )
-               SELECT status, scheduled_instant, attempt_number, last_at FROM attempts
+            _ATTEMPTS_CTE + """SELECT status, scheduled_instant, attempt_number, last_at FROM attempts
                WHERE julianday(attempt_at) >= julianday(?)""",
             (str(job_id), str(since)),
         ).fetchall()

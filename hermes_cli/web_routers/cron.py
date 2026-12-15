@@ -582,22 +582,24 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
                 s["profile"] = selected
 
         docs, attempts = _list_cron_output_runs(job, canonical, selected, limit_n)
+        _mark_retries(session_runs, canonical)
 
-    _mark_retries(session_runs, attempts)
     return {"runs": _reconcile_cron_runs(session_runs, docs, attempts, canonical, limit_n), "limit": limit_n}
 
 
-def _mark_retries(session_runs: list[dict[str, Any]], attempts: list[dict[str, Any]]) -> None:
+def _mark_retries(session_runs: list[dict[str, Any]], canonical_job_id: str) -> None:
     """``retry_attempt`` (2, 3, ...) on a run that re-tried an occurrence an earlier attempt already
-    fired, so its spend reads as the retry it is (each attempt is still counted once)."""
-    by_instant: dict[str, list[dict[str, Any]]] = {}
-    for attempt in attempts:
-        if attempt.get("scheduled_instant"):
-            by_instant.setdefault(attempt["scheduled_instant"], []).append(attempt)
-    number = {}
-    for group in by_instant.values():
-        group.sort(key=lambda attempt: (str(attempt.get("claimed_at") or ""), str(attempt.get("id") or "")))
-        number.update({attempt["id"]: index for index, attempt in enumerate(group, start=1) if index > 1})
+    fired, so its spend reads as the retry it is (each attempt is still counted once). Numbers come
+    from the owner's whole ledger, a still-running retry included."""
+    import sqlite3
+
+    from cron.executions import retry_attempt_numbers
+
+    try:
+        number = retry_attempt_numbers(canonical_job_id)
+    except (sqlite3.Error, OSError):
+        _log.debug("cron retry numbering unavailable for %s", canonical_job_id, exc_info=True)
+        return
     for run in session_runs:
         if run.get("cron_execution_id") in number:
             run["retry_attempt"] = number[run["cron_execution_id"]]

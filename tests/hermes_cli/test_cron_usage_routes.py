@@ -54,6 +54,21 @@ async def _fire(authority, job_id, *, instant=None, success=True, **usage):
     return session_id
 
 
+@pytest.mark.asyncio
+async def test_a_running_retry_is_labelled_before_it_finishes(owner):
+    job = jobs.create_job(prompt='check inbox', name='Inbox check', schedule='every 5m')['id']
+    slot = '2026-12-14T10:00:00+00:00'
+    await _fire(owner, job, instant=slot, success=False)
+    retry = executions.create_execution(job, source='test', scheduled_instant=slot)['id']
+    executions.mark_execution_running(retry)
+    receipt = await session_cron.operation(
+        owner, 'submit', {'job_id': job, 'request_id': retry, 'extra_prompt': None})
+
+    runs = cron_routes._list_cron_job_runs_sync(job, profile='default', limit=20)['runs']
+    live = next(run for run in runs if run['id'] == receipt['session_id'])
+    assert live['retry_attempt'] == 2
+
+
 def _by_id(rows):
     return {row['job_id']: row for row in rows}
 

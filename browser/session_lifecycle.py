@@ -548,6 +548,9 @@ def cleanup_single_session(cache_key: str) -> None:
     with bs._cleanup_lock:
         session_info = bs._active_sessions.pop(cache_key, None)
     _forget_session_tracking(cache_key)
+    # Every teardown path (turn end, idle cleaner, replacement, /browser connect) lands here: a handback
+    # never outlives the browser it was given in.
+    sensitive_pages.forget_task(bs.owner_task_id(cache_key))
     if session_info:
         release_session_backend(cache_key, session_info)
         logger.debug("Closed browser session %s", cache_key)
@@ -568,8 +571,7 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
         cleanup_single_session(key)
     if not keys:
         _forget_session_tracking(task)
-    # A handback is for this task's browser only; the next session asks again.
-    sensitive_pages.forget_task(task)
+        sensitive_pages.forget_task(task)
 
 
 def cleanup_profile_browsers(home_key: str) -> None:

@@ -474,7 +474,6 @@ export function useSessionActions({
         ? normalizeNewChatWorkspaceTarget(draftOptions.workspaceTarget)
         : undefined
 
-      // A machine/profile switch back to an owner picks up the new-chat draft left there.
       if (draftOptions.rotateFreshDraftKey !== false) {
         nextFreshDraftKey(draftOptions.resumeOwnerDraft, key => key === $dismissedMainDraftKey.get())
       }

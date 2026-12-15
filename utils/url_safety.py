@@ -327,6 +327,22 @@ def _authority_ambiguity(url: str, *, floor: bool = False) -> Optional[str]:
     return None
 
 
+def http_url_syntax_error(url: str) -> Optional[str]:
+    """Why *url* is not a well-formed http(s) URL with a host, else None. Pure syntax: no DNS, no
+    fetch, query strings (signed URLs) untouched. Covers a missing or empty host (``https://``), a
+    bad port, an unbalanced IPv6 bracket, and every :func:`_authority_ambiguity` reason."""
+    try:
+        parts = urlsplit(url.strip(_URL_EDGE_WHITESPACE))
+        _ = parts.port
+    except ValueError as exc:
+        return f"malformed URL ({exc})"
+    if parts.scheme.lower() not in _HTTP_SCHEMES:
+        return "not an http(s) URL"
+    if not parts.hostname:
+        return "URL has no host"
+    return _authority_ambiguity(url)
+
+
 def _parse_ip(hostname: str) -> Optional[_IPAddress]:
     """IP object for a literal-IP hostname, else None."""
     try:

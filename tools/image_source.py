@@ -379,7 +379,7 @@ def _finalize(
         video_mime = _detect_video_mime(data, src)
         if video_mime is not None:
             return ResolvedImage(data=data, mime=video_mime, origin=origin)
-        raise NotAnImage("source is not a recognized video (mp4 expected)", src=src, origin=origin)
+        raise NotAnImage("source is not a recognized video (mp4, mov, webm, mkv or avi expected)", src=src, origin=origin)
     raise NotAnImage("source is not a recognized image", src=src, origin=origin)
 
 
@@ -420,17 +420,15 @@ def detect_video_mime_from_bytes(data: bytes) -> Optional[str]:
 
 
 def _detect_video_mime(data: bytes, src: str) -> Optional[str]:
-    """Video MIME from the extension table, else the ISO base-media ``ftyp`` magic at
-    offset 4 (covers extensionless data: URLs / query-string URLs)."""
+    """Video MIME from the extension table, else the container bytes (covers extensionless files,
+    data: URLs and query-string URLs)."""
     from urllib.parse import urlsplit
     from tools.vision_tools import _detect_video_mime_type
     path_part = urlsplit(src).path if _SCHEME_RE.match(src) else src
     by_extension = _detect_video_mime_type(Path(path_part))
     if by_extension is not None:
         return by_extension
-    if len(data) > 12 and data[4:8] == b"ftyp":
-        return "video/mp4"
-    return None
+    return detect_video_mime_from_bytes(data)  # extensionless / data: URL: mp4/mov, WebM/MKV, AVI by bytes
 
 
 async def resolve_local_source_to_data_url(

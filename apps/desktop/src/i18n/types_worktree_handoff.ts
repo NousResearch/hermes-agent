@@ -10,7 +10,6 @@ export interface WorktreeHandoffCopy {
   noChanges: string
   stagedKept: string
   ignoredStay: string
-  more: (count: number) => string
   status: { added: string; deleted: string; modified: string; untracked: string }
   checking: string
   checkFailed: string
@@ -32,6 +31,8 @@ export interface WorktreeHandoffCopy {
   unwindFailedBody: (ref: string, where: string) => string
   rebindFailedTitle: string
   rebindFailedBody: string
+  returnFailedTitle: string
+  returnFailedBody: (where: string, reason: string) => string
   seedToggle: string
   seedHint: string
   seedUntrackedHint: string

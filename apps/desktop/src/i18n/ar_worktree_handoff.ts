@@ -12,7 +12,6 @@ export const arWorktreeHandoff: WorktreeHandoffCopy = {
   noChanges: 'لا توجد تغييرات غير مُودَعة',
   stagedKept: 'تبقى التغييرات المُجهَّزة (staged) مُجهَّزة.',
   ignoredStay: 'تبقى الملفات المتجاهَلة (مثل ‎.env ومخرجات البناء) في مكانها.',
-  more: count => `و${count} أخرى`,
   status: { added: 'جديد', deleted: 'محذوف', modified: 'معدَّل', untracked: 'غير متتبَّع' },
   checking: 'جارٍ فحص النسختين…',
   checkFailed: 'تعذّر فحص النسختين',
@@ -36,6 +35,9 @@ export const arWorktreeHandoff: WorktreeHandoffCopy = {
     `عملك محفوظ في ${ref}. لاستعادته في ${where} شغّل: git restore --source=${ref} --worktree -- .`,
   rebindFailedTitle: 'أُعيد العمل',
   rebindFailedBody: 'تعذّر على المحادثة تبديل المجلد، لذلك أُعيد العمل إلى مكانه.',
+  returnFailedTitle: 'تعذّر إعادة العمل',
+  returnFailedBody: (where, reason) =>
+    `تعذّر على المحادثة تبديل المجلد، وفشلت إعادة العمل. لا يزال عملك في ${where}. ${reason}`,
   seedToggle: 'جلب التغييرات غير المُودَعة',
   seedHint: 'ينسخ الملفات المحدَّدة إلى شجرة العمل الجديدة. لا تتغيّر هذه النسخة.',
   seedUntrackedHint: 'لا تُنسخ الملفات الجديدة إلا إذا حدّدتها. ولا تُنسخ الملفات المتجاهَلة أبدًا.',

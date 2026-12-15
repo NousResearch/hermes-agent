@@ -13,7 +13,6 @@ export const esWorktreeHandoff: WorktreeHandoffCopy = {
   noChanges: 'No hay cambios sin confirmar',
   stagedKept: 'Los cambios preparados siguen preparados.',
   ignoredStay: 'Los archivos ignorados (como .env y la salida de compilación) se quedan donde están.',
-  more: count => `+${count} más`,
   status: { added: 'nuevo', deleted: 'eliminado', modified: 'modificado', untracked: 'sin seguimiento' },
   checking: 'Comprobando ambos checkouts…',
   checkFailed: 'No se pudieron comprobar los checkouts',
@@ -37,6 +36,9 @@ export const esWorktreeHandoff: WorktreeHandoffCopy = {
     `Tu trabajo está guardado en ${ref}. Para restaurarlo en ${where}, ejecuta: git restore --source=${ref} --worktree -- .`,
   rebindFailedTitle: 'Trabajo devuelto',
   rebindFailedBody: 'El chat no pudo cambiar de carpeta, así que el trabajo volvió a donde estaba.',
+  returnFailedTitle: 'No se pudo devolver el trabajo',
+  returnFailedBody: (where, reason) =>
+    `El chat no pudo cambiar de carpeta y no se pudo devolver el trabajo. Tu trabajo sigue en ${where}. ${reason}`,
   seedToggle: 'Traer los cambios sin confirmar',
   seedHint: 'Copia los archivos marcados al nuevo worktree. Este checkout no cambia.',
   seedUntrackedHint: 'Los archivos nuevos solo se copian si los marcas. Los archivos ignorados nunca se copian.',

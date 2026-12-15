@@ -12,7 +12,6 @@ export const jaWorktreeHandoff: WorktreeHandoffCopy = {
   noChanges: '未コミットの変更はありません',
   stagedKept: 'ステージ済みの変更はステージされたまま移ります。',
   ignoredStay: '無視されたファイル（.env やビルド出力など）は元の場所に残ります。',
-  more: count => `ほか ${count} 件`,
   status: { added: '新規', deleted: '削除', modified: '変更', untracked: '未追跡' },
   checking: '両方のチェックアウトを確認しています…',
   checkFailed: 'チェックアウトを確認できませんでした',
@@ -36,6 +35,9 @@ export const jaWorktreeHandoff: WorktreeHandoffCopy = {
     `作業は ${ref} に保存されています。${where} に戻すには次を実行してください: git restore --source=${ref} --worktree -- .`,
   rebindFailedTitle: '作業を元に戻しました',
   rebindFailedBody: 'チャットのフォルダーを切り替えられなかったため、作業を元の場所に戻しました。',
+  returnFailedTitle: '作業を元に戻せませんでした',
+  returnFailedBody: (where, reason) =>
+    `チャットのフォルダーを切り替えられず、作業を元に戻すこともできませんでした。作業は ${where} に残っています。${reason}`,
   seedToggle: '未コミットの変更を持っていく',
   seedHint: 'チェックしたファイルを新しいワークツリーにコピーします。このチェックアウトは変更されません。',
   seedUntrackedHint: '新しいファイルはチェックしたときだけコピーされます。無視されたファイルはコピーされません。',

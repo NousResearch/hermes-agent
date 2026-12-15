@@ -12,7 +12,6 @@ export const enWorktreeHandoff: WorktreeHandoffCopy = {
   noChanges: 'No uncommitted changes',
   stagedKept: 'Staged changes stay staged.',
   ignoredStay: 'Ignored files (like .env and build output) stay where they are.',
-  more: count => `+${count} more`,
   status: { added: 'new', deleted: 'deleted', modified: 'modified', untracked: 'untracked' },
   checking: 'Checking both checkouts…',
   checkFailed: 'Could not check the checkouts',
@@ -36,6 +35,9 @@ export const enWorktreeHandoff: WorktreeHandoffCopy = {
     `Your work is saved at ${ref}. To restore it in ${where}, run: git restore --source=${ref} --worktree -- .`,
   rebindFailedTitle: 'Work returned',
   rebindFailedBody: 'The chat could not switch folders, so the work was moved back to where it was.',
+  returnFailedTitle: 'Work could not be moved back',
+  returnFailedBody: (where, reason) =>
+    `The chat could not switch folders, and moving the work back failed. Your work is still in ${where}. ${reason}`,
   seedToggle: 'Bring uncommitted changes',
   seedHint: 'Copies the checked files into the new worktree. This checkout is not changed.',
   seedUntrackedHint: 'New files are copied only when you check them. Ignored files are never copied.',

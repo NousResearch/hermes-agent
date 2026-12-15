@@ -7,7 +7,7 @@ import { pathLeaf } from '@/lib/display-path'
 import { cleanPath, isUnderPath } from '@/lib/path-compare'
 import { notify } from '@/store/notifications'
 import { refreshWorktrees } from '@/store/projects'
-import { $sessionStates, isLiveTurnAwaitingEvents } from '@/store/session-states'
+import { $sessionStates, isLiveTurnAwaitingEvents, isSessionRemote } from '@/store/session-states'
 
 /**
  * Moving a chat's branch and uncommitted work between a linked worktree and
@@ -87,20 +87,59 @@ export function chatBusyIn(checkouts: string[], nested: string[]): boolean {
   const owner = (cwd: string) =>
     nested.filter(root => isUnderPath(root, cwd)).sort((a, b) => cleanPath(b).length - cleanPath(a).length)[0]
 
-  return Object.values($sessionStates.get()).some(state => {
-    const home = state?.cwd && isLiveTurnAwaitingEvents(state) ? owner(state.cwd) : undefined
+  return Object.entries($sessionStates.get()).some(([runtimeId, state]) => {
+    // A remote chat's folder is on another machine, even when its path matches.
+    if (!state?.cwd || !isLiveTurnAwaitingEvents(state) || isSessionRemote(state.storedSessionId ?? runtimeId)) {
+      return false
+    }
+
+    const home = owner(state.cwd)
 
     return Boolean(home && checkouts.some(root => isUnderPath(root, home) && isUnderPath(home, root)))
   })
 }
 
+/** The chat could not follow; `returned` says whether the work made it back. */
+export interface HandoffNotFollowed {
+  code: 'not-followed'
+  ok: false
+  returned: boolean
+}
+
 const branchLabel = (branch: null | string) => branch ?? translateNow('sidebar.projects.handoff.thisCommit')
+
+/** Tell the user where the work is after a chat that could not follow. */
+function reportNotFollowed(back: HermesHandoffOutcome, request: HandoffRequest) {
+  if (back.ok) {
+    notify({
+      kind: 'warning',
+      message: translateNow('sidebar.projects.handoff.rebindFailedBody'),
+      title: translateNow('sidebar.projects.handoff.rebindFailedTitle')
+    })
+
+    return
+  }
+
+  const partway = back.code === 'unwind-failed'
+
+  notify({
+    kind: 'error',
+    message: partway
+      ? translateNow('sidebar.projects.handoff.unwindFailedBody', back.recoveryRef ?? '', request.to)
+      : translateNow('sidebar.projects.handoff.returnFailedBody', request.to, back.message),
+    persistent: true,
+    title: translateNow(
+      partway ? 'sidebar.projects.handoff.unwindFailedTitle' : 'sidebar.projects.handoff.returnFailedTitle'
+    )
+  })
+}
 
 /**
  * Run the hand-off, then move the chat. A chat that cannot follow (its
- * backend refused the folder) gets the work moved straight back.
+ * backend refused the folder) gets the work moved straight back; whether
+ * that worked is reported, never assumed.
  */
-export async function runHandoff(request: HandoffRequest): Promise<HermesHandoffOutcome> {
+export async function runHandoff(request: HandoffRequest): Promise<HandoffNotFollowed | HermesHandoffOutcome> {
   const move = desktopGit()?.handoff
 
   if (!move) {
@@ -118,15 +157,16 @@ export async function runHandoff(request: HandoffRequest): Promise<HermesHandoff
   const followed = rehome ? await rehome(rebasedCwd(request.cwd, request.from, request.to), request.sessionId) : false
 
   if (!followed) {
-    await move(request.to, request.from)
-    refreshWorktrees()
-    notify({
-      kind: 'warning',
-      message: translateNow('sidebar.projects.handoff.rebindFailedBody'),
-      title: translateNow('sidebar.projects.handoff.rebindFailedTitle')
-    })
+    const back = await move(request.to, request.from).catch((err: unknown): HermesHandoffOutcome => ({
+      code: 'unwound',
+      message: err instanceof Error ? err.message : String(err),
+      ok: false
+    }))
 
-    return outcome
+    refreshWorktrees()
+    reportNotFollowed(back, request)
+
+    return { code: 'not-followed', ok: false, returned: back.ok }
   }
 
   notify({

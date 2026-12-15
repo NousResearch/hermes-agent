@@ -13,7 +13,6 @@ export const frWorktreeHandoff: WorktreeHandoffCopy = {
   noChanges: 'Aucune modification non validée',
   stagedKept: 'Les modifications indexées restent indexées.',
   ignoredStay: 'Les fichiers ignorés (comme .env et les sorties de build) restent où ils sont.',
-  more: count => `+${count} de plus`,
   status: { added: 'nouveau', deleted: 'supprimé', modified: 'modifié', untracked: 'non suivi' },
   checking: 'Vérification des deux checkouts…',
   checkFailed: 'Impossible de vérifier les checkouts',
@@ -38,6 +37,9 @@ export const frWorktreeHandoff: WorktreeHandoffCopy = {
     `Votre travail est sauvegardé dans ${ref}. Pour le restaurer dans ${where}, exécutez : git restore --source=${ref} --worktree -- .`,
   rebindFailedTitle: 'Travail ramené',
   rebindFailedBody: 'La conversation n’a pas pu changer de dossier, le travail a donc été remis à sa place.',
+  returnFailedTitle: 'Le travail n’a pas pu être ramené',
+  returnFailedBody: (where, reason) =>
+    `La conversation n’a pas pu changer de dossier et le travail n’a pas pu être ramené. Votre travail est toujours dans ${where}. ${reason}`,
   seedToggle: 'Emporter les modifications non validées',
   seedHint: 'Copie les fichiers cochés dans le nouveau worktree. Ce checkout n’est pas modifié.',
   seedUntrackedHint:

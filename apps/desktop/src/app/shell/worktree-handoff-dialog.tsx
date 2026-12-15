@@ -17,9 +17,8 @@ import type { WorktreeHandoffCopy } from '@/i18n/types_worktree_handoff'
 import { desktopGit } from '@/lib/desktop-git'
 import { pathLeaf } from '@/lib/display-path'
 import { notify } from '@/store/notifications'
+import { $sessionStates } from '@/store/session-states'
 import { $handoffRequest, chatBusyIn, closeHandoff, previewHandoff, runHandoff } from '@/store/worktree-handoff'
-
-const LISTED_CHANGES = 8
 
 // Git's own names for the operation a marker file means; shown as-is.
 const OPERATION_BY_MARKER: Record<string, string> = {
@@ -57,12 +56,13 @@ const BLOCKER_COPY: Record<HermesHandoffBlocker['code'], BlockerCopy> = {
   'same-checkout': (_blocker, copy) => copy.blockSameCheckout
 }
 
-async function busyChatAround(from: string, to: string): Promise<boolean> {
+/** Every checkout of the repo, so a chat in a nested worktree belongs to that worktree. */
+async function repoCheckouts(from: string, to: string): Promise<string[]> {
   const trees = await desktopGit()
     ?.worktreeList(to)
     .catch(() => [])
 
-  return chatBusyIn([from, to], [from, to, ...(trees ?? []).map(tree => tree.path)])
+  return [from, to, ...(trees ?? []).map(tree => tree.path)]
 }
 
 /**
@@ -76,7 +76,10 @@ export function WorktreeHandoffDialog() {
   const copy = t.sidebar.projects.handoff
   const request = useStore($handoffRequest)
   const [preview, setPreview] = useState<HermesHandoffPreview | null>(null)
-  const [busyChat, setBusyChat] = useState(false)
+  const [checkouts, setCheckouts] = useState<null | string[]>(null)
+  // Re-renders on every session change: a turn started in another window
+  // while the preview is open blocks Move right away.
+  useStore($sessionStates)
   const [loadError, setLoadError] = useState('')
   const [pending, setPending] = useState(false)
 
@@ -84,11 +87,11 @@ export function WorktreeHandoffDialog() {
     let live = true
     setPreview(null)
     setLoadError('')
-    setBusyChat(false)
+    setCheckouts(null)
 
     if (request) {
-      void Promise.all([previewHandoff(request.from, request.to), busyChatAround(request.from, request.to)]).then(
-        ([next, busy]) => live && (setPreview(next), setBusyChat(busy)),
+      void Promise.all([previewHandoff(request.from, request.to), repoCheckouts(request.from, request.to)]).then(
+        ([next, trees]) => live && (setPreview(next), setCheckouts(trees)),
         err => live && setLoadError(err instanceof Error ? err.message : String(err))
       )
     }
@@ -104,6 +107,7 @@ export function WorktreeHandoffDialog() {
 
   const names = { from: pathLeaf(request.from), to: pathLeaf(request.to) }
   const blockers = (preview?.blockers ?? []).map(blocker => BLOCKER_COPY[blocker.code](blocker, copy, names))
+  const busyChat = Boolean(checkouts && chatBusyIn([request.from, request.to], checkouts))
   const reasons = busyChat ? [...blockers, copy.blockBusyChat] : blockers
   const changes = preview?.changes ?? []
   const branch = preview?.from.branch ?? copy.thisCommit
@@ -112,9 +116,18 @@ export function WorktreeHandoffDialog() {
     setPending(true)
 
     try {
+      // Check again right before git touches either checkout.
+      const fresh = await repoCheckouts(request.from, request.to)
+      setCheckouts(fresh)
+
+      if (chatBusyIn([request.from, request.to], fresh)) {
+        return
+      }
+
       const outcome = await runHandoff(request)
 
-      if (outcome.ok) {
+      // A chat that could not follow was already reported by runHandoff.
+      if (outcome.ok || outcome.code === 'not-followed') {
         closeHandoff()
       } else if (outcome.code === 'blocked' && outcome.preview) {
         setPreview(outcome.preview)
@@ -168,16 +181,13 @@ export function WorktreeHandoffDialog() {
             </div>
 
             {changes.length > 0 && (
-              <ul className="grid gap-0.5 rounded-md border border-(--ui-stroke-tertiary) px-2 py-1.5 font-mono text-xs">
-                {changes.slice(0, LISTED_CHANGES).map(change => (
+              <ul className="grid max-h-48 gap-0.5 overflow-y-auto rounded-md border border-(--ui-stroke-tertiary) px-2 py-1.5 font-mono text-xs">
+                {changes.map(change => (
                   <li className="flex min-w-0 gap-2" key={change.path}>
                     <span className="w-16 shrink-0 text-(--ui-text-tertiary)">{copy.status[change.status]}</span>
                     <span className="truncate">{change.path}</span>
                   </li>
                 ))}
-                {changes.length > LISTED_CHANGES && (
-                  <li className="text-(--ui-text-tertiary)">{copy.more(changes.length - LISTED_CHANGES)}</li>
-                )}
               </ul>
             )}
 

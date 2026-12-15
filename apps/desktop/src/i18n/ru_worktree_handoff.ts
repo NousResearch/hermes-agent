@@ -12,7 +12,6 @@ export const ruWorktreeHandoff: WorktreeHandoffCopy = {
   noChanges: 'Нет незакоммиченных изменений',
   stagedKept: 'Подготовленные (staged) изменения остаются подготовленными.',
   ignoredStay: 'Игнорируемые файлы (например, .env и результаты сборки) остаются на месте.',
-  more: count => `и ещё ${count}`,
   status: { added: 'новый', deleted: 'удалён', modified: 'изменён', untracked: 'не отслеживается' },
   checking: 'Проверяем оба checkout…',
   checkFailed: 'Не удалось проверить checkout',
@@ -36,6 +35,9 @@ export const ruWorktreeHandoff: WorktreeHandoffCopy = {
     `Ваша работа сохранена в ${ref}. Чтобы восстановить её в ${where}, выполните: git restore --source=${ref} --worktree -- .`,
   rebindFailedTitle: 'Работа возвращена',
   rebindFailedBody: 'Чат не смог сменить папку, поэтому работа возвращена на прежнее место.',
+  returnFailedTitle: 'Не удалось вернуть работу',
+  returnFailedBody: (where, reason) =>
+    `Чат не смог сменить папку, и вернуть работу не удалось. Ваша работа по-прежнему в ${where}. ${reason}`,
   seedToggle: 'Взять незакоммиченные изменения',
   seedHint: 'Копирует отмеченные файлы в новый worktree. Этот checkout не меняется.',
   seedUntrackedHint: 'Новые файлы копируются, только если вы их отметите. Игнорируемые файлы не копируются никогда.',

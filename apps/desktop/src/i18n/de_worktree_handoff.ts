@@ -15,7 +15,6 @@ export const deWorktreeHandoff: WorktreeHandoffCopy = {
   noChanges: 'Keine nicht committeten Änderungen',
   stagedKept: 'Gestagte Änderungen bleiben gestagt.',
   ignoredStay: 'Ignorierte Dateien (etwa .env und Build-Ausgaben) bleiben, wo sie sind.',
-  more: count => `+${count} weitere`,
   status: { added: 'neu', deleted: 'gelöscht', modified: 'geändert', untracked: 'nicht verfolgt' },
   checking: 'Beide Checkouts werden geprüft…',
   checkFailed: 'Die Checkouts konnten nicht geprüft werden',
@@ -42,6 +41,9 @@ export const deWorktreeHandoff: WorktreeHandoffCopy = {
   rebindFailedTitle: 'Arbeit zurückgebracht',
   rebindFailedBody:
     'Der Chat konnte den Ordner nicht wechseln, daher wurde die Arbeit an ihren Ursprungsort zurückverschoben.',
+  returnFailedTitle: 'Arbeit konnte nicht zurückgebracht werden',
+  returnFailedBody: (where, reason) =>
+    `Der Chat konnte den Ordner nicht wechseln, und das Zurückbringen der Arbeit ist fehlgeschlagen. Deine Arbeit liegt weiterhin in ${where}. ${reason}`,
   seedToggle: 'Nicht committete Änderungen mitnehmen',
   seedHint: 'Kopiert die markierten Dateien in den neuen Worktree. Dieser Checkout bleibt unverändert.',
   seedUntrackedHint: 'Neue Dateien werden nur kopiert, wenn du sie markierst. Ignorierte Dateien werden nie kopiert.',

@@ -15,3 +15,9 @@ def test_merge_is_additive_to_posture():
         config={"agent": {"compact_skill_categories": ["media"]}})
     assert set(base) <= set(merged)
     assert "media" in merged
+
+
+def test_malformed_config_value_is_ignored_not_exploded():
+    for bad in (None, "media", 5):
+        assert coding_compact_skill_categories(
+            config={"agent": {"compact_skill_categories": bad}}) == frozenset()

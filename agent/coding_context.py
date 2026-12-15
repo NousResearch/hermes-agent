@@ -432,13 +432,11 @@ def coding_compact_skill_categories(*, platform: Optional[str] = None, cwd: Opti
     mode) so users can permanently compact low-value categories without
     changing the coding posture.
     """
-    extra = _agent_config_value(config, "compact_skill_categories", [])
+    raw = _agent_config_value(config, "compact_skill_categories", [])
+    extra = frozenset(str(x) for x in raw) if isinstance(raw, (list, tuple, set, frozenset)) else frozenset()
     if _coding_mode(config) != "focus":  # checked every turn: skip the workspace probe when it cannot apply
-        return frozenset(str(x) for x in extra)
-    result = resolve_runtime_mode(platform=platform, cwd=cwd, config=config).compact_skill_categories()
-    if extra:
-        result = frozenset(result) | frozenset(str(x) for x in extra)
-    return result
+        return extra
+    return frozenset(resolve_runtime_mode(platform=platform, cwd=cwd, config=config).compact_skill_categories()) | extra
 
 
 # ── git/workspace probe ─────────────────────────────────────────────────────

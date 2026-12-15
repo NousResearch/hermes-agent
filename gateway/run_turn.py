@@ -1655,6 +1655,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 await _clear_adapter.send_typing(source.chat_id, metadata=typing_metadata_for_turn(
                     _clear_adapter, source.chat_id, next_message_id, _status_thread_metadata))
 
+        # Every await since the drain (first-reply delivery, media preparation, pins, typing) let a
+        # /stop, /new or a newer turn take the session: a stale turn must not start (or mark durable)
+        # the follow-up it holds.
+        if not self._run_still_current_fn(session_key, run_generation)():
+            self._abandon_stale_followup(session_key, source, pending_event, pending)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return result
         _private = self._reply_is_private(_turn_event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if not await self._rotate_durable_active_turn(session_key, _private, source, _turn_event, pending):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return result

@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional
 from agent.session_worktrees import git_toplevel
 from agent.subagents.progress import _resolve_workspace_hint
 from terminal_backends.terminal_scope import terminal_env
+from utils.git import run_git
 
 logger = logging.getLogger(__name__)
 
@@ -111,8 +112,7 @@ _POLICY_MAX_BYTES = 32 * 1024
 def _git(root: str, *args: str) -> Optional[str]:
     """``git -C root args`` stdout stripped, or None on any failure."""
     try:
-        proc = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", stdin=subprocess.DEVNULL, timeout=10, check=False)
+        proc = run_git(["-C", root, *args], cwd=None, env=None, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
     return proc.stdout.strip() if proc.returncode == 0 else None

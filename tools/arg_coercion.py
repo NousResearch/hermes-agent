@@ -65,7 +65,9 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 args[key] = [value]
                 logger.info("coerce_tool_args: wrapped bare string in list for %s.%s", tool_name, key)
                 continue
-            args[key] = [value]
+            args[key] = _normalize_json_strings_for_schema(
+                [value], prop_schema, root_schema=parameters
+            )
             logger.info("coerce_tool_args: wrapped bare %s in list for %s.%s", type(value).__name__, tool_name, key)
             continue
 
@@ -81,11 +83,9 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             # the tool_call bridge hides concrete schemas from provider-side validation.
             # Repair only when the schema accepts string but not the value's native
             # kind (unions stay untouched; the validator remains authoritative).
-            native_kinds = _native_json_kinds(value)
-            if (native_kinds
-                    and _schema_accepts_kind(prop_schema, "string", parameters)
-                    and not any(_schema_accepts_kind(prop_schema, kind, parameters) for kind in native_kinds)):
-                args[key] = _stringify_scalar(value)
+            repaired = _stringify_bare_scalar_for_schema(value, prop_schema, parameters)
+            if repaired is not value:
+                args[key] = repaired
                 logger.info("coerce_tool_args: coerced bare %s to string for %s.%s",
                             type(value).__name__, tool_name, key)
             continue
@@ -182,7 +182,9 @@ def _normalize_json_strings_for_schema(
                 )
         return out if any(out[k] is not v for k, v in value.items()) else value
 
-    return value
+    # Same bare-number/boolean -> string repair as the top level, for scalars
+    # nested in arrays/objects (e.g. ``ids: [<snowflake>]``, ``target.channel_id``).
+    return _stringify_bare_scalar_for_schema(value, schema, root_schema)
 
 
 def _coerce_value(value: str, expected_type, schema: dict | None = None):
@@ -254,6 +256,19 @@ def _native_json_kinds(value: Any) -> tuple[str, ...]:
     if isinstance(value, float):
         return ("number",)
     return ()
+
+
+def _stringify_bare_scalar_for_schema(value: Any, schema: Any, root_schema: Any) -> Any:
+    """Stringify a bare bool/int/float when *schema* accepts string but not its native kind.
+
+    Returns *value* itself (identity) when no repair applies.
+    """
+    native_kinds = _native_json_kinds(value)
+    if (native_kinds
+            and _schema_accepts_kind(schema, "string", root_schema)
+            and not any(_schema_accepts_kind(schema, kind, root_schema) for kind in native_kinds)):
+        return _stringify_scalar(value)
+    return value
 
 
 def _stringify_scalar(value: Any) -> str:

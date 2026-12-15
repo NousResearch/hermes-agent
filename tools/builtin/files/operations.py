@@ -81,11 +81,13 @@ def identify_binary_bytes(sample: bytes) -> str:
     return "unknown binary"
 
 
-def describe_binary_file(sample: Optional[bytes], file_size: int) -> str:
+def describe_binary_file(sample: Optional[bytes], file_size: Optional[int]) -> str:
     """One-line binary-file refusal naming the TYPE ("PNG image data, 4.1 KB"), so the
     model gets what-is-this in one read instead of hunting for tools it may lack."""
     kind = identify_binary_bytes(sample or b"")
-    if file_size >= 1024 * 1024:
+    if file_size is None:
+        size = "unknown size"
+    elif file_size >= 1024 * 1024:
         size = f"{file_size / (1024 * 1024):.1f} MB"
     elif file_size >= 1024:
         size = f"{file_size / 1024:.1f} KB"
@@ -146,6 +148,12 @@ IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico'}
 # Echoed by the size probe when the path exists but is not a regular file.
 # `wc -c` prints only digits, so this can never collide with a real size.
 NOT_REGULAR_SENTINEL = "__hermes_not_regular__"
+
+# Echoed by the size probe when the path is a regular file but unreadable (``-f`` without
+# ``-r``), or when ``wc`` itself fails after the readability precheck. Distinct from a
+# missing/unavailable environment so neither is misreported as a retryable sandbox fault.
+PERMISSION_SENTINEL = "__hermes_permission_denied__"
+SIZE_FAILED_SENTINEL = "__hermes_size_failed__"
 
 # Echoed by the compound read/write probes when the path does not exist. A
 # compound command only reports its *last* exit status, so the missing-file
@@ -821,9 +829,26 @@ class ShellFileOperations(FileOperations):
             f"Cannot read '{path}': not a regular file (directory, dangling symlink, "
             "FIFO, socket, or device). Reading it could block indefinitely."))
 
-    def _probe_regular_file(self, path: str) -> tuple[int, str]:
+    @staticmethod
+    def _permission_denied_error(path: str) -> ReadResult:
+        """A regular file this process cannot read: terminal, with the cause and remedy."""
+        return ReadResult(error=(
+            f"Cannot read '{path}': permission denied. The file exists but this process "
+            "does not have read permission; check the file's permissions (for example "
+            "`chmod +r` or its parent directory's execute bit)."))
+
+    @staticmethod
+    def _size_probe_failed_error(path: str) -> ReadResult:
+        """``wc`` failed after ``[ -r ]``: terminal, never a retryable environment fault."""
+        return ReadResult(error=(
+            f"Cannot read '{path}': could not determine the size (the file is readable "
+            "but the size probe failed). Check that `wc` is available in the terminal "
+            "environment."))
+
+    def _probe_regular_file(self, path: str) -> tuple[Optional[int], str]:
         """Byte size of a REGULAR file: ``(file_size, status)`` with status ``"ok"``,
-        ``"missing"``, ``"not_regular"``, ``"bad_size"`` (unparseable ``wc``),
+        ``"missing"``, ``"not_regular"``, ``"permission_denied"``, ``"size_failed"``,
+        ``"bad_size"`` (unparseable ``wc``),
         ``"env_unavailable"``, or the named working-directory error when the exec
         wrapper itself failed (``_env_unavailable_error`` surfaces it verbatim).
         ``wc -c <`` on a writer-less FIFO/socket//dev/zero blocks forever and a
@@ -836,20 +861,28 @@ class ShellFileOperations(FileOperations):
         # not run (container still starting, removed out-of-band, transport down) — not a missing file.
         # Reporting that as "File not found" made the model trust a false negative for the whole session.
         stat_result = self._exec(
-            f"if [ -f {arg} ]; then wc -c < {arg} 2>/dev/null; "
+            f"if [ -f {arg} ]; then "
+            f"if [ -r {arg} ]; then "
+            f"if size=$(wc -c < {arg} 2>/dev/null); then echo \"$size\"; "
+            f"else echo {SIZE_FAILED_SENTINEL}; fi; "
+            f"else echo {PERMISSION_SENTINEL}; fi; "
             f"elif [ -e {arg} ] || [ -L {arg} ]; then echo {NOT_REGULAR_SENTINEL}; "
             f"else echo {MISSING_SENTINEL}; fi")
         stat_output = _strip_terminal_fence_leaks(stat_result.stdout).strip()
         if stat_output == MISSING_SENTINEL:
-            return 0, "missing"
+            return None, "missing"
         if stat_output == NOT_REGULAR_SENTINEL:
-            return 0, "not_regular"
+            return None, "not_regular"
+        if stat_output == PERMISSION_SENTINEL:
+            return None, "permission_denied"
+        if stat_output == SIZE_FAILED_SENTINEL:
+            return None, "size_failed"
         if stat_result.exit_code != 0:
-            return 0, stat_result.cwd_error or "env_unavailable"
+            return None, stat_result.cwd_error or "env_unavailable"
         try:
             return int(stat_output), "ok"
         except ValueError:
-            return 0, "bad_size"
+            return None, "bad_size"
 
     def _env_unavailable_error(self, path: str, status: str = "env_unavailable") -> ReadResult:
         if status != "env_unavailable":
@@ -911,11 +944,11 @@ class ShellFileOperations(FileOperations):
         )
 
     def _try_read_utf16(self, path: str, offset: int, limit: int,
-                        file_size: int) -> Optional[ReadResult]:
+                        file_size: Optional[int]) -> Optional[ReadResult]:
         """Read ``path`` as UTF-16 transcoded to UTF-8, or None (caller falls back
         to the binary-file error). Skips known-binary extensions and files over
         10 MiB. ``path`` must already be expanded."""
-        if has_binary_extension(path) or file_size > self._UTF16_MAX_BYTES:
+        if has_binary_extension(path) or (file_size is not None and file_size > self._UTF16_MAX_BYTES):
             return None
         snippet = (
             "import sys, json, os\n"
@@ -1027,6 +1060,10 @@ class ShellFileOperations(FileOperations):
                 return self._read_file_missing(path, offset, limit)
             if marker == NOT_REGULAR_SENTINEL:
                 return self._not_regular_error(path)
+            if marker == PERMISSION_SENTINEL:
+                return self._permission_denied_error(path)
+            if marker == SIZE_FAILED_SENTINEL:
+                return self._size_probe_failed_error(path)
             logger.debug(
                 "read_file: compound probe reply for %s has no sentinel "
                 "(exit %s, %d chars); falling back to sequential probes",
@@ -1054,7 +1091,10 @@ class ShellFileOperations(FileOperations):
         try:
             file_size = int(_strip_terminal_fence_leaks(size_seg).strip())
         except ValueError:
-            file_size = 0
+            logger.debug(
+                "read_file: compound probe for %s has an unparseable size; "
+                "falling back to sequential probes", path)
+            return self._read_file_sequential(path, offset, limit)
 
         # Byte-layer binary detection when base64 was available, else the legacy
         # text heuristic over a plain sample (one extra round-trip, shells without base64).
@@ -1180,7 +1220,7 @@ class ShellFileOperations(FileOperations):
         return result
 
     @staticmethod
-    def _image_redirect_result(file_size: int) -> ReadResult:
+    def _image_redirect_result(file_size: Optional[int]) -> ReadResult:
         return ReadResult(
             is_image=True, is_binary=True, file_size=file_size,
             hint=(
@@ -1202,13 +1242,16 @@ class ShellFileOperations(FileOperations):
         mark = f"echo {sentinel}"
         return (
             f"if [ -f {arg} ]; then "
-            f"wc -c < {arg} 2>/dev/null; {mark}; "
+            f"if [ -r {arg} ]; then "
+            f"if __hsize=$(wc -c < {arg} 2>/dev/null); then echo \"$__hsize\"; {mark}; "
             f"head -c 1000 {arg} 2>/dev/null | base64 2>/dev/null; __hs=$?; {mark}; "
             f"sed -n '{offset},{end_line}p' {arg} 2>/dev/null"
             f" | cut -b1-{line_clamp_bytes} 2>/dev/null; __hr=$?; {mark}; "
             f"wc -l < {arg} 2>/dev/null; {mark}; "
             f"tail -c 1 {arg} 2>/dev/null | wc -l; {mark}; "
             f'echo "$__hs $__hr"; '
+            f"else echo {SIZE_FAILED_SENTINEL}; fi; "
+            f"else echo {PERMISSION_SENTINEL}; fi; "
             f"elif [ -e {arg} ] || [ -L {arg} ]; then echo {NOT_REGULAR_SENTINEL}; "
             f"else echo {MISSING_SENTINEL}; fi")
 
@@ -1230,7 +1273,7 @@ class ShellFileOperations(FileOperations):
         return self._suggest_similar_files(path)
 
     def _read_binary_file(self, path: str, offset: int, limit: int,
-                          file_size: int, sample_bytes: Optional[bytes]) -> ReadResult:
+                          file_size: Optional[int], sample_bytes: Optional[bytes]) -> ReadResult:
         """Binary branch shared by every read path: UTF-16 text (Notepad, PowerShell
         ``>``) trips the binary guard; transcode it, else refuse with the type name.
 
@@ -1255,6 +1298,10 @@ class ShellFileOperations(FileOperations):
             return self._read_file_missing(path, offset, limit)
         if status == "not_regular":
             return self._not_regular_error(path)
+        if status == "permission_denied":
+            return self._permission_denied_error(path)
+        if status == "size_failed":
+            return self._size_probe_failed_error(path)
         if status not in ("ok", "bad_size"):
             return self._env_unavailable_error(path, status)
         if self._is_image(path):  # never inlined — redirect to the vision tool
@@ -1297,7 +1344,7 @@ class ShellFileOperations(FileOperations):
             file_size=file_size, file_ends_with_newline=file_ends_with_newline)
 
     def _assemble_read_result(self, read_output: str, *, offset: int, end_line: int,
-                              total_lines: int, file_size: int,
+                              total_lines: int, file_size: Optional[int],
                               file_ends_with_newline: Optional[bool]) -> ReadResult:
         """Turn a raw ``sed | cut`` page into the final ``ReadResult``. Shared by every
         read path so the BOM strip, pagination hint, ``cut`` newline-artifact fix and
@@ -1307,7 +1354,7 @@ class ShellFileOperations(FileOperations):
         # is not a newline holds one more line than the count (#3907). Adjust
         # here — the single choke point — so total_lines, truncation, and the
         # past-EOF guard agree on every read path (compound, sequential, native).
-        if file_size > 0 and file_ends_with_newline is False:
+        if file_size and file_ends_with_newline is False:
             total_lines += 1
         if offset == 1:  # only the first chunk can carry a BOM (byte 0)
             read_output, _ = _strip_bom(read_output)
@@ -1405,6 +1452,10 @@ class ShellFileOperations(FileOperations):
             return self._suggest_similar_files(path)
         if status == "not_regular":
             return self._not_regular_error(path)
+        if status == "permission_denied":
+            return self._permission_denied_error(path)
+        if status == "size_failed":
+            return self._size_probe_failed_error(path)
         if status not in ("ok", "bad_size"):
             return self._env_unavailable_error(path, status)
         if self._is_image(path):
@@ -1412,7 +1463,7 @@ class ShellFileOperations(FileOperations):
         is_binary, sample_bytes = self._detect_binary(path)
         if is_binary:
             return ReadResult(is_binary=True, file_size=file_size, error=describe_binary_file(sample_bytes, file_size))
-        if file_size > _RAW_READ_MAX_BYTES:
+        if file_size is not None and file_size > _RAW_READ_MAX_BYTES:
             return ReadResult(
                 file_size=file_size, _too_large=True,
                 error=(f"File is too large ({file_size:,} bytes, limit is "
@@ -1439,11 +1490,15 @@ class ShellFileOperations(FileOperations):
             return ReadResult(error=f"File not found: {path}", not_found=True)
         if status == "not_regular":
             return self._not_regular_error(path)
+        if status == "permission_denied":
+            return self._permission_denied_error(path)
+        if status == "size_failed":
+            return self._size_probe_failed_error(path)
         if status not in ("ok", "bad_size"):
             return self._env_unavailable_error(path, status)
         if status == "bad_size":
             return ReadResult(error=f"Could not determine file size: {path}")
-        if max_bytes is not None and file_size > max_bytes:
+        if max_bytes is not None and file_size is not None and file_size > max_bytes:
             return ReadResult(
                 file_size=file_size,
                 error=f"File is too large ({file_size:,} bytes, limit is {max_bytes:,})")

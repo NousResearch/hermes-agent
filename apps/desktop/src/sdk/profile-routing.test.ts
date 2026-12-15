@@ -389,6 +389,61 @@ describe('connection-aware plugin host APIs', () => {
     expect(requestGatewayForProfile).not.toHaveBeenCalled()
   })
 
+  it('pages persisted sessions past the first page with offset and recent order', async () => {
+    const route = {
+      connectionId: 'source-a',
+      mode: 'remote' as const,
+      profile: 'remote-worker',
+      targetProfile: 'backend-worker'
+    }
+
+    vi.mocked(hermesApi).mockResolvedValueOnce({ sessions: [], total: 900, limit: 500, offset: 600 })
+
+    await host.listPersistedSessions(route, {
+      profile: 'backend-worker',
+      limit: 500,
+      offset: 600,
+      order: 'recent'
+    })
+
+    const [request] = vi.mocked(hermesApi).mock.calls.at(-1)!
+    const params = new URLSearchParams(request.path!.split('?')[1])
+
+    expect(request.path!.split('?')[0]).toBe('/api/profiles/sessions')
+    expect(params.get('profile')).toBe('backend-worker')
+    expect(params.get('limit')).toBe('500')
+    expect(params.get('offset')).toBe('600')
+    expect(params.get('order')).toBe('recent')
+    expect(params.get('min_messages')).toBe('0')
+    expect(params.get('archived')).toBe('exclude')
+  })
+
+  it('keeps persisted-session defaults and clamps limit and offset', async () => {
+    vi.mocked(hermesApi).mockResolvedValueOnce({ sessions: [], total: 0, limit: 500, offset: 0 })
+
+    await host.listPersistedSessions(null, { profile: ' default ', limit: 9_999, offset: -5 })
+
+    const [request] = vi.mocked(hermesApi).mock.calls.at(-1)!
+    const params = new URLSearchParams(request.path!.split('?')[1])
+
+    expect(params.get('profile')).toBe('default')
+    expect(params.get('limit')).toBe('500')
+    expect(params.get('offset')).toBe('0')
+    expect(params.get('order')).toBe('created')
+  })
+
+  it('rejects an unknown persisted-session order before calling the API', async () => {
+    vi.mocked(hermesApi).mockClear()
+
+    await expect(
+      host.listPersistedSessions(null, {
+        profile: 'default',
+        order: 'oldest' as unknown as 'created'
+      })
+    ).rejects.toThrow("Persisted session reads accept order 'created' or 'recent'")
+    expect(hermesApi).not.toHaveBeenCalled()
+  })
+
   it('keeps an unrouted persisted-session edit on the window primary instead of pinning it to this device', async () => {
     vi.mocked(hermesApi)
       .mockResolvedValueOnce({ exists: true, runtime_revision: 2, runtime_generation: 1 })

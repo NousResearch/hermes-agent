@@ -188,6 +188,44 @@ def test_selected_events_travel_redacted_and_bind_the_digest(workflows):
     assert "not committed events of this conversation" in json.dumps(refused) and len(workflows.asks) == 2
 
 
+def test_old_compacted_events_stay_selectable_and_rewound_ones_are_refused(workflows):
+    """An event older than the listing window is still selected by id, and one compression archived keeps
+    its saved text; a rewound row is refused before any ask."""
+    import sqlite3
+
+    from hermes_state import SessionDB
+
+    db = SessionDB(workflows.home / "state.db")
+    db.create_session("sess-wf", source="cli")
+    old = db.append_message("sess-wf", role="tool", tool_name="terminal", tool_call_id="old",
+                            content=json.dumps({"output": "old boom", "exit_code": 2}))
+    archived = db.append_message("sess-wf", role="tool", tool_name="terminal", tool_call_id="arc",
+                                 content=json.dumps({"output": "archived boom", "exit_code": 3}))
+    rewound = db.append_message("sess-wf", role="tool", tool_name="terminal", tool_call_id="rw",
+                                content=json.dumps({"output": "rewound boom", "exit_code": 4}))
+    for n in range(2100):
+        db.append_message("sess-wf", role="assistant", content=f"step {n}")
+    late = db.append_message("sess-wf", role="tool", tool_name="terminal", tool_call_id="late",
+                             content=json.dumps({"output": "x" * 50000 + " late boom", "exit_code": 1}))
+    db.close()
+    with sqlite3.connect(workflows.home / "state.db") as conn:
+        conn.execute("UPDATE messages SET active = 0, compacted = 1 WHERE id = ?", (archived,))
+        conn.execute("UPDATE messages SET active = 0, compacted = 0 WHERE id = ?", (rewound,))
+
+    spec = _spec()
+    spec["stages"][0]["events"] = [old, archived, late]
+    assert workflows.call({"action": "run", "spec": spec})["success"] is True
+    sent = workflows.launches[0]["context"]
+    assert "old boom" in sent and "archived boom" in sent and "bytes cut" in sent
+
+    listed = workflows.call({"action": "events", "kinds": ["tool_error"]})
+    assert [e["id"] for e in listed["events"]] == [late] and listed["more"] is True, listed
+
+    spec["stages"][0]["events"] = [rewound]
+    refused = json.dumps(workflows.call({"action": "run", "spec": spec}))
+    assert "rewound" in refused and len(workflows.asks) == 1 and len(workflows.launches) == 2
+
+
 def test_approval_shows_every_task_and_children_get_exactly_the_approved_tools(workflows):
     """The card's expandable body carries each stage's full task; children launch with exactly the approved
     toolsets; a stage with skills (skill_manage writes) is shown as a writer; an empty toolset list is refused."""

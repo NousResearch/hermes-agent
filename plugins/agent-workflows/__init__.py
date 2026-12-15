@@ -95,7 +95,7 @@ def _handle(args: dict[str, Any], ctx: Any, session_id: Any = None, task_id: Any
     action = args.get("action")
     try:
         if action == "events":
-            return _ok({"success": True, "events": list_events(
+            return _ok({"success": True, **list_events(
                 session_id, kinds=args.get("kinds") or (), tools=args.get("tools") or (),
                 after_id=args.get("after_id"), last=int(args.get("last") or 20))})
         plan = compile_plan(args.get("spec"), resolver(session_id))

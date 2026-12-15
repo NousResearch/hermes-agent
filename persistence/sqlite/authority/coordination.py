@@ -726,19 +726,24 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     # A session's delegations finished inside the failure window, newest first; the caller expands failed
     # tasks.
     def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '',
+                                  parent_session_ids: tuple[str, ...] = (),
                                   limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
         selectors = [(col, val) for col, val in (
             ("origin_ui_session_id", origin_ui_session_id), ("parent_session_id", parent_session_id)) if val]
-        if not selectors:
+        parents = tuple(key for key in parent_session_ids if key)
+        clauses = [f"{col}=?" for col, _ in selectors]
+        if parents:
+            clauses.append(f"parent_session_id IN ({','.join('?' for _ in parents)})")
+        if not clauses:
             return ()
         cutoff = (now if now is not None else time.time()) - DELEGATION_FAILURE_WINDOW_SECONDS
-        owner_sql = " OR ".join(f"{col}=?" for col, _ in selectors)
+        owner_sql = " OR ".join(clauses)
         def _read(conn):
             return conn.execute(
                 f"""SELECT delegation_id, state, dispatched_at, completed_at, task_json, result_json FROM async_delegations
                     WHERE ({owner_sql}) AND state!='running' AND completed_at >= ?
                     ORDER BY completed_at DESC LIMIT ?""",
-                (*(val for _, val in selectors), cutoff, limit)).fetchall()
+                (*(val for _, val in selectors), *parents, cutoff, limit)).fetchall()
         with translated():
             rows = self._ledger_read(_read)
         return tuple(FinishedDelegationRow(

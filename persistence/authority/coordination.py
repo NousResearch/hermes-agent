@@ -648,8 +648,9 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """The ledger row, or None."""
         ...
 
-    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '', limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
-        """Terminal rows matching either selector completed within :data:`DELEGATION_FAILURE_WINDOW_SECONDS`, newest first, at most ``limit``; no selector returns () without a read."""
+    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '',
+                                  parent_session_ids: tuple[str, ...] = (), limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
+        """Terminal rows matching the UI session or any supplied parent, completed within :data:`DELEGATION_FAILURE_WINDOW_SECONDS`, newest first, at most ``limit``; no selector returns () without a read."""
         ...
 
     def list_owned_failed_obligations(self, *, owner: OwnerStamp) -> tuple[FailedObligationRow, ...]:

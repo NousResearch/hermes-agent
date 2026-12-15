@@ -324,7 +324,7 @@ async def read(connection, ref, params, *, kind):
             if kind == 'subagents':
                 # Read through the authorized profile's own store, outside the live event lock.
                 from agent.subagents.background import failed_delegation_rows
-                rows = authority.persistence.coordination.list_finished_delegations(parent_session_id=target)
+                rows = authority.persistence.coordination.list_finished_delegations(parent_session_ids=tuple(stored or ()))
                 projection['delegations'] = failed_delegation_rows(rows)
             return projection
 

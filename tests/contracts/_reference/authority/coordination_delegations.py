@@ -318,8 +318,10 @@ class DelegationLedger:
             delivery_state=DeliveryState(row["delivery_state"]), delivery_attempts=row["delivery_attempts"],
             origin_session_id=row["origin_session_id"] or "")
 
-    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '', limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
+    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '',
+                                  parent_session_ids: tuple[str, ...] = (), limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
         selectors = [(column, value) for column, value in (("origin_ui_session_id", origin_ui_session_id), ("parent_session_id", parent_session_id)) if value]
+        selectors.extend(("parent_session_id", key) for key in parent_session_ids if key)
         if not selectors:
             return ()
         cutoff = (now if now is not None else time.time()) - DELEGATION_FAILURE_WINDOW_SECONDS

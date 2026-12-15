@@ -58,7 +58,7 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
     return projected
 
 
-# The envelopes ``tools.process_registry_notifications`` writes, matched on their whole title line and
+# The envelopes ``agent.completion_notices.rendering`` writes, matched on their whole title line and
 # fixed intro so a user's own text that merely starts with a producer tag stays a user row.
 _DELEGATION_TITLE = re.compile(
     r"\[ASYNC DELEGATION (BATCH COMPLETE|COMPLETE|TASK FAILED) — ([^\]\n]*)\]\n"
@@ -98,7 +98,7 @@ def producer_notice_display(text: str) -> Optional[tuple[str, dict[str, Any]]]:
     The labels come from the producers' own helpers, rebuilt from the envelope's headers, so a
     recovered row reads as the original notice did. Anything else, a user's ask included, is ``None``.
     """
-    from tools.process_registry_notifications import (
+    from agent.completion_notices.rendering import (
         PROCESS_COMPLETE_DISPLAY_KIND, async_delegation_display_text, process_completion_display_text)
     if title := _DELEGATION_TITLE.match(text):
         event = _delegation_event(text, title)
@@ -147,7 +147,7 @@ def _delegation_event(text: str, title: re.Match) -> dict[str, Any]:
 
 
 def _process_event(completion: re.Match) -> dict[str, Any]:
-    from tools.process_registry_notifications import _REASON_STATUS
+    from agent.completion_notices.rendering import _REASON_STATUS
     status, exit_code, command = completion.groups()
     reason = "killed" if status.startswith("terminated by ") else next(
         (key for key, value in _REASON_STATUS.items() if value == status), "exited")

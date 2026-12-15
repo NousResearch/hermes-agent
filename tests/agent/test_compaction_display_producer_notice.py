@@ -16,7 +16,7 @@ from agent.context_compressor import (
     SUMMARY_PREFIX,
     _SUMMARY_END_MARKER,
 )
-from tools.process_registry_notifications import (
+from agent.completion_notices.rendering import (
     async_delegation_display_text,
     format_process_notification,
     process_completion_display_text,

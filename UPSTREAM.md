@@ -2,9 +2,41 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `db29502e96a658144b2498550114ad5843bd6c4a`
+Pinned commit: `528e9ea00399fdf2c7e71fd9e0e38ea6a68c0466`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `528e9ea003`
+
+The table accounts for all 23 non-merge commits in `db29502e96a658144b2498550114ad5843bd6c4a..528e9ea00399fdf2c7e71fd9e0e38ea6a68c0466`: twenty-two bundled `skills/research/grounded-citations` commits are synced verbatim at the new pin, and one Electron Desktop transcript-paging commit has no corresponding Rust subsystem.
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `b7e30e63bbd1d17bf906b1c2f8cf3e5cab3de162` | Synced | Synced report-scoped ledgers (`--report`, `--worker`, `merge`), read-state tracking (`ingest`/`read`/`add --state`), provenance helpers (`scripts/citation_provenance.py`), `classify`/`origin`/`claim`/`resolve`, input receipts, and `publish` in `skills/research/grounded-citations/`. |
+| `7ab92d445f53264fdbdb1998a6c73e9113450c00` | Synced | Synced report workflow documentation in `skills/research/grounded-citations/SKILL.md` and `references/report-provenance.md`. |
+| `6a48bd8c5a801319888a7ddf24f16df5ef75f5d6` | Synced | Synced `SKILL.md` reference to `scripts/citation_provenance.py` so hub installs package the helper. |
+| `d0a4e79d27027f4958ba67c266bf7be71fe40989` | Synced | Synced layered split (`scripts/citation_ledger.py`, `scripts/citation_reports.py`, `scripts/sources.py`), single-rewrite draft conversion, per-origin class counting, and atomic reader-safe publishing. |
+| `d3da46acb6942d830ab6aa35180ea3243098fabb` | Synced | Synced trailing blank-line cleanup in `scripts/citation_reports.py`. |
+| `83428a5b29d327d37eed28cb08cca775cb7e6a8e` | Synced | Synced redaction boundary preservation so secret/path redaction never swallows adjacent citation markers. |
+| `04ef6e512bbca7c91454b9e7a02edc8b72452a42` | Synced | Synced redaction of local link targets, `file:` URIs, and mixed-case schemes while preserving glued citations. |
+| `97815a93374001ed0ed3d6b2934b7235d319e434` | Synced | Synced shared-copy link preservation for public URLs while redacting local paths after delimiters. |
+| `da92b267f97a0fd40221067126f2f23fbd9610e4` | Synced | Synced publication redaction for Markdown credentials, private link titles, and literal IP targets. |
+| `e623faeb3f8cecc9f736db4ac331a30a6622acc3` | Synced | Synced query-secret masking after array parameters and inside relative Markdown links. |
+| `5e2bafff983d1270b59e9a400d56fce0747c2df1` | Synced | Synced apostrophe scanning inside Markdown links prior to query-secret masking. |
+| `15192cc814203651e0704eb5c9cd0b9a30955e6e` | Synced | Synced fenced-code preservation during worker citation rewrites. |
+| `627fb08bc66c728b0447c9f19f1e71aed86c9658` | Synced | Synced worker annotation remapping and source listing without altering quoted text. |
+| `0b3f8a5d0cdeb98ce17ee3e11e2e6c7f4b60dc96` | Synced | Synced propagation of later worker resolutions without overriding report-level decisions. |
+| `ba01ec45dd691470c14fd489d8a16387d4c9cc59` | Synced | Synced cycle-free merging of overlapping worker origin groups. |
+| `6edb395f708aa653d6541db617683222880003b5` | Synced | Synced process-owned manifest locking serializing each report command. |
+| `6093636463b01743c3070f1617522cb0b44a85a6` | Synced | Synced unified locking when resetting report generations and worker rewrite records. |
+| `448d1e666225aac6d3cd40b0a1a2e81643fb3306` | Synced | Synced code-fence delimiter and length matching before citation rewriting. |
+| `4ec361ee8470d7210c722cad7579956a44eb75f0` | Synced | Synced distinction between literal tool errors and authored appendix references. |
+| `fb4121a898844615e59fb04bb89b18b0a498f53b` | Synced | Synced journaling of draft conversion before replacing the resolved target file. |
+| `fcf3d1623e45cbb6abeebe4103f93b164aa647c5` | Synced | Synced lazy appendix-reference collection as each annotation renders. |
+| `2b189a0d1b1a0911d3423c94c97eab7f1c5fb302` | Synced | Synced shared prose segmentation across draft rewrites and verification. |
+| `528e9ea00399fdf2c7e71fd9e0e38ea6a68c0466` | N/A | Fixes Electron Desktop heavy-transcript pagination (`apps/desktop/src/app/chat/transcript-window.ts`). No Electron Desktop transcript window exists in this pure-Rust workspace. |
+
+All six bundled `skills/research/grounded-citations/` files match their exact upstream blobs at `528e9ea00399fdf2c7e71fd9e0e38ea6a68c0466`. No Rust source, Cargo manifest, or lockfile change was needed.
 
 ## Synchronization through `db29502e96`
 

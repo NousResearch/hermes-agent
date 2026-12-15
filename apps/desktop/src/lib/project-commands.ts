@@ -7,6 +7,8 @@
 // Pure parsing: an entry that breaks a rule is skipped and counted, never
 // guessed at, so the review dialog shows exactly what will run.
 
+import { MAX_PROJECT_COMMAND_ENV, PROJECT_COMMAND_ENV_NAME } from '../../../shared/src/project-command-limits'
+
 export interface ProjectCommand {
   id: string
   label: string
@@ -30,7 +32,6 @@ export interface ParsedProjectCommands {
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 const MAX_COMMANDS = 50
 
 const text = (value: unknown, max: number): string =>
@@ -62,7 +63,9 @@ function projectCommandEnv(value: unknown): null | Record<string, string> {
 
   const entries = Object.entries(value as Record<string, unknown>)
 
-  return entries.every(([name, val]) => ENV_NAME.test(name) && typeof val === 'string')
+  // Same rules main applies when it runs the command, so a reviewed entry is never cut at launch.
+  return entries.length <= MAX_PROJECT_COMMAND_ENV &&
+    entries.every(([name, val]) => PROJECT_COMMAND_ENV_NAME.test(name) && typeof val === 'string')
     ? (Object.fromEntries(entries) as Record<string, string>)
     : null
 }

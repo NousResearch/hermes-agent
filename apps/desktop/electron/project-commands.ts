@@ -8,6 +8,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+import { MAX_PROJECT_COMMAND_ENV, PROJECT_COMMAND_ENV_NAME } from '../../shared/src/project-command-limits'
+
 import { resolveRequestedPathForIpc } from './hardening'
 
 export const PROJECT_COMMANDS_RELATIVE_PATH = path.join('.hermes', 'commands.json')
@@ -28,29 +30,31 @@ export interface ProjectCommandsFile {
   error?: 'too-large'
 }
 
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
-const MAX_RUN_ENV = 64
-
-/** A one-shot run request from the renderer (`terminal.start({ run })`), or null when malformed. */
+/** A one-shot run request from the renderer (`terminal.start({ run })`), or null when malformed.
+ *  The environment passes whole or the run is refused: a trimmed copy would run without a
+ *  setting the user reviewed (or with the user's own value in its place). */
 export function oneShotRun(raw: unknown): null | { command: string; env: Record<string, string> } {
   if (!raw || typeof raw !== 'object') {
     return null
   }
 
-  const { command, env } = raw as { command?: unknown; env?: unknown }
+  const { command, env = {} } = raw as { command?: unknown; env?: unknown }
 
   if (typeof command !== 'string' || !command.trim()) {
     return null
   }
 
-  const entries =
-    env && typeof env === 'object' && !Array.isArray(env)
-      ? Object.entries(env as Record<string, unknown>).filter(
-          (entry): entry is [string, string] => ENV_NAME.test(entry[0]) && typeof entry[1] === 'string'
-        )
-      : []
+  if (!env || typeof env !== 'object' || Array.isArray(env)) {
+    return null
+  }
 
-  return { command, env: Object.fromEntries(entries.slice(0, MAX_RUN_ENV)) }
+  const entries = Object.entries(env as Record<string, unknown>)
+
+  const whole =
+    entries.length <= MAX_PROJECT_COMMAND_ENV &&
+    entries.every(([name, value]) => PROJECT_COMMAND_ENV_NAME.test(name) && typeof value === 'string')
+
+  return whole ? { command, env: Object.fromEntries(entries) as Record<string, string> } : null
 }
 
 /** Arguments that make the terminal's own shell run `command` once and exit with its status. */

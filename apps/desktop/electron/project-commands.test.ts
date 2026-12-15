@@ -1,9 +1,11 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vitest'
+
+import { MAX_PROJECT_COMMAND_ENV } from '../../shared/src/project-command-limits'
 
 import { oneShotRun, oneShotShellArgs, readProjectCommandsFile } from './project-commands'
 
@@ -53,12 +55,42 @@ describe('one-shot runs', () => {
     expect(oneShotShellArgs({ args: [], name: 'cmd.exe' }, 'pnpm test')).toEqual(['/d', '/s', '/c', 'pnpm test'])
   })
 
-  it('refuses an empty command and drops malformed environment entries', () => {
+  it('refuses an empty command and any environment it cannot pass whole, never a trimmed copy', () => {
+    const env = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`V${i}`, String(i)]))
+
     expect(oneShotRun({ command: '  ' })).toBeNull()
     expect(oneShotRun('pnpm test')).toBeNull()
-    expect(oneShotRun({ command: 'pnpm test', env: { CI: '1', 'A-B': '2', N: 3 } })).toEqual({
-      command: 'pnpm test',
-      env: { CI: '1' }
-    })
+    expect(oneShotRun({ command: 'pnpm test', env: { CI: '1', 'A-B': '2' } })).toBeNull()
+    expect(oneShotRun({ command: 'pnpm test', env: { CI: '1', N: 3 } })).toBeNull()
+    expect(oneShotRun({ command: 'pnpm test', env: env(MAX_PROJECT_COMMAND_ENV + 1) })).toBeNull()
+    expect(oneShotRun({ command: 'pnpm test', env: env(MAX_PROJECT_COMMAND_ENV) })?.env).toEqual(
+      env(MAX_PROJECT_COMMAND_ENV)
+    )
+  })
+
+  it('runs a reviewed command in its own worktree through a real shell, with every env entry', async () => {
+    const repo = path.join(scratch, 'run-repo')
+    fs.mkdirSync(repo, { recursive: true })
+    git(repo, 'init', '-q')
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'init')
+    const lane = path.join(scratch, 'run-lane')
+    git(repo, 'worktree', 'add', '-q', lane)
+
+    const env = Object.fromEntries(Array.from({ length: MAX_PROJECT_COMMAND_ENV }, (_, i) => [`PC_${i}`, String(i)]))
+    const run = oneShotRun({ command: 'printf "%s %s" "$PWD" "$PC_63"; exit 3', env })!
+
+    for (const root of [repo, lane]) {
+      const out = await new Promise<{ code: null | number; stdout: string }>(resolve => {
+        const child = execFile('sh', oneShotShellArgs({ args: [], name: 'sh' }, run.command), {
+          cwd: root,
+          env: { ...process.env, ...run.env }
+        })
+        let stdout = ''
+        child.stdout?.on('data', chunk => (stdout += chunk))
+        child.on('close', code => resolve({ code, stdout }))
+      })
+
+      expect(out).toEqual({ code: 3, stdout: `${fs.realpathSync(root)} 63` })
+    }
   })
 })

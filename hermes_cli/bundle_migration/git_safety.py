@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing, suppress
+import json
 import os
 from pathlib import Path
 import re
@@ -383,21 +384,85 @@ def are_generated_launchers(root: Path, files: tuple[Path, ...]) -> bool:
         return False
 
 
-def _only_generated_launchers(root: Path, status: str) -> bool:
-    """The installer publishes inside the ignored .hermes/ directory. Never waive deletion safety."""
+def _regular_output(root: Path, path: Path) -> bool:
+    current = root
+    for part in path.relative_to(root).parts:
+        current = current / part
+        if _is_link_or_junction(current):
+            return False
+    return path.is_file()
+
+
+def _matches_bootstrap_stamp(root: Path, directory: Path, commit: str) -> bool:
+    from hermes_cli.steward import read_install_stamp
+
+    if not _regular_output(root, directory / "install-stamp.json"):
+        return False
+    stamp = read_install_stamp(directory)
+    return (
+        stamp.get("commit") == commit and stamp.get("dirty") is False
+        and stamp.get("source") == ("git" if directory == root else "local")
+        and stamp.get("distribution") == (None if directory == root else "desktop-app")
+        and stamp.get("payload") == "bootstrap" and stamp.get("updateMechanism") == "self"
+    )
+
+
+def _installer_desktop_output(root: Path, release: Path, commit: str) -> bool:
+    # main_desktop promotes one unpacked tree from staging. Other builds or
+    # files alongside it are not explained by the source installer.
+    if _is_link_or_junction(release):
+        return False
+    app, = release.iterdir()
+    if app.name in {"mac", "mac-arm64"}:
+        contents = app / "Hermes.app" / "Contents"
+        binaries = (contents / "MacOS" / "Hermes",)
+        resources = contents / "Resources"
+    elif app.name in {"win-unpacked", "win-ia32-unpacked", "win-arm64-unpacked"}:
+        binaries = (app / "Hermes.exe",)
+        resources = app / "resources"
+    elif app.name in {"linux-unpacked", "linux-arm64-unpacked"}:
+        binaries = (app / "hermes", app / "Hermes")
+        resources = app / "resources"
+    else:
+        return False
+    return any(_regular_output(root, path) for path in binaries) and _matches_bootstrap_stamp(root, resources, commit)
+
+
+def _only_installer_outputs(root: Path, status: str, commit: str | None, branch: str | None) -> bool:
+    """Allow verified installer artifacts for handoff only, never for deletion."""
+    from hermes_cli.source_stamp import BOOTSTRAP_RECEIPT
+
     ignored = {
         _unquote_git_path(line[3:]).rstrip("/") for line in status.splitlines()
         if line.startswith("!! ") and not _is_disposable_ignored_path(line[3:])
     }
-    if ignored != {".hermes"}:
+    release = "apps/desktop/release"
+    if ".hermes" not in ignored or ignored - {".hermes", release, "install-stamp.json", ".bytecode-fingerprint"}:
         return False
     local = root / ".hermes"
     commands = local / "bin"
     try:
         if _is_link_or_junction(local) or _is_link_or_junction(commands) or set(local.iterdir()) != {commands}:
             return False
-        return are_generated_launchers(root, tuple(commands.iterdir()))
-    except OSError:
+        if not are_generated_launchers(root, tuple(commands.iterdir())):
+            return False
+        if ignored == {".hermes"}:
+            return True
+        receipt = root / BOOTSTRAP_RECEIPT
+        if not commit or not _regular_output(root, receipt):
+            return False
+        marker = json.loads(receipt.read_text(encoding="utf-8-sig"))
+        if not isinstance(marker, dict) or marker.get("schemaVersion") != 1 or marker.get("pinnedCommit") != commit:
+            return False
+        if "install-stamp.json" in ignored and not _matches_bootstrap_stamp(root, root, commit):
+            return False
+        if ".bytecode-fingerprint" in ignored:
+            fingerprint = root / ".bytecode-fingerprint"
+            ref = f"refs/heads/{branch}" if branch else "HEAD"
+            if not _regular_output(root, fingerprint) or fingerprint.read_text(encoding="utf-8") != f"git:{ref}:{commit}":
+                return False
+        return release not in ignored or _installer_desktop_output(root, root / release, commit)
+    except (OSError, ValueError):
         return False
 
 
@@ -515,7 +580,8 @@ def inspect_git_state(
         is_default_managed_path=default_managed,
         safe_to_delete=safe_to_delete,
         safe_to_switch=safe_to_delete or (
-            deduped_reasons == ("ignored_local_files",) and _only_generated_launchers(source_root, status_out)
+            deduped_reasons == ("ignored_local_files",)
+            and _only_installer_outputs(source_root, status_out, commit, branch)
         ),
         keep_reasons=deduped_reasons,
     )

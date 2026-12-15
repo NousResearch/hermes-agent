@@ -89,19 +89,25 @@ def _annotations(record: dict[str, Any], local_map: dict[int, int], *fields: str
     return result
 
 
-def _merge_entry(target: dict[str, Any], src: dict[str, Any], local_map: dict[int, int]) -> None:
+def _merge_entry(by_id: dict[int, dict[str, Any]], src: dict[str, Any], local_map: dict[int, int]) -> None:
+    target = by_id[local_map[src["id"]]]
     src = _annotations(src, local_map, "origin_reason")
     if src.get("class"):
         src["class"] = _annotations(src["class"], local_map, "reason")
     reads = [_annotations(event, local_map, "note") for event in src.get("reads", [])]
     _merge_list(target, "reads", reads, lambda r: (r.get("state"), r.get("via"), r.get("note")))
     _merge_list(target, "quotes", src.get("quotes", []), lambda q: match_key(q.get("text", "")))
-    for key in ("class", "kind", "alias", "path", "origin_reason"):
+    for key in ("class", "kind", "alias", "path"):
         if key in src and key not in target:
             target[key] = src[key]
     origin = src.get("origin")
-    if origin is not None and "origin" not in target and origin in local_map:
-        target["origin"] = local_map[origin]
+    if origin is not None:
+        # Join whole groups, not individual edges. A reversed pair is already
+        # connected, and reparenting just the copy would split its old group.
+        copy_root = provenance.origin_root(by_id, target["id"])
+        root = provenance.origin_root(by_id, local_map[origin])
+        if root != copy_root:
+            provenance.set_origin(by_id, [copy_root], root, src["origin_reason"])
 
 
 def _merge_claims(data: dict[str, Any], claims: list[dict[str, Any]], local_map: dict[int, int]) -> None:
@@ -142,7 +148,7 @@ def merge_fragments(report: str | Path) -> dict[str, dict[int, int]]:
         def mutate(data: dict[str, Any], frag_sources=frag_sources, fdata=fdata, local_map=local_map) -> None:
             by_id = {e["id"]: e for e in data["sources"]}
             for s in frag_sources:
-                _merge_entry(by_id[local_map[s["id"]]], s, local_map)
+                _merge_entry(by_id, s, local_map)
             _merge_claims(data, fdata.get("claims", []), local_map)
 
         update_entries(canonical, mutate)

@@ -615,6 +615,21 @@ def test_worker_resolution_advances_open_claim_but_not_parent_decision(sources_m
     assert claim["resolved_by"] == 2 and claim["resolution"] == "later correction"
 
 
+def test_overlapping_origin_groups_merge_transitively_without_cycles(sources_mod, tmp_path: Path, capsys) -> None:
+    report = ["--report", str(tmp_path)]
+    for worker, copy, root in (("a", "2", "1"), ("b", "1", "2"), ("c", "2", "3")):
+        lane = [*report, "--worker", worker]
+        sources_mod.main([*lane, "add", "https://a.example", "https://b.example", "https://c.example"])
+        sources_mod.main([*lane, "origin", copy, "--same-as", root, "--reason", "syndicated story"])
+        sources_mod.main([*report, "merge"])
+        _, text = _cli(sources_mod, capsys, *report, "limitations")
+        expected = 1 if worker == "c" else 2
+        assert f"Independent origins: {expected} across 3" in text
+    sources_mod.main([*report, "merge"])
+    _, repeated = _cli(sources_mod, capsys, *report, "limitations")
+    assert repeated.split("## Source limitations")[-1] == text.split("## Source limitations")[-1]
+
+
 def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path: Path, monkeypatch, capsys) -> None:
     """Concurrent reports never share ids, a profile reset cannot reach them,
     and merged worker drafts resolve to the report's own ids."""

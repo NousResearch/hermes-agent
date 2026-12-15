@@ -86,3 +86,7 @@ def test_only_builtin_local_whisper_on_the_same_device_is_private(
     assert builtin["id"] == "builtin:local-dictation" and builtin["private_local"] is private
     assert builtin["captures_system_audio"] is False and builtin["joins_call"] is False
     assert body["bot_free_private_available"] is private
+    destination = builtin["destinations"][0]
+    if not private:
+        assert "on this device" not in destination["label"]
+        assert destination["kind"] != "local"

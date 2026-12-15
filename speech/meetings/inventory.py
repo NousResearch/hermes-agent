@@ -200,17 +200,20 @@ def local_stt_status(same_device: bool) -> dict[str, Any]:
 
 
 def builtin_route(stt: dict[str, Any]) -> dict[str, Any]:
-    local = stt["classification"] in ("local_verified", "local_unverified")
     available = stt["classification"] != "unavailable"
-    destination = (("local_stt", "Local Whisper on this device", "local") if stt["classification"] == "local_verified"
-                   else ("stt_provider", f"Speech-to-text provider: {stt['provider']}",
-                         "local" if local else "hosted"))
+    if stt["private"]:
+        destination = ("local_stt", "Local Whisper on this device", "local")
+    elif stt["classification"] == "local_verified":
+        destination = ("gateway_stt", "Whisper on the Hermes gateway", "hosted")
+    else:
+        kind = "hosted" if stt["classification"] == "hosted" else "unknown"
+        destination = ("stt_provider", f"Speech-to-text provider: {stt['provider']}", kind)
     return {
         "id": BUILTIN_ROUTE_ID, "source": "builtin", "title": "Hermes microphone dictation",
         "installed": True, "enabled": None, "provenance": "builtin", "tier": None, "installed_sha": None,
         "modes": ["local_capture", "hosted_processing"] if stt["classification"] == "hosted" else ["local_capture"],
         "capture": "local_device",
-        "processing": {"local_verified": "local", "hosted": "hosted"}.get(stt["classification"], "unknown"),
+        "processing": destination[2],
         "joins_call": False, "captures_system_audio": False,
         "destinations": [_destination(destination)], "permissions": ["microphone"],
         "installs_daemon": False, "spawns_workers": False, "daemon_disclosure": None,

@@ -738,8 +738,13 @@ class ElicitationRule:
                 name not in self.content for name in (required if isinstance(required, list) else [])):
             return None
         for name, value in self.content.items():
-            offered = [v for v, _label in _options(props[name] if isinstance(props[name], dict) else {})]
-            if offered and value not in offered:
+            kind, options = _field_kind(props[name] if isinstance(props[name], dict) else {})
+            offered = [v for v, _label in options]
+            # A multi-select field offers its choices under `items`: the answer is a list of them.
+            picks = value if kind == "multi" else [value]
+            if kind == "multi" and not isinstance(value, list):
+                return None
+            if offered and any(pick not in offered for pick in picks):
                 return None
         return dict(self.content)
 

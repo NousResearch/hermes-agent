@@ -135,6 +135,20 @@ def test_accept_content_that_does_not_fit_the_form_declines() -> None:
         assert (res.action, asked) == ("decline", []), content
 
 
+MULTI_SCHEMA = {"type": "object", "required": ["scopes"], "properties": {
+    "scopes": {"type": "array", "items": {"type": "string", "enum": ["read", "write"]}}}}
+
+
+@pytest.mark.parametrize(("content", "action"), [
+    ({"scopes": ["read"]}, "accept"),
+    ({"scopes": ["read", "admin"]}, "decline"),
+    ({"scopes": "read"}, "decline"),
+], ids=["offered", "unoffered-choice", "not-a-list"])
+def test_accept_content_for_a_multi_select_must_pick_offered_items(content, action) -> None:
+    res, asked = _run(_handler([{"action": "accept", "content": content}]), params=_params(schema=MULTI_SCHEMA))
+    assert (res.action, asked) == (action, [])
+
+
 @pytest.mark.parametrize("schema", [
     {"type": "object", "required": ["allow_always"], "properties": {"allow_always": {"type": "boolean"}}},
     {"type": "object", "properties": {}},

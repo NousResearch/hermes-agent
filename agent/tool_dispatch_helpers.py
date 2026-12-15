@@ -332,7 +332,7 @@ def _classify_batch_admission(tool_call, execution_cwd: Optional[Path], *, agent
         return SERIAL_INTERACTIVE_BARRIER
     try:
         function_args = json.loads(tool_call.function.arguments)
-    except Exception:
+    except (ValueError, TypeError, RecursionError):
         _raw = tool_call.function.arguments
         logging.debug(
             "Could not parse args for %s — treating as sequential barrier; raw=%s",

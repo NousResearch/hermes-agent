@@ -801,7 +801,8 @@ def _plugin_effective_model(provider, explicit: Optional[str]) -> str:
         return explicit
     try:
         return provider.default_model() or ""
-    except Exception:
+    except Exception:  # third-party plugin code
+        logger.debug("image_gen plugin default_model() failed", exc_info=True)
         return ""
 
 
@@ -814,8 +815,8 @@ def _resolve_image_route() -> _ImageRoute:
         for force in (False, True):  # long-lived sessions: retry once with a forced discovery refresh
             try:
                 provider = _get_plugin_provider(configured, force=force)
-            except Exception as exc:
-                logger.debug("image_gen plugin lookup failed: %s", exc)
+            except Exception:  # discovery runs third-party plugin code
+                logger.debug("image_gen plugin lookup failed", exc_info=True)
             if provider is not None:
                 break
         if provider is None:
@@ -830,12 +831,12 @@ def _resolve_image_route() -> _ImageRoute:
         provider = None
         try:
             if plugin_name == "krea":
-                from plugins.image_gen.krea import _resolve_managed_krea_gateway
+                from plugins.image_gen.krea import _resolve_managed_krea_gateway  # health: allow PLC0415 -- the krea plugin imports this module
                 if _resolve_managed_krea_gateway() is None:
                     raise LookupError("no managed Krea gateway")
             provider = _get_plugin_provider(plugin_name)
-        except Exception as exc:
-            logger.debug("Managed %s routing unavailable: %s", plugin_name, exc)
+        except Exception:  # discovery and gateway resolution run plugin code
+            logger.debug("Managed %s routing unavailable", plugin_name, exc_info=True)
         if provider is not None:
             return _ImageRoute("managed", plugin_name, provider, _plugin_effective_model(provider, model_id))
         if plugin_name != "krea":  # a Portal model never falls through to a FAL default

@@ -39,13 +39,15 @@ it('installs from its tarball into a clean project and works there with plain No
   { cwd: app, encoding: 'utf8' })
 
   expect(JSON.parse(loaded)).toEqual([['AttachError', 'COMPATIBILITY', 'HermesClient', 'IncompatibleGatewayError',
-    'ProfileMismatchError', 'SUPPORTED', 'Thread', 'hermesAttach', 'incompatibility'], 'v0.23.1'])
+    'LostTurnError', 'ProfileMismatchError', 'SUPPORTED', 'Thread', 'hermesAttach', 'incompatibility'], 'v0.23.1'])
 
   writeFileSync(join(app, 'consumer.ts'), [
-    "import { HermesClient, type TurnResult } from '@nousresearch/hermes-client'",
+    "import { HermesClient, LostTurnError, type TurnResult } from '@nousresearch/hermes-client'",
     "const client = await HermesClient.connect({ profile: 'work', onApproval: request => request.choices.includes('deny') ? 'deny' : 'once' })",
     'const thread = await client.startThread({ cwd: process.cwd() })',
     "const result: TurnResult = await thread.run('hi', { signal: AbortSignal.timeout(1000), onText: text => void text })",
+    "  .catch(async (error: unknown) => { if (error instanceof LostTurnError) { await thread.discardLostTurn(error) } throw error })",
+    'thread.release()',
     'console.log(result.outcome, client.reconnects)'
   ].join('\n'))
   writeFileSync(join(app, 'tsconfig.json'), JSON.stringify({ compilerOptions: {

@@ -140,6 +140,9 @@ export type {
   UsageModelData
 } from './billing-types.js'
 
+/** The canonical owner's typed RPC table: method -> params/result, for clients that call it directly. */
+export type { CanonicalRpcMethod, CanonicalRpcMethods } from './gateway-contract.generated.js'
+
 // ── Config ───────────────────────────────────────────────────────────
 
 export interface ConfigDisplayConfig {

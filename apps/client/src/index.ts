@@ -11,4 +11,4 @@ export {
   type TurnResult
 } from './client.js'
 export { COMPATIBILITY, type CompatibilityRow, incompatibility, SUPPORTED } from './compatibility.js'
-export { AttachError, IncompatibleGatewayError, ProfileMismatchError } from './errors.js'
+export { AttachError, IncompatibleGatewayError, LostTurnError, ProfileMismatchError } from './errors.js'

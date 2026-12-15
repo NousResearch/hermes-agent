@@ -14,3 +14,14 @@ export class AttachError extends Error {
 export class ProfileMismatchError extends Error {
   override name = 'ProfileMismatchError'
 }
+
+/** A gateway restart lost this turn mid-run: it neither finished nor will be re-run, and the prompts queued
+ *  behind it wait until it is acknowledged with `thread.discardLostTurn(error)`. */
+export class LostTurnError extends Error {
+  override name = 'LostTurnError'
+
+  constructor(readonly admissionId: string, readonly executionGeneration: number | null) {
+    super(`Turn ${admissionId} was lost when the Hermes gateway restarted; it was not re-run. `
+      + 'Call thread.discardLostTurn(error) to let queued prompts continue.')
+  }
+}

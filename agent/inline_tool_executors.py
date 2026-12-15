@@ -149,22 +149,18 @@ def _tool(
     return _exec
 
 
-# The typed in-app browser (read the page, act on it) a delegated child reaches through its Desktop parent:
-# the child inherits the parent's ``desktop_ui`` tools but no GUI callbacks of its own. Looked up per call,
-# so a background child never keeps a finished turn's bridge and fails closed once the parent has none.
-_PARENT_PREVIEW_CALLBACKS = frozenset({"read_preview_callback", "drive_preview_callback"})
+# The typed in-app browser bridge (read the page, act on it), which a delegated child shares with its Desktop
+# parent (agent/subagents/spawn.py::_build_child_agent hands it over).
+PREVIEW_BRIDGE_CALLBACKS = ("read_preview_callback", "drive_preview_callback")
 
 
 def _gui_callback(agent, callback_attr: str):
     callback = getattr(agent, callback_attr, None)
-    if callback_attr not in _PARENT_PREVIEW_CALLBACKS:
+    if callback is None or callback_attr not in PREVIEW_BRIDGE_CALLBACKS:
         return callback
     root = agent
     while (ref := getattr(root, "_delegate_parent_ref", None)) and (parent := ref()) is not None:
         root = parent
-        callback = callback or getattr(root, callback_attr, None)
-    if callback is None:
-        return None
     # The parent and its workers share the one preview pane: one request at a time across the tree.
     lock = vars(root).setdefault("_preview_bridge_lock", threading.Lock())
 

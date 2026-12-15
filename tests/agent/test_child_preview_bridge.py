@@ -33,7 +33,7 @@ def _call(agent, name, args):
     return json.loads(INLINE_TOOL_EXECUTORS[name](agent, args, InlineToolContext(effective_task_id="t")))
 
 
-def test_typed_worker_drives_the_parent_preview_and_fails_closed_after_the_turn():
+def test_typed_worker_drives_the_parent_preview_after_the_parent_turn():
     seen = []
 
     def drive(payload):
@@ -55,9 +55,10 @@ def test_typed_worker_drives_the_parent_preview_and_fails_closed_after_the_turn(
     assert _call(worker, "desktop_preview", {"action": "read"})["text"] == "7:00 pm - 2 guests"
     assert seen == [("act", "click"), ("read", None)]
 
-    # The turn ended: the Desktop bridge was taken off the parent, so the worker has none either.
+    # Desktop runs workers in the background: the parent's turn ends (its per-turn callbacks are taken off)
+    # while the worker still browses through the session's bridge it was handed.
     parent.drive_preview_callback = None
-    assert "only available in the Hermes desktop app" in _call(worker, "drive_preview", {"action": "elements"})["error"]
+    assert _call(worker, "drive_preview", {"action": "elements"}) == {"ok": True, "action": "elements"}
 
 
 def test_parallel_workers_take_turns_on_the_one_preview_pane():

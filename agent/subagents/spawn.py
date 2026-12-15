@@ -51,6 +51,7 @@ from agent.subagents.registry import (
 from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
 )
+from agent.inline_tool_executors import PREVIEW_BRIDGE_CALLBACKS
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
     DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools,
@@ -377,6 +378,11 @@ def _build_child_agent(
         from agent.subagents.sessions import SUBAGENT_ID_KEY
         child._session_init_model_config["_delegate_from"] = parent_sid
         child._session_init_model_config[SUBAGENT_ID_KEY] = subagent_id
+    # A Desktop worker inherits the parent's desktop_ui preview tools: give it the parent's preview bridge too,
+    # or every read and click answers "only available in the desktop app". The bridge is bound to the parent's
+    # session (not its turn), so a background worker keeps reaching the pane after the parent's turn ends.
+    for attr in PREVIEW_BRIDGE_CALLBACKS:
+        setattr(child, attr, getattr(parent_agent, attr, None))
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets),

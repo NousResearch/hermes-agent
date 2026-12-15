@@ -66,6 +66,24 @@ def homes(tmp_path, monkeypatch):
     image_gen_registry._reset_for_tests()
 
 
+def test_literal_current_is_not_the_launch_profile(homes):
+    home, other = homes
+    named = other.rename(other.parent / "current")
+    client = TestClient(web_server.app)
+    client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    path = "/api/image-brief?profile=current"
+    state = client.patch(path, json={"shape": "portrait"}).json()
+    assert (named / "image_brief.json").is_file() and not (home / "image_brief.json").exists()
+    assert client.get(path).json()["brief"] == state["brief"]
+    response = client.post("/api/image-brief/confirm?profile=current",
+                           json={"brief": state["brief"], "target": state["plan"]["target"]})
+    assert response.json()["plan"]["status"] == "confirmed"
+    assert client.delete(path).status_code == 200
+    assert not (named / "image_brief.json").exists()
+    assert client.patch("/api/image-brief?profile=b", json={"shape": "square"}).status_code == 404
+    assert not (home / "image_brief.json").exists()
+
+
 def test_desktop_brief_edits_and_confirm_are_profile_scoped_and_never_generate(homes):
     from hermes_cli.web_server_profiles import _profile_scope
     from tools import image_generation_tool as ig

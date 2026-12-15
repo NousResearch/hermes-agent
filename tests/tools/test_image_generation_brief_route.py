@@ -48,6 +48,15 @@ def test_managed_fal_model_pins_fal_and_generates(monkeypatch, _home):
     assert result["success"] is True, result
     # Confirmed shape wins over the per-call aspect ratio; the exact confirmed FAL model runs.
     assert fal_calls == [("square", "fal-ai/flux-2/klein/9b")]
+    image_brief.save_brief(image_brief.confirm({"shape": "portrait"}, caps))
+    assert json.loads(ig._handle_image_generate({"prompt": "p"}))["success"]
+    assert fal_calls[-1][0] == "portrait"
+    # Klein edits infer size from the source and cannot honor the confirmed dimensions.
+    for source in ({"image_url": "https://example.org/input.png"},
+                   {"reference_image_urls": ["https://example.org/input.png"]}):
+        refused = json.loads(ig._handle_image_generate({"prompt": "p", **source}))
+        assert "confirmed size" in refused.get("error", ""), refused
+    assert len(fal_calls) == 2
 
 
 def test_openrouter_env_and_nested_model_are_pinned_and_passed_exactly(monkeypatch, _home):

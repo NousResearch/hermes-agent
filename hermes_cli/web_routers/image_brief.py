@@ -11,15 +11,16 @@ confirm is one locked read-modify-write shared with the CLI; a damaged brief fil
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from agent import image_brief
 from agent.image_gen_provider import VALID_ASPECT_RATIOS
-from hermes_cli.web_routers._common import destructive_profile, scoped_to_thread
+from hermes_cli.web_routers._common import _config_profile_scope, destructive_profile
 
 router = APIRouter()
 
@@ -57,6 +58,15 @@ class BriefConfirm(BaseModel):
     target: BriefTarget
 
 
+async def _brief_thread(profile: Optional[str], fn: Callable[[], dict]) -> dict:
+    # The Desktop picker supplies literal names, including a profile called "current".
+    def run() -> dict:
+        with _config_profile_scope(profile, named=bool(profile and profile.strip())):
+            return fn()
+
+    return await asyncio.to_thread(run)
+
+
 @contextmanager
 def _readable() -> Iterator[None]:
     """Map a damaged brief file to 409 ``brief_unreadable`` and a held lock to 503 ``brief_busy``."""
@@ -85,7 +95,7 @@ async def get_image_brief(profile: Optional[str] = None) -> dict:
         with _readable():
             return _state(image_brief.load_brief())
 
-    return await scoped_to_thread(profile, _read)
+    return await _brief_thread(profile, _read)
 
 
 @router.patch("/api/image-brief")
@@ -104,7 +114,7 @@ async def patch_image_brief(body: BriefPatch, profile: Optional[str] = None) -> 
                     raise HTTPException(status_code=400, detail={"code": error, "field": key, "choices": list(choices)})
         return _state(brief)
 
-    return await scoped_to_thread(profile, _apply)
+    return await _brief_thread(profile, _apply)
 
 
 @router.delete("/api/image-brief")
@@ -116,7 +126,7 @@ async def delete_image_brief(profile: Optional[str] = None) -> dict:
             image_brief.clear_brief()
         return _state({})
 
-    return await scoped_to_thread(profile, _clear)
+    return await _brief_thread(profile, _clear)
 
 
 @router.post("/api/image-brief/confirm")
@@ -139,4 +149,4 @@ async def confirm_image_brief(body: BriefConfirm, profile: Optional[str] = None)
             image_brief.confirm(brief, caps)
         return _state(brief)
 
-    return await scoped_to_thread(profile, _confirm)
+    return await _brief_thread(profile, _confirm)

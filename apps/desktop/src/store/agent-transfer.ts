@@ -163,23 +163,32 @@ function transferRouteChanged(error: unknown) {
   )
 }
 
+async function validateDestination(target: TransferEndpoint, expected: string) {
+  const registry = await window.hermesDesktop?.connections?.list()
+  const row = registry?.connections.find(connection => connection.id === target.connectionId)
+  const supported = row?.kind === 'cloud' || (row?.kind === 'remote' && row.authMode === 'oauth')
+  if (!expected || !supported || reservationUrl(row.url) !== expected) {
+    throw new TransferTargetChanged()
+  }
+}
+
+async function validateSource(id: string, expected?: SourceDial) {
+  const current = await savedSource(id)
+  if (expected && current.identity !== expected.identity) {
+    throw new TransferSourceChanged()
+  }
+  return current
+}
+
 // Editing a saved address keeps its ID. Recheck even between upload, restore and polling.
 function boundRequest(operation: Operation, target: TransferEndpoint): TransferRequestFn {
   const destination = reservationUrl(operation.agent.dashboardUrl)
   return async (owner, request) => {
     const expected = owner === target ? destination : operation.sourceDial?.url
     if (owner === target) {
-      const registry = await window.hermesDesktop?.connections?.list()
-      const row = registry?.connections.find(connection => connection.id === target.connectionId)
-      const supported = row?.kind === 'cloud' || (row?.kind === 'remote' && row.authMode === 'oauth')
-      if (!expected || !supported || reservationUrl(row.url) !== expected) {
-        throw new TransferTargetChanged()
-      }
+      await validateDestination(target, destination)
     } else if (operation.sourceDial && operation.owner.connectionId) {
-      const current = await savedSource(operation.owner.connectionId)
-      if (current.identity !== operation.sourceDial.identity) {
-        throw new TransferSourceChanged()
-      }
+      await validateSource(operation.owner.connectionId, operation.sourceDial)
     }
     operation.controller.signal.throwIfAborted()
     const source = currentAttempt(operation.controller)![1].source
@@ -218,11 +227,8 @@ async function run(flow: Flow, previous?: TransferStatus) {
   try {
     const id = flow.owner.connectionId
     if (id && id !== 'local') {
-      const current = await savedSource(id)
+      const current = await validateSource(id, flow.sourceDial)
       controller.signal.throwIfAborted()
-      if (flow.sourceDial && flow.sourceDial.identity !== current.identity) {
-        throw new TransferSourceChanged()
-      }
       operation = { ...operation, sourceDial: current }
       publish(operation, operation.status)
     }

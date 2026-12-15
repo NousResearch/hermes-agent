@@ -140,6 +140,22 @@ export interface WaitOptions {
   tolerateFailures?: number
 }
 
+async function pollDelay(timing: TransferTiming, polling?: AbortSignal) {
+  if (polling && timing === realTiming && !polling.aborted) {
+    await new Promise<void>(resolve => {
+      const finish = () => {
+        clearTimeout(timer)
+        polling.removeEventListener('abort', finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, POLL_MS)
+      polling.addEventListener('abort', finish)
+    })
+  } else if (!polling?.aborted) {
+    await timing.sleep(POLL_MS)
+  }
+}
+
 /** Poll an action until it stops and return its last status; a non-zero exit is an error carrying
  *  its last lines. */
 export async function waitForAction(
@@ -153,19 +169,7 @@ export async function waitForAction(
   let undoReported = false
 
   for (;;) {
-    if (polling && timing === realTiming && !polling.aborted) {
-      await new Promise<void>(resolve => {
-        const finish = () => {
-          clearTimeout(timer)
-          polling.removeEventListener('abort', finish)
-          resolve()
-        }
-        const timer = setTimeout(finish, POLL_MS)
-        polling.addEventListener('abort', finish)
-      })
-    } else if (!polling?.aborted) {
-      await timing.sleep(POLL_MS)
-    }
+    await pollDelay(timing, polling)
     if (polling?.aborted) {
       throw new StatusUnavailable()
     }

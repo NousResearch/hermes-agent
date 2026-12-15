@@ -17,6 +17,7 @@ import {
   runSigninExport,
   syncPreviewSignins
 } from './preview-signins'
+import { PreviewSiteExclusions } from './preview-site-data'
 
 // A cookie jar keyed like Chromium's: (url host+path, name). Tracks host-only vs domain and value so
 // the removal/compare logic (P2-6) can be exercised, and supports `cookies.get` (value compare, migrate).
@@ -91,6 +92,7 @@ function rig(verdict: ExportVerdict, local = true) {
   const deps = {
     session: (profile: string) => jarFor(profile).session,
     store: new PreviewSigninsRecord(path.join(dir, 'preview-signins.json')),
+    exclusions: new PreviewSiteExclusions(path.join(dir, 'preview-signins-excluded.json')),
     resolveRoute: vi.fn(async (_s: unknown, profile: null | string) => ({ profile: profile || 'default', local })),
     exportSignins,
     log: vi.fn()

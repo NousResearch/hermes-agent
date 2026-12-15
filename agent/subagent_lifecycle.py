@@ -401,6 +401,15 @@ class SubagentLifecycleService:
         from agent.subagents.registry import steer_subagent
         return steer_subagent(record.handle.subagent_id, text.strip())
 
+    def interrupt_reason(self) -> Optional[str]:
+        """Why the CALLING tool call was interrupted (/stop, or the tool deadline giving up on it), else None.
+        Call it on the tool handler's own thread (the bit the executor sets) so a supervising tool can cancel
+        and join its children instead of running on after its caller was told it failed."""
+        from tools import context as tool_context
+        if not tool_context.is_interrupted():
+            return None
+        return tool_context.get_interrupt_reason() or "the tool call was interrupted"
+
     def resume(self, handle: SubagentHandle | Mapping[str, Any], message: str, *, wait: bool = True) -> SubagentResult:
         """Run *message* as the next turn of a FINISHED child's own conversation.
 

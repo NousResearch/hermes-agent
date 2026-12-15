@@ -110,14 +110,8 @@ def _handle(args: dict[str, Any], ctx: Any, session_id: Any = None, task_id: Any
     if nonce is None:
         return _err("This workflow run was not approved: no approval was requested for this exact plan "
                     f"(digest {plan.digest[:16]}). Call action='run' again to ask the user.")
-    return _ok(run_plan(ctx.subagent_lifecycle, plan, nonce, stopped=_interrupt_reason))
-
-
-def _interrupt_reason():
-    """Why this tool call was interrupted (/stop, or the tool deadline giving up on it), else None. Read on
-    the handler's own thread: that is the bit the executor sets."""
-    from tools.context import get_interrupt_reason, is_interrupted
-    return (get_interrupt_reason() or "the tool call was interrupted") if is_interrupted() else None
+    service = ctx.subagent_lifecycle
+    return _ok(run_plan(service, plan, nonce, stopped=service.interrupt_reason))
 
 
 def register(ctx: Any) -> None:

@@ -59,6 +59,10 @@ and hidden reasoning, and include a stable result hash. `usage_metadata` carries
 `api_calls`, `cost_usd` and `cost_status` (`cost_usd` is `None` when the route reports no price), so a
 caller can enforce its own spend ceiling between launches.
 
+`interrupt_reason()` returns why the calling tool call was interrupted (`/stop`, or the tool deadline giving
+up on it), else `None`. A tool that supervises children calls it on its handler thread while it waits, then
+cancels and joins them, so no child keeps working after its caller was told the call failed.
+
 `resume(handle, message, *, wait=True)` runs `message` as the next turn of a finished child's own
 conversation. The turn is tracked on the same handle: while it runs `status` reports `RUNNING`, `wait`
 blocks, `cancel` interrupts it and `steer` reaches it; afterwards `result` returns the new turn's result (a

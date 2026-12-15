@@ -2406,6 +2406,29 @@ export const zhOverrides = {
     }
   },
 
+  memorySource: {
+    menuItem: '查看来源…',
+    title: '这条记忆的来源',
+    savedInChat: '在聊天中保存',
+    savedByReview: '由聊天的后台回顾保存',
+    editedInJourney: '你在记忆图谱中编辑',
+    unrecorded: '未记录来源',
+    unattributed: '这条记忆没有记录来源。它保存于 Hermes 开始记录来源之前，或是在聊天之外添加的。',
+    unsupported: '此 Hermes 后端不记录记忆的来源。请更新 Hermes 以查看来源。',
+    chat: '聊天',
+    untitledChat: '未命名聊天',
+    file: '该轮读取的文件',
+    openChat: '打开聊天',
+    revealFile: '在文件夹中显示',
+    unavailableDeleted: '不可用：聊天已删除',
+    unavailableMissing: '不可用：文件已不存在',
+    unavailableNoAccess: '不可用：没有读取该文件的权限',
+    unavailableUnreadable: '不可用：无法读取聊天记录',
+    noSources: '此版本未关联任何聊天或文件。',
+    earlierVersions: '较早版本',
+    note: 'Hermes 保存的是指向来源的链接，而不是副本。已删除的聊天或已移除的文件会显示为不可用。',
+    loadFailed: '无法加载这条记忆的来源'
+  },
   starmap: {
     title: '记忆图谱',
     subtitle: (nodes, clusters) => `${clusters} 个类别中的 ${nodes} 个技能`,

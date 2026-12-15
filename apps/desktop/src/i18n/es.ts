@@ -2840,6 +2840,29 @@ export const esOverrides = {
       searchFailed: 'Falló la búsqueda en el hub'
     }
   },
+  memorySource: {
+    menuItem: 'De dónde viene…',
+    title: 'De dónde viene este recuerdo',
+    savedInChat: 'Guardado en un chat',
+    savedByReview: 'Guardado por una revisión en segundo plano de un chat',
+    editedInJourney: 'Editado por ti en el mapa de memoria',
+    unrecorded: 'Sin fuente registrada',
+    unattributed: 'No se registró ninguna fuente para este recuerdo. Se guardó antes de que Hermes registrara fuentes, o se añadió fuera de un chat.',
+    unsupported: 'Este backend de Hermes no registra de dónde vienen los recuerdos. Actualiza Hermes para ver las fuentes.',
+    chat: 'Chat',
+    untitledChat: 'Chat sin título',
+    file: 'Archivo leído en ese turno',
+    openChat: 'Abrir chat',
+    revealFile: 'Mostrar en la carpeta',
+    unavailableDeleted: 'No disponible: el chat se eliminó',
+    unavailableMissing: 'No disponible: el archivo ya no existe',
+    unavailableNoAccess: 'No disponible: sin permiso para leer el archivo',
+    unavailableUnreadable: 'No disponible: no se pudo leer el historial de chats',
+    noSources: 'Esta versión no está vinculada a ningún chat ni archivo.',
+    earlierVersions: 'Versiones anteriores',
+    note: 'Hermes guarda un enlace a cada fuente, no una copia. Un chat eliminado o un archivo borrado aparece como no disponible.',
+    loadFailed: 'No se pudo cargar de dónde viene este recuerdo'
+  },
   starmap: {
     title: 'Grafo de memoria',
     subtitle: (nodes, clusters) => `${nodes} skills en ${clusters} categorías`,

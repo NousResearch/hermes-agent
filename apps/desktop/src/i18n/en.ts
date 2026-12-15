@@ -2403,6 +2403,29 @@ export const en: Translations = {
     }
   },
 
+  memorySource: {
+    menuItem: 'Where this came from…',
+    title: 'Where this memory came from',
+    savedInChat: 'Saved in a chat',
+    savedByReview: 'Saved by a background review of a chat',
+    editedInJourney: 'Edited by you in the memory graph',
+    unrecorded: 'No source recorded',
+    unattributed: 'No source was recorded for this memory. It was saved before Hermes kept sources, or added outside a chat.',
+    unsupported: 'This Hermes backend does not record where memories came from. Update Hermes to see sources.',
+    chat: 'Chat',
+    untitledChat: 'Untitled chat',
+    file: 'File read in that turn',
+    openChat: 'Open chat',
+    revealFile: 'Show in folder',
+    unavailableDeleted: 'Unavailable: the chat was deleted',
+    unavailableMissing: 'Unavailable: the file is gone',
+    unavailableNoAccess: 'Unavailable: no permission to read the file',
+    unavailableUnreadable: 'Unavailable: chat history could not be read',
+    noSources: 'No chat or file is linked to this version.',
+    earlierVersions: 'Earlier versions',
+    note: 'Hermes keeps a link to each source, not a copy. A deleted chat or a removed file shows as unavailable.',
+    loadFailed: 'Could not load where this memory came from'
+  },
   starmap: {
     title: 'Memory Graph',
     subtitle: (nodes, clusters) => `${nodes} skills across ${clusters} categories`,

@@ -13,10 +13,13 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { deleteLearningNode, editLearningNode, getLearningNode } from '@/hermes'
+import { useI18n } from '@/i18n'
 import { notifyError } from '@/store/notifications'
 import { evictStarmapNode, loadStarmapGraph } from '@/store/starmap'
 
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
+
+import { MemorySourceDialog, type MemorySourceView } from './memory-source-dialog'
 
 export interface NodeMenuTarget {
   id: string
@@ -45,6 +48,8 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<null | string>(null)
+  const [sourceView, setSourceView] = useState<MemorySourceView | null>(null)
+  const { t } = useI18n()
 
   // Bumped on profile switch so an in-flight openEdit fetch from profile A can't
   // reopen the editor with A's node content after switching to B.
@@ -57,6 +62,7 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
     editEpoch.current += 1
     setEditing(null)
     setDeleting(null)
+    setSourceView(null)
     setError(null)
   })
 
@@ -87,6 +93,30 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
     }
   }
 
+  // Sources are checked for access by the backend on every open, so this always re-reads.
+  const openSource = async () => {
+    if (!target) {
+      return
+    }
+
+    const epoch = editEpoch.current
+    const { id, label } = target
+    setLoading(true)
+
+    try {
+      const detail = await getLearningNode(id)
+
+      if (editEpoch.current === epoch) {
+        setSourceView({ label, source: detail.source })
+        onClose()
+      }
+    } catch (e) {
+      notifyError(e, t.memorySource.loadFailed)
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const save = async () => {
     if (!editing) {
       return
@@ -111,7 +141,7 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
     }
   }
 
-  const menuOpen = target && !editing && !deleting
+  const menuOpen = target && !editing && !deleting && !sourceView
 
   return (
     <>
@@ -145,6 +175,17 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
             >
               Edit {noun}…
             </DropdownMenuItem>
+            {target.kind === 'memory' ? (
+              <DropdownMenuItem
+                disabled={loading}
+                onSelect={e => {
+                  e.preventDefault()
+                  void openSource()
+                }}
+              >
+                {t.memorySource.menuItem}
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuItem
               onSelect={() => setDeleting({ id: target.id, kind: target.kind, label: target.label })}
               variant="destructive"
@@ -154,6 +195,8 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
+
+      <MemorySourceDialog onClose={() => setSourceView(null)} view={sourceView} />
 
       <Dialog onOpenChange={value => !value && !saving && setEditing(null)} open={Boolean(editing)}>
         <DialogContent className="max-w-2xl">

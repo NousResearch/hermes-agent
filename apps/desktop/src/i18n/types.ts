@@ -2182,6 +2182,29 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
   }
 
+  memorySource: {
+    menuItem: string
+    title: string
+    savedInChat: string
+    savedByReview: string
+    editedInJourney: string
+    unrecorded: string
+    unattributed: string
+    unsupported: string
+    chat: string
+    untitledChat: string
+    file: string
+    openChat: string
+    revealFile: string
+    unavailableDeleted: string
+    unavailableMissing: string
+    unavailableNoAccess: string
+    unavailableUnreadable: string
+    noSources: string
+    earlierVersions: string
+    note: string
+    loadFailed: string
+  }
   starmap: {
     title: string
     subtitle: (nodes: number, clusters: number) => string

@@ -59,11 +59,31 @@ export function getStarmapGraph(): Promise<StarmapGraph> {
   })
 }
 
+/** One recorded source of a memory, checked for access when the detail was read. */
+export interface MemorySourceRef {
+  available: boolean
+  kind: 'chat' | 'file'
+  path?: string
+  reason?: 'deleted' | 'missing' | 'no_access' | 'unreadable'
+  session_id?: string
+  title?: string
+}
+
+export interface MemorySourceVersion {
+  origin: string
+  saved_at?: string
+  sources: MemorySourceRef[]
+}
+
+/** `agent.memory_provenance.describe_source`; older backends omit it. */
+export type MemorySource = { attributed: false } | ({ attributed: true; history: MemorySourceVersion[] } & MemorySourceVersion)
+
 export interface LearningNodeDetail {
   content: string
   kind: 'memory' | 'skill'
   label: string
   ok: boolean
+  source?: MemorySource
 }
 
 export function getLearningNode(id: string, profile?: ProfileScope): Promise<LearningNodeDetail> {

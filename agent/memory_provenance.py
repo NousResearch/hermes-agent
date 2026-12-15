@@ -91,7 +91,7 @@ def source_from_turn(*, origin: str, session_id: str, messages: Optional[list], 
         try:
             from tools.builtin.files.tool import _resolve_path_for_task
             return str(_resolve_path_for_task(raw, task_id))
-        except Exception:  # an unresolvable path is still worth naming as read
+        except (OSError, ValueError, RuntimeError):  # an unresolvable path is still worth naming as read
             return os.path.expanduser(raw)
 
     return WriteSource(origin=origin or "assistant_tool", session_id=session_id or "",
@@ -104,7 +104,7 @@ def _sidecar(memory_path: Path) -> Path:
 
 def _load(memory_path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(_sidecar(memory_path).read_text(encoding="utf-8"))
+        data = json.loads(_sidecar(memory_path).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     entries = data.get("entries") if isinstance(data, dict) else None
@@ -180,16 +180,18 @@ def record_committed_write(memory_path: Path, before: list[str], after: list[str
 
 
 def _open_chat(session_id: str) -> dict[str, Any]:
+    # Deferred: the memory store imports this module at startup and the session store costs ~0.7 s.
+    from persistence.core.errors import STORE_FAILURES
+    from persistence_assembly import open_persistence_reader
+
     ref: dict[str, Any] = {"kind": "chat", "session_id": session_id, "available": False}
     try:
-        # Deferred: the memory store imports this module at startup and the session store costs ~0.7 s.
-        from persistence_assembly import open_persistence_reader
         with open_persistence_reader(get_hermes_home()) as store:
             if store.sessions.get(session_id) is None:
                 return {**ref, "reason": "deleted"}
             title = store.sessions.get_title(session_id)
-    except Exception as exc:  # an unreadable history is reported, not raised
-        logger.debug("memory source chat lookup failed: %s", exc)
+    except (*STORE_FAILURES, OSError, ValueError):  # an unreadable history is reported, not raised
+        logger.debug("memory source chat lookup failed", exc_info=True)
         return {**ref, "reason": "unreadable"}
     return {**ref, "available": True, "title": str(title or "")}
 

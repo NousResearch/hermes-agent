@@ -2847,6 +2847,29 @@ export const deOverrides = {
       searchFailed: 'Hub-Suche fehlgeschlagen'
     }
   },
+  memorySource: {
+    menuItem: 'Woher das stammt…',
+    title: 'Woher diese Erinnerung stammt',
+    savedInChat: 'In einem Chat gespeichert',
+    savedByReview: 'Von einer Hintergrundprüfung eines Chats gespeichert',
+    editedInJourney: 'Von dir im Memory-Graph bearbeitet',
+    unrecorded: 'Keine Quelle erfasst',
+    unattributed: 'Für diese Erinnerung wurde keine Quelle erfasst. Sie wurde gespeichert, bevor Hermes Quellen festhielt, oder außerhalb eines Chats hinzugefügt.',
+    unsupported: 'Dieses Hermes-Backend erfasst nicht, woher Erinnerungen stammen. Aktualisiere Hermes, um Quellen zu sehen.',
+    chat: 'Chat',
+    untitledChat: 'Unbenannter Chat',
+    file: 'In diesem Schritt gelesene Datei',
+    openChat: 'Chat öffnen',
+    revealFile: 'Im Ordner zeigen',
+    unavailableDeleted: 'Nicht verfügbar: Der Chat wurde gelöscht',
+    unavailableMissing: 'Nicht verfügbar: Die Datei ist nicht mehr da',
+    unavailableNoAccess: 'Nicht verfügbar: Keine Berechtigung, die Datei zu lesen',
+    unavailableUnreadable: 'Nicht verfügbar: Der Chatverlauf konnte nicht gelesen werden',
+    noSources: 'Mit dieser Version ist kein Chat und keine Datei verknüpft.',
+    earlierVersions: 'Frühere Versionen',
+    note: 'Hermes speichert einen Verweis auf jede Quelle, keine Kopie. Ein gelöschter Chat oder eine entfernte Datei wird als nicht verfügbar angezeigt.',
+    loadFailed: 'Herkunft dieser Erinnerung konnte nicht geladen werden'
+  },
   starmap: {
     title: 'Speichergraph',
     subtitle: (nodes, clusters) => `${nodes} Skills in ${clusters} Kategorien`,

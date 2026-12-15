@@ -403,7 +403,7 @@ class MemoryStore:
             self._write_file(path, result[0])
             try:
                 record_committed_write(path, before, result[0], extra_fields)
-            except Exception as exc:  # the write landed; a lost source note must not undo it
+            except (OSError, ValueError) as exc:  # the write landed; a lost source note must not undo it
                 logger.warning("Could not record the source of a %s write: %s", path.name, exc)
             return self._success_response(target, result[1], **extra_fields)
 

@@ -2855,6 +2855,29 @@ export const frOverrides = {
       searchFailed: 'Échec de la recherche dans le hub'
     }
   },
+  memorySource: {
+    menuItem: 'D’où cela vient…',
+    title: 'D’où vient ce souvenir',
+    savedInChat: 'Enregistré dans une discussion',
+    savedByReview: 'Enregistré par une revue en arrière-plan d’une discussion',
+    editedInJourney: 'Modifié par vous dans la carte mémoire',
+    unrecorded: 'Aucune source enregistrée',
+    unattributed: 'Aucune source n’a été enregistrée pour ce souvenir. Il a été enregistré avant que Hermes ne conserve les sources, ou ajouté en dehors d’une discussion.',
+    unsupported: 'Ce backend Hermes n’enregistre pas l’origine des souvenirs. Mettez Hermes à jour pour voir les sources.',
+    chat: 'Discussion',
+    untitledChat: 'Discussion sans titre',
+    file: 'Fichier lu pendant ce tour',
+    openChat: 'Ouvrir la discussion',
+    revealFile: 'Afficher dans le dossier',
+    unavailableDeleted: 'Indisponible : la discussion a été supprimée',
+    unavailableMissing: 'Indisponible : le fichier n’existe plus',
+    unavailableNoAccess: 'Indisponible : pas l’autorisation de lire le fichier',
+    unavailableUnreadable: 'Indisponible : l’historique des discussions est illisible',
+    noSources: 'Aucune discussion ni aucun fichier n’est lié à cette version.',
+    earlierVersions: 'Versions précédentes',
+    note: 'Hermes garde un lien vers chaque source, pas une copie. Une discussion supprimée ou un fichier retiré apparaît comme indisponible.',
+    loadFailed: 'Impossible de charger l’origine de ce souvenir'
+  },
   starmap: {
     title: 'Graphique de mémoire',
     subtitle: (nodes, clusters) => `${nodes} skills dans ${clusters} catégories`,

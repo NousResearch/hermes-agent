@@ -4632,6 +4632,7 @@ export interface LearningDetailResult {
   id?: string | null
   label?: string | null
   content?: string | null
+  source?: Record<string, unknown> | null
 }
 /** ``agent.learning_mutations`` — ``ok: false`` carries the reason in ``message``. */
 export interface LearningMutationResult {

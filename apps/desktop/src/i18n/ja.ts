@@ -1682,6 +1682,29 @@ export const jaOverrides = {
     officialPill: '公式'
   },
 
+  memorySource: {
+    menuItem: '出どころを見る…',
+    title: 'このメモリの出どころ',
+    savedInChat: 'チャットで保存',
+    savedByReview: 'チャットのバックグラウンドレビューで保存',
+    editedInJourney: 'メモリグラフであなたが編集',
+    unrecorded: '出どころの記録なし',
+    unattributed: 'このメモリには出どころが記録されていません。Hermes が出どころを記録する前に保存されたか、チャット以外で追加されました。',
+    unsupported: 'この Hermes バックエンドはメモリの出どころを記録しません。出どころを見るには Hermes を更新してください。',
+    chat: 'チャット',
+    untitledChat: '無題のチャット',
+    file: 'そのターンで読んだファイル',
+    openChat: 'チャットを開く',
+    revealFile: 'フォルダーで表示',
+    unavailableDeleted: '利用できません: チャットは削除されました',
+    unavailableMissing: '利用できません: ファイルがありません',
+    unavailableNoAccess: '利用できません: ファイルを読む権限がありません',
+    unavailableUnreadable: '利用できません: チャット履歴を読み込めませんでした',
+    noSources: 'このバージョンに紐づくチャットやファイルはありません。',
+    earlierVersions: '以前のバージョン',
+    note: 'Hermes は出どころのコピーではなくリンクを保持します。削除されたチャットや消えたファイルは「利用できません」と表示されます。',
+    loadFailed: 'このメモリの出どころを読み込めませんでした'
+  },
   starmap: {
     title: 'メモリグラフ',
     subtitle: (nodes, clusters) => `${clusters} カテゴリの ${nodes} スキル`,

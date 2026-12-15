@@ -254,3 +254,48 @@ def test_a_writer_starting_during_replace_keeps_both_changes(prepared, monkeypat
         assert doc["telemetry"]["shared_metrics"]["enabled"] is False
     else:
         assert doc.get("model") == (None if writer == "unset" else {"default": "changed"})
+
+
+@pytest.mark.platforms("posix")
+def test_waiting_config_set_keeps_a_peer_edit_when_publication_replaces_a_link(prepared, monkeypatch):
+    from hermes_cli import config, runtime_state
+    from hermes_cli.config_backend import write_config_key
+    from hermes_yaml import safe_load
+    from pm import publication
+    from tests.lock_contention import watch_file_lock_contention
+    from tests.waiting import wait_until
+
+    home, repo = prepared
+    path = home / "config.yaml"
+    target = path.rename(home / "settings.yaml")
+    path.symlink_to(target)
+    waiting = watch_file_lock_contention(monkeypatch)
+    write = publication.durable_write_bytes
+    set_key = config._set_user_key
+    edits = []
+
+    def start_set_before_replace(dest, data):
+        if dest == path:
+            edits.append(pool.submit(config.set_config_value, "model.default", "changed"))
+            assert waiting.wait(10)
+        write(dest, data)
+
+    def start_peer_after_read(*args):
+        waiting.clear()
+        peer = pool.submit(write_config_key, path, "terminal.cwd", "work")
+        edits.append(peer)
+        wait_until(lambda: waiting.is_set() or peer.done())
+        return set_key(*args)
+
+    monkeypatch.setattr(publication, "durable_write_bytes", start_set_before_replace)
+    monkeypatch.setattr(config, "_set_user_key", start_peer_after_read)
+    with ThreadPoolExecutor(max_workers=2) as pool, runtime_state.runtime_lock(repo):
+        change = publication.PluginSelection({"home": str(home), "enabled": ["qqbot"], "disabled": []})
+        change.publish(repo)
+        runtime_state.finish_publication(repo)
+        for edit in edits:
+            edit.result(timeout=10)
+    doc = safe_load(path.read_bytes())
+    assert doc["plugins"]["enabled"] == ["qqbot"]
+    assert doc["model"]["default"] == "changed"
+    assert doc.get("terminal", {}).get("cwd") == "work"

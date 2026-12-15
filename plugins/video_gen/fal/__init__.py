@@ -108,15 +108,18 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                                  end_image=True),
     # ─── Tiers the managed gateway already runs (#149304) ─────────────
     # Each row mirrors fal's live OpenAPI for both endpoints and the Portal FAL rule for the same ids: keys outside both are never sent.
+    # end_image / camera_* are set only where the vendor i2v schema AND the Portal rule both take them; they are inert until the
+    # end-frame and camera kwargs land (#169604). Kling 2.5 Turbo Pro names its end frame `tail_image_url` (the gateway maps
+    # `end_image_url` to it, direct FAL does not), so it stays off until the builder learns a per-family end-frame key.
     "seedance-2.0-fast": _family("Seedance 2.0 Fast", "~30-90s", "cheap", "ByteDance. Faster Seedance 2.0 tier, audio + lip-sync, 4-15s, 480p/720p.",
                                  "bytedance/seedance-2.0/fast/text-to-video", "bytedance/seedance-2.0/fast/image-to-video", aspect_ratios=_SIX_ASPECTS,
-                                 resolutions=("480p", "720p"), durations=(4, 15), audio=True),
+                                 resolutions=("480p", "720p"), durations=(4, 15), audio=True, end_image=True),
     "seedance-1.5-pro": _family("Seedance 1.5 Pro", "~60-120s", "premium", "ByteDance. Audio + video in one pass, 4-12s, up to 1080p.",
                                 "fal-ai/bytedance/seedance/v1.5/pro/text-to-video", "fal-ai/bytedance/seedance/v1.5/pro/image-to-video",
-                                aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"), durations=(4, 12), audio=True, seed=True),
+                                aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"), durations=(4, 12), audio=True, seed=True, end_image=True),
     "seedance-1.0-pro": _family("Seedance 1.0 Pro", "~60-120s", "premium", "ByteDance. Silent clips, 2-12s, up to 1080p.",
                                 "fal-ai/bytedance/seedance/v1/pro/text-to-video", "fal-ai/bytedance/seedance/v1/pro/image-to-video",
-                                aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"), durations=(2, 12), seed=True),
+                                aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"), durations=(2, 12), seed=True, end_image=True),
     "seedance-1.0-pro-fast": _family("Seedance 1.0 Pro Fast", "~30-60s", "cheap", "ByteDance. Fast silent clips, 2-12s, up to 1080p.",
                                      "fal-ai/bytedance/seedance/v1/pro/fast/text-to-video", "fal-ai/bytedance/seedance/v1/pro/fast/image-to-video",
                                      aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"), durations=(2, 12), seed=True),
@@ -131,7 +134,7 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     "kling-v2.6-pro": _family("Kling 2.6 Pro", "~60-120s", "premium", "Kuaishou. Native audio, 5 or 10s, negative prompts.",
                               "fal-ai/kling-video/v2.6/pro/text-to-video", "fal-ai/kling-video/v2.6/pro/image-to-video", image_param_key="start_image_url",
                               image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "9:16", "1:1"), durations=(5, 10), duration_enum=(5, 10),
-                              audio=True, negative=True),
+                              audio=True, negative=True, end_image=True),
     "kling-v2.5-turbo-pro": _family("Kling 2.5 Turbo Pro", "~60-120s", "premium", "Kuaishou. Fast silent clips, 5 or 10s, negative prompts.",
                                     "fal-ai/kling-video/v2.5-turbo/pro/text-to-video", "fal-ai/kling-video/v2.5-turbo/pro/image-to-video",
                                     image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "9:16", "1:1"), durations=(5, 10), duration_enum=(5, 10),
@@ -146,10 +149,10 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     # Wan 2.2: length comes from the endpoint's frame count (no duration key); aspect_ratio is valid on both endpoints.
     "wan-2.2": _family("Wan 2.2 A14B", "~60-180s", "cheap", "Alibaba open weights. Short clips at 480p-720p.", "fal-ai/wan/v2.2-a14b/text-to-video",
                        "fal-ai/wan/v2.2-a14b/image-to-video", aspect_ratios=("16:9", "9:16", "1:1"), resolutions=("480p", "580p", "720p"),
-                       negative=True, seed=True),
+                       negative=True, seed=True, end_image=True),
     "wan-2.2-turbo": _family("Wan 2.2 A14B Turbo", "~10-30s", "cheap", "Alibaba open weights, flat price per clip, 480p-720p.",
                              "fal-ai/wan/v2.2-a14b/text-to-video/turbo", "fal-ai/wan/v2.2-a14b/image-to-video/turbo",
-                             aspect_ratios=("16:9", "9:16", "1:1"), resolutions=("480p", "580p", "720p"), seed=True),
+                             aspect_ratios=("16:9", "9:16", "1:1"), resolutions=("480p", "580p", "720p"), seed=True, end_image=True),
     "wan-2.2-5b": _family("Wan 2.2 5B", "~30-60s", "cheap", "Alibaba small open model, flat price per clip, 580p-720p.", "fal-ai/wan/v2.2-5b/text-to-video",
                           "fal-ai/wan/v2.2-5b/image-to-video", aspect_ratios=("16:9", "9:16", "1:1"), resolutions=("580p", "720p"), negative=True, seed=True),
     # Hailuo (MiniMax): 6 or 10s on standard tiers, a fixed length on pro; no aspect, seed or audio keys. Hailuo 02 t2v has no
@@ -159,9 +162,9 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     "hailuo-2.3-pro": _family("Hailuo 2.3 Pro", "~60-180s", "premium", "MiniMax. 1080p top tier, fixed length.", "fal-ai/minimax/hailuo-2.3/pro/text-to-video",
                               "fal-ai/minimax/hailuo-2.3/pro/image-to-video"),
     "hailuo-02": _family("Hailuo 02", "~60-180s", "cheap", "MiniMax. 768p, 6 or 10s.", "fal-ai/minimax/hailuo-02/standard/text-to-video",
-                         "fal-ai/minimax/hailuo-02/standard/image-to-video", durations=(6, 10), duration_enum=(6, 10)),
+                         "fal-ai/minimax/hailuo-02/standard/image-to-video", durations=(6, 10), duration_enum=(6, 10), end_image=True),
     "hailuo-02-pro": _family("Hailuo 02 Pro", "~60-180s", "premium", "MiniMax. 1080p, fixed length.", "fal-ai/minimax/hailuo-02/pro/text-to-video",
-                             "fal-ai/minimax/hailuo-02/pro/image-to-video"),
+                             "fal-ai/minimax/hailuo-02/pro/image-to-video", end_image=True),
     "grok-imagine": _family("Grok Imagine (via FAL)", "~30-90s", "cheap", "xAI. Silent stylized clips, 1-15s, 480p/720p.",
                             "xai/grok-imagine-video/text-to-video", "xai/grok-imagine-video/image-to-video", duration_int=True,
                             image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"),
@@ -170,13 +173,14 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     "ltx-2.3-fast": _family("LTX 2.3 Fast", "~30-90s", "cheap", "Lightricks. Native audio, 6-20s, 1080p-4K.", "fal-ai/ltx-2.3/text-to-video/fast",
                             "fal-ai/ltx-2.3/image-to-video/fast", duration_int=True, aspect_ratios=("16:9", "9:16"), resolutions=("1080p", "1440p", "2160p"),
                             resolution_aliases={"2k": "1440p", "4k": "2160p"}, durations=(6, 20), duration_enum=tuple(range(6, 21, 2)),
-                            duration_cap_by_resolution={"1440p": 10, "2160p": 10}, audio=True),
+                            duration_cap_by_resolution={"1440p": 10, "2160p": 10}, audio=True, end_image=True),
     "ltx-2.5-pro": _family("LTX 2.5 Pro", "~60-120s", "premium", "Lightricks. Higher-fidelity LTX 2.5, native audio, 6-10s, 720p/1080p.",
                            "lightricks/ltx-2.5/text-to-video/pro", "lightricks/ltx-2.5/image-to-video/pro", duration_int=True,
-                           aspect_ratios=("16:9", "9:16"), resolutions=("720p", "1080p"), durations=(6, 10), duration_enum=(6, 8, 10), audio=True),
+                           aspect_ratios=("16:9", "9:16"), resolutions=("720p", "1080p"), durations=(6, 10), duration_enum=(6, 8, 10), audio=True, end_image=True,
+                           camera_param_key="camera_motion", camera_motions=("dolly_in", "dolly_out", "dolly_left", "dolly_right", "jib_up", "jib_down", "static", "focus_shift")),
     "luma-ray-3.2": _family("Luma Ray 3.2", "~60-180s", "cheap", "Luma. Cinematic silent clips, 5 or 10s, 540p-1080p, six aspects.",
                             "luma/agent/ray/v3.2/text-to-video", "luma/agent/ray/v3.2/image-to-video", aspect_ratios=_SIX_ASPECTS,
-                            resolutions=("540p", "720p", "1080p"), durations=(5, 10), duration_enum=(5, 10), duration_suffix="s"),
+                            resolutions=("540p", "720p", "1080p"), durations=(5, 10), duration_enum=(5, 10), duration_suffix="s", end_image=True),
     # Kling 3.0 core tiers: t2v declares aspect_ratio, i2v derives it from `start_image_url`; string duration enum "3".."15";
     # generate_audio is a real toggle (default on, audio-on costs more); no resolution or seed keys in the v3 schemas.
     "kling-v3": _family("Kling 3.0 (Standard)", "~60-180s", "premium", "Kuaishou frontier core model. Cinematic motion, native audio, 3-15s.",

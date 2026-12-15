@@ -745,7 +745,11 @@ def _argument_matches(value: Any, pattern: Any, strict: bool) -> bool:
         if isinstance(pattern, str):
             return isinstance(value, str) and fnmatch.fnmatchcase(value, pattern)
         return type(value) is type(pattern) and value == pattern
-    candidates = list(_nested_values(value))
+    return _candidates_match(_inspected(value)[0], pattern)
+
+
+def _candidates_match(candidates: list, pattern: Any) -> bool:
+    """Loose matching: whether *pattern* fits any of an argument's inspected values."""
     if isinstance(pattern, str):
         folded = _folded(pattern)
         return any(fnmatch.fnmatchcase(_json_text(c), pattern) or fnmatch.fnmatchcase(_folded(_json_text(c)), folded)
@@ -760,36 +764,75 @@ def _argument_matches(value: Any, pattern: Any, strict: bool) -> bool:
                for c in candidates)
 
 
-_MAX_DECODED_ARGUMENT = 65536
+_MAX_DECODED_ARGUMENT = 1 << 20
+_MAX_INSPECTED_VALUES = 100_000
+
+
+class _JsonPairs(tuple):
+    """A decoded JSON object as all its (key, value) pairs, so a duplicate key cannot hide a value."""
+
+
+class _Uninspectable(Exception):
+    """An argument looks like encoded JSON but cannot be fully decoded within the limits."""
+
+
+def _tolerant_int(digits: str) -> Any:
+    try:
+        return int(digits)
+    except ValueError:  # past the interpreter's integer-digit limit
+        return float(digits)
 
 
 def _decoded_json(text: str) -> Any:
     """*text* parsed when it is a JSON list, mapping or string (a tool argument passed as encoded JSON),
-    else ``None``; bounded so a huge or deeply nested argument is matched as plain text only."""
+    else ``None``. Raises :class:`_Uninspectable` when it looks like one but is too large or too deep to
+    decode, so a restrictive rule asks rather than reading it as plain text."""
     stripped = text.strip()
-    if stripped[:1] not in ("[", "{", '"') or len(stripped) > _MAX_DECODED_ARGUMENT:
+    if stripped[:1] not in ("[", "{", '"'):
         return None
+    if len(stripped) > _MAX_DECODED_ARGUMENT:
+        raise _Uninspectable
     try:
-        return json.loads(stripped)
-    except (ValueError, RecursionError):
+        return json.loads(stripped, object_pairs_hook=_JsonPairs, parse_int=_tolerant_int)
+    except RecursionError as exc:
+        raise _Uninspectable from exc
+    except ValueError:
         return None
 
 
-def _nested_values(value: Any):
+def _inspected(value: Any) -> tuple[list, bool]:
     """The value itself, then every list element and mapping key and value under it, at any depth,
-    including inside a string that holds encoded JSON."""
-    yield value
-    if isinstance(value, str):
-        decoded = _decoded_json(value)
-        if decoded is not None:
-            yield from _nested_values(decoded)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _nested_values(item)
-    elif isinstance(value, dict):
-        for key, item in value.items():
-            yield key
-            yield from _nested_values(item)
+    including inside a string that holds encoded JSON; and whether that walk was complete (``False``
+    when a part was too large or deep to read, or the walk hit its value limit)."""
+    found: list = []
+    pending = [value]
+    while pending:
+        if len(found) >= _MAX_INSPECTED_VALUES:
+            return found, False
+        item = pending.pop()
+        found.append(item)
+        if isinstance(item, str):
+            try:
+                decoded = _decoded_json(item)
+            except _Uninspectable:
+                return found, False
+            if decoded is not None:
+                pending.append(decoded)
+        elif isinstance(item, (_JsonPairs, dict)):
+            for key, nested in (item if isinstance(item, _JsonPairs) else item.items()):
+                found.append(key)
+                pending.append(nested)
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return found, True
+
+
+def _loose_verdict(value: Any, pattern: Any) -> str:
+    """``match``, ``miss``, or ``unknown`` when the value could not be read whole and nothing read matched."""
+    candidates, complete = _inspected(value)
+    if _candidates_match(candidates, pattern):
+        return "match"
+    return "miss" if complete else "unknown"
 
 
 def _folded(text: str) -> str:
@@ -829,8 +872,8 @@ class ElicitationRule:
 
     def action_for(self, call: tuple[str, dict], message: str, unattended: bool) -> Optional[str]:
         """This rule's action when every matcher holds, else ``None``. A restrictive rule (``decline``,
-        ``cancel``, ``ask``) whose named argument is absent from the call or null, and whose other matchers hold,
-        says ``ask``: the server may default that argument to the very value the rule restricts, so no
+        ``cancel``, ``ask``) whose named argument is absent from the call or null, or could not be read whole,
+        and whose other matchers hold, says ``ask``: the server may default that argument to the very value the rule restricts, so no
         broader ``accept`` below may answer."""
         if self.session != "any" and (self.session == "unattended") != unattended:
             return None
@@ -839,14 +882,15 @@ class ElicitationRule:
         tool_name, args = call
         if self.tool is not None and not fnmatch.fnmatchcase(tool_name, self.tool):
             return None
-        strict = self.action == "accept"
+        if self.action == "accept":
+            return self.action if all(name in args and _argument_matches(args[name], pattern, True)
+                                      for name, pattern in self.arguments) else None
         # A null the rule does not name is a default too, so a restrictive rule treats it as omitted.
-        present = [(name, pattern) for name, pattern in self.arguments if name in args
-                   and (strict or args[name] is not None or _argument_matches(None, pattern, False))]
-        if (strict and len(present) < len(self.arguments)) or not all(
-                _argument_matches(args[name], pattern, strict) for name, pattern in present):
+        verdicts = ["omitted" if name not in args or (args[name] is None and not _argument_matches(None, pattern, False))
+                    else _loose_verdict(args[name], pattern) for name, pattern in self.arguments]
+        if "miss" in verdicts:
             return None
-        return self.action if len(present) == len(self.arguments) else "ask"
+        return self.action if all(v == "match" for v in verdicts) else "ask"
 
     def accepted_content(self, schema: dict) -> Optional[dict]:
         """The configured answer when it fits *schema* (known fields, required ones present, enum values

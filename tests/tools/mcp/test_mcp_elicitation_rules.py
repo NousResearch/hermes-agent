@@ -301,6 +301,31 @@ def test_a_restrictive_rule_sees_values_inside_json_encoded_strings(pattern, val
     assert _run(handler, call=("share_file", {"to": "[not json"}))[0].action == "accept"
 
 
+@pytest.mark.parametrize("value", [
+    "[" * 100_000 + "]" * 100_000,
+    json.dumps({"pad": "x" * (1 << 20), "force": True}),
+    [[[[]]]] * 40_000,
+], ids=["too-deep", "too-large", "too-many-values"])
+def test_a_restrictive_rule_asks_when_an_argument_cannot_be_read_whole(value) -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"force": True}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    res, asked = _run(handler, call=("share_file", {"force": value}))
+    assert (res.action, len(asked)) == ("accept", 1)  # asked, not answered by the broad accept below
+
+
+@pytest.mark.parametrize("value", ['{"force": true, "force": false}', '{"n": ' + "9" * 5000 + ', "force": true}'],
+                         ids=["duplicate-key", "huge-integer"])
+def test_a_restrictive_rule_sees_every_value_of_odd_json(value) -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"opts": True}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    res, asked = _run(handler, call=("share_file", {"opts": value}))
+    assert (res.action, asked) == ("decline", [])
+
+
 def test_a_restrictive_rule_compares_numbers_by_value() -> None:
     handler = _handler([
         {"tool": "share_file", "arguments": {"days": 3}, "action": "decline"},

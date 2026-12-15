@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
-import { annotateDraftKey, PreviewAnnotateCard } from './preview-annotate-card'
+import { annotateDraftKey, PreviewAnnotateCard, repositionDraft } from './preview-annotate-card'
 
 const mic = vi.hoisted(() => ({ deny: false, recording: false, transcript: null as null | ((text: string) => void) }))
 const composer = vi.hoisted(() => ({ insert: vi.fn() }))
@@ -77,6 +77,15 @@ function Pane({ onNote }: { onNote: (note: string) => void }) {
     </I18nProvider>
   )
 }
+
+it('keeps the same recorder when the page scrolls but not when the pin changes', () => {
+  const first = { rect: { y: 12 } }
+  const moved = repositionDraft(first, { y: 30 })
+
+  expect(moved.rect.y).toBe(30)
+  expect(annotateDraftKey(moved)).toBe(annotateDraftKey(first))
+  expect(annotateDraftKey({ ...moved })).not.toBe(annotateDraftKey(first))
+})
 
 it.each([
   ['closes and another opens', ['close pin', 'open pin']],

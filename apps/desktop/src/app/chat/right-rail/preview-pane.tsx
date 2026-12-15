@@ -58,7 +58,7 @@ import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
 import { previewPartitionForProfile } from '../../../../electron/preview-guest-throttle'
 
-import { annotateDraftKey, placeAnnotateCard, PreviewAnnotateCard } from './preview-annotate-card'
+import { annotateDraftKey, placeAnnotateCard, PreviewAnnotateCard, repositionDraft } from './preview-annotate-card'
 import {
   captureAnnotateCrop,
   createPreviewAnnotateGuest,
@@ -773,7 +773,7 @@ export function PreviewPane({
 
       if (event.type === 'reposition') {
         setAnnotate(session =>
-          session.draft ? { ...session, draft: { ...session.draft, rect: event.rect } } : session
+          session.draft ? { ...session, draft: repositionDraft(session.draft, event.rect) } : session
         )
 
         continue

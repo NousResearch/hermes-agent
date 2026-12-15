@@ -55,6 +55,14 @@ export function annotateDraftKey(draft: object): number {
   return key
 }
 
+/** Scrolling replaces the geometry, not the pin or its in-flight dictation. */
+export function repositionDraft<T extends { rect: object }>(draft: T, rect: T['rect']): T {
+  const next = { ...draft, rect }
+  annotateDraftKeys.set(next, annotateDraftKey(draft))
+
+  return next
+}
+
 export function placeAnnotateCard({ paneHeight, paneWidth, rect }: PlaceAnnotateCardInput): AnnotateCardPlacement {
   const width = Math.min(ANNOTATE_CARD_WIDTH, Math.max(0, paneWidth - PAD * 2))
   const maxLeft = Math.max(PAD, paneWidth - width - PAD)

@@ -46,6 +46,8 @@ def finish_cron_run(job, job_name, session_id, owner_execution, scope, session_d
         if scope is not None:
             scope.exit()
     finally:
+        if deferred and scope is not None and getattr(scope, "worktree", None):
+            worker_future.add_done_callback(lambda _: scope.release_worktree())
         if not deferred:
             if session_db is not None:
                 _finalize_cron_session(session_db, agent, job_id, job_name, session_id, workdir=workdir)

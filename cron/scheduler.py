@@ -2267,6 +2267,9 @@ class _CronRunScope:
 
     def annotate_response(self, final_response: str) -> str:
         """Release the run's tree now and tell the reader where kept work lives (never on silence)."""
+        if self.worktree and final_response:
+            from cron.scheduler_run_worktree import stage_run_media
+            final_response = stage_run_media(self.worktree, final_response)
         note = self.release_worktree()
         if not note or not final_response.strip() or _is_cron_silence_response(final_response):
             return final_response

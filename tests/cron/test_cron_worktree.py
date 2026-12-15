@@ -8,6 +8,7 @@ that leaves work behind is kept for review (archived, branch kept); a clean run 
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 import sys
 
 import pytest
@@ -34,6 +35,48 @@ def repo(tmp_path):
     # An unsaved edit in the main checkout that no run may see or touch.
     (root / "app.txt").write_text("v1\nunsaved main edit\n", encoding="utf-8")
     return root
+
+
+def test_run_requires_local_committed_directory_and_keeps_live_users(repo):
+    from cron.scheduler_run_worktree import RunWorktreeError, close_run_worktree, open_run_worktree
+    from hermes_cli.worktree_ops import _worktree_lock_is_live
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+
+    token = set_terminal_scope({"TERMINAL_ENV": "ssh"})
+    try:
+        with pytest.raises(RunWorktreeError, match="local terminal"):
+            open_run_worktree({"id": "remote"}, str(repo), None)
+    finally:
+        reset_terminal_scope(token)
+    missing = repo / "untracked"
+    missing.mkdir()
+    with pytest.raises(RunWorktreeError, match="directory"):
+        open_run_worktree({"id": "missing"}, str(missing), None)
+    info = open_run_worktree({"id": "busy"}, str(repo), None)
+    assert _worktree_lock_is_live(str(repo), info["path"]) == "live"
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=info["path"],
+                            stdin=subprocess.DEVNULL)
+    try:
+        assert "process" in (close_run_worktree(info) or "")
+        assert Path(info["path"], "app.txt").exists()
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def test_outgoing_file_survives_archival_for_queued_delivery(repo):
+    from cron.scheduler import _CronRunScope
+    from cron.scheduler_run_worktree import open_run_worktree
+    from gateway.platforms.base import BasePlatformAdapter
+
+    scope = object.__new__(_CronRunScope)
+    scope.worktree = open_run_worktree({"id": "report"}, str(repo), None)
+    report = Path(scope.worktree["path"], "report.pdf")
+    report.write_bytes(b"report contents")
+    reply = scope.annotate_response(f"Attached\nMEDIA:{report}")
+    assert not report.exists()
+    media, _ = BasePlatformAdapter.extract_media(reply)
+    assert Path(media[0][0]).read_bytes() == b"report contents"
 
 
 def _install_writing_agent(monkeypatch, observed: dict, edits: dict):

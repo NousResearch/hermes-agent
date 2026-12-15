@@ -43,8 +43,11 @@ def _read_cfg(home):
 
 class TestRegistry:
     def test_every_capability_has_legacy_gate(self):
+        # llm.side_question, llm.session_fork and conversation.cards postdate the consent flow: declare +
+        # consent is their only gate.
         for spec in CAPABILITY_REGISTRY.values():
-            assert spec.legacy_path, spec.id
+            assert bool(spec.legacy_path) is (
+                spec.id not in {"llm.side_question", "llm.session_fork", "conversation.cards"}), spec.id
             assert spec.description
 
 
@@ -180,7 +183,6 @@ class TestConsentPersistence:
             {"tools.override", "llm.model_override"}
         )
 
-
     def test_declined_stays_off(self, hermes_home):
         # No record_consent call — nothing granted.
         assert plugin_capability_granted("capplug", "tools.override") is False
@@ -296,6 +298,21 @@ class TestLegacyGateCompat:
         )
         assert plugin_capability_granted("oldplug", "llm.model_override") is True
 
+    def test_consent_only_capability_ignores_allow_keys(self, hermes_home):
+        """``llm.side_question`` has no legacy key: an ``allow_*`` lookalike (or any other
+        entry content) never opens it; only a recorded grant does."""
+        (hermes_home / "config.yaml").write_text(
+            "plugins:\n  entries:\n    newplug:\n"
+            "      llm:\n        allow_side_question: true\n",
+            encoding="utf-8",
+        )
+        assert plugin_capability_granted("newplug", "llm.side_question") is False
+        record_consent("freshplug", ["llm.side_question"], ["llm.side_question"])
+        entry = _read_cfg(hermes_home)["plugins"]["entries"]["freshplug"]
+        assert entry["granted_capabilities"] == ["llm.side_question"]
+        assert "llm" not in entry  # no legacy key to mirror the grant into
+        assert plugin_capability_granted("freshplug", "llm.side_question") is True
+
     def test_legacy_false_stays_denied(self, hermes_home):
         (hermes_home / "config.yaml").write_text(
             "plugins:\n  entries:\n    oldplug:\n"
@@ -406,6 +423,22 @@ class TestConsentFlow:
         assert plugin_capability_granted("capplug", "tools.override") is False
         # No prompt was shown.
         console.input.assert_not_called()
+
+    def test_reconsent_prompt_keeps_earlier_grants(self, hermes_home):
+        # The prompt reviews the pending additions alone (update / enable), so accepting them must not
+        # revoke what was granted before.
+        from hermes_cli.plugins_cmd import _run_capability_consent
+
+        record_consent("capplug", ["tools.override"], ["tools.override"])
+        console = self._console(["y"])
+        with patch("sys.stdin") as stdin, patch("sys.stdout") as stdout:
+            stdin.isatty.return_value = True
+            stdout.isatty.return_value = True
+            granted = _run_capability_consent(
+                console, "capplug", ["tools.override", "llm.model_override"], context="update"
+            )
+        assert granted is True
+        assert granted_capabilities("capplug") == frozenset({"tools.override", "llm.model_override"})
 
     def test_already_granted_skips_prompt(self, hermes_home):
         from hermes_cli.plugins_cmd import _run_capability_consent

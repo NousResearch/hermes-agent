@@ -21,7 +21,8 @@ import {
   ModelCatalogMenu,
   ModelMenuCloseContext,
   type ModelMenuController,
-  reasoningEffortLabel
+  reasoningEffortLabel,
+  usePortalShell
 } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 
@@ -101,8 +102,10 @@ export function ModelOverrideField({
     }
   }
 
+  const portal = usePortalShell()
+
   return (
-    <DropdownMenu onOpenChange={setOpen} open={open}>
+    <DropdownMenu modal={!portal} onOpenChange={setOpen} open={open}>
       <DropdownMenuTrigger asChild>
         <Button
           className={cn(

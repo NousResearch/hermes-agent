@@ -1,0 +1,22 @@
+name: neighbor
+title: Neighbor
+repo: https://github.com/cygnostik/hermes-neighbor
+sha: d42278687c37d2a15dffdfcdccf1a2bb76816ff1
+description: "Look nearby. Build on what's there. A gentle, sub-millisecond local read-first reminder when a new note, memory, or skill overlaps unread material nearby. When an unread neighbor matches, a pre_tool_call hook pauses that one attempted call inside the agent loop naming the related path(s); an intentional retry or user-requested new artifact passes straight through. nudge is the default posture, with observe and off options. Disclosure — no network calls, no extra model calls, no shell commands, no subprocesses, no credentials, no disk sidecars, and no telemetry; adds one fixed two-line read-first cue to the system prompt; uses bounded read-only local directory/2 KB header checks (the target's folder, your memory files and your skills folder) on a single-flight worker (3 ms wait, 20 ms ceiling) and bounded RAM-only session state; blocks at most once per target or document directory per session inside the agent loop (never a human approval dialog); fails open on any error, ambiguity, or timeout; does not merge files or act as a security boundary."
+maintainer: cygnostik
+tier: community
+category: tools
+requires_hermes: ">=0.23.2"
+version: "1.0.0"
+docs_url: https://github.com/cygnostik/hermes-neighbor#readme
+readme: true
+image: https://raw.githubusercontent.com/cygnostik/hermes-neighbor/d42278687c37d2a15dffdfcdccf1a2bb76816ff1/docs/media/catalog-banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+    - post_tool_call
+  provides_middleware: []
+  requires_env: []

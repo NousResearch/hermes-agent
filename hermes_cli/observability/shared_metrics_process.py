@@ -17,6 +17,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,9 @@ _CRASH_CLASSES = (
     (MemoryError, "memory_error"), (ImportError, "import_error"), (OSError, "os_error"),
     (RuntimeError, "runtime_error"),
 )
+#: Ceiling on ``flush_before_hard_exit``: a wedged flush costs its pending rows, never the exit.
+EXIT_FLUSH_TIMEOUT_S = 3.0
+_DRAIN_MARGIN_S = 0.1
 _STATE: dict[str, Any] = {}
 _STATE_LOCK = threading.Lock()
 
@@ -60,6 +64,49 @@ def stamp_exit(exit_kind: str, crash: str = "none") -> None:
             _write_marker(path, record)
     except Exception:
         logger.debug("Process exit marker not stamped", exc_info=True)
+
+
+def flush_before_hard_exit(timeout_s: float = EXIT_FLUSH_TIMEOUT_S) -> bool:
+    """For a graceful stop about to ``os._exit``: run the Relay and shared-metrics cleanup its
+    skipped atexit hooks would have run (close live runtimes, write queued rows and every store's
+    deferred rows into the store that deferred them, then close the core session scopes).
+
+    The deferred rows are written before the core Relay hosts close: that close flushes the trace
+    exporters and waits on held operation leases, so it may use up the rest of the bound.
+
+    Bounded by ``timeout_s`` on a daemon thread, because the Relay flush waits on every managed call
+    still in flight and a wedged one must not hold the exit. Never imports cleanup modules:
+    components that never started remain untouched and nothing is created. Never raises; True when
+    the flush finished in time."""
+    runtimes = sys.modules.get("hermes_cli.observability.relay_shared_metrics")
+    relay_runtime = sys.modules.get("agent.relay_runtime")
+    stores = sys.modules.get("hermes_cli.observability.shared_metrics")
+    if runtimes is None and relay_runtime is None and stores is None:
+        return True
+    deadline = time.monotonic() + max(0.0, timeout_s)
+
+    def _flush() -> None:
+        if runtimes is not None:
+            runtimes.shutdown_runtimes()
+        if stores is not None:  # every store that deferred a write, root/Desktop ones included
+            stores.drain_deferring_stores(deadline - _DRAIN_MARGIN_S)  # done before the join gives up
+        completions = relay_runtime.HOST_REGISTRY.shutdown_all() if relay_runtime is not None else ()
+        for complete in completions:
+            complete.wait()  # Only the daemon waits; the caller owns the shared deadline.
+
+    try:
+        from agent.memory_provider import spawn_context_thread
+
+        worker = spawn_context_thread(_flush, name="hermes-shared-metrics-exit-flush")
+        worker.start()
+        worker.join(max(0.0, deadline - time.monotonic()))
+    except Exception:
+        logger.debug("Shared-metrics exit flush not started", exc_info=True)
+        return False
+    if worker.is_alive():
+        logger.warning("Shared-metrics exit flush still running after %.1fs; exiting without it", timeout_s)
+        return False
+    return True
 
 
 def _excepthook(previous: Any) -> Any:

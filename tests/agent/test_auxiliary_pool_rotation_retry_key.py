@@ -1,8 +1,8 @@
 """A post-rotation aux retry must send the rotated key, not the main session's pinned one.
 
 Aux calls on the main provider pin the main session's key. When that key hits a 429 the pool
-rotates, but the retry used to re-resolve the main route and re-send the benched key; its second
-429 was then charged to the healthy entry the pool had just rotated to, emptying a two-seat pool.
+rotates, but the retry re-resolved the main route and re-sent the key the pool had just benched,
+so the retry landed in the same throttle and the call fell through to the provider fallback.
 """
 import json
 import time
@@ -18,8 +18,9 @@ from agent import auxiliary_client as aux
 from agent.credential_pool import load_pool
 
 MODEL = "claude-opus-4-8"
-MAIN_RUNTIME = {"provider": "anthropic", "model": MODEL, "base_url": "https://api.anthropic.com",
-                "api_key": "key-a"}
+BASE_URL = "https://api.anthropic.com"
+MAIN_RUNTIME = {"provider": "anthropic", "model": MODEL, "base_url": BASE_URL, "api_key": "key-a"}
+MAIN_CLIENT = SimpleNamespace(api_key="key-a", base_url=BASE_URL)
 
 
 def _entry(entry_id, token, priority):
@@ -38,15 +39,18 @@ def _seed_pool(tmp_path, monkeypatch):
 
 
 def _rate_limit():
-    response = httpx.Response(429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+    response = httpx.Response(429, request=httpx.Request("POST", f"{BASE_URL}/v1/messages"))
     return RateLimitError("This request would exceed your account's rate limit.", response=response, body={})
+
+
+def _failure(client):
+    return aux._classify_failure(_rate_limit(), "auto", client, MODEL, BASE_URL, MAIN_RUNTIME)
 
 
 def _route():
     return aux._LadderRoute(
-        client=SimpleNamespace(api_key="key-a", base_url="https://api.anthropic.com"), task="approval", tag="",
-        async_mode=False,
-        base_info="https://api.anthropic.com", resolved_provider="auto", resolved_model=MODEL,
+        client=MAIN_CLIENT, task="approval", tag="", async_mode=False,
+        base_info=BASE_URL, resolved_provider="auto", resolved_model=MODEL,
         resolved_base_url=None, resolved_api_key=None, resolved_api_mode=None, final_model=MODEL,
         main_runtime=MAIN_RUNTIME, route_info=None, timeout=None)
 
@@ -58,37 +62,39 @@ def _retry_kwargs():
                 resolved_api_mode=None, main_runtime=MAIN_RUNTIME, final_model=MODEL, extra_headers=None)
 
 
-def _drive_to_pool_retry(ladder):
-    assert next(ladder).kind == "call"  # same-key retry the ladder grants a plain 429
+def _retry_client_after_rotation():
+    """Drive the ladder past the same-key backoff retry to the post-rotation retry; build its client."""
+    ladder = aux._ladder_credential_rungs(_failure(MAIN_CLIENT), _route(), {"model": MODEL}, False)
+    step = next(ladder)
+    if step.kind == "wait":
+        step = ladder.send(None)
+    assert step.kind == "call"
     step = ladder.throw(_rate_limit())
     assert step.kind == "retry_same_provider"
-    return step
+    kind, _args, kw = aux._ladder_step_call(step, cast(Any, None), _retry_kwargs(), {})
+    assert kind == "retry"
+    retry_client, _ = aux._prepare_same_provider_retry(async_mode=False, **kw)
+    return ladder, retry_client
 
 
 def test_retry_after_pool_rotation_sends_the_rotated_key(tmp_path, monkeypatch):
     _seed_pool(tmp_path, monkeypatch)
-    ladder = aux._ladder_credential_rungs(_rate_limit(), _route(), {"model": MODEL}, False)
-    step = _drive_to_pool_retry(ladder)
+    ladder, retry_client = _retry_client_after_rotation()
 
-    kind, _args, kw = aux._ladder_step_call(step, cast(Any, None), _retry_kwargs(), {})
-    retry_client, _ = aux._prepare_same_provider_retry(async_mode=False, **kw)
-
-    assert kind == "retry"
     assert retry_client.api_key == "key-b"
     assert MAIN_RUNTIME["api_key"] == "key-a"  # the session's published runtime is not mutated
     ladder.close()
 
 
-def test_retry_failure_is_charged_to_the_key_the_retry_sent(tmp_path, monkeypatch):
+def test_retry_failure_strikes_the_rotated_seat_not_the_benched_one(tmp_path, monkeypatch):
     _seed_pool(tmp_path, monkeypatch)
-    ladder = aux._ladder_credential_rungs(_rate_limit(), _route(), {"model": MODEL}, False)
-    _drive_to_pool_retry(ladder)
+    ladder, retry_client = _retry_client_after_rotation()
 
     with patch.object(aux, "_recover_provider_pool", wraps=aux._recover_provider_pool) as recover:
         try:
-            ladder.throw(_rate_limit())
+            ladder.throw(aux._ClassifiedAttempt(_failure(retry_client)))
         except StopIteration as done:
             assert done.value[0] is None
     assert recover.call_args.kwargs["failed_api_key"] == "key-b"
-    statuses = {e.label: e.last_status for e in load_pool("anthropic").entries()}
-    assert statuses["seat-a"] == "exhausted"
+    strikes = {e.label: (e.extra or {}).get("transient_strikes") for e in load_pool("anthropic").entries()}
+    assert strikes == {"seat-a": 1, "seat-b": 1}

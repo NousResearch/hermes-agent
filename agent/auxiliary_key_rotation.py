@@ -6,15 +6,9 @@ Split from ``agent.auxiliary_client`` (facade size cap).
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
-
-
-def _pool_runtime_api_key(entry: Any) -> str:
-    # runtime_api_key handles provider-specific fallback (e.g. agent_key for nous); None entry → "".
-    key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
-    return str(key or "").strip()
 
 
 def rotate_runtime_main_api_key(old: Any, new: Any) -> None:
@@ -25,22 +19,27 @@ def rotate_runtime_main_api_key(old: Any, new: Any) -> None:
     """
     from agent.auxiliary_client import _RUNTIME_MAIN_CONTEXT, _normalize_api_key
 
-    # The legacy mirrors are left alone: _compat_runtime_main() ignores them while they equal the compat
-    # snapshot, and republishing from here cannot tell which runtime published them.
     runtime = _RUNTIME_MAIN_CONTEXT.get()
     if isinstance(runtime, dict) and runtime.get("api_key") == old:
         runtime["api_key"] = _normalize_api_key(new)
 
 
-def pool_retry_key(provider: str, failed_key: str = "") -> str:
+def pool_retry_key(provider: str, failed_key: str = "", *, model: Optional[str] = None, base_url: str = "") -> str:
     """Key the pool hands the next request for ``provider`` ("" when unknown), without mutating selection.
 
-    Warns when the pool has no distinct key to offer: the retry then re-sends ``failed_key``.
+    Reads the pool the recovery just rotated (same custom-entry scope). Warns when it has no other key to
+    offer: the retry then re-sends ``failed_key``.
     """
-    from agent.auxiliary_client import _normalize_aux_provider, _peek_pool_entry
+    from agent.auxiliary_client import _normalize_aux_provider, _peek_pool_entry, _pool_runtime_api_key, load_pool
+    from agent.custom_entry_pool import pool_for_aux_provider
 
     normalized = _normalize_aux_provider(provider)
-    key = _pool_runtime_api_key(_peek_pool_entry(normalized))
+    try:
+        pool = pool_for_aux_provider(provider, normalized, load_pool, base_url)
+    except Exception as exc:
+        logger.debug("Auxiliary: could not load the %s pool for the retry key: %s", normalized, exc)
+        return ""
+    key = _pool_runtime_api_key(_peek_pool_entry(normalized, pool, model)) if pool else ""
     if failed_key and (not key or key == failed_key):
         logger.warning("Auxiliary: %s pool recovered but offers no other key; the retry re-sends the failed one",
                        normalized)
@@ -51,8 +50,7 @@ def swap_retry_key(retry_kwargs: dict[str, Any], failed_key: str, new_key: str) 
     """Point a post-rotation retry at ``new_key`` wherever it still carries ``failed_key``.
 
     The main-provider route pins aux calls to the main session's key. Without the swap the retry
-    re-sends the key the pool just benched, and its error is then charged to the healthy entry
-    the pool rotated to.
+    re-sends the key the pool just benched.
     """
     if not failed_key or not new_key or failed_key == new_key:
         return retry_kwargs

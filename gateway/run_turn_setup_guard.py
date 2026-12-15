@@ -160,6 +160,10 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
                 # Persist the coherent context+channel pair before execution: a crash during the
                 # human turn may be followed by an internal startup-resume on the next process.
                 await runner._persist_prompt_pins(session_key, session_entry.session_id)
+            if not runner._is_session_run_current(quick_key, run_generation):
+                # /stop or /new ended this turn while setup was still finishing (inside the stop
+                # grace): never build an agent for it, end it exactly as a cancelled setup does.
+                raise PreagentSetupStopped
             turn_trace_mark("prepared")
     except (PreagentSetupTimeout, PreagentSetupStopped) as ended:
         # Cancellation doesn't end a session-store worker. Hooks may finish a loop tick

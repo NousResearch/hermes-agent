@@ -28,7 +28,7 @@ hermes plugins install google
 | **Sign-in / credential** | `Sign in with Google (AI Ultra)` in your system browser | `GOOGLE_API_KEY` or `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com/apikey) |
 | **Billing** | Covered by an eligible [Google AI Ultra](https://ai.dev/ultra) subscription (no Google Cloud project needed) | Pay-as-you-go via a billing-enabled Google Cloud project |
 | **Data governance** | [Gemini API Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services) — prompts, code context, tool calls, and outputs are logged for model improvement and human review; **not** Zero Data Retention | [Gemini API Paid Services Terms](https://ai.google.dev/gemini-api/terms) when on a billing-enabled project |
-| **Models** | Four release model families (`Gemini 4 Hydrogen`, `Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 3.5 Flash-Lite`, `Gemini Flash-Lite (Latest)`) | Full Gemini and Gemma catalog, including long decode |
+| **Models** | Supported release models (`Gemini 4 Hydrogen`, `Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 3.5 Flash-Lite`, `Gemini Flash-Lite (Latest)`) | Full Gemini and Gemma catalog, including long decode |
 | **Allowance** | Included monthly allowance pooled across all supported Gemini models in third-party apps (separate from AI Studio and Antigravity), with cached input tokens discounted | Project-level API rate limits |
 | **Session lifetime** | Re-sign in every 7 days | Until rotated or revoked |
 

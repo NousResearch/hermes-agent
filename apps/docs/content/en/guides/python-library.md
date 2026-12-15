@@ -159,20 +159,21 @@ python durable_session.py resume local-4f1c… "Refactor the CLI" --cancel-after
 """A durable coding session driven through the local Hermes gateway.
 
     python durable_session.py start --cwd ~/src/myapp "Read the README and summarise it"
-    python durable_session.py resume <session_id> "Now add a test for the parser"
+    python durable_session.py resume <session_id> "Now add a test for the parser" --ask
     python durable_session.py resume <session_id> "Refactor the CLI" --cancel-after 5
 
 The gateway owns the session: it stores every turn, so a later process (or another
 surface, such as `hermes --resume <id>`) continues the same task. Nothing here replays
-history or writes the session store itself.
+history, resends a prompt, or writes the session store itself.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -180,16 +181,30 @@ from hermes_cli.gateway_client import GatewayClient, GatewayClientError, connect
 
 # Refusals that mean "this profile has no session with that id": never start a fresh one instead.
 SESSION_REFUSALS = frozenset({"not_found", "permission_denied", "profile_mismatch"})
+# A question the running turn asks: ("approval" | "clarify", event payload) -> your answer.
+Ask = Callable[[str, dict], Awaitable[str]]
 
 
 class SessionNotFoundError(LookupError):
     """The id is unknown to this profile's gateway (missing, or owned by another profile)."""
 
 
+class TurnUnsettledError(RuntimeError):
+    """The reply stream ended before the turn did. The prompt was NOT resent: resume the session to
+    read the result instead of sending it again."""
+
+
 @dataclass
 class TurnResult:
     text: str
     status: str  # "complete", "interrupted", ...
+
+
+async def refuse(kind: str, payload: dict) -> str:
+    """Headless default: deny every approval and skip every question, so the turn never waits."""
+    print(f"\n[{kind} refused: run with --ask to answer] {payload.get('command') or payload.get('question')}",
+          file=sys.stderr)
+    return "deny" if kind == "approval" else ""
 
 
 class CodingSession:
@@ -219,31 +234,77 @@ class CodingSession:
             raise
         return cls(client, snapshot)
 
-    async def send(self, text: str, on_delta: Callable[[str], None] | None = None) -> TurnResult:
-        """Submit one prompt and stream its reply until the turn settles (completed or cancelled)."""
+    async def send(self, text: str, on_delta: Callable[[str], None] | None = None, *,
+                   ask: Ask = refuse, idle_timeout: float = 300.0) -> TurnResult:
+        """Submit one prompt and stream its reply until the turn settles (completed or cancelled).
+
+        ``ask`` answers the turn's approval and clarify questions (default: refuse them). Raises
+        ``TurnUnsettledError`` when the stream is lost or silent for ``idle_timeout`` seconds."""
         receipt = await self.client.rpc("prompt.submit", session_id=self.session_id,
                                         input_id=uuid.uuid4().hex, text=text)
         admission = receipt.get("admission_id")
         while True:
-            event = await self.client.events.get()
+            try:
+                event = await asyncio.wait_for(self.client.events.get(), idle_timeout)
+            except TimeoutError:
+                raise TurnUnsettledError(f"no event for {idle_timeout:g}s; the turn may still be running") from None
             if isinstance(event, Exception):  # the connection dropped; the turn runs on in the gateway
-                raise event
+                raise TurnUnsettledError(f"connection lost: {event}") from event
+            if "id" in event:  # a request this client cannot answer (sudo, secret): refuse it at once
+                await self.client.websocket.send(json.dumps({"jsonrpc": "2.0", "id": event["id"], "error": {
+                    "code": -32000, "message": "prompt not answered"}}))
+                continue
             params = event.get("params", {})
             if params.get("session_id") != self.session_id:
                 continue
             self.generation = params.get("execution_generation", self.generation)
-            payload = params.get("payload", {})
+            kind, payload = params.get("type"), params.get("payload", {})
+            if kind == "session.replay_gap":  # this reader fell behind: the gateway dropped its subscription
+                return await self._settled(admission)
+            if kind in ("approval.request", "clarify.request"):
+                await self._answer(kind.split(".")[0], payload, ask)
+                continue
             if (params.get("admission_id") or payload.get("admission_id")) != admission:
                 continue
-            if params.get("type") == "message.delta" and on_delta:
+            if kind == "message.delta" and on_delta:
                 on_delta(payload.get("text") or "")
-            elif params.get("type") == "message.complete":
+            elif kind == "message.complete":
                 return TurnResult(payload.get("text") or "", payload.get("status") or "complete")
+
+    async def _answer(self, kind: str, payload: dict, ask: Ask) -> None:
+        answer = await ask(kind, payload)
+        fence = {"session_id": self.session_id, "prompt_id": payload["prompt_id"],
+                 "execution_generation": payload.get("execution_generation", self.generation)}
+        if kind == "approval":  # anything but an offered choice is a denial
+            await self.client.rpc("approval.respond", **fence,
+                                  choice=answer if answer in payload.get("choices", ()) else "deny")
+        else:
+            await self.client.rpc("clarify.respond", **fence, answer=answer)
+
+    async def _settled(self, admission: str) -> TurnResult:
+        """After a replay gap: read the turn's saved receipt once. Never resubmit."""
+        receipt = await self.client.rpc("prompt.receipt", session_id=self.session_id,
+                                        admission_id=admission, include_result=True)
+        result = receipt.get("result") if isinstance(receipt.get("result"), dict) else {}
+        if receipt.get("status") == "terminal" and result.get("text") is not None:
+            return TurnResult(result["text"], receipt.get("outcome") or "complete")
+        raise TurnUnsettledError(f"event stream fell behind (turn {receipt.get('status')})")
 
     async def cancel(self) -> None:
         """Interrupt the running turn; the session and its stored turns stay resumable."""
         await self.client.rpc("session.interrupt", session_id=self.session_id,
                               execution_generation=self.generation)
+
+
+async def ask_terminal(kind: str, payload: dict) -> str:
+    """--ask: show the question and read the answer from stdin (EOF is a refusal)."""
+    if kind == "approval":
+        prompt = f"\napprove `{payload.get('command')}`? {'/'.join(payload.get('choices', []))}: "
+    else:
+        prompt = f"\n{payload.get('question')} {payload.get('choices') or ''}: "
+    print(prompt, end="", file=sys.stderr, flush=True)
+    line = await asyncio.to_thread(sys.stdin.readline)
+    return line.strip() or ("deny" if kind == "approval" else "")
 
 
 async def main(argv: list[str]) -> int:
@@ -256,6 +317,9 @@ async def main(argv: list[str]) -> int:
     resume.add_argument("session_id")
     resume.add_argument("prompt")
     resume.add_argument("--cancel-after", type=float, default=None)
+    for command in (start, resume):
+        command.add_argument("--ask", action="store_true", help="answer approvals and questions on stdin")
+        command.add_argument("--idle-timeout", type=float, default=300.0)
     args = parser.parse_args(argv)
 
     async with connect_gateway() as client:
@@ -270,7 +334,13 @@ async def main(argv: list[str]) -> int:
         print(f"session {session.stored_session_id} cwd={session.cwd} prior_messages={len(session.history)}")
         if getattr(args, "cancel_after", None):
             asyncio.get_running_loop().call_later(args.cancel_after, lambda: asyncio.ensure_future(session.cancel()))
-        result = await session.send(args.prompt, on_delta=lambda text: print(text, end="", flush=True))
+        try:
+            result = await session.send(args.prompt, on_delta=lambda text: print(text, end="", flush=True),
+                                        ask=ask_terminal if args.ask else refuse, idle_timeout=args.idle_timeout)
+        except TurnUnsettledError as exc:
+            print(f"\nunsettled: {exc}. Not resent; run `resume {session.stored_session_id}` to continue.",
+                  file=sys.stderr)
+            return 3
         print(f"\n[{result.status}]")
     return 0
 
@@ -284,6 +354,8 @@ Run it with `python durable_session.py ...` from the activated checkout describe
 - **Exact id only.** `resume` never falls back to a title match or to a new session. An id this profile does not have (missing, or owned by another profile) raises `SessionNotFoundError`, and nothing is created.
 - **Working directory.** `cwd` is fixed when the session is created; every resume runs tools there. Resume takes no route or directory overrides.
 - **Cancel.** `session.interrupt` stops the running turn. The prompt stays in the session history and the next `send` continues from it.
+- **Questions.** Approval and clarify requests go to `ask`. The default refuses them at once (denies the command, skips the question), so an unattended run never waits on a prompt and never approves anything; `--ask` reads each answer from stdin.
+- **Bounded waits.** If the connection drops, the event stream falls behind (`session.replay_gap`), or nothing arrives for `idle_timeout` seconds, `send` raises `TurnUnsettledError`. The prompt is never resent: resume the session to see how the turn ended.
 - **Same session everywhere.** The id is the one `hermes sessions list` shows, so you can open the task in the CLI, TUI or desktop app as well.
 
 ---

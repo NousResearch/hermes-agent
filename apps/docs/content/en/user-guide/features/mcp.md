@@ -675,7 +675,11 @@ plugins:
       exclude: [delete_model]
 ```
 
-`plugins.mcp_tools.<server>` applies the same `include` / `exclude` rules as `mcp_servers.<server>.tools` to plugin-provided servers without copying them into `mcp_servers` (`include` takes precedence, an explicit `include: []` disables every tool on that server, clearing both lists removes the override, and uninstalling the plugin clears its entries).
+`plugins.mcp_tools.<server>` applies the same `include` / `exclude` rules as `mcp_servers.<server>.tools` to plugin-provided servers without copying them into `mcp_servers` (`include` takes precedence, an explicit `include: []` disables every tool on that server, clearing both lists removes the override, and uninstalling the plugin clears its entries). The override lives in the profile's own `config.yaml`, so it applies to that agent only and survives plugin updates; Desktop edits it from the server's tool list, on the Connections page and in a bot's capabilities editor.
+
+Which list you use decides what happens to a tool the server adds later. An `exclude` list turns new tools on automatically; an `include` list is an allowlist, so a new tool stays off until you add it. Desktop's **Turn on new tools automatically** switch rewrites the current on/off choices as one or the other.
+
+A tool an administrator excludes in the managed config (`mcp_servers.<server>.tools.exclude` or `plugins.mcp_tools.<server>.exclude` in the managed scope) stays off even when the profile's own `include` names it. Desktop shows such a tool locked on a plugin server's tool list.
 
 A pass with more servers than the cap runs in waves; each wave keeps the usual 120 s budget (whole
 pass capped at 300 s), so a slow fleet finishes later rather than timing out.

@@ -25909,6 +25909,22 @@
             ],
             "default": null,
             "title": "Description"
+          },
+          "managed_exclude": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Tools the administrator's managed config turns off; a user filter cannot re-enable them.",
+            "title": "Managed Exclude"
           }
         },
         "required": [

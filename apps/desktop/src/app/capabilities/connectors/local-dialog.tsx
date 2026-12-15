@@ -1,16 +1,12 @@
 import { compactNumber } from '@hermes/shared'
 import { useLocation, useNavigate } from 'react-router'
 
-import type { ProfileScope } from '@/hermes'
-
 import type { McpServersController } from '../mcp/use-mcp-servers'
 
 import { ConnectorDialog } from './connector-dialog'
-import { invalidatePluginProbe } from './data/keys'
 import { localServerName } from './derive'
 import { ConnectorDialogMenu } from './dialog-menu'
 import { LocalAdvanced } from './local-slots'
-import { PluginToolsPanel } from './plugin-tools-panel'
 import { LocalToolsPanel } from './tools-panel'
 import type { ConnectorCardModel } from './types'
 
@@ -19,7 +15,6 @@ export interface LocalConnectorDialogProps {
   controller: McpServersController
   onClose: () => void
   onRemoveServer: () => void
-  profile: ProfileScope
   agentControls?: boolean
 }
 
@@ -28,20 +23,13 @@ export function LocalConnectorDialog({
   controller,
   onClose,
   onRemoveServer,
-  profile,
   agentControls = true
 }: LocalConnectorDialogProps) {
   const name = localServerName(card)
   const openPlugins = useOpenPluginsTab()
   const plugin = card.plugin
 
-  const refreshTools = () => {
-    if (plugin === undefined) {
-      void controller.runProbe(name)
-    } else {
-      invalidatePluginProbe(profile, name)
-    }
-  }
+  const refreshTools = () => void controller.runProbe(name, { refresh: true })
 
   return (
     <ConnectorDialog
@@ -62,11 +50,13 @@ export function LocalConnectorDialog({
       onServerToggle={agentControls ? next => void controller.setServerEnabled(name, next) : undefined}
       open
       tools={
-        plugin !== undefined ? (
-          <PluginToolsPanel card={card} onOpenPlugins={openPlugins} plugin={plugin} scope={profile} />
-        ) : (
-          <LocalToolsPanel card={card} controller={controller} onRemove={onRemoveServer} readOnly={!agentControls} />
-        )
+        <LocalToolsPanel
+          card={card}
+          controller={controller}
+          onOpenPlugins={plugin !== undefined ? openPlugins : undefined}
+          onRemove={onRemoveServer}
+          readOnly={!agentControls}
+        />
       }
     />
   )

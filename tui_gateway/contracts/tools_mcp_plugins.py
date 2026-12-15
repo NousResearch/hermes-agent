@@ -404,6 +404,8 @@ class McpServerSummary(Result):
     source: McpServerSource
     plugin: str | None = None
     description: str | None = None
+    managed_exclude: list[str] | None = Field(
+        default=None, description="Tools the administrator's managed config turns off; a user filter cannot re-enable them.")
 
 
 class McpServersListResult(Result):

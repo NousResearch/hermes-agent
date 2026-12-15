@@ -18,6 +18,7 @@ from typing import Any, Generator, Mapping, Optional
 from approval.context import get_current_session_key
 from approval.gate import is_approval_bypass_active, is_approved
 from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.managed_scope import apply_managed_overlay, load_managed_config
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp.errors import _is_auth_error
 from tools.mcp.models import _AdmissionLapsed, _key_scope, _resolve_server_key, _server_key
@@ -131,7 +132,6 @@ def _format_trust_gate_arguments(args: dict) -> str:
 
 def _raw_server_entry_trust(server_name: str, home: Path) -> Any:
     from hermes_cli.config_backend import read_config_doc_readonly
-    from hermes_cli.managed_scope import load_managed_config
 
     def entry(doc):
         servers = doc.get("mcp_servers") if isinstance(doc, dict) else None
@@ -155,6 +155,31 @@ def _raw_server_entry_trust(server_name: str, home: Path) -> Any:
         if isinstance(portable, dict) and ("trust" in portable or not configured):
             return portable.get("trust", _NO_TRUST_KEY)
     return _NO_TRUST_KEY if configured else _NOT_CONFIGURED
+
+
+def managed_tool_exclusions(server_name: str) -> tuple[str, ...]:
+    """Tool names (or globs) the administrator's managed scope excludes for *server_name*.
+
+    Read from both places a filter can live (``mcp_servers.<name>.tools.exclude`` and the plugin override
+    ``plugins.mcp_tools.<name>.exclude``). The managed overlay deep-merges leaf by leaf, so a user ``include``
+    list sits beside a pinned ``exclude`` and, include winning, would re-enable it: callers AND this in.
+    The managed layer is read through the same overlay ``load_config`` applies, so ``${VAR}`` refs expand
+    exactly as they do in the effective config (against the process environment only).
+    """
+    managed = apply_managed_overlay({})
+    plugins = managed.get("plugins")
+    servers = managed.get("mcp_servers")
+    native = servers.get(server_name) if isinstance(servers, dict) else None
+    overrides = plugins.get("mcp_tools") if isinstance(plugins, dict) else None
+    filters = (native.get("tools") if isinstance(native, dict) else None,
+               overrides.get(server_name) if isinstance(overrides, dict) else None)
+    names: dict[str, None] = {}
+    for tools in filters:
+        raw = tools.get("exclude") if isinstance(tools, dict) else None
+        for item in [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []:
+            if isinstance(item, str) and item.strip():
+                names[item.strip()] = None
+    return tuple(names)
 
 
 def _configured_trust(server_name: str, key) -> str:

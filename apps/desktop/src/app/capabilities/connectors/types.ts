@@ -34,6 +34,8 @@ export interface LocalServerInput {
   authType?: ConnectorAuthType
   canAuthenticate?: boolean
   enabled: boolean
+  /** Tools the administrator's managed config turns off; no local filter re-enables them. */
+  managedExclude?: readonly string[]
   name: string
   plugin?: string
   status: LocalServerStatus
@@ -109,6 +111,7 @@ export interface ConnectorWayLocal {
   authType?: ConnectorAuthType
   canAuthenticate?: boolean
   fact?: ConnectorFact
+  managedExclude?: readonly string[]
   plugin?: string
   reason?: ConnectorReason
   serverEnabled?: boolean

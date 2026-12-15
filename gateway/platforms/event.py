@@ -200,6 +200,8 @@ class MessageEvent:
     _admission_raw: Any = field(default=None, init=False, repr=False, compare=False)
     # Distinguish restored native input from viewer and synthetic turns without a raw message.
     _restored_native_input: bool = field(default=False, init=False, repr=False, compare=False)
+    # The tries a startup replay has left (gateway.ingress_retry.RetryBudget); a rewritten copy shares them.
+    _startup_retry: Any = field(default=None, kw_only=True, repr=False, compare=False)
     # Run-owned final presentation snapshot; never deserialized from ingress metadata.
     _notification_reply_muted: Optional[bool] = field(default=None, init=False, repr=False, compare=False)
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that

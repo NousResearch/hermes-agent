@@ -16,7 +16,7 @@ from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
 from persistence.sqlite.conversation._store.sql_common import (
-    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL,
+    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
@@ -1401,6 +1401,7 @@ def list_sessions_rich(
                       AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
                       AND NOT ({_RESET_CHILD_SQL.format(a='child')})
                       AND COALESCE(child.source, '') != 'tool'
+                      {_SUBAGENT_CHILD_CLAUSE}
                 ),
                 chain_max AS (
                     SELECT
@@ -1436,7 +1437,14 @@ def list_sessions_rich(
                 LIMIT ? OFFSET ?
             """
         params.extend([limit, offset])
-    sessions = [_list_row(row) for row in holder._read_all(query, params)]
+    try:
+        rows = holder._read_all(query, params)
+    except sqlite3.OperationalError as exc:
+        # Like the tip walk, a reader on a pre-created_source store can only check markers.
+        if not order_by_last_active or "no such column: parent.created_source" not in str(exc):
+            raise
+        rows = holder._read_all(query.replace(_SUBAGENT_CHILD_CLAUSE, ""), params)
+    sessions = [_list_row(row) for row in rows]
     # Pinned back-fill runs BEFORE compression projection so a back-filled root
     # projects to its tip like any other row. Do not inherit the archived
     # constraint: the sidebar lists with include_archived=False, and a pin

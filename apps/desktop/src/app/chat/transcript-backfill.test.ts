@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
+import { coalesceToolOnlyAssistants, createToolMergeCache } from '@/lib/chat-runtime'
 import { $transcriptTailBySessionId, recordTranscriptTail, transcriptTailState } from '@/store/transcript-tail'
 
 import {
@@ -8,6 +9,7 @@ import {
   backfillOlderTranscriptPage,
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
+  mergeNewerTranscriptPage,
   mergeOlderTranscriptPage,
   transcriptBackfillAvailable,
   unhideOpeningUserRows
@@ -214,6 +216,93 @@ describe('mergeOlderTranscriptPage', () => {
     expect(
       mergeOlderTranscriptPage(existing, [chat('prompt-refetch', 52200), fold]).map(message => message.id)
     ).toEqual(expected)
+  })
+})
+
+describe('mergeNewerTranscriptPage', () => {
+  it('appends newer rows in chronological order and dedupes overlap by durable row id', () => {
+    const existing = [chat('a', 1), chat('b', 2)]
+    const newer = [chat('b-refetched', 2), chat('c', 3), chat('d', 4)]
+
+    expect(mergeNewerTranscriptPage(existing, newer).map(message => message.rowId)).toEqual([1, 2, 3, 4])
+  })
+
+  it('keeps reference identity when every newer row or folded part row is already present', () => {
+    const existing: ChatMessage[] = [
+      chat('prompt', 10),
+      {
+        id: 'assistant-fold',
+        role: 'assistant',
+        rowId: 11,
+        parts: [
+          { type: 'text', text: 'narration', sourceRowId: 11 },
+          { type: 'text', text: 'answer', sourceRowId: 12 }
+        ]
+      }
+    ]
+
+    const duplicateFold: ChatMessage = {
+      id: 'assistant-fold-dup',
+      role: 'assistant',
+      rowId: 11,
+      parts: [{ type: 'text', text: 'answer', sourceRowId: 12 }]
+    }
+
+    expect(mergeNewerTranscriptPage(existing, [chat('prompt', 10), duplicateFold])).toBe(existing)
+    expect(mergeNewerTranscriptPage([], [chat('a', 1)])).toEqual([])
+  })
+
+  it('gives a tool result that opens the newer page to the call that closed the held one', () => {
+    const call = (id: number, callId: string) => ({
+      id,
+      role: 'assistant' as const,
+      content: id === 11 ? 'Checking.' : '',
+      timestamp: id,
+      tool_calls: [{ id: callId, function: { name: 'terminal', arguments: `{"command":"run ${callId}"}` } }]
+    })
+
+    const result = (id: number, callId: string) => ({
+      id,
+      role: 'tool' as const,
+      tool_call_id: callId,
+      tool_name: 'terminal',
+      content: `output of ${callId}`,
+      timestamp: id
+    })
+
+    // The page limit falls between the second call and its result.
+    const held = [
+      { id: 10, role: 'user' as const, content: 'check', timestamp: 10 },
+      call(11, 'tc-1'),
+      result(12, 'tc-1')
+    ]
+
+    const newer = [
+      call(13, 'tc-2'),
+      result(14, 'tc-2'),
+      { id: 15, role: 'user' as const, content: 'next', timestamp: 15 }
+    ]
+
+    const boundary = held.length + 1
+    const rows = [...held, ...newer]
+
+    const rendered = (messages: ChatMessage[]) =>
+      coalesceToolOnlyAssistants(messages, createToolMergeCache()).flatMap(message =>
+        message.parts.flatMap(part =>
+          part.type === 'tool-call'
+            ? [{ id: part.toolCallId, result: part.result, unpaired: part.unpairedStoredToolResult }]
+            : []
+        )
+      )
+
+    const paged = mergeNewerTranscriptPage(
+      toChatMessages(rows.slice(0, boundary)),
+      toChatMessages(rows.slice(boundary))
+    )
+
+    // Paging across the boundary renders the calls exactly as one page would.
+    expect(rendered(paged)).toEqual(rendered(toChatMessages(rows)))
+    expect(rendered(paged).map(call => call.result)).toEqual(['output of tc-1', 'output of tc-2'])
   })
 })
 

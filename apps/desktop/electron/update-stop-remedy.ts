@@ -35,45 +35,78 @@ export function receiptDirectory(hermesHome: string): string {
 }
 
 /**
- * This run's own stop, read from the receipt the update wrote.
+ * The update pointers, in the order a reader tries them: `latest-update.json`
+ * (update receipts only), then `latest.json`. A reader falls to the next one
+ * when a pointer is missing or unreadable, or does not hold what it needs: an
+ * install from before the split, or a run a pre-PMF-01 parent closed (its
+ * writer only rewrites `latest.json`) while `latest-update.json` keeps the
+ * new completion child's open copy.
+ */
+export const UPDATE_RECEIPT_POINTERS = ['latest-update.json', 'latest.json'] as const
+
+/**
+ * Read the completed receipt that belongs to this hand-off.
  *
  * `correlation_id` is the hand-off `run_id` (the launcher exports it as
  * `HERMES_UPDATE_CORRELATION_ID`), so a receipt left behind by an earlier run
  * cannot explain this one. A record still `running` keeps `finished_at` null and
  * never matches — the same rule the hand-off script applies before it trusts an
- * outcome. Anything missing or unexpected returns null and the caller keeps its
- * generic text: the dialog must never invent a stop it cannot prove.
+ * outcome. The first pointer holding this run closed decides. Missing or
+ * unexpected data leaves the hand-off's own message in place.
  */
-export function readStoppedRun(hermesHome: string, correlationId: string | null): UpdateStop | null {
+function readFinishedRun(hermesHome: string, correlationId: string | null): Record<string, unknown> | null {
   if (!correlationId) {
     return null // no run identity: a receipt on disk cannot be attributed to this result
   }
 
-  let parsed: any
+  const dir = receiptDirectory(hermesHome)
 
-  try {
-    parsed = JSON.parse(fs.readFileSync(path.join(receiptDirectory(hermesHome), 'latest.json'), 'utf8'))
-  } catch {
+  for (const name of UPDATE_RECEIPT_POINTERS) {
+    let parsed: any
+
+    try {
+      parsed = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
+    } catch {
+      continue // missing or unreadable: the next pointer
+    }
+
+    if (!parsed || typeof parsed !== 'object' || parsed.correlation_id !== correlationId) {
+      continue
+    }
+
+    if (typeof parsed.finished_at !== 'string' || parsed.finished_at === '') {
+      continue // still running here: its outcome is not written in this pointer
+    }
+
+    return parsed
+  }
+
+  return null
+}
+
+export function readStoppedRun(hermesHome: string, correlationId: string | null): UpdateStop | null {
+  const receipt = readFinishedRun(hermesHome, correlationId)
+
+  if (!receipt || (receipt.outcome !== 'failed' && receipt.outcome !== 'refused')) {
     return null
   }
 
-  if (!parsed || typeof parsed !== 'object' || parsed.correlation_id !== correlationId) {
+  const stopClass = typeof receipt.stop_class === 'string' ? receipt.stop_class : ''
+
+  return STOP_CLASS_TOKEN.test(stopClass) ? { stopClass, outcome: receipt.outcome } : null
+}
+
+/** A successful update may still owe a manual gateway migration. */
+export function readGatewayMigrationBlocker(hermesHome: string, correlationId: string | null): string | null {
+  const receipt = readFinishedRun(hermesHome, correlationId)
+
+  if (!receipt || (receipt.outcome !== 'success' && receipt.outcome !== 'partial') || !Array.isArray(receipt.followups)) {
     return null
   }
 
-  if (typeof parsed.finished_at !== 'string' || parsed.finished_at === '') {
-    return null // still running: its stop is not written yet
-  }
+  const blocker = receipt.followups.find(item => item?.step === 'gateway_migration' && typeof item.reason === 'string')
 
-  const outcome: string = typeof parsed.outcome === 'string' ? parsed.outcome : ''
-
-  if (outcome !== 'failed' && outcome !== 'refused') {
-    return null
-  }
-
-  const stopClass: string = typeof parsed.stop_class === 'string' ? parsed.stop_class : ''
-
-  return STOP_CLASS_TOKEN.test(stopClass) ? { stopClass, outcome } : null
+  return blocker?.reason.trim() || null
 }
 
 /**
@@ -98,7 +131,9 @@ const STOP_EXPLANATIONS: Record<string, UpdateStopExplanation> = {
 }
 
 export function explainUpdateStop(stopClass: string | null): UpdateStopExplanation | null {
-  return stopClass === null ? null : Object.prototype.hasOwnProperty.call(STOP_EXPLANATIONS, stopClass)
-    ? STOP_EXPLANATIONS[stopClass]
-    : null
+  return stopClass === null
+    ? null
+    : Object.prototype.hasOwnProperty.call(STOP_EXPLANATIONS, stopClass)
+      ? STOP_EXPLANATIONS[stopClass]
+      : null
 }

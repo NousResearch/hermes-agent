@@ -47,7 +47,6 @@ async function fixture(): Promise<{
   })
   const address = server.address()
 
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Node's listen() address boundary admits pipes or TCP; this fixture requires TCP.
   if (!address || typeof address === 'string') {
     throw new Error('No fixture port')
   }
@@ -244,8 +243,8 @@ test('protected canary accepts bounded Windows revisions without relaxing stable
       }
     }
   ]
-  f.manifest.request.releaseTag = 'v1.2.4+canary.20260913T001000Z'
-  f.manifest.request.version = f.manifest.request.releaseTag.slice(1)
+  f.manifest.request.releaseTag = 'canary.20260913T001000Z-v1.2.4'
+  f.manifest.request.version = '1.2.4+canary.20260913T001000Z'
   f.manifest.request.windowsVersion = '1.2.4.10'
   f.publish()
   const resolver = new ChannelResolver({ build: f.build, platform: 'win32', arch: 'x64', signer: 'CN=Nous Research' })

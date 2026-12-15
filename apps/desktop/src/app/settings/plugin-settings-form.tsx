@@ -12,6 +12,7 @@ import type { PluginSettingField, PluginSettingFieldType } from '@/store/agent-p
 
 import { CONTROL_TEXT } from './constants'
 import { ListRow, Pill, SectionHeading } from './primitives'
+import { SettingsCard } from './settings-card'
 
 // A plugin manifest's `config_schema` rendered as a form. Every non-secret
 // value is edited as TEXT (the draft) and coerced to its wire type on save, so a
@@ -370,7 +371,7 @@ export function PluginSettingsForm({
           {error}
         </p>
       )}
-      <div>
+      <SettingsCard classicClassName="">
         {fields.map(field => {
           const id = `${idPrefix}-${field.key}`
           const Control = FIELD_CONTROLS[field.type]
@@ -420,7 +421,7 @@ export function PluginSettingsForm({
             />
           )
         })}
-      </div>
+      </SettingsCard>
     </form>
   )
 }

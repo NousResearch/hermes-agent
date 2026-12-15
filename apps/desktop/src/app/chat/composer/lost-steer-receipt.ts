@@ -32,9 +32,13 @@ export type ReceiptRecheckWake = 'changed' | 'reconnected' | 'settled'
  *  after a possible commit) leaves delivery open, and only the owner's receipt can close it. */
 const NEVER_LANDED = new Set(['not_found', 'permission_denied', 'session_idle', 'steer_unavailable', 'unsupported_control'])
 
-/** Reads per lost acknowledgement, the first included. Each later read waits for an event, never a
- *  clock; past the cap delivery is reported unconfirmed, never as not sent. */
+/** Reads per lost acknowledgement, the first included. Past the cap delivery is reported
+ *  unconfirmed, never as not sent. */
 export const MAX_RECEIPT_READS = 8
+
+/** Wall-clock bound on one reconciliation, reads and waits together: an owner that never answers
+ *  and a turn that never moves end it as delivery unconfirmed, releasing every listener. */
+export const RECEIPT_RECHECK_WINDOW_MS = 5 * 60_000
 
 const ownerIdentity = (queueSessionKey: string) => JSON.stringify(knownOwnerForSession(queueSessionKey) ?? null)
 
@@ -54,14 +58,25 @@ function ownerOnline(queueSessionKey: string): boolean {
 const cardStatus = (queueSessionKey: string, admissionId: string) =>
   $queuedPromptsBySession.get()[queueSessionKey]?.find(entry => entry.id === admissionId)?.serverStatus ?? 'gone'
 
-/** Resolve on the next event that can change what the receipt says, or null once the chat's owner
- *  is no longer `ownerKey` (its evidence would prove nothing about this steer). Store listeners
- *  only, no timer; every listener is released the moment it resolves. */
-export function nextReceiptRecheck(
+interface ReceiptRecheckWatch {
+  /** The first wake since the previous call: one that landed during a read resolves at once, so
+   *  the read that may predate it is repeated. Null once the watch ended. */
+  next(): Promise<ReceiptRecheckWake | null>
+  /** Resolves when the watch ends: the owner changed, the window elapsed, or it was cancelled. */
+  readonly ended: Promise<null>
+  close(): void
+}
+
+/** Watch the events that can change what the receipt says, armed BEFORE the first read and kept
+ *  across reads so nothing between a read's send and its answer is missed. It ends on its own when
+ *  the chat's owner is no longer `ownerKey` (its evidence would prove nothing about this steer),
+ *  after `RECEIPT_RECHECK_WINDOW_MS`, or on `signal`; ending releases every listener and the timer. */
+function watchReceiptRechecks(
   queueSessionKey: string,
   admissionId: string,
-  ownerKey: string
-): Promise<ReceiptRecheckWake | null> {
+  ownerKey: string,
+  signal: AbortSignal
+): ReceiptRecheckWatch {
   const snapshot = () => ({
     card: cardStatus(queueSessionKey, admissionId),
     online: ownerOnline(queueSessionKey),
@@ -70,55 +85,90 @@ export function nextReceiptRecheck(
   })
 
   let last = snapshot()
+  let latched: ReceiptRecheckWake | null = null
+  let waiter: ((wake: ReceiptRecheckWake | null) => void) | null = null
+  let closed = false
+  let markEnded!: (value: null) => void
+  const ended = new Promise<null>(resolve => (markEnded = resolve))
+  const stops: (() => void)[] = []
 
-  return new Promise(resolve => {
-    let done = false
-    const stops: (() => void)[] = []
+  const close = () => {
+    if (!closed) {
+      closed = true
+      stops.splice(0).forEach(stop => stop())
+      waiter?.(null)
+      waiter = null
+      markEnded(null)
+    }
+  }
 
-    const finish = (wake: ReceiptRecheckWake | null) => {
-      if (!done) {
-        done = true
-        stops.splice(0).forEach(stop => stop())
-        resolve(wake)
-      }
+  const check = () => {
+    if (closed) {
+      return
     }
 
-    const check = () => {
-      const now = snapshot()
+    const now = snapshot()
 
-      if (now.owner !== ownerKey) {
-        return finish(null)
-      }
-
-      const wake: ReceiptRecheckWake | null =
-        last.working && !now.working
-          ? 'settled'
-          : !last.online && now.online
-            ? 'reconnected'
-            : now.card !== last.card
-              ? 'changed'
-              : null
-
-      last = now
-
-      if (wake) {
-        finish(wake)
-      }
+    if (now.owner !== ownerKey) {
+      return close()
     }
 
-    for (const store of [$workingSessionIds, $sessions, $sessionTiles, $connectionSockets, $gatewayState, $queuedPromptsBySession]) {
-      stops.push(store.listen(check))
-    }
+    const wake: ReceiptRecheckWake | null =
+      last.working && !now.working
+        ? 'settled'
+        : !last.online && now.online
+          ? 'reconnected'
+          : now.card !== last.card
+            ? 'changed'
+            : null
 
-    check()
-  })
+    last = now
+
+    if (wake && waiter) {
+      const wakeUp = waiter
+      waiter = null
+      wakeUp(wake)
+    } else if (wake) {
+      latched ??= wake
+    }
+  }
+
+  for (const store of [$workingSessionIds, $sessions, $sessionTiles, $connectionSockets, $gatewayState, $queuedPromptsBySession]) {
+    stops.push(store.listen(check))
+  }
+
+  const timer = setTimeout(close, RECEIPT_RECHECK_WINDOW_MS)
+  stops.push(() => clearTimeout(timer))
+  signal.addEventListener('abort', close, { once: true })
+  stops.push(() => signal.removeEventListener('abort', close))
+
+  if (signal.aborted) {
+    close()
+  }
+
+  return {
+    close,
+    ended,
+    next() {
+      if (closed) {
+        return Promise.resolve(null)
+      }
+
+      const wake = latched
+      latched = null
+
+      return wake ? Promise.resolve(wake) : new Promise(resolve => (waiter = resolve))
+    }
+  }
 }
 
 type Verdict = Exclude<LostSteerOutcome, 'steered'> | 'not_sent' | 'pending' | 'steered'
 
 /** One receipt read against the steer's failure. `pending`: delivery is still open (the read
- *  failed, or the admission is queued under a live turn / in transfer), so wait and read again. */
-function classify(receipt: PromptReceiptResult | null, refused: boolean, working: boolean): Verdict {
+ *  failed, the admission is still queued after an ambiguous failure, or it is in transfer), so wait
+ *  and read again. Only the owner's answer closes it: the local turn state can lag the owner, so an
+ *  idle-looking chat never turns a lost acknowledgement into "not sent". */
+function classify(receipt: PromptReceiptResult | null, refused: boolean): Verdict {
   if (!receipt) {
     return 'pending'
   }
@@ -137,8 +187,9 @@ function classify(receipt: PromptReceiptResult | null, refused: boolean, working
   }
 
   if (receipt.status === 'queued') {
-    // A refusal kept it queued; an idle chat has no turn a steer could be in.
-    return refused || !working ? 'not_sent' : 'pending'
+    // A refusal kept it queued. After an ambiguous failure the steer may still reach the turn, or
+    // the queue may run it on its own: the card moving or the turn settling says which.
+    return refused ? 'not_sent' : 'pending'
   }
 
   return 'pending' // started: in transfer (steering) or running, its turn decides
@@ -160,84 +211,134 @@ async function readReceipt(
   }
 }
 
+const ENDED = Symbol('ended')
+
 async function reconcileLostSteer(
   sessionId: string | null | undefined,
   queueSessionKey: string,
   admissionId: string,
   request: GatewayRequest,
   steerError: unknown,
-  ownerBefore: string
+  ownerBefore: string,
+  signal: AbortSignal
 ): Promise<LostSteerOutcome> {
   const reason = jsonRpcErrorReason(steerError)
   const refused = typeof reason === 'string' && NEVER_LANDED.has(reason)
+  const watch = watchReceiptRechecks(queueSessionKey, admissionId, ownerBefore, signal)
 
-  for (let read = 1; ; read++) {
-    // Owner checked before each read and after it: evidence from a backend that no longer owns this
-    // chat (or about another admission) proves nothing about where the steer went.
-    if (ownerIdentity(queueSessionKey) !== ownerBefore) {
-      return 'unknown'
+  try {
+    for (let read = 1; ; read++) {
+      // Owner checked before each read and after it: evidence from a backend that no longer owns
+      // this chat (or about another admission) proves nothing about where the steer went.
+      if (signal.aborted || ownerIdentity(queueSessionKey) !== ownerBefore) {
+        return 'unknown'
+      }
+
+      // A read that never answers is bounded by the watch's window, and a cancel ends it at once.
+      const receipt = await Promise.race([
+        readReceipt(sessionId, queueSessionKey, admissionId, request),
+        watch.ended.then((): typeof ENDED => ENDED)
+      ])
+
+      if (
+        receipt === ENDED ||
+        signal.aborted ||
+        ownerIdentity(queueSessionKey) !== ownerBefore ||
+        (receipt && receipt.admission_id !== admissionId)
+      ) {
+        return 'unknown'
+      }
+
+      const verdict = classify(receipt, refused)
+
+      if (verdict === 'not_sent') {
+        throw steerError
+      }
+
+      if (verdict !== 'pending') {
+        return verdict
+      }
+
+      if (read >= MAX_RECEIPT_READS || !(await watch.next())) {
+        return 'unknown'
+      }
     }
-
-    const receipt = await readReceipt(sessionId, queueSessionKey, admissionId, request)
-
-    if (ownerIdentity(queueSessionKey) !== ownerBefore || (receipt && receipt.admission_id !== admissionId)) {
-      return 'unknown'
-    }
-
-    const verdict = classify(receipt, refused, chatWorking(queueSessionKey))
-
-    if (verdict === 'not_sent') {
-      throw steerError
-    }
-
-    if (verdict !== 'pending') {
-      return verdict
-    }
-
-    if (read >= MAX_RECEIPT_READS || !(await nextReceiptRecheck(queueSessionKey, admissionId, ownerBefore))) {
-      return 'unknown'
-    }
+  } finally {
+    watch.close()
   }
 }
 
 // One reconciliation per admission: a second Steer on a card whose first is unresolved joins it
 // instead of sending again.
-const inFlight = new Map<string, Promise<LostSteerOutcome>>()
+const inFlight = new Map<string, { controller: AbortController; outcome: Promise<LostSteerOutcome> }>()
+
+const reconciliationKey = (queueSessionKey: string, admissionId: string) => `${queueSessionKey}\u0000${admissionId}`
+
+/** Stop waiting on a lost Steer's receipt: its listeners and timer are released, no further read
+ *  is sent, and the open reconciliation resolves as delivery unconfirmed. The steer request itself
+ *  cannot be recalled: cancelled before it answers, the card keeps joining it until it does, and
+ *  then reads nothing. A no-op once it closed. */
+export function cancelLostSteerReconciliation(queueSessionKey: string, admissionId: string): void {
+  inFlight.get(reconciliationKey(queueSessionKey, admissionId))?.controller.abort()
+}
 
 /** Steer a server-queued admission; if the acknowledgement is lost, ask the SAME owner what the
- *  admission reached instead of guessing, and while that stays open (offline, still queued under a
- *  live turn, in transfer) ask again when the turn settles, the owner reconnects or the card moves.
- *  Never re-sends: every follow-up is a read. Rejects with the steer's own error only when the steer
- *  provably never landed (no owner, a refusal, still queued on an idle chat, settled some other
- *  way); every ambiguous end reports delivery unconfirmed. */
+ *  admission reached instead of guessing, and while that stays open (offline, still queued, in
+ *  transfer) ask again when the turn settles, the owner reconnects or the card moves, including
+ *  when that happens while a read is in flight. Bounded by `RECEIPT_RECHECK_WINDOW_MS` and
+ *  `MAX_RECEIPT_READS`, and cancellable. Never re-sends: every follow-up is a read. Rejects with the
+ *  steer's own error only when the steer provably never landed (no owner, a refusal, settled some
+ *  other way); every ambiguous end reports delivery unconfirmed. */
 export function steerQueuedPromptReconciled(
   sessionId: string | null | undefined,
   queueSessionKey: string,
   admissionId: string,
   request: GatewayRequest
 ): Promise<LostSteerOutcome> {
-  const key = `${queueSessionKey}\u0000${admissionId}`
+  const key = reconciliationKey(queueSessionKey, admissionId)
   const pending = inFlight.get(key)
 
   if (pending) {
-    return pending
+    return pending.outcome
   }
 
   const ownerBefore = ownerIdentity(queueSessionKey)
+  const controller = new AbortController()
+  let steerAnswered = false
 
   const run = steerQueuedPrompt(sessionId, queueSessionKey, admissionId, request).then(
     (): LostSteerOutcome => 'steered',
     (steerError: unknown) => {
+      steerAnswered = true
+
       if (isSessionOwnerResolutionError(steerError)) {
         throw steerError
       }
 
-      return reconcileLostSteer(sessionId, queueSessionKey, admissionId, request, steerError, ownerBefore)
+      return reconcileLostSteer(sessionId, queueSessionKey, admissionId, request, steerError, ownerBefore, controller.signal)
     }
   )
 
-  const tracked = run.finally(() => inFlight.delete(key))
-  inFlight.set(key, tracked)
+  const entry = { controller, outcome: run }
 
-  return tracked
+  entry.outcome = run.finally(() => {
+    if (inFlight.get(key) === entry) {
+      inFlight.delete(key)
+    }
+  })
+  inFlight.set(key, entry)
+
+  // Cancelled while reading: free the card for a fresh Steer at once. Cancelled while the steer
+  // itself is unanswered: keep joining until it answers, so a second Steer never sends it twice.
+  controller.signal.addEventListener(
+    'abort',
+    () => {
+      if (steerAnswered && inFlight.get(key) === entry) {
+        inFlight.delete(key)
+      }
+    },
+    { once: true }
+  )
+
+  return entry.outcome
 }

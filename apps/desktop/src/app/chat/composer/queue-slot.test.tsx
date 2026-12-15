@@ -11,9 +11,11 @@ import { reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { $gatewayState, $sessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 
+import { cancelLostSteerReconciliation } from './lost-steer-receipt'
 import { renderComposerQueueSlot } from './queue-slot'
 
 afterEach(() => {
+  cancelLostSteerReconciliation('stored', 'adm-1') // an open one must not join the next test's Steer
   cleanup()
   $queuedPromptsBySession.set({})
   $sessions.set([])
@@ -355,12 +357,6 @@ it('a lost steer acknowledgement whose chat changed owner meanwhile is unknown, 
   expect(notice).toMatchObject({ kind: 'warning', title: en.composer.steerUnknownTitle })
 })
 
-it('a refused steer whose receipt shows the card still queued keeps the plain failure', async () => {
-  const notice = await steerWithLostAck(params => ({ admission_id: params.admission_id, status: 'queued' }))
-
-  expect(notice).toMatchObject({ kind: 'error', title: en.composer.queueStuckTitle })
-})
-
 // The first read cannot close delivery (offline, still queued under a live turn, in transfer): the
 // card is read again when its turn settles or the owner reconnects. Never re-sent, never "not sent".
 const working = (busy: boolean) => $sessionStates.set({ 'runtime-1': { busy, storedSessionId: 'stored' } as never })
@@ -427,16 +423,27 @@ it('a lost ack whose receipt is unreachable is read again on reconnect', async (
   expect($notifications.get()).toEqual([]) // it landed: nothing to report
 })
 
-it('a lost ack still queued under a live turn is not reported until the turn settles', async () => {
+it('a lost ack still queued is not reported not sent from the local turn state, only from the owner', async () => {
   working(true)
-  const request = await steerWithOpenDelivery(lost, [() => ({ status: 'queued' }), () => ({ status: 'queued' })])
+  const request = await steerWithOpenDelivery(lost, [
+    () => ({ status: 'queued' }),
+    () => ({ status: 'queued' }),
+    () => ({ status: 'terminal', outcome: 'completed' })
+  ])
   await Promise.resolve()
   expect($notifications.get()).toEqual([])
 
+  // The turn settles and the owner still reads it queued: the chat looking idle here proves nothing.
   working(false)
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect($notifications.get()).toEqual([])
+
+  // The queue then runs it as its own turn: now the owner shows the steer never landed.
+  reconcilePendingSubmissions('stored', [{ admission_id: 'adm-1', status: 'started', user: 'later please', controls: [] }])
   await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
   expect($notifications.get()[0]).toMatchObject({ kind: 'error', title: en.composer.queueStuckTitle })
-  expect(methods(request)).toEqual(['prompt.steer_queued', 'prompt.receipt', 'prompt.receipt'])
+  expect(methods(request)).toEqual(['prompt.steer_queued', 'prompt.receipt', 'prompt.receipt', 'prompt.receipt'])
 })
 
 it('an owner refusal is not sent at once, even under a live turn', async () => {

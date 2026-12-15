@@ -30,7 +30,7 @@ RETIRED_ROW = "_retired_row"
 # Marks the entry for the dict's own row: an assistant fold rewrote its text, so content no longer names it.
 # It stands in the dict's own tail slot and is not one of the counted rows behind it.
 OWN_ROW = "_own_row"
-# Rendered text and its unrendered body as seen by gateway replay.
+# (model-facing text, transcript text): set by gateway replay and on the turn's staged user dict.
 GATEWAY_TIMESTAMP_RENDERING = "_gateway_timestamp_rendering"
 
 

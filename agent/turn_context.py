@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.conversation_compression import recover_rotated_compression_session
+from agent.conversation_compression_archive import GATEWAY_TIMESTAMP_RENDERING
 from agent.iteration_budget import IterationBudget
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
@@ -771,6 +772,9 @@ def _stage_turn_user_message(
         user_msg = {"role": "user", "content": user_message}
         if isinstance(pending_cli_message, dict):
             agent._pending_cli_user_message = None
+    # Turn-start compaction can write this row before any flush applies the persist override.
+    if isinstance(user_message, str) and isinstance(persist_user_message, str) and user_message != persist_user_message:
+        user_msg[GATEWAY_TIMESTAMP_RENDERING] = (user_message, persist_user_message)
     # pre_llm_call and turn-start compress() see this dict before the first flush writes its row; the
     # flush writes the dict's uid, so mint it now (a staged dict keeps the uid it already carries).
     stamp_message_uid(user_msg)

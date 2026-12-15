@@ -141,3 +141,24 @@ def test_in_place_compaction_keeps_gateway_timestamp_out_of_transcript(session, 
     assert [m["content"] for m in shown if m["role"] == "user"][-2:] == list(asks)
     replayed, _ = _build_gateway_agent_history(stored, inject_timestamps=timestamps)
     assert [m.get("api_content", m["content"]) for m in replayed if m["role"] == "user"][-2:] == last_asks_before
+
+
+def test_preflight_compaction_stores_the_current_ask_without_its_timestamp(session):
+    from gateway.message_timestamps import render_user_content_with_timestamp
+    from gateway.run import _build_gateway_agent_history
+
+    db, agent = session
+    for n in range(1, 15):
+        _turn(db, agent, None, "gateway", n, 5_000)
+    _turn(db, agent, None, "gateway", 15, 200_000)  # the next turn compacts before its own row is written
+
+    ask, ts = "Please check the latest log", 1_800_000_000.0
+    sent = render_user_content_with_timestamp(ask, ts)
+    history, _ = _build_gateway_agent_history(_resume(db)[0], inject_timestamps=True)
+    agent.client.chat.completions.create.side_effect = [_reply("Done.", 20_000)]
+    agent.run_conversation(user_message=sent, conversation_history=history, task_id="sid",
+                           persist_user_message=ask, persist_user_timestamp=ts)
+
+    assert agent._last_compaction_in_place is True
+    stored = [m for m in _resume(db)[0] if m["role"] == "user"][-1]
+    assert (stored["content"], stored.get("api_content")) == (ask, sent)

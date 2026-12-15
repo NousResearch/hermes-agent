@@ -89,7 +89,7 @@ def test_fallback_reserves_distinct_cell_outcomes_under_pressure(noise, tmp_path
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     cc = ContextCompressor(model="test", config_context_length=100000, quiet_mode=True)
-    payloads = [{"status": noise, "error": f"ValueError {i}: BLOCKED, not run; kernel state lost"}
+    payloads = [{"status": noise, "error": f"ValueError {i}: ` (12 lines output) kernel state lost"}
                 for i in range(15)]
     payloads += [{"status": "pending_approval"}, {"status": "blocked", "error": "BLOCKED: NOT consented"}]
     payloads.extend({"status": "success", "kernel": {key: True}} for key in ("state_reset", "ended", "state_lost"))
@@ -101,6 +101,15 @@ def test_fallback_reserves_distinct_cell_outcomes_under_pressure(noise, tmp_path
         result = {"role": "tool", "tool_call_id": str(i), "content": content}
         raw.extend([call, result])
         pruned.extend([call, dict(result, content=_summarize_tool_result("execute_code", "{}", content))])
+    for rows in (raw, pruned):
+        rows.extend([
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "shell", "type": "function",
+             "function": {"name": "terminal", "arguments": json.dumps({"command": "echo one\necho two"})}}]},
+            {"role": "tool", "tool_call_id": "shell", "content": json.dumps(
+                {"status": "blocked", "error": "BLOCKED: NOT consented"})},
+        ])
+    ordinary = [{"role": "assistant", "content": f"ordinary {i}"} for i in range(12)]
+    assert any("do not retry" in a for a in cc._fallback_anchors(ordinary + raw[-2:])["completed"])
     lean, _ = demote_stale_tail_tools(raw, 0, "test")
     for rows in (raw, lean, pruned):
         actions = cc._fallback_anchors(rows)["completed"]

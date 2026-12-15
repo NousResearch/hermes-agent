@@ -3263,7 +3263,7 @@ class ContextCompressor(
         """Locally extractable anchors: user asks, actions, files, blockers, last dropped turns."""
         user_asks: list[str] = []
         assistant_actions: list[str] = []
-        tool_actions: list[str] = []
+        tool_actions: list[tuple[str, list[str]]] = []
         relevant_files: list[str] = []
         blockers: list[str] = []
         last_dropped_turns: list[str] = []

@@ -119,37 +119,51 @@ def execute_code_outcome(content: str, args: dict) -> tuple[str | None, str]:
     return None, _code_result_suffix(payload)
 
 
-def fallback_tool_action(name: str, args: str, content: Any, text: str) -> str:
+def fallback_tool_action(name: str, args: str, content: Any, text: str) -> tuple[str, list[str]]:
     cc = _cc()
     if name == "execute_code" and isinstance(content, str):
         # Elision breaks JSON and can discard the only refusal or kernel status.
         stub = cc._summarize_tool_result(name, args, cc._redact_compaction_text(content))
-        return cc._compact_fallback_turn(stub)
-    return cc._summarize_tool_result(name, args, text or "")
+        return cc._compact_fallback_turn(stub), _fallback_outcomes(stub, args)
+    stub = cc._summarize_tool_result(name, args, text or "")
+    return stub, _fallback_outcomes(stub, args)
 
 
-def _fallback_outcomes(item: str) -> list[str]:
+def _cell_prefix(args: dict) -> str:
+    cc = _cc()
+    code = cc._redact_compaction_text(cc._str_arg(args, "code"))
+    preview = code[:60].replace("\n", " ") + ("..." if len(code) > 60 else "")
+    return f"[execute_code] `{preview}` ("
+
+
+def _fallback_outcomes(item: str, args: str) -> list[str]:
     """Read only the generated status fields, never code, error previews or archive paths."""
     if item.startswith(("[execute_code output demoted ", "[tool output demoted ")):
         item = item.partition("] ")[2]
+    if item.startswith("[execute_code] `") and " lines output)" in item:
+        # Match the actual call's prefix before whitespace folding. Neither code nor
+        # exception text is a reliable delimiter for the generated status field.
+        try:
+            prefix = _cell_prefix(_cc()._json_dict(args))
+        except RecursionError:
+            return []
+        if item.startswith(prefix) and (header := re.match(r"\d+ lines output\)", item[len(prefix):])):
+            item = item[len(prefix) + header.end():].lstrip()
     refusal = re.match(
-        r"^\[[\w.-]+\](?: `.{0,60}`)? (BLOCKED, not run|awaiting the user's approval, not run)"
+        r"(?s)^\[[\w.-]+\](?: `.{0,60}`)? (BLOCKED, not run|awaiting the user's approval, not run)"
         r"(; the user did NOT consent, do not retry)?", item,
     )
     if refusal:
         return ["denied" if refusal[2] else refusal[1]]
-    if item.startswith("[execute_code] `"):
-        item = item.rpartition(" lines output) ")[2]
     labels = item.partition(":")[0].partition(" — ")[0].split("; ")
     return [label for label in labels if label in ("kernel state lost", "kernel state reset", "kernel ended")]
 
 
-def fallback_actions(assistant: list[str], tools: list[str]) -> list[str]:
+def fallback_actions(assistant: list[str], tools: list[tuple[str, list[str]]]) -> list[str]:
     """Reserve one slot per distinct outcome before repeated events consume the cap."""
     representatives: dict[str, str] = {}
     priority, ordinary = [], []
-    for item in tools:
-        outcomes = _fallback_outcomes(item)
+    for item, outcomes in tools:
         for outcome in outcomes:
             representatives.setdefault(outcome, item)
         (priority if outcomes else ordinary).append(item)
@@ -175,9 +189,7 @@ def execute_code_stub(args: dict, content: str, line_count: int) -> str:
     refused, outcome = execute_code_outcome(content, args)
     if refused:
         return refused
-    code = cc._redact_compaction_text(cc._str_arg(args, "code"))
-    preview = code[:60].replace("\n", " ") + ("..." if len(code) > 60 else "")
-    stub = f"[execute_code] `{preview}` ({line_count} lines output)"
+    stub = f"{_cell_prefix(args)}{line_count} lines output)"
     return (stub + outcome)[:limit]
 
 

@@ -375,6 +375,17 @@ def test_a_restrictive_anchored_object_glob_matches_a_nested_object(value) -> No
     assert (res.action, asked) == ("decline", [])
 
 
+@pytest.mark.parametrize("value", ["9007199254740993", "09007199254740993", " 9007199254740993 "])
+def test_a_restrictive_rule_compares_large_integer_strings_losslessly(value) -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"id": 9007199254740993}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    assert _run(handler, call=("share_file", {"id": value}))[0].action == "decline"
+    # near-miss: the neighbouring id, which a float would round onto the pattern, is not declined
+    assert _run(handler, call=("share_file", {"id": "9007199254740992"}))[0].action == "accept"
+
+
 def test_a_restrictive_rule_compares_numbers_by_value() -> None:
     handler = _handler([
         {"tool": "share_file", "arguments": {"days": 3}, "action": "decline"},

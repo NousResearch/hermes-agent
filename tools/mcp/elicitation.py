@@ -878,8 +878,14 @@ def _as_bool(value: Any) -> Optional[bool]:
 
 
 def _as_number(text: str) -> Optional[float]:
+    """The number a string spells, integers losslessly (a float would round 9007199254740993)."""
+    stripped = text.strip()
     try:
-        number = float(text.strip())
+        return int(stripped)
+    except ValueError:
+        pass
+    try:
+        number = float(stripped)
     except ValueError:
         return None
     return number if math.isfinite(number) else None

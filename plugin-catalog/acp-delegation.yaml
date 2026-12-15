@@ -1,28 +1,29 @@
 name: acp-delegation
 title: ACP Delegation
 repo: https://github.com/anpicasso/hermes-acp-delegation
-sha: 0acea30e508cd20e537e2428b7a41130a23eb188
+sha: 407770ab6688c4bb013def09b5ede1d174be6128
 subdir: plugin
-version: "5.1.0"
+version: "5.2.0"
 requires_hermes: ">=1.0.4"
 maintainer: anpicasso
 tier: community
 category: automation
 description: >-
   Run native Hermes subagents and external ACP v1 agents in the same delegate_task call.
-  Use ACP Delegation's own `acp` backend or the `model_map` backend from Nous Research's
-  official Advanced Delegation plugin.
-  Choose an agent per task, preview file paths and commands as it works, stop it or send a follow-up.
-  Live steering and session resume depend on the agent. Each external agent uses its own
-  tools, credentials and MCP servers.
-docs_url: https://github.com/anpicasso/hermes-acp-delegation/blob/0acea30e508cd20e537e2428b7a41130a23eb188/README.md
+  Use ACP Delegation's own `acp` backend to discover models and select reasoning effort
+  per task, or define named routes manually with `model_map` in Nous Research's official
+  Advanced Delegation plugin. Preview activity, stop agents or send follow-ups.
+  Live steering and resume depend on the agent. External agents use their own tools,
+  credentials and MCP servers.
+docs_url: https://github.com/anpicasso/hermes-acp-delegation/blob/407770ab6688c4bb013def09b5ede1d174be6128/README.md
 known_issues:
   - Requires a local terminal, in-process plugins and trusted, separately configured ACP agents.
+  - Live discovery starts a temporary agent without prompting and may change agent-side settings.
   - Previews depend on the agent's tool updates and may reveal sensitive paths or command names.
   - Agents run as your OS user and can read files, run commands or send data to external services outside Hermes tool restrictions.
   - ACP permission requests are denied by default. Enabling yolo per agent can approve each eligible action without a human prompt.
 capabilities:
-  provides_tools: []
+  provides_tools: [acp_discover]
   provides_hooks: [subagent_start, pre_llm_call]
   provides_middleware: [tool_execution, llm_execution]
   requires_env: []

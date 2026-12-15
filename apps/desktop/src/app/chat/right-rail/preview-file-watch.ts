@@ -4,7 +4,13 @@ import { type RefObject, useCallback, useEffect, useMemo, useState } from 'react
 
 import { sessionFileOwnerScope } from '@/api/client'
 import type { Translations } from '@/i18n'
-import { desktopFsCacheKey, isDesktopFsRemoteMode, isReadFileErrorResult, readDesktopFileDataUrl, readDesktopFileText } from '@/lib/desktop-fs'
+import {
+  desktopFsCacheKey,
+  isDesktopFsRemoteMode,
+  isReadFileErrorResult,
+  readDesktopFileDataUrl,
+  readDesktopFileText
+} from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { remoteHtmlPreviewDocument, sanitizeRemoteHtml, validatedRemoteHtmlDataUrl } from '@/lib/local-preview'
 import type { PreviewTarget } from '@/store/preview'
@@ -226,10 +232,23 @@ export function useRemoteHtmlPreviewData(
     return () => {
       active = false
     }
-  }, [isRemoteHtml, key, reloadState.forKey, reloadState.seq, sessionId, target.dataUrl, target.path, target.source, target.url])
+  }, [
+    isRemoteHtml,
+    key,
+    reloadState.forKey,
+    reloadState.seq,
+    sessionId,
+    target.dataUrl,
+    target.path,
+    target.source,
+    target.url
+  ])
 
   const dataUrl = refreshed?.forKey === key ? refreshed.dataUrl : target.dataUrl
-  const document = useMemo(() => (isRemoteHtml && dataUrl ? remoteHtmlPreviewDocument(dataUrl) : null), [dataUrl, isRemoteHtml])
+  const document = useMemo(
+    () => (isRemoteHtml && dataUrl ? remoteHtmlPreviewDocument(dataUrl) : null),
+    [dataUrl, isRemoteHtml]
+  )
 
   return { dataUrl, document: full?.document ?? document, fullRead: Boolean(full), reload }
 }
@@ -340,7 +359,16 @@ export function usePreviewReloads(
         // ahead, so there is nothing stale to reload.
       }
     },
-    [isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, reloadRemoteHtml, setLoadError, targetUrl, webviewRef]
+    [
+      isRemoteHtml,
+      isRemoteHtmlTarget,
+      isWebPreview,
+      navigationRef,
+      reloadRemoteHtml,
+      setLoadError,
+      targetUrl,
+      webviewRef
+    ]
   )
 
   const reloadPreview = useCallback(() => trigger(false), [trigger])

@@ -844,7 +844,8 @@ const pluginRequest: Handler = ({ isActiveSession, request, sessionId }) => {
   // tile must never act on the foreground profile's data.
   const profile = normalizeProfileKey(request.profile)
   const owner = `${request.connectionId ?? ''}|${profile}`
-  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  const restOwner = (scope = $apiRequestScope.get()) =>
+    `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
   const inWindowScope = owner === restOwner()
 
   const windowShowsSession =

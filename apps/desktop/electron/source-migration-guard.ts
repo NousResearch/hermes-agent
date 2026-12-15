@@ -469,10 +469,10 @@ interface MigrationRunContext {
 function hasActionableSourceFindings(report: SourceInspectionReport | null): report is SourceInspectionReport {
   return Boolean(
     report &&
-      (report.found ||
-        report.dangling_shims.length > 0 ||
-        report.services.length > 0 ||
-        report.running_gateway_pids.length > 0)
+    (report.found ||
+      report.dangling_shims.length > 0 ||
+      report.services.length > 0 ||
+      report.running_gateway_pids.length > 0)
   )
 }
 
@@ -707,7 +707,9 @@ async function finalizeMigrationOutcome(
   try {
     await deps.afterMigrate?.()
   } catch (error) {
-    deps.log(`[migration] post-migration CLI provisioning failed: ${error instanceof Error ? error.message : String(error)}`)
+    deps.log(
+      `[migration] post-migration CLI provisioning failed: ${error instanceof Error ? error.message : String(error)}`
+    )
   }
 
   const outcome =
@@ -757,7 +759,10 @@ async function finalizeMigrationOutcome(
 }
 
 /** The checkout this launch's successful migration acted on (never a saved, possibly stale root). */
-function migratedRoot(report: SourceInspectionReport, execResult: SourceMigrationExecutionResult): { sourceRoot?: string } {
+function migratedRoot(
+  report: SourceInspectionReport,
+  execResult: SourceMigrationExecutionResult
+): { sourceRoot?: string } {
   return execResult.status !== 'cleaned_dangling_shims' && report.source_root ? { sourceRoot: report.source_root } : {}
 }
 

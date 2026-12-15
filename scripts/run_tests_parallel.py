@@ -1394,6 +1394,7 @@ def _add_run_shape_arguments(parser: argparse.ArgumentParser) -> None:
             "(scripts/run_tests/split.py) instead of one process. 0 (default) runs every file whole."
         ),
     )
+    _add_resource_guard_argument(parser)
 
 
 def _dispatch_suite_work(
@@ -1449,6 +1450,63 @@ def _apply_slice_if_requested(files: list[Path], slice_index: int | None, slice_
         files = _slice_files(files, slice_index, slice_count, durations, repo_root)
         test_counts = {f: test_counts[f] for f in files if f in test_counts}
     return files, test_counts, sum(test_counts.values())
+
+
+def _add_resource_guard_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--resource-guard",
+        action="store_true",
+        default=os.environ.get("HERMES_TEST_RESOURCE_GUARD", "").lower() in {"1", "true", "yes"},
+        help="Check host load/swap, cap concurrent test runs (max 2), and bound workers (2-3).",
+    )
+
+
+def _dispatch_with_resource_guard(
+    files: list[Path],
+    args: argparse.Namespace,
+    pytest_passthrough: list[str],
+    repo_root: Path,
+    record_result,
+    on_done,
+) -> None:
+    """Run suite dispatch under the optional host resource guard; exits 75 on host block."""
+    guard_enabled = bool(getattr(args, "resource_guard", False)) and not (
+        os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")
+    )
+    if not guard_enabled:
+        _dispatch_suite_work(files, args, pytest_passthrough, repo_root, record_result, on_done)
+        return
+    from hermes_cli.resource_guard import (
+        DEFAULT_GUARD_MAX_WORKERS,
+        DEFAULT_MAX_CONCURRENT_RUNS,
+        DEFAULT_MAX_LOAD_1M,
+        DEFAULT_MAX_SWAP_PCT,
+        acquire_test_run_guard,
+    )
+
+    max_conc = int(os.environ.get("HERMES_TEST_MAX_CONCURRENT") or DEFAULT_MAX_CONCURRENT_RUNS)
+    max_load = float(os.environ.get("HERMES_TEST_MAX_LOAD") or DEFAULT_MAX_LOAD_1M)
+    max_swap = float(os.environ.get("HERMES_TEST_MAX_SWAP_PCT") or DEFAULT_MAX_SWAP_PCT)
+    offload = os.environ.get("HERMES_TEST_OFFLOAD_HOST") or None
+    try:
+        with acquire_test_run_guard(
+            max_concurrent=max_conc,
+            max_load=max_load,
+            max_swap_pct=max_swap,
+            requested_workers=args.jobs,
+            max_workers=DEFAULT_GUARD_MAX_WORKERS,
+            offload_host=offload,
+        ) as guard_result:
+            if args.jobs > guard_result.recommended_workers:
+                print(
+                    f"▶ resource guard capped workers: {args.jobs} -> {guard_result.recommended_workers}",
+                    flush=True,
+                )
+                args.jobs = guard_result.recommended_workers
+            _dispatch_suite_work(files, args, pytest_passthrough, repo_root, record_result, on_done)
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(75) from None
 
 
 def main() -> int:
@@ -1563,7 +1621,7 @@ def main() -> int:
     OUR_FLAGS = {
         "-h", "--help", "-j", "--jobs", "--paths", "--include-integration",
         "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--write-slice-weights", "--files",
-        "--files-from", "--fail-on-skip", "--require-paths", "--pooled", "--no-pooled", "--split-over",
+        "--files-from", "--fail-on-skip", "--require-paths", "--resource-guard", "--pooled", "--no-pooled", "--split-over",
         "--batch-size", "--shuffle", "--strict-pooled",
     }
     # pytest short flags that consume the NEXT token as their value.
@@ -1784,7 +1842,7 @@ def main() -> int:
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
     _sweep_killed_run_roots(_runner_scratch_root())
-    _dispatch_suite_work(files, args, pytest_passthrough, repo_root, _record_result, _on_done)
+    _dispatch_with_resource_guard(files, args, pytest_passthrough, repo_root, _record_result, _on_done)
 
     elapsed = time.monotonic() - started
     print()

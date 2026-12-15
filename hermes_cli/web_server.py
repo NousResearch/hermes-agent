@@ -355,7 +355,8 @@ def _require_token(request: Request) -> None:
     if has_plugin_activation_token(request):
         return
     if (getattr(request.state, "native_http_principal", None)
-            or getattr(request.state, "hosted_http_authenticated", None) is True):
+            or getattr(request.state, "hosted_http_authenticated", None) is True
+            or getattr(request.state, "host_identity_authenticated", None) is True):
         return
     if getattr(request.app.state, "auth_required", False):
         ok = getattr(request.state, "session", None) is not None

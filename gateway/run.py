@@ -4214,8 +4214,7 @@ def _start_gateway_housekeeping(
         (1, "Settled result compaction tick", housekeeping_settled_results),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),
         (1, "MCP config reconcile", _mcp_config_reconciler(runner)),
-        # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the
-        # stamp, not the tick count, owns the hourly cadence. Path-based: it needs no profile scope.
+        (1, "Orphan process reaper", lambda: __import__("gateway.orphan_process_reaper", fromlist=["reap_orphaned_processes"]).reap_orphaned_processes(runner)),
         (1, "Scratch prune tick", lambda: housekeeping_scratch_prune(runner)),
         # Last: a real prune can hold this thread; per served profile, as store and marker are (#145267).
         (1, "Checkpoint prune tick", profile_scoped_chore(runner, _housekeeping_checkpoint_prune))]

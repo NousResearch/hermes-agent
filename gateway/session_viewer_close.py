@@ -373,6 +373,17 @@ async def settle_viewer_close(authority, session_id):
     platform = (row.source if row is not None else None) or (live.source.platform.value if live.source else '')
     from gateway.session_vault_prompt import release_unlocks
     release_unlocks(session_id)
+    # Terminate any non-persistent background process groups owned by the closing session off-loop.
+    owner_keys = tuple(dict.fromkeys(k for k in (session_id, target, live.route) if k))
+    if owner_keys:
+        with contextlib.suppress(Exception):
+            from terminal_backends.process_registry import process_registry
+
+            def _kill_session_procs() -> None:
+                for owner_key in owner_keys:
+                    process_registry.kill_all(owner_key, source='agent_close', consume_output=True)
+
+            await asyncio.to_thread(_kill_session_procs)
     await _run_close_lifecycle(authority, live, target, platform, close.reason)
     if not live.subscribers:  # ended: no viewer is left to replay to; a resume refetches history
         live.event_stream.release()

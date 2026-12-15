@@ -881,15 +881,18 @@ async def _start_gateway_listener_and_runner(
 async def _start_gateway_run_runner(runner, _signal_initiated_shutdown: list) -> Optional[bool]:
     """MCP discovery, then ``runner.start()``. Returns the exit verdict when the process must end
     before running mode (start failed, clean exit, aborted startup); None to continue into cron."""
-    from gateway.run import (_discover_gateway_mcp_tools, _resolve_gateway_exit_verdict,
+    from gateway.mcp_background_discovery import (
+        discover_primary_mcp_tools,
+        start_secondary_mcp_discovery_background,
+    )
+    from gateway.run import (_resolve_gateway_exit_verdict,
                              _shutdown_gateway_health_export, _shutdown_mcp_servers_nonblocking)
     # discover_mcp_tools() blocks up to 120s; on the loop thread it would freeze platform heartbeats.
+    # Under multiplex, discover ONLY the launch/default profile before runner.start() so the primary
+    # profile is immediately ready; secondary profiles run in a bounded background task afterwards.
+    secondary_mcp_profiles: list = []
     try:
-        # MCP tool discovery — run in an executor so the asyncio event loop stays responsive even when a
-        # configured MCP server is slow or unreachable.  discover_mcp_tools() uses a blocking 120s wait
-        # internally; calling it from the loop thread would freeze platform heartbeats (Discord shard,
-        # Telegram polling) until it returned. See #16856.
-        await _discover_gateway_mcp_tools(runner.config)
+        secondary_mcp_profiles = await discover_primary_mcp_tools(runner.config)
     except Exception:
         logger.debug("MCP tool discovery failed (non-fatal)", exc_info=True)
 
@@ -901,6 +904,9 @@ async def _start_gateway_run_runner(runner, _signal_initiated_shutdown: list) ->
     if not success:
         _shutdown_gateway_health_export(runner)
         return False
+
+    if secondary_mcp_profiles and runner._running and not runner.should_exit_cleanly:
+        start_secondary_mcp_discovery_background(runner, secondary_mcp_profiles)
 
     if runner.should_exit_cleanly:
         _shutdown_gateway_health_export(runner)

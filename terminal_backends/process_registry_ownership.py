@@ -1,9 +1,13 @@
 """Which local background jobs die with their owner, for ProcessRegistry (process_identity layer 4)."""
 
+import os
 import subprocess
+import sys
 import threading
 from contextlib import suppress
-from typing import Any
+from typing import Any, Optional
+
+from gateway.orphan_process_reaper import detect_worktree_root
 
 from gateway.systemd_scope import _is_supervised_gateway_process, _stop_systemd_unit
 from hermes_cli.process_identity import own_process_groups, release_process_groups, spawn_owned
@@ -82,6 +86,15 @@ class ProcessOwnershipMixin:
             owned_pgid, session._owned_pgid = session._owned_pgid, None
         if owned_pgid is not None:
             release_process_groups([owned_pgid])
+
+    @staticmethod
+    def _record_spawn_lineage(session: Any, pid: Optional[int]) -> None:
+        """Record POSIX process group and enclosing Hermes worktree on *session*."""
+        if not getattr(session, "worktree", ""):
+            session.worktree = detect_worktree_root(str(getattr(session, "cwd", "") or ""))
+        if sys.platform != "win32" and pid:
+            with suppress(OSError):
+                session.pgid = os.getpgid(pid)  # windows-footgun: ok — guarded by win32 check
 
     def _reap_untracked(self, session: Any, proc: subprocess.Popen) -> None:
         """Post-Popen setup failed: kill the orphaned subprocess (and any setsid

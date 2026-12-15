@@ -8,9 +8,10 @@ lazily.
 from __future__ import annotations
 
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import json
 import logging
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from agent.message_metadata import append_message
 from agent.message_sanitization import normalize_provider_tool_call_ids
@@ -45,6 +46,47 @@ class ToolRoundVerdict:
     truncated_tool_call_retries: Any
     current_turn_user_idx: Any
     result: Optional[dict[str, Any]] = None
+    executed_tool_names: list[str] = field(default_factory=list)
+
+
+def _executed_tool_names(tool_calls: Any) -> list[str]:
+    """Extract logical executed tool names from ``assistant_message.tool_calls``.
+
+    Unwraps ``tool_call`` deferred-tool bridge invocations (single ``{"name": ...}`` or
+    batched ``{"calls": [{"name": ...}]}``) so ``tool_routes`` matches deferred built-in
+    and MCP tools (``mcp__<slug>__*``) identically to directly invoked tools.
+    """
+    from tools.tool_search_catalog import TOOL_CALL_NAME
+
+    names: list[str] = []
+    for tc in tool_calls or ():
+        fn = getattr(tc, "function", None)
+        raw_name = str(getattr(fn, "name", "") or "").strip()
+        if not raw_name:
+            continue
+        if raw_name == TOOL_CALL_NAME:
+            raw_args = getattr(fn, "arguments", None)
+            parsed: Any = None
+            if isinstance(raw_args, dict):
+                parsed = raw_args
+            elif isinstance(raw_args, str) and raw_args.strip():
+                with suppress(Exception):
+                    parsed = json.loads(raw_args)
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("name"), str) and parsed["name"].strip():
+                    names.append(parsed["name"].strip())
+                    continue
+                if isinstance(parsed.get("calls"), list):
+                    unwrapped = [
+                        item["name"].strip()
+                        for item in parsed["calls"]
+                        if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
+                    ]
+                    if unwrapped:
+                        names.extend(unwrapped)
+                        continue
+        names.append(raw_name)
+    return names
 
 
 def run_tool_round(
@@ -60,6 +102,8 @@ def run_tool_round(
     process-only state."""
     from agent.conversation_loop import _invalid_tool_name_error_content
 
+    executed_tool_names: list[str] = []
+
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ToolRoundVerdict:
         return ToolRoundVerdict(
             action=action, messages=messages, conversation_history=conversation_history,
@@ -67,6 +111,7 @@ def run_tool_round(
             final_response=final_response, failed=failed, _turn_exit_reason=_turn_exit_reason,
             truncated_tool_call_retries=truncated_tool_call_retries,
             current_turn_user_idx=current_turn_user_idx, result=result,
+            executed_tool_names=list(executed_tool_names),
         )
 
     if not agent.quiet_mode:
@@ -180,6 +225,7 @@ def run_tool_round(
     maybe_prepare(agent, messages, origin="tool-batch")
 
     agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    executed_tool_names = _executed_tool_names(assistant_message.tool_calls)
     from hermes_cli.observability.shared_metrics_harness import finish_tool_round
 
     finish_tool_round(agent)
@@ -217,6 +263,15 @@ def run_tool_round(
     # calling) — cheap RPC-style calls shouldn't eat the budget.
     if {tc.function.name for tc in assistant_message.tool_calls} == {"execute_code"}:
         agent.iteration_budget.refund()
+
+    # If compaction would trigger solely because an active temporary tool route has a
+    # smaller context window than the primary model, fail open back to primary instead
+    # of running destructive mid-turn compaction.
+    from agent.tool_turn_route import maybe_fail_open_for_smaller_window
+    if maybe_fail_open_for_smaller_window(
+        agent, messages=messages, active_system_prompt=active_system_prompt or "",
+    ):
+        active_system_prompt = getattr(agent, "_cached_system_prompt", None) or active_system_prompt
 
     _ptc = compress_after_tool_results(
         agent, messages=messages, system_message=system_message, user_message=user_message,

@@ -580,9 +580,17 @@ def wire_api_observers(agent, owner, want_interim):
 
     status, interim = agent.status_callback, agent.interim_assistant_callback
 
-    def status_callback(kind, message=None):
-        publish('status_callback', kind, message)
+    def status_callback(kind, message=None, *, payload=None):
+        if payload is not None:
+            publish('status_callback', kind, message, payload=payload)
+        else:
+            publish('status_callback', kind, message)
         if status is not None:
+            if payload is not None:
+                from agent.context_compressor_summary import accepts_keyword_argument
+                if accepts_keyword_argument(status, "payload"):
+                    status(kind, message, payload=payload)
+                    return
             status(kind, message)
 
     def interim_assistant_callback(text, *, already_streamed=False):

@@ -845,13 +845,16 @@ class OpenAICompatRoutesMixin:
             # keep them distinct from answer text.
             if text:
                 stream_q.put_threadsafe(("__reasoning__", text))
-        def _on_status(kind, message=None):
+        def _on_status(kind, message=None, *, payload=None):
             # Lifecycle/warning status (provider wait, auto-recovery countdown, fallback switch) as a
             # ``hermes.status`` event, so a client sees why the stream is silent instead of a dead socket.
             from gateway.platforms.api_server import _redact_api_error_text
             text = _redact_api_error_text(message if message is not None else kind or "").strip()
             if text:
-                stream_q.put_threadsafe(("__status__", {"kind": str(kind), "text": text}))
+                event: dict = {"kind": str(kind), "text": text}
+                if isinstance(payload, dict) and payload:
+                    event["payload"] = payload
+                stream_q.put_threadsafe(("__status__", event))
         agent_ref = [None]
         agent_task = asyncio.ensure_future((run_agent or self._run_agent)(
             stream_delta_callback=_on_delta, reasoning_callback=_on_reasoning, status_callback=_on_status,

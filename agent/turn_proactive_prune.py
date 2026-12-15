@@ -70,6 +70,15 @@ def route_change_offload(
     ``compacted`` so the next iteration stands down."""
     from agent.prompt_cache_clock import _display_route
 
+    # Entering or exiting a temporary route that preserves the primary model's prefix cache
+    # must never prune historical tool results (rewriting the prefix invalidates the warm cache).
+    active_temp = getattr(agent, "_active_temp_route", None)
+    if getattr(active_temp, "preserve_primary_cache", False) is True:
+        return RouteOffloadVerdict("fallthrough", messages)
+    if getattr(agent, "_suppress_next_route_change_offload", False) is True:
+        agent._suppress_next_route_change_offload = False
+        return RouteOffloadVerdict("fallthrough", messages)
+
     window = cache_window(agent)
     if window is None or window.reason != "route_changed" or not agent.compression_enabled:
         return RouteOffloadVerdict("fallthrough", messages)

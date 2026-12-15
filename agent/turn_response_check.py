@@ -134,6 +134,13 @@ def check_api_response(
 
     response_invalid, error_details = validate_response_shape(agent, response)
     if response_invalid:
+        if not getattr(agent, "_interrupt_requested", False):
+            from agent.tool_turn_route import on_route_error
+            if on_route_error(agent, RuntimeError("; ".join(error_details) or "invalid response")):
+                from agent.conversation_loop import _arm_fallback_restart
+                active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+                retry_count = compression_attempts = 0
+                return _verdict("break")
         _iv = retry_invalid_response(
             agent, response=response, error_details=error_details, _retry=_retry,
             thinking_spinner=thinking_spinner, messages=messages, api_messages=api_messages,

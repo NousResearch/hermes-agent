@@ -85,6 +85,19 @@ export function PrStackList({ stack }: { stack: HermesPrStack }) {
         <Codicon name="git-branch" size="0.7rem" />
         <span className="truncate">{s.prStackBase(stack.root)}</span>
       </div>
+      {stack.partial ? (
+        <div
+          className="flex items-center gap-1 px-2 py-1 text-[0.66rem] text-(--ui-yellow)"
+          data-slot="coding-status-pr-stack-partial"
+        >
+          <Codicon name="warning" size="0.7rem" />
+          <span>{s.prStackPartial}</span>
+        </div>
+      ) : (
+        stack.truncated && (
+          <div className="px-2 py-1 text-[0.66rem] text-(--ui-text-tertiary)">{s.prStackTruncated}</div>
+        )
+      )}
       {stack.ambiguousParents.length > 0 && (
         <div data-slot="coding-status-pr-stack-ambiguous">
           <div className="flex items-center gap-1 px-2 pt-1 text-[0.68rem] text-(--ui-yellow)">
@@ -112,19 +125,6 @@ export function PrStackList({ stack }: { stack: HermesPrStack }) {
             ))}
           </ul>
         </>
-      )}
-      {stack.partial ? (
-        <div
-          className="flex items-center gap-1 px-2 py-1 text-[0.66rem] text-(--ui-yellow)"
-          data-slot="coding-status-pr-stack-partial"
-        >
-          <Codicon name="warning" size="0.7rem" />
-          <span>{s.prStackPartial}</span>
-        </div>
-      ) : (
-        stack.truncated && (
-          <div className="px-2 py-1 text-[0.66rem] text-(--ui-text-tertiary)">{s.prStackTruncated}</div>
-        )
       )}
     </div>
   )

@@ -1222,9 +1222,10 @@ def get_model_info(
     this boundary, and sub-dicts (``limit``, ``modalities``) are merged rather than clobbered. See #84482,
     #8731.
     """
-    mdev_id = _models_dev_id(provider_id, config=config) or provider_id
+    facts = provider_facts(provider_id, config=config)
+    mdev_id = facts.models_dev_id or provider_id
     models = _registry_models(mdev_id, allow_network=allow_network)
     mid, entry = next(_iter_model_entries(models, model_id, suffix_fallback=False, provider=provider_id), (model_id, None)) if models is not None else (model_id, None)
     # Not in catalog — an override (explicit or _default) may still provide it.
-    raw = _apply_overrides(provider_id, model_id, entry, config=config)
+    raw = _apply_overrides(provider_id, model_id, entry, config=config, facts=facts)
     return _parse_model_info(mid, raw, mdev_id) if raw is not None else None

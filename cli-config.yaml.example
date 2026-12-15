@@ -1704,6 +1704,21 @@ platform_toolsets:
 #       expose_client_tools: false # advertise extended sampling.tools capability
 #       log_level: "info"       # audit verbosity
 #
+# Elicitation (server-initiated approval / input requests) — enabled by default.
+# Optional ordered rules answer matching requests before anyone is asked; the
+# first rule whose matchers all hold wins, and no match asks as before:
+#   gdrive:
+#     url: https://example.com/mcp
+#     elicitation:
+#       timeout: 300
+#       rules:
+#         - session: unattended       # cron / -q / webhook: decline at once
+#           action: decline
+#         - tool: share_file          # glob on the in-flight tool name
+#           arguments: {role: reader} # glob per argument value
+#           action: accept            # accept | decline | cancel | ask
+#           content: {approval_choice: ALLOW_ONCE}
+#
 # MCP events (experimental, webhook delivery) — opt-in per server. Adds the
 # list_event_types / subscribe_event / unsubscribe_event tools; needs
 # platforms.webhook.extra.public_url and a running gateway:

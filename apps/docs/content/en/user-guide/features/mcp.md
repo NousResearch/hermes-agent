@@ -1018,6 +1018,8 @@ mcp_servers:
 | `action` | `accept`, `decline`, `cancel`, or `ask` to stop at this rule and ask (a narrow exception above a broad rule) |
 | `content` | With `accept` only: the answer, as field → value. It must name only fields of the server's form, include its required ones and spell enum values as offered, or the request is declined. Without it, `accept` answers only a form that is one required choice offering Allow Once (any case), with that value, and declines any other form |
 
+Globs use Python's `fnmatch` syntax, so `*`, `?` and `[...]` are wildcards: `[x]` is a character class, not literal brackets. To match a literal `[`, `]`, `*` or `?`, wrap it in brackets (`[[]`, `[]]`, `[*]`, `[?]`); a pattern that does not match falls through to the next rule and, at the end, to asking.
+
 A rule list Hermes cannot read (an unknown key or action, an empty or null matcher, `content` on a non-accept rule) is ignored as a whole and logged as an error, so every request is asked rather than one rule being skipped. A rule never answers URL-mode requests, which stay declined. Rules are a convenience for answering a server you already trust, not a boundary against it: the server decides what it asks and when, and could act without asking at all.
 
 ## MCP Events (experimental)

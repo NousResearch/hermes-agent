@@ -80,6 +80,86 @@ class VideoGenProvider(CatalogProviderBase):
         end frame or camera move it was given returns an error rather than dropping it."""
 
 
+# ─── Source media (clip edit / talking avatar): one validator for the tool and every provider ───
+MEDIA_INPUTS = (("video_url", "video_input", "video"), ("audio_url", "audio_input", "audio"))
+# Optional args checked against a spec's ``params``; nothing outside them may ride with a media input.
+MEDIA_TUNABLES = ("duration", "aspect_ratio", "resolution", "negative_prompt", "audio", "seed", "upscale")
+# Inputs of the text/image path that a clip edit or avatar never takes (every reference kind included).
+MEDIA_EXCLUSIVE = ("reference_image_urls", "reference_video_urls", "reference_audio_urls", "end_image_url", "camera_motion")
+SEED_RANGE = (0, 2**32 - 1)
+
+
+def _given(value: Any) -> bool:
+    """Passed at all: None is absent, so a blank string or empty list still counts and gets judged."""
+    return value is not None
+
+
+def _nonblank(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    return isinstance(value, (list, tuple)) and any(isinstance(v, str) and v.strip() for v in value)
+
+
+def _bounded_int(name: str, value: Any, lo: Optional[int], hi: Optional[int]) -> tuple[Optional[int], Optional[str]]:
+    if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).strip().lstrip("-").isdigit():
+        return None, f"{name} must be a whole number"
+    number = int(str(value).strip())
+    if (lo is not None and number < lo) or (hi is not None and number > hi):
+        return None, f"{name} must be between {lo} and {hi}, not {number}"
+    return number, None
+
+
+def check_media_request(caps: dict[str, Any], args: dict[str, Any]) -> tuple[dict[str, Any], Optional[str]]:
+    """Validate a call's ``video_url`` / ``audio_url`` / ``source_request_id`` and every other input against the
+    model's ``video_input`` / ``audio_input`` spec (the ``capabilities()`` view), before anything is read or uploaded.
+
+    ``args`` holds the raw values as passed (None = not passed). Returns ``(normalized, error)``: ``normalized``
+    is empty for a call with no source media, else the media URL, ``source_request_id`` and the checked
+    ``resolution`` / ``duration`` / ``seed``. Shared by ``video_generate`` and providers so both refuse alike.
+    """
+    present = [(arg, cap, kind) for arg, cap, kind in MEDIA_INPUTS if _given(args.get(arg))]
+    for arg, _cap, kind in present:
+        if not (isinstance(args[arg], str) and args[arg].strip()):
+            return {}, f"{arg} must be a non-empty string: an HTTPS URL or a local {kind} file path"
+    source_request_id = args.get("source_request_id")
+    if _given(source_request_id) and not (isinstance(source_request_id, str) and source_request_id.strip()):
+        return {}, "source_request_id must be the non-empty `request_id` of an earlier result"
+    if not present:
+        return {}, ("source_request_id only applies together with video_url" if _given(source_request_id) else None)
+    if len(present) > 1:
+        return {}, "pass either video_url (edit a clip) or audio_url (talking avatar), not both"
+    arg, cap, kind = present[0]
+    spec = caps.get(cap)
+    if not isinstance(spec, dict):
+        return {}, f"the configured video model cannot take {arg}; the user can pick one that does via `hermes tools` → Video Generation"
+    if _given(source_request_id) and kind != "video":
+        return {}, "source_request_id only applies together with video_url"
+    mixed = [key for key in MEDIA_EXCLUSIVE if _nonblank(args.get(key))] + (
+        ["image_url"] if kind == "video" and _nonblank(args.get("image_url")) else [])
+    if mixed:
+        return {}, f"{', '.join(mixed)} cannot be combined with {arg}"
+    if spec.get("requires_image") and not _nonblank(args.get("image_url")):
+        return {}, f"image_url (the face to animate) is required with {arg}"
+    allowed = set(spec.get("params") or ())
+    refused = [k for k in MEDIA_TUNABLES if k not in allowed and _given(args.get(k)) and args.get(k) != ""
+               and not (k in ("audio", "upscale") and args.get(k) is False)]  # an explicit "off" asks for nothing
+    if refused:
+        return {}, f"{', '.join(refused)} not supported with {arg} on this model (supported: {', '.join(sorted(allowed)) or 'prompt only'})"
+    out: dict[str, Any] = {arg: args[arg].strip(), **({"source_request_id": source_request_id.strip()} if source_request_id else {})}
+    resolution = args.get("resolution")
+    if _given(resolution):
+        choices = list(spec.get("resolutions") or ())
+        if not (isinstance(resolution, str) and resolution.strip() in choices):
+            return {}, f"resolution must be one of {', '.join(choices)} with {arg}, not {resolution!r}"
+        out["resolution"] = resolution.strip()
+    for name, lo, hi in (("duration", spec.get("min_duration"), spec.get("max_duration")), ("seed", *SEED_RANGE)):
+        if _given(args.get(name)) and name in allowed:
+            out[name], error = _bounded_int(name, args[name], lo, hi)
+            if error:
+                return {}, f"{error} with {arg}"
+    return out, None
+
+
 _GENERATED_VIDEO_KIND = f"{provider_media.GENERATED_SUBDIR}/videos"
 
 

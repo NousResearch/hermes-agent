@@ -999,7 +999,7 @@ def test_direct_job_inlines_a_local_start_frame(monkeypatch, tmp_path):
 
 
 class TestMediaInputs:
-    """Source-video edit (grok edit-video) and speech-driven avatar (infinitalk): strict payloads per route."""
+    """Source-video edit (grok edit-video) and speech-driven avatar (infinitalk): validated first, strict payloads per route."""
 
     @pytest.fixture
     def submitted(self, monkeypatch):
@@ -1009,13 +1009,16 @@ class TestMediaInputs:
 
         calls: list = []
         uploads: list = []
+
+        def batch(items, *, managed, task_id=None):
+            uploads.extend((v, k, managed) for v, k in items if not v.startswith("https://"))
+            return [v if v.startswith("https://") else f"https://v3.fal.media/up/{k}" for v, k in items]
         monkeypatch.setattr(fal_plugin, "_fal_video_available", lambda: True)
         monkeypatch.setattr(fal_plugin, "_load_fal_client", lambda: object())
         monkeypatch.setattr(fal_plugin, "_submit_fal_video_request",
                             lambda ep, args: calls.append((ep, args)) or types.SimpleNamespace(request_id="req-1"))
         monkeypatch.setattr("tools.fal_common.wait_fal_queue_result", lambda h: {"video": {"url": "https://v3.fal.media/o.mp4"}})
-        monkeypatch.setattr(fal_plugin.media_ops, "prepare_media_input", lambda value, *, kind, managed, task_id=None: (
-            uploads.append((value, kind, managed)) or f"https://v3.fal.media/up/{kind}"))
+        monkeypatch.setattr(fal_plugin.media_ops, "prepare_media_batch", batch)
         return fal_plugin, calls, uploads
 
     @pytest.mark.parametrize("managed", [False, True])
@@ -1023,33 +1026,69 @@ class TestMediaInputs:
         fal_plugin, calls, uploads = submitted
         monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: object() if managed else None)
         result = fal_plugin.FALVideoGenProvider().generate(
-            "make it snow", model="grok-imagine-1.5", video_url="https://v3.fal.media/prev.mp4",
-            source_request_id="prev-req", duration=9, aspect_ratio="9:16", seed=4)
+            "make it snow", model="grok-imagine-1.5", video_url="https://v3.fal.media/prev.mp4", source_request_id="prev-req",
+            resolution="auto")
         assert result["success"] is True and result["request_id"] == "req-1" and result["operation"] == "edit"
-        expected = {"prompt": "make it snow", "video_url": "https://v3.fal.media/prev.mp4"}
+        assert result["duration"] == 0 and "duration_seconds" not in result  # follows the source; FAL reports no length
+        expected = {"prompt": "make it snow", "video_url": "https://v3.fal.media/prev.mp4", "resolution": "auto"}
         if managed:  # the gateway's ownership check; FAL itself has no such field
             expected["source_request_id"] = "prev-req"
         assert calls == [("xai/grok-imagine-video/edit-video", expected)]
-        assert uploads == []
-        # A local clip goes through the guarded upload helper on either route.
         fal_plugin.FALVideoGenProvider().generate("x", model="grok-imagine-1.5", video_url="/home/u/clip.mp4")
         assert uploads == [("/home/u/clip.mp4", "video", managed)]
         assert calls[-1][1]["video_url"] == "https://v3.fal.media/up/video"
 
-    def test_infinitalk_payload_and_families_without_the_input_refuse_it(self, submitted, monkeypatch):
+    def test_infinitalk_payload_uploads_face_and_speech_together(self, submitted, monkeypatch):
         fal_plugin, calls, uploads = submitted
         monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: object())
         result = fal_plugin.FALVideoGenProvider().generate(
             "talks", model="infinitalk", image_url="data:image/png;base64,AA", audio_url="/home/u/voice.mp3", duration=3, seed=7)
-        assert result["success"] is True and result["duration"] == 3
+        assert result["success"] is True and result["duration"] == 3 and result["duration_seconds"] == 2.92
         # Managed: every media input is an owned upload; 3 s snaps to the 4k+1 frame grid; no resolution = FAL's 480p.
         assert calls == [("fal-ai/infinitalk", {"prompt": "talks", "image_url": "https://v3.fal.media/up/image",
                                                 "audio_url": "https://v3.fal.media/up/audio", "num_frames": 73, "seed": 7})]
         assert [k for _v, k, _m in uploads] == ["image", "audio"]
-        calls.clear()
-        for model, kwargs in (("minimax-h3-max", {"video_url": "https://e.com/c.mp4"}),
-                              ("pixverse-v6", {"audio_url": "https://e.com/a.mp3", "image_url": "https://e.com/i.png"}),
-                              ("infinitalk", {"image_url": "https://e.com/i.png"})):
-            out = fal_plugin.FALVideoGenProvider().generate("x", model=model, **kwargs)
-            assert out["success"] is False, model
-        assert calls == []  # never silently downgraded to text-to-video
+
+    @pytest.mark.parametrize(("model", "kwargs"), [
+        ("grok-imagine-1.5", {"video_url": ""}), ("grok-imagine-1.5", {"video_url": "   "}), ("grok-imagine-1.5", {"video_url": 5}),
+        ("grok-imagine-1.5", {"video_url": "https://e/c.mp4", "duration": 5}),
+        ("grok-imagine-1.5", {"video_url": "https://e/c.mp4", "seed": 1}),
+        ("grok-imagine-1.5", {"video_url": "https://e/c.mp4", "upscale": True}),
+        ("grok-imagine-1.5", {"video_url": "https://e/c.mp4", "aspect_ratio": "9:16"}),
+        ("grok-imagine-1.5", {"video_url": "https://e/c.mp4", "resolution": "1080p"}),
+        ("grok-imagine-1.5", {"video_url": "https://e/c.mp4", "end_image_url": "https://e/e.png"}),
+        ("grok-imagine-1.5", {"video_url": "https://e/c.mp4", "camera_motion": "dolly_in"}),
+        ("grok-imagine-1.5", {"video_url": "https://e/c.mp4", "reference_image_urls": ["https://e/r.png"]}),
+        ("grok-imagine-1.5", {"video_url": "https://e/c.mp4", "reference_video_urls": ["https://e/r.mp4"]}),
+        ("grok-imagine-1.5", {"video_url": "https://e/c.mp4", "reference_audio_urls": ["https://e/r.mp3"]}),
+        ("grok-imagine-1.5", {"source_request_id": "r1"}),
+        ("infinitalk", {"audio_url": "/v.mp3", "image_url": "/f.png", "duration": 99}),
+        ("infinitalk", {"audio_url": "/v.mp3", "image_url": "/f.png", "seed": -1}),
+        ("infinitalk", {"audio_url": "/v.mp3", "image_url": "/f.png", "resolution": "  "}),
+        ("infinitalk", {"audio_url": "/v.mp3", "image_url": "/f.png", "duration": "abc"}),
+        ("infinitalk", {"audio_url": "/v.mp3"}),
+        ("infinitalk", {"image_url": "https://e/f.png"}),
+        ("minimax-h3-max", {"video_url": "https://e/c.mp4"}),  # the issue repro: never downgraded to text-to-video
+        ("pixverse-v6", {"audio_url": "https://e/a.mp3", "image_url": "https://e/i.png"}),
+    ])
+    def test_invalid_media_calls_are_refused_before_any_upload_or_submit(self, submitted, monkeypatch, model, kwargs):
+        fal_plugin, calls, uploads = submitted
+        monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: object())
+        result = fal_plugin.FALVideoGenProvider().generate("x", model=model, **kwargs)
+        assert result["success"] is False, result
+        assert calls == [] and uploads == []
+
+    def test_upscaled_result_names_the_upscale_job(self, monkeypatch):
+        """request_id must name the job that produced `video`: after SeedVR, the SeedVR job."""
+        import types
+
+        from plugins.video_gen import fal as fal_plugin
+        handles = iter([types.SimpleNamespace(request_id="gen-1"), types.SimpleNamespace(request_id="seedvr-2")])
+        results = iter([{"video": {"url": "https://fake/native.mp4"}}, {"video": {"url": "https://fake/up.mp4"}}])
+        monkeypatch.setattr(fal_plugin, "_fal_video_available", lambda: True)
+        monkeypatch.setattr(fal_plugin, "_load_fal_client", lambda: object())
+        monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: object())
+        monkeypatch.setattr(fal_plugin, "_submit_fal_video_request", lambda ep, args: next(handles))
+        monkeypatch.setattr("tools.fal_common.wait_fal_queue_result", lambda h: next(results))
+        result = fal_plugin.FALVideoGenProvider().generate("a dog", model="pixverse-v6", upscale=True)
+        assert result["upscaled"] is True and result["video"] == "https://fake/up.mp4" and result["request_id"] == "seedvr-2"

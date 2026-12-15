@@ -7,7 +7,7 @@ the same spec through ``capabilities()`` to advertise and refuse params, and thi
 the strict payload the endpoint (and the Nous gateway's per-endpoint schema) accepts.
 
 Media URLs on the managed route must be the caller's own: a local file or ``data:`` URL is
-uploaded first (``tools.fal_media_inputs.prepare_media_input``), and a clip from an earlier
+uploaded first (``tools.fal_media_inputs.prepare_media_batch``, all of a job's media validated before any upload), and a clip from an earlier
 managed generation is named by its ``source_request_id``. The gateway refuses anything else
 before billing (``FAL_VIDEO_SOURCE_NOT_OWNED``). The direct route takes any fetchable URL.
 """
@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Optional
 
-from tools.fal_media_inputs import prepare_media_input
+from tools.fal_media_inputs import prepare_media_batch
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 # 8 s; output follows the source's length. Schema: prompt + video_url required, resolution enum.
 GROK_EDIT: dict[str, Any] = {
     "kind": "video", "operation": "edit", "endpoint": "xai/grok-imagine-video/edit-video",
-    "params": ("resolution",), "resolutions": ("auto", "480p", "720p"), "max_source_seconds": 8,
+    "params": ("resolution",), "resolutions": ("auto", "480p", "720p"), "default_resolution": "auto", "max_source_seconds": 8,
     "note": ("edit a clip: pass `video_url` (the first 8 s are used, resized to 480p) and describe the edit in `prompt`; "
              "the output keeps the source's length and framing"),
 }
@@ -34,19 +34,17 @@ GROK_EDIT: dict[str, Any] = {
 # (41-721 at 25 fps, snapped to 4k+1), never the audio; billed per output second, 2x at 720p.
 INFINITALK_FPS = 25
 INFINITALK_FRAMES = (41, 721)
+INFINITALK_DEFAULT_FRAMES = 145  # FAL's schema default when num_frames is omitted (5.8 s)
 INFINITALK: dict[str, Any] = {
     "kind": "audio", "operation": "avatar", "endpoint": "fal-ai/infinitalk", "requires_image": True,
-    "params": ("resolution", "duration", "seed"), "resolutions": ("480p", "720p"), "durations": (2, 28),
+    "params": ("resolution", "duration", "seed"), "resolutions": ("480p", "720p"), "default_resolution": "480p", "durations": (2, 28),
     "note": ("talking avatar: pass `image_url` (the face) and `audio_url` (the speech, max 600 s); `duration` "
              "sets the clip length (2-28 s, default ~6 s) and audio past it is cut"),
 }
 
-_PUBLIC_PREFIXES = ("http://", "https://")
-
-
 def spec_summary(spec: dict[str, Any]) -> dict[str, Any]:
     """The capabilities() view of a spec: what the tool layer advertises and validates."""
-    out = {k: spec[k] for k in ("operation", "params", "resolutions", "note") if k in spec}
+    out = {k: spec[k] for k in ("operation", "params", "resolutions", "default_resolution", "note") if k in spec}
     out["params"] = list(out.get("params") or ())
     out["resolutions"] = list(out.get("resolutions") or ())
     if spec.get("durations"):
@@ -57,7 +55,8 @@ def spec_summary(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def frames_for_duration(duration: Optional[int]) -> Optional[int]:
-    """Seconds -> infinitalk ``num_frames`` on FAL's 4k+1 grid, clamped to 41..721; None keeps FAL's default."""
+    """Seconds (already validated against the spec's 2-28) -> infinitalk ``num_frames`` on FAL's 4k+1 grid
+    within 41..721; None keeps FAL's default."""
     if duration is None:
         return None
     lo, hi = INFINITALK_FRAMES
@@ -65,49 +64,41 @@ def frames_for_duration(duration: Optional[int]) -> Optional[int]:
     return max(lo, min(hi, frames))
 
 
-def _owned_media(value: str, *, kind: str, managed: bool, task_id: Optional[str]) -> str:
-    """A URL the endpoint may fetch. Public URLs pass through (the gateway checks ownership); local paths
-    (read in the agent's sandbox when there is one) and ``data:`` URLs go through the guarded upload helper:
-    the managed route always needs an owned upload, the direct route uploads video/audio to fal storage."""
-    return value if value.startswith(_PUBLIC_PREFIXES) else prepare_media_input(value, kind=kind, managed=managed, task_id=task_id)
-
-
-def build_media_payload(spec: dict[str, Any], *, prompt: str, video_url: Optional[str], audio_url: Optional[str],
-                        image_url: Optional[str], source_request_id: Optional[str], resolution: Optional[str],
-                        duration: Optional[int], seed: Optional[int], managed: bool,
-                        task_id: Optional[str] = None) -> dict[str, Any]:
-    """Strict endpoint payload: only keys the spec declares (the gateway rejects any other key).
-    Raises ValueError on a bad value; media are uploaded here, so call it right before submit."""
+def build_media_payload(spec: dict[str, Any], checked: dict[str, Any], *, prompt: str, image_url: Optional[str],
+                        managed: bool, task_id: Optional[str] = None) -> dict[str, Any]:
+    """Strict endpoint payload from inputs ``agent.video_gen_provider.check_media_request`` already
+    validated: only keys the spec declares (the gateway rejects any other key). Every local/``data:``
+    medium of the job (an avatar's face AND speech) is read and validated before any is uploaded;
+    public URLs pass through and the gateway checks their ownership. Raises ValueError."""
     params = set(spec["params"])
-    if resolution is not None and (resolution not in spec["resolutions"] or "resolution" not in params):
-        raise ValueError(f"resolution must be one of {', '.join(spec['resolutions'])} for {spec['endpoint']}")
+    media = [(checked["video_url"], "video")] if spec["kind"] == "video" else [(image_url or "", "image"), (checked["audio_url"], "audio")]
+    urls = prepare_media_batch(media, managed=managed, task_id=task_id)
     payload: dict[str, Any] = {"prompt": prompt}
     if spec["kind"] == "video":
-        payload["video_url"] = _owned_media(video_url or "", kind="video", managed=managed, task_id=task_id)
+        payload["video_url"] = urls[0]
         # Provenance for the managed gateway's ownership check; FAL itself has no such field.
-        if managed and source_request_id:
-            payload["source_request_id"] = source_request_id
+        if managed and checked.get("source_request_id"):
+            payload["source_request_id"] = checked["source_request_id"]
     else:
-        payload["image_url"] = _owned_media(image_url or "", kind="image", managed=managed, task_id=task_id)
-        payload["audio_url"] = _owned_media(audio_url or "", kind="audio", managed=managed, task_id=task_id)
-        if "duration" in params and (frames := frames_for_duration(duration)) is not None:
+        payload["image_url"], payload["audio_url"] = urls
+        if "duration" in params and (frames := frames_for_duration(checked.get("duration"))) is not None:
             payload["num_frames"] = frames
-        if "seed" in params and seed is not None:
-            payload["seed"] = int(seed)
-    if resolution is not None:
-        payload["resolution"] = resolution
+        if "seed" in params and checked.get("seed") is not None:
+            payload["seed"] = checked["seed"]
+    if checked.get("resolution") is not None:
+        payload["resolution"] = checked["resolution"]
     return payload
 
 
-def missing_media_error(spec: dict[str, Any], *, video_url: Optional[str], audio_url: Optional[str],
-                        image_url: Optional[str]) -> Optional[str]:
-    """Why the inputs can't run this spec, or None."""
-    if spec["kind"] == "video":
-        return None if video_url else "video_url is required to edit a clip"
-    if not audio_url:
-        return "audio_url (the speech) is required for a talking avatar"
-    if spec.get("requires_image") and not image_url:
-        return "image_url (the face to animate) is required with audio_url"
+def output_seconds(spec: dict[str, Any], payload: dict[str, Any], video: Any) -> Optional[float]:
+    """Length of the produced clip when it is known without probing the file: FAL's own
+    ``video.duration`` if reported, else an avatar's frame count / 25 fps (the default 145 frames
+    when omitted). None for an edit, whose length follows the source clip (at most 8 s)."""
+    reported = video.get("duration") if isinstance(video, dict) else None
+    if isinstance(reported, (int, float)) and not isinstance(reported, bool) and reported > 0:
+        return float(reported)
+    if spec["kind"] == "audio":
+        return round(payload.get("num_frames", INFINITALK_DEFAULT_FRAMES) / INFINITALK_FPS, 2)
     return None
 
 

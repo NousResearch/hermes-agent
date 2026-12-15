@@ -66,8 +66,9 @@ class Report:
         return sum(1 for b in self.blocks for r in _block_runs(b) if r.cite is not None)
 
     def images(self) -> list:
-        """Image targets in reading order, repeats included."""
-        return [r.image for b in self.blocks for r in _block_runs(b) if r.image]
+        """Image targets in reading order, repeats included (supporting quotes too)."""
+        quoted = [r for src in self.sources.values() for q in src.get("quotes", []) for r in parse_inline(q)]
+        return [r.image for r in (*(r for b in self.blocks for r in _block_runs(b)), *quoted) if r.image]
 
     def link_urls(self) -> list:
         urls = []

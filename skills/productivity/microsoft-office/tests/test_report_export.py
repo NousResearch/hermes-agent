@@ -144,3 +144,24 @@ def test_report_images_are_embedded_or_refused_before_writing(tmp_path):
                           capture_output=True, text=True, encoding="utf-8", check=False)
     planned = json.loads(plan.stdout)
     assert planned["ok"] is False and planned["writes"] == []
+
+
+def test_image_sources_must_be_plain_image_files_and_quote_images_count(tmp_path):
+    from report_export import read_docx_links
+    _png(tmp_path / "charts" / "uptime.png")
+    (tmp_path / "notes.txt").write_text("synthetic text, not a picture\n", encoding="utf-8")
+    (tmp_path / "charts" / "renamed.png").write_text("synthetic text, not a picture\n", encoding="utf-8")
+    (tmp_path / "charts" / "linked.png").symlink_to(tmp_path / "notes.txt")
+    base = REPORT.replace("## Sources", "![chart](charts/uptime.png)\n\n## Sources")
+    for bad, why in (("charts/renamed.png", "is not a PNG image"), ("charts/linked.png", "is a link")):
+        for formats in ("md", "md,docx"):
+            code, result = run(tmp_path, base.replace("charts/uptime.png", bad), "--formats", formats)
+            assert code == 2 and why in result["error"], result
+            assert not (tmp_path / "out").exists()  # nothing written, Markdown-only included
+    quoted = base.replace('[2] https://example.net/fcr-study — FCR study',
+                          '[2] https://example.net/fcr-study — FCR study\n    > "Weekly trend: ![w](charts/renamed.png)"')
+    code, result = run(tmp_path, quoted, "--formats", "md,docx")
+    assert code == 2 and "is not a PNG image" in result["error"], result  # a quote's image is checked too
+    code, result = run(tmp_path, quoted.replace("charts/renamed.png", "charts/uptime.png"), "--formats", "md,docx")
+    assert code == 0 and result["ok"], result  # good charts still export, the quote's one included
+    assert read_docx_links(result["outputs"]["docx"]["path"])["images"] == 2

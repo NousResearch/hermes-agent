@@ -34,7 +34,11 @@ from hermes_cli.web_routers.files import (
     _FS_TEXT_WRITE_MAX_BYTES,
     _fs_download_path,
     _fs_owned_session,
+    _fs_profile_home,
+    _fs_regular_file,
     _guard_host_write,
+    _hosted_fs_read_guard,
+    _is_host_file,
     _remote_fs_backend,
 )
 
@@ -151,6 +155,15 @@ async def export_report(payload: ReportExportBody, profile: Optional[str] = None
             plan = await asyncio.to_thread(_run_helper, python, [*args, "--plan"])
             if not plan.get("ok"):  # dangling citation, unexportable image: refused before any write
                 raise HTTPException(status_code=422, detail=plan.get("error") or "report cannot be exported")
+            # Every image the helper will read passes the same checks as a file preview read (regular
+            # file, not a credential store or .env, inside the hosted files root), so an export can never
+            # copy a protected file under an image's name, even in Markdown-only mode.
+            profile_home = _fs_profile_home(profile)
+            for name in plan.get("reads") or []:
+                image = source.parent / name
+                if not await asyncio.to_thread(_is_host_file, str(image), profile):
+                    await asyncio.to_thread(_hosted_fs_read_guard, image)
+                await asyncio.to_thread(_fs_regular_file, image, profile_home)
             # Every file the helper will write (manifest, PDF's Word input, copied images too) passes the
             # same checks as a spot-editor save before the helper starts.
             for name in plan.get("writes") or []:

@@ -38,6 +38,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,9 @@ from report_md import missing_sources, parse_inline, parse_report
 FORMATS = ("md", "docx", "pdf")
 #: Images Word embeds as they are; anything else is refused before writing.
 IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
+#: The first bytes each image type must start with: a renamed text file is not a picture.
+_IMAGE_MAGIC = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",),
+                ".gif": (b"GIF87a", b"GIF89a"), ".bmp": (b"BM",)}
 _MAX_IMAGE_WIDTH_EMU = 5486400  # 6 in: the body width of a default Word page
 
 
@@ -173,7 +177,7 @@ def write_docx(report, path, base_dir=""):
             para.add_run(f" — {src['title']}")
         _bookmark(para, f"source_{sid}", n)
         for quote in src.get("quotes", []):
-            _write_runs(doc.add_paragraph(style="Quote"), parse_inline(quote))
+            _write_runs(doc.add_paragraph(style="Quote"), parse_inline(quote), base_dir)
     doc.save(path)
 
 
@@ -250,7 +254,7 @@ def _expected(report, raw_text):
 
 def _displayed(markdown):
     """Text a reader sees once the Markdown is rendered (links show their label)."""
-    return "".join(run.text for run in parse_inline(markdown))
+    return "".join(run.text for run in parse_inline(markdown) if not run.image)  # a picture shows no text
 
 
 def verify_docx(report, path, raw_text):
@@ -298,11 +302,32 @@ def image_problems(report, base_dir):
             problems.append(f"{target}: only images in the report's folder are exported (no URLs or ../)")
         elif os.path.splitext(rel)[1].lower() not in IMAGE_TYPES:
             problems.append(f"{target}: {os.path.splitext(rel)[1] or 'no extension'} is not one of {', '.join(IMAGE_TYPES)}")
-        elif not os.path.isfile(os.path.join(base_dir, rel)):
-            problems.append(f"{target}: file not found beside the report")
-        elif not os.path.realpath(os.path.join(base_dir, rel)).startswith(os.path.realpath(base_dir) + os.sep):
-            problems.append(f"{target}: links outside the report's folder")
+        else:
+            problem = _image_file_problem(base_dir, parts)
+            if problem:
+                problems.append(f"{target}: {problem}")
     return problems
+
+
+def _image_file_problem(base_dir, parts):
+    """Why the file is not a plain image of its type: missing, a link (anywhere on its path),
+    not a regular file, or content that does not start like that image type."""
+    path = base_dir
+    for part in parts:
+        path = os.path.join(path, part)
+        if os.path.islink(path):
+            return "is a link; only plain files are exported"
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return "file not found beside the report"
+    if not stat.S_ISREG(st.st_mode):
+        return "is not a regular file"
+    with open(path, "rb") as fh:
+        head = fh.read(16)
+    if not head.startswith(_IMAGE_MAGIC[os.path.splitext(path)[1].lower()]):
+        return f"is not a {os.path.splitext(path)[1].lstrip('.').upper()} image"
+    return None
 
 
 def planned_files(report, stem, ready):
@@ -363,7 +388,9 @@ def plan(source, formats, base_dir=None):
     stem = os.path.splitext(os.path.basename(source))[0]
     error = _refusal(report, base_dir)
     return {"ok": error is None, **({"error": error} if error else {}),
-            "writes": [] if error else planned_files(report, stem, ready), "unavailable_codes": codes}
+            "writes": [] if error else planned_files(report, stem, ready),
+            "reads": [] if error else [i.replace("\\", "/") for i in dict.fromkeys(report.images())],
+            "unavailable_codes": codes}
 
 
 def export(source, out_dir, formats, require_all=False, base_dir=None):

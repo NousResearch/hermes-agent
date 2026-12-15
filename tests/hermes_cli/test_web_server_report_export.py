@@ -114,3 +114,16 @@ def test_export_refuses_unknown_formats_before_writing(client, report):
                                                       "formats": ["odt"]})
     assert resp.status_code == 400
     assert not (report.parent / "review-export").exists()
+
+
+def test_an_image_linked_to_a_secret_is_refused_in_every_mode(client, report, monkeypatch):
+    """chart.png -> .env must never be copied under the picture's name, Markdown-only included."""
+    secret = report.parent / ".env"
+    secret.write_text("SYNTHETIC_TOKEN=not-a-real-value\n", encoding="utf-8")
+    (report.parent / "chart.png").symlink_to(secret)
+    content = APPROVED.replace("## Sources", "![chart](chart.png)\n\n## Sources")
+    for python in (lambda: None, lambda: sys.executable):
+        monkeypatch.setattr(report_export, "_documents_python", python)
+        resp = client.post("/api/fs/export-report", json={"path": str(report), "content": content})
+        assert resp.status_code in (403, 422), resp.text
+        assert not (report.parent / "review-export").exists()

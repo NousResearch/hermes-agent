@@ -245,6 +245,9 @@ export interface QuickComposerState {
   /** Bumped every time the surface is cleared (dismiss, blur, fresh summon),
    *  so a file stage still resolving from an earlier summon is refused. */
   generation: number
+  /** Drops of this generation still being staged in main. Send waits for
+   *  them, so Enter can never go out with only part of a drop. */
+  staging: number
   /** Recent sessions the picker offers, pushed by the primary renderer. */
   sessions: QuickEntrySessionOption[]
   /** True between a send and its acknowledgement. Blocks a double-send. */
@@ -291,6 +294,7 @@ export type QuickComposerEvent =
   | { type: 'window'; window: null | QuickEntryWindowAttachment }
   | { type: 'file'; file: QuickEntryFileAttachment; generation?: number }
   | { type: 'file-remove'; id: string }
+  | { delta: 1 | -1; generation: number; type: 'staging' }
 
 export function isQuickEntryUnconfirmed(result: QuickEntrySubmitResult) {
   return result.code === 'timeout' || result.code === 'delivery-unknown' ||
@@ -343,6 +347,7 @@ export const initialQuickComposerState: QuickComposerState = {
   pendingSubmitId: null,
   recipient: null,
   sessions: [],
+  staging: 0,
   submitting: false,
   target: QUICK_TARGET_CURRENT,
   unknownSubmitId: null,
@@ -402,6 +407,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
               orphanedFailure: null,
               pendingSubmitId: null,
               recipient: null,
+              staging: 0,
               submitting: false,
               target: QUICK_TARGET_CURRENT,
               unknownSubmitId: null,
@@ -437,6 +443,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
           orphanedFailure: null,
           pendingSubmitId: null,
           recipient: null,
+          staging: 0,
           submitting: false,
           target: QUICK_TARGET_CURRENT,
           unknownSubmitId: null,
@@ -463,6 +470,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
         !state.connected ||
         !quickTargetAvailable(state.target, state.sessions) ||
         state.unknownSubmitId !== null ||
+        state.staging > 0 ||
         (state.submitting && text === state.lastSubmitText)
       ) {
         return { send: null, state }
@@ -636,6 +644,12 @@ function pickReducer(state: QuickComposerState, event: QuickComposerEvent): Quic
     }
 
     return { ...state, error: null, files: [...state.files, event.file], recipient: state.recipient ?? state.current }
+  }
+
+  if (event.type === 'staging') {
+    return event.generation === state.generation
+      ? { ...state, staging: Math.max(0, state.staging + event.delta) }
+      : state
   }
 
   if (event.type === 'file-remove') {

@@ -61,6 +61,7 @@ describe('quickComposerReducer', () => {
       pendingSubmitId: null,
       recipient: null,
       sessions: [],
+      staging: 0,
       submitting: false,
       target: QUICK_TARGET_CURRENT,
       unknownSubmitId: null,

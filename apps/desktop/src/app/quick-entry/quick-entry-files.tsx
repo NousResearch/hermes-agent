@@ -43,34 +43,42 @@ export function useQuickEntryFiles(
       const canStage = () =>
         quickEntryCanStageFile(stateRef.current) && sameQuickEntryRecipient(recipient, stateRef.current.current)
 
-      for (const file of files) {
-        // A drop never changes where the prompt goes. With a picked or new
-        // chat selected the file is refused, and the selection stays.
-        if (!canStage()) {
-          setFileError(copy.fileTargetLocked.replace('{file}', file.name || '?'))
-          continue
-        }
+      // Send waits until the whole drop has settled (staged or refused).
+      dispatch({ delta: 1, generation: owner, type: 'staging' })
 
-        const filePath = api?.getPathForFile?.(file) ?? ''
-        const staged = filePath ? await api?.quickEntry?.stageFile?.(filePath).catch(() => null) : null
-
-        if (stateRef.current.generation !== owner) {
-          if (staged) {
-            void api?.quickEntry?.releaseFile?.(staged.id)
+      try {
+        for (const file of files) {
+          // A drop never changes where the prompt goes. With a picked or new
+          // chat selected the file is refused, and the selection stays.
+          if (!canStage()) {
+            setFileError(copy.fileTargetLocked.replace('{file}', file.name || '?'))
+            continue
           }
 
-          return
-        }
+          const filePath = api?.getPathForFile?.(file) ?? ''
+          const staged = filePath ? await api?.quickEntry?.stageFile?.(filePath).catch(() => null) : null
 
-        if (!staged) {
-          setFileError(copy.fileUnavailable.replace('{file}', file.name || '?'))
-        } else if (canStage()) {
-          dispatch({ file: staged, generation: owner, type: 'file' })
-        } else {
-          void api?.quickEntry?.releaseFile?.(staged.id)
-          setFileError(copy.fileTargetLocked.replace('{file}', file.name || '?'))
+          if (stateRef.current.generation !== owner) {
+            if (staged) {
+              void api?.quickEntry?.releaseFile?.(staged.id)
+            }
+
+            return
+          }
+
+          if (!staged) {
+            setFileError(copy.fileUnavailable.replace('{file}', file.name || '?'))
+          } else if (canStage()) {
+            dispatch({ file: staged, generation: owner, type: 'file' })
+          } else {
+            void api?.quickEntry?.releaseFile?.(staged.id)
+            setFileError(copy.fileTargetLocked.replace('{file}', file.name || '?'))
+          }
         }
+      } finally {
+        dispatch({ delta: -1, generation: owner, type: 'staging' })
       }
+
       requestAnimationFrame(() => inputRef.current?.focus())
     },
     [copy, dispatch, inputRef, stateRef]

@@ -136,6 +136,33 @@ describe('QuickEntryApp', () => {
     expect((input as HTMLInputElement).value).toBe('review')
   })
 
+  it('holds Enter until every file of a drop has been staged', async () => {
+    const pending: ((value: unknown) => void)[] = []
+    const submit = vi.fn(async () => ({ ok: true }))
+    Object.assign(window.hermesDesktop!, { getPathForFile: (file: File) => `/docs/${file.name}` })
+    Object.assign(window.hermesDesktop!.quickEntry!, {
+      stageFile: vi.fn(() => new Promise(resolve => pending.push(resolve))),
+      submit
+    })
+    render(<QuickEntryApp />)
+    act(() => pushState?.({ connected: true, current: { agent: 'work', chat: 'alpha', machine: 'local' }, sessions: [] }))
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'summarize' } })
+    const files = [new File([], 'a.pdf'), new File([], 'b.pdf')]
+    fireEvent.drop(input, { dataTransfer: { files } })
+    const enter = () => act(async () => void fireEvent.keyDown(input, { key: 'Enter' }))
+    await enter()
+    await act(async () => pending[0]({ id: 'a', label: 'a.pdf' }))
+    // One file staged, the other still pending: Enter must not send a partial drop.
+    await enter()
+    expect(submit).not.toHaveBeenCalled()
+    await act(async () => pending[1]({ id: 'b', label: 'b.pdf' }))
+    await enter()
+    expect(submit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fileAttachments: ['a', 'b'], target: 'current', text: 'summarize' })
+    )
+  })
+
   it.each(['reopen', 'switch chat'])('releases an unfinished file drop on %s', async action => {
     let shown!: () => void
     let finish!: (value: unknown) => void

@@ -47,6 +47,12 @@ hermes send --list telegram
 
 ---
 
+在 WhatsApp 群中提及成员时，每人使用一个 `--mention`，并在正文中写入对应的 `@号码`。仅写文本不会触发原生提及。此参数仅限 WhatsApp。
+
+```bash
+hermes send --to whatsapp:GROUP@g.us --mention 15551234567 "@15551234567 hello"
+```
+
 ## 参数参考
 
 | 标志 | 说明 |

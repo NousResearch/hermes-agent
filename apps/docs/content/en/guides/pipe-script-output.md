@@ -53,6 +53,12 @@ hermes send --list telegram
 
 ---
 
+For a native WhatsApp group mention, pass `--mention` once per person and include the matching `@number` in the text. Plain text alone does not notify them. This flag is WhatsApp-only.
+
+```bash
+hermes send --to whatsapp:GROUP@g.us --mention 15551234567 "@15551234567 hello"
+```
+
 ## Argument Reference
 
 | Flag | Description |

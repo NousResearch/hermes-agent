@@ -128,6 +128,18 @@ Slug 经过验证：小写字母数字 + 连字符 + 下划线，1-64 个字符�
 所有仪表盘 API 端点接受 `?board=<slug>` 进行看板范围限定。事件 WebSocket 在连接时固定到一个看板；在 UI 中切换会针对新看板打开一个新的 WS。
 
 
+### 迁移和检查看板
+
+```bash
+hermes kanban boards export default --output board.tar.gz
+hermes kanban boards import board.tar.gz --as restored
+hermes kanban --board restored list
+```
+
+导入始终创建新看板，不覆盖或合并已有看板。若名称冲突，请使用命令输出的带后缀名称。归档默认包含任务、评论、历史和附件，请妥善保管；可用 `--no-attachments` 排除附件。`hermes kanban --board restored repair` 检查完整性。如果只是可修复的索引损坏，会先备份再重建索引；其他损坏只报告，不修复。
+
+多行任务说明可用 `hermes kanban create "审阅报告" --body-file brief.md`，或用 `--body-file -` 从标准输入读取，不能与 `--body` 并用。`hermes kanban notify-subscribe` 的 `--notifier-profile` 指定负责投递通知的智能体（默认当前智能体），并不改变任务执行者。
+
 ## 快速开始
 
 以下命令是**你**（人类）设置看板和创建任务的操作。一旦任务被分配，调度器就会将分配的智能体作为 worker 启动，从那时起**模型通过 `kanban_*` 工具调用驱动任务，而不是 CLI 命令** —— 详见[Worker 如何与看板交互](#how-workers-interact-with-the-board)。

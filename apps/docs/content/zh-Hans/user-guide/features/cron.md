@@ -217,8 +217,23 @@ hermes cron tick
 
 - `pause` — 保留任务但停止调度
 - `resume` — 重新启用任务并计算下次运行时间
-- `run` — 在下次调度器 tick 时触发任务
+- `run` — 立即请求真实运行，并非演练。即使网关未启动，本地纯脚本任务也可能在命令返回前完成。手动提前运行不会消耗未来的计划次数。重试前请查看执行结果。
 - `remove` — 彻底删除任务
+
+## 跨次运行保存进度
+
+用 `hermes cron list` 中的任务 ID（不是名称）记录游标。处理成功后再更新：
+
+```bash
+hermes cron notepad JOB_ID set cursor 42
+hermes cron notepad JOB_ID get cursor
+hermes cron notepad JOB_ID list
+hermes cron notepad JOB_ID delete cursor
+```
+
+非空笔记会进入智能体的提示词，不要写入密钥。单个值最多 16 KiB，每个任务的键值合计最多 64 KiB，删除任务时会清除笔记。`cron.output_retention` 默认保留每个任务最近 50 份 Markdown 输出，非正数关闭清理。输出文件与执行历史相互独立。
+
+要重新安排一次性任务，可用 `hermes cron resume JOB_ID --at 2030-01-01T09:00:00Z` 指定未来的时间，或用 `hermes cron resume JOB_ID --run-now` 立即安排执行，二者不能同时使用。
 
 ## 工作原理
 
@@ -400,7 +415,7 @@ in_channel 任务——都会加入同一段滚动对话。这是「平铺在频
 
 ### 静默抑制
 
-如果 agent 的最终响应以 `[SILENT]` 开头，投递将被完全抑制。输出仍会保存到本地以供审计（位于 `~/.hermes/cron/output/`），但不会向投递目标发送任何消息。
+成功运行时，建议仅回复 `[SILENT]`。标记位于回复开头或单独占据最后一行也可静默；句子中间提到该标记不会阻止投递。输出仍会保存到本地以供审计（位于 `~/.hermes/cron/output/`），但不会向投递目标发送任何消息。
 
 这对于只在出现问题时才需要上报的监控任务很有用：
 

@@ -16,7 +16,7 @@ description: >-
 maintainer: Idriz-hax
 tier: community
 category: memory
-requires_hermes: ">=0.22"
+requires_hermes: ">=0.22.0"
 docs_url: https://github.com/Idriz-hax/harbor-ledger-memory/tree/main/integrations/hermes#readme
 readme: true
 capabilities:

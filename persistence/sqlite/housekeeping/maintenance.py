@@ -359,6 +359,7 @@ class SQLiteSessionMaintenance(SessionPortability):
             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
         where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True)
         removed_ids: list[str] = []
+        incomplete = False
         try:
             with translated():
                 holder = self._store.holder()
@@ -401,6 +402,7 @@ class SQLiteSessionMaintenance(SessionPortability):
                 except sqlite3.OperationalError as exc:
                     if not removed_ids or not is_sqlite_lock_error(exc):
                         raise
+                    incomplete = True
                     logger.warning("prune_sessions stopped early after %d committed deletes due to lock contention", len(removed_ids))
                 # Phase 3: reclaim expired tombstones and any newly unreferenced system prompts.
                 def _do_cleanup(conn):
@@ -417,7 +419,8 @@ class SQLiteSessionMaintenance(SessionPortability):
             if removed_ids:
                 exc.__dict__["committed_ids"] = tuple(SessionId(sid) for sid in removed_ids)
             raise
-        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
+        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids),
+                           incomplete=incomplete)
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - 86400

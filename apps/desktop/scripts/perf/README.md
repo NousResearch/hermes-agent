@@ -115,3 +115,29 @@ better), then register it in `scenarios/index.mjs`. If it's `ci`, add a
 `eval.mjs`, `reload.mjs`, `reload-renderer.mjs`, `probe-renderer.mjs`,
 `probe-thread.mjs`, `click-session.mjs`, `diag-*.mjs` are interactive dev
 helpers, not benchmarks. They can adopt `lib/cdp.mjs` in a follow-up.
+
+## Connection animation pixel and CPU comparison
+
+Use Node 24+ and FFmpeg from `apps/desktop`. Choose a trusted Git revision
+containing the wing engine as the reference. The runner executes both sources.
+It uses the checkout's image and settings for both, with no gateway or GPU.
+
+```bash
+scratch=$(mktemp -d)
+git show upstream/main:apps/desktop/src/lib/wing-breeze/engine.ts > "$scratch/base.ts"
+ffmpeg -v error -i src/assets/wing-engraved.png -pix_fmt rgba -f rawvideo "$scratch/wing.rgba"
+node scripts/perf/wing-bench.mjs "$scratch/base.ts" "$scratch/wing.rgba" 7 > "$scratch/pairs.jsonl"
+```
+
+Each line contains one alternating-order pair of fresh processes. Sizes run in
+a fixed order within each process. Only the first size has a cold JS engine.
+For each width and device scale, compare medians across pairs in milliseconds.
+`init` measures construction, `first` times the initial render, `moving` and
+`exit` average 30 frames each, and `warm` is the median of seven subsequent
+constructions. The exit samples compress a dissolve into 30 updates. They
+measure work per update, independent of playback speed. The runner records
+every frame time and fails on a mismatch in the SHA-256 digest of all 61
+rendered buffers at any size. Hashing happens outside timed sections.
+
+Use the cold-start scenario for renderer measurements. Frame CPU savings
+cannot be subtracted directly from load time or the overlay's fixed timers.

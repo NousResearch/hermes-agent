@@ -347,9 +347,18 @@ needs its own approval before any write or send.</p>
 <script nonce="{nonce}">
 const TOKEN = {token};
 let rows = {rows};
-const inflight = new Set();
 let selected = null;
+const drafts = {{}};    // draft owner id -> {{draft, created}}, kept even when its row is not selected
+const msgs = {{}};      // id -> [class, text], survives card re-renders
+const starting = new Set();
+const lastSent = {{}};  // id -> owner/due most recently queued for /edit
+let chain = Promise.resolve();  // /edit, /start and review run one at a time, in click order
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}})[c]);
+const byId = id => rows.find(r => r.id === id);
+const group = r => r.duplicate_of || r.id;
+const started = r => !r.ticket && !!r.draft_of;  // an existing ticket wins over a shared draft
+const locked = r => started(r) || (!r.ticket && [...starting].some(id => group(byId(id)) === group(r)));
+function enqueue(task) {{ const run = chain.then(task); chain = run.catch(() => {{}}); return run; }}
 async function call(path, body) {{
   const r = await fetch(path, {{method: "POST", headers: {{"Content-Type": "application/json", "X-Review-Token": TOKEN}},
     body: JSON.stringify(body)}});
@@ -357,75 +366,116 @@ async function call(path, body) {{
   if (!r.ok) throw new Error(data.error || r.status);
   return data;
 }}
+function note(id, cls, text) {{ msgs[id] = [cls, text]; }}
 function card(p) {{
   const warns = [];
   if (p.duplicate_of) warns.push(`Possible duplicate of ${{esc(p.duplicate_of)}}`);
   if (p.ticket) warns.push(`Existing ticket ${{esc(p.ticket.id)}}: ${{esc(p.ticket.title)}} (${{esc(p.ticket.status)}}) - review it instead of creating a new one`);
+  else if (p.draft_of) warns.push(p.draft_of === p.id ? "Draft started: owner and due are locked"
+    : `Shares the draft started from ${{esc(p.draft_of)}}: owner and due are locked`);
   if (p.stale_edit) warns.push("Your earlier edit was dropped: the minutes changed this action");
   if (p.private_note) warns.push("Repeats your private note - it stays yours and is never drafted");
-  const due = p.due === "unresolved" ? "" : p.due;
+  const due = p.due === "unresolved" ? "" : p.due, ro = locked(p) ? "readonly" : "";
   const btn = p.ticket ? `<button data-act="review" data-id="${{esc(p.id)}}">Review existing ticket</button>`
     : p.draft_of ? `<button data-act="open" data-id="${{esc(p.id)}}">Open draft${{p.draft_of !== p.id ? ` (shared with ${{esc(p.draft_of)}})` : ""}}</button>`
-    : `<button data-act="start" data-id="${{esc(p.id)}}" ${{p.private_note ? "disabled" : ""}}>Start draft</button>`;
-  const sel = p.id === selected;
+    : `<button data-act="start" data-id="${{esc(p.id)}}" ${{p.private_note || starting.has(p.id) ? "disabled" : ""}}>Start draft</button>`;
+  const sel = p.id === selected, m = msgs[p.id];
   return `<div class="card${{sel ? " sel" : ""}}" id="c-${{esc(p.id)}}"><label><input type="radio" name="sel" value="${{esc(p.id)}}" ${{sel ? "checked" : ""}}> <b>${{esc(p.id)}}</b></label>
   ${{esc(p.outcome)}}<div class="src">Source: ${{esc(p.source)}} ${{p.quote ? `<q>${{esc(p.quote)}}</q>` : ""}}</div>
   ${{warns.map(w => `<div class="warn">${{w}}</div>`).join("")}}
-  <label>Owner <input type="text" data-f="owner" value="${{esc(p.owner)}}"></label>
-  <label>Due <input type="date" data-f="due" value="${{esc(due)}}"></label>
-  ${{p.edited ? '<span class="ok">edited</span> ' : ""}}${{btn}}<span class="msg" id="m-${{esc(p.id)}}"></span></div>`;
+  <label>Owner <input type="text" data-f="owner" data-v="${{esc(p.owner)}}" value="${{esc(p.owner)}}" ${{ro}}></label>
+  <label>Due <input type="date" data-f="due" data-v="${{esc(due)}}" value="${{esc(due)}}" ${{ro}}></label>
+  ${{p.edited ? '<span class="ok">edited</span> ' : ""}}${{btn}}<span class="msg" id="m-${{esc(p.id)}}">${{m ? `<span class="${{m[0]}}"> ${{esc(m[1])}}</span>` : ""}}</span></div>`;
 }}
-function render() {{
-  document.getElementById("list").innerHTML = rows.map(card).join("");
+function renderCard(p) {{  // replace one card, keeping unsaved typing and focus unless the fields are now locked
+  const old = document.getElementById("c-" + p.id), keep = {{}};
+  const tpl = document.createElement("template"); tpl.innerHTML = card(p).trim();
+  const neu = tpl.content.firstElementChild;
+  if (!old) return document.getElementById("list").append(neu);
+  if (!locked(p)) old.querySelectorAll("[data-f]").forEach(i => {{ if (i.value !== i.dataset.v) keep[i.dataset.f] = i.value; }});
+  for (const [f, v] of Object.entries(keep)) neu.querySelector(`[data-f=${{f}}]`).value = v;
+  const act = old.contains(document.activeElement) ? document.activeElement : null;
+  let caret = null;
+  try {{ caret = act && [act.selectionStart, act.selectionEnd]; }} catch (e) {{ caret = null; }}
+  old.replaceWith(neu);
+  const again = act && act.dataset.f ? neu.querySelector(`[data-f=${{act.dataset.f}}]`) : null;
+  if (again) {{ again.focus(); try {{ if (caret && caret[0] !== null) again.setSelectionRange(...caret); }} catch (e) {{}} }}
 }}
+function ticketPanel(row) {{
+  const t = row.ticket;
+  return `<h2>Existing ticket ${{esc(t.id)}}</h2><p>${{esc(t.title)}} - status ${{esc(t.status)}}, owner ${{esc(t.owner || "unknown")}}, due ${{esc(t.due || "unknown")}}</p>
+  <p>Proposal ${{esc(row.id)}}: owner ${{esc(row.owner)}}, due ${{esc(row.due)}}. Nothing is created; any update to the ticket needs its own approval.</p>`;
+}}
+function draftPanel(row) {{
+  const got = drafts[row.draft_of], shared = row.draft_of !== row.id ? ` (shared with ${{esc(row.draft_of)}})` : "";
+  if (!got) return `<h2>Draft started${{shared}}</h2><p>Proposal ${{esc(row.id)}}. Press Open draft to view it.</p>`;
+  const d = got.draft;
+  return `<h2>Draft ${{esc(d.draft_id)}} ${{got.created ? "opened" : "(already open)"}}${{shared}}</h2><p>${{esc(d.approval)}}</p>
+  <p><b>${{esc(d.action.outcome)}}</b> · ${{esc(d.action.owner)}} · Due ${{esc(d.action.due)}}</p>
+  <p>${{esc(d.context.source_span)}} — ${{esc(d.context.quote)}}</p>
+  <details><summary>View draft data</summary><pre id="draft-json">${{esc(JSON.stringify(d, null, 2))}}</pre></details>`;
+}}
+function syncPanel() {{  // the panel always describes the checked proposal, whatever response landed last
+  const panel = document.getElementById("panel"), row = selected ? byId(selected) : null;
+  document.querySelectorAll(".card").forEach(c => c.classList.toggle("sel", c.id === "c-" + selected));
+  if (!row) {{ panel.style.display = "none"; panel.innerHTML = ""; delete panel.dataset.id; return; }}
+  panel.dataset.id = row.id;
+  panel.innerHTML = row.ticket ? ticketPanel(row) : row.draft_of ? draftPanel(row)
+    : `<h2>${{esc(row.id)}}: no draft yet</h2><p>Owner ${{esc(row.owner)}}, due ${{esc(row.due)}}. Start draft creates one local draft; nothing is sent.</p>`;
+  panel.style.display = "block";
+}}
+function refresh() {{ rows.forEach(renderCard); syncPanel(); }}
 function fields(id) {{
   const c = document.getElementById("c-" + id);
   return {{owner: c.querySelector('[data-f=owner]').value || "unresolved", due: c.querySelector('[data-f=due]').value || "unresolved"}};
 }}
-function show(html) {{ const p = document.getElementById("panel"); p.innerHTML = html; p.style.display = "block"; }}
-function showDraft(d, created) {{
-  show(`<h2>Draft ${{esc(d.draft_id)}} ${{created ? "opened" : "(already open)"}}</h2><p>${{esc(d.approval)}}</p>
-  <p><b>${{esc(d.action.outcome)}}</b> · ${{esc(d.action.owner)}} · Due ${{esc(d.action.due)}}</p>
-  <p>${{esc(d.context.source_span)}} — ${{esc(d.context.quote)}}</p>
-  <details><summary>View draft data</summary><pre id="draft-json">${{esc(JSON.stringify(d, null, 2))}}</pre></details>`);
-}}
 document.addEventListener("change", ev => {{
   if (ev.target.name !== "sel") return;
   selected = ev.target.value;
-  const card = ev.target.closest(".card");
-  document.querySelectorAll(".card").forEach(c => c.classList.toggle("sel", c === card));
+  syncPanel();
 }});
 document.addEventListener("focusout", ev => {{  // commit an edit once, when the field is left
-  const card = ev.target.closest(".card");
-  if (!card || !ev.target.dataset.f) return;
-  const id = card.id.slice(2), msg = document.getElementById("m-" + id);
-  call("/edit", {{id, ...fields(id)}}).then(p => {{
-    rows = rows.map(r => r.id === id ? p : r); msg.innerHTML = '<span class="ok"> saved</span>';
-  }}).catch(e => {{ msg.innerHTML = `<span class="err"> ${{esc(e.message)}}</span>`; }});
+  const t = ev.target, c = t.closest && t.closest(".card");
+  if (!c || !t.dataset.f || !t.isConnected || t.readOnly) return;
+  const id = c.id.slice(2), want = fields(id), base = lastSent[id] || byId(id);
+  if (want.owner === base.owner && want.due === base.due) return;  // nothing changed
+  lastSent[id] = want;
+  enqueue(async () => {{
+    const row = byId(id);
+    if (started(row)) {{ note(id, "err", " not saved: a draft already started, so owner and due are locked"); return; }}
+    try {{
+      const p = await call("/edit", {{id, revision: row.revision ?? null, ...want}});
+      const cur = byId(id);
+      rows = rows.map(r => r.id === id ? {{...p, draft_of: p.draft_of || cur.draft_of}} : r);  // a late row never un-starts
+      if (started(byId(id))) note(id, "err", " not saved: a draft already started, so owner and due are locked");
+      else note(id, "ok", " saved");
+    }} catch (e) {{ note(id, "err", e.message); }}
+    finally {{ if (lastSent[id] === want) delete lastSent[id]; refresh(); }}
+  }});
 }});
-document.addEventListener("click", async ev => {{
+document.addEventListener("click", ev => {{
   const b = ev.target.closest("button[data-act]");
   if (!b) return;
-  const id = b.dataset.id, row = rows.find(r => r.id === id);
-  b.closest(".card").querySelector('input[name=sel]').click();
-  if (b.dataset.act === "review") {{
-    const t = row.ticket;
-    show(`<h2>Existing ticket ${{esc(t.id)}}</h2><p>${{esc(t.title)}} - status ${{esc(t.status)}}, owner ${{esc(t.owner || "unknown")}}, due ${{esc(t.due || "unknown")}}</p>
-    <p>Proposal ${{esc(id)}}: owner ${{esc(row.owner)}}, due ${{esc(row.due)}}. Nothing is created; any update to the ticket needs its own approval.</p>`);
-    return;
-  }}
-  if (inflight.has(id)) return;  // a double-click starts one draft
-  inflight.add(id); b.disabled = true;
-  try {{
-    const res = await call("/start", {{id, ...(b.dataset.act === "start" ? fields(id) : {{}})}});
-    const group = r => r.duplicate_of || r.id, g = group(row), of = res.draft.action.id;
-    rows = rows.map(r => group(r) === g ? {{...r, draft_of: of}} : r);  // one draft per duplicate group
-    render(); showDraft(res.draft, res.created);
-  }} catch (e) {{
-    document.getElementById("m-" + id).innerHTML = `<span class="err"> ${{esc(e.message)}}</span>`; b.disabled = false;
-  }} finally {{ inflight.delete(id); }}
+  const id = b.dataset.id, radio = b.closest(".card").querySelector("input[name=sel]");
+  if (!radio.checked) radio.click();  // the pressed proposal becomes the selected one
+  if (b.dataset.act === "review") {{ enqueue(syncPanel); return; }}  // shown after queued saves settle
+  if (starting.has(id)) return;  // a double-click starts one draft
+  const typed = b.dataset.act === "start" ? fields(id) : {{}};
+  starting.add(id); refresh();
+  enqueue(async () => {{
+    const row = byId(id);
+    try {{
+      const res = await call("/start", {{id, revision: row.revision ?? null, ...(started(row) ? {{}} : typed)}});
+      const d = res.draft, of = d.action.id;
+      drafts[of] = {{draft: d, created: res.created}};
+      rows = rows.map(r => group(r) === group(row) || r.id === of
+        ? {{...r, draft_of: r.draft_of || of, ...(r.id === of ? {{owner: d.action.owner, due: d.action.due}} : {{}})}} : r);
+      if (res.created) note(of, "ok", " draft started");
+    }} catch (e) {{ note(id, "err", e.message); }}
+    finally {{ starting.delete(id); refresh(); }}
+  }});
 }});
-render();
+refresh();
 </script></body></html>"""
 
 

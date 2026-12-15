@@ -372,9 +372,20 @@ def test_bound_row_removed_by_another_process_is_not_renewed_or_resurrected(pool
     agent._anthropic_client.close()
 
 
+def _use_previous_refresh_signature(pool, monkeypatch):
+    """A pool held across an update still has v1.0.4's method, without the recheck callback."""
+    refresh = pool._refresh_entry
+
+    def previous(entry, *, force, failed_key=None, allow_post=True):
+        return refresh(entry, force=force, failed_key=failed_key, allow_post=allow_post)
+
+    monkeypatch.setattr(pool, "_refresh_entry", previous)
+
+
+@pytest.mark.parametrize("previous", [False, True], ids=["current", "previous"])
 @pytest.mark.parametrize("source", ["claude_code", "manual:hermes_pkce"])
 @pytest.mark.parametrize("change", ["remove", "bench", "rotate_bench", "rotate", "unchanged"])
-def test_bound_renewal_observes_peer_commit_while_waiting(tmp_path, monkeypatch, source, change):
+def test_bound_renewal_observes_peer_commit_while_waiting(tmp_path, monkeypatch, source, change, previous):
     """The peer owns the store lock until renewal has passed its unlocked read."""
     def login(access, refresh, expiry):
         (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
@@ -393,6 +404,8 @@ def test_bound_renewal_observes_peer_commit_while_waiting(tmp_path, monkeypatch,
     live = load_pool("anthropic")
     row, = live.entries()
     assert row.source == source
+    if previous:
+        _use_previous_refresh_signature(live, monkeypatch)
     post = Mock(return_value={"access_token": RENEWED, "refresh_token": "fake-next", "expires_at_ms": fresh})
     monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
     waiting = Event()
@@ -409,9 +422,14 @@ def test_bound_renewal_observes_peer_commit_while_waiting(tmp_path, monkeypatch,
     with ThreadPoolExecutor(max_workers=1) as worker:
         with _auth_store_lock(target_path=tmp_path / ".credentials.json" if file_only else None):
             pending = worker.submit(refresh_bound_entry, live, row.id)
+            pending.add_done_callback(lambda _: waiting.set())
             assert waiting.wait(5)
+            if pending.done():
+                pending.result()
+                pytest.fail("renewal finished before taking the lock")
             if change.startswith("rotate") and source == "claude_code":
-                login(OTHER, "fake-peer", fresh)
+                # A bearer-only change exposes a late read: the old method skips POST only on a new grant.
+                login(OTHER, "fake-refresh-seat" if previous and file_only else "fake-peer", fresh)
             if not file_only:
                 peer = load_pool("anthropic")
                 if change.startswith("rotate") and source != "claude_code":
@@ -497,3 +515,11 @@ def test_bound_login_save_respects_concurrent_removal(tmp_path, monkeypatch, bor
     else:
         post.assert_not_called()
         assert result.access_token == OTHER
+
+
+def test_bound_previous_pool_respects_post_cap(pool, monkeypatch, no_refresh_post):
+    row = next(e for e in pool.entries() if e.id == "second")
+    pool._adopt(row, expires_at_ms=1)
+    _use_previous_refresh_signature(pool, monkeypatch)
+    assert refresh_bound_entry(pool, row.id, allow_post=False) is None
+    no_refresh_post.assert_not_called()

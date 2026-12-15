@@ -21,6 +21,7 @@ from agent.credential_persistence import fingerprint_secret_value
 from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, PooledCredential, _exhausted_until
 from agent.credential_pool_selection import persisted_row
 from agent.credential_sources import claude_code_row_off
+from agent.interrupt_compat import _accepts_keyword
 from hermes_cli.auth import _credential_token_pair, read_credential_pool
 
 
@@ -113,5 +114,15 @@ def refresh_bound_entry(pool: Any, credential_id: str, *, allow_post: bool = Tru
         entry = available(entry, claude_code_creds)
         if entry is None or not entry.refresh_token or not pool._entry_needs_refresh(entry):
             return entry
+        # A v1.0.4 pool can outlive an in-place update and import this helper lazily. Take its
+        # reentrant locks around the check and call; retrying a TypeError could spend the grant twice.
+        if not _accepts_keyword(pool._refresh_entry, "recheck"):
+            with pool._enter_store_locks(pool._single_use_refresh_lock_timeout()) as locks:
+                if entry.source == "claude_code":
+                    locks.enter_context(pool._claude_code_credentials_lock())
+                current = available(entry, read_login(entry))
+                if current is None or not current.refresh_token or not pool._entry_needs_refresh(current):
+                    return current
+                return pool._refresh_entry(current, force=False, allow_post=allow_post)
         return pool._refresh_entry(entry, force=False, allow_post=allow_post,
                                    recheck=lambda row: available(row, read_login(row)))

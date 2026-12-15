@@ -31,7 +31,7 @@ from pm.environments import site_import_paths
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
-from browser import session_lifecycle
+from browser import sensitive_pages, session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
 from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
@@ -926,6 +926,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         from agent.periodic_scheduler import schedule
         owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
         try:
+            if sensitive_pages.shield_enabled():
+                return sensitive_pages.guard_exec(
+                    env, route_key, started, lambda: {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)},
+                    discard_roots=[workspace or ""], image_roots=[env.get("BH_TMP_DIR", "")])
             return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
         except subprocess.TimeoutExpired:
             return {"error_result": tool_error(

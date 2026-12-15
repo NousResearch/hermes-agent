@@ -6,12 +6,13 @@ import { StatusRow } from '@/components/chat/status-row'
 import { StatusSection } from '@/components/chat/status-section'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
-import { requestSessionResume } from '@/store/session'
+import { $gatewayState, requestSessionResume } from '@/store/session'
 
 import { fetchRelatedGoals, type RelatedChat, relatedChatOwnerRoute, type RelatedGoal } from './related-chats'
 
-/** Tracked goals linking the chat on screen, re-read when it changes and when the window regains
- *  focus (links are added from `hermes goals link` in another process). A stale answer for a chat
+/** Tracked goals linking the chat on screen, re-read when it changes, when the window regains focus
+ *  (links are added from `hermes goals link` in another process) and when the gateway reconnects (a
+ *  read that failed while it was down must not leave the links missing). A stale answer for a chat
  *  the user already left never paints. */
 export function useRelatedGoals(storedSessionId: null | string): {
   error: boolean
@@ -56,9 +57,16 @@ export function useRelatedGoals(storedSessionId: null | string): {
     load()
     window.addEventListener('focus', load)
 
+    const unlistenGateway = $gatewayState.listen((next, previous) => {
+      if (next === 'open' && previous !== 'open') {
+        load()
+      }
+    })
+
     return () => {
       live = false
       window.removeEventListener('focus', load)
+      unlistenGateway()
     }
   }, [storedSessionId])
 
@@ -78,7 +86,7 @@ export function RelatedChatsSection({ goal, storedSessionId }: RelatedChatsSecti
 
   const open = useCallback(
     (chat: RelatedChat, event: KeyboardEvent | MouseEvent) => {
-      const ownerRoute = relatedChatOwnerRoute(storedSessionId, chat)
+      const ownerRoute = relatedChatOwnerRoute(storedSessionId)
       requestSessionResume(chat.session_id)
       openSession(chat.session_id, navigate, openSessionIntentFromModifiers(event), {
         workspaceMode: 'sessions',

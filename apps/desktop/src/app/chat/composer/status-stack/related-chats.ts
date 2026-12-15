@@ -1,5 +1,6 @@
 import type { GoalsRelatedResult, LinkedChatRow, RelatedGoalRow } from '@hermes/shared'
 
+import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $gateway } from '@/store/gateway'
 import { ambientRequestFor } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, type SessionOwnerRoute } from '@/store/session-request-router'
@@ -27,7 +28,7 @@ export async function fetchRelatedGoals(storedSessionId: string): Promise<null |
 
     return Array.isArray(result?.goals) ? result.goals : []
   } catch (error) {
-    if (isMethodMissing(error)) {
+    if (isMissingRpcMethod(error)) {
       return []
     }
 
@@ -40,19 +41,11 @@ export function goalsWithOtherChats(goals: RelatedGoal[]): RelatedGoal[] {
   return goals.filter(goal => goal.chats.some(chat => !chat.current))
 }
 
-/** The owner a related chat opens under: the link's own profile on the connection that served it.
- *  The chat is addressed by that exact id; nothing is looked up by title. */
-export function relatedChatOwnerRoute(
-  fromStoredSessionId: string,
-  chat: Pick<RelatedChat, 'profile'>
-): SessionOwnerRoute | undefined {
+/** The owner a related chat opens under: the source chat's captured owner route, unchanged. Every
+ *  link came from that owner's own `goals.related`, and a remote alias (`profile` vs `targetProfile`)
+ *  must survive so an already-open tab of the chat is the same owner. Nothing is looked up by title. */
+export function relatedChatOwnerRoute(fromStoredSessionId: string): SessionOwnerRoute | undefined {
   const owner = knownOwnerForSession(fromStoredSessionId)
 
-  return isSessionOwnerRoute(owner) ? { ...owner, profile: chat.profile, targetProfile: chat.profile } : undefined
-}
-
-function isMethodMissing(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-
-  return /method not found|method-not-found|-32601/i.test(message)
+  return isSessionOwnerRoute(owner) ? owner : undefined
 }

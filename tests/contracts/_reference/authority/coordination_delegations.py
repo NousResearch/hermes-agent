@@ -32,6 +32,7 @@ from persistence.authority.coordination import (
     OwnerStamp,
     PendingCompletion,
     RecordedOwner,
+    cancelled_delegation_payload,
 )
 from persistence.authority.subagents import SubagentLimits, SubagentRecovery
 
@@ -124,14 +125,20 @@ class DelegationLedger:
             for row in pending[:len(pending) - DELEGATION_MAX_DURABLE_PENDING]:
                 del ledger[row["delegation_id"]]
 
-    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> None:
+    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
         if delivery not in COMPLETION_DELIVERIES:
             raise AuthorityRefusal("invalid_params", field="delivery")
         stored_event, stored_result = _json_value(event), _json_value(result)
         row = self._ledger().get(str(delegation_id))
-        if row is not None:
-            row.update(state=state, completed_at=completed_at, updated_at=time.time(), event=stored_event,
-                       result=stored_result, delivery_state=delivery)
+        if row is None:
+            return None
+        effective = DeliveryState(delivery)
+        if row["delivery_state"] == DeliveryState.DROPPED:
+            effective = DeliveryState.DROPPED
+            stored_event, stored_result = cancelled_delegation_payload(stored_event, stored_result)
+        row.update(state=state, completed_at=completed_at, updated_at=time.time(), event=stored_event,
+                   result=stored_result, delivery_state=effective)
+        return effective
 
     def record_unit_child(self, *, delegation_id: DelegationId, entry: JsonValue) -> None:
         stored_entry = _json_value(entry)
@@ -155,8 +162,12 @@ class DelegationLedger:
             row = ledger.get(str(recovery.delegation_id))
             if row is None or row["state"] != recovery.expected_state or row["updated_at"] != recovery.expected_updated_at:
                 continue
+            effective = DeliveryState(recovery.delivery)
+            if row["delivery_state"] == DeliveryState.DROPPED:
+                effective = DeliveryState.DROPPED
+                event, result = cancelled_delegation_payload(event, result)
             row.update(state="unknown", completed_at=recovery.completed_at, updated_at=now, event=event, result=result,
-                       delivery_state=recovery.delivery)
+                       delivery_state=effective)
             written += 1
         return written
 

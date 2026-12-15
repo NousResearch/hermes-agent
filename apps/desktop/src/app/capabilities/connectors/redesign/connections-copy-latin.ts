@@ -72,6 +72,9 @@ export const fr: ConnectionsCopy = {
     body: name => `${name} cessera de fonctionner dans la conversation jusqu’à ce que vous le reconnectiez.`,
     cancel: 'Annuler',
     chooseOne: 'Supprimer un seul compte',
+    changed: 'Les comptes ont changé depuis l’ouverture. Vérifiez la liste, puis confirmez à nouveau.',
+    loading: 'Chargement des comptes que cette déconnexion concerne…',
+    unavailable: app => `Impossible de charger les comptes ${app} : rien n’a été déconnecté.`,
     confirm: 'Déconnecter',
     keeps: name =>
       `La déconnexion ne supprime rien dans Hermes : les conversations et fichiers qui ont déjà utilisé ${name} restent jusqu’à ce que vous les supprimiez. Pour vérifier que ${name} ne liste plus Hermes, consultez les paramètres de sécurité de votre compte ${name}.`,
@@ -339,6 +342,9 @@ export const de: ConnectionsCopy = {
     body: name => `${name} funktioniert nicht mehr im Chat, bis du es erneut verbindest.`,
     cancel: 'Abbrechen',
     chooseOne: 'Stattdessen ein Konto entfernen',
+    changed: 'Die Konten haben sich seit dem Öffnen geändert. Prüfe die Liste und bestätige erneut.',
+    loading: 'Konten, die getrennt werden, werden geladen…',
+    unavailable: app => `Die ${app}-Konten konnten nicht geladen werden, daher wurde nichts getrennt.`,
     confirm: 'Trennen',
     keeps: name =>
       `Trennen löscht nichts in Hermes: Chats und Dateien, die ${name} bereits genutzt haben, bleiben, bis du sie löschst. Ob ${name} Hermes nicht mehr auflistet, siehst du in den Sicherheitseinstellungen deines ${name}-Kontos.`,
@@ -608,6 +614,9 @@ export const es: ConnectionsCopy = {
     body: name => `${name} dejará de funcionar en el chat hasta que la vuelvas a conectar.`,
     cancel: 'Cancelar',
     chooseOne: 'Quitar solo una cuenta',
+    changed: 'Las cuentas cambiaron desde que abriste esto. Revisa la lista y vuelve a confirmar.',
+    loading: 'Cargando las cuentas que se desconectarán…',
+    unavailable: app => `No se pudieron cargar las cuentas de ${app}, así que no se desconectó nada.`,
     confirm: 'Desconectar',
     keeps: name =>
       `Desconectar no borra nada en Hermes: los chats y archivos que ya usaron ${name} se quedan hasta que los borres. Para comprobar que ${name} ya no muestra Hermes, revisa la configuración de seguridad de tu cuenta de ${name}.`,

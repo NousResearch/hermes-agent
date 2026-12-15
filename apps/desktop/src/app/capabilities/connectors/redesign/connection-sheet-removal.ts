@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { distinctAccountNames, type KeptAccountName } from '../data/join'
+import { accountName, distinctAccountNames, type KeptAccountName } from '../data/join'
 import type { WriteOutcome } from '../data/mutations'
+import { asConnectorError } from '../data/rpc'
 import type { AccountRow } from '../types'
 
 import type { SheetBannerState } from './connection-sheet-parts'
@@ -10,7 +11,16 @@ import type { ConnectionsCopy } from './connections-copy'
 /** The accounts an app-wide confirmation names, by id and by the label shown for each. */
 interface RemovalSnapshot {
   ids: readonly string[]
+  /** Read from a loaded, non-empty list. An unknown snapshot can never be confirmed, and never counts as done. */
+  known: boolean
   labels: readonly string[]
+}
+
+/** The line a Disconnect confirmation shows above its actions, when it has one. */
+export interface DisconnectNotice {
+  kind: 'error' | 'status'
+  retry?: () => void
+  text: string
 }
 
 type RemovalIntent =
@@ -30,11 +40,45 @@ function sendRemoval(
   disconnectApp: (ids: readonly string[]) => Promise<WriteOutcome>,
   removeAccount: (account: AccountRow) => Promise<WriteOutcome>
 ): Promise<WriteOutcome> {
+  // Nothing confirmed is never "done": only a retry whose confirmed accounts are all gone counts as success.
+  if (intent.ids.length === 0) {
+    return Promise.resolve({ error: asConnectorError(new Error('no confirmed accounts')), ok: false })
+  }
+
   if (live.length === 0) {
     return Promise.resolve({ ok: true })
   }
 
   return intent.kind === 'all' ? disconnectApp(live) : removeAccount(intent.account)
+}
+
+const accountLine = (intent: RemovalIntent, text: (label: string) => string): SheetBannerState['account'] =>
+  intent.kind === 'one'
+    ? { base: accountName(intent.account), captured: intent.label, id: intent.account.connection_id, text }
+    : undefined
+
+function disconnectNotice({
+  appName,
+  changed,
+  copy,
+  known,
+  loaded,
+  refetch
+}: {
+  appName: string
+  changed: boolean
+  copy: ConnectionsCopy
+  known: boolean
+  loaded: boolean
+  refetch: () => void
+}): DisconnectNotice | null {
+  if (known) {
+    return changed ? { kind: 'status', text: copy.disconnect.changed } : null
+  }
+
+  return loaded
+    ? { kind: 'error', retry: refetch, text: copy.disconnect.unavailable(appName) }
+    : { kind: 'status', text: copy.disconnect.loading }
 }
 
 interface RemovalIntentsInput {
@@ -47,6 +91,8 @@ interface RemovalIntentsInput {
   onClose: () => void
   onDisconnectApp: (connectionIds: readonly string[]) => Promise<WriteOutcome>
   onRemoveAccount: (account: AccountRow) => Promise<WriteOutcome>
+  /** Reads the account list again (the confirmation's Try again when it could not be read). */
+  refetch: () => void
   setBanner: (next: SheetBannerState | null | ((current: SheetBannerState | null) => SheetBannerState | null)) => void
   setBusy: (busy: boolean) => void
   setDisconnectOpen: (open: boolean) => void
@@ -66,6 +112,7 @@ export function useRemovalIntents({
   onClose,
   onDisconnectApp,
   onRemoveAccount,
+  refetch,
   setBanner,
   setBusy,
   setDisconnectOpen
@@ -77,9 +124,22 @@ export function useRemovalIntents({
   // What the app-wide confirmation names, frozen when it opens: confirming signs out exactly these.
   const snapshotNow = (): RemovalSnapshot => ({
     ids: accounts.map(account => account.connection_id),
+    known: loaded && accounts.length > 0,
     labels: shownNames
   })
   const [confirming, setConfirming] = useState<RemovalSnapshot | null>(() => (initialDisconnect ? snapshotNow() : null))
+  // The accounts changed under the open confirmation: said out loud, even when the names read the same.
+  const [changed, setChanged] = useState(false)
+  // A confirmation opened before the list loaded fills in once it has: nothing could be confirmed meanwhile,
+  // so this shows the user the accounts before the first click rather than widening a confirmed set.
+  const fillUnknown = useRef(() => undefined as void)
+  fillUnknown.current = () => setConfirming(current => (current && !current.known ? snapshotNow() : current))
+
+  useEffect(() => {
+    if (loaded && accounts.length > 0) {
+      fillUnknown.current()
+    }
+  }, [accounts, loaded])
   const latest = useRef({ accounts, loaded: loaded })
   latest.current = { accounts, loaded: loaded }
   // The newest removal intent. Any new one (opening the app-wide confirmation, choosing one account instead,
@@ -104,6 +164,7 @@ export function useRemovalIntents({
 
   const openDisconnect = () => {
     newIntent()
+    setChanged(false)
     setConfirming(snapshotNow())
     setDisconnectOpen(true)
   }
@@ -142,6 +203,7 @@ export function useRemovalIntents({
 
       if (!outcome.ok) {
         const failure: SheetBannerState = {
+          account: accountLine(intent, copy.sheet.removeFailed),
           kind: 'error',
           retry: () => void runRemoval(intent),
           text: intent.kind === 'all' ? copy.sheet.disconnectFailed(appName) : copy.sheet.removeFailed(intent.label)
@@ -154,7 +216,11 @@ export function useRemovalIntents({
       }
 
       if (intent.kind === 'one') {
-        setBanner({ kind: 'success', text: copy.sheet.removedSuccess(intent.label) })
+        setBanner({
+          account: accountLine(intent, copy.sheet.removedSuccess),
+          kind: 'success',
+          text: copy.sheet.removedSuccess(intent.label)
+        })
       }
     } finally {
       setBusy(false)
@@ -165,8 +231,14 @@ export function useRemovalIntents({
     }
   }
 
+  const frozen = confirming ?? snapshotNow()
+  const blocked = !frozen.known
+
   const confirmDisconnect = () => {
-    const frozen = confirming ?? snapshotNow()
+    if (blocked) {
+      return
+    }
+
     if (
       !sameMembers(
         accounts.map(account => account.connection_id),
@@ -175,6 +247,7 @@ export function useRemovalIntents({
     ) {
       // The accounts changed under the open confirmation: show the new set and ask again, never widen.
       setConfirming(snapshotNow())
+      setChanged(true)
 
       return
     }
@@ -182,10 +255,26 @@ export function useRemovalIntents({
     void runRemoval({ ids: frozen.ids, kind: 'all' })
   }
 
+  // A banner naming one account shows the label that account's id has now. Gone from the list, it keeps the
+  // label it was removed under, unless another account shows that label now: then the account's own name.
+  const resolveBanner = (banner: SheetBannerState | null): SheetBannerState | null => {
+    if (!banner?.account) {
+      return banner
+    }
+
+    const { base, captured, id, text } = banner.account
+    const label = namesById.get(id) ?? (shownNames.includes(captured) ? base : captured)
+
+    return { ...banner, text: text(label) }
+  }
+
   return {
+    blocked,
     confirmDisconnect,
-    confirmingLabels: (confirming ?? snapshotNow()).labels,
+    confirmingLabels: frozen.labels,
+    disconnectNotice: disconnectNotice({ appName, changed, copy, known: frozen.known, loaded, refetch }),
     namesById,
+    resolveBanner,
     newIntent,
     openDisconnect,
     runRemoval

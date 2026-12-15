@@ -148,7 +148,7 @@ export function ConnectionSheet({
   const [disconnectOpen, setDisconnectOpen] = useState(initialDisconnect)
   const [renameAccountId, setRenameAccountId] = useState<null | string>(null)
   const [handledRename, setHandledRename] = useState<null | string>(null)
-  const { confirmDisconnect, confirmingLabels, namesById, newIntent, openDisconnect, runRemoval } = useRemovalIntents({
+  const removal = useRemovalIntents({
     accounts,
     appName: card.name,
     busy,
@@ -158,10 +158,13 @@ export function ConnectionSheet({
     onClose,
     onDisconnectApp,
     onRemoveAccount,
+    refetch: hosted.refetch,
     setBanner,
     setBusy,
     setDisconnectOpen
   })
+  const { confirmDisconnect, namesById, newIntent, openDisconnect, runRemoval } = removal
+  const shownBanner = removal.resolveBanner(banner)
 
   const closeDisconnect = useCallback(() => {
     setDisconnectOpen(false)
@@ -284,7 +287,7 @@ export function ConnectionSheet({
           <SheetHeader card={card} connected={connected} menu={menu} onClose={onClose} />
 
           <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6" data-sheet-scroll="">
-            {banner ? <SheetBanner banner={banner} busy={busy} onDismiss={() => setBanner(null)} /> : null}
+            {shownBanner ? <SheetBanner banner={shownBanner} busy={busy} onDismiss={() => setBanner(null)} /> : null}
 
             <div className="grid grid-cols-[minmax(0,1fr)] gap-3" data-sheet-reveal="children">
               <AvailabilitySection
@@ -344,9 +347,11 @@ export function ConnectionSheet({
 
         {disconnectOpen ? (
           <DisconnectModal
-            accountNames={confirmingLabels}
+            accountNames={removal.confirmingLabels}
             appName={card.name}
+            blocked={removal.blocked}
             busy={busy}
+            notice={removal.disconnectNotice}
             onCancel={closeDisconnect}
             onChooseOne={() => {
               // Not closeDisconnect: a Tools page request would return to Tools and close this drawer.

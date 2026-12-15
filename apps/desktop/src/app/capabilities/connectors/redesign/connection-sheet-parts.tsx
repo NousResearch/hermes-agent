@@ -50,6 +50,7 @@ import type {
 } from '../types'
 import type { SaveResult } from '../use-tools-editor'
 
+import type { DisconnectNotice } from './connection-sheet-removal'
 import { useConnectionsCopy } from './connections-copy'
 import { isKnownFacet, type ToolFacet } from './filter-logic'
 import { cardCtaKind, taxonomyAppForCard } from './taxonomy'
@@ -65,6 +66,11 @@ export const PRIMARY_BUTTON =
 
 export interface SheetBannerState {
   kind: 'error' | 'success'
+  /**
+   * Names one account: the text is drawn from the label that account's id shows when the banner renders,
+   * so a number another account took meanwhile never points at the wrong account.
+   */
+  account?: { base: string; captured: string; id: string; text: (label: string) => string }
   retry?: () => void
   text: string
 }
@@ -716,7 +722,7 @@ export function HostedAccountsCard({
   if (removing) {
     return (
       <RemoveAccountCard
-        alias={removing.name}
+        alias={names?.get(removing.account.connection_id) ?? removing.name}
         appName={appName}
         busy={busy}
         onCancel={() => {
@@ -1319,8 +1325,10 @@ export function ToolPermissionsCard({
 export function DisconnectModal({
   accountNames = [],
   appName,
+  blocked = false,
   body,
   busy,
+  notice,
   onCancel,
   onChooseOne,
   onConfirm,
@@ -1329,9 +1337,13 @@ export function DisconnectModal({
   /** The accounts this disconnect signs out, named so none of them leaves by surprise. */
   accountNames?: readonly string[]
   appName: string
+  /** Nothing can be confirmed yet (the accounts are loading or unreadable): Disconnect stays disabled. */
+  blocked?: boolean
   /** What disconnecting takes away, when it is not the app's tools. */
   body?: string
   busy: boolean
+  /** A state line above the actions (loading, unreadable, or changed since opening). */
+  notice?: DisconnectNotice | null
   onCancel: () => void
   /** Offered when several accounts are connected: go remove just one of them instead. */
   onChooseOne?: () => void
@@ -1381,6 +1393,20 @@ export function DisconnectModal({
             {copy.disconnect.keeps(appName)}
           </p>
         ) : null}
+        {notice ? (
+          <p
+            className="mt-3 text-[length:var(--portal-type-ui-size)] text-(--portal-text-secondary)"
+            data-slot="disconnect-notice"
+            role={notice.kind === 'error' ? 'alert' : 'status'}
+          >
+            {notice.text}
+            {notice.retry ? (
+              <button className="conn-retry ms-1" disabled={busy} onClick={notice.retry} type="button">
+                {copy.errors.tryAgain}
+              </button>
+            ) : null}
+          </p>
+        ) : null}
         {onChooseOne && accountNames.length > 1 ? (
           <Button className="conn-section-link mt-3 self-start" disabled={busy} onClick={onChooseOne} size="inline">
             {copy.disconnect.chooseOne}
@@ -1389,7 +1415,7 @@ export function DisconnectModal({
         <div className="conn-sheet-actions mt-auto pt-6">
           <Button
             className="bg-(--portal-surface-danger-solid) text-(--portal-text-on-danger) hover:opacity-90"
-            disabled={busy}
+            disabled={busy || blocked}
             loading={busy}
             onClick={onConfirm}
           >

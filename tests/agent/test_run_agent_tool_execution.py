@@ -357,8 +357,8 @@ class TestConcurrentToolExecution:
         """Stop lands mid-batch: a call still running when the executor gives up is ``unknown``
         (it may yet take effect), a queued call no worker ever started is ``skipped``, and a call
         that returned its own error is ``failed``."""
-        import time
         import agent.tool_executor as te
+        from tests.waiting import wait_until
         from agent.subagents.stop_receipt import CallOutcomeLedger
         from tools.context import is_interrupted
 
@@ -377,8 +377,7 @@ class TestConcurrentToolExecution:
                 return json.dumps({"result": "late"})
             if q == "polite":  # notices the stop and reports its own failure
                 started["polite"].set()
-                while not is_interrupted():
-                    time.sleep(0.05)
+                wait_until(is_interrupted, timeout=10)
                 return json.dumps({"success": False, "error": "stopped before writing"})
             return json.dumps({"result": q})
 

@@ -12,7 +12,7 @@ from typing import Any, Iterable, Optional
 
 from agent.secret_sources.registry import bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
-from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
+from hermes_cli.config import FailedConfigRead, get_config_path, read_raw_config_readonly
 from hermes_cli.config_secret_refs import (
     OTEL_CONVENTIONAL_HEADER_ENVS, OTEL_RELAY_HEADER_ENV_PREFIX, otel_header_env_names)
 from hermes_constants import hermes_home_key
@@ -322,9 +322,6 @@ def _otel_config_header_env() -> frozenset:
     over the config and the managed overlay). Recomputed when the read-only raw reader or the managed
     reader hands back a new object; an unreadable file falls back to the newest ``good`` backup and keeps
     the names this home already denied; a failed read strips the conventional names (fail closed)."""
-    from hermes_cli.config import FailedConfigRead, get_config_path, read_raw_config_readonly  # health: allow PLC0415 -- avoids cold-import config cycle
-    from hermes_constants import hermes_home_key  # health: allow PLC0415 -- matches sibling lazy config readers
-
     try:
         key = hermes_home_key()
         raw = read_raw_config_readonly()

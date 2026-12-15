@@ -14,6 +14,7 @@ from typing import Any, cast
 import pytest
 
 from gateway import systemd_scope
+from gateway.session_context import scoped_current_session_id
 import terminal_backends.process_registry as module
 from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
@@ -58,7 +59,7 @@ def test_a_notice_armed_after_a_fast_exit_is_queued_exactly_once(monkeypatch):
     monkeypatch.setattr(ProcessRegistry, "_write_checkpoint", lambda *_a, **_k: None)
     for arm_before_exit in (False, True):
         registry = ProcessRegistry()
-        session = _session(f"proc_fast_{arm_before_exit}", exited=True, exit_code=0)
+        session = _session(f"proc_fast_{arm_before_exit}", exited=True, exit_code=0, parent_session_id="owner")
         registry._running[session.id] = session
         if arm_before_exit:
             registry.arm_completion_notice(session)
@@ -66,6 +67,11 @@ def test_a_notice_armed_after_a_fast_exit_is_queued_exactly_once(monkeypatch):
         registry.arm_completion_notice(session)
         queued = [evt["session_id"] for evt in registry.completion_queue.queue]
         assert queued == [session.id], (arm_before_exit, queued)
+        fresh = ProcessRegistry()
+        with scoped_current_session_id("owner"):
+            restored = fresh.get(session.id)
+        assert restored is not None and restored.notify_on_complete
+        assert fresh.completion_queue.empty()
 
 
 def test_owner_that_fails_mid_publish_still_releases_waiters(monkeypatch):

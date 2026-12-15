@@ -747,3 +747,10 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Origin and format facets sit between the search field and Refresh. */
+.library-facet {
+  width: auto;
+  min-width: 8.5rem;
+  flex-shrink: 0;
+}

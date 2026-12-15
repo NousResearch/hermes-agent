@@ -7,13 +7,23 @@ import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { SearchField } from '@/components/ui/search-field'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { isMarkdownDocumentPath } from '@/lib/media'
 import { normalize } from '@/lib/text'
 
-import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
+import {
+  ARTIFACT_FILTERS,
+  ARTIFACT_FORMAT_FILTERS,
+  ARTIFACT_ORIGIN_FILTERS,
+  type ArtifactFilter,
+  type ArtifactFormatFilter,
+  type ArtifactOriginFilter,
+  type ArtifactRecord,
+  matchesArtifactFacets
+} from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
@@ -238,7 +248,15 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const enlargeRef = useRef<HTMLButtonElement>(null)
   // What opened the preview: its focus returns there when the preview closes.
   const openerRef = useRef<HTMLElement | null>(null)
-  const { chats, items } = index
+  // Origin defaults to agent output, so uploads appear only when asked for.
+  const [origin, setOrigin] = useRouteEnumParam('origin', ARTIFACT_ORIGIN_FILTERS, 'generated')
+  const [format, setFormat] = useRouteEnumParam('format', ARTIFACT_FORMAT_FILTERS, 'any')
+  const { chats } = index
+
+  const items = useMemo(
+    () => index.items.filter(item => matchesArtifactFacets(item, origin, format)),
+    [format, index.items, origin]
+  )
 
   useRefreshHotkey(() => void index.refresh())
 
@@ -331,7 +349,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [chats, openPreview]
   )
 
-  const loading = items.length === 0 && (index.checkedAt === null || index.refreshing) && !index.error
+  const loading = index.items.length === 0 && (index.checkedAt === null || index.refreshing) && !index.error
   const refresh = (
     <Tip label={index.refreshing ? copy.refreshing : copy.refresh}>
       <Button
@@ -362,6 +380,47 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       value={queries[tab]}
       variant="box"
     />
+  )
+
+  const facets = (
+    <>
+      <Select
+        onValueChange={value => {
+          setOrigin(value as ArtifactOriginFilter)
+          setPages({ all: 1, image: 1, file: 1, link: 1 })
+        }}
+        value={origin}
+      >
+        <SelectTrigger aria-label={copy.originLabel} className="library-facet" size="sm">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {ARTIFACT_ORIGIN_FILTERS.map(id => (
+            <SelectItem key={id} value={id}>
+              {copy.origins[id]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Select
+        onValueChange={value => {
+          setFormat(value as ArtifactFormatFilter)
+          setPages({ all: 1, image: 1, file: 1, link: 1 })
+        }}
+        value={format}
+      >
+        <SelectTrigger aria-label={copy.formatLabel} className="library-facet" size="sm">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {ARTIFACT_FORMAT_FILTERS.map(id => (
+            <SelectItem key={id} value={id}>
+              {copy.formats[id]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </>
   )
 
   const body = (
@@ -432,6 +491,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               title={t.simplifiedAgents.library}
             >
               {search}
+              {facets}
               {refresh}
             </PageStickyBar>
             <LibraryState

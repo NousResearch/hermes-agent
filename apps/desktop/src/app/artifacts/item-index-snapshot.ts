@@ -11,7 +11,7 @@ import { artifactIdentity, type ArtifactKind, type ArtifactRecord } from './arti
 
 /** v2: only what the agent made is indexed (#164214); a v1 snapshot holds read paths, so it is
  *  discarded once and rebuilt. */
-export const ITEM_INDEX_VERSION = 2
+export const ITEM_INDEX_VERSION = 3
 
 /** Most chats one owner's snapshot keeps: the Library's 30-chat window plus chats the items panel
  *  indexed on demand or that streamed in this window. */
@@ -72,6 +72,8 @@ interface StoredItem {
   h: string
   k: ArtifactKind
   l: string
+  /** `uploaded` for a user's attachment; absent for agent output. */
+  o?: 'uploaded'
   t: number
   v: string
 }
@@ -117,7 +119,8 @@ function decodeItem(raw: unknown, chat: { profile: string; sessionId: string; ti
     sessionId: chat.sessionId,
     profile: chat.profile,
     sessionTitle: chat.title,
-    timestamp: item.t
+    timestamp: item.t,
+    origin: item.o === 'uploaded' ? 'uploaded' : 'generated'
   }
 }
 
@@ -201,7 +204,14 @@ function encodeChat(chat: IndexedChat): StoredChat {
   return {
     a: chat.lastActive,
     c: chat.connectionId,
-    i: items.map(item => ({ h: item.href, k: item.kind, l: item.label, t: item.timestamp, v: item.value })),
+    i: items.map(item => ({
+      h: item.href,
+      k: item.kind,
+      l: item.label,
+      o: item.origin === 'uploaded' ? 'uploaded' : undefined,
+      t: item.timestamp,
+      v: item.value
+    })),
     // A chat that lost records on the way to storage must be read again after a restart.
     m: items.length === chat.items.length ? chat.marker : null,
     p: chat.profile,

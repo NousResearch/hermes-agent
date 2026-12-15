@@ -2,7 +2,7 @@ import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
-import type { ArtifactFilter } from '../artifacts/artifact-utils'
+import type { ArtifactFilter, ArtifactFormatFilter, ArtifactOriginFilter } from '../artifacts/artifact-utils'
 
 /** The redesigned Library's own words (Figma 1163:17584 "Library — redesign"). Only the redesign
  *  renders them; classic keeps the catalog's `artifacts` strings. The page title is the redesign
@@ -43,6 +43,12 @@ export interface LibraryCopy {
   retry: string
   loading: string
   imageUnavailable: string
+  /** The origin facet: agent output, the user's own attachments, or both. */
+  originLabel: string
+  origins: Record<ArtifactOriginFilter, string>
+  /** The document-format facet. */
+  formatLabel: string
+  formats: Record<ArtifactFormatFilter, string>
 }
 
 const en: LibraryCopy = {
@@ -81,7 +87,24 @@ const en: LibraryCopy = {
   errorDescription: 'Your chats could not be checked. What was found before is still here.',
   retry: 'Try again',
   loading: 'Loading the library',
-  imageUnavailable: 'Image unavailable'
+  imageUnavailable: 'Image unavailable',
+  originLabel: 'Origin',
+  origins: { generated: 'Made by the agent', uploaded: 'Uploaded by you', any: 'Any origin' },
+  formatLabel: 'Format',
+  formats: {
+    any: 'Any format',
+    pdf: 'PDF',
+    spreadsheet: 'Spreadsheets',
+    document: 'Documents',
+    presentation: 'Presentations',
+    text: 'Text',
+    image: 'Images',
+    audio: 'Audio',
+    video: 'Video',
+    archive: 'Archives',
+    web: 'Web pages',
+    other: 'Other'
+  }
 }
 
 const fr: LibraryCopy = {
@@ -125,7 +148,24 @@ const fr: LibraryCopy = {
   errorDescription: 'Vos discussions n’ont pas pu être vérifiées. Ce qui avait été trouvé reste affiché.',
   retry: 'Réessayer',
   loading: 'Chargement de la bibliothèque',
-  imageUnavailable: 'Image indisponible'
+  imageUnavailable: 'Image indisponible',
+  originLabel: 'Origine',
+  origins: { generated: 'Créés par l’agent', uploaded: 'Envoyés par vous', any: 'Toute origine' },
+  formatLabel: 'Format',
+  formats: {
+    any: 'Tout format',
+    pdf: 'PDF',
+    spreadsheet: 'Feuilles de calcul',
+    document: 'Documents',
+    presentation: 'Présentations',
+    text: 'Texte',
+    image: 'Images',
+    audio: 'Audio',
+    video: 'Vidéo',
+    archive: 'Archives',
+    web: 'Pages web',
+    other: 'Autre'
+  }
 }
 
 const de: LibraryCopy = {
@@ -169,7 +209,24 @@ const de: LibraryCopy = {
   errorDescription: 'Deine Chats konnten nicht geprüft werden. Bisher Gefundenes bleibt sichtbar.',
   retry: 'Erneut versuchen',
   loading: 'Bibliothek wird geladen',
-  imageUnavailable: 'Bild nicht verfügbar'
+  imageUnavailable: 'Bild nicht verfügbar',
+  originLabel: 'Herkunft',
+  origins: { generated: 'Vom Agenten erstellt', uploaded: 'Von dir hochgeladen', any: 'Jede Herkunft' },
+  formatLabel: 'Format',
+  formats: {
+    any: 'Jedes Format',
+    pdf: 'PDF',
+    spreadsheet: 'Tabellen',
+    document: 'Dokumente',
+    presentation: 'Präsentationen',
+    text: 'Text',
+    image: 'Bilder',
+    audio: 'Audio',
+    video: 'Video',
+    archive: 'Archive',
+    web: 'Webseiten',
+    other: 'Sonstige'
+  }
 }
 
 const es: LibraryCopy = {
@@ -213,7 +270,24 @@ const es: LibraryCopy = {
   errorDescription: 'No se pudieron revisar tus chats. Lo encontrado antes sigue aquí.',
   retry: 'Reintentar',
   loading: 'Cargando la biblioteca',
-  imageUnavailable: 'Imagen no disponible'
+  imageUnavailable: 'Imagen no disponible',
+  originLabel: 'Origen',
+  origins: { generated: 'Creados por el agente', uploaded: 'Subidos por ti', any: 'Cualquier origen' },
+  formatLabel: 'Formato',
+  formats: {
+    any: 'Cualquier formato',
+    pdf: 'PDF',
+    spreadsheet: 'Hojas de cálculo',
+    document: 'Documentos',
+    presentation: 'Presentaciones',
+    text: 'Texto',
+    image: 'Imágenes',
+    audio: 'Audio',
+    video: 'Vídeo',
+    archive: 'Archivos comprimidos',
+    web: 'Páginas web',
+    other: 'Otros'
+  }
 }
 
 const ja: LibraryCopy = {
@@ -251,7 +325,24 @@ const ja: LibraryCopy = {
   errorDescription: 'チャットを確認できませんでした。以前に見つかった項目は表示されたままです。',
   retry: '再試行',
   loading: 'ライブラリを読み込み中',
-  imageUnavailable: '画像を表示できません'
+  imageUnavailable: '画像を表示できません',
+  originLabel: '由来',
+  origins: { generated: 'エージェントが作成', uploaded: 'あなたがアップロード', any: 'すべての由来' },
+  formatLabel: '形式',
+  formats: {
+    any: 'すべての形式',
+    pdf: 'PDF',
+    spreadsheet: 'スプレッドシート',
+    document: 'ドキュメント',
+    presentation: 'プレゼンテーション',
+    text: 'テキスト',
+    image: '画像',
+    audio: '音声',
+    video: '動画',
+    archive: 'アーカイブ',
+    web: 'ウェブページ',
+    other: 'その他'
+  }
 }
 
 const zh: LibraryCopy = {
@@ -289,7 +380,24 @@ const zh: LibraryCopy = {
   errorDescription: '无法检查你的对话。之前找到的内容仍会保留。',
   retry: '重试',
   loading: '正在加载资料库',
-  imageUnavailable: '图片不可用'
+  imageUnavailable: '图片不可用',
+  originLabel: '来源',
+  origins: { generated: '由智能体生成', uploaded: '由你上传', any: '任意来源' },
+  formatLabel: '格式',
+  formats: {
+    any: '任意格式',
+    pdf: 'PDF',
+    spreadsheet: '电子表格',
+    document: '文档',
+    presentation: '演示文稿',
+    text: '文本',
+    image: '图片',
+    audio: '音频',
+    video: '视频',
+    archive: '压缩包',
+    web: '网页',
+    other: '其他'
+  }
 }
 
 const zhHant: LibraryCopy = {
@@ -327,7 +435,24 @@ const zhHant: LibraryCopy = {
   errorDescription: '無法檢查你的對話。先前找到的內容仍會保留。',
   retry: '重試',
   loading: '正在載入資料庫',
-  imageUnavailable: '圖片無法使用'
+  imageUnavailable: '圖片無法使用',
+  originLabel: '來源',
+  origins: { generated: '由智慧體產生', uploaded: '由你上傳', any: '任意來源' },
+  formatLabel: '格式',
+  formats: {
+    any: '任意格式',
+    pdf: 'PDF',
+    spreadsheet: '試算表',
+    document: '文件',
+    presentation: '簡報',
+    text: '文字',
+    image: '圖片',
+    audio: '音訊',
+    video: '影片',
+    archive: '壓縮檔',
+    web: '網頁',
+    other: '其他'
+  }
 }
 
 const ru: LibraryCopy = {
@@ -370,7 +495,24 @@ const ru: LibraryCopy = {
   errorDescription: 'Не удалось проверить чаты. Найденное ранее остаётся на месте.',
   retry: 'Повторить',
   loading: 'Загрузка библиотеки',
-  imageUnavailable: 'Изображение недоступно'
+  imageUnavailable: 'Изображение недоступно',
+  originLabel: 'Источник',
+  origins: { generated: 'Созданы агентом', uploaded: 'Загружены вами', any: 'Любой источник' },
+  formatLabel: 'Формат',
+  formats: {
+    any: 'Любой формат',
+    pdf: 'PDF',
+    spreadsheet: 'Таблицы',
+    document: 'Документы',
+    presentation: 'Презентации',
+    text: 'Текст',
+    image: 'Изображения',
+    audio: 'Аудио',
+    video: 'Видео',
+    archive: 'Архивы',
+    web: 'Веб-страницы',
+    other: 'Другое'
+  }
 }
 
 const ar: LibraryCopy = {
@@ -408,7 +550,24 @@ const ar: LibraryCopy = {
   errorDescription: 'تعذّر فحص محادثاتك. ما عُثر عليه سابقًا لا يزال هنا.',
   retry: 'إعادة المحاولة',
   loading: 'جارٍ تحميل المكتبة',
-  imageUnavailable: 'الصورة غير متاحة'
+  imageUnavailable: 'الصورة غير متاحة',
+  originLabel: 'المصدر',
+  origins: { generated: 'أنشأها الوكيل', uploaded: 'رفعتها أنت', any: 'أي مصدر' },
+  formatLabel: 'التنسيق',
+  formats: {
+    any: 'أي تنسيق',
+    pdf: 'PDF',
+    spreadsheet: 'جداول بيانات',
+    document: 'مستندات',
+    presentation: 'عروض تقديمية',
+    text: 'نص',
+    image: 'صور',
+    audio: 'صوت',
+    video: 'فيديو',
+    archive: 'أرشيفات',
+    web: 'صفحات ويب',
+    other: 'أخرى'
+  }
 }
 
 const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }

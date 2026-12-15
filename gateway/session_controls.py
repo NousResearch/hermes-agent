@@ -762,8 +762,17 @@ class AuthorityConnection:
                 'scope': 'live'}
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool):
-        if live.source is None or live.source.platform != Platform.LOCAL:
+        if live.source is None:  # a history mount runs nothing
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+        if live.source.platform != Platform.LOCAL:
+            # A messaging lane has no launch policy (no banner inventory), and opening it builds no agent, so
+            # this reply is the only place a viewer reads the model and effort its next turn runs.
+            from gateway.session_local import local_session_info
+            try:
+                return await asyncio.to_thread(local_session_info, self.authority, ref)
+            except Exception:  # health: allow BLE001 -- a display read never fails the open
+                logger.warning('messaging session info unavailable on resume', exc_info=True)
+                return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
         policy = policy_for_source(self.authority.runner, live.source)
         if not live_reconnect:

@@ -23,6 +23,7 @@ export type ImageBriefStatus = 'confirmed' | 'draft' | 'needs_reconfirm'
 export interface ImageBriefTarget {
   model: string
   provider: string
+  provider_id?: string
   shape: string
   size: string
 }
@@ -51,7 +52,7 @@ export interface ImageBriefState {
 export const EMPTY_DRAFT: ImageBriefDraft = { preserve_text: '', reference: '', shape: '', starter: '' }
 
 const DRAFT_KEYS = Object.keys(EMPTY_DRAFT) as (keyof ImageBriefDraft)[]
-const TARGET_KEYS = ['provider', 'model', 'shape', 'size'] as const
+const TARGET_KEYS = ['provider_id', 'model', 'shape', 'size'] as const
 const STATUSES: readonly ImageBriefStatus[] = ['confirmed', 'draft', 'needs_reconfirm']
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
@@ -65,7 +66,13 @@ const strings = (v: unknown, fallback: readonly string[]) =>
 function target(v: unknown): ImageBriefTarget {
   const t = record(v)
 
-  return { model: str(t.model), provider: str(t.provider), shape: str(t.shape), size: str(t.size) }
+  return {
+    model: str(t.model),
+    provider: str(t.provider),
+    ...(str(t.provider_id) ? { provider_id: str(t.provider_id) } : {}),
+    shape: str(t.shape),
+    size: str(t.size)
+  }
 }
 
 /** Tolerant read of the backend's state payload: unknown fields are ignored, missing ones default. */
@@ -104,7 +111,13 @@ export function draftPatch(saved: ImageBriefDraft, edited: ImageBriefDraft): Par
 export function targetChanged(state: ImageBriefState): boolean {
   const pinned = state.confirmed
 
-  return Boolean(pinned) && TARGET_KEYS.some(k => pinned?.[k] !== state.target[k])
+  if (!pinned) {
+    return false
+  }
+  return (
+    (!pinned.provider_id && pinned.provider !== state.target.provider) ||
+    TARGET_KEYS.some(k => pinned[k] !== state.target[k])
+  )
 }
 
 /** The 409 `stale` refusal from confirm, carrying the backend's current state. */

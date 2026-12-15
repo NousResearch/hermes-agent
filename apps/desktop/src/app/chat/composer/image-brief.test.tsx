@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { normalizeImageBrief, restErrorDetail } from './image-brief'
+import { normalizeImageBrief, restErrorDetail, targetChanged } from './image-brief'
 import { ImageBriefDialog } from './image-brief-dialog'
 
 const api = vi.hoisted(() => ({ calls: [] as { body?: unknown; method?: string; path: string }[], reply: vi.fn() }))
@@ -93,6 +93,17 @@ describe('image brief dialog', () => {
 })
 
 describe('image brief wire', () => {
+  it('distinguishes providers with identical labels and ignores label-only renames', () => {
+    const pinned = { ...state().plan.target, provider_id: 'square-a' }
+    const changed = (overrides: Record<string, string>) =>
+      normalizeImageBrief({
+        confirmed: pinned,
+        plan: { target: { ...pinned, ...overrides } }
+      })
+    expect(targetChanged(changed({ provider_id: 'square-b' }))).toBe(true)
+    expect(targetChanged(changed({ provider: 'New label' }))).toBe(false)
+  })
+
   it('reads a partial payload with defaults and parses the bridge error envelope', () => {
     const read = normalizeImageBrief({ brief: { shape: 'square' } })
 

@@ -229,11 +229,54 @@ describe('portal agent appearance sync', () => {
       'default',
       'research'
     ])
+    // One gateway (the one that listed) answers every profile's asset read; the
+    // cache entries above stay keyed by each profile.
+    expect(calls.filter(call => call.method === 'profiles.get_asset').map(call => call.profile)).toEqual([
+      'default',
+      'default'
+    ])
 
     // Re-running while photos are already hydrated in memory skips redundant get_asset fetches.
     calls = []
     await syncAllProfileAvatarsFromGateway({ connectionId: 'conn-a', profile: 'default' })
     expect(calls.filter(call => call.method === 'profiles.list')).toHaveLength(1)
     expect(calls.filter(call => call.method === 'profiles.get_asset')).toHaveLength(0)
+  })
+
+  it('never lets a list that was in flight overwrite an appearance edit made meanwhile', async () => {
+    const heldList = Promise.withResolvers<{ profiles: typeof rows }>()
+    let held = true
+
+    gatewayRequest.mockImplementation(
+      async (connectionId: null | string, profile: string, method: string) => {
+        calls.push({ connectionId, method, params: {}, profile })
+
+        if (method === 'profiles.list') {
+          if (held) {
+            held = false
+
+            return heldList.promise
+          }
+
+          return { profiles: rows }
+        }
+
+        if (method === 'profiles.configure') {
+          return configureReply
+        }
+
+        return { ok: true }
+      }
+    )
+
+    const hydrated = syncAllProfileAvatarsFromGateway({ connectionId: 'conn-a', profile: 'default' })
+
+    // The user picks a new color while `profiles.list` is still on the wire.
+    await persistPortalAgentAppearance(OWNER, { color: '#00f279' })
+    heldList.resolve({ profiles: rows })
+    await hydrated
+
+    // The stale row (color #6d28d9) must not win over that newer intent.
+    expect($portalAgentAvatars.get()['conn-a:writer']?.color).toBe('#00f279')
   })
 })

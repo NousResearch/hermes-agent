@@ -188,7 +188,9 @@ const allAvatarsSyncInFlight = new Map<string, Promise<void>>()
 async function applyServerRowToLocal(
   owner: PortalAgentOwner,
   row: ProfilesListRow,
-  startEpoch: number
+  startEpoch: number,
+  /** The source that supplied the row; asset reads ride it while the cache stays under `owner`. */
+  fetchOwner: PortalAgentOwner = owner
 ): Promise<void> {
   const profile = ownerProfile(owner)
   const connectionId = ownerConnection(owner)
@@ -225,7 +227,7 @@ async function applyServerRowToLocal(
     patch.inverted = orb.inverted
   }
 
-  const nextPhoto = await fetchServerAvatarPhoto(owner, profile, row, meta, local.image)
+  const nextPhoto = await fetchServerAvatarPhoto(fetchOwner, profile, row, meta, local.image)
 
   if (nextPhoto !== undefined) {
     patch.image = nextPhoto
@@ -282,6 +284,10 @@ export function syncAllProfileAvatarsFromGateway(options?: {
   const flight = (async () => {
     let result: ProfilesListResult
 
+    // Snapshot before the read: a profile edited while this list is in flight
+    // must not be overwritten by the row that read started with (#167888).
+    const startEpochs = new Map(appearanceWriteEpoch)
+
     try {
       result = await requestOnOwner<ProfilesListResult>(owner, 'profiles.list', {
         include_sessions: false
@@ -302,8 +308,10 @@ export function syncAllProfileAvatarsFromGateway(options?: {
 
       const rowOwner: PortalAgentOwner = { connectionId, profile: name }
       const key = portalAgentAvatarKey(name, connectionId)
-      const startEpoch = appearanceWriteEpoch.get(key) ?? 0
-      tasks.push(applyServerRowToLocal(rowOwner, row, startEpoch))
+      const startEpoch = startEpochs.get(key) ?? 0
+      // One gateway answers `profiles.get_asset` for every profile it listed;
+      // per-profile backend reads would open secondary connections.
+      tasks.push(applyServerRowToLocal(rowOwner, row, startEpoch, owner))
     }
 
     await Promise.allSettled(tasks)

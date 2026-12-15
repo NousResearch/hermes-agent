@@ -286,11 +286,17 @@ describe('useComposerSubmit external request routing', () => {
 
       onSubmit.mockResolvedValue(accepted)
 
+      const onQueuedOrRefused = vi.fn()
+      const submissionId = 'continue:stored-session:reply-1'
       await act(async () => {
-        expect(requestComposerSubmit('continue', { target: 'main' })).toBe(true)
+        expect(requestComposerSubmit('continue', { target: 'main', submissionId, onQueuedOrRefused })).toBe(true)
       })
 
-      expect(onSubmit).toHaveBeenCalledExactlyOnceWith('continue', expect.objectContaining({ attachments: [] }))
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+        'continue',
+        expect.objectContaining({ attachments: [], submission_id: submissionId })
+      )
+      expect(onQueuedOrRefused).toHaveBeenCalledTimes(accepted ? 0 : 1)
       expect(clearDraft).not.toHaveBeenCalled()
       expect(loadIntoComposer).not.toHaveBeenCalled()
       expect(stashAt).not.toHaveBeenCalled()
@@ -452,10 +458,12 @@ describe('useComposerSubmit external request routing', () => {
 
   it('does not submit through a disabled composer', () => {
     const disabled = renderSubmitHook({ inputDisabled: true })
+    const onQueuedOrRefused = vi.fn()
 
-    requestComposerSubmit('do not send this', { target: 'main' })
+    requestComposerSubmit('do not send this', { target: 'main', onQueuedOrRefused })
 
     expect(disabled.onSubmit).not.toHaveBeenCalled()
+    expect(onQueuedOrRefused).toHaveBeenCalledTimes(1)
   })
 })
 

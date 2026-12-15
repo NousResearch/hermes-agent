@@ -1,11 +1,10 @@
 name: hermes-lang-pl
+title: Polish (Polski) Language Pack
 repo: https://github.com/megavirusx/hermes-lang-pl
 sha: 70e46d780ed06225244347ba4dbc37f39becf438
 description: >-
   Polish (Polski) language pack for Hermes Agent: Desktop, TUI and core UI
-  strings. Static YAML catalogs only, no plugin code. Disclosure - no network
-  calls, no file reads outside the plugin, no shell commands, no background
-  processes, no stored credentials, no telemetry.
+  strings. Disclosure — static YAML language catalogs plus a no-op register() so the Desktop Install from Git flow accepts the pack; installing never changes display.language, the user opts in with `hermes config set display.language pl`; no network calls, no file reads outside the plugin, no shell commands, no background processes, no stored credentials, no telemetry.
 maintainer: megavirusx
 tier: community
 category: general

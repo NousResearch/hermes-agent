@@ -2513,9 +2513,8 @@ def get_env_value(key: str) -> Optional[str]:
 
 
 def get_env_value_prefer_dotenv(key: str) -> Optional[str]:
-    """``key`` from the current profile's secret snapshot (``hermes_cli.secret_snapshot``: its ``.env`` with
-    templates expanded, secret sources over it as ``override_existing`` says, the managed ``.env`` last), so a
-    deliberate edit beats a stale value inherited from the parent shell; else the scope-aware environ read."""
+    """``key`` from the current profile's secret snapshot (``hermes_cli.secret_snapshot``: the load's precedence,
+    so a deliberate ``.env`` edit beats a stale value inherited from the parent shell); else the scoped environ."""
     from hermes_cli.secret_snapshot import current_profile_secret_snapshot, prefer_profile_value
     load_env()  # notes the profile's redaction policy for the log formatter (``_note_policy``)
     return prefer_profile_value(key, current_profile_secret_snapshot().values, _scoped_environ_get)

@@ -201,6 +201,62 @@ def test_borrowed_claude_code_entry_follows_its_own_file(pool, no_refresh_post, 
     agent._anthropic_client.close()
 
 
+@pytest.mark.parametrize("change", ["remove", "bench", "undated", "relogin", "disable", "peer_login_dead",
+                                    "peer_login_bench_then_relogin"])
+def test_bound_claude_code_respects_peer_changes(tmp_path, monkeypatch, no_refresh_post, change):
+    from types import SimpleNamespace
+
+    from agent.credential_pool_bound_refresh import refresh_bound_entry
+    from hermes_cli.auth_commands import auth_remove_command
+
+    def login(token, refresh, expires_in):
+        (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+            "accessToken": token, "refreshToken": refresh, "expiresAt": int((time.time() + expires_in) * 1000),
+        }}), encoding="utf-8")
+
+    home = Path(os.environ["HERMES_HOME"])
+    (home / "config.yaml").write_text("model:\n  provider: anthropic\n", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    login(CLI, "fake-refresh-cli", 3600 if change == "disable" else -1)
+    live = load_pool("anthropic")
+    row, = live.entries()
+    assert row.source == "claude_code"
+    if change == "remove":
+        auth_remove_command(SimpleNamespace(provider="anthropic", target="1"))
+        assert not load_pool("anthropic").entries()
+    elif change == "disable":
+        (home / "config.yaml").write_text(
+            "auth:\n  adopt_external_logins: false\n", encoding="utf-8")
+    else:
+        if change == "peer_login_dead":  # another process saw the next login and recorded it dead
+            login(RENEWED, "fake-next", -1)
+        if change == "peer_login_bench_then_relogin":  # a peer benched a login this process never saw
+            login(OTHER, "fake-other", 3600)
+        peer = load_pool("anthropic")
+        if change in ("undated", "peer_login_dead"):
+            peer._adopt(peer.entries()[0], last_status="dead", last_status_at=None)
+        else:
+            peer._mark_exhausted(peer.entries()[0], 429, {"reset_at": time.time() + 7200})
+        if change in ("relogin", "peer_login_bench_then_relogin"):
+            login(RENEWED, "fake-next", 3600)
+
+    result = refresh_bound_entry(live, row.id)
+    no_refresh_post.assert_not_called()
+    if change in ("relogin", "peer_login_bench_then_relogin"):
+        assert result is not None and result.access_token == RENEWED
+        # The previous login's bench stays in the store; it must not catch the new login later.
+        again = refresh_bound_entry(live, row.id)
+        assert again is not None and again.access_token == RENEWED
+        return
+    assert result is None
+    if change == "remove":
+        assert not live.entries()
+    elif change in ("bench", "undated"):
+        assert live.entries()[0].access_token == CLI
+        expected = "dead" if change == "undated" else "exhausted"
+        assert load_pool("anthropic").entries()[0].last_status == expected
+
+
 def test_unbound_agent_keeps_the_global_resolver(pool, monkeypatch):
     agent = _agent(pool, "second")
     agent._credential_pool = None
@@ -236,6 +292,55 @@ def test_benched_bound_entry_is_neither_renewed_nor_revived(pool, monkeypatch):
     assert agent.api_key == agent._anthropic_api_key == BOUND
     refresh.assert_not_called()
     agent._anthropic_client.close()
+
+
+def test_peer_cooldown_does_not_downgrade_dead_bound_row(pool, no_refresh_post):
+    from agent.credential_pool_bound_refresh import refresh_bound_entry
+
+    entry = next(e for e in pool.entries() if e.id == "second")
+    pool._replace_entry(entry, replace(entry, last_status="dead", last_status_at=time.time() - 60))
+    peer = load_pool("anthropic")
+    peer._mark_exhausted(next(e for e in peer.entries() if e.id == entry.id), 429)
+    assert refresh_bound_entry(pool, entry.id) is None
+    assert next(e for e in pool.entries() if e.id == entry.id).last_status == "dead"
+
+
+@pytest.mark.parametrize("case", ["extend", "delayedDead", "undatedDead", "undatedBench", "equalExtension"])
+def test_bound_row_honours_stored_bench(pool, no_refresh_post, case):
+    from agent.credential_pool_bound_refresh import refresh_bound_entry
+
+    entry = next(e for e in pool.entries() if e.id == "second")
+    entry = pool._adopt(entry, expires_at_ms=1)
+    peer = load_pool("anthropic")
+    other = next(e for e in peer.entries() if e.id == entry.id)
+    now = time.time()
+    if case in ("extend", "delayedDead", "equalExtension"):
+        pool._adopt(entry, last_status="exhausted", last_status_at=now - 7200,
+                    last_error_code=429, last_error_reset_at=now - 60)
+    if case == "extend":
+        peer._mark_exhausted(other, 429, {"reset_at": now + 600})
+    elif case in ("delayedDead", "undatedDead"):
+        peer._adopt(other, last_status="dead", last_status_at=now - 7250 if case == "delayedDead" else None)
+    else:
+        peer._adopt(other, last_status="exhausted", last_status_at=now - 7200 if case == "equalExtension" else None,
+                    last_error_code=429, last_error_reset_at=now + 600)
+
+    result = refresh_bound_entry(pool, entry.id)
+    no_refresh_post.assert_not_called()
+    assert result is None
+    if case in ("delayedDead", "undatedDead"):
+        assert next(e for e in pool.entries() if e.id == entry.id).last_status == "dead"
+
+
+def test_bound_row_does_not_inherit_the_previous_pairs_bench(pool, no_refresh_post):
+    from agent.credential_pool_bound_refresh import refresh_bound_entry
+
+    entry = next(e for e in pool.entries() if e.id == "second")
+    newer = replace(entry, access_token=RENEWED, refresh_token="fake-next")
+    pool._replace_entry(entry, newer)
+    peer = load_pool("anthropic")
+    peer._mark_exhausted(next(e for e in peer.entries() if e.id == entry.id), 429)
+    assert refresh_bound_entry(pool, entry.id) == newer
 
 
 def test_peer_process_rotation_of_the_bound_row_goes_out_on_the_next_request(pool, wire, no_refresh_post):

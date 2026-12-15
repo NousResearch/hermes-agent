@@ -202,13 +202,14 @@ current.
 2. Venue facts come from OpenStreetMap (documented, public, keyless):
    `opening_hours`, `reservation`, `wheelchair`, `website`. `--osm-lookup` reads
    them live (Nominatim `extratags`, bounded to a box around each venue's lat/lon).
-3. Slots: no supported provider has a documented keyless availability API, so
+3. Slots: this helper does not query reservation APIs. Instead,
    record only what you read on a provider's public page as `inventory`
    (`source_url`, `observed_at` with offset, `party_size`, `date`, `slots`).
    No page read = no `inventory` key; page read but no slot list = omit `slots`
    (unknown); provider showed no tables = `"slots": []`. Shape:
    `templates/availability-example.json` (synthetic).
-4. `python ~/.hermes/skills/maps/scripts/table_availability.py req.json`
+4. Use Python 3.11+ with IANA time zones (`tzdata` on Windows):
+   `python "${HERMES_SKILL_DIR}/scripts/table_availability.py" req.json`
    (`--format json` for data). Relay the card's words: "availability unknown"
    (nothing checked, no slot list, another party size or date, an observation
    time in the future, or an unsafe source link; open hours are not tables),

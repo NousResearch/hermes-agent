@@ -35,6 +35,8 @@ def test_open_without_tables_is_never_a_fabricated_slot(tmp_path):
     card = json.loads(proc.stdout)
     assert card["read_only"] is True and card["booked"] is False
     v = {x["id"]: x for x in card["venues"]}
+    assert all(row["confirmation_url"] is None for row in v.values() if row["inventory"]["state"] != "slots")
+    assert _run(tmp_path, _example()).stdout.count("- Confirm at:") == 1
     # Slots inside ±60 min only, in the venue zone.
     assert v["trattoria"]["inventory"]["slots"] == ["2026-12-18T19:45:00-05:00", "2026-12-18T20:30:00-05:00"]
     # Open, provider answered with an explicit empty list -> unavailable, not a slot.

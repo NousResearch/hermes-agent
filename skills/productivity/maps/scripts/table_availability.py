@@ -10,8 +10,8 @@ It never books, holds, signs in or sends anything about the user. Two inputs:
    venues[].osm, or pass --osm-lookup to read them live from Nominatim
    (extratags) bounded around each venue's explicitly supplied lat/lon (the
    user's own location is never inferred).
-2. Slot inventory: no supported provider exposes a documented keyless
-   availability API, so slots only come from what the agent read on a
+2. Slot inventory: this helper does not query reservation APIs.
+   Slots only come from what the agent read on a
    provider's public page, recorded as venues[].inventory with source_url,
    observed_at, party_size and date. Missing inventory, a missing slots key,
    another party size or date, or an observation from the future all stay
@@ -247,7 +247,7 @@ def _venue(raw: dict, req: dict, now: datetime) -> dict:
     return {"id": vid, "name": str(raw.get("name") or vid), "lat": raw["lat"], "lon": raw["lon"],
             "hours": hours, "opening_hours": osm.get("opening_hours"),
             "reservation_policy": RESERVATION_POLICY.get(str(osm.get("reservation", "")).lower(), "not stated"),
-            "accessibility": access, "inventory": inv, "confirmation_url": booking, "notes": notes}
+            "accessibility": access, "inventory": inv, "confirmation_url": booking if inv["state"] == "slots" else None, "notes": notes}
 
 
 def _number(value, name: str, default: float) -> float:
@@ -346,7 +346,8 @@ def to_markdown(card: dict) -> str:
             lines.append(f"- {'Last seen' if inv['state'] == 'stale' else 'Slots'}: {slots}")
         if inv.get("source_url"):
             lines.append(f"- Source: {inv['source_url'] or 'refused (unsafe link)'} (observed {inv['observed_at']})")
-        lines.append(f"- Confirm at: {v['confirmation_url'] or 'no provider link'}")
+        if inv["state"] == "slots":
+            lines.append(f"- Confirm at: {v['confirmation_url'] or 'no provider link'}")
         lines += [f"- Note: {n}" for n in v["notes"]]
     return "\n".join(lines) + "\n"
 

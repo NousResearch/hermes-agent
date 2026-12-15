@@ -78,7 +78,7 @@ BasePlatformAdapter)` — so the mixin's `format_message` overrides
 
 See `plugins/platforms/irc/`, `plugins/platforms/teams/`, and
 `plugins/platforms/google_chat/` for complete working examples, and
-`website/docs/developer-guide/adding-platform-adapters.md` for the full
+`apps/docs/content/en/developer-guide/adding-platform-adapters.md` for the full
 plugin guide with code examples and hook documentation.
 
 ---
@@ -155,6 +155,10 @@ def check_<platform>_requirements() -> bool:
   `build_session_key()` — the seam keys in the owning profile's namespace under a multiplexed
   gateway; the advisory lint (`scripts/check_profile_scope_patterns.py`, pattern P32) flags both
 - Call `self.handle_message(event)` to dispatch inbound messages to the gateway
+- Hold inbound in your own buffer before `handle_message` (an album, a photo burst)? Define
+  `holds_unadmitted_input()` returning True while anything is buffered: a gateway restarting
+  itself when idle (the container's dependency-generation restart) waits on it, so an update the
+  platform already confirmed is not lost. The base adapter's text batches are already counted
 - Use `MessageEvent`, `MessageType` from `gateway.platforms.event` and `SendResult` from base
 - Use `cache_image_from_bytes`, `cache_audio_from_bytes`, `cache_document_from_bytes` for attachments
 - Filter self-messages (prevent reply loops)
@@ -407,9 +411,9 @@ identifiers are masked in ALL log output, not just your adapter's logs.
 |------|---------------|
 | `README.md` | Platform list in feature table + documentation table |
 | `AGENTS.md` | Gateway description + env var config section |
-| `website/docs/user-guide/messaging/<platform>.md` | **NEW** — Full setup guide (see existing platform docs for template) |
-| `website/docs/user-guide/messaging/index.md` | Architecture diagram, toolset table, security examples, Next Steps links |
-| `website/docs/reference/environment-variables.md` | All env vars for the platform |
+| `apps/docs/content/en/user-guide/messaging/<platform>.md` | **NEW** — Full setup guide (see existing platform docs for template) |
+| `apps/docs/content/en/user-guide/messaging/index.md` | Architecture diagram, toolset table, security examples, Next Steps links |
+| `apps/docs/content/en/reference/environment-variables.md` | All env vars for the platform |
 
 ---
 

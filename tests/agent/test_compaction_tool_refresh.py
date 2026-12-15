@@ -39,7 +39,7 @@ class TestContentAwareRefresh(unittest.TestCase):
     def _refresh(self, agent, new_desc, **kw):
         from agent.tool_snapshot import refresh_agent_mcp_tools
 
-        with patch("model_tools.get_tool_definitions",
+        with patch("tools.schemas.get_tool_definitions",
                    return_value=_defs(new_desc)), \
              patch("agent.tool_snapshot._reinject_post_build_tools",
                    return_value=set()):

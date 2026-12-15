@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from model_tools import get_tool_definitions
+from tools.schemas import get_tool_definitions
 
 terminal_tool_module = importlib.import_module("tools.terminal_tool")
 
@@ -15,7 +15,7 @@ def _clear_caches():
     """Invalidate check_fn and tool-definitions caches before each test
     so that monkeypatched env vars / config take effect."""
     from tools.registry import invalidate_check_fn_cache
-    from model_tools import _clear_tool_defs_cache
+    from tools.schemas import _clear_tool_defs_cache
     invalidate_check_fn_cache()
     _clear_tool_defs_cache()
     yield
@@ -198,7 +198,7 @@ class TestCheckFnTransientFailureSuppression:
             reset_hermes_home_override,
             set_hermes_home_override,
         )
-        from model_tools import _clear_tool_defs_cache, get_tool_definitions
+        from tools.schemas import _clear_tool_defs_cache, get_tool_definitions
 
         profile_a = tmp_path / "profiles" / "a"
         profile_b = tmp_path / "profiles" / "b"
@@ -256,7 +256,7 @@ class TestCheckFnTransientFailureSuppression:
 
     def test_unscoped_multiplex_request_bypasses_cache(self, monkeypatch):
         """An unknown profile must never share another request's cache entry."""
-        import model_tools
+        from tools import schemas as tool_schemas
         import tools.registry as reg
         from agent.secret_scope import set_multiplex_active
 
@@ -271,20 +271,20 @@ class TestCheckFnTransientFailureSuppression:
             return []
 
         set_multiplex_active(True)
-        monkeypatch.setattr(model_tools, "_compute_tool_definitions", compute_definitions)
+        monkeypatch.setattr(tool_schemas, "_compute_tool_definitions", compute_definitions)
         try:
             assert reg._check_fn_cached(probe) is True
             assert reg._check_fn_cached(probe) is False
             assert not reg._check_fn_cache
 
-            model_tools.get_tool_definitions(quiet_mode=True)
-            model_tools.get_tool_definitions(quiet_mode=True)
+            tool_schemas.get_tool_definitions(quiet_mode=True)
+            tool_schemas.get_tool_definitions(quiet_mode=True)
             assert definition_calls["n"] == 2
-            assert not model_tools._tool_defs_cache
+            assert not tool_schemas._tool_defs_cache
         finally:
             set_multiplex_active(False)
             reg.invalidate_check_fn_cache()
-            model_tools._clear_tool_defs_cache()
+            tool_schemas._clear_tool_defs_cache()
 
     def test_profile_scoped_check_cache_is_bounded(self, monkeypatch):
         """Many multiplex profiles must not grow registry caches forever."""
@@ -328,7 +328,7 @@ class TestCheckFnTransientFailureSuppression:
         t = {"now": 5000.0}
         monkeypatch.setattr(reg.time, "monotonic", lambda: t["now"])
 
-        from model_tools import get_tool_definitions, _clear_tool_defs_cache
+        from tools.schemas import get_tool_definitions, _clear_tool_defs_cache
 
         reg.invalidate_check_fn_cache()
         _clear_tool_defs_cache()

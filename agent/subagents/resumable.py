@@ -161,12 +161,12 @@ def _apply_limits(ledger) -> None:
 
 # ── worktrees ──────────────────────────────────────────────────────────────
 def _git_lines(args: list[str], cwd: str) -> list[str]:
-    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+    from hermes_cli._subprocess_compat import workspace_git
+    guarded = workspace_git(cwd)
+    if guarded is None:
         return []
     try:
-        res = run_git(args, cwd=cwd, env=env, timeout=10)
+        res = run_git(args, cwd=cwd, env=guarded[1], timeout=10, git=guarded[0])
     except (OSError, subprocess.SubprocessError):
         return []
     return res.stdout.splitlines() if res.returncode == 0 else []

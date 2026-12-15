@@ -2,18 +2,22 @@ import { JsonRpcGatewayError } from '@hermes/shared/json-rpc-channel'
 import { TUI_SESSION_MODEL_FLAG } from '@hermes/shared/slash-input'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import SLASH_EXEC from '../../../apps/shared/src/slash-exec-verdicts.json'
+import SLASH_EXEC from '../../../apps/shared/src/slash-exec-verdicts.json' with { type: 'json' }
 import { createSlashHandler } from '../app/createSlashHandler.js'
+import type { SelectionApi, SlashHandlerContext } from '../app/interfaces.js'
 import { getOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { findSlashCommand } from '../app/slash/registry.js'
 import { tuiOffersSlashCommand } from '../app/slashOffer.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import type * as EnvModule from '../config/env.js'
+import type { GatewayClient } from '../gatewayClient.js'
+import type { QueueItem } from '../hooks/useQueue.js'
 import { applyLocale, resetLocale, t } from '../i18n/runtime.js'
 import * as ClipboardModule from '../lib/clipboard.js'
 import * as Osc52Module from '../lib/osc52.js'
 import * as TerminalSetupModule from '../lib/terminalSetup.js'
 import { defineWidgetApp, removeWidgetApp } from '../sdk/registry.js'
+import type { Msg, SlashCatalog } from '../types.js'
 
 // DASHBOARD_TUI_MODE resolves once at module load from HERMES_TUI_DASHBOARD,
 // so toggling process.env in a test body can't move it. Mock just that one
@@ -1506,45 +1510,113 @@ describe('createSlashHandler', () => {
   })
 })
 
-const buildCtx = (overrides: Partial<Ctx> = {}): Ctx => ({
-  ...overrides,
-  slashFlightRef: overrides.slashFlightRef ?? { current: 0 },
-  composer: { ...buildComposer(), ...overrides.composer },
-  gateway: { ...buildGateway(), ...overrides.gateway },
-  local: { ...buildLocal(), ...overrides.local },
-  session: { ...buildSession(), ...overrides.session },
-  transcript: { ...buildTranscript(), ...overrides.transcript },
-  voice: { ...buildVoice(), ...overrides.voice }
+const buildCatalog = (overrides: Partial<SlashCatalog>): SlashCatalog => ({
+  canon: {},
+  categories: [],
+  pairs: [],
+  skillCount: 0,
+  sub: {},
+  ...overrides
 })
 
+interface GatewayOverride {
+  gw?: {
+    getLogTail?: () => string
+    isCanonical?: boolean
+    kill?: (reason?: string) => void
+    request?: (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>
+  }
+  rpc?: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown> | null>
+}
+
+interface CtxOverrides {
+  composer?: Partial<ReturnType<typeof buildComposer>>
+  gateway?: GatewayOverride
+  local?: Omit<Partial<ReturnType<typeof buildLocal>>, 'catalog'> & {
+    catalog?: null | Partial<SlashCatalog>
+  }
+  session?: Partial<ReturnType<typeof buildSession>>
+  slashFlightRef?: { current: number }
+  transcript?: Partial<ReturnType<typeof buildTranscript>>
+  voice?: Partial<ReturnType<typeof buildVoice>>
+}
+
+const buildCtx = (overrides: CtxOverrides = {}): Ctx => {
+  const defaultGateway = buildGateway()
+  const defaultLocal = buildLocal()
+  const catalog: null | SlashCatalog =
+    overrides.local && 'catalog' in overrides.local
+      ? overrides.local.catalog
+        ? buildCatalog(overrides.local.catalog)
+        : null
+      : defaultLocal.catalog
+
+  return {
+    slashFlightRef: overrides.slashFlightRef ?? { current: 0 },
+    composer: { ...buildComposer(), ...overrides.composer },
+    gateway: {
+      gw: { ...defaultGateway.gw, ...overrides.gateway?.gw } as ReturnType<typeof buildGateway>['gw'],
+      rpc: (overrides.gateway?.rpc ?? defaultGateway.rpc) as ReturnType<typeof buildGateway>['rpc']
+    },
+    local: {
+      ...defaultLocal,
+      ...overrides.local,
+      catalog
+    },
+    session: { ...buildSession(), ...overrides.session },
+    transcript: { ...buildTranscript(), ...overrides.transcript },
+    voice: { ...buildVoice(), ...overrides.voice }
+  }
+}
+
 const buildComposer = () => ({
+  appendPaste: vi.fn(async () => {}),
+  appendText: vi.fn(),
+  attachClipboardImage: vi.fn(),
+  attachImagePath: vi.fn(),
+  attachImagePaths: vi.fn(async () => {}),
   enqueue: vi.fn(),
   hasSelection: false,
   openEditor: vi.fn(async () => {}),
   paste: vi.fn(),
-  queueRef: { current: [] as string[] },
-  selection: { copySelection: vi.fn(async () => '') },
+  queueRef: { current: [] as QueueItem[] },
+  selection: {
+    captureScrolledRows: vi.fn(),
+    clearSelection: vi.fn(),
+    copySelection: vi.fn(async () => ''),
+    copySelectionNoClear: vi.fn(async () => ''),
+    getState: vi.fn(() => null),
+    shiftAnchor: vi.fn(),
+    shiftSelection: vi.fn(),
+    version: vi.fn(() => 0)
+  } satisfies SelectionApi,
   setInput: vi.fn()
 })
 
 // Gateway traffic other than the fire-and-forget shared_metrics.slash_command every typed command reports.
 const gatewayWork = (ctx: { gateway: { gw: { request: unknown } } }) =>
   vi
-    .mocked(ctx.gateway.gw.request as (method: string) => unknown)
+    .mocked(ctx.gateway.gw.request as (method: string, params?: Record<string, unknown>) => Promise<unknown>)
     .mock.calls.filter(([method]) => method !== 'shared_metrics.slash_command')
 
 const buildGateway = () => ({
   gw: {
     getLogTail: vi.fn(() => ''),
+    isCanonical: false,
     kill: vi.fn(),
-    request: vi.fn(() => Promise.resolve({}))
+    request: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({}))
+  } as unknown as GatewayClient & {
+    getLogTail: ReturnType<typeof vi.fn<() => string>>
+    isCanonical: boolean
+    kill: ReturnType<typeof vi.fn>
+    request: ReturnType<typeof vi.fn<(method: string, params?: Record<string, unknown>) => Promise<unknown>>>
   },
-  rpc: vi.fn(() => Promise.resolve({}))
+  rpc: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<null | Record<string, unknown>> => ({})) as unknown as SlashHandlerContext['gateway']['rpc'] & ReturnType<typeof vi.fn>
 })
 
 const buildLocal = () => ({
-  catalog: null,
-  getHistoryItems: vi.fn(() => []),
+  catalog: null as null | SlashCatalog,
+  getHistoryItems: vi.fn((): Msg[] => []),
   getLastUserMsg: vi.fn(() => ''),
   maybeWarn: vi.fn(),
   setCatalog: vi.fn()

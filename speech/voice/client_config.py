@@ -46,6 +46,16 @@ def _client_direct_enabled() -> bool:
     return True
 
 
+# The Nous managed audio gateway answers no CORS preflight (a renderer fetch is blocked) and its
+# bearer is the profile's rotating Nous token: the host speaks and transcribes through it instead.
+MANAGED_GATEWAY_RELAY = "nous managed gateway (server-side)"
+
+
+def _is_managed_audio_gateway(base_url: Any) -> bool:
+    from tools.managed_tool_gateway import build_vendor_gateway_url
+    return str(base_url or "").rstrip("/").startswith(build_vendor_gateway_url("openai-audio").rstrip("/"))
+
+
 def _relay(reason: str) -> dict[str, Any]:
     """A relay verdict that tells the client WHY, without secrets."""
     return {"mode": "relay", "reason": reason}
@@ -116,8 +126,9 @@ def _resolve_stt_client_config() -> dict[str, Any]:
     timeout_s = tc._config_number(_section(stt_config, "openai"), "timeout", 60.0)
 
     def direct(wire: str, base_url: Any, api_key: str, model: Any) -> dict[str, Any]:
+        # ``label``: the name the desktop's own STT errors give the provider (one source with the relay's).
         return _direct(wire, provider, base_url, api_key, model, language=language, timeout_s=timeout_s,
-                       hallucination_filter=stt_hallucination_filter())
+                       hallucination_filter=stt_hallucination_filter(), label=tc.stt_provider_label(provider))
 
     def env_base_url(env_var: str, default: str) -> str:
         from hermes_cli.config import get_env_value
@@ -137,6 +148,8 @@ def _resolve_stt_client_config() -> dict[str, Any]:
             api_key, base_url = tt._resolve_openai_audio_client_config()
         except ValueError as exc:
             return _relay(f"openai resolution failed: {exc}")
+        if _is_managed_audio_gateway(base_url):
+            return _relay(MANAGED_GATEWAY_RELAY)
         return direct(STT_WIRE_OPENAI, base_url, api_key, section.get("model") or tc.DEFAULT_STT_MODEL)
     if provider == "xai":
         # API key only: an xAI OAuth bearer refreshes server-side mid-session and
@@ -151,8 +164,9 @@ def _resolve_stt_client_config() -> dict[str, Any]:
         api_key = tt._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")
         if not api_key:
             return _relay("no credentials")
+        # ElevenLabs keys this ``model_id``, not ``model``: the same key the relay path reads.
         return direct(STT_WIRE_ELEVENLABS, env_base_url("ELEVENLABS_STT_BASE_URL", tc.ELEVENLABS_STT_BASE_URL),
-                      api_key, section.get("model") or tc.DEFAULT_ELEVENLABS_STT_MODEL)
+                      api_key, section.get("model_id") or tc.DEFAULT_ELEVENLABS_STT_MODEL)
     if provider == "deepinfra":
         api_key = tt._resolve_provider_key("DEEPINFRA_API_KEY", "deepinfra")
         if not api_key:
@@ -185,6 +199,8 @@ def _resolve_tts_client_config() -> dict[str, Any]:
             api_key, base_url, is_managed = tts_tool_openai._resolve_openai_audio_client_config()
         except ValueError as exc:
             return _relay(f"openai resolution failed: {exc}")
+        if is_managed:
+            return _relay(MANAGED_GATEWAY_RELAY)
         oai = _section(tts_config, "openai")
         model = oai.get("model") or tts_tool_openai.DEFAULT_OPENAI_MODEL
         config_base = oai.get("base_url")
@@ -198,9 +214,16 @@ def _resolve_tts_client_config() -> dict[str, Any]:
             speed = float(oai.get("speed", speed_default))
         except (TypeError, ValueError):
             speed = 1.0
+        instructions = tts_tool_openai.openai_tts_instructions(oai, model)
+        # A compatible server may stream PCM at another rate; the renderer plays it at this one
+        # unless the response reports its own, as the server's streaming path does.
+        rate = str(oai.get("pcm_sample_rate", "")).strip()
         return _direct(TTS_WIRE_OPENAI, "openai", base_url, api_key, model,
-                       voice=oai.get("voice") or tts_tool_openai.DEFAULT_OPENAI_VOICE, speed=speed,
-                       extra_body=tts_tool_openai._openai_extra_body(oai),
+                       pcm_sample_rate=int(rate) if rate.isdigit() and int(rate) > 0 else None,
+                       voice=oai.get("voice") or tts_tool_openai.default_openai_voice(
+                           model, base_url, is_managed=is_managed and not config_base), speed=speed,
+                       extra_body={**tts_tool_openai._openai_extra_body(oai),
+                                   **({"instructions": instructions} if instructions else {})},
                        min_len=min_len)
     if provider == "elevenlabs":
         api_key = tts._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")
@@ -251,9 +274,23 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
                 out[key] = _relay("resolution error")
     # Live dictation always goes through the host's /api/audio/transcribe-stream socket (keys stay
     # server-side), independent of client_direct; the verdict above remains the blob fallback.
+    # `streaming_conversation` is the same wire for Voice Chat, gated by voice.streaming_stt.
+    # `preview` / `preview_conversation`: no wire, but the host re-transcribes the utterance for
+    # display-only live words (speech/transcription/preview.py).
+    from speech.transcription.preview import preview_available
     from speech.transcription.streaming import streaming_available
+    # Whether this host can speak at all (the text_to_speech check_fn, passive): a Voice Chat call
+    # tells the user at call start instead of answering in text only, whatever the TTS wire.
+    from tools.tts_tool import check_tts_requirements
+    try:
+        out["tts"]["available"] = bool(check_tts_requirements())
+    except Exception:
+        logger.debug("TTS availability probe failed", exc_info=True)
     try:
         out["stt"]["streaming"] = streaming_available()
+        out["stt"]["streaming_conversation"] = streaming_available(purpose="conversation")
+        out["stt"]["preview"] = preview_available()
+        out["stt"]["preview_conversation"] = preview_available(purpose="conversation")
     except Exception:
         logger.debug("live STT capability probe failed", exc_info=True)
     return out

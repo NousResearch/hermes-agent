@@ -22,12 +22,14 @@ from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
+from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_busy import approval_input_words
-from gateway.run_inbound_media import rehome_inbound_media
+from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
+from gateway.run_inbound_native_media import GatewayInboundNativeMediaMixin, consume_native_media
 from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
 from gateway.run_plugin_injection import GatewayPluginInjectionMixin
 from gateway.run_turn_setup_guard import cancel_preagent_setup, pending_setup_busy_notice
@@ -76,6 +78,7 @@ def strip_discord_triggering_note(event: Any, message_text: Any) -> Any:
 
 class GatewayInboundMixin(
     GatewayInboundHooksMixin, GatewayInboundTranscriptionMixin, GatewayPluginInjectionMixin, GatewayInboundMoaMixin,
+    GatewayInboundNativeMediaMixin,
 ):
     """Inbound message pipeline (_handle_message, text/media preparation, durable-turn markers, plugin injection) for GatewayRunner."""
 
@@ -220,37 +223,41 @@ class GatewayInboundMixin(
         # scale-to-zero: only real user-originated inbound stamps the last-inbound clock;
         # counting internal/system events would keep a genuinely idle gateway awake.
         self._scale_to_zero_note_real_inbound()
-        event = await self._hm_pre_gateway_dispatch_hook(event, source)
-        if event is None:
+        dispatched = await self._hm_pre_gateway_dispatch_hook(event, source)
+        if dispatched is None:
             return None
+        event = dispatched
         source = event.source
 
-        if not self._is_user_authorized_for_source(source):
-            if source.user_id is None:
-                # No user identity (Telegram service messages, channel forwards, anonymous admin
-                # posts, sender_chat): can't be paired but may be authorized via a chat allowlist.
-                logger.debug("Ignoring message with no user_id from %s", source.platform.value)
+        # Authorization reads the transport profile's .env/config: prepare it off the loop (#153063).
+        from gateway.profile_scope_prefetch import prefetched_profile_scopes
+        async with prefetched_profile_scopes([self._authorization_home_for_source(source)]):
+            if not self._is_user_authorized_for_source(source):
+                if source.user_id is None:
+                    # No user identity (Telegram service messages, channel forwards, anonymous admin
+                    # posts, sender_chat): can't be paired but may be authorized via a chat allowlist.
+                    logger.debug("Ignoring message with no user_id from %s", source.platform.value)
+                    return None
+                # DMs get a pairing code or a one-time decline, groups are ignored. A bot cannot pair, and
+                # answering one mid-cooldown is outbound traffic.
+                pairable_dm = source.chat_type == "dm" and not getattr(source, "is_bot", False)
+                behavior = self._get_unauthorized_dm_behavior(source.platform, profile=source.profile) if pairable_dm else None
+                if behavior == "pair":
+                    logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
+                    await self._hm_offer_pairing_code(source)
+                elif behavior == "decline":
+                    logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
+                    await self._hm_send_unauthorized_decline(source)
+                elif pairable_dm:
+                    await self._hm_report_ignored_dm(source)
+                else:
+                    logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
                 return None
-            # DMs get a pairing code or a one-time decline, groups are ignored. A bot cannot pair, and
-            # answering one mid-cooldown is outbound traffic.
-            pairable_dm = source.chat_type == "dm" and not getattr(source, "is_bot", False)
-            behavior = self._get_unauthorized_dm_behavior(source.platform, profile=source.profile) if pairable_dm else None
-            if behavior == "pair":
-                logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
-                await self._hm_offer_pairing_code(source)
-            elif behavior == "decline":
-                logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
-                await self._hm_send_unauthorized_decline(source)
-            elif pairable_dm:
-                await self._hm_report_ignored_dm(source)
-            else:
-                logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
-            return None
-        # The busy path charged this event on arrival; a drained follow-up must not pay twice.
-        if not getattr(event, "_bot_loop_admitted", False) and not (
-                self._admit_bot_message_for_source(source) and self._admit_bot_chain(event)):
-            return None
-        return event, source, False
+            # The busy path charged this event on arrival; a drained follow-up must not pay twice.
+            if not getattr(event, "_bot_loop_admitted", False) and not (
+                    self._admit_bot_message_for_source(source) and self._admit_bot_chain(event)):
+                return None
+            return event, source, False
 
     def _hm_estop_turn_allowed(self, event: MessageEvent, source: SessionSource) -> bool:
         """Whether a turn may bypass the global emergency stop: pause blocks NEW agent turns, never
@@ -658,6 +665,8 @@ class GatewayInboundMixin(
             _denied = await self._slash_access_reply(source, _cmd_def_inner.name, event.get_command_args() or "")
             if _denied is not None:
                 return True, _denied
+            if _cmd_def_inner.name == "stop":
+                self._revoke_slash_confirm_for_stop(event, _quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if _cmd_def_inner.name in ("stop", "new"):
                 self._hm_drop_held_input(event)  # before the fence: a burst flushing later would pass it
                 await self._hm_stop_owner_turn(_quick_key)
@@ -1794,24 +1803,23 @@ class GatewayInboundMixin(
         # run_conversation site; derive it here only for tests and legacy standalone callers.
         session_key = session_key or self._session_key_for_source(source)
         # Reset only this session's per-call buffer; other sessions may be concurrently preparing.
-        self._consume_pending_native_image_paths(session_key)
-
+        self._consume_pending_native_image_paths(session_key), consume_native_media(self, session_key)
+        from gateway.session_context_refs import authored_reference_context
+        # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
+        if (attached := await authored_reference_context(self, event, source, session_key)) is None:
+            return None
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
         if image_paths:
-            message_text = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
+            enriched = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
+            message_text = record_vision_note(event, message_text, enriched, image_paths)
         if audio_paths:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
+        audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
-        from gateway.session_context_refs import turn_references
-        message_text = await turn_references(self, event, source, session_key, message_text)
-        if message_text is None:
-            return None
-        # After expansion: the quoted reply is someone else's text and stays literal — an
-        # ``@file:`` inside it must never read a local file on the replier's behalf.
-        return self._prepend_inbound_reply_context(event, source, message_text)
+        return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
 
     async def _prepare_profile_scoped_inbound_message_text(
         self, *, event: MessageEvent, source: SessionSource, history: list[dict[str, Any]],
@@ -1842,8 +1850,19 @@ class GatewayInboundMixin(
             state.persistent.native_image_paths = []
         return paths
 
+    def _reply_is_private(self, event: Optional[MessageEvent]) -> bool:
+        """True when the adapter answering *event* says its reply has a private lane only this
+        process holds; restart recovery would re-run the turn into the public lane."""
+        return reply_is_private(self._delivery_adapter_for(getattr(event, "source", None)), event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
+    def _running_turn_reply_is_private(self, session_key: str) -> bool:
+        state = self._peek_session_state(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return state is not None and self._reply_is_private(state.turn.running_event())
+
     async def _mark_durable_active_turn(self, event: MessageEvent, session_key: str) -> bool:
         """Persist the exact resolved routing key for this running turn."""
+        if self._reply_is_private(event):
+            return False
         try:
             token = await self.async_session_store.mark_turn_active(session_key)
         except Exception as exc:

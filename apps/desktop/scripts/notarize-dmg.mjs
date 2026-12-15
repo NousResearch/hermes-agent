@@ -1,8 +1,17 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 
 import { getAppSigningResult } from './mac-sign.mjs'
-import { remainingNotaryBudgetMs, resolveNotaryAuth, runCommand, submitAndStaple, validateStapled } from './notarize.mjs'
+import {
+  remainingNotaryBudgetMs,
+  resolveNotaryAuth,
+  runCommand,
+  stapleTicket,
+  submitAndStaple,
+  takeDeferredAppNotarization,
+  validateStapled
+} from './notarize.mjs'
 
 export async function resolveDmgSigningIdentity(packager, { env = process.env } = {}) {
   // Only the certificate electron-builder signed the app with may sign its DMG; never pick another one.
@@ -70,19 +79,27 @@ export default async function notarizeDmg(
   }
 
   const dmgPath = event.file
-  if (!fs.existsSync(dmgPath)) {
-    throw new Error(`Cannot sign or notarize missing DMG artifact: ${dmgPath}`)
-  }
+  const deferred = takeDeferredAppNotarization(event.target?.outDir || path.dirname(dmgPath))
+  let deferredSettled = false
+  let notaryAuth = null
 
-  const notaryAuth = resolveNotaryAuth(env)
   try {
+    if (!fs.existsSync(dmgPath)) {
+      throw new Error(`Cannot sign or notarize missing DMG artifact: ${dmgPath}`)
+    }
+
+    notaryAuth = resolveNotaryAuth(env)
     const { identity, keychain } = await resolveDmgSigningIdentity(event.packager, { env })
     if (!identity) {
-      if (notaryAuth) {
+      if (notaryAuth || deferred) {
         throw new Error(`Cannot notarize DMG without a Developer ID Application signing identity: ${dmgPath}`)
       }
       log('[notarize-dmg] Skipping DMG signing and notarization: no Developer ID Application identity configured.')
       return
+    }
+
+    if (deferred && !notaryAuth) {
+      throw new Error(`Cannot complete single-pass notarization without Apple notary credentials: ${dmgPath}`)
     }
 
     log(`[notarize-dmg] signing ${dmgPath}`)
@@ -94,7 +111,7 @@ export default async function notarizeDmg(
 
     if (notaryAuth) {
       const waitBudgetMs = remainingNotaryBudgetMs({ now })
-      const { deadline } = await submitAndStaple(dmgPath, dmgPath, notaryAuth.auth, {
+      const { id, deadline } = await submitAndStaple(dmgPath, dmgPath, notaryAuth.auth, {
         run,
         sleep,
         log,
@@ -106,6 +123,15 @@ export default async function notarizeDmg(
       await validateStapled(dmgPath, { run, sleep, log, now, deadline, label: 'notarize-dmg' })
       await run('spctl', ['-a', '-vv', '-t', 'open', '--context', 'context:primary-signature', dmgPath])
       log(`[notarize-dmg] verified signed, stapled, and Gatekeeper-accepted DMG: ${dmgPath}`)
+      if (deferred) {
+        await stapleTicket(deferred.appPath, id, { run, sleep, log, now, deadline, label: 'notarize-dmg' })
+        await run('codesign', ['--verify', '--strict', '--verbose=2', deferred.appPath])
+        await validateStapled(deferred.appPath, { run, sleep, log, now, deadline, label: 'notarize-dmg' })
+        await run('spctl', ['-a', '-vv', '-t', 'exec', deferred.appPath])
+        log(`[notarize-dmg] verified signed, stapled, and Gatekeeper-accepted app: ${deferred.appPath}`)
+        deferredSettled = true
+        deferred.resolve()
+      }
     } else {
       log(
         '[notarize-dmg] Skipping DMG notarization: APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER are not fully configured.'
@@ -113,7 +139,17 @@ export default async function notarizeDmg(
     }
 
     await refreshDmgBlockmap(dmgPath, event, buildBlockMap, log)
+  } catch (error) {
+    if (deferred && !deferredSettled) {
+      deferredSettled = true
+      deferred.reject(error)
+    }
+    throw error
   } finally {
+    if (deferred && !deferredSettled) {
+      deferredSettled = true
+      deferred.reject(new Error(`DMG notarization ended before stapling ${deferred.appPath}`))
+    }
     notaryAuth?.cleanup()
   }
 }

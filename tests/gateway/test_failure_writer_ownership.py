@@ -175,10 +175,10 @@ def test_context_overflow_exception_persists_nothing(tmp_path):
     asyncio.run(check())
 
 
-def test_moderation_exception_on_long_session_is_not_an_overflow(tmp_path):
-    """#134261: an escaped provider 400 the classifier names a safety-filter block is not a context
-    overflow on a >50-row session: the user's turn is kept (boundary closed), not discarded behind
-    the /compress guidance."""
+def test_moderation_exception_on_long_session_stays_out_of_the_models_replay(tmp_path):
+    """#134261: an escaped provider 400 the classifier names a safety-filter block on a >50-row
+    session is not a context overflow (no /compress guidance), and the refused message is kept for
+    display only: replayed, it re-trips the filter on every later turn."""
     import asyncio
     from gateway.config import GatewayConfig, Platform
     from gateway.platforms.event import MessageEvent
@@ -198,16 +198,74 @@ def test_moderation_exception_on_long_session_is_not_an_overflow(tmp_path):
         entry = store.get_or_create_session(source)
         db = store._persistence_for_session_id(entry.session_id)
         prepared = runner._PreparedTurn(
-            [{"role": "user", "content": "x"}] * 60, "", "x", "x", None, None, entry.session_id, "owner-risk",
+            [{"role": "user", "content": "x"}] * 60, "", "refused ask", "refused ask", None, None,
+            entry.session_id, "owner-risk",
         )
         err = RuntimeError('HTTP 400: {"error": {"message": "Content Exists Risk", "type": "invalid_request_error"}}')
         err.status_code = 400
-        before = db.messages.count_all()
         reply = await runner._hmwa_agent_error_reply(
-            err, MessageEvent(text="x", source=source, message_id="m-risk"), source, entry, entry.session_key, prepared,
+            err, MessageEvent(text="refused ask", source=source, message_id="m-risk"), source, entry,
+            entry.session_key, prepared,
         )
         assert reply != _context_overflow_reply()
-        assert db.messages.count_all() > before
+        assert all("refused ask" not in str(m.get("content")) for m in conversation(db, entry.session_id)), (
+            "the refused message is replayed to the model on the next turn")
+        assert "safety filter" in reply and "/retry" not in reply
+        shown = [(m["content"], m["display_kind"])
+                 for m in transcript_rows(db, entry.session_id, TranscriptRead(view=TranscriptView.ALL))
+                 if m["role"] == "user"]
+        assert shown == [("refused ask", "content_refused")], "the refused message left the chat"
+        close_stores_under(db.scope.profile_dir)
+
+    asyncio.run(check())
+
+
+def test_escaped_refusal_after_compression_retains_exactly_the_refused_input(tmp_path):
+    """The agent flushed the refused input onto a compression child the entry has not caught up
+    with. Cleanup must take exactly that row out of the child's replay, not the parent's newest
+    turn (closed by compression) and not the earlier exchange the child carries."""
+    import asyncio
+    from gateway.config import GatewayConfig, Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionSource, SessionStore
+
+    async def check():
+        store = SessionStore(tmp_path / "sessions", GatewayConfig())
+        runner = object.__new__(GatewayRunner)
+        runner.session_store = store
+
+        async def stop_typing(event, source):
+            return None
+
+        runner._hmwa_stop_typing_for_turn = stop_typing
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id="risk-compressed", user_id="u")
+        entry = store.get_or_create_session(source)
+        sid = entry.session_id
+        db = store._persistence_for_session_id(sid)
+        seed_messages(db, sid, {"role": "user", "content": "parent ask"},
+                      {"role": "assistant", "content": "parent answer"})
+        child = sid + "-child"
+        seed_session(db, child, "telegram", parent_session_id=sid)
+        db.sessions.end(sid, "compression")  # the agent compressed; the gateway entry still names the parent
+        seed_messages(db, child, {"role": "user", "content": "earlier ask"},
+                      {"role": "assistant", "content": "earlier answer"},
+                      {"role": "user", "content": "refused ask",
+                       "display_metadata": {"gateway_input_owner": "owner-compressed"}})
+        prepared = runner._PreparedTurn(
+            [{"role": "user", "content": "x"}] * 60, "", "refused ask", "refused ask", None, None, sid,
+            "owner-compressed",
+        )
+        err = RuntimeError('HTTP 400: {"error": {"message": "Content Exists Risk", "type": "invalid_request_error"}}')
+        err.status_code = 400
+        await runner._hmwa_agent_error_reply(
+            err, MessageEvent(text="refused ask", source=source, message_id="m-c"), source, entry,
+            entry.session_key, prepared,
+        )
+        assert [m["content"] for m in conversation(db, child)] == ["earlier ask", "earlier answer"]
+        refused = [m for m in transcript_rows(db, child, TranscriptRead(view=TranscriptView.ALL))
+                   if m["content"] == "refused ask"]
+        assert [m["display_kind"] for m in refused] == ["content_refused"]
         close_stores_under(db.scope.profile_dir)
 
     asyncio.run(check())

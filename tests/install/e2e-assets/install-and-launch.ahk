@@ -23,6 +23,10 @@
 ;     runner, so screen ~= window). Button center measured at ~0.50, 0.59.
 ;   * Install-finished has a second signal: "bootstrap complete" in
 ;     bootstrap-installer.log, so a Launch-template miss can't strand us.
+;   * A new "bootstrap FAILED" line in that log ends the wait at once. The
+;     installer parks on its error screen after a failed stage, so the old
+;     wait sat out its whole 45 minutes (31-41 min per leg in the 618
+;     jwt:expired window) before reporting what the log said at minute 5.
 ;
 ; Args: [1] log path  [2] setup exe name  [3] bootstrap-installer.log path
 
@@ -93,22 +97,39 @@ TryFindImage(rect, imageFile, &outX, &outY) {
     return false
 }
 
-BootstrapLogContains(needle) {
+ReadBootstrapLog() {
     global bootstrapLog
     if (bootstrapLog = "" or !FileExist(bootstrapLog)) {
-        return false
+        return ""
     }
     try {
         f := FileOpen(bootstrapLog, "r-d")   ; read, share read+write
         if !f {
-            return false
+            return ""
         }
         content := f.Read()
         f.Close()
-        return InStr(content, needle) > 0
+        return content
     } catch {
-        return false
+        return ""
     }
+}
+
+BootstrapLogContains(needle) {
+    return InStr(ReadBootstrapLog(), needle) > 0
+}
+
+; The installer log's "bootstrap FAILED" lines (one per failed attempt). Case-sensitive:
+; install.ps1's output lands in the same log, and its "boot bootstrap failed (continuing
+; boot)" is no installer failure.
+BootstrapFailures() {
+    failures := []
+    for line in StrSplit(ReadBootstrapLog(), "`n", "`r") {
+        if InStr(line, "bootstrap FAILED", true) {
+            failures.Push(line)
+        }
+    }
+    return failures
 }
 
 installerWin := "ahk_exe " setupExe
@@ -130,6 +151,9 @@ try {
 } catch {
     Log("WARNING: could not activate installer window")
 }
+
+; Failures already in the log belong to an earlier run of the installer.
+failuresBefore := BootstrapFailures().Length
 
 ; -- Step 1: click Install -----------------------------------------------
 installClicked := false
@@ -163,6 +187,10 @@ while (A_TickCount < waitDeadline) {
         complete := true
         Log("bootstrap-installer.log reports completion")
         break
+    }
+    failures := BootstrapFailures()
+    if (failures.Length > failuresBefore) {
+        throw Error("the installer's bootstrap FAILED (its log follows this driver's): " Trim(failures[failures.Length]))
     }
     ; refresh the rect (window can move/resize between stages)
     try rect := WaitForRealWindow(installerWin, 2000)

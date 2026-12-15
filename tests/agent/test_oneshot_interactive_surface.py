@@ -32,12 +32,12 @@ def _by_name(agent):
 
 
 def test_oneshot_tool_build_drops_clarify_and_delegate_live_control(monkeypatch):
-    import model_tools
+    from tools import schemas as tool_schemas
 
     interactive = _built_agent(monkeypatch, oneshot=False)
     tools = _by_name(interactive)
     assert "clarify" in tools and LIVE_CONTROL <= set(tools["delegate_task"]["parameters"]["properties"])
-    registry_delegate = next(t["function"] for t in model_tools.get_tool_definitions(
+    registry_delegate = next(t["function"] for t in tool_schemas.get_tool_definitions(
         enabled_toolsets=["hermes-cli"], disabled_toolsets=interactive.disabled_toolsets, quiet_mode=True)
         if t["function"]["name"] == "delegate_task")
     assert tools["delegate_task"] == registry_delegate  # interactive schema untouched

@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { createSlashHandler } from '../app/createSlashHandler.js'
 import { noteCanonicalCompletion } from '../app/slash/canonicalSessionCommands.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
+import { $voiceOutput } from '../app/voiceReadAloud.js'
 
 // pastels §2.5: on the shared (canonical) gateway Ink's /title /undo /retry /usage /tools must use
 // the verbs that gateway serves — never the legacy session.title / session.undo / session.usage /
@@ -18,9 +19,10 @@ function harness(rewindRefusal?: Error) {
   // T9/T10 owner verbs, one answer per method (kept out of the request ladder below).
   const ownerVerb = (method: string, params: any): unknown => {
     const answers: Record<string, () => unknown> = {
-      'config.get:full': () => ({ config: { display: { skin: 'ares', streaming: true }, voice: { record_key: 'ctrl+b' } } }),
+      'config.get:full': () => ({ config: { display: { skin: 'ares', streaming: true }, voice: { auto_tts: true, record_key: 'ctrl+b' } } }),
       'config.get:voice': () => ({ value: voiceMode }),
       'process.stop': () => ({ killed: 0 }),
+      'voice.tts': () => ({ status: params.stop ? 'stopped' : 'speaking' }),
       'reload.mcp': () =>
         params.confirm
           ? { message: 'MCP servers reconciled (no server changes)', status: 'reloaded' }
@@ -142,7 +144,7 @@ function harness(rewindRefusal?: Error) {
   return { page, panel, request, send, slash: createSlashHandler(ctx as any), sys, voice }
 }
 
-it('/voice on|off|status run on the owner and mirror its per-session voice mode, never voice.toggle (T9)', async () => {
+it('/voice on|off|status run on the owner, mirror its voice mode and print TUI copy, never voice.toggle (T9)', async () => {
   const { request, slash, sys, voice } = harness()
 
   slash('/voice on')
@@ -151,7 +153,8 @@ it('/voice on|off|status run on the owner and mirror its per-session voice mode,
   expect(request).toHaveBeenCalledWith('slash.exec', { command: 'voice on', session_id: 'owner' })
   expect(request).toHaveBeenCalledWith('config.get', { key: 'voice', session_id: 'owner' })
   expect(voice.setVoiceEnabled).toHaveBeenLastCalledWith(true)
-  expect(voice.setVoiceTts).toHaveBeenLastCalledWith(false)
+  // voice.auto_tts (the harness profile sets it) turns read-aloud on with the mode, like the CLI.
+  expect(voice.setVoiceTts).toHaveBeenLastCalledWith(true)
 
   slash('/voice status')
   await flush()
@@ -162,13 +165,21 @@ it('/voice on|off|status run on the owner and mirror its per-session voice mode,
   await flush()
   await flush()
   expect(voice.setVoiceEnabled).toHaveBeenLastCalledWith(false)
+  expect(voice.setVoiceTts).toHaveBeenLastCalledWith(false)
+
+  const notices = sys.mock.calls.map(([text]) => String(text))
 
   expect(request.mock.calls.some(([method]) => method === 'voice.toggle')).toBe(false)
-  expect(sys.mock.calls.map(([text]) => String(text))).toContain('voice: voice_only')
+  // The owner's messaging copy ("I'll reply with voice when you send voice messages") is not the
+  // TUI's: the TUI prints its own lines.
+  expect(notices).not.toContain('voice: voice_only')
+  expect(notices).toContain('Voice mode enabled (TTS enabled)')
+  expect(notices).toContain('Voice mode disabled.')
 })
 
 beforeEach(() => {
   resetUiState()
+  $voiceOutput.set({ enabled: false, tts: false })
   patchUiState({ sid: 'owner', info: { model: 'm', skills: {}, tools: {}, execution_epoch: '1', execution_generation: 3 } as any })
 })
 
@@ -358,16 +369,28 @@ it('/reasoning --global is the owner\'s /reasoning handler behind config.set; /s
   expect(notices.some(line => /skin: default/.test(line))).toBe(true)
 })
 
-it('/voice tts refuses by name: the owner never speaks a TUI reply', async () => {
-  const { request, slash, sys } = harness()
+it('/voice tts flips the TUI\'s own read-aloud on the shared gateway, after voice mode is on', async () => {
+  const { request, slash, sys, voice } = harness()
 
   slash('/voice tts')
   await flush()
+  expect(sys.mock.calls.map(([text]) => String(text))).toEqual(['voice: mode is off — enable with /voice on'])
 
-  expect(request.mock.calls.some(([method]) => method === 'slash.exec' || method === 'voice.toggle')).toBe(false)
-  expect(sys.mock.calls.map(([text]) => String(text))).toEqual([
-    '/voice tts is not available on the shared gateway yet'
-  ])
+  slash('/voice on')
+  await flush()
+  await flush()
+  $voiceOutput.set({ enabled: true, tts: true }) // the app's setters write this store
+  sys.mockClear()
+  slash('/voice tts')
+  await flush()
+  await flush()
+
+  expect(voice.setVoiceTts).toHaveBeenLastCalledWith(false)
+  expect(sys.mock.calls.map(([text]) => String(text))).toEqual(['Voice TTS disabled.'])
+  // The reply being read stops with read-aloud; the record key follows voice.record_key.
+  expect(request).toHaveBeenCalledWith('voice.tts', { stop: true })
+  expect(voice.setVoiceRecordKey).toHaveBeenCalled()
+  expect(request.mock.calls.some(([method]) => method === 'voice.toggle')).toBe(false)
 })
 
 it('bare /personality lists through the owner\'s /personality handler', async () => {

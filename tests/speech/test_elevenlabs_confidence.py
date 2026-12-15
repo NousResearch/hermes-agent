@@ -81,7 +81,7 @@ def test_blank_words_preserve_no_speech(transcribe, words):
     plain, _ = transcribe({}, body)
     marked, _ = transcribe({"flag_below_logprob": -1}, body)
     assert marked == plain == {
-        "success": False, "transcript": "", "error": "ElevenLabs STT returned empty transcript",
+        "success": False, "transcript": "", "error": "ElevenLabs Scribe returned empty transcript",
         "no_speech": True,
     }
 

@@ -14,8 +14,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import agent.subagents.background as ad
+from persistence.conversation.lineage import CompressionChild
+from persistence.conversation.messages import NewMessage
+from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
-from tests.fixtures.storage_seed import seed_session
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from persistence_assembly import store_location
 
@@ -24,7 +27,7 @@ def _record(row):
     """A session row as the storage interface's record: the fields the resolver reads, as attributes."""
     if row is None:
         return None
-    return SimpleNamespace(**{"ended_at": None, "end_reason": None, "source": None, "model_config": {}, **row})
+    return SimpleNamespace(**{"ended_at": None, "end_reason": None, "source": None, "created_source": None, "model_config": {}, **row})
 
 
 @pytest.fixture(autouse=True)
@@ -107,6 +110,42 @@ class TestGatewayPinningFailsClosed:
     def _assert_no_route_change(runner):
         runner.session_store.switch_session.assert_not_called()
         runner.session_store.advance_compression_session.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_subagent_pinned_completion_never_rebinds_chat_route(self):
+        current = self._entry("sess_chat")
+        runner = self._make_runner(
+            {
+                "sess_chat": {"id": "sess_chat", "source": "telegram", "created_source": "telegram"},
+                "sess_sub": {"id": "sess_sub", "source": "telegram", "created_source": "subagent",
+                             "parent_session_id": "sess_chat"},
+            }
+        )
+        resolved = await runner._resolve_async_delegation_session(current, "sess_sub")
+        assert resolved is None
+        self._assert_no_route_change(runner)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ownership", [{"_chat_adopted": True}, {"_reset_from": "sess_prev"}])
+    async def test_chat_owned_subagent_continuation_still_delivers(self, ownership):
+        runner = self._make_runner(
+            {"sess_cont": {"id": "sess_cont", "source": "telegram", "created_source": "subagent",
+                           "model_config": ownership}}
+        )
+        verdict, owner, _row = await runner._lookup_completion_owner("sess_cont", "", "")
+        assert (verdict, owner) == ("deliver", "sess_cont")
+        self._assert_no_route_change(runner)
+
+    @pytest.mark.asyncio
+    async def test_subagent_without_resolvable_parent_fails_closed(self):
+        current = self._entry("sess_chat")
+        runner = self._make_runner(
+            {"sess_sub": {"id": "sess_sub", "source": "telegram", "created_source": "subagent",
+                          "parent_session_id": "sess_gone"}}
+        )
+        resolved = await runner._resolve_async_delegation_session(current, "sess_sub")
+        assert resolved is None
+        self._assert_no_route_change(runner)
 
 
     @pytest.mark.asyncio
@@ -494,7 +533,7 @@ async def test_delegate_completion_preserves_real_route_ownership(
         route_before = current.session_id
         rejected = case in {
             "over_limit", "missing", "cycle", "malformed", "nonobject", "invalid_marker",
-            "empty_marker", "null_marker", "markerless", "null_config", "absent_config",
+            "empty_marker", "null_marker", "markerless", "null_config", "absent_config", "generic_parent",
             "current_boundary", "parent_boundary", "child_boundary", "intermediate_boundary", "compression_foreign",
         }
         resolved = []
@@ -527,7 +566,7 @@ async def test_delegate_completion_preserves_real_route_ownership(
             row = ad.get_durable_delegation(event["delegation_id"])
             assert row is not None
             assert row["delivery_state"] == ("dropped" if rejected else "delivered")
-        expected = "continuation" if case == "compression" else pinned if case == "generic_parent" else route_before
+        expected = "continuation" if case == "compression" else route_before
         assert resolved == ([] if rejected else [expected])
         current = store.lookup_by_session_key(entry.session_key)
         assert current is not None
@@ -536,8 +575,111 @@ async def test_delegate_completion_preserves_real_route_ownership(
         current = store.lookup_by_session_key(entry.session_key)
         assert current is not None
         assert current.session_id == (route_before if rejected else expected)
-        if case not in {"generic_parent", "compression"}:
+        if case != "compression":
             for sid, row in before.items():
                 after = session_row(db, sid)
                 for field in ("ended_at", "end_reason", "source", "session_key", "model_config"):
                     assert after[field] == row[field], (case, sid, field)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config, delivered_to", [
+    ({}, None), ({"_delegate_from": ""}, None), ({"_delegate_from": "gone-parent"}, None),
+    ({"_chat_adopted": True}, "worker"), ("marked", "parent"), ("over_hop_limit", None), ("taken_over", "parent"),
+    ("taken_over_newer_chat", None), ("taken_over_other_key", None), ("taken_over_keyless_worker", "parent"),
+    ("taken_over_adopted_owner", "parent"), ("compressed_tip", None), ("compressed_tip_marked_worker", "parent"),
+    ("compressed_tip_marked_worker_taken_over", None), ("taken_over_suspended", None),
+], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked", "over_hop_limit", "taken_over",
+        "taken_over_newer_chat", "taken_over_other_key", "taken_over_keyless_worker", "taken_over_adopted_owner",
+        "compressed_tip", "compressed_tip_marked_worker", "compressed_tip_marked_worker_taken_over",
+        "taken_over_suspended"])
+async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
+    tmp_path, request, private_db_probe_cleanup, config, delivered_to,
+):
+    """A capture left the route naming a relabelled worker row (#141940) and a completion pinned to that worker
+    arrives before the next message heals the route. Preflight and the turn, which heals the route first, agree:
+    a completion the turn drops is recorded as dropped, never acked as delivered."""
+    from dataclasses import replace
+    from typing import Any, cast
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.platforms.base import BasePlatformAdapter
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+    from gateway.session import SessionSource
+
+    with _profile_runtime_scope(tmp_path):
+        runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+        store = runner.session_store
+        request.addfinalizer(runner.close_all_session_db_handles)
+        request.addfinalizer(store.close_all_db_handles)
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id="owner-chat", chat_type="dm")
+        entry = store.get_or_create_session(source)
+        db = store.persistence
+        parent = entry.session_id
+        seed_messages(db, parent, {"role": "user", "content": "host apps on the cluster"})
+        taken_over = isinstance(config, str) and "taken_over" in config
+        compressed = isinstance(config, str) and config.startswith("compressed_tip")
+        model_config = {"_delegate_from": parent} if config == "marked" or taken_over else config
+        if compressed:  # the tip carries no marker; only the _marked_worker legs mark the worker itself
+            model_config = {"_delegate_from": parent} if "marked_worker" in config else {}
+        if config == "over_hop_limit":  # worker -> link-1 .. link-16 -> parent: one climb past the walk's budget
+            from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS as limit
+            links = [f"link-{i}" for i in range(1, limit + 1)]
+            for link, up in reversed(list(zip(links, links[1:] + [parent]))):
+                seed_session(db, link, "subagent", parent_session_id=up, model_config={"_delegate_from": up})
+            model_config = {"_delegate_from": links[0]}
+        seed_session(db, "worker", "subagent", parent_session_id=parent, model_config=model_config)
+        db.routing.record_session_peer("worker", source="telegram", session_key=entry.session_key,
+                                       chat_id="owner-chat", chat_type="dm")
+        if taken_over:  # a pre-#136225 completion re-pin: the chat's row ended session_switch
+            assert store.switch_session(entry.session_key, "worker") is not None
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET model_config = json_remove(model_config, '$._chat_adopted') WHERE id = 'worker'"))
+        if config == "taken_over_newer_chat":  # another chat row on the key: the owner proof fails
+            seed_session(db, "newer-chat", "telegram", session_key=entry.session_key, chat_id="owner-chat")
+        if config == "taken_over_keyless_worker":  # the proof runs on the route's key, not the worker row's
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET session_key = NULL WHERE id = 'worker'"))
+        if config == "taken_over_adopted_owner":  # the proven owner keeps a marker to an older, closed row
+            seed_session(db, "older", "telegram", end_reason="new_session")
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET model_config = ? WHERE id = ?",
+                ('{"_delegate_from": "older", "_chat_adopted": true}', parent)))
+        route_id = "worker"
+        if compressed:  # the route already names the worker's compression tip, which carries no marker
+            assert db.coordination.try_acquire_compression_lock(session_id="worker", holder="h", ttl_seconds=60)
+            route_id = "worker-c1"
+            db.lineage.publish_compression_child(
+                "worker", CompressionChild(session_id=route_id, source="subagent", system_prompt="p", model_config={}),
+                [NewMessage.from_live({"role": "user", "content": "summary"})], compression_lock_holder="h")
+        if config == "taken_over_other_key":  # the chat row belongs to another route key
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET session_key = 'agent:main:telegram:dm:elsewhere' WHERE id = ?", (parent,)))
+        with store._lock:  # the capture: the route names the worker, written without switch_session
+            # A suspended route: the turn resets it to a fresh session instead of handing it back.
+            store._entries[entry.session_key] = replace(entry, session_id=route_id,
+                                                        suspended=config == "taken_over_suspended")
+            store._save()
+        resolved, admitted = [], []
+
+        async def accept(event):  # the turn path: get_or_create_session heals the route, then resolution
+            admitted.append(event.metadata["gateway_session_id"])
+            current = await runner.async_session_store.get_or_create_session(source)
+            result = await runner._resolve_async_delegation_session(current, event.metadata["gateway_session_id"])
+            resolved.append(result.session_id if result else None)
+            event._gateway_accepted = True
+
+        runner.adapters[Platform.TELEGRAM] = cast(BasePlatformAdapter, SimpleNamespace(handle_message=accept))
+        event: dict[str, Any] = {"type": "async_delegation", "delegation_id": "deleg-0",
+                                 "session_key": entry.session_key, "parent_session_id": "worker",
+                                 "dispatched_at": 1.0, "summary": "done", "status": "completed"}
+        ad._persist_dispatch(event)
+        ad._persist_completion(event, {"status": "completed", "summary": "done"})
+        await runner._deliver_completion_notification("done", event)
+
+        row = ad.get_durable_delegation("deleg-0")
+        assert row is not None
+        target = {"worker": "worker", "parent": parent}.get(delivered_to)
+        assert (row["delivery_state"], resolved) == (("delivered", [target]) if target else ("dropped", []))
+        # Admission checks the route as saved, before the turn heals it: a deliverable completion names that row.
+        assert admitted == (["worker"] if target else [])

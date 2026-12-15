@@ -41,9 +41,9 @@ def test_edit_preview_is_durable_before_emission_and_display_only(
     from agent import secret_scope
     from agent.turn_context import build_api_messages
     from terminal_backends.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
     from tools.terminal_tool import register_task_env_overrides, clear_task_env_overrides
-    from tools import file_tools
+    from tools.builtin.files import tool as file_tools
     import model_tools
     import tui_gateway.server as progress
 

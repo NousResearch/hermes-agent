@@ -222,6 +222,18 @@ function canonicalProducerFrame(method: string, params: Record<string, unknown>)
   return method === 'bot_relay.deliver' ? canonicalBotDelivery(params) : params
 }
 
+type MutationFrame = { operation: string; payload: Record<string, unknown> }
+
+/** The metadata edits a method names (unfenced, retained until acknowledged). `voice_chat`: the chat
+ *  of a voice call the voice answered itself, named at derived authority and listed with no message. */
+const METADATA_MUTATIONS: Record<string, (params: Record<string, unknown>) => MutationFrame> = {
+  'session.archive': params => ({ operation: 'archive', payload: { archived: params.archived } }),
+  'session.title': params => ({
+    operation: 'rename',
+    payload: { title: params.title, ...(params.voice_chat === true && { voice_chat: true }) }
+  })
+}
+
 // The levels `hermes_constants.parse_reasoning_effort` accepts: a session `/reasoning <level>` is the
 // owner's `reasoning` mutation; the display words (show/hide/full/clamp) are config.yaml writes.
 const REASONING_EFFORTS = new Set(['none', 'false', 'disabled', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
@@ -406,7 +418,12 @@ export class CanonicalDesktopProtocol {
     if (method === 'session.create') { return this.prepareCreate(params) }
 
     if (method === 'session.activate') {
-      return { session_id: params.session_id, source: 'desktop', ...(params.profile ? { profile: params.profile } : {}) }
+      return {
+        session_id: params.session_id,
+        source: 'desktop',
+        ...(typeof params.omit_messages === 'boolean' ? { omit_messages: params.omit_messages } : {}),
+        ...(params.profile ? { profile: params.profile } : {})
+      }
     }
 
     // N93: a watch window's legacy `lazy` attach is not in the owner's resume contract (the owner
@@ -440,9 +457,9 @@ export class CanonicalDesktopProtocol {
 
   // Metadata, branch and typed slash directives that travel as canonical `session.mutate`; null otherwise.
   private prepareMutation(method: string, params: Record<string, unknown>): Record<string, unknown> | null {
-    const field = ({ 'session.title': 'title', 'session.archive': 'archived' } as Record<string, string>)[method]
+    const metadata = METADATA_MUTATIONS[method]?.(params)
 
-    if (field) { return this.retainedMutation(params.session_id, params.profile, field === 'title' ? 'rename' : 'archive', { [field]: params[field] }, false) }
+    if (metadata) { return this.retainedMutation(params.session_id, params.profile, metadata.operation, metadata.payload, false) }
 
     // Branch and compress fence the execution generation like the slash directives.
     const fenced = ({
@@ -539,7 +556,9 @@ export class CanonicalDesktopProtocol {
 
     if (typeof params.cwd_explicit !== 'boolean') { delete params.cwd_explicit }
 
-    const allowed = new Set(['request_id', 'source', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'profile', 'cols', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit'])
+    if (typeof params.project_id !== 'string' || !params.project_id.trim()) { delete params.project_id }
+
+    const allowed = new Set(['request_id', 'source', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'profile', 'cols', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit', 'project_id'])
     const unsupported = Object.keys(params).filter(key => !allowed.has(key))
 
     if (unsupported.length) { throw new Error(`Canonical gateway does not support explicit session options: ${unsupported.join(', ')}`) }
@@ -547,7 +566,7 @@ export class CanonicalDesktopProtocol {
     // RT-26: the picked profile always rides, `default` included: a socket launched as a named
     // profile (active-profile.json) reads an omitted profile as its own launch profile.
     const result = Object.fromEntries(Object.entries(params).filter(([key, value]) =>
-      ['request_id', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit'].includes(key) || (key === 'profile' && typeof value === 'string' && value !== '')))
+      ['request_id', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit', 'project_id'].includes(key) || (key === 'profile' && typeof value === 'string' && value !== '')))
 
     const key = JSON.stringify(result)
     const requestId = params.request_id ?? this.creates.get(key) ?? randomUuid()
@@ -783,7 +802,7 @@ export class CanonicalDesktopProtocol {
       id: prompt.prompt_id, method: prompt.kind, params: canonicalPromptParams(prompt.kind, sid, prompt)
     }))]
 
-    return { ...value, open_requests, pending_approval: prompts.find((p: any) => p.kind === 'approval'), pending_clarify: prompts.find((p: any) => p.kind === 'clarify'), info: { ...value.info, stored_session_id: value.stored_session_id, pending_submissions: value.pending_submissions, replay_epoch: value.replay_epoch, last_sequence: value.last_sequence, execution_generation: value.execution_generation, running: value.running, ...(typeof value.revision === 'number' ? { revision: value.revision } : {}) } }
+    return { ...value, open_requests, pending_approval: prompts.find((p: any) => p.kind === 'approval'), pending_clarify: prompts.find((p: any) => p.kind === 'clarify'), info: { ...value.info, stored_session_id: value.stored_session_id, pending_submissions: value.pending_submissions, ...(typeof value.queue_held === 'boolean' ? { queue_held: value.queue_held } : {}), replay_epoch: value.replay_epoch, last_sequence: value.last_sequence, execution_generation: value.execution_generation, running: value.running, ...(typeof value.revision === 'number' ? { revision: value.revision } : {}) } }
   }
 
   // The canonical compress receipt carries counts, not the retained transcript;

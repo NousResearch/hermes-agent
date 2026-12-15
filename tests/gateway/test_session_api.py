@@ -141,12 +141,12 @@ async def test_session_messages_default_to_latest_bounded_page(adapter, session_
         assert explicit_resp.status == 200
         explicit = await explicit_resp.json()
 
-    assert payload["pagination"] == {
-        "limit": 500,
-        "offset": 0,
-        "order": "latest",
-        "returned": 500,
-    }
+    assert payload["pagination"]["limit"] == 500
+    assert payload["pagination"]["offset"] == 0
+    assert payload["pagination"]["order"] == "latest"
+    assert payload["pagination"]["returned"] == 500
+    assert payload["pagination"]["has_more"] is True
+    assert isinstance(payload["pagination"]["next_cursor"], str) and payload["pagination"]["next_cursor"]
     assert payload["data"][0]["content"] == "msg 1"
     assert payload["data"][-1]["content"] == "msg 500"
     assert [message["content"] for message in explicit["data"]] == [

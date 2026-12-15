@@ -191,6 +191,12 @@ class PlatformEntry:
     # Env names whose presence drives that enable, cited by the explicit-disable WARNING and used by
     # ``hermes_cli.profile_channels`` as the platform's credential set; () = none declared.
     env_enable_credentials: tuple = ()
+    # False: the credential is not a single-owner bot identity (a push relay install key: every
+    # profile's adapter delivers with it independently). ``create_adapter`` stamps it on the adapter
+    # in the owning profile's scope, so the multiplexer takes no credential claim for it (nothing is
+    # parked); the migrate preflight, doctor, gateway status and ``hermes profile list`` read it per
+    # profile (``profile_channels.non_exclusive_platforms``). True (default) = one owner.
+    credential_exclusive: bool = True
 
     # --- transport traits core keyed by platform name before the adapter left core ---
     # ``extra -> bool``: the adapter binds a host TCP port for this config (a webhook mode); None = the
@@ -329,11 +335,16 @@ class PlatformRegistry:
             if entry is not current[0] or loader is not current[1]:
                 return False
             load_key = (scope, name)
-            for mapping, value in zip(self._scope_maps(scope), previous):
-                if value is None:
-                    mapping.pop(name, None)
-                else:
-                    mapping[name] = value
+            entries_map, deferred_map = self._scope_maps(scope)
+            prev_entry, prev_loader = previous
+            if prev_entry is None:
+                entries_map.pop(name, None)
+            else:
+                entries_map[name] = prev_entry
+            if prev_loader is None:
+                deferred_map.pop(name, None)
+            else:
+                deferred_map[name] = prev_loader
             if load_key in self._inflight:
                 self._cancelled_inflight.add(load_key)
             self._consumed_loaders.pop(load_key, None)
@@ -378,6 +389,7 @@ class PlatformRegistry:
             # we waited for; resolve that predecessor instead of a one-shot false negative.
             self._resolve(name, active_scope)
             return
+        assert loader is not None
         token = self._loading.set(self._loading.get() | {load_key})
         try:
             loader()
@@ -390,7 +402,7 @@ class PlatformRegistry:
                 entries, deferred = self._scope_maps(load_key[0])
                 if name not in entries:
                     self._failed_loads.add(load_key)
-                if not was_cancelled and name not in entries and name not in deferred:
+                if not was_cancelled and loader is not None and name not in entries and name not in deferred:
                     self._consumed_loaders[load_key] = loader
                 self._inflight.pop(load_key, None)
                 self._inflight_loaders.pop(load_key, None)
@@ -619,10 +631,13 @@ class PlatformRegistry:
                 logger.warning("Platform '%s' config validation error: %s", entry.label, e)
                 return None
         try:
-            return entry.adapter_factory(config)
+            adapter = entry.adapter_factory(config)
         except Exception as e:
             logger.error("Failed to create adapter for platform '%s': %s", entry.label, e, exc_info=True)
             return None
+        if adapter is not None and not entry.credential_exclusive:
+            adapter.credential_exclusive = False  # read by GatewayRunner._adapter_credential_claim
+        return adapter
 
 
 # Module-level singleton

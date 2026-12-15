@@ -163,3 +163,14 @@ async def test_a_bare_peer_dm_still_reports_the_queued_message_and_returns(peer,
     # The answer is already in the peer's Bot Chat: only a wait the caller asked for reads it.
     assert code == 0
     assert 'went into that chat' in out and 'Do NOT resend' in out and ANSWER not in out
+
+
+@pytest.mark.parametrize('rows', [
+    [('user', 'x' * 200 + ' on production?'), ('assistant', 'answer for production')],
+    [('user', 'x' * 200 + ' on staging?'), ('user', 'also check inodes')],
+], ids=['another-message-with-the-same-opening', 'another-user-row-before-the-answer'])
+def test_a_late_read_never_reports_what_it_cannot_attribute_to_the_sent_message(rows):
+    page = [{'id': i, 'role': role, 'content': content, 'timestamp': 100.0 + i}
+            for i, (role, content) in enumerate(rows)]
+
+    assert peer_mod._late_turn_reply(page, 'x' * 200 + ' on staging?', 0.0) is None

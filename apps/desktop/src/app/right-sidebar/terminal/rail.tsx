@@ -122,7 +122,11 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
   const label = `${index + 1}. ${term.title}${hostLabel ? ` · ${hostLabel}` : ''}`
 
   return (
-    <ContextMenu>
+    // modal={false}: Radix's default modal mode sets pointer-events:none on
+    // <body> while open, which breaks the :hover-based pane-reveal suppression
+    // on the rail (see data-suppress-pane-reveal above) — the right sidebar's
+    // hover-reveal trigger would spuriously fire the instant this menu opened.
+    <ContextMenu modal={false}>
       <ContextMenuTrigger asChild>
         <li
           className={cn(

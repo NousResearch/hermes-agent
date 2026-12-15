@@ -2,6 +2,8 @@ import { useAui, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
+import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -55,18 +57,20 @@ function composerOwner(scope: ComposerScope, profile?: null | string) {
   return { connectionId: scope.connectionId ?? null, profile: scope.profile || profile }
 }
 
-/** Rotate starter phrases only on an untouched, idle, fresh empty chat. */
+/** Rotate starter phrases only on an untouched, idle, fresh empty chat (main or new tab/split). */
 function placeholderStopped(state: {
   attachments: number
   busy: boolean
   conversationActive: boolean
   dictating: boolean
   empty: boolean
-  hasMessages: boolean
+  messagesEmpty: boolean
   scopeKey: string
   touched: boolean
 }): boolean {
-  const freshChat = !state.hasMessages && (state.scopeKey === 'new' || isFreshDraftScope(state.scopeKey))
+  const freshScope =
+    state.scopeKey === 'new' || isFreshDraftScope(state.scopeKey) || sessionCreatedThisRun(state.scopeKey)
+  const freshChat = state.messagesEmpty && freshScope
 
   return (
     !freshChat ||
@@ -133,7 +137,9 @@ export function PortalComposer(props: PortalComposerProps) {
   // then undid) must not keep the dictation card in its two-row shape.
   const empty = useAuiState(selector => selector.composer.text.trim().length === 0)
   const hasTypedChar = useAuiState(selector => /[^\r\n]/.test(selector.composer.text))
-  const hasMessages = useAuiState(selector => selector.thread.messages.length > 0)
+  // Subscribe to the per-session boolean atom instead of assistant-ui's thread selector so
+  // streaming deltas (~30/s) and keystrokes never run a Proxy snapshot check here.
+  const messagesEmpty = useStore(useSessionView().$messagesEmpty)
   // Track live draft length only while transcribing so idle typing never re-renders the card.
   const transcribingDraftLength = useAuiState(selector =>
     dictation.status === 'transcribing' ? selector.composer.text.length : -1
@@ -182,7 +188,7 @@ export function PortalComposer(props: PortalComposerProps) {
       conversationActive: conversation.active,
       dictating,
       empty,
-      hasMessages,
+      messagesEmpty,
       scopeKey,
       touched
     })

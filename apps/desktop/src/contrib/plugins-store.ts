@@ -8,7 +8,7 @@
  * activate/deactivate handles, so toggling never needs an app reload.
  */
 
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
 import type { Codec } from '@/lib/persisted'
 import { persistentAtom } from '@/lib/persisted'
@@ -132,6 +132,14 @@ export function bundledPluginActive(id: string, defaultEnabled = true): boolean 
   return id in shared ? shared[id] : pluginActive(id, defaultEnabled)
 }
 
+/** The single decision view SDK readers see: a bundled plugin answers with the machine's switch
+ *  when it has one, so Bot Mode's relay (and any plugin gate) agrees with what discovery loaded,
+ *  while installed plugins keep this origin's grant. */
+export const $effectivePluginDecisions = computed(
+  [$pluginDecisions, $bundledPluginDecisions],
+  (local, shared) => ({ ...local, ...shared })
+)
+
 /** Adopt the per-origin choices for these bundled ids into the machine-wide map. Discovery calls
  *  this once: a switch stored before the shared map existed (Kanban enabled in the desktop app)
  *  must reach its Webapp origins, and an id the machine already answers is never overwritten. */
@@ -143,6 +151,21 @@ export function seedBundledDecisions(ids: readonly string[]): void {
   if (Object.keys(adopted).length > 0) {
     $bundledPluginDecisions.set({ ...shared, ...adopted })
   }
+}
+
+/** Re-emit the bundled switch map as a local change. Discovery creates (and may adopt into) this
+ *  key while the app's modules evaluate, which is before `startUiPreferencesSync` listens and
+ *  after boot.ts captured this origin's own keys: without this the first-contact import skips the
+ *  key and an upgrade's local switches never reach the machine store (#167887 review). main.tsx
+ *  calls it right after the sync starts. */
+export function recordBundledDecisions(): void {
+  const current = $bundledPluginDecisions.get()
+
+  if (Object.keys(current).length === 0) {
+    return
+  }
+
+  $bundledPluginDecisions.set({ ...current })
 }
 
 /** Write a bundled plugin's switch to the shared map, and mirror it into the per-origin record so
@@ -158,6 +181,9 @@ export const $pluginRecords = atom<Record<string, PluginRecord>>({})
 interface PluginHandle {
   activate: () => Promise<void> | void
   deactivate: () => void
+  /** Apply an effective switch to the live plugin. Idempotent: both a local toggle and a
+   *  shared change from another window call it. */
+  setActive?: (enabled: boolean) => Promise<void> | void
 }
 
 /** Loader-owned lifecycle handles, keyed by plugin id. */
@@ -239,7 +265,9 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
 /** Live toggle: deactivate + remember, or forget + reactivate. A BUNDLED plugin's choice is the
  *  machine's (shared with the Webapp); an installed plugin's stays in this origin. */
 export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
-  if ($pluginRecords.get()[id]?.kind === 'bundled') {
+  const bundled = $pluginRecords.get()[id]?.kind === 'bundled'
+
+  if (bundled) {
     saveBundledDecision(id, enabled)
   } else {
     $pluginDecisions.set({ ...$pluginDecisions.get(), [id]: enabled })
@@ -248,6 +276,14 @@ export async function setPluginEnabled(id: string, enabled: boolean): Promise<vo
   const handle = handles.get(id)
 
   if (!handle) {
+    return
+  }
+
+  // A bundled plugin's lifecycle follows the shared switch, and a change from another window
+  // reaches the same idempotent path; the store only records the choice here.
+  if (bundled && handle.setActive) {
+    await handle.setActive(enabled)
+
     return
   }
 

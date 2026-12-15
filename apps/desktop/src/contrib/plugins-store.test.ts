@@ -5,6 +5,7 @@ import { isSharedPreferenceKey } from '@/lib/ui-preferences/keys'
 
 import {
   $bundledPluginDecisions,
+  $effectivePluginDecisions,
   $pluginDecisions,
   bundledPluginActive,
   dropPlugin,
@@ -52,6 +53,14 @@ it('adopts pre-existing per-origin bundled choices into the machine map without 
   $bundledPluginDecisions.set({ probe: false })
   seedBundledDecisions(['probe'])
   expect($bundledPluginDecisions.get().probe).toBe(false)
+})
+
+it('gives SDK readers one effective view, with the machine switch winning for a bundled id', () => {
+  publishPlugin({ id: 'probe', kind: 'bundled', name: 'Probe', status: 'loaded' })
+  $pluginDecisions.set({ installed: false, probe: false })
+  $bundledPluginDecisions.set({ probe: true })
+
+  expect($effectivePluginDecisions.get()).toEqual({ installed: false, probe: true })
 })
 
 it('writes a bundled toggle to the machine map and keeps the per-origin record in step', async () => {

@@ -15,7 +15,12 @@
 
 import { trackGatewayEventDisposers } from './events'
 import { createPluginContext, declaredCapabilities, type HermesPlugin } from './plugin'
-import { bundledPluginActive, publishPlugin, seedBundledDecisions } from './plugins-store'
+import {
+  $bundledPluginDecisions,
+  bundledPluginActive,
+  publishPlugin,
+  seedBundledDecisions
+} from './plugins-store'
 import { watchRuntimePlugins } from './runtime-loader'
 
 const modules = import.meta.glob<{ default: HermesPlugin }>('../plugins/*/plugin.{js,ts,tsx}', { eager: true })
@@ -50,6 +55,8 @@ export function discoverBundledPlugins(): void {
   // silently turn a plugin off in its browser-hosted sibling (#166985).
   seedBundledDecisions(plugins.map(({ plugin }) => plugin.id))
 
+  const reconcile: Array<() => void> = []
+
   for (const { plugin } of plugins) {
     // Same inventory + live-toggle contract as runtime plugins: each bundled
     // plugin publishes a record with activate/deactivate handles, and a
@@ -65,6 +72,7 @@ export function discoverBundledPlugins(): void {
     }
 
     let disposers: (() => void)[] = []
+    let active = false
 
     const activate = () => {
       disposers.forEach(dispose => dispose())
@@ -87,12 +95,38 @@ export function discoverBundledPlugins(): void {
       disposers = []
     }
 
-    publishPlugin({ ...record, status: 'disabled' }, { activate, deactivate })
+    // One idempotent apply path: a local toggle, discovery's first pass, and a shared change
+    // from another window (Desktop vs Webapp) all land here, so an already-open window starts
+    // or stops the plugin live instead of waiting for a reload (#167887 review).
+    const apply = (enabled: boolean) => {
+      if (enabled === active) {
+        return
+      }
 
-    if (bundledPluginActive(plugin.id, plugin.defaultEnabled ?? true)) {
-      activate()
+      active = enabled
+
+      if (enabled) {
+        activate()
+      } else {
+        deactivate()
+        publishPlugin({ ...record, status: 'disabled' })
+      }
     }
+
+    const applyEffective = () => apply(bundledPluginActive(plugin.id, plugin.defaultEnabled ?? true))
+
+    publishPlugin({ ...record, status: 'disabled' }, { activate, deactivate, setActive: apply })
+    applyEffective()
+    reconcile.push(applyEffective)
   }
+
+  // `persistentAtom` refreshes the shared map when another window writes it; discovery only
+  // read the switch once before this, which left the plugin running (or missing) until reload.
+  $bundledPluginDecisions.listen(() => {
+    for (const applyEffective of reconcile) {
+      applyEffective()
+    }
+  })
 
   // The SELF-MAINTAINING disk door (fs-watched hot reloads, slow folder
   // reconciliation) — the runtime loader pipeline's real, shipping consumer.

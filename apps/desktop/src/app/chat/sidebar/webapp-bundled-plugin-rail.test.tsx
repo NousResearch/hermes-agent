@@ -13,7 +13,7 @@ vi.hoisted(() => {
 import { SIDEBAR_NAV_AREA } from '@/app/routes'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { discoverBundledPlugins } from '@/contrib/plugins'
-import { $bundledPluginDecisions, $pluginDecisions, setPluginEnabled } from '@/contrib/plugins-store'
+import { $bundledPluginDecisions, $pluginDecisions, $pluginRecords, setPluginEnabled } from '@/contrib/plugins-store'
 import { registry } from '@/contrib/registry'
 
 import { SimplifiedGlobalNav } from './simplified-global-nav'
@@ -74,4 +74,19 @@ it('follows the shared switch: turning Kanban off here removes its row and write
   await act(async () => {
     await setPluginEnabled('kanban', true)
   })
+})
+
+it('starts and stops a bundled plugin when another window flips the shared switch after discovery', async () => {
+  // Desktop's other window writes the machine map; this open Webapp follows live.
+  await act(async () => {
+    $bundledPluginDecisions.set({ kanban: false })
+  })
+  expect($pluginRecords.get().kanban?.status).toBe('disabled')
+  expect(registry.getArea(SIDEBAR_NAV_AREA).some(contribution => contribution.id === 'kanban:nav')).toBe(false)
+
+  await act(async () => {
+    $bundledPluginDecisions.set({ kanban: true })
+  })
+  expect($pluginRecords.get().kanban?.status).toBe('loaded')
+  expect(registry.getArea(SIDEBAR_NAV_AREA).some(contribution => contribution.id === 'kanban:nav')).toBe(true)
 })

@@ -27,6 +27,7 @@ import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
 import { Tip } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
+import { tableDelimiterForPath } from '@/lib/delimited-table'
 import {
   desktopFileDiff,
   DesktopFileMissingError,
@@ -73,6 +74,7 @@ import { notifyWorkspaceChanged } from '@/store/workspace-events'
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
 import { MarkdownSpan } from './preview-math'
 import { usePreviewSelectAll } from './preview-select-all'
+import { DelimitedTablePreview } from './preview-table'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
 
@@ -1633,11 +1635,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   if (isText && state.text !== undefined) {
     const isMarkdown = (state.language || target.language) === 'markdown'
+    const tableDelimiter = tableDelimiterForPath(filePath)
     const hasDiff = Boolean(state.diff && state.diff.trim())
     // Order the toggle reads left→right; default lands on the most useful view.
     const modes: PreviewViewMode[] = []
 
-    if (isMarkdown || onSelectRendered) {
+    if (isMarkdown || tableDelimiter || onSelectRendered) {
       modes.push('rendered')
     }
 
@@ -1647,7 +1650,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       modes.push('diff')
     }
 
-    const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
+    const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown || tableDelimiter ? 'rendered' : 'source'
     // The pane hands an HTML file over only once Source was picked; that pick
     // outranks the diff-first default.
     const mode = userMode && modes.includes(userMode) ? userMode : onSelectRendered ? 'source' : autoMode
@@ -1689,7 +1692,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
           }
         />
         {/* Find scope for ⌘F while this preview has focus (#174650). */}
-        {mode === 'rendered' ? (
+        {mode === 'rendered' && tableDelimiter ? (
+          <div className="min-h-0 flex-1 overflow-auto outline-none" data-find-scope="preview" tabIndex={-1}>
+            <DelimitedTablePreview
+              delimiter={tableDelimiter}
+              label={target.label}
+              text={state.text}
+              truncated={Boolean(state.truncated)}
+            />
+          </div>
+        ) : mode === 'rendered' ? (
           <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto outline-none" findScope="preview">
             <MarkdownPreview filePath={filePath} sessionId={sessionId} text={state.text} />
           </PreviewSelectAllScroller>

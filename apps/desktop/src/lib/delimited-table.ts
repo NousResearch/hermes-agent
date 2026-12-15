@@ -182,8 +182,7 @@ export function sortTableRows(table: TypedTable, sort: null | TableSort): TableR
       return blank || a.id - b.id
     }
 
-    const order =
-      kind === 'number' ? Number(left) - Number(right) : collator.compare(left as string, right as string)
+    const order = kind === 'number' ? Number(left) - Number(right) : collator.compare(left as string, right as string)
 
     return order * sign || a.id - b.id
   })

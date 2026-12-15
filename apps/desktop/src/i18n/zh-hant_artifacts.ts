@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantPreviewTable } from './zh-hant_preview_table'
 import { zhHantReportExport } from './zh-hant_report_export'
 import { zhHantVersionHistory } from './zh-hant_version_history'
 
@@ -173,6 +174,7 @@ export const zhHantArtifacts = {
       vaultPageNotReady: '頁面仍在載入。載入完成後請再試一次。'
     },
     reportExport: zhHantReportExport,
-    versionHistory: zhHantVersionHistory
+    versionHistory: zhHantVersionHistory,
+    table: zhHantPreviewTable
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

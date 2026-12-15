@@ -75,7 +75,10 @@ def _as_store(fake):
         return [SimpleNamespace(as_cron_row=lambda row=row: dict(row))
                 for row in fake.list_cron_job_runs(job_id, limit=window.limit, offset=window.offset)]
 
-    return SimpleNamespace(sessions=SimpleNamespace(list_cron_job_runs=runs), close=fake.close)
+    # The run listing also reads each run's spend; these rows carry none (ownership is under test).
+    usage = SimpleNamespace(cron_job_run_usage=lambda _job_id, *, started_after: [])
+    return SimpleNamespace(sessions=SimpleNamespace(list_cron_job_runs=runs), usage_analytics=usage,
+                           close=fake.close)
 
 
 def _runs(monkeypatch, job_id: str, rows: list, profile: str = "default") -> dict:

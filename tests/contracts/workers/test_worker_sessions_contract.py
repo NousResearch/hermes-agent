@@ -15,6 +15,7 @@ from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLifecycleStatus, SessionLineageKind, TitleSource
 from persistence.core.errors import CompressionClosed, TurnLeaseLost
 from persistence.workers.sessions import RowAnnotation, WorkerActivity, WorkerAppendResult, WorkerBillingRoute, WorkerTitleResult
+from persistence.workers.vocabulary import PREPARED_SUMMARY_MODEL_CONFIG_KEY, SIDECAR_KEYS
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
 from tests.contracts.conftest import require_failpoints
@@ -437,3 +438,21 @@ def test_a_crash_between_the_session_write_and_its_receipt_publishes_nothing(bac
         worker.set_session_title(sequence=1, title="Half", source=TitleSource.USER)
     assert worker.store.sessions.get(SESSION).title is None
     assert worker.set_session_title(sequence=1, title="Half", source=TitleSource.USER) == WorkerTitleResult(value=True)
+
+
+def test_prepared_summary_sidecar_key_is_registered_and_lands(backend, scope_a) -> None:
+    """S1 regression: agent/prepared_compaction.py writes this key on every turn
+    close (SAVED_SUMMARY_KEY via patch_session_model_config, and clears it with a
+    ``None`` patch when consumed). An unregistered key made the owner refuse the
+    durable patch with invalid_params, so the worker died on every close and the
+    hosted driver deferred forever. The key must stay registered in the vocabulary
+    and survive the write/read/clear round trip through the worker sidecar verb.
+    """
+    assert PREPARED_SUMMARY_MODEL_CONFIG_KEY in SIDECAR_KEYS
+    worker = _Worker(backend, scope_a)
+    row = {"version": 1, "summary": "prepared", "input_hash": "h", "count": 3, "low_confidence": False}
+    worker.patch_session_sidecars(patch={PREPARED_SUMMARY_MODEL_CONFIG_KEY: row})
+    assert worker.store.sessions.get_model_config_value(
+        SESSION, PREPARED_SUMMARY_MODEL_CONFIG_KEY) == row
+    worker.patch_session_sidecars(patch={PREPARED_SUMMARY_MODEL_CONFIG_KEY: None})
+    assert worker.store.sessions.get_model_config_value(SESSION, PREPARED_SUMMARY_MODEL_CONFIG_KEY) is None

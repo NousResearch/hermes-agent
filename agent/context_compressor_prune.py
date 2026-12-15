@@ -128,6 +128,22 @@ def fallback_tool_action(name: str, args: str, content: Any, text: str) -> str:
     return cc._summarize_tool_result(name, args, text or "")
 
 
+def fallback_actions(assistant: list[str], tools: list[str]) -> list[str]:
+    """Keep refusals and cell lifecycle changes ahead of generic call descriptions."""
+    refusals, lifecycle, ordinary = [], [], []
+    for item in tools:
+        # Ignore text inside the code preview when ranking the outcome.
+        outcome = item.rpartition(" lines output)")[2] if item.startswith("[execute_code] `") else item
+        if "BLOCKED, not run" in outcome or "awaiting the user's approval, not run" in outcome:
+            refusals.append(item)
+        elif any(note in outcome for note in ("kernel state lost", "kernel state reset", "kernel ended")):
+            lifecycle.append(item)
+        else:
+            ordinary.append(item)
+    priority = list(dict.fromkeys(refusals + lifecycle))
+    return [f"{i}. {item}" for i, item in enumerate((priority + assistant + ordinary)[:12], 1)]
+
+
 def execute_code_stub(args: dict, content: str, line_count: int) -> str:
     """Keep the execution outcome when deterministic compaction drops the output."""
     from tools.results import has_archive_pointer
@@ -146,7 +162,7 @@ def execute_code_stub(args: dict, content: str, line_count: int) -> str:
     refused, outcome = execute_code_outcome(content, args)
     if refused:
         return refused
-    code = cc._str_arg(args, "code")
+    code = cc._redact_compaction_text(cc._str_arg(args, "code"))
     preview = code[:60].replace("\n", " ") + ("..." if len(code) > 60 else "")
     stub = f"[execute_code] `{preview}` ({line_count} lines output)"
     return (stub + outcome)[:limit]

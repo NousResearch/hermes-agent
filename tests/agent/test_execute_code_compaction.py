@@ -68,17 +68,29 @@ def test_fallback_preserves_cell_refusal_before_and_after_lean_demotion(tmp_path
     cc = ContextCompressor(model="test", config_context_length=100000, quiet_mode=True)
     refusal = _error_result("BLOCKED: " + "details " * 1000 + "NOT consented")
     messages = []
-    for i in range(10):
+    reset = json.dumps({"status": "success", "kernel": {"state_reset": True}, "output": "x" * 2000})
+    for i in range(20):
         messages.extend([
             {"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function",
              "function": {"name": "execute_code", "arguments": "{}"}}]},
-            {"role": "tool", "tool_call_id": str(i), "content": refusal if not i else "ok"},
+            {"role": "tool", "tool_call_id": str(i), "content": {0: refusal, 1: reset}.get(i, "ok")},
         ])
     lean, count = demote_stale_tail_tools(messages, 0, "test")
-    assert count == 1
+    assert count == 2
     for rows in (messages, lean):
         summary = cc._build_static_fallback_summary(rows)
         assert "BLOCKED, not run" in summary and "do not retry" in summary
+        assert "kernel state reset" in summary
+
+
+def test_error_preview_redacts_before_truncation():
+    from agent.context_compressor_prune import execute_code_outcome
+
+    credential = "boundary-canary"
+    error = (" https://user:" + credential).rjust(80, "x") + "@example.org"
+    payload = json.dumps({"error": error, "output": "x" * 2000})
+    for stub in (_summarize_tool_result("execute_code", "{}", payload), execute_code_outcome(payload, {})[1]):
+        assert "FAILED" in stub and credential not in stub
 
 
 def test_unread_cell_keeps_failure_on_second_prune():

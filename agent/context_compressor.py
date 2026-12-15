@@ -34,7 +34,7 @@ from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
 from agent.context_compressor_prune import (
-    ProactivePruneMixin, delegate_stub, execute_code_stub, fallback_tool_action, stub_arguments, terminal_stub, tool_output_text,
+    ProactivePruneMixin, delegate_stub, execute_code_stub, fallback_actions, fallback_tool_action, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import SummaryDispatchMixin
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
@@ -1779,7 +1779,7 @@ def _sum_skills_list(name, args, content, content_len, line_count):
 
 def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
     """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
-    preview = " ".join(str(reason).split())[:80] if reason else ""
+    preview = " ".join(_redact_compaction_text(reason).split())[:80] if reason else ""
     return f" {label}: {preview}" if preview else f" {label}"
 
 
@@ -3314,7 +3314,7 @@ class ContextCompressor(
                     blockers.append(text[:500])
         return {
             "user_asks": user_asks,
-            "completed": [f"{idx}. {item}" for idx, item in enumerate((assistant_actions + tool_actions)[:12], start=1)],
+            "completed": fallback_actions(assistant_actions, tool_actions),
             "relevant_files": relevant_files,
             "blockers": blockers,
             "last_dropped_turns": last_dropped_turns,

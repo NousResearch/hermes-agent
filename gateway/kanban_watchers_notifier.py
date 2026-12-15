@@ -383,7 +383,7 @@ class _Collector:
             conn.close()
 
 
-def _refilter_claimed_events(board: Optional[str], task_id: str, events: list) -> tuple[Any, list]:
+def _refilter_claimed_events(board: Optional[str], task_id: str, events: list) -> list:
     """Re-read a claimed card on its board and drop the failure notices it has since overtaken.
 
     Delivery lags the claim — one tick awaits its deliveries in sequence, a rewound claim retries a
@@ -393,7 +393,7 @@ def _refilter_claimed_events(board: Optional[str], task_id: str, events: list) -
     with _pin_first():
         conn = _kbc().connect(board=board)
         try:
-            return _kbn().filter_superseded_failure_events(conn, task_id=task_id, events=events)
+            return _kbn().filter_superseded_failure_events(conn, task_id=task_id, events=events)[1]
         finally:
             conn.close()
 
@@ -617,16 +617,18 @@ class _KanbanNotification:
         return msg
 
     async def _refresh_claim(self) -> None:
-        """Re-read the card before sending: the claim's snapshot can predate the card finishing."""
+        """Re-read the card before sending: the claim's snapshot can predate the card finishing.
+
+        Only the events are refreshed. ``self.task`` stays the claim-time row, so a card archived
+        after the claim keeps its subscription until the next tick claims what came with it.
+        """
         try:
-            task, events = await _to_thread_process_service(
+            events = await _to_thread_process_service(
                 _refilter_claimed_events, self.board_slug, self.task_id, self.d["events"])
         except Exception as exc:  # health: allow BLE001 -- fail open on any read failure; a stale notice must never cost a real one
             logger.warning("kanban notifier: pre-send re-read failed for %s on %s (%s); sending unfiltered",
                            self.task_id, self.platform_str, exc, exc_info=True)
             return
-        if task is not None:
-            self.task = task
         self.d = {**self.d, "events": events}
 
     def build_wake_text(self) -> None:

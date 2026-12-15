@@ -226,3 +226,16 @@ def test_completed_event_is_untouched_by_the_filter(tmp_path, monkeypatch):
 
     assert len(adapter.sent) == 1
     assert "handoff" in adapter.sent[0]["text"]
+
+
+def test_completion_landing_after_the_claim_survives_an_archive(tmp_path, monkeypatch):
+    """The pre-send re-read must not unsubscribe ahead of events this batch never claimed."""
+    tid, adapter, runner, deliveries = _claimed_failure(tmp_path, monkeypatch, "crashed")
+    _finish(tid, status="done")
+    _finish(tid, status="archived")
+
+    asyncio.run(_deliver(runner, deliveries))
+    asyncio.run(_deliver(runner, _claim(runner)))
+
+    assert len(adapter.sent) == 1, "only the completion, not the stale crash"
+    assert "finished anyway" in adapter.sent[0]["text"]

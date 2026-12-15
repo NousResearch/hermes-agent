@@ -116,20 +116,25 @@ async def test_two_home_restart_and_hot_reserve_keep_recovery_contract(tmp_path,
             assert ids['ended'] not in authority.sessions
             assert set(ids['orphans']) <= authority.sessions.keys()
             assert authority.persistence.bindings.receipt(ids['compressed']).current_target == ids['child']
-            assert authority.persistence.admissions.get(admission_id=ids['unknown_admission']).status == 'unknown'
+            # The turn the dead owner lost resumes at boot (once, as a recovery turn), in place; the one on
+            # a session its viewer closed stays fenced for that close to settle.
+            assert authority.persistence.admissions.get(admission_id=ids['unknown_admission']).status == 'queued'
+            assert authority.persistence.admissions.get(admission_id=ids['close_admission']).status == 'unknown'
         await recover_gateway_native_sessions(runner)
         await asyncio.wait_for(entered.wait(), 10)
-        await async_wait_until(lambda: len(executed) == 2)
+        await async_wait_until(lambda: len(executed) == 4)
+        assert sorted(text for _, _, text in executed) == ['queued', 'queued', 'unknown', 'unknown'], executed
         timers = {a.profile_id: dict(a.orphan_closes) for a in runner.session_authorities}
-        tasks = {a.profile_id: a.sessions[saved[name]['queued']].task
+        tasks = {(a.profile_id, k): a.sessions[saved[name][k]].task for k in ('queued', 'unknown')
                  for name, home in homes for a in [runner.session_authorities.for_home(home)]}
         await recover_gateway_native_sessions(runner)
         for name, home in homes:
             authority, ids = runner.session_authorities.for_home(home), saved[name]
-            assert authority.sessions[ids['queued']].task is tasks[authority.profile_id]
+            for k in ('queued', 'unknown'):  # a hot re-serve never restarts a running drain
+                assert authority.sessions[ids[k]].task is tasks[(authority.profile_id, k)]
             assert authority.orphan_closes == timers[authority.profile_id]
-            assert ids['unknown'] not in authority.orphan_closes
-            assert authority.sessions[ids['unknown']].task is None
+            # Resumed, the lost turn's session is an ordinary open one: no unknown turn holds back its orphan end.
+            assert (ids['unknown'] in authority.orphan_closes) == (ids['queued'] in authority.orphan_closes)
             assert authority.persistence.bindings.receipt(ids['ended'])  # kept, not deleted or eagerly mounted
         release.set()
         await async_wait_until(lambda: all(
@@ -138,14 +143,17 @@ async def test_two_home_restart_and_hot_reserve_keep_recovery_contract(tmp_path,
         for name, home in homes:
             authority, ids = runner.session_authorities.for_home(home), saved[name]
             assert authority.persistence.runtime.viewer_close(ids['close']) is None
-            assert authority.persistence.admissions.get(admission_id=ids['unknown_admission']).status == 'unknown'
+            await async_wait_until(lambda: authority.persistence.admissions.get(
+                admission_id=ids['unknown_admission']).status == 'terminal')
+            resumed = authority.persistence.admissions.get(admission_id=ids['unknown_admission'])
+            assert resumed.status == 'terminal' and resumed.payload['crash_resume_v1']['attempt'] == 1, resumed
             closed = authority.persistence.admissions.get(admission_id=ids['close_admission'])
             assert (closed.status, closed.outcome) == ('terminal', 'interrupted')
             with owner_scope(authority):
                 viewer, resumed = await _attach(authority, ids['ended'])
                 viewers.append(viewer)
                 assert resumed['messages'][0]['content'] == 'ended'
-        assert sorted(text for _, _, text in executed) == ['queued', 'queued']
+        assert sorted(text for _, _, text in executed) == ['queued', 'queued', 'unknown', 'unknown']
         # Retire and re-serve beta through the actual production entry point.
         beta = homes[1][1]
         authority = runner.session_authorities.for_home(beta)
@@ -159,7 +167,8 @@ async def test_two_home_restart_and_hot_reserve_keep_recovery_contract(tmp_path,
         assert runner._profile_adapters['beta'][Platform.LOCAL].authority is replacement
         assert saved['beta']['unknown'] in replacement.sessions
         assert replacement.sessions[saved['beta']['unknown']].task is None
-        assert sorted(text for _, _, text in executed) == ['queued', 'queued']
+        # The re-serve resumes nothing again: the resumed turn settled, exactly once.
+        assert sorted(text for _, _, text in executed) == ['queued', 'queued', 'unknown', 'unknown']
         reads = {'_due', 'local_receipt_ids', '_prepare', 'persisted_closes',
                  'orphan_close_grace', 'orphan_candidate', '_idle_s'}
         # Publication also happens for lazy resume on-loop; the recovery-only reads never do.

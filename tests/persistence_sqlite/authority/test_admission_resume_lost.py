@@ -37,7 +37,7 @@ def test_lost_turn_resumes_ahead_of_its_follower_and_stops_after_max_attempts(se
     db = BackendSeed(store)
     epoch, resumed = _lose(db, store, 2)
     assert resumed == [lost]
-    assert get(db, lost)["status"] == "queued" and get(db, lost)["payload"]["crash_resume_v1"] == {"attempt": 1}
+    assert get(db, lost)["status"] == "queued" and get(db, lost)["payload"]["crash_resume_v1"] == {"attempt": 1, "stored": False}
     assert get(db, cron)["status"] == "unknown"  # cron keeps its own semantics
     # The resume runs first; the person's queued follower runs after it.
     assert claim(db, "s1", epoch=epoch)["admission_id"] == lost
@@ -45,8 +45,34 @@ def test_lost_turn_resumes_ahead_of_its_follower_and_stops_after_max_attempts(se
 
     # The resumed turn dies again: one more attempt, then the fence stays (no resume loop).
     epoch, resumed = _lose(db, store, 3)
-    assert resumed == [lost] and get(db, lost)["payload"]["crash_resume_v1"] == {"attempt": 2}
+    assert resumed == [lost] and get(db, lost)["payload"]["crash_resume_v1"]["attempt"] == 2
     claim(db, "s1", epoch=epoch)
     _epoch, resumed = _lose(db, store, 4)
     assert resumed == [] and get(db, lost)["status"] == "unknown"
     assert EPOCH < _epoch
+
+
+def test_a_lost_turn_is_resumed_only_when_unfinished_and_never_after_its_persons_stop(seeded):
+    """By the turn's own stored identity: a final reply already stored means only the commit or the
+    delivery was lost (regenerating would answer twice); a turn its person stopped stays stopped."""
+    def seed(db, epoch):
+        ids = {}
+        for sid in ("done", "midway", "stopped"):
+            db.create_session(sid, source="desktop")
+            ids[sid] = admit(db, sid, "r-" + sid)["admission_id"]
+            claim(db, sid)
+            db.append_message(sid, role="user", content="TASK", platform_message_id=ids[sid])
+        db.append_message("done", role="assistant", content="the answer")
+        db.append_message("midway", role="assistant", content="", tool_calls=[
+            {"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}])
+        return ids
+
+    _path, store, ids = seeded(seed)
+    db = BackendSeed(store)
+    epoch = begin_epoch(db, "owner-2")
+    recover(db, epoch)
+    resumed = store.admissions.resume_lost(epoch=epoch, cutoff=time.time() - 900, max_attempts=2,
+                                           skip_admissions=(ids["stopped"],))
+    assert resumed == [ids["midway"]]
+    assert get(db, ids["midway"])["payload"]["crash_resume_v1"] == {"attempt": 1, "stored": True}
+    assert get(db, ids["done"])["status"] == get(db, ids["stopped"])["status"] == "unknown"

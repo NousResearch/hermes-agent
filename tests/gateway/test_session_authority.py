@@ -43,7 +43,9 @@ def test_native_queue_survives_owner_kill_without_replaying_unknown(tmp_path):
     state.mkdir()
     env = hermes_child_env(('PATH', 'LANG', 'TZ'))
     env.update(HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(state),
-               PYTHONPATH=str(repo), PYTHONUNBUFFERED='1', AUTHORITY_PROBE_MODE='crash')
+               PYTHONPATH=str(repo), PYTHONUNBUFFERED='1', AUTHORITY_PROBE_MODE='crash',
+               # The unknown pause is the subject: resuming off (stale / out of attempts reach it too).
+               AUTHORITY_PROBE_RESUME='off')
     command = [sys.executable, str(Path(__file__).parent / 'fixtures' / 'shared_authority_peer.py')]
     with (state / 'owner.log').open('w+') as log:
         child = subprocess.Popen(command, cwd=tmp_path, env=env, stdin=subprocess.DEVNULL,

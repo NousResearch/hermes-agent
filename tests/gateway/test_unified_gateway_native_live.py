@@ -428,7 +428,9 @@ def test_native_gateway_runtime_live(harness):
 
 def test_native_owner_hard_kill_recovers_queued_admission_once(harness):
     """Kill the owner (terminate_pid, never SIGKILL) with a committed queued admission held
-    behind execution scheduling; every ordinary restart executes it exactly once."""
+    behind execution scheduling; every ordinary restart executes it exactly once. The started turn
+    the kill cut short resumes exactly once (a recovery turn, never the request again) ahead of its
+    follower, and the second restart resumes nothing."""
     home, env, peer = harness['home'], harness['env'], harness['peer']
     pids, epochs, sessions = [], [], {}
 
@@ -449,14 +451,15 @@ def test_native_owner_hard_kill_recovers_queued_admission_once(harness):
 
     async def after_restart(desc):
         await asyncio.to_thread(wait_status, home, 'queued', 'terminal', 60)
+        await asyncio.to_thread(wait_status, home, 'follower', 'terminal', 60)
         rows = admissions(home)
-        assert rows['started'] == 'unknown' and rows['follower'] == 'queued', rows
+        assert rows['started'] == 'terminal' and rows['follower'] == 'terminal', rows
         async with websocket(home, desc) as ws:
             resumed = await ok(ws, 'session.resume', session_id=sessions['safe'])
             history = json.dumps(resumed['messages'])
             assert 'NATIVE_ACK_WARM' in history and 'NATIVE_ACK_SAFE_QUEUE' in history, resumed
-            paused = await ok(ws, 'session.resume', session_id=sessions['blocked'])
-            assert any(p['status'] == 'unknown' for p in paused['pending']), paused
+            blocked = await ok(ws, 'session.resume', session_id=sessions['blocked'])
+            assert not any(p['status'] == 'unknown' for p in blocked['pending']), blocked
 
     with daemon(home, env, 'first.log', fixture='api_recovery_daemon.py') as (owner, desc, _):
         pids.append(owner.pid); epochs.append(desc['authority_epoch'])
@@ -471,7 +474,8 @@ def test_native_owner_hard_kill_recovers_queued_admission_once(harness):
             assert planned_stop(home, owner, desc) == 0
     texts = [r['text'] for r in peer.requests]
     assert texts.count('SAFE_QUEUE') == 1 and texts.count('BLOCK_STARTED') == 1, texts
-    assert 'NEVER_REPLAY' not in texts, texts
+    assert sum('[System note: The previous turn was interrupted' in t for t in texts) == 1, texts
+    assert texts.count('NEVER_REPLAY') == 1, texts
     assert epochs == sorted(set(epochs)) and len(set(pids)) == 3, (pids, epochs)
     print(json.dumps({'pids': pids, 'epochs': epochs, 'inference_texts': texts, 'rows': admissions(home)}))
 

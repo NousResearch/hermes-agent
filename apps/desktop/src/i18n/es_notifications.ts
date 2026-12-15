@@ -4,7 +4,7 @@ export const esNotifications = {
   intro: 'Notificaciones del sistema operativo (no avisos dentro de la app). Por dispositivo.',
   enableAll: 'Activar notificaciones',
   enableAllDesc: 'Desactivado silencia todas las notificaciones siguientes.',
-  focusedHint: 'Los avisos de finalización solo se activan cuando Hermes está en segundo plano.',
+  focusedHint: 'Los avisos de finalización del chat en pantalla solo se activan cuando Hermes está en segundo plano.',
   kinds: {
     approval: {
       label: 'Se necesita aprobación',
@@ -16,7 +16,7 @@ export const esNotifications = {
     },
     turnDone: {
       label: 'Respuesta lista',
-      description: 'Terminó un turno mientras Hermes estaba en segundo plano.'
+      description: 'Terminó una respuesta mientras estabas en otro chat o en otra app.'
     },
     turnError: {
       label: 'El turno falló',

@@ -64,7 +64,7 @@ def _portable_server_tools(manager, native: dict) -> dict[str, set[str]]:
     credits no package: the native entry is the one that runs (``_portable_mcp_servers``)."""
     store = _tools_mod("tools.mcp.models").get_runtime_store()
     resolve_key = _tools_mod("tools.mcp.models")._resolve_server_key
-    _server_identity = _tools_mod("tools.mcp.transport").server_identity
+    _server_identity = _tools_mod("tools.mcp.transport").server_identity  # ty: ignore[unresolved-reference]  # bound by method_ctx
     declared = manager.get_portable_mcp_servers()
     listed: dict[str, set[str]] = {}
     for server_name, owner in manager.get_portable_mcp_server_plugins().items():

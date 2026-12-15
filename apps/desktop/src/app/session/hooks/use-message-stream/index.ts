@@ -22,7 +22,8 @@ import {
   renderMediaTags,
   sealOpenToolParts,
   toolEventOwnerMessageId,
-  upsertToolPart
+  upsertToolPart,
+  withStringText
 } from '@/lib/chat-messages'
 import type { ErrorSurface } from '@/lib/error-surface'
 import {
@@ -731,7 +732,9 @@ export function useMessageStream({
 
         const streamId = state.streamId
 
-        const replaceTextPart = (parts: ChatMessagePart[]) => {
+        const replaceTextPart = (shown: ChatMessagePart[]) => {
+          // The row being sealed may have been put in the store by something other than this stream.
+          const parts = withStringText(shown)
           const visibleText = stripGeneratedImageEchoes(authoritativeText, generatedImageEchoSources(parts)).trim()
 
           // A later response can share this bubble after a suppressed interim.
@@ -877,7 +880,9 @@ export function useMessageStream({
           ? Math.max(1, Math.round((Date.now() - state.turnStartedAt) / 1000))
           : undefined
 
-        const replaceTextPart = (parts: ChatMessagePart[], interim: boolean) => {
+        const replaceTextPart = (shown: ChatMessagePart[], interim: boolean) => {
+          const parts = withStringText(shown)
+
           // The backend says every word of this final is already on screen; a
           // merge bounded at the last tool row would paint it twice. A bubble
           // that missed those deltas (reconnect) still merges.

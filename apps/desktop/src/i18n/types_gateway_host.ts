@@ -18,7 +18,8 @@ export interface UserDeviceSettingsTranslations {
   section: string
   title: string
   description: string
-  modes: { off: string; ask: string; always: string }
+  /** The Overview row's second line, under the section title. */
+  overviewDescription: string
   /** The detected OS and the shell commands run with. */
   status: (os: string, shell: string) => string
   noGitBash: string

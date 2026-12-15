@@ -1,6 +1,7 @@
 import type { DesktopAgentRoster, DesktopConnectionKind, DesktopRegistryConnection } from '@/global'
 import { sortConnectionsForDisplay } from '@/lib/connection-display'
 import { sortByProfileOrder } from '@/lib/profile-order'
+import { machineReachable, type MachineRowFacts } from '@/store/machine-status'
 
 // Pure grouping for the fleet profile rail: which gateways sit "at rest"
 // beside the active one, and which agents each of them carries. Kept free of
@@ -53,12 +54,15 @@ export function buildRestGroups({
   activeConnectionId,
   connections,
   order = [],
-  roster
+  roster,
+  rowFacts
 }: {
   activeConnectionId: null | string
   connections: readonly DesktopRegistryConnection[]
   order?: readonly string[]
   roster: DesktopAgentRoster | null
+  /** Each gateway's row facts (`useMachineRowFactsOf`): its socket says whether it is reachable. */
+  rowFacts?: (connectionId: string) => MachineRowFacts
 }): FleetGroup[] {
   const groups: FleetGroup[] = []
 
@@ -95,7 +99,7 @@ export function buildRestGroups({
       connectionId: connection.id,
       kind: connection.kind,
       label: connection.label,
-      reachable: source?.reachable ?? true,
+      reachable: machineReachable(connection.id, roster, rowFacts?.(connection.id)),
       ...(source?.error && source.error !== 'connect-on-demand' ? { error: source.error } : {}),
       ...(source?.needsSignIn ? { needsSignIn: true } : {}),
       defaultAgent: toAgent(DEFAULT_PROFILE, defaultRow?.handle),

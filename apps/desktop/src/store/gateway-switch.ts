@@ -9,6 +9,7 @@ import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { clearArtifactRegistry } from '@/store/artifacts'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
+import { bumpPrimaryGatewayGeneration } from '@/store/gateway-primary-route'
 import { resetSessionsLimit } from '@/store/layout'
 import { resetLiveSync } from '@/store/live-sync'
 import { resetPendingOnboardingDecision } from '@/store/onboarding-run'
@@ -215,6 +216,9 @@ export function recoverActiveSourceAfterFailedGatewaySwitch(token: GatewaySwitch
  * alone so the user stays where they were (e.g. mid-Gateway settings).
  */
 export function wipeSessionListsForGatewaySwitch(): void {
+  // Advance the primary generation so bare-profile rows stamped on the outgoing
+  // backend stay fenced even when a soft switch reuses the client/descriptor.
+  bumpPrimaryGatewayGeneration()
   // The next backend is a different runtime — don't carry the old one's
   // "batched sidebar endpoint missing" capability verdict across the switch.
   resetSidebarBatchCapability()

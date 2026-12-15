@@ -34,7 +34,9 @@ DOCS_URL = "https://hermes-agent.nousresearch.com/docs/developer-guide/relay-sha
 _OFFER_DESCRIPTION = "\n".join((
     "Shared metrics are bounded counters: activity, outcomes, error classes (with a",
     "fixed-list reason when a memory write, compression, update or install fails),",
-    "model routes, token totals, feature use, which settings differ from their defaults",
+    "model routes (including Welcome or Portal), retries, fallbacks, token totals,",
+    "install triggers, interrupted tasks, metrics delivery status, feature use,",
+    "which settings differ from their defaults",
     "(by name; an on/off setting's name shows which way it is set, and one left at a",
     "value an older Hermes shipped is marked as such) and coarse machine facts. Never",
     "prompts, files, paths, error text or other setting values. Sharing sends them to",

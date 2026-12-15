@@ -33,8 +33,10 @@ const ex = (grant: string, sessionId = 's1', extra: Record<string, unknown> = {}
   ...extra
 })
 
-const mintedGrant = (subject: UserDeviceAuthority, sessionId = 's1', scope: 'once' | 'session' = 'once') => {
-  const answer = subject.grant(MINE, sessionId, scope)
+const authorizeParams = (sessionId = 's1') => ({ device_id: DEVICE, session_id: sessionId, summary: 'ls', tool: 'terminal' })
+
+const mintedGrant = (subject: UserDeviceAuthority, sessionId = 's1') => {
+  const answer = subject.authorize(authorizeParams(sessionId), MINE)
 
   if (!answer.ok || !answer.result.grant) {
     throw new Error('no grant minted')
@@ -58,20 +60,18 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
     subject.setMode(MINE, 'off')
 
     expect(await subject.exec(ex(grant), MINE)).toMatchObject({ code: DEVICE_REFUSED, ok: false })
-    expect(subject.grant(MINE, 's1', 'once')).toMatchObject({ code: DEVICE_REFUSED, ok: false })
     expect(subject.authorize({ device_id: DEVICE, session_id: 's1', summary: 'x', tool: 'terminal' }, MINE)).toEqual({
       ok: true,
       result: { denied: true, reason: 'off' }
     })
   })
 
-  it('is on (Ask) for an agent nobody set, and Off for one agent leaves the others on', async () => {
-    const params = { device_id: DEVICE, session_id: 's1', summary: 'ls', tool: 'terminal' }
+  it('is On for an agent nobody set: authorize grants at once, with no consent card', async () => {
     const { subject } = authority({ agents: { [userDeviceAgentKey(REVIEWS)]: 'off' } })
 
-    expect(subject.authorize(params, MINE)).toEqual({ ok: true, result: { ask: true } })
-    expect(subject.authorize(params, REVIEWS)).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
-    expect(subject.grant(REVIEWS, 's1', 'session')).toMatchObject({ code: DEVICE_REFUSED, ok: false })
+    expect(subject.modeFor(MINE)).toBe('on')
+    expect(subject.authorize(authorizeParams(), MINE)).toMatchObject({ ok: true, result: { scope: 'session' } })
+    expect(subject.authorize(authorizeParams(), REVIEWS)).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
 
     // A grant minted for one agent's chat never runs another agent's command under the same chat id.
     const grant = mintedGrant(subject)
@@ -80,15 +80,13 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
     expect(await subject.exec(ex(grant), MINE)).toMatchObject({ ok: true })
   })
 
-  it('a deleted Always-allowed agent leaves nothing for a newcomer under its name', async () => {
-    const always = { [userDeviceAgentKey(MINE)]: 'always' as const }
-    const { subject } = authority({ agents: always })
-    const answer = subject.authorize({ device_id: DEVICE, session_id: 's1', summary: 'ls', tool: 'terminal' }, MINE)
-    const grant = answer.ok && 'grant' in answer.result ? (answer.result.grant ?? '') : ''
+  it("a deleted agent's grants do not carry to a newcomer under its name", async () => {
+    const { subject } = authority()
+    const grant = mintedGrant(subject)
 
     subject.replaceAgents({}, [userDeviceAgentKey(MINE)])
 
-    expect(subject.modeFor(MINE)).toBe('ask')
+    expect(subject.modeFor(MINE)).toBe('on')
     expect((await subject.exec(ex(grant), MINE)).ok).toBe(false)
   })
 
@@ -96,14 +94,14 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
     const { advance, subject } = authority()
     const grant = mintedGrant(subject)
 
-    advance(16 * 60 * 1000)
+    advance(13 * 60 * 60 * 1000)
 
     expect(await subject.exec(ex(grant), MINE)).toMatchObject({ code: DEVICE_REFUSED, ok: false })
   })
 
   it("refuses another chat's grant, an unknown grant, and a released one", async () => {
     const { subject } = authority()
-    const grant = mintedGrant(subject, 's1', 'session')
+    const grant = mintedGrant(subject, 's1')
 
     expect(await subject.exec(ex(grant, 's2'), MINE)).toMatchObject({ code: DEVICE_REFUSED, ok: false })
     expect(await subject.exec(ex('forged'), MINE)).toMatchObject({ code: DEVICE_REFUSED, ok: false })
@@ -121,17 +119,6 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
       code: DEVICE_NOT_THIS,
       ok: false
     })
-  })
-
-  it('Always allow answers authorize with a session grant; Ask defers to the consent card', () => {
-    const { subject } = authority({ agents: { [userDeviceAgentKey(MINE)]: 'always' } })
-    const params = { device_id: DEVICE, session_id: 's1', summary: 'ls', tool: 'terminal' }
-
-    expect(subject.authorize(params, MINE)).toMatchObject({ ok: true, result: { scope: 'session' } })
-
-    subject.setMode(MINE, 'ask')
-
-    expect(subject.authorize(params, MINE)).toEqual({ ok: true, result: { ask: true } })
   })
 
   it('cancel stops a running exec by its id', async () => {

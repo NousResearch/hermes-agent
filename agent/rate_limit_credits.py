@@ -55,13 +55,16 @@ class RateLimitCreditsMixin:
     def _capture_nous_model_switch(self, http_response: Any) -> None:
         """Record the Nous gateway's ``x-nous-model-switch`` header (a named account asked for the
         free tier's model; the gateway served its backing model and named it). Applied between
-        calls by ``hermes_cli.anon_auth.apply_model_switch``. Fail-open."""
+        calls by ``hermes_cli.anon_auth.apply_model_switch``. Also the free tier's message
+        countdown, on the Nous provider only (a fallback's replies must not clear it). Fail-open."""
         headers = _response_headers(http_response)
         if not headers:
             return
         try:
-            from hermes_cli.anon_auth import note_model_switch
+            from hermes_cli.anon_auth import note_free_messages, note_model_switch
             note_model_switch(self, headers)
+            if getattr(self, "provider", "") == "nous":
+                note_free_messages(self, headers)
         except Exception:
             pass  # Never let header parsing break the agent loop
 
@@ -209,6 +212,8 @@ class RateLimitCreditsMixin:
                 self._emit_credits_notices()
                 return
             from agent.credits_tracker import clear_off_route_notices, new_credits_latch
+            from hermes_cli.anon_auth import note_free_messages
+            note_free_messages(self, {})  # the free-message countdown leaves with the route too
             latch = getattr(self, "_credits_latch", None)
             shown = set(latch.get("active", ())) if isinstance(latch, dict) else set()
             self._credits_latch = new_credits_latch()

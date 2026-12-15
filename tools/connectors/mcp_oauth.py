@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
+from hermes_constants import get_hermes_home
 from tools.mcp.auth.coordinator import interactive_login
 
 logger = logging.getLogger(__name__)
@@ -116,17 +117,47 @@ def cancel_attempt(flow) -> bool:
     return False
 
 
+_SERVER_LOCKS_GUARD = threading.Lock()
+_SERVER_LOCKS: dict[tuple[str, str], threading.RLock] = {}
+
+
+def server_mutation_guard(server_name: str, hermes_home: Optional[str] = None) -> threading.RLock:
+    home = hermes_home or str(get_hermes_home().expanduser().resolve(strict=False))
+    key = (home, server_name)
+    with _SERVER_LOCKS_GUARD:
+        lock = _SERVER_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _SERVER_LOCKS[key] = lock
+        return lock
+
+
+def fence_server_mutation(server_name: str, hermes_home: str, mutate: Callable[[], None]) -> None:
+    # Serialize config/runtime mutations per (profile, server) and cancel any in-flight OAuth attempt before writing config.yaml.
+    stale_flow = None
+    with server_mutation_guard(server_name, hermes_home=hermes_home):
+        with _COMMIT_GUARD:
+            stale_flow = _ACTIVE.pop((hermes_home, server_name), None)
+            if stale_flow is not None:
+                stale_flow.cancelled = True
+            mutate()
+    if stale_flow is not None:
+        stale_flow.mark_error("canceled", cancelled=True)
+
+
 def _commit(server_name: str, cfg: dict, on_commit: Optional[Callable[[], None]], flow=None) -> None:
     from hermes_cli.mcp_config import _save_mcp_server
 
     with _COMMIT_GUARD:
         if flow is not None and getattr(flow, "cancelled", False):
             raise AttemptCanceled("canceled")
-        if getattr(flow, "persist_config", True):
-            if not _save_mcp_server(server_name, cfg):
-                raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
+        # Write .env before config.yaml so watchers never see an entry referencing a missing ${VAR}.
         if on_commit is not None:
             on_commit()
+        if getattr(flow, "persist_config", True):
+            if not _save_mcp_server(server_name, cfg):
+                raise _OAuthFlowError(f"'{server_name}' was rejected: suspicious command/args configuration",
+                                      failure_class="config_rejected")
         if flow is not None:
             flow.committed = True
 
@@ -157,17 +188,40 @@ def _reuse_saved_authorization(
     return True
 
 
+def _adds_server(server_name: str, flow) -> bool:
+    """This attempt writes a server the bound profile's config does not hold yet: an install."""
+    if not getattr(flow, "persist_config", True):
+        return False
+    try:
+        from hermes_cli.mcp_config import _get_mcp_servers  # health: allow PLC0415 -- load config only in the bound OAuth worker
+        return server_name not in _get_mcp_servers()
+    except Exception:  # health: allow BLE001 -- an unreadable config only loses the metric row
+        return False
+
+
+def _record_install(cfg: dict, error: Optional[BaseException], origin: str) -> None:
+    """The OAuth add's one install row, recorded under the worker's bound profile (``custom`` name)."""
+    from hermes_cli.mcp_config import probe_failure_class, record_mcp_install  # health: allow PLC0415 -- keep CLI config off connector discovery
+    record_mcp_install("url" if isinstance(cfg, dict) and cfg.get("url") else "local", None,
+                       "failed" if error else "success",
+                       failure_class=probe_failure_class(error) if error else None, origin=origin)
+
+
 def run_worker(
         hermes_home: str, server_name: str, cfg: dict, reconnect_live: bool, *,
         flow, on_done: Optional[Callable[[], None]] = None,
         env: Optional[dict[str, str]] = None, on_commit: Optional[Callable[[], None]] = None,
-        reuse_saved: bool = False) -> None:
+        reuse_saved: bool = False, origin: str = "user") -> None:
     """Drive the interactive MCP OAuth probe under the shared callback bridge.
 
     ``env`` holds a card install's setup values. They join the secret scope for this attempt only,
     so the configuration can reference them before anything is saved. ``reuse_saved`` is the
     card's rule: a server whose saved tokens still work connects with no consent step. The RPC
-    session surface keeps it off, because its caller waits for an authorization URL."""
+    session surface keeps it off, because its caller waits for an authorization URL.
+
+    A server this attempt adds to the config is one extension install, counted once at its terminal
+    outcome under *origin* (who asked); a sign-in for a server already configured is not, and a
+    cancel before the commit is neither a success nor a failure."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     try:
         from agent.secret_scope import (
@@ -178,11 +232,25 @@ def run_worker(
             home_token = set_hermes_home_override(hermes_home)
             secret_token = set_secret_scope(
                 {**build_profile_secret_scope(Path(hermes_home)), **(env or {})}, profile_home=hermes_home)
-            if not (reuse_saved and flow is not None
-                    and _reuse_saved_authorization(server_name, cfg, flow, on_commit)):
-                with interactive_login(), dashboard_oauth_flow(flow):
-                    probe_with_rollback(
-                        server_name, cfg, hermes_home, flow, reconnect_live, on_commit=on_commit)
+            adds = _adds_server(server_name, flow)
+            try:
+                if not (reuse_saved and flow is not None
+                        and _reuse_saved_authorization(server_name, cfg, flow, on_commit)):
+                    with interactive_login(), dashboard_oauth_flow(flow):
+                        probe_with_rollback(
+                            server_name, cfg, hermes_home, flow, reconnect_live, on_commit=on_commit)
+            except AttemptCanceled:
+                raise
+            except Exception as exc:
+                if adds:  # a failure after the commit (a live reconnect) still left the server added
+                    with _COMMIT_GUARD:
+                        committed = getattr(flow, "committed", False)
+                        cancelled = getattr(flow, "cancelled", False)
+                    if committed or not cancelled:
+                        _record_install(cfg, None if committed else exc, origin)
+                raise
+            if adds and getattr(flow, "committed", flow is None):
+                _record_install(cfg, None, origin)
         finally:
             if secret_token is not None:
                 reset_secret_scope(secret_token)
@@ -374,7 +442,7 @@ def start(
     threading.Thread(
         target=run_worker, args=(hermes_home, server_name, cfg, False),
         kwargs={"flow": flow, "on_done": lambda: mcp_oauth_sessions.finish_flow(flow.flow_id),
-                "reuse_saved": True,
+                "reuse_saved": True, "origin": "agent",  # only the connectors tool starts here
                 **({"env": env, "on_commit": on_commit} if env or on_commit else {})},
         daemon=True, name=f"mcp-oauth-{server_name}").start()
     deadline = time.time() + url_timeout

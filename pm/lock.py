@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 
@@ -193,7 +194,7 @@ class Facts:
         packages = _read(self.path, strict=True)["packages"]
         # Digests walk whole tool trees: the long spelling keeps them past MAX_PATH.
         root = long_root(store_root.resolve())
-        count = 0
+        targets: list[tuple[dict, Path]] = []
         for name, fact in packages.items():
             if not isinstance(fact, dict):
                 raise ValueError(f"invalid payload fact: {name}")
@@ -212,13 +213,20 @@ class Facts:
             entry = root / entry_name
             if not entry.is_dir() or not entry.resolve().is_relative_to(root):
                 raise ValueError(f"incomplete payload tool: {name}")
-            fact["digest"] = tree_digest(entry)
-            count += 1
-        if not count:
+            targets.append((fact, entry))
+        if not targets:
             raise ValueError(f"payload facts carry no tool entries: {self.path}")
+        workers = min(len(targets), max(1, min(8, os.cpu_count() or 1)))
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                digests = list(pool.map(tree_digest, [entry for _fact, entry in targets]))
+        else:
+            digests = [tree_digest(entry) for _fact, entry in targets]
+        for (fact, _entry), digest in zip(targets, digests):
+            fact["digest"] = digest
         _write(self.path, {"schema": SCHEMA, "packages": packages})
         self._packages = packages
-        return count
+        return len(targets)
 
     def installed(
         self,

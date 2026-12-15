@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DesktopCloudAgent } from '@/global'
 import type * as AgentTransfer from '@/lib/agent-transfer'
 import type { TransferOptions } from '@/lib/agent-transfer'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { BackupSettings } from './backup-settings'
 
@@ -60,6 +61,7 @@ afterEach(() => {
   mocks.pending = false
   mocks.cloudStatus.mockReset()
   mocks.backup.mockReset()
+  $shellChoice.set(null)
   window.document.documentElement.removeAttribute('data-hermes-desktop-host')
 })
 
@@ -163,5 +165,35 @@ describe('Back up this agent', () => {
 
     expect(screen.getByRole('button', { name: 'Back up' })).toHaveProperty('disabled', false)
     expect(screen.queryByText(/remote configuration/)).toBeNull()
+  })
+})
+
+describe('Portal shell layout & functionality', () => {
+  it('renders Backup and Transfer inside Portal settings cards and runs backup + transfer end-to-end', async () => {
+    $shellChoice.set(true)
+    mocks.backup.mockResolvedValueOnce({ archive: '/tmp/backup.tar.gz', saved: true })
+    mocks.transferAgent.mockResolvedValueOnce({
+      gatewayDown: false,
+      messagingOff: [],
+      routinesPaused: 0,
+      undoArchive: '/tmp/undo.tar.gz'
+    })
+
+    const { container } = renderPage()
+
+    expect(container.querySelectorAll('.global-settings-card')).toHaveLength(2)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back up' }))
+    await waitFor(() => expect(mocks.backup).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText('Saved.')).toBeTruthy()
+
+    const agentRow = await screen.findByRole('button', { name: /Agent One/ })
+    expect(agentRow.classList.contains('portal-row-bleed-hover')).toBe(true)
+    fireEvent.click(agentRow)
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(screen.getByRole('button', { name: /Replace Agent One/ }))
+
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('button', { name: 'Open agent' })).toBeTruthy()
   })
 })

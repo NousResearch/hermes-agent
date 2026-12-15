@@ -3,7 +3,7 @@ import { useCallback } from 'react'
 import type { SessionInfo } from '@/hermes'
 import { setSessionArchived } from '@/hermes'
 import { translateNow, useI18n } from '@/i18n'
-import { forgetArchivedSession, rememberArchivedSession } from '@/store/archive-undo'
+import { forgetArchivedSession, rememberArchivedSession, undoArchiveEntry } from '@/store/archive-undo'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
@@ -25,6 +25,7 @@ import {
   dropListedSession,
   findListedSession,
   resolveSessionProfile,
+  resolveStoredSession,
   restoreListedSession,
   sessionMatchesStoredId
 } from './utils'
@@ -55,8 +56,6 @@ export function useArchiveActions({
   // row, and resurface the session in the sidebar without a full refresh.
   const unarchiveSession = useCallback(
     async (storedSessionId: string, ownerRow?: SessionInfo) => {
-      clearNotifications()
-
       const archived = ownerRow ?? $archivedSessions.get().find(s => sessionMatchesStoredId(s, storedSessionId))
       const profile = archived?.profile?.trim() || (await resolveSessionProfile(storedSessionId))
 
@@ -64,8 +63,9 @@ export function useArchiveActions({
         await setSessionArchived(storedSessionId, false, sessionOwnerRouteFromRow(archived) ?? profile)
 
         // Restored, however it was asked for: a stale undo entry for this chat
-        // must not fire a second restore later.
-        forgetArchivedSession(storedSessionId)
+        // must not fire a second restore later. Only the matching gateway/
+        // profile copy is retired — another backend can hold the same id.
+        forgetArchivedSession(storedSessionId, archived)
 
         // Drop the archived-view row first so the view reflects the restore
         // even when the session cannot be re-listed below (e.g. it belongs to
@@ -78,13 +78,20 @@ export function useArchiveActions({
           // Lift any optimistic eviction so the grouped tree shows it again,
           // and re-list through the slice router so a messaging/cron row lands
           // back in its own list, not the sessions one.
-          untombstoneSessions([storedSessionId, archived._lineage_root_id])
+          untombstoneSessions([storedSessionId, archived.id, archived._lineage_root_id])
           restoreListedSession({ ...archived, archived: false, ...(profile ? { profile } : {}) })
         }
 
+        // Clear the archive toast only once the restore landed: a temporary
+        // failure keeps it (and the undo entry) available for a retry.
+        clearNotifications()
         notify({ durationMs: 2_000, kind: 'success', message: copy.restored })
+
+        return true
       } catch (err) {
         notifyError(err, copy.unarchiveFailed)
+
+        return false
       }
     },
     [copy]
@@ -95,9 +102,13 @@ export function useArchiveActions({
       clearNotifications()
 
       const listed = findListedSession(storedSessionId)
-      const archived = ownerRow ?? listed?.session
-      const stampedProfile = archived?.profile?.trim()
-      const profile = stampedProfile || (await resolveSessionProfile(storedSessionId))
+      const known = ownerRow ?? listed?.session
+      const stampedProfile = known?.profile?.trim()
+      const resolved = stampedProfile ? undefined : await resolveStoredSession(storedSessionId)
+      const profile = stampedProfile || resolved?.profile?.trim() || undefined
+      // An id-only archive can resolve outside Recents. Keep that row for Undo,
+      // but never surface a hidden session or an internal child in the sidebar.
+      const archived = known ?? (resolved?.hidden || resolved?.is_internal_child ? undefined : resolved)
 
       if (
         listed &&
@@ -144,22 +155,16 @@ export function useArchiveActions({
         }
 
         // Keep the archived chat restoreable for a beat: the toast's Undo and
-        // ⌘Z both pop this entry and run the ordinary unarchive path. `undone`
-        // makes a double-click a no-op instead of a second restore RPC.
+        // ⌘Z both pop this entry and run the ordinary unarchive path.
         rememberArchivedSession({ row: archived, sessionId: storedSessionId })
-        let undone = false
 
         notify({
           action: {
             label: translateNow('notifications.actions.undoArchive'),
             onClick: () => {
-              if (undone) {
-                return
-              }
-
-              undone = true
-              forgetArchivedSession(storedSessionId)
-              void unarchiveSession(storedSessionId, archived)
+              // One operation for both entry points: a failed restore keeps
+              // the entry (and this toast) available for a retry.
+              void undoArchiveEntry(storedSessionId, unarchiveSession)
             }
           },
           durationMs: 5_000,

@@ -50,6 +50,7 @@ import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { cachedDeclaredEffortLevels } from '@/lib/model-options'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
+import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
 import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
 import { $activeConnectionId } from '@/store/connections'
@@ -643,6 +644,45 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
     return () => stopF12Shortcut?.()
   }, [])
+
+  // macOS's Edit menu no longer binds ⌘Z to a role; main asks this window
+  // whether its archive undo should claim the chord. Only a pending restore
+  // outside a text field does — everything else keeps native text undo.
+  useEffect(() => {
+    const publish = () => {
+      window.hermesDesktop?.setArchiveUndoShortcutActive?.(
+        $archiveUndoPending.get() && !isEditableTarget(document.activeElement)
+      )
+    }
+
+    const stopPending = $archiveUndoPending.subscribe(publish)
+    document.addEventListener('focusin', publish)
+    document.addEventListener('focusout', publish)
+    window.addEventListener('blur', publish)
+    window.addEventListener('focus', publish)
+    publish()
+
+    return () => {
+      stopPending()
+      document.removeEventListener('focusin', publish)
+      document.removeEventListener('focusout', publish)
+      window.removeEventListener('blur', publish)
+      window.removeEventListener('focus', publish)
+      window.hermesDesktop?.setArchiveUndoShortcutActive?.(false)
+    }
+  }, [])
+
+  useEffect(
+    () =>
+      window.hermesDesktop?.onUndoShortcut?.(() => {
+        if (!$archiveUndoPending.get() || isEditableTarget(document.activeElement)) {
+          return
+        }
+
+        handlersRef.current['session.undoArchive']?.()
+      }),
+    []
+  )
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

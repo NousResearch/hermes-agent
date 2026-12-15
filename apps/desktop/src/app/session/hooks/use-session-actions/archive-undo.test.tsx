@@ -7,10 +7,11 @@ import type { MutableRefObject } from 'react'
 import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type SessionInfo, setSessionArchived } from '@/hermes'
+import { getSession, type SessionInfo, setSessionArchived } from '@/hermes'
 import { resetArchiveUndoHistory, takeLastArchivedSession } from '@/store/archive-undo'
 import { $notifications, clearNotifications } from '@/store/notifications'
-import { setSessions } from '@/store/session'
+import { $sessions, setSessions } from '@/store/session'
+import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
 import type { ClientSessionState } from '../../../types'
@@ -157,5 +158,18 @@ describe('archive undo toast', () => {
     })
 
     expect(takeLastArchivedSession()).toBeUndefined()
+  })
+
+  it('re-lists a chat resolved by id outside the current sidebar page', async () => {
+    vi.mocked(setSessionArchived).mockResolvedValue({ ok: true })
+    vi.mocked(getSession).mockResolvedValue(sessionRow({ id: 'cold' }))
+    const handle = await mountHarness()
+    await act(() => handle.archiveSession('cold'))
+    await act(async () => {
+      $notifications.get()[0]?.action?.onClick()
+    })
+    expect(setSessionArchived).toHaveBeenCalledWith('cold', false, 'sage')
+    expect.soft($removedSessionIds.get().has('cold')).toBe(false)
+    expect($sessions.get().map(row => row.id)).toEqual(['cold'])
   })
 })

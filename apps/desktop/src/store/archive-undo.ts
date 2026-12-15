@@ -1,3 +1,5 @@
+import { atom } from 'nanostores'
+
 import type { SessionInfo } from '@/hermes'
 
 /** One archived chat the user can still restore. */
@@ -13,26 +15,86 @@ export interface ArchiveUndoEntry {
 // lifetime is short and an unbounded list would just grow forever.
 const MAX_TRACKED_ARCHIVES = 10
 
+/** True while at least one chat is restoreable, so the native menu path can claim ⌘Z. */
+export const $archiveUndoPending = atom(false)
+
 let entries: ArchiveUndoEntry[] = []
 
+function publish(): void {
+  $archiveUndoPending.set(entries.length > 0)
+}
+
+/** Two backends can hold a session with the same id; only the same gateway +
+ *  profile names the copy this entry archived. */
+function sameOwner(a: SessionInfo | undefined, b: SessionInfo | undefined): boolean {
+  const owner = (row: SessionInfo | undefined) =>
+    `${row?.connection_id?.trim() ?? ''}\u0000${row?.profile?.trim() || 'default'}`
+
+  return owner(a) === owner(b)
+}
+
 export function rememberArchivedSession(entry: ArchiveUndoEntry): void {
-  entries = [entry, ...entries.filter(item => item.sessionId !== entry.sessionId)].slice(0, MAX_TRACKED_ARCHIVES)
+  forgetArchivedSession(entry.sessionId, entry.row)
+  entries = [entry, ...entries].slice(0, MAX_TRACKED_ARCHIVES)
+  publish()
 }
 
 /** Remove and return the newest tracked archive, or undefined when nothing is pending. */
 export function takeLastArchivedSession(): ArchiveUndoEntry | undefined {
   const [latest] = entries
   entries = entries.slice(1)
+  publish()
 
   return latest
 }
 
-/** Drop a session's entry (already restored by another path, or its undo already ran). */
-export function forgetArchivedSession(sessionId: string): void {
-  entries = entries.filter(item => item.sessionId !== sessionId)
+/** Drop a matching entry: the same session restored by another path, or its undo already ran.
+ *  Passing the archived row retires only that gateway/profile copy. */
+export function forgetArchivedSession(sessionId: string, row?: SessionInfo): void {
+  entries = entries.filter(item => item.sessionId !== sessionId || !sameOwner(item.row, row))
+  publish()
 }
 
 export type ArchiveRestore = (sessionId: string, row?: SessionInfo) => unknown
+
+// The toast and ⌘Z share one operation: a failed restore keeps the entry
+// retryable, and a second request cannot fire while one is in flight.
+let undoInFlight = false
+
+/**
+ * Restore the tracked entry for `sessionId` through `restore` (the hook's
+ * `unarchiveSession`). Returns false when nothing is tracked, another undo is
+ * running, or the restore reported failure — the entry stays for a retry.
+ */
+export async function undoArchiveEntry(sessionId: string, restore: ArchiveRestore): Promise<boolean> {
+  if (undoInFlight) {
+    return false
+  }
+
+  const entry = entries.find(item => item.sessionId === sessionId)
+
+  if (!entry) {
+    return false
+  }
+
+  undoInFlight = true
+
+  try {
+    const restored = await restore(entry.sessionId, entry.row)
+
+    if (restored === false) {
+      return false
+    }
+
+    forgetArchivedSession(entry.sessionId, entry.row)
+
+    return true
+  } catch {
+    return false
+  } finally {
+    undoInFlight = false
+  }
+}
 
 /**
  * Restore the newest archived chat through `restore` (the hook's
@@ -40,17 +102,19 @@ export type ArchiveRestore = (sessionId: string, row?: SessionInfo) => unknown
  * can no-op without a toast.
  */
 export function undoLastArchive(restore: ArchiveRestore): boolean {
-  const entry = takeLastArchivedSession()
+  const [entry] = entries
 
   if (!entry) {
     return false
   }
 
-  void restore(entry.sessionId, entry.row)
+  void undoArchiveEntry(entry.sessionId, restore)
 
   return true
 }
 
 export function resetArchiveUndoHistory(): void {
   entries = []
+  undoInFlight = false
+  publish()
 }

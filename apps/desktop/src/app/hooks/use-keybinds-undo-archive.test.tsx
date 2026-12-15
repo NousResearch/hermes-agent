@@ -19,8 +19,30 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  Object.assign(window, { hermesDesktop: undefined })
   window.document.body.replaceChildren()
 })
+
+/** Stand in for the preload bridge main uses to route its native Edit → Undo. */
+function installUndoBridge() {
+  let requested: (() => void) | undefined
+  const active = vi.fn()
+
+  Object.assign(window, {
+    hermesDesktop: {
+      onUndoShortcut: (callback: () => void) => {
+        requested = callback
+
+        return () => {
+          requested = undefined
+        }
+      },
+      setArchiveUndoShortcutActive: active
+    }
+  })
+
+  return { active, request: () => requested?.() }
+}
 
 async function mountKeybinds() {
   const { useKeybinds } = await import('./use-keybinds')
@@ -77,4 +99,26 @@ it('leaves Ctrl+Z to the focused text field', async () => {
 
   expect(undoArchivedSession).not.toHaveBeenCalled()
   expect(event.defaultPrevented).toBe(false)
+})
+
+it('claims the native menu undo only while an archive is pending outside text', async () => {
+  const bridge = installUndoBridge()
+  // The hook is loaded after resetModules, so read the same store instance it sees.
+  const { rememberArchivedSession } = await import('@/store/archive-undo')
+  const { undoArchivedSession } = await mountKeybinds()
+
+  act(() => rememberArchivedSession({ sessionId: 'archived-once' }))
+  expect(bridge.active).toHaveBeenLastCalledWith(true)
+
+  act(() => bridge.request())
+  expect(undoArchivedSession).toHaveBeenCalledTimes(1)
+
+  const input = window.document.createElement('textarea')
+  window.document.body.append(input)
+  input.focus()
+  void act(() => input.dispatchEvent(new FocusEvent('focusin', { bubbles: true })))
+  expect(bridge.active).toHaveBeenLastCalledWith(false)
+
+  act(() => bridge.request())
+  expect(undoArchivedSession).toHaveBeenCalledTimes(1)
 })

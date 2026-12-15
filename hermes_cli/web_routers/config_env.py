@@ -15,7 +15,7 @@ from hermes_cli.web_routers._common import (
     REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, http_failure,
     is_redacted_credential_preview, redacted_credential_preview, scoped_to_thread,
 )
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, refusing_locked_omissions
+from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
     _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
@@ -174,6 +174,19 @@ def _without_paths(config: dict, paths: list[list[str]]) -> dict:
     return result
 
 
+@contextlib.contextmanager
+def _require_removals(paths: list[list[str]]):
+    """An explicit Delete must not be skipped like an ordinary locked edit in a bulk save."""
+    # Keep literal dots and backslashes in names within one backend path segment.
+    prefixes = [".".join(part.replace("\\", "\\\\").replace(".", "\\.") for part in path) for path in paths]
+    try:
+        with refusing_locked_omissions(*prefixes):
+            yield
+    except ConfigLockedError as exc:
+        # As for managed saves, Desktop treats 403 as an auth rejection.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.put("/api/config")
 async def update_config(
     body: ConfigUpdate, profile: Optional[str] = None, preserve_language: bool = False
@@ -207,9 +220,10 @@ async def update_config(
                 # Explicit English must survive default stripping: an absent
                 # language lets the desktop follow the OS on its next launch.
                 # Ordinary settings saves include merged defaults, not a choice.
-                save_config(
-                    merged, preserve_keys={("display", "language")} if preserve_language else None
-                )
+                with _require_removals(body.unset) if body.unset else contextlib.nullcontext():
+                    save_config(
+                        merged, preserve_keys={("display", "language")} if preserve_language else None
+                    )
         # REST saves bypass the config.set RPC (which re-emits itself), so
         # refresh live sessions' cached approval/YOLO indicators after a mode
         # change. Own-profile saves only: a profile-scoped save targets a

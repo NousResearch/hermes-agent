@@ -9,7 +9,7 @@ import { routeAllowance } from '@/lib/route-allowance'
 import { $activeSessionId } from '@/store/session'
 import { deferred } from '@/test/deferred'
 
-import { A, B, cleanupRevisionFenceState, resetRevisionFenceState } from './model-controls-revision-fence-harness'
+import { A, B, C, cleanupRevisionFenceState, resetRevisionFenceState } from './model-controls-revision-fence-harness'
 import { handleDeferredPickEvent } from './use-message-stream/gateway-event/deferred-pick'
 import { handleSessionInfoEvent, handleSessionUpdatedEvent } from './use-message-stream/gateway-event/session-info'
 import type { GatewayEventContext } from './use-message-stream/gateway-event/types'
@@ -41,9 +41,10 @@ function setup(sid: string) {
   const key = modelOptionsQueryKey('beta', sid, 'source')
   const reads: Array<ReturnType<typeof deferred<ModelOptionsResult>>> = []
   const mutation = deferred<Record<string, unknown>>()
+  const newer = deferred<Record<string, unknown>>()
   const requestGateway = async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
     if (method === 'config.set') {
-      return mutation.promise as Promise<T>
+      return (String(params?.value).startsWith(`${C.model} `) ? newer : mutation).promise as Promise<T>
     }
     expect(method).toBe('model.options')
     if (params?.session_id === 'other') {
@@ -101,7 +102,7 @@ function setup(sid: string) {
     act(() => $activeSessionId.set(session))
     rerender(session)
   }
-  return { client, current, key, move, reads, settle, start }
+  return { client, current, key, move, newer, reads, result, settle, start }
 }
 
 it('reads the restored session again after rejection, never restoring cached quota', async () => {
@@ -275,5 +276,37 @@ it('does not treat a replay at the deferred receipt revision as a new commit', a
   receipt(h.client, sid, { ...frame, revision: 8 })
   await waitFor(() => expect(h.reads).toHaveLength(2))
   await act(async () => h.reads[1].resolve(catalog(B, 33)))
+  expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.33 }] })
+})
+
+it.each([false, true])('holds the confirmed route across overlapping picks (newer wins: %s)', async newerWins => {
+  const sid = `overlap-${newerWins}`
+  const h = setup(sid)
+  await act(async () => h.reads[0].resolve(catalog(A, 61)))
+  h.start()
+  let next!: Promise<boolean>
+  act(() => {
+    next = h.result.current.selectModel(C)
+  })
+  if (newerWins) {
+    await act(async () => {
+      h.newer.resolve({ deferred: true })
+      expect(await next).toBe(true)
+    })
+  }
+  await h.settle(true, true)
+  if (!newerWins) {
+    await act(async () => {
+      h.newer.reject(new Error('rejected'))
+      expect(await next).toBe(false)
+    })
+  }
+  const target = newerWins ? C : B
+  receipt(h.client, sid, { ...(newerWins ? B : C), operation: 'model', revision: 8, session_id: sid })
+  expect(h.reads).toHaveLength(1)
+  expect(routeAllowance(h.current())).toBeUndefined()
+  receipt(h.client, sid, { ...target, operation: 'model', revision: 9, session_id: sid })
+  await waitFor(() => expect(h.reads).toHaveLength(2))
+  await act(async () => h.reads[1].resolve(catalog(target, 33)))
   expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.33 }] })
 })

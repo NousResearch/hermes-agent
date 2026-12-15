@@ -26,7 +26,7 @@ export interface AuthoritativePolicySnapshot {
 
 export type ModelPickSettlement =
   | { authoritative: AuthoritativeModelState; kind: 'overtaken' }
-  | { kind: 'keep'; superseded?: boolean }
+  | { confirmedWhilePending?: boolean; kind: 'keep'; superseded?: boolean }
   | { kind: 'reconcile'; model: string; provider: string; revision?: number }
   | { kind: 'rollback'; policy?: AuthoritativePolicySnapshot; revision?: number; snapshot: ModelPickSnapshot }
 
@@ -461,7 +461,8 @@ function settleAppliedPick(
   }
 
   if (picks.pending.some(entry => entry.token > settled.token)) {
-    return { kind: 'keep', superseded: true }
+    // A newer optimistic paint can hide the confirmed rollback target.
+    return { confirmedWhilePending: picks.confirmedToken === settled.token, kind: 'keep', superseded: true }
   }
 
   if (revision !== undefined) {

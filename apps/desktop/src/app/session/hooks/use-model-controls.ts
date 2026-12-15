@@ -562,7 +562,12 @@ export function useModelControls({
           liveAuthoritative: readLiveAuthoritative(liveSessionId),
           receipt
         })
-        if (settlement.kind === 'reconcile' || (settlement.kind === 'keep' && settlement.superseded === false)) {
+        // Track the ledger's confirmed route even under a newer optimistic pick.
+        // A rejection restores that route, not necessarily the running one.
+        if (
+          settlement.kind === 'reconcile' ||
+          (settlement.kind === 'keep' && (settlement.confirmedWhilePending || settlement.superseded === false))
+        ) {
           queueCatalogPick(
             queryClient.getQueryCache().find(catalog),
             result?.deferred ? selection : undefined,

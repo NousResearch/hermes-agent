@@ -17,6 +17,7 @@ import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $previewTabs, closeRightRail } from '@/store/preview'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { $backendUpdateStatus, $updateStatus } from '@/store/updates'
 
 import { AppContextMenu } from './app-context-menu'
 import {
@@ -57,6 +58,8 @@ function attach(html: string): HTMLElement {
 
 afterEach(() => {
   $contextMenu.set(null)
+  $updateStatus.set(null)
+  $backendUpdateStatus.set(null)
   $connection.set(null)
   $shellChoice.set(null)
   $workspaceIsPage.set(false)
@@ -317,6 +320,23 @@ describe('AppContextMenu', () => {
     expect(event.defaultPrevented).toBe(true)
     expect(await screen.findByText('Copy path')).toBeTruthy()
     expect(selectionText).not.toHaveBeenCalled()
+  })
+
+  it('offers Update Hermes on the shell menu only while an update is waiting', async () => {
+    installBridge()
+    window.document.documentElement.dataset.hermesDesktopHost = 'electron'
+    mountMenu()
+    const host = attach('<p>plain chrome</p>')
+    const target = host.firstElementChild!
+
+    fireEvent.contextMenu(target)
+    expect(await screen.findByText('Settings')).toBeTruthy()
+    expect(screen.queryByText('Update Hermes')).toBeNull()
+
+    act(() => $contextMenu.set(null))
+    act(() => $updateStatus.set({ behind: 2, fetchedAt: 0, supported: true, targetSha: 'sha' }))
+    fireEvent.contextMenu(target)
+    expect(await screen.findByText('Update Hermes')).toBeTruthy()
   })
 
   it('keeps native media gestures unprevented in Electron', async () => {

@@ -3,16 +3,18 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
   $dismissedFreeTierNoticeIds,
+  $freeTierNoticeClock,
+  $freeTierNoticeConnectionId,
   $freeTierNotices,
   $limitCardFreeTierNotice,
   $trayFreeTierNotice,
   dismissFreeTierNotice,
   type FreeTierNotice,
+  limitCardNoticeForOwner,
   sanitizePortalNoticeUrl,
   setFreeTierNotices
 } from './free-tier-notices'
 
-const DISMISSED_KEY = 'hermes.desktop.freeTierNotices.dismissed.v1'
 const PORTAL = 'https://portal.nousresearch.com'
 
 function notice(overrides: Partial<FreeTierNotice> = {}): FreeTierNotice {
@@ -21,7 +23,9 @@ function notice(overrides: Partial<FreeTierNotice> = {}): FreeTierNotice {
 
 beforeEach(() => {
   window.localStorage.clear()
-  $freeTierNotices.set([])
+  setFreeTierNotices([])
+  $freeTierNoticeConnectionId.set(null)
+  $freeTierNoticeClock.set(Date.now())
   $dismissedFreeTierNoticeIds.set([])
 })
 
@@ -195,32 +199,91 @@ describe('placement selectors', () => {
 })
 
 describe('dismissal', () => {
-  it('hides a dismissed notice and persists it', () => {
+  it('hides a dismissed notice and persists its placement-scoped key', () => {
     setFreeTierNotices([notice({ id: 'dismiss-me' })])
     expect($trayFreeTierNotice.get()).not.toBeNull()
 
-    dismissFreeTierNotice('dismiss-me')
+    dismissFreeTierNotice({ id: 'dismiss-me', placement: 'tray' })
 
     expect($trayFreeTierNotice.get()).toBeNull()
-    expect($dismissedFreeTierNoticeIds.get()).toEqual(['dismiss-me'])
-    expect(window.localStorage.getItem(DISMISSED_KEY)).toContain('dismiss-me')
+    expect($dismissedFreeTierNoticeIds.get()).toEqual(['tray:dismiss-me'])
   })
 
-  it('keeps the most recent fifty ids', () => {
+  it('dismisses only the placement it names when both carry the same id', () => {
+    setFreeTierNotices([
+      notice({ id: 'trial-ended', placement: 'tray', title: 'Tray' }),
+      notice({ id: 'trial-ended', placement: 'limit_card', title: 'Limit' })
+    ])
+
+    dismissFreeTierNotice({ id: 'trial-ended', placement: 'tray' })
+
+    expect($trayFreeTierNotice.get()).toBeNull()
+    expect($limitCardFreeTierNotice.get()?.title).toBe('Limit')
+  })
+
+  it('never suppresses a notice that says dismissible: false', () => {
+    setFreeTierNotices([notice({ id: 'pinned', dismissible: false })])
+
+    dismissFreeTierNotice({ id: 'pinned', placement: 'tray' })
+
+    expect($trayFreeTierNotice.get()?.id).toBe('pinned')
+  })
+
+  it('keeps the most recent fifty keys', () => {
     for (let index = 0; index < 60; index += 1) {
-      dismissFreeTierNotice(`notice-${index}`)
+      dismissFreeTierNotice({ id: `notice-${index}`, placement: 'tray' })
     }
 
     const dismissed = $dismissedFreeTierNoticeIds.get()
     expect(dismissed).toHaveLength(50)
-    expect(dismissed[0]).toBe('notice-10')
-    expect(dismissed.at(-1)).toBe('notice-59')
+    expect(dismissed[0]).toBe('tray:notice-10')
+    expect(dismissed.at(-1)).toBe('tray:notice-59')
   })
 
-  it('does not duplicate an id dismissed twice', () => {
-    dismissFreeTierNotice('same')
-    dismissFreeTierNotice('same')
+  it('does not duplicate a key dismissed twice', () => {
+    dismissFreeTierNotice({ id: 'same', placement: 'tray' })
+    dismissFreeTierNotice({ id: 'same', placement: 'tray' })
 
-    expect($dismissedFreeTierNoticeIds.get()).toEqual(['same'])
+    expect($dismissedFreeTierNoticeIds.get()).toEqual(['tray:same'])
+  })
+})
+
+describe('owner scoping', () => {
+  it('offers the limit card only to a chat on the backend that sent it', () => {
+    setFreeTierNotices([notice({ id: 'trial-ended', placement: 'limit_card' })], 'cloud-1')
+
+    expect(limitCardNoticeForOwner('cloud-1').get()?.id).toBe('trial-ended')
+    expect(limitCardNoticeForOwner('local').get()).toBeNull()
+  })
+
+  it('matches when both sides are the active/default connection', () => {
+    setFreeTierNotices([notice({ id: 'trial-ended', placement: 'limit_card' })], null)
+
+    expect(limitCardNoticeForOwner(undefined).get()?.id).toBe('trial-ended')
+    expect(limitCardNoticeForOwner('').get()?.id).toBe('trial-ended')
+    expect(limitCardNoticeForOwner('cloud-1').get()).toBeNull()
+  })
+
+  it('records the connection that supplied the list and clears it with an empty one', () => {
+    setFreeTierNotices([notice({ id: 'trial-ended', placement: 'limit_card' })], 'cloud-1')
+    expect($freeTierNoticeConnectionId.get()).toBe('cloud-1')
+
+    setFreeTierNotices([])
+
+    expect($freeTierNoticeConnectionId.get()).toBeNull()
+  })
+})
+
+describe('expiry clock', () => {
+  it('retires an expired notice when the clock crosses its expiry', () => {
+    const now = Date.now()
+
+    setFreeTierNotices([notice({ id: 'timed', placement: 'limit_card', expiresAt: now + 1_000 })])
+    expect($limitCardFreeTierNotice.get()?.id).toBe('timed')
+
+    // A store write is not required: the timer moves the clock the selectors read.
+    $freeTierNoticeClock.set(now + 1_001)
+
+    expect($limitCardFreeTierNotice.get()).toBeNull()
   })
 })

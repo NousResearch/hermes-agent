@@ -365,7 +365,7 @@ function FreePlanNoticeCard({ close, dismiss, unseen }: TrayCardProps) {
             aria-label={copy.tray.dismiss}
             className="discovery-tray-notice-clear"
             onClick={() => {
-              dismissFreeTierNotice(notice.id)
+              dismissFreeTierNotice(notice)
               dismiss()
             }}
             size="icon-xs"

@@ -333,7 +333,7 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     fireEvent.click(within(noticeRow('Cloud Agent paused')).getByRole('button', { name: copy.tray.dismiss }))
 
     expect(notificationTray.$listed.get().some(({ id }) => id === 'free-tier-notice')).toBe(false)
-    expect($dismissedFreeTierNoticeIds.get()).toContain('trial-ended')
+    expect($dismissedFreeTierNoticeIds.get()).toContain('tray:trial-ended')
 
     act(() =>
       setFreeTierNotices([

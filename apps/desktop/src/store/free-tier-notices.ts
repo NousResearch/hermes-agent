@@ -9,7 +9,7 @@
  * Nothing in this module fetches, polls, or opens a connection of its own.
  */
 
-import { atom, computed } from 'nanostores'
+import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
@@ -146,8 +146,22 @@ function sanitizeNotice(raw: unknown): FreeTierNotice | null {
 /** The notices as the backend last sent them, sanitized. Empty until one arrives. */
 export const $freeTierNotices = atom<FreeTierNotice[]>([])
 
+/**
+ * The backend connection whose `free_tier.status` read produced the cached
+ * notices (null: the active/default connection, or nothing cached). A notice
+ * describes ONE backend's entitlement — a paused Cloud trial must never disarm
+ * a chat that runs on another connection.
+ */
+export const $freeTierNoticeConnectionId = atom<string | null>(null)
+
+function ownerKey(connectionId: null | string | undefined): string | null {
+  const id = connectionId?.trim()
+
+  return id ? id : null
+}
+
 /** Replace the cache: drops malformed entries, untrusted links, and expired notices. */
-export function setFreeTierNotices(notices: readonly FreeTierNotice[]) {
+export function setFreeTierNotices(notices: readonly FreeTierNotice[], ownerConnectionId?: string | null) {
   const now = Date.now()
   const seen = new Set<string>()
   const next: FreeTierNotice[] = []
@@ -170,39 +184,146 @@ export function setFreeTierNotices(notices: readonly FreeTierNotice[]) {
   }
 
   $freeTierNotices.set(next)
+  $freeTierNoticeConnectionId.set(next.length ? ownerKey(ownerConnectionId) : null)
 }
 
-const DISMISSED_KEY = 'hermes.desktop.freeTierNotices.dismissed.v1'
-const DISMISSED_KEPT = 50
+/**
+ * A clock tick the placement selectors read, moved only by the module-level
+ * expiry timer below. An `expiresAt` must retire its notice (and stop the
+ * composer hard-stop) without waiting for the backend to write a new list.
+ */
+export const $freeTierNoticeClock = atom(Date.now())
 
-/** IDs the person put away, newest last. Persisted per browser like the tray's own clears. */
-export const $dismissedFreeTierNoticeIds = persistentAtom<string[]>(DISMISSED_KEY, [], Codecs.stringArray)
+let expiryTimer: NodeJS.Timeout | null = null
 
-export function dismissFreeTierNotice(id: string) {
-  if (!id) {
+/** Wake the selectors once the earliest future `expiresAt` passes; one timer, always replaced. */
+function scheduleExpiryTick() {
+  if (expiryTimer !== null) {
+    clearTimeout(expiryTimer)
+    expiryTimer = null
+  }
+
+  const now = Date.now()
+  let earliest = Number.POSITIVE_INFINITY
+
+  for (const notice of $freeTierNotices.get()) {
+    if (notice.expiresAt !== undefined && notice.expiresAt > now) {
+      earliest = Math.min(earliest, notice.expiresAt)
+    }
+  }
+
+  if (!Number.isFinite(earliest)) {
     return
   }
 
-  const kept = $dismissedFreeTierNoticeIds.get().filter(dismissed => dismissed !== id)
+  const handle = setTimeout(() => {
+    expiryTimer = null
+    $freeTierNoticeClock.set(Date.now())
+    scheduleExpiryTick()
+  }, Math.max(0, earliest - now) + 1)
 
-  $dismissedFreeTierNoticeIds.set([...kept, id].slice(-DISMISSED_KEPT))
+  // A desktop renderer has no use for a Node-style ref, but a jsdom/Vitest
+  // process must not be held open by this one timer. jsdom hands back the
+  // browser's numeric handle, where the property read is simply undefined.
+  const timerHandle = handle as unknown as { unref?: () => void }
+
+  timerHandle.unref?.()
+  expiryTimer = handle
+}
+
+$freeTierNotices.listen(scheduleExpiryTick)
+
+const DISMISSED_KEY = 'hermes.desktop.freeTierNotices.dismissed.v2'
+const DISMISSED_KEPT = 50
+
+/** Notice keys the person put away, newest last. Persisted per browser like the tray's own clears. */
+export const $dismissedFreeTierNoticeIds = persistentAtom<string[]>(DISMISSED_KEY, [], Codecs.stringArray)
+
+/**
+ * A dismissal names one placement's notice. The same `id` may be sent for a
+ * tray row and for the limit card; putting the tray row away must never take
+ * the composer's hard-stop with it.
+ */
+export function freeTierNoticeDismissKey(notice: Pick<FreeTierNotice, 'id' | 'placement'>): string {
+  return `${notice.placement}:${notice.id}`
+}
+
+export function dismissFreeTierNotice(notice: Pick<FreeTierNotice, 'id' | 'placement'>) {
+  if (!notice?.id) {
+    return
+  }
+
+  const key = freeTierNoticeDismissKey(notice)
+  const kept = $dismissedFreeTierNoticeIds.get().filter(dismissed => dismissed !== key)
+
+  $dismissedFreeTierNoticeIds.set([...kept, key].slice(-DISMISSED_KEPT))
+}
+
+/** A notice is live while it has not expired and the person has not put this placement away.
+ *  `dismissible: false` outranks a stored key: a stale dismissal can never hide it. */
+function noticeStillActive(notice: FreeTierNotice, putAway: ReadonlySet<string>, now: number): boolean {
+  if (notice.expiresAt !== undefined && notice.expiresAt <= now) {
+    return false
+  }
+
+  return notice.dismissible === false || !putAway.has(freeTierNoticeDismissKey(notice))
 }
 
 function activeNotice(placement: FreeTierNoticePlacement) {
-  return computed([$freeTierNotices, $dismissedFreeTierNoticeIds], (notices, dismissed) => {
-    const now = Date.now()
-    const putAway = new Set(dismissed)
+  return computed(
+    [$freeTierNotices, $dismissedFreeTierNoticeIds, $freeTierNoticeClock],
+    (notices, dismissed, now) => {
+      const putAway = new Set(dismissed)
 
-    return (
-      notices.find(
-        notice =>
-          notice.placement === placement &&
-          !putAway.has(notice.id) &&
-          (notice.expiresAt === undefined || notice.expiresAt > now)
-      ) ?? null
-    )
-  })
+      return (
+        notices.find(
+          notice => notice.placement === placement && noticeStillActive(notice, putAway, now)
+        ) ?? null
+      )
+    }
+  )
 }
 
 export const $trayFreeTierNotice = activeNotice('tray')
 export const $limitCardFreeTierNotice = activeNotice('limit_card')
+
+const ownerLimitCardNotices = new Map<string, ReadableAtom<FreeTierNotice | null>>()
+
+/**
+ * The limit card this chat's owner may see. A notice read from another backend
+ * connection is evidence about THAT backend only: the composer keeps working
+ * on an unaffected local (or other remote) chat, which is exactly what
+ * "Start a free local chat" opens (Figma §4.2c). Both sides unknown means both
+ * are the active/default connection, so they match.
+ */
+export function limitCardNoticeForOwner(
+  ownerConnectionId?: null | string
+): ReadableAtom<FreeTierNotice | null> {
+  const owner = ownerKey(ownerConnectionId) ?? ''
+  const cached = ownerLimitCardNotices.get(owner)
+
+  if (cached) {
+    return cached
+  }
+
+  const store = computed(
+    [$freeTierNotices, $dismissedFreeTierNoticeIds, $freeTierNoticeConnectionId, $freeTierNoticeClock],
+    (notices, dismissed, source, now) => {
+      if (owner !== (ownerKey(source) ?? '')) {
+        return null
+      }
+
+      const putAway = new Set(dismissed)
+
+      return (
+        notices.find(
+          notice => notice.placement === 'limit_card' && noticeStillActive(notice, putAway, now)
+        ) ?? null
+      )
+    }
+  )
+
+  ownerLimitCardNotices.set(owner, store)
+
+  return store
+}

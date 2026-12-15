@@ -4,6 +4,7 @@ import { runFreeTierChallenge } from '@/store/free-tier-challenge'
 import { type FreeTierNotice, setFreeTierNotices } from '@/store/free-tier-notices'
 import { setModeContext } from '@/store/interface-mode'
 import { $onboardingSurfaceClear, onboardingSurfaceActive } from '@/store/onboarding-presence'
+import { $connection } from '@/store/session'
 import type { FreeTierStatus } from '@/types/hermes'
 
 /** The model the free-tier route runs on. Used to recognise a session that is
@@ -48,6 +49,15 @@ function isFreeTierStatus(value: unknown): value is FreeTierStatus {
   return typeof value === 'object' && value !== null && typeof (value as FreeTierStatus).has_guest === 'boolean'
 }
 
+/** The connection this read answers for: the published descriptor's registry id, with a local
+ *  gateway normalized to the stable `local` id its sessions carry. Absent a descriptor the read
+ *  belongs to the active/default connection, which is also how a chat with no owner is matched. */
+function activeFreeTierConnectionId(): null | string {
+  const connection = $connection.get()
+
+  return connection?.connectionId?.trim() || (connection?.mode === 'local' ? 'local' : null)
+}
+
 /**
  * Pull the current status. No polling loop of its own: callers ride an existing
  * cadence (the ambient status snapshot) or a seam that just changed the answer
@@ -58,13 +68,19 @@ function isFreeTierStatus(value: unknown): value is FreeTierStatus {
  * in-flight read from the previous profile must not repaint the new one. Omit
  * it where the read cannot outlive its scope.
  *
+ * `ownerConnectionId` records which backend supplied the verdict's optional
+ * notices, so a paused Cloud trial never replaces the composer on a chat that
+ * runs on another connection. It defaults to the connection in front NOW —
+ * i.e. the one this read is addressed to.
+ *
  * A failed read leaves the last known answer in place rather than blanking the
  * chrome — an older backend without the method, or a gateway flap, is not
  * evidence that the free tier went away.
  */
 export async function refreshFreeTierStatus(
   requestGateway: FreeTierRequester,
-  isCurrent?: () => boolean
+  isCurrent?: () => boolean,
+  ownerConnectionId: null | string = activeFreeTierConnectionId()
 ): Promise<FreeTierStatus | null> {
   try {
     const status = await requestGateway<FreeTierStatus>('free_tier.status')
@@ -78,7 +94,10 @@ export async function refreshFreeTierStatus(
     // older one sends none, which clears the cache rather than leaving stale
     // copy behind. `setFreeTierNotices` validates every entry and every link.
     const statusWithNotices = status as FreeTierStatus & { notices?: unknown }
-    setFreeTierNotices(Array.isArray(statusWithNotices.notices) ? (statusWithNotices.notices as FreeTierNotice[]) : [])
+    setFreeTierNotices(
+      Array.isArray(statusWithNotices.notices) ? (statusWithNotices.notices as FreeTierNotice[]) : [],
+      ownerConnectionId
+    )
     // A client that connected after the `free_tier.challenge` event still has
     // a window to open; the run is de-duplicated per URL.
     void runFreeTierChallenge(status.challenge, requestGateway)

@@ -1,11 +1,11 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NotificationBell } from '@/app/discovery/notification-tray'
 import {
   $dismissedFreeTierNoticeIds,
-  $freeTierNotices,
+  $freeTierNoticeClock,
   type FreeTierNotice,
   setFreeTierNotices
 } from '@/store/free-tier-notices'
@@ -19,7 +19,8 @@ const LOCAL = 'https://portal.nousresearch.com/desktop'
 
 beforeEach(() => {
   window.localStorage.clear()
-  $freeTierNotices.set([])
+  setFreeTierNotices([])
+  $freeTierNoticeClock.set(Date.now())
   $dismissedFreeTierNoticeIds.set([])
   $freeTierSignIn.set({ status: 'closed' })
   $traySeen.set([])
@@ -28,6 +29,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -109,9 +111,9 @@ describe('the read-only composer bar over an existing chat (4.2b/4.2c, Figma 753
       trialEndedNotice({ ctaLabel: 'Upgrade plan', secondaryCtaLabel: 'Start a free local chat', secondaryCtaUrl: LOCAL })
     ])
 
-    render(<FreeTierTrialEndedSurface empty={false} />)
+    const { container } = render(<FreeTierTrialEndedSurface empty={false} />)
 
-    const bar = screen.getByText('This chat is read-only').closest('div[data-slot="free-tier-paused-bar"]')!
+    const bar = container.querySelector<HTMLElement>('div[data-slot="free-tier-paused-bar"]')!
     expect(screen.getByText('Your trial ended and your Cloud Agent is paused.')).toBeTruthy()
     expect(within(bar).queryByText('Your 7-day free trial has ended')).toBeNull()
     expect(within(bar).queryByText(/safely kept for 14 days/)).toBeNull()
@@ -127,9 +129,9 @@ describe('the read-only composer bar over an existing chat (4.2b/4.2c, Figma 753
     const spy = stubDesktop()
     setFreeTierNotices([trialEndedNotice({ ctaLabel: 'Upgrade plan' })])
 
-    render(<FreeTierTrialEndedSurface empty={false} />)
+    const { container } = render(<FreeTierTrialEndedSurface empty={false} />)
 
-    const bar = screen.getByText('This chat is read-only').closest('div[data-slot="free-tier-paused-bar"]')!
+    const bar = container.querySelector<HTMLElement>('div[data-slot="free-tier-paused-bar"]')!
     expect(within(bar).getAllByRole('button')).toHaveLength(1)
 
     fireEvent.click(within(bar).getByRole('button', { name: 'Upgrade plan' }))
@@ -153,8 +155,24 @@ describe('the read-only composer bar over an existing chat (4.2b/4.2c, Figma 753
     render(<FreeTierTrialEndedSurface empty={false} />)
     fireEvent.click(screen.getByRole('button', { name: 'Continue on local free model (Desktop)' }))
 
-    expect($dismissedFreeTierNoticeIds.get()).toContain('trial-ended')
+    expect($dismissedFreeTierNoticeIds.get()).toContain('limit_card:trial-ended')
     expect(screen.queryByText('This chat is read-only')).toBeNull()
+  })
+
+  it('never puts away a non-dismissible notice from a secondary action with no destination', () => {
+    stubDesktop()
+    setFreeTierNotices([
+      trialEndedNotice({
+        dismissible: false,
+        secondaryCtaLabel: 'Continue on local free model (Desktop)'
+      })
+    ])
+
+    render(<FreeTierTrialEndedSurface empty={false} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Continue on local free model (Desktop)' }))
+
+    expect($dismissedFreeTierNoticeIds.get()).toEqual([])
+    expect(screen.getByText('This chat is read-only')).toBeTruthy()
   })
 })
 
@@ -226,5 +244,55 @@ describe('the composer slot (Figma 666:1406)', () => {
     )
     expect(screen.queryByText('the composer')).toBeNull()
     expect(screen.getByText('Your 7-day free trial has ended')).toBeTruthy()
+  })
+
+  it('keeps a local chat’s composer while a Cloud trial notice is active', () => {
+    setFreeTierNotices([trialEndedNotice({ ctaLabel: 'Upgrade plan' })], 'cloud-1')
+
+    const local = render(
+      <ComposerSlot empty={false} fallback={<p>loading</p>} ownerConnectionId="local">
+        <p>the composer</p>
+      </ComposerSlot>
+    )
+    expect(screen.getByText('the composer')).toBeTruthy()
+    expect(screen.queryByText('This chat is read-only')).toBeNull()
+    local.unmount()
+
+    render(
+      <ComposerSlot empty={false} fallback={<p>loading</p>} ownerConnectionId="cloud-1">
+        <p>the composer</p>
+      </ComposerSlot>
+    )
+    expect(screen.queryByText('the composer')).toBeNull()
+    expect(screen.getByText('This chat is read-only')).toBeTruthy()
+  })
+
+  it('matches the active/default pair: a notice with no recorded connection still disarms the ambient chat', () => {
+    setFreeTierNotices([trialEndedNotice({ ctaLabel: 'Upgrade plan' })])
+
+    render(
+      <ComposerSlot empty={false} fallback={<p>loading</p>}>
+        <p>the composer</p>
+      </ComposerSlot>
+    )
+
+    expect(screen.queryByText('the composer')).toBeNull()
+    expect(screen.getByText('This chat is read-only')).toBeTruthy()
+  })
+
+  it('retires the notice on its expiry clock without any store write', () => {
+    vi.useFakeTimers()
+
+    const now = Date.now()
+    setFreeTierNotices([trialEndedNotice({ ctaLabel: 'Upgrade plan', expiresAt: now + 1_000 })])
+
+    render(<FreeTierTrialEndedSurface empty={false} />)
+    expect(screen.getByText('This chat is read-only')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(1_001)
+    })
+
+    expect(screen.queryByText('This chat is read-only')).toBeNull()
   })
 })

@@ -11,6 +11,7 @@ import {
   $limitCardFreeTierNotice,
   dismissFreeTierNotice,
   type FreeTierNotice,
+  limitCardNoticeForOwner,
   sanitizePortalNoticeUrl
 } from '@/store/free-tier-notices'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
@@ -36,8 +37,16 @@ function noticeAction(notice: FreeTierNotice, raw: string | undefined, fallback:
  * the existing conversation stays visible and unobstructed. Absent a `limit_card` notice this
  * renders nothing at all: the ordinary composer and the free-limit surfaces are untouched.
  */
-export function FreeTierTrialEndedSurface({ empty }: { empty: boolean }) {
-  const notice = useStore($limitCardFreeTierNotice)
+export function FreeTierTrialEndedSurface({
+  empty,
+  notice: resolvedNotice
+}: {
+  empty: boolean
+  /** The notice already resolved for this chat's owner. Omitted → the shared placement selector. */
+  notice?: FreeTierNotice | null
+}) {
+  const placementNotice = useStore($limitCardFreeTierNotice)
+  const notice = resolvedNotice === undefined ? placementNotice : resolvedNotice
   const { t } = useI18n()
 
   if (!notice) {
@@ -48,7 +57,12 @@ export function FreeTierTrialEndedSurface({ empty }: { empty: boolean }) {
   const primary = notice.ctaLabel ?? t.freePlanLimit.viewPlans
   const secondary = notice.secondaryCtaLabel ?? null
   const openPrimary = () => noticeAction(notice, notice.ctaUrl, openFreeTierSignIn)
-  const openSecondary = () => noticeAction(notice, notice.secondaryCtaUrl, () => dismissFreeTierNotice(notice.id))
+  const openSecondary = () =>
+    noticeAction(notice, notice.secondaryCtaUrl, () => {
+      if (notice.dismissible !== false) {
+        dismissFreeTierNotice(notice)
+      }
+    })
 
   if (empty) {
     return (
@@ -106,20 +120,23 @@ interface ComposerSlotProps {
   empty: boolean
   /** The composer's own pending skeleton, kept for the dormant path. */
   fallback: ReactNode
+  /** The connection this chat runs on; a notice read from another gateway never replaces this composer. */
+  ownerConnectionId?: string | null
 }
 
 /**
- * The composer's place in a chat pane: while a trial-ended notice is active the composer gives way
- * to {@link FreeTierTrialEndedSurface} — the centered hard-stop card on an empty chat, the
- * read-only bar over an existing one, never a card inside the transcript (Figma 666:1406). Absent
- * a notice the composer mounts inside this slot's own suspense boundary exactly as it did before,
- * and only this slot re-renders when a notice comes or goes.
+ * The composer's slot is the chat pane's own child (never inside the floating dock's portal), so
+ * the trial-ended surface always draws inside `[data-chat-surface]`: the centered hard-stop card on
+ * an empty chat, the read-only bar where the composer would be on an existing one (Figma 666:1406).
+ * The notice is resolved for THIS chat's owner — a paused Cloud trial leaves a local chat's composer
+ * alone. Absent a matching notice the composer mounts inside this slot's own suspense boundary
+ * exactly as it did before.
  */
-export function ComposerSlot({ children, empty, fallback }: ComposerSlotProps) {
-  const notice = useStore($limitCardFreeTierNotice)
+export function ComposerSlot({ children, empty, fallback, ownerConnectionId }: ComposerSlotProps) {
+  const notice = useStore(limitCardNoticeForOwner(ownerConnectionId))
 
   return notice ? (
-    <FreeTierTrialEndedSurface empty={empty} />
+    <FreeTierTrialEndedSurface empty={empty} notice={notice} />
   ) : (
     <Suspense fallback={fallback}>{children}</Suspense>
   )

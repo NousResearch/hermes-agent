@@ -54,6 +54,20 @@
   text-wrap: pretty;
 }
 
+/* Figma 4.2 (666:1625) centres the hard-stop card where the landing composer
+   stands. Mirror stage.css: only a tall landing floats; a short pane keeps the
+   card in the dock's own flow so it never collides with the header. */
+@container chat-stage (min-height: 34rem) {
+  :root[data-shell='portal'] [data-chat-landing='true'] > .free-tier-trial {
+    position: absolute;
+    z-index: 1;
+    inset-inline: 0;
+    top: calc(50% - 0.9375rem);
+    translate: 0 -50%;
+    margin-block: 0;
+  }
+}
+
 /* The read-only bar an existing chat shows instead: one row — the paused status on the start, the
    actions at the end (753:1621). */
 .free-tier-paused {
@@ -175,7 +189,9 @@
 :root[data-shell='portal'] .free-tier-trial {
   --trial-card-radius: var(--portal-radius-tile);
 
-  width: min(100%, var(--portal-column-conversation));
+  /* Figma 666:1625 draws a 620-wide card on the conversation column, not one
+     stretched to the 960 transcript. */
+  width: min(38.75rem, 100cqw - 2 * var(--portal-conversation-gutter, 1rem));
 }
 
 :root[data-shell='portal'] .free-tier-trial-title {

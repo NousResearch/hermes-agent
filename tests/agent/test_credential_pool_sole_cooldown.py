@@ -22,6 +22,7 @@ def _entry(
     cred_id: str = "cred-1",
     priority: int = 0,
     failure_reason: str | None = None,
+    access_token: str = "***",
 ) -> dict:
     entry = {
         "id": cred_id,
@@ -29,7 +30,7 @@ def _entry(
         "auth_type": "api_key",
         "priority": priority,
         "source": "manual",
-        "access_token": "***",
+        "access_token": access_token,
         "base_url": "https://openrouter.ai/api/v1",
         "last_status": "exhausted",
         "last_status_at": time.time() - age_seconds,
@@ -118,18 +119,64 @@ def test_sole_credential_next_available_at_uses_short_cooldown(tmp_path, monkeyp
     )
 
 def test_multi_key_429_keeps_full_bench(tmp_path, monkeypatch):
-    """With more than one non-DEAD entry there IS something to rotate to, so the
+    """With more than one distinct live key there IS something to rotate to, so the
     short cooldown must not kick in — both recently-throttled keys stay benched."""
     pool = _load(
         tmp_path,
         monkeypatch,
         [
-            _entry(429, age_seconds=90, cred_id="cred-1", priority=0),
-            _entry(429, age_seconds=90, cred_id="cred-2", priority=1),
+            _entry(429, age_seconds=90, cred_id="cred-1", priority=0, access_token="sk-key-1"),
+            _entry(429, age_seconds=90, cred_id="cred-2", priority=1, access_token="sk-key-2"),
         ],
     )
     assert pool.has_available() is False
     assert pool.select() is None
+
+
+def test_twin_entries_sharing_one_key_429_recovers_after_short_cooldown(tmp_path, monkeypatch):
+    """Two entries backed by the same runtime key have nothing to rotate to
+    (marking one exhausted benches its sibling too), so the 60s sole-credential
+    cooldown must apply instead of the 1-hour bench (#169551)."""
+    from agent.credential_pool import EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
+
+    pool = _load(
+        tmp_path,
+        monkeypatch,
+        [
+            _entry(429, age_seconds=90, cred_id="cred-explicit", priority=0, access_token="sk-shared"),
+            _entry(429, age_seconds=90, cred_id="cred-model-config", priority=1, access_token="sk-shared"),
+        ],
+    )
+    assert pool.has_available() is True
+    entry = pool.select()
+    assert entry is not None
+    assert entry.last_status == "ok"
+
+    # Also verify next_available_at respects the 60s sole cooldown for twin entries.
+    pool_recent = _load(
+        tmp_path,
+        monkeypatch,
+        [
+            _entry(429, age_seconds=10, cred_id="cred-explicit", priority=0, access_token="sk-shared"),
+            _entry(429, age_seconds=10, cred_id="cred-model-config", priority=1, access_token="sk-shared"),
+        ],
+    )
+    next_at = pool_recent.next_available_at()
+    assert next_at is not None
+    assert (next_at - time.time()) < EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
+
+
+def test_keyless_live_entries_fall_back_to_entry_counting(tmp_path, monkeypatch):
+    """Live entries without a runtime key must not collapse into a single key."""
+    pool = _load(
+        tmp_path,
+        monkeypatch,
+        [
+            _entry(429, age_seconds=90, cred_id="cred-1", priority=0, access_token=""),
+            _entry(429, age_seconds=90, cred_id="cred-2", priority=1, access_token=""),
+        ],
+    )
+    assert pool._is_sole_credential() is False
 
 # ── #82154: UNVERIFIED billing must not keep the one-hour bench ──────────────
 # Anthropic's "out of extra usage" 400 is ambiguous: the same body is returned

@@ -1086,6 +1086,37 @@ together; the next consented session creates a new identity. Disabling shared
 metrics stops new collection but does not silently delete previously collected
 local state.
 
+#### Hosted Webapp first-reply receipt
+
+A hosted agent's Webapp can tell Portal that a launch it started reached its
+first successful answer. It is not a shared-metrics package. It is gated by
+the same opt-in, and it applies only in one place:
+
+- **Where it applies:** a browser tab on
+  `https://<single-label>.agents.nousresearch.com` that Portal opened with the
+  query marker `hermes_launch=1`. Portal adds the marker only when its
+  first-use funnel is enabled. Self-hosted and local Webapps, native Desktop
+  and other hosts never send it.
+- **Launch marker:** at boot the Webapp removes `hermes_launch` from the
+  address bar with `history.replaceState`. Other parameters and the app route
+  stay the same. The tab is then armed in `sessionStorage` with only an expiry
+  time, at most 24 hours ahead. No identifier is stored.
+- **Trigger:** the first live turn that finishes with status `complete` and a
+  nonempty answer. Errors, stops/interruptions, empty replies and history
+  loads do not count. The tab disarms on that first such turn, even if nothing
+  is sent, so a later opt-in never reports an earlier reply.
+- **Consent:** it is sent only when the focused profile has shared metrics
+  turned on (`telemetry.shared_metrics.enabled`, off by default), and only if
+  the browser sends neither Global Privacy Control nor Do Not Track (`DNT: 1`).
+- **Request:** a single CORS-simple `POST` to
+  `https://portal.nousresearch.com/api/first-use/reply`. The body is the fixed
+  text/plain string `first_reply`. The request uses
+  `credentials: 'include'`, so Portal can read its own HttpOnly first-use
+  cookie. It also uses `referrerPolicy: 'no-referrer'` and
+  `redirect: 'error'`. It carries no message content, session, account or
+  device identifier. Portal answers `204` and allows only valid hosted origins
+  with credentials. Failures are ignored.
+
 ### Install origin and Desktop pre-apply stage [#install-origin-and-prepare-stage]
 
 Added inside package schema v4, additive only.

@@ -14,6 +14,7 @@ import { clearSettledClarifyRequest } from '@/store/clarify'
 import { setSessionCompacting } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { noteFreeTierTurnComplete } from '@/store/free-tier-sign-in'
+import { noteHostedFirstReply } from '@/store/hosted-first-reply'
 import { notify } from '@/store/notifications'
 import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
@@ -478,6 +479,9 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       // A task finished in this chat (an answer, not an error or a stop): the starter ideas count it.
       if (finalText.trim()) {
         noteTaskFinished($sessionStates.get()[sessionId]?.storedSessionId ?? sessionId)
+
+        // Hosted Webapp only, once per Portal launch, consent-gated (store/hosted-first-reply.ts).
+        noteHostedFirstReply()
       }
     }
 

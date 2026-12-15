@@ -26,7 +26,8 @@ from typing import Any
 from . import shared_metrics_contract as contract
 from .shared_metrics_desktop_contract import (
     DESKTOP_CONNECTION_KINDS, DESKTOP_CONNECTION_OUTCOMES, DESKTOP_CONNECTION_SWITCH_METRIC,
-    DESKTOP_CONNECTION_TRIGGERS, DESKTOP_CONNECTIONS_METRIC, DESKTOP_LAUNCH_MODES,
+    DESKTOP_CONNECTION_TRIGGERS, DESKTOP_CONNECTIONS_METRIC, DESKTOP_FIRST_USE_EXCLUSIVE, DESKTOP_FIRST_USE_REQUIRES,
+    DESKTOP_LAUNCH_MODES,
 )
 from .shared_metrics_desktop_frames import DESKTOP_LONG_FRAMES_MARK, long_frame_rows
 from .shared_metrics_events import _emit
@@ -117,12 +118,24 @@ def _friction_fields(*, kind: Any, detail: Any) -> dict[str, str] | None:
     return {"detail": pair[1], "kind": pair[0]}
 
 
+def _first_use_in_order(directory: Any, key: str) -> bool:
+    """A first-use funnel step counts only after one of the steps it requires was latched for this
+    profile and while no sibling of its exclusive set is (the first choice / sign-in outcome wins)."""
+    required = DESKTOP_FIRST_USE_REQUIRES.get(key)
+    if required is not None and not any((directory / k.replace(":", ".")).exists() for k in required):
+        return False
+    siblings = next((group - {key} for group in DESKTOP_FIRST_USE_EXCLUSIVE if key in group), ())
+    return not any((directory / k.replace(":", ".")).exists() for k in siblings)
+
+
 def _claim_onboarding(step: str, event: str) -> bool:
-    """Once per (step, event) per profile, across processes: an O_EXCL latch file (≤ ~51 of them)."""
+    """Once per (step, event) per profile, across processes: an O_EXCL latch file (≤ ~84 of them)."""
     from hermes_constants import get_hermes_home
 
     directory = get_hermes_home() / "telemetry" / "shared_metrics" / ONBOARDING_LATCH_DIRNAME
     directory.mkdir(parents=True, exist_ok=True)
+    if not _first_use_in_order(directory, f"{step}:{event}"):
+        return False
     try:
         os.close(os.open(directory / f"{step}.{event}", os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     except FileExistsError:

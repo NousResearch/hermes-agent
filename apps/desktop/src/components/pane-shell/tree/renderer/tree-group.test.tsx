@@ -800,4 +800,38 @@ describe('window-controls overlap drag spacer', () => {
     expect(spacer!.className).toContain('[-webkit-app-region:drag]')
     expect(spacer!.style.width).toBe('69px')
   })
+
+  it('collapses the lead wrapper when a tab lead renders nothing', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        disconnect() {}
+        observe() {}
+        unobserve() {}
+      }
+    )
+    stubMenuDomApis()
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => VIEWPORT)
+
+    const EmptyLead = () => null
+
+    disposePane = registry.register({
+      area: 'panes',
+      data: { placement: 'main', tabLead: () => <EmptyLead /> },
+      id: 'idle-tab',
+      render: () => <div>Idle chat</div>,
+      title: 'Idle chat'
+    })
+    const node = group(['idle-tab'], { id: 'idle-zone', tabStrip: 'always' })
+    render(<TreeGroup node={node} />)
+
+    // An idle chat's lead renders nothing, so the spacing wrapper collapses:
+    // it stays in the DOM only so `empty:hidden` can drop its margins.
+    const spacer = container!.querySelector<HTMLElement>('[data-tree-tab="idle-tab"] .tab-key-hint-icon > span')
+
+    expect(spacer).not.toBeNull()
+    expect(spacer!.childNodes).toHaveLength(0)
+    expect(spacer!.className).toContain('empty:hidden')
+  })
 })

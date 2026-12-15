@@ -54,17 +54,20 @@ describe('the session tile tab lead', () => {
     const { container } = renderLead('stored-idle')
 
     expect(container.querySelector('.portal-row-mark')).toBeNull()
+    expect(container.querySelector('[role="img"]')).toBeNull()
   })
 
-  it('leads a working Portal tab with the sidebar row’s running glyph', () => {
+  it('keeps its live dot centered and exposes the session state to screen readers', () => {
     $sessions.set([row('stored-working')])
     publishSessionState('runtime-working', { ...createClientSessionState('stored-working'), busy: true })
 
-    const { container } = renderLead('stored-working')
+    const { container, getByRole } = renderLead('stored-working')
     const mark = container.querySelector<HTMLElement>('.portal-row-mark')
 
     expect(mark?.dataset.state).toBe('working')
     expect(mark?.querySelector('[data-glyph="spinner"]')).not.toBeNull()
+    // The tab, unlike a sidebar row, carries no separate spoken status.
+    expect(getByRole('img', { name: 'Session running' })).toBeTruthy()
   })
 
   it('leads a Portal tab waiting on the user with the attention glyph', () => {
@@ -75,22 +78,24 @@ describe('the session tile tab lead', () => {
       needsInput: true
     })
 
-    const { container } = renderLead('stored-waiting')
+    const { container, getByRole } = renderLead('stored-waiting')
     const mark = container.querySelector<HTMLElement>('.portal-row-mark')
 
     expect(mark?.dataset.state).toBe('needs-input')
     expect(mark?.querySelector('.portal-indicator-dot--attention')).not.toBeNull()
+    expect(getByRole('img', { name: 'Needs your input' })).toBeTruthy()
   })
 
   it('leads a Portal tab whose turn finished unread with the unread dot', () => {
     $sessions.set([row('stored-unread')])
     $unreadFinishedSessionIds.set(['stored-unread'])
 
-    const { container } = renderLead('stored-unread')
+    const { container, getByRole } = renderLead('stored-unread')
     const mark = container.querySelector<HTMLElement>('.portal-row-mark')
 
     expect(mark?.dataset.state).toBe('unread')
     expect(mark?.querySelector('.portal-indicator-dot--unread')).not.toBeNull()
+    expect(getByRole('img', { name: 'Finished — unread' })).toBeTruthy()
   })
 
   it('keeps a canonical Bot Chat’s own lead instead of a live mark', () => {

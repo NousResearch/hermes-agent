@@ -1,6 +1,8 @@
 import { useMemo } from 'react'
 
+import { sessionDotLabel } from '@/app/chat/session-status-dot'
 import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
+import { useI18n } from '@/i18n'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import {
@@ -101,11 +103,20 @@ export function PortalRowMark({ state, slot, color, className }: PortalRowMarkPr
  *  nothing, so the strip stays quiet (Figma 00 · Global). A canonical Bot
  *  Chat's face is its lead instead (see `BotChatTabLead`). */
 export function PortalChatTabMark({ storedSessionId }: { storedSessionId: null | string }) {
+  const { t } = useI18n()
   const state = useStoreSelector($sessionDotStateById, states =>
     storedSessionId ? (states[storedSessionId] ?? 'idle') : 'idle'
   )
 
-  return hasLiveTurn(state) || state === 'unread' ? (
-    <PortalRowMark slot="session-status" state={state} />
-  ) : null
+  if (!hasLiveTurn(state) && state !== 'unread') {
+    return null
+  }
+
+  // Tabs carry no separate spoken status (unlike a sidebar row), so the mark
+  // announces itself: the glyph stays decorative inside this labelled image.
+  return (
+    <span aria-label={sessionDotLabel(state, t.sidebar.row)} role="img">
+      <PortalRowMark slot="session-status" state={state} />
+    </span>
+  )
 }

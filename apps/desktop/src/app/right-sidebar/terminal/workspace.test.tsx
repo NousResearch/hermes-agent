@@ -1,0 +1,84 @@
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { reactRoot } from '@/test/react-root'
+
+import { installManualFrames } from './manual-frames.test-helper'
+import { $activeTerminalId, $terminals } from './terminals'
+import { TerminalWorkspace } from './workspace'
+
+vi.mock('@/store/composer-status', async () => ({
+  $backgroundStatusBySession: (await import('nanostores')).atom({})
+}))
+vi.mock('./agent-terminal-stream', () => ({ seedAgentTerminalCommand: vi.fn(), syncAgentTerminalSnapshot: vi.fn() }))
+vi.mock('./buffer', () => ({ setActiveTerminalId: vi.fn() }))
+vi.mock('./terminals', async () => {
+  const { atom } = await import('nanostores')
+
+  return { $activeTerminalId: atom<string | null>(null), $terminals: atom([]), ensureAgentTerminal: vi.fn() }
+})
+vi.mock('./instance', () => ({
+  AgentTerminalInstance: ({ id }: { id: string }) => <div data-terminal={id} />,
+  TerminalInstance: ({ id }: { id: string }) => <div data-terminal={id} />
+}))
+
+const mount = reactRoot()
+let frames: ReturnType<typeof installManualFrames>
+
+function runFrame() {
+  expect(frames.pending()).toBe(1)
+  act(() => frames.flush())
+}
+
+function ids() {
+  return Array.from(mount.container!.querySelectorAll('[data-terminal]'), node => node.getAttribute('data-terminal'))
+}
+
+describe('TerminalWorkspace deferred siblings', () => {
+  beforeEach(() => {
+    ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    frames = installManualFrames()
+    $terminals.set([
+      { id: 'shell', kind: 'user', title: 'Shell', auto: true, cwd: '' },
+      { id: 'agent', kind: 'agent', title: 'Agent', auto: true, cwd: '', procId: 'proc' }
+    ])
+    $activeTerminalId.set('shell')
+  })
+
+  afterEach(() => {
+    mount.unmount()
+    vi.unstubAllGlobals()
+  })
+
+  it('mounts the active terminal first and siblings only after a paint opportunity', () => {
+    mount.render(<TerminalWorkspace onAddSelectionToChat={() => undefined} />)
+    expect(ids()).toEqual(['shell'])
+    const shell = mount.container!.querySelector('[data-terminal="shell"]')
+    expect(frames.pending()).toBe(1)
+    runFrame()
+    expect(ids()).toEqual(['shell'])
+    runFrame()
+    expect(ids()).toEqual(['shell', 'agent'])
+    expect(mount.container!.querySelector('[data-terminal="shell"]')).toBe(shell)
+    expect(frames.pending()).toBe(0)
+  })
+
+  it('keeps mounted terminals when selection changes before the deferred frame', () => {
+    mount.render(<TerminalWorkspace onAddSelectionToChat={() => undefined} />)
+    const shell = mount.container!.querySelector('[data-terminal="shell"]')
+    act(() => $activeTerminalId.set('agent'))
+    expect(ids()).toEqual(['shell', 'agent'])
+    const agent = mount.container!.querySelector('[data-terminal="agent"]')
+    act(() => $activeTerminalId.set('shell'))
+    expect(mount.container!.querySelector('[data-terminal="shell"]')).toBe(shell)
+    expect(mount.container!.querySelector('[data-terminal="agent"]')).toBe(agent)
+  })
+
+  it('cancels the pending frame on unmount', () => {
+    mount.render(<TerminalWorkspace onAddSelectionToChat={() => undefined} />)
+    runFrame()
+    expect(frames.pending()).toBe(1)
+    mount.unmount()
+    expect(frames.pending()).toBe(0)
+  })
+})

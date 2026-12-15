@@ -5,8 +5,10 @@ import type { DesktopUninstallMode, DesktopUninstallResult, DesktopUninstallSumm
 import { useI18n } from '@/i18n'
 import { AlertTriangle, Loader2, Trash2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { SectionHeading, SettingsBreadcrumbContext } from './primitives'
+import { SettingsCard, SettingsGroup } from './settings-card'
 
 interface ModeOption {
   mode: DesktopUninstallMode
@@ -20,6 +22,7 @@ interface ModeOption {
 
 export function UninstallSection(): ReactElement | null {
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
+  const redesign = usePortalShell()
   const { t } = useI18n()
   const u = t.settings.uninstallSection
 
@@ -96,21 +99,28 @@ export function UninstallSection(): ReactElement | null {
     }
 
     return (
-      <div className={cn('mx-auto w-full max-w-2xl', !hasBreadcrumb && 'mt-8')}>
-        <SectionHeading icon={AlertTriangle} page title={u.uninstallHermes} />
-        <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/40 px-4 py-3">
-          <p className="text-xs text-muted-foreground">{u.managedBody}</p>
-          <p className="text-sm font-medium">{summary.native_removal_instructions}</p>
-          <p className="text-xs text-muted-foreground">{u.dataKept(summary.hermes_home)}</p>
-          {summary.platform === 'win32' && (
-            <div className="mt-1">
-              <Button onClick={(): void => void bridge.openAppsSettings()} size="sm" variant="outline">
-                {u.openAppsSettings}
-              </Button>
-            </div>
-          )}
-        </div>
-      </div>
+      <SettingsGroup title={u.uninstallHermes}>
+        <SettingsCard classicClassName={cn('mx-auto w-full max-w-2xl', !hasBreadcrumb && 'mt-8')}>
+          {!redesign && <SectionHeading icon={AlertTriangle} page title={u.uninstallHermes} />}
+          <div
+            className={cn(
+              'flex flex-col gap-2',
+              redesign ? 'global-settings-card-body' : 'rounded-xl border border-border/60 bg-background/40 px-4 py-3'
+            )}
+          >
+            <p className="text-xs text-muted-foreground">{u.managedBody}</p>
+            <p className="text-sm font-medium">{summary.native_removal_instructions}</p>
+            <p className="text-xs text-muted-foreground">{u.dataKept(summary.hermes_home)}</p>
+            {summary.platform === 'win32' && (
+              <div className="mt-1">
+                <Button onClick={(): void => void bridge.openAppsSettings()} size="sm" variant="outline">
+                  {u.openAppsSettings}
+                </Button>
+              </div>
+            )}
+          </div>
+        </SettingsCard>
+      </SettingsGroup>
     )
   }
 
@@ -145,10 +155,10 @@ export function UninstallSection(): ReactElement | null {
   const pendingOption: ModeOption | null = options.find((opt: ModeOption): boolean => opt.mode === pending) ?? null
 
   return (
-    <div className={cn('mx-auto w-full max-w-2xl', !hasBreadcrumb && 'mt-8')}>
-      <SectionHeading icon={AlertTriangle} page title={t.settings.uninstallSection.dangerZone} />
-
-      <div className="rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3">
+    <SettingsGroup title={t.settings.uninstallSection.dangerZone}>
+      <SettingsCard classicClassName={cn('mx-auto w-full max-w-2xl', !hasBreadcrumb && 'mt-8')}>
+        {!redesign && <SectionHeading icon={AlertTriangle} page title={t.settings.uninstallSection.dangerZone} />}
+        <div className={cn(redesign ? 'global-settings-card-body' : 'rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3')}>
         {pendingOption ? (
           <div>
             <p className="text-sm font-medium text-destructive">{t.settings.uninstallSection.confirmUninstall}</p>
@@ -197,7 +207,8 @@ export function UninstallSection(): ReactElement | null {
             </div>
           </div>
         )}
-      </div>
-    </div>
+        </div>
+      </SettingsCard>
+    </SettingsGroup>
   )
 }

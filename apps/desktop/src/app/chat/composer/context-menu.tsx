@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { composerPanelCard } from '@/components/chat/composer-dock'
 import { Button } from '@/components/ui/button'
@@ -25,6 +25,7 @@ import type { ChatBarState } from './types'
 const SNIPPET_KEYS = ['codeReview', 'implementationPlan', 'explainThis']
 
 export function ContextMenu({
+  sessionKey,
   state,
   onInsertText,
   onOpenUrlDialog,
@@ -40,6 +41,10 @@ export function ContextMenu({
   // window (composer "+" anchor), so we promoted it to a real Dialog —
   // easier to grow with search / descriptions, and no positioning math.
   const [snippetsOpen, setSnippetsOpen] = useState(false)
+
+  useEffect(() => {
+    setSnippetsOpen(false)
+  }, [sessionKey])
   // `composer.attachments` contributions — plugin/core-registered rows that
   // extend this menu through the same registry as every other surface.
   const attachmentProviders = useComposerAttachmentProviders()
@@ -53,7 +58,7 @@ export function ContextMenu({
               aria-label={state.tools.label}
               className={cn(
                 GHOST_ICON_BTN,
-                'data-[state=open]:bg-(--chrome-action-hover) data-[state=open]:text-foreground'
+                'data-[state=open]:bg-(--chrome-action-hover) data-[state=open]:text-foreground aria-[expanded=true]:bg-(--chrome-action-hover) aria-[expanded=true]:text-foreground'
               )}
               disabled={!state.tools.enabled}
               size="icon"
@@ -139,7 +144,7 @@ function PromptSnippetsDialog({ onInsertText, onOpenChange, open }: PromptSnippe
             return (
               <li key={key}>
                 <button
-                  className="group/snippet flex w-full cursor-pointer items-start gap-2.5 rounded-md border border-transparent px-2.5 py-2 text-left transition-colors hover:border-(--ui-stroke-tertiary) hover:bg-(--ui-control-hover-background) focus-visible:border-(--ui-stroke-tertiary) focus-visible:bg-(--ui-control-hover-background) focus-visible:outline-none"
+                  className="group/snippet flex w-full cursor-pointer items-start gap-2.5 rounded-md border border-transparent px-2.5 py-2 text-left transition-colors hover:border-(--ui-stroke-tertiary) hover:bg-(--ui-control-hover-background) focus-visible:border-(--ui-stroke-tertiary) focus-visible:bg-(--ui-control-hover-background) focus-visible:outline-hidden"
                   onClick={() => {
                     onInsertText(snippet.text)
                     onOpenChange(false)
@@ -191,6 +196,7 @@ interface ContextMenuProps {
   onPickFiles?: () => void
   onPickFolders?: () => void
   onPickImages?: () => void
+  sessionKey?: null | string
   state: ChatBarState
 }
 

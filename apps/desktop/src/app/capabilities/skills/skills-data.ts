@@ -19,8 +19,9 @@ export const SKILLS_QUERY_KEY = ['skills-list'] as const
  *  still match). */
 export const skillsQueryKey = (profile: ProfileScope) => [...SKILLS_QUERY_KEY, profileScopeKey(profile)]
 
-export function useSkillsQuery(profile: ProfileScope) {
+export function useSkillsQuery(profile: ProfileScope, enabled = true) {
   return useQuery({
+    enabled,
     queryKey: skillsQueryKey(profile),
     queryFn: () => getSkills(profile),
     staleTime: 0

@@ -36,7 +36,8 @@ function RoamHarness({ isInteracting = () => false }: { isInteracting?: () => bo
     loopMs: 1200,
     overlayOpen: false,
     petH: 64,
-    petW: 64
+    petW: 64,
+    topInset: 0
   })
 
   return <div ref={ref} />

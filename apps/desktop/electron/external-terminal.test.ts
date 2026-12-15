@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 import { test } from 'vitest'
 
 import {
   buildTerminalScript,
+  isOpenInTerminalRequest,
   posixQuote,
   resolveTerminalLaunch,
   terminalScriptEnv,
@@ -29,6 +34,26 @@ test('posixQuote survives embedded single quotes', () => {
 
 test('windowsQuote doubles embedded quotes', () => {
   assert.equal(windowsQuote('C:\\a "b"'), '"C:\\a ""b"""')
+})
+
+test('windowsQuote doubles % so a batch script cannot expand %VAR% in a value', () => {
+  assert.equal(windowsQuote('sess-%COMSPEC%'), '"sess-%%COMSPEC%%"')
+
+  const script = buildTerminalScript({
+    args: ['--tui', '--resume', 'sess-%USERPROFILE%'],
+    command: 'C:\\hermes\\hermes.exe',
+    cwd: 'C:\\Users\\b\\100%',
+    env: { HERMES_NOTE: '50%off' },
+    platform: 'win32'
+  })
+
+  assert.deepEqual(script.split('\r\n'), [
+    '@echo off',
+    'cd /d "C:\\Users\\b\\100%%"',
+    'set "HERMES_NOTE=50%%off"',
+    '"C:\\hermes\\hermes.exe" "--tui" "--resume" "sess-%%USERPROFILE%%"',
+    ''
+  ])
 })
 
 test('terminalScriptEnv drops PATH in any casing and keeps the rest', () => {
@@ -81,6 +106,77 @@ test('buildTerminalScript emits a cmd script on Windows', () => {
     '"C:\\hermes\\venv\\Scripts\\hermes.exe" "--tui" "--resume" "sess"',
     ''
   ])
+})
+
+test('buildTerminalScript refuses control characters so no value can add a launcher line', () => {
+  const withLineBreak = 'safe-value\r\n@echo extra-line'
+
+  const base = {
+    args: ['--tui', '--resume', 'sess'],
+    command: 'C:\\hermes\\hermes.exe',
+    cwd: 'C:\\Users\\b',
+    env: { PYTHONUTF8: '1' },
+    platform: 'win32' as const
+  }
+
+  const unsafeBuilders = [
+    () => buildTerminalScript({ ...base, args: ['--tui', '--resume', withLineBreak] }),
+    () => buildTerminalScript({ ...base, command: withLineBreak }),
+    () => buildTerminalScript({ ...base, cwd: withLineBreak }),
+    () => buildTerminalScript({ ...base, env: { PYTHONPATH: withLineBreak } }),
+    () => buildTerminalScript({ ...base, env: { [withLineBreak]: 'value' } })
+  ]
+
+  for (const build of unsafeBuilders) {
+    assert.throws(build, /contains control characters/)
+  }
+})
+
+test('isOpenInTerminalRequest refuses control characters in the session id, profile and cwd', () => {
+  const withLineBreak = 'safe-value\r\n@echo extra-line'
+
+  assert.equal(isOpenInTerminalRequest('20260814_101010_abc123', { cwd: 'C:\\Users\\b', profile: 'work' }), true)
+  assert.equal(isOpenInTerminalRequest('agent:main:legacy/session id_2026'), true)
+  assert.equal(isOpenInTerminalRequest('   '), false)
+  assert.equal(isOpenInTerminalRequest(42), false)
+  assert.equal(isOpenInTerminalRequest(withLineBreak), false)
+  assert.equal(isOpenInTerminalRequest('sess\u0085'), false)
+  assert.equal(isOpenInTerminalRequest('sess', { profile: withLineBreak }), false)
+  assert.equal(isOpenInTerminalRequest('sess', { cwd: withLineBreak }, 'win32'), false)
+})
+
+test.skipIf(process.platform === 'win32')('a POSIX working directory with a tab still opens through /bin/sh', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'open-in-terminal-'))
+
+  try {
+    const cwd = path.join(root, 'a\tb')
+    fs.mkdirSync(cwd)
+
+    const script = buildTerminalScript({ args: [], command: 'pwd', cwd, platform: process.platform })
+    const run = spawnSync('/bin/sh', [], { encoding: 'utf8', input: script })
+
+    assert.equal(run.status, 0, run.stderr)
+    assert.equal(run.stdout, `${cwd}\n`)
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true })
+  }
+})
+
+test('the POSIX launcher refuses only NUL in values, which /bin/sh cannot carry', () => {
+  const spec = { args: ['--resume', 'sess'], command: '/usr/bin/hermes', cwd: '/home/b/a\tb', platform: 'linux' as const }
+
+  assert.match(buildTerminalScript(spec), /^cd '\/home\/b\/a\tb' \|\| exit 1$/m)
+  assert.throws(() => buildTerminalScript({ ...spec, cwd: '/home/b/a\u0000b' }), /cwd contains control characters/)
+  assert.throws(() => buildTerminalScript({ ...spec, env: { 'A\nB': 'value' } }), /environment key contains/)
+  assert.throws(() => buildTerminalScript({ ...spec, cwd: 'C:\\a\tb', platform: 'win32' }), /cwd contains control/)
+})
+
+test('isOpenInTerminalRequest accepts a POSIX cwd with a tab but not a Windows one', () => {
+  assert.equal(isOpenInTerminalRequest('sess', { cwd: '/home/b/a\tb' }, 'linux'), true)
+  assert.equal(isOpenInTerminalRequest('sess', { cwd: '/home/b/a\u0000b' }, 'linux'), false)
+  assert.equal(isOpenInTerminalRequest('sess', { cwd: 'C:\\a\tb' }, 'win32'), false)
+  assert.equal(isOpenInTerminalRequest('se\tss', { cwd: '/home/b' }, 'linux'), false)
+  assert.equal(isOpenInTerminalRequest('sess', { profile: 'wo\trk' }, 'linux'), false)
 })
 
 test('terminalScriptExtension matches what the platform binds to a terminal', () => {

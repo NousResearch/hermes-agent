@@ -37,6 +37,7 @@ import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
+import { enReportExport } from './en_report_export'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
@@ -206,7 +207,7 @@ export const en: Translations = {
       rulesReadOnly: 'Rules cannot be changed right now.',
       rulesAppOff: (name: string) => `Turn ${name} on to change its tools.`,
       rulesSignIn: 'Sign in to change what Hermes may do here.',
-      orgNote: (count: number) => `Your organisation turned ${count} tools off.`,
+      orgNote: (count: number) => `Your organisation turned ${count} ${count === 1 ? 'tool' : 'tools'} off.`,
       orgLink: 'Open the connectors admin',
       connectEnded: 'The sign-in did not finish.',
       connectOpenAgain: 'Open the link again',
@@ -234,7 +235,7 @@ export const en: Translations = {
       facetSwitch: (facet: string) => `Turn ${facet} tools on or off`,
       moreHints: (count: number) => `+${count}`,
       staleSignIn: 'Sign in to read the latest tool list.',
-      searchCountPlaceholder: (count: number) => `Search ${count} tools`,
+      searchCountPlaceholder: (count: number) => `Search ${count} ${count === 1 ? 'tool' : 'tools'}`,
       toolList: (name: string) => `${name} tools`,
       categorySelect: (count: number) => `${count} categories`,
       showDeprecated: (count: number) => `Show ${count} deprecated`,
@@ -1640,7 +1641,7 @@ export const en: Translations = {
       remove: 'Remove',
       test: 'Test connection',
       capabilitySummary: (tools, prompts, resources) =>
-        `${[`${tools} tools`, ...(prompts ? [`${prompts} prompts`] : []), ...(resources ? [`${resources} resources`] : [])].join(', ')} enabled`,
+        `${[`${tools} ${tools === 1 ? 'tool' : 'tools'}`, ...(prompts ? [`${prompts} ${prompts === 1 ? 'prompt' : 'prompts'}`] : []), ...(resources ? [`${resources} ${resources === 1 ? 'resource' : 'resources'}`] : [])].join(', ')} enabled`,
       costTokens: tokens => `~${tokens} tok/call`,
       usage30d: uses => `${uses} uses/30d`,
       statusConnecting: 'Connecting…',
@@ -1649,7 +1650,7 @@ export const en: Translations = {
       statusOff: 'Off',
       allServers: 'All servers',
       authenticatedTitle: 'Authenticated',
-      authenticatedMessage: (server, count) => `${server}: ${count} tools`,
+      authenticatedMessage: (server, count) => `${server}: ${count} ${count === 1 ? 'tool' : 'tools'}`,
       authenticate: 'Authenticate',
       noOutput: 'No output yet.',
       deepLinkTitle: 'Add MCP server?',
@@ -2459,7 +2460,7 @@ export const en: Translations = {
     agentsCount: count => `${count} ${count === 1 ? 'agent' : 'agents'}`,
     activeCount: count => `${count} active`,
     failedCount: count => `${count} failed`,
-    toolsCount: count => `${count} tools`,
+    toolsCount: count => `${count} ${count === 1 ? 'tool' : 'tools'}`,
     filesCount: count => `${count} files`,
     updatedAgo: age => `updated ${age}`,
     ageNow: 'now',
@@ -4750,7 +4751,8 @@ export const en: Translations = {
       sentTitle: 'Sent to chat',
       sentMessage: count => `${count} log entr${count === 1 ? 'y' : 'ies'} added to composer`
     },
-    web: enPreviewWeb
+    web: enPreviewWeb,
+    reportExport: enReportExport
   },
 
   interfaceMode: {

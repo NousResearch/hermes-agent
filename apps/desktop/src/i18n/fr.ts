@@ -4517,13 +4517,14 @@ export const frOverrides = {
       branchInFolder: (branch, folder) => `${branch}, extraite dans ${folder}`,
       sessionBranches: count => (count === 1 ? '1 branche' : `${count} branches`),
       sessionBranchesTitle: 'Branches sur lesquelles travaille ce chat',
-      prStackPosition: (position, total) => `Pile ${position}/${total}`,
+      prStackPosition: (position, total, more) => `Pile ${position}/${total}${more ? '+' : ''}`,
       prStackTitle: 'Pile de pull requests',
       prStackBase: branch => `Cible ${branch}`,
       prStackThis: 'Cette branche',
       prStackAmbiguous: branch => `Plusieurs pull requests utilisent ${branch} ; non reliées`,
       prStackChildren: 'Également construites dessus',
       prStackTruncated: 'La pile continue au-delà de ce qui est affiché',
+      prStackPartial: "Une partie de la pile n'a pas pu être lue pour l'instant ; affichage de ce qui a été lu",
       mainLane: 'Ce chat',
       worktrees: 'Worktrees'
     }

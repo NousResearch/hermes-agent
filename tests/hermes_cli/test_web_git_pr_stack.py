@@ -112,3 +112,40 @@ def test_a_slow_walk_stops_inside_the_request_budget_and_says_so(github):
     chain = [_pr(1, "b1", "main"), *(_pr(n, f"b{n}", f"b{n - 1}") for n in range(2, 8))]
     stack = github(chain, seconds_per_call=4.0)(7)
     assert 1 < len(stack["chain"]) < 7 and stack["truncated"] is True
+
+
+def _line(length):
+    # #1 targets main; each next PR targets the one before it.
+    return [_pr(1, "b1", "main"), *(_pr(n, f"b{n}", f"b{n - 1}") for n in range(2, length + 1))]
+
+
+def test_hop_limit_cuts_only_a_stack_that_really_goes_on(github):
+    hops = web_git._PR_STACK_HOPS
+    # Exactly the hop limit of parents (and of children): every PR read, nothing cut.
+    exact = github(_line(hops + 1))
+    top, bottom = exact(hops + 1), exact(1)
+    assert len(top["chain"]) == len(bottom["chain"]) == hops + 1
+    assert top["truncated"] is bottom["truncated"] is False and top["partial"] is False
+    # Shorter: whole and not cut.
+    short = github(_line(hops - 2))(1)
+    assert len(short["chain"]) == hops - 2 and short["truncated"] is False
+    # One past the limit on either side: cut, but every read succeeded, so not partial.
+    over = github(_line(hops + 2))
+    assert over(hops + 2)["truncated"] is True and over(1)["truncated"] is True
+    assert over(1)["partial"] is False
+
+
+def test_a_failed_hop_read_is_partial_not_just_long(github, monkeypatch):
+    stack_of = github(_line(10))
+    real = web_git._gh
+
+    def refuse_after_b8(cwd, args, **kw):
+        # GitHub's secondary rate limit refusing one read in the middle of the walk.
+        if 'baseRefName: "b8"' in args[-1]:
+            return False, "", "HTTP 403: secondary rate limit"
+        return real(cwd, args, **kw)
+
+    monkeypatch.setattr(web_git, "_gh", refuse_after_b8)
+    stack = stack_of(2)
+    assert [e["number"] for e in stack["chain"]] == list(range(1, 9))
+    assert stack["truncated"] is True and stack["partial"] is True

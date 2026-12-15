@@ -15,6 +15,12 @@ const PR_STACK_BUDGET_MS = 20_000
 // A parent is looked for by head ref, which fork PRs share: read a wide page.
 const PR_STACK_PARENT_PAGE = 25
 const PR_STACK_CHILD_PAGE = 10
+// A walk side's cut marker when a hop could not be read at all (gh failed, rate limit, budget):
+// truthy, so the stack is still cut there, and the answer is flagged `partial` so the renderer
+// neither caches it as complete nor lets it replace a complete answer.
+const UNREAD = 'unread'
+
+type Cut = boolean | typeof UNREAD
 
 type GhAsk = (field: string) => Promise<{ hit?: unknown; id?: string } | null>
 
@@ -45,7 +51,10 @@ async function stackNodes(ask: GhAsk, field: string): Promise<null | StackHop> {
 // shares the name is never the parent. Several candidates stop the walk and
 // come back as an ambiguous edge instead of a guess; a hop not read in full
 // stops it as truncated, since an unread candidate could be the parent or a rival.
-async function stackParents(ask: GhAsk, focus: GhPrNode) {
+async function stackParents(
+  ask: GhAsk,
+  focus: GhPrNode
+): Promise<{ above: GhPrNode[]; ambiguous: ReturnType<typeof stackEntry>[]; truncated: Cut }> {
   const above: GhPrNode[] = []
   const seen = new Set([focus.number])
   let cur = focus
@@ -61,8 +70,12 @@ async function stackParents(ask: GhAsk, focus: GhPrNode) {
         'orderBy: {field: CREATED_AT, direction: DESC})'
     )
 
-    if (!read || read.more) {
-      return { above, ambiguous: [], truncated: true }
+    if (!read) {
+      return { above, ambiguous: [], truncated: UNREAD as Cut }
+    }
+
+    if (read.more) {
+      return { above, ambiguous: [], truncated: true as Cut }
     }
 
     const own = read.nodes.filter(node => read.id && repoId(node.headRepository) === read.id)
@@ -82,7 +95,8 @@ async function stackParents(ask: GhAsk, focus: GhPrNode) {
     above.unshift(cur)
   }
 
-  return { above, ambiguous: [], truncated: true }
+  // Out of hops: cut only if the last PR read still targets something other than the trunk.
+  return { above, ambiguous: [], truncated: Boolean(cur.baseRefName) && cur.baseRefName !== trunkOf(cur) }
 }
 
 // Away from the trunk while the line is single; a branch point comes back as
@@ -90,11 +104,17 @@ async function stackParents(ask: GhAsk, focus: GhPrNode) {
 // children: open PRs here targeting its branch NAME target our branch of that
 // name, not the fork's. A page with more behind it keeps what it read as
 // children and marks the stack truncated.
-async function stackChildren(ask: GhAsk, focus: GhPrNode, seen: Set<number | undefined>) {
+async function stackChildren(
+  ask: GhAsk,
+  focus: GhPrNode,
+  seen: Set<number | undefined>
+): Promise<{ below: GhPrNode[]; children: ReturnType<typeof stackEntry>[]; truncated: Cut }> {
   const below: GhPrNode[] = []
   let cur = focus
 
-  for (let hop = 0; hop < PR_STACK_HOPS; hop += 1) {
+  // One read past the hop limit: the last PR kept may have nothing built on it, and then the
+  // stack is complete, not cut.
+  for (let hop = 0; hop <= PR_STACK_HOPS; hop += 1) {
     if (!ownHead(cur)) {
       return { below, children: [], truncated: false }
     }
@@ -106,10 +126,14 @@ async function stackChildren(ask: GhAsk, focus: GhPrNode, seen: Set<number | und
     )
 
     if (!read) {
-      return { below, children: [], truncated: true }
+      return { below, children: [], truncated: UNREAD as Cut }
     }
 
     const next = read.nodes.filter(node => !seen.has(node.number))
+
+    if (hop === PR_STACK_HOPS) {
+      return { below, children: [], truncated: next.length > 0 || read.more }
+    }
 
     if (read.more || next.length !== 1) {
       return { below, children: next.map(stackEntry), truncated: read.more }
@@ -188,8 +212,9 @@ async function reviewPrStack(
       chain,
       children: down.children,
       focus: Number(focus.number),
+      partial: up.truncated === UNREAD || down.truncated === UNREAD,
       root: chain[0].base,
-      truncated: up.truncated || down.truncated
+      truncated: Boolean(up.truncated || down.truncated)
     }
   }
 }

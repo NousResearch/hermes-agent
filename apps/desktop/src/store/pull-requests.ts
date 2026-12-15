@@ -181,7 +181,17 @@ export async function refreshPrStack(repoRoot: string, number: number, signature
       return
     }
 
-    stackFetched.set(key, { at: Date.now(), signature })
+    // A walk that could not read every hop (rate limit, budget) is never stamped, so it is asked
+    // again, and never replaces a complete answer for the same PR metadata: a 2/10 must not
+    // shrink to a 2/8 because GitHub refused one read.
+    if (result.stack?.partial) {
+      if (last?.signature === signature && $prStacks.get()[key]) {
+        return
+      }
+    } else {
+      stackFetched.set(key, { at: Date.now(), signature })
+    }
+
     const current = `${generation}\u0000`
     const kept = Object.entries($prStacks.get()).filter(([k]) => k.startsWith(current))
     $prStacks.set({ ...Object.fromEntries(kept), [key]: result.stack })

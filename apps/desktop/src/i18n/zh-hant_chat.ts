@@ -420,13 +420,14 @@ export const zhHantChat = {
       branchInFolder: (branch, folder) => `${folder} 中簽出的 ${branch}`,
       sessionBranches: count => `${count} 個分支`,
       sessionBranchesTitle: '此對話正在處理的分支',
-      prStackPosition: (position, total) => `堆疊 ${position}/${total}`,
+      prStackPosition: (position, total, more) => `堆疊 ${position}/${total}${more ? '+' : ''}`,
       prStackTitle: '拉取請求堆疊',
       prStackBase: branch => `目標：${branch}`,
       prStackThis: '此分支',
       prStackAmbiguous: branch => `多個拉取請求使用 ${branch}，未建立關聯`,
       prStackChildren: '同樣基於此建立',
       prStackTruncated: '堆疊超出了顯示範圍',
+      prStackPartial: '暫時無法讀取部分堆疊；顯示已讀取的部分',
       mainLane: '此對話',
       worktrees: '工作樹'
     }

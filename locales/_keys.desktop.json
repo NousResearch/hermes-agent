@@ -7163,6 +7163,7 @@
     "statusStack.coding.prStackAmbiguous",
     "statusStack.coding.prStackBase",
     "statusStack.coding.prStackChildren",
+    "statusStack.coding.prStackPartial",
     "statusStack.coding.prStackPosition",
     "statusStack.coding.prStackThis",
     "statusStack.coding.prStackTitle",

@@ -1278,6 +1278,59 @@ test('reviewPrStack marks a stack truncated when a hop has unread pages instead 
   assert.equal(up?.truncated, true)
 })
 
+test('reviewPrStack cuts at the hop limit only when the stack goes on, and flags a failed read as partial', async () => {
+  const dir = makeRepo()
+  // #1 targets main; each next PR targets the one before it.
+  const line = (length: number) =>
+    Array.from({ length }, (_, i) => ({ base: i === 0 ? 'main' : `b${i}`, head: `b${i + 1}`, number: i + 1 }))
+
+  // Exactly the hop limit (8) of parents and of children: whole, not cut.
+  githubGh(line(9))
+  const top = (await reviewPrStack(dir, 'gh', 9, 'git')).stack
+  const bottom = (await reviewPrStack(dir, 'gh', 1, 'git')).stack
+  assert.equal(top?.chain.length, 9)
+  assert.equal(bottom?.chain.length, 9)
+  assert.equal(top?.truncated, false)
+  assert.equal(bottom?.truncated, false)
+  assert.equal(bottom?.partial, false)
+
+  // Shorter: whole. One past the limit on either side: cut, though every read succeeded.
+  githubGh(line(6))
+  assert.equal((await reviewPrStack(dir, 'gh', 1, 'git')).stack?.truncated, false)
+  githubGh(line(10))
+  assert.equal((await reviewPrStack(dir, 'gh', 10, 'git')).stack?.truncated, true)
+  const over = (await reviewPrStack(dir, 'gh', 1, 'git')).stack
+  assert.equal(over?.truncated, true)
+  assert.equal(over?.partial, false)
+
+  // GitHub refuses one read mid-walk (secondary rate limit): what was read, marked partial.
+  const answered = (
+    mockExecFile as unknown as { getMockImplementation: () => (...a: unknown[]) => void }
+  ).getMockImplementation()
+  ;(
+    mockExecFile as unknown as {
+      mockImplementation: (
+        impl: (file: string, args: string[], options: object, cb: ExecFileCallback) => void
+      ) => unknown
+    }
+  ).mockImplementation((file: string, args: string[], options: object, callback: ExecFileCallback) => {
+    if (args[args.length - 1].includes('baseRefName: "b8"')) {
+      callback(Object.assign(new Error('HTTP 403: secondary rate limit'), { code: 1 }), '', 'HTTP 403')
+
+      return
+    }
+
+    answered(file, args, options, callback)
+  })
+  const partial = (await reviewPrStack(dir, 'gh', 2, 'git')).stack
+  assert.deepEqual(
+    partial?.chain.map(entry => entry.number),
+    [1, 2, 3, 4, 5, 6, 7, 8]
+  )
+  assert.equal(partial?.truncated, true)
+  assert.equal(partial?.partial, true)
+})
+
 test('gitBin=null degrades reads and refuses mutations without spawning git or gh', async () => {
   const dir = makeRepo()
 

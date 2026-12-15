@@ -3307,13 +3307,14 @@ export const ruOverrides = {
       branchInFolder: (branch, folder) => `${branch}, извлечена в ${folder}`,
       sessionBranches: count => `Ветки: ${count}`,
       sessionBranchesTitle: 'Ветки, с которыми работает этот чат',
-      prStackPosition: (position, total) => `Стек ${position}/${total}`,
+      prStackPosition: (position, total, more) => `Стек ${position}/${total}${more ? '+' : ''}`,
       prStackTitle: 'Стек pull request',
       prStackBase: branch => `Цель: ${branch}`,
       prStackThis: 'Эта ветка',
       prStackAmbiguous: branch => `Ветку ${branch} используют несколько pull request; связь не установлена`,
       prStackChildren: 'Также построены на этом',
       prStackTruncated: 'Стек продолжается за пределами показанного',
+      prStackPartial: 'Часть стека сейчас не удалось прочитать; показано то, что прочитано',
       mainLane: 'Этот чат',
       worktrees: 'Worktrees'
     }

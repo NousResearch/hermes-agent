@@ -3485,13 +3485,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       branchInFolder: (branch: string, folder: string) => string
       sessionBranches: (count: number) => string
       sessionBranchesTitle: string
-      prStackPosition: (position: number, total: number) => string
+      prStackPosition: (position: number, total: number, more: boolean) => string
       prStackTitle: string
       prStackBase: (branch: string) => string
       prStackThis: string
       prStackAmbiguous: (branch: string) => string
       prStackChildren: string
       prStackTruncated: string
+      prStackPartial: string
       mainLane: string
       worktrees: string
     }

@@ -63,7 +63,7 @@ export function PrStackChip({ pr, repoPath }: { pr: HermesBranchPullRequest; rep
           type="button"
         >
           <Codicon name="layers" size="0.7rem" />
-          {s.prStackPosition(position, stack.chain.length)}
+          {s.prStackPosition(position, stack.chain.length, stack.truncated || Boolean(stack.partial))}
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-96 p-1" side="top">
@@ -113,8 +113,18 @@ export function PrStackList({ stack }: { stack: HermesPrStack }) {
           </ul>
         </>
       )}
-      {stack.truncated && (
-        <div className="px-2 py-1 text-[0.66rem] text-(--ui-text-tertiary)">{s.prStackTruncated}</div>
+      {stack.partial ? (
+        <div
+          className="flex items-center gap-1 px-2 py-1 text-[0.66rem] text-(--ui-yellow)"
+          data-slot="coding-status-pr-stack-partial"
+        >
+          <Codicon name="warning" size="0.7rem" />
+          <span>{s.prStackPartial}</span>
+        </div>
+      ) : (
+        stack.truncated && (
+          <div className="px-2 py-1 text-[0.66rem] text-(--ui-text-tertiary)">{s.prStackTruncated}</div>
+        )
       )}
     </div>
   )

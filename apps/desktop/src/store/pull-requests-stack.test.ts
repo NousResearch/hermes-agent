@@ -50,6 +50,35 @@ describe('refreshPrStack', () => {
     expect($prStacks.get()[prStackKey(root, 2)]?.chain[0].title).toBe('restacked')
   })
 
+  it('keeps a complete answer over a partial one and asks again after a partial one', async () => {
+    const root = `/repo${repo}`
+    const partialOf = (title: string): HermesPrStack => ({ ...stackOf(title), partial: true, truncated: true })
+
+    // Nothing shown yet: a partial answer is shown, but not cached, so the next open asks again.
+    prStack.mockResolvedValueOnce({ ghReady: true, stack: partialOf('partial first') })
+    await refreshPrStack(root, 2, 'a\u0000open')
+    expect($prStacks.get()[prStackKey(root, 2)]?.partial).toBe(true)
+
+    prStack.mockResolvedValueOnce({ ghReady: true, stack: stackOf('complete') })
+    await refreshPrStack(root, 2, 'a\u0000open')
+    expect(prStack).toHaveBeenCalledTimes(2)
+    expect($prStacks.get()[prStackKey(root, 2)]?.chain[0].title).toBe('complete')
+
+    // Past the TTL, a partial walk for the same PR metadata never shrinks the complete one...
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 86_400_000)
+    prStack.mockResolvedValueOnce({ ghReady: true, stack: partialOf('rate limited') })
+    await refreshPrStack(root, 2, 'a\u0000open')
+    expect(prStack).toHaveBeenCalledTimes(3)
+    expect($prStacks.get()[prStackKey(root, 2)]?.chain[0].title).toBe('complete')
+
+    // ...but a retargeted PR's partial walk is newer truth than the old complete one.
+    prStack.mockResolvedValueOnce({ ghReady: true, stack: partialOf('retargeted') })
+    await refreshPrStack(root, 2, 'main\u0000open')
+    expect($prStacks.get()[prStackKey(root, 2)]?.chain[0].title).toBe('retargeted')
+    clock.mockRestore()
+  })
+
   it("never shows another gateway's stack: a late answer is dropped and the old one is unreachable", async () => {
     const root = `/repo${repo}`
     prStack.mockResolvedValueOnce({ ghReady: true, stack: stackOf('gateway A') })

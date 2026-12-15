@@ -2048,6 +2048,9 @@ export interface HermesPrStack {
   /** More than one open PR builds on the chain's last PR. */
   children: HermesPrStackEntry[]
   focus: number
+  /** A hop could not be read (gh failed, rate limit, time budget): what is shown is only what was
+   *  read. Implies `truncated`. Absent from older backends. */
+  partial?: boolean
   /** The branch `chain[0]` targets. */
   root: string
   /** The walk hit its hop limit or time budget, or a hop had unread pages: the stack goes on past what is shown. */

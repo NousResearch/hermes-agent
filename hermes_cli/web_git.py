@@ -635,6 +635,10 @@ _PR_STACK_BUDGET_S = 20.0
 # A parent is looked for by head ref, which fork PRs share; read a wide page before judging.
 _PR_STACK_PARENT_PAGE = 25
 _PR_STACK_CHILD_PAGE = 10
+# A walk side's cut marker when a hop could not be read at all (gh failed, rate limit, budget):
+# truthy, so the stack is still cut there, and the answer is also flagged `partial` so the
+# Desktop neither caches it as complete nor lets it replace a complete answer.
+_PR_STACK_UNREAD = "unread"
 
 
 def _stack_request(cwd: str, owner: str, name: str, field: str, deadline: float) -> dict | None:
@@ -664,7 +668,7 @@ def _stack_entry(pr: dict) -> dict:
     return {**_pr_payload(pr), "headRepo": _repo_id(pr.get("headRepository"))}
 
 
-def _stack_parents(cwd: str, owner: str, name: str, focus: dict, deadline: float) -> tuple[list[dict], list[dict], bool]:
+def _stack_parents(cwd: str, owner: str, name: str, focus: dict, deadline: float) -> tuple[list[dict], list[dict], bool | str]:
     """Walk toward the trunk. A PR's base names a branch of the BASE repo, so its parent is a PR
     whose head is that repo's own branch: a fork PR whose branch merely shares the name (a
     contributor's `taubench_eval` against ours) is never the parent. Several candidates stop the
@@ -680,7 +684,9 @@ def _stack_parents(cwd: str, owner: str, name: str, focus: dict, deadline: float
         hop = _stack_nodes(cwd, owner, name, f"pullRequests(headRefName: {json.dumps(cur['baseRefName'])}, "
                            f"first: {_PR_STACK_PARENT_PAGE}, orderBy: {{field: CREATED_AT, direction: DESC}})",
                            deadline)
-        if hop is None or hop[2]:
+        if hop is None:
+            return above, [], _PR_STACK_UNREAD
+        if hop[2]:
             return above, [], True
         repo_id, nodes, _more = hop
         own = [n for n in nodes if repo_id and _repo_id(n.get("headRepository")) == repo_id]
@@ -692,18 +698,22 @@ def _stack_parents(cwd: str, owner: str, name: str, focus: dict, deadline: float
         cur = pick[0]
         seen.add(cur["number"])
         above.insert(0, cur)
-    return above, [], True
+    # Out of hops: cut only if the last PR read still targets something other than the trunk.
+    trunk = str(((cur.get("baseRepository") or {}).get("defaultBranchRef") or {}).get("name") or "")
+    return above, [], bool(cur.get("baseRefName")) and cur["baseRefName"] != trunk
 
 
 def _stack_children(cwd: str, owner: str, name: str, focus: dict, seen: set,
-                    deadline: float) -> tuple[list[dict], list[dict], bool]:
+                    deadline: float) -> tuple[list[dict], list[dict], bool | str]:
     """Walk away from the trunk while the line is single; a branch point comes back as `children`.
     Only a PR whose head is the base repo's own branch can have children: open PRs here that
     target its branch name target OUR branch of that name, not the fork's. A page with more
     behind it keeps what it read as children and marks the stack truncated."""
     below: list[dict] = []
     cur = focus
-    for _ in range(_PR_STACK_HOPS):
+    # One read past the hop limit: the last PR kept may have nothing built on it, and then the
+    # stack is complete, not cut.
+    for hop_index in range(_PR_STACK_HOPS + 1):
         if not _repo_id(cur.get("headRepository")) or (
                 _repo_id(cur.get("headRepository")) != _repo_id(cur.get("baseRepository"))):
             return below, [], False
@@ -711,8 +721,10 @@ def _stack_children(cwd: str, owner: str, name: str, focus: dict, seen: set,
                            f"states: [OPEN], first: {_PR_STACK_CHILD_PAGE}, "
                            "orderBy: {field: CREATED_AT, direction: ASC})", deadline)
         if hop is None:
-            return below, [], True
+            return below, [], _PR_STACK_UNREAD
         nodes = [n for n in hop[1] if n.get("number") not in seen]
+        if hop_index == _PR_STACK_HOPS:
+            return below, [], bool(nodes) or hop[2]
         if hop[2]:
             return below, [_stack_entry(n) for n in nodes], True
         if len(nodes) != 1:
@@ -744,7 +756,8 @@ def review_pr_stack(cwd: str, number: int) -> dict:
     chain = [_stack_entry(pr) for pr in (*above, focus, *below)]
     return {"ghReady": True, "stack": {
         "ambiguousParents": ambiguous, "chain": chain, "children": children, "focus": focus["number"],
-        "root": chain[0]["base"], "truncated": cut_above or cut_below}}
+        "root": chain[0]["base"], "truncated": bool(cut_above or cut_below),
+        "partial": _PR_STACK_UNREAD in (cut_above, cut_below)}}
 
 
 def review_create_pr(cwd: str) -> dict:

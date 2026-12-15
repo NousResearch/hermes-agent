@@ -64,25 +64,13 @@ export function routedSessionIsLoading({
   return !activeSessionId || knownHistory
 }
 
-/** The stored session whose transcript rows the surface shows now (`data-session-transcript`), or
- *  undefined while it shows a loader, an exhausted-resume error, a route still swapping, or nothing
- *  (an unproven warm-cache hold binds the runtime but keeps its rows suppressed, so they read empty). */
-export function shownTranscriptSessionId({
-  loadingSession,
-  messagesEmpty,
-  resumeExhausted,
-  routeSessionMismatch,
-  transcriptStoredSessionId
-}: {
-  loadingSession: boolean
-  messagesEmpty: boolean
-  resumeExhausted: boolean
-  routeSessionMismatch: boolean
-  transcriptStoredSessionId: null | string
-}): string | undefined {
-  if (loadingSession || messagesEmpty || resumeExhausted || routeSessionMismatch) {
-    return undefined
-  }
+/** Derive the loader and receipt marker together. A bound runtime alone doesn't
+ * mean we have transcript rows to show (notably during a warm-cache hold). */
+export function transcriptDisplayState(
+  input: Parameters<typeof routedSessionIsLoading>[0] & { transcriptStoredSessionId: null | string }
+) {
+  const loadingSession = routedSessionIsLoading(input)
+  const hidden = loadingSession || input.messagesEmpty || input.resumeExhausted || input.routeSessionMismatch
 
-  return transcriptStoredSessionId ?? undefined
+  return { loadingSession, shownTranscript: hidden ? undefined : input.transcriptStoredSessionId ?? undefined }
 }

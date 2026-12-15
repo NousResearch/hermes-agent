@@ -620,6 +620,14 @@ class TestBuildExecuteCodeSchema(unittest.TestCase):
         self.assertNotIn("web_extract(", desc)
         self.assertNotIn("write_file(", desc)
 
+    def test_web_guidance_only_recommends_available_direct_tools(self):
+        web = {"web_search", "web_extract"}
+        for enabled in (set(), {"web_search"}, {"web_extract"}, web):
+            with self.subTest(enabled=enabled):
+                desc = build_execute_code_schema(enabled | {"read_file"})["description"]
+                # Check the routing advice separately from the Python signatures.
+                guidance = desc.partition("\n\n")[0]
+                self.assertEqual({name for name in web if name in guidance}, enabled)
 
     def test_none_defaults_to_all_tools(self):
         schema_none = build_execute_code_schema(None)

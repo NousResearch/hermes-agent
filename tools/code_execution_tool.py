@@ -887,6 +887,11 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
     if mode is None:
         mode = _get_execution_mode()
     tool_lines = "\n".join(doc for name, doc in _TOOL_DOC_LINES if name in enabled_sandbox_tools)
+    web_tools = " or ".join(name for name in ("web_search", "web_extract") if name in enabled_sandbox_tools)
+    web_hint = (
+        f" For concurrency, send independent {web_tools} calls directly in one assistant turn."
+        if web_tools else ""
+    )
     if mode == "strict":
         cwd_note = (
             "Scripts run in their own temp dir, not the session's CWD — pass "
@@ -906,11 +911,10 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
     # Session kernels are always on (kernel_mode retired in #96787): persistence is part of the tool's one
     # description, not a bolt-on paragraph behind a dead conditional.
     description = (
-        "Run Python that calls Hermes tools programmatically. Use when you "
-        "need 3+ tool calls with logic between them: filtering/reducing "
-        "large outputs before they enter context, branching, or loops "
-        "(N pages/files, retry on failure). Use normal tool calls for "
-        "single calls, results you must reason over in full, or anything needing user interaction.\n\n"
+        "Run Python for loops, branching and dependent calls, or to filter, aggregate "
+        "or transform large outputs locally. Calls via hermes_tools run serially even "
+        "in Python threads. Use direct tools for single calls, user interaction or "
+        f"results you need in full.{web_hint}\n\n"
         "Calls run in a persistent session kernel: variables, imports, and "
         "loaded data survive across execute_code calls, so build on earlier "
         "work instead of re-loading it. A timed-out or interrupted call loses that state.\n\n"

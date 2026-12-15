@@ -9,6 +9,7 @@ import logging
 import os
 import time
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -134,6 +135,25 @@ def prune_with_cleanup(store, store_home, sessions_dir, *args, **kwargs):
     return outcome
 
 
+def _isolated_empty_prune(store, store_home, sessions_dir, sweep, *, kind: str, step: str) -> tuple:
+    """Run one empty-row sweep of the startup pass in isolation: a failure never blocks the steps
+    after it, and ids a batch committed before the failure still get their cleanup and are counted
+    (a retry cannot rediscover a deleted row). *kind* names the rows ("open empty") and *step* the
+    sweep ("open-empty reap") in the log lines."""
+    try:
+        removed = sweep()
+    except Exception as exc:  # health: allow BLE001 -- a failing empty-row sweep never blocks the pass
+        removed = getattr(exc, "committed_ids", ())
+        logger.warning("state.db stale %s failed: %s", step, exc)
+    if removed:
+        logger.info("state.db auto-maintenance: deleted %d stale %s session(s)", len(removed), kind)
+        try:
+            _finish_prune(store, store_home, sessions_dir, removed)
+        except Exception as exc:  # health: allow BLE001 -- cleanup must not block the orphan sweep
+            logger.warning("state.db stale %s failed: %s", step, exc)
+    return removed
+
+
 def archive_sessions(store, store_home, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
                      criteria: PruneCriteria = PruneCriteria()) -> int:
     """Bulk soft-hide with the prune filter surface, archiving each match's lineage as a unit; idempotent. Returns the matches. Unarchived rows only unless ``criteria.archived`` says otherwise. A lineage is matched through its TIP only: an old compression ancestor never qualifies on its own age, or the fan-out would hide an open, recently active continuation."""
@@ -238,17 +258,10 @@ def run_auto_prune_and_vacuum(
         # open row keeps weighing on every live-session iteration. Isolated like the VACUUM step:
         # a failing reap must not starve the sweep or the throttle stamp below it.
         report_startup_progress(900.0, phase="state_db_auto_open_empty_reap")
-        try:
-            reaped = store.maintenance.prune_stale_open_empty_sessions(media_root=media_root)
-        except Exception as exc:  # health: allow BLE001 -- a failing reap never blocks the sweep
-            reaped = getattr(exc, "committed_ids", ())
-            logger.warning("state.db stale open-empty reap failed: %s", exc)
-        if reaped:
-            logger.info("state.db auto-maintenance: deleted %d stale open empty session(s)", len(reaped))
-            try:
-                _finish_prune(store, store_home, sessions_dir, reaped)
-            except Exception as exc:  # health: allow BLE001 -- cleanup must not block the orphan sweep
-                logger.warning("state.db stale open-empty reap failed: %s", exc)
+        reaped = _isolated_empty_prune(
+            store, store_home, sessions_dir,
+            partial(store.maintenance.prune_stale_open_empty_sessions, media_root=media_root),
+            kind="open empty", step="open-empty reap")
         result["reaped_open_empty"] = reaped_count = len(reaped)
         # Stale closed-empty reconciliation, right after the open-empty reap: the same fire-driven
         # sources also leave ENDED rows holding nothing — a run that created its row and finished
@@ -258,14 +271,11 @@ def run_auto_prune_and_vacuum(
         # and guard family as the open-empty prune; the title carries no weight for an ended run.
         # Isolated like the reap: a failure here must not starve the sweep below.
         report_startup_progress(900.0, phase="state_db_auto_closed_empty_prune")
-        closed_empty: tuple = ()
-        try:
-            closed_empty = store.maintenance.prune_stale_closed_empty_sessions(media_root=media_root)
-            if closed_empty:
-                logger.info("state.db auto-maintenance: deleted %d stale closed empty session(s)", len(closed_empty))
-                after_sessions_removed(store, store_home, closed_empty, reason="prune", sessions_dir=sessions_dir)
-        except Exception as exc:  # health: allow BLE001 -- a failing closed-empty prune never blocks the sweep
-            logger.warning("state.db stale closed-empty prune failed: %s", exc)
+        # Same committed-batch contract as the reap (see _isolated_empty_prune).
+        closed_empty = _isolated_empty_prune(
+            store, store_home, sessions_dir,
+            partial(store.maintenance.prune_stale_closed_empty_sessions, media_root=media_root),
+            kind="closed empty", step="closed-empty prune")
         result["pruned_closed_empty"] = closed_empty_count = len(closed_empty)
         report_startup_progress(900.0, phase="state_db_auto_sweep")
         closed = store.maintenance.sweep_orphaned_sessions(
@@ -306,7 +316,7 @@ def run_auto_prune_and_vacuum(
         # Throttle completed passes, including empty ones, but not a deferred batch or cleanup.
         if not outcome.incomplete:
             store.state_meta.set("last_auto_prune", str(now))
-        if closed or pruned > 0 or reaped_count > 0:
+        if closed or pruned > 0 or reaped_count > 0 or closed_empty_count > 0:
             logger.info("state.db auto-maintenance: closed %d stale open session(s), "
                         "pruned %d session(s) inactive for %d days%s",
                         len(closed), pruned, retention_days, " + VACUUM" if result["vacuumed"] else "")

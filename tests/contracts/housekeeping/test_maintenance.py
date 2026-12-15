@@ -386,6 +386,26 @@ def test_stale_closed_empty_prune_spares_a_live_turn_lease(backend, scope_a):
     assert store_a.sessions.get(SessionId("sce-lease")) is not None
 
 
+def test_stale_closed_empty_prune_keeps_a_root_whose_compression_continuation_survives(backend, scope_a):
+    store_a = backend.open(scope_a)
+    now = time.time()
+    # An empty cron root that ended by compression, and its continuation that still holds the
+    # conversation: the root is the head of a live lineage, not a zero-message run.
+    _seed(
+        backend, scope_a,
+        _payload("sce-comp-root", source="cron", messages=[], started_at=now - 3 * _DAY,
+                 ended_at=now - 3 * _DAY + 60, end_reason="compression"),
+        _payload("sce-comp-cont", source="cron", started_at=now - 3 * _DAY + 61,
+                 parent_session_id="sce-comp-root"),
+    )
+    # CONTRACT: an ended empty row whose compression continuation survives the sweep is spared,
+    # and the continuation keeps its parent link; severing it would orphan the live segment.
+    assert store_a.maintenance.prune_stale_closed_empty_sessions(media_root=MEDIA_ROOT) == ()
+    assert store_a.sessions.get(SessionId("sce-comp-root")) is not None
+    cont = store_a.sessions.get(SessionId("sce-comp-cont"))
+    assert cont is not None and cont.parent_session_id == SessionId("sce-comp-root")
+
+
 def test_stale_closed_empty_prune_two_contenders_disjoint(backend, scope_a):
     store_a = backend.open(scope_a)
     ids = [f"sce-race-{i}" for i in range(5)]

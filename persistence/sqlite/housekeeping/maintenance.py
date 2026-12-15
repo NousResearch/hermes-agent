@@ -543,7 +543,7 @@ class SQLiteSessionMaintenance(SessionPortability):
         cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
         srcs = STALE_OPEN_EMPTY_SOURCES
         removed_ids: list[str] = []
-        with translated():
+        with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
             stale_predicate = (
                 f"ended_at IS NOT NULL AND COALESCE(archived, 0) = 0 AND {_not_pinned_sql('sessions')} "
@@ -573,7 +573,11 @@ class SQLiteSessionMaintenance(SessionPortability):
                         # row whose ledger holds work (one busy row cannot abort the sweep) and fences
                         # reset/compression conversations whole. A compression lineage whose surviving
                         # continuation outran this sweep is never severed (filter_quiet).
-                        ids = [sid for sid in still_stale if not _write_guards_reject(holder, conn, sid)]
+                        # An ended row may have ended BY compression, which the transcript write guard
+                        # rejects outright; like prune_sessions, the prune asks the guard with the closed
+                        # compression parent allowed, so only a live lease or lock spares a row.
+                        guarded = _guarded_ids(holder, conn, still_stale)
+                        ids = [sid for sid in still_stale if sid not in guarded]
                         retired = retire_prunable(
                             conn, ids, media_root=media_root,
                             filter_quiet=_drop_parents_with_surviving_continuations,

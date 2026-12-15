@@ -424,6 +424,20 @@ class InMemoryMaintenance:
                 and not (sid in transcripts and transcripts[sid].rows)
                 and not self._guarded(sid)
             ]
+            # As SQLite's ``filter_quiet``: an ended row heads a compression lineage whose continuation
+            # outlives this sweep, so it and every compression ancestor of a surviving row are kept.
+            table = staged.scope.get("sessions", {})
+            chosen = set(candidates)
+            kept: set[str] = set()
+            for row in table.values():
+                if row["session_id"] in chosen:
+                    continue
+                child = row
+                while ((parent := table.get(child.get("parent_session_id") or "")) is not None
+                       and self._continues(child, parent) and parent["session_id"] not in kept):
+                    kept.add(parent["session_id"])
+                    child = parent
+            candidates = [sid for sid in candidates if sid not in kept]
             # As SQLite's ``retire_prunable``: a local reset/compression conversation is swept only
             # whole, and only while none of its ids holds ledger work.
             chosen = set(candidates)

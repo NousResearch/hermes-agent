@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { test } from "vitest";
+
+import { addWorktree } from "./git-worktree-ops";
+import { includeIsSensitive } from "./worktree-includes";
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+    cwd,
+    encoding: "utf8",
+  });
+
+const casesPath = path.resolve(
+  __dirname,
+  "../../../tests/fixtures/worktree_include_cases.json",
+);
+
+test("sensitive names match the CLI planner fixture", () => {
+  const cases = JSON.parse(fs.readFileSync(casesPath, "utf8"));
+
+  assert.deepEqual(
+    cases.sensitive.filter((c: string) => !includeIsSensitive(c)),
+    [],
+  );
+  assert.deepEqual(
+    cases.not_sensitive.filter((c: string) => includeIsSensitive(c)),
+    [],
+  );
+});
+
+test("addWorktree places allowed inputs once and never traversal, escapes, tracked files or unapproved secrets", async () => {
+  const base = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "wt-includes-")),
+  );
+  const repo = path.join(base, "repo");
+  fs.mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(repo, "settings.json"), '{"tracked": true}\n');
+  fs.writeFileSync(
+    path.join(repo, ".gitignore"),
+    "local.cfg\n.env\ncache/\nleak.txt\n",
+  );
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "init");
+  fs.writeFileSync(path.join(repo, "settings.json"), '{"local edit": true}\n');
+  fs.writeFileSync(path.join(repo, "local.cfg"), "x=1\n");
+  fs.writeFileSync(path.join(repo, ".env"), "TOKEN=synthetic\n");
+  fs.mkdirSync(path.join(repo, "cache"));
+  fs.writeFileSync(path.join(repo, "cache", "blob"), "b");
+  fs.writeFileSync(path.join(base, "outside.txt"), "outside");
+  fs.symlinkSync(path.join(base, "outside.txt"), path.join(repo, "leak.txt"));
+  fs.writeFileSync(
+    path.join(repo, ".worktreeinclude"),
+    "local.cfg\nlocal.cfg\n.env\ncache\nsettings.json\n../outside.txt\nleak.txt\nfixtures/required.db\n?fixtures/optional.db\n",
+  );
+
+  const first = await addWorktree(repo, { name: "a" }, "git", 0);
+  const wt = first.path;
+  const byPath = Object.fromEntries(
+    first.includes.map((i) => [`${i.path}:${i.action}`, i.reason]),
+  );
+
+  assert.equal(fs.readFileSync(path.join(wt, "local.cfg"), "utf8"), "x=1\n");
+  assert.equal(byPath["local.cfg:copy"], "");
+  assert.equal(byPath["local.cfg:skip"], "duplicate"); // listed twice, placed once
+  assert.ok(fs.lstatSync(path.join(wt, "cache")).isSymbolicLink());
+  assert.equal(
+    fs.readFileSync(path.join(wt, "settings.json"), "utf8"),
+    '{"tracked": true}\n',
+  );
+  assert.equal(byPath["settings.json:skip"], "exists");
+  assert.equal(byPath["../outside.txt:skip"], "outside-repo");
+  assert.equal(byPath["leak.txt:skip"], "outside-repo");
+  assert.ok(!fs.existsSync(path.join(wt, "leak.txt")));
+  assert.equal(byPath[".env:review"], "needs-approval");
+  assert.ok(!fs.existsSync(path.join(wt, ".env")));
+  assert.equal(
+    byPath["fixtures/required.db:missing"],
+    "absent-in-main-checkout",
+  );
+  assert.equal(byPath["fixtures/optional.db:skip"], "optional-absent");
+
+  const second = await addWorktree(
+    repo,
+    { approveSensitive: [".env"], name: "b" },
+    "git",
+    0,
+  );
+
+  assert.equal(
+    fs.readFileSync(path.join(second.path, ".env"), "utf8"),
+    "TOKEN=synthetic\n",
+  );
+  assert.ok(
+    second.includes.some(
+      (i) => i.path === ".env" && i.action === "copy" && i.sensitive,
+    ),
+  );
+  fs.rmSync(base, { force: true, recursive: true });
+});

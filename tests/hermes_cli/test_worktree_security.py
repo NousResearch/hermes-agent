@@ -173,14 +173,15 @@ class TestWorktreeIncludePlan:
         (git_repo / "local.cfg").write_text("x=1\n")
         (git_repo / ".env").write_text("TOKEN=***\n")
         (git_repo / ".worktreeinclude").write_text(
-            "local.cfg\n.env\nfixtures/required.db\n?fixtures/optional.db\n../escape.txt\n"
+            "local.cfg\nlocal.cfg\n.env\nfixtures/required.db\n?fixtures/optional.db\n../escape.txt\n"
         )
         wt = tmp_path / "wt"
         wt.mkdir()
 
-        plan = {item["path"]: item for item in plan_worktree_includes(str(git_repo), wt)}
-
-        assert plan["local.cfg"]["action"] == "copy" and not plan["local.cfg"]["sensitive"]
+        items = plan_worktree_includes(str(git_repo), wt)
+        assert [(i["action"], i["reason"]) for i in items if i["path"] == "local.cfg"] == [("copy", ""), ("skip", "duplicate")]
+        plan = {item["path"]: item for item in items if item["reason"] != "duplicate"}
+        assert not plan["local.cfg"]["sensitive"]
         assert plan[".env"]["action"] == "copy" and plan[".env"]["sensitive"]
         assert plan["fixtures/required.db"]["action"] == "missing"
         assert plan["fixtures/optional.db"]["action"] == "skip"

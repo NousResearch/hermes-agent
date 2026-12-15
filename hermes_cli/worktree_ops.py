@@ -333,7 +333,7 @@ def plan_worktree_includes(repo_root: str, wt_path: Path) -> list:
     """
     repo_root_resolved = Path(repo_root).resolve()
     wt_path_resolved = Path(wt_path).resolve()
-    plan = []
+    plan, seen = [], set()
     for raw in _worktreeinclude_lines(repo_root):
         optional = raw.startswith("?")
         entry = raw.lstrip("?").strip()
@@ -342,6 +342,11 @@ def plan_worktree_includes(repo_root: str, wt_path: Path) -> list:
         item = {"path": entry, "action": "skip", "reason": "", "optional": optional,
                 "sensitive": worktree_include_is_sensitive(entry)}
         plan.append(item)
+        key = os.path.normpath(entry)
+        if key in seen:
+            item["reason"] = "duplicate"
+            continue
+        seen.add(key)
         src, dst = Path(repo_root) / entry, Path(wt_path) / entry
         try:
             src_resolved, dst_resolved = src.resolve(strict=False), dst.resolve(strict=False)

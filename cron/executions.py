@@ -687,7 +687,8 @@ def execution_analytics(job_id: str, *, since: str) -> dict[str, Any]:
     """
     with _transaction() as conn:
         terminal_count = conn.execute(
-            "SELECT COUNT(*) FROM executions WHERE status IN ('completed','failed','unknown')"
+            f"SELECT COUNT(*) FROM executions WHERE status IN ({','.join('?' * len(_TERMINAL_STATES))})",
+            _TERMINAL_STATES,
         ).fetchone()[0]
         rows = conn.execute(
             """WITH attempts AS (
@@ -697,7 +698,7 @@ def execution_analytics(job_id: str, *, since: str) -> dict[str, Any]:
                               PARTITION BY scheduled_instant
                               ORDER BY julianday(claimed_at), claimed_at, id
                           ) AS attempt_number
-                   FROM executions WHERE job_id=?
+                   FROM executions WHERE job_id=? AND status != 'missed'
                )
                SELECT status, scheduled_instant, attempt_number, last_at FROM attempts
                WHERE julianday(attempt_at) >= julianday(?)""",

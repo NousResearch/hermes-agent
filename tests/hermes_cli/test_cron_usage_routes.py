@@ -125,3 +125,37 @@ def test_forecast_counts_a_days_checks_capped_by_the_runs_left(owner):
     with pytest.raises(HTTPException) as refused:
         cron_routes._cron_forecast_sync('whenever you like', None, 0, None, 'default')
     assert refused.value.status_code == 400
+
+
+def test_forecast_reads_a_saved_routine_the_way_the_scheduler_and_save_path_do(owner):
+    from cron.usage import forecast_checks
+
+    # A day is 24 elapsed hours even across a daylight-saving change in the profile's zone.
+    eve = datetime(2026, 3, 7, 12, 0, tzinfo=ZoneInfo('America/New_York'))
+    assert forecast_checks('every 5m', now=eve)['checks'] == 288
+    # A saved interval keeps its position: due in an hour, every 2 days, it checks once today.
+    now = datetime.now(ZoneInfo('UTC'))
+    soon = (now + timedelta(hours=1)).isoformat()
+    assert forecast_checks('every 2d', now=now)['checks'] == 0
+    assert forecast_checks('every 2d', now=now, next_run_at=soon)['checks'] == 1
+    every_2d = jobs.create_job(prompt='p', name='slow', schedule='every 2d')
+    jobs.update_job(every_2d['id'], {'next_run_at': soon})
+    assert cron_routes._cron_forecast_sync('every 2d', None, 0, None, 'default', every_2d['id'])['checks'] == 1
+    # An unrun one-shot moved to a recurring schedule saves with no run limit, so it previews none.
+    once = jobs.create_job(prompt='p', name='once', schedule=(now + timedelta(hours=2)).isoformat())
+    assert once['repeat']['times'] == 1
+    moved = cron_routes._cron_forecast_sync('every 5m', None, 0, None, 'default', once['id'])
+    assert (moved['remaining'], moved['checks']) == (None, moved['scheduled'])
+    # An explicit limit still caps it; ``repeat <= 0`` is an explicit "no limit".
+    assert cron_routes._cron_forecast_sync('every 5m', 3, 0, None, 'default', once['id'])['checks'] == 3
+    assert cron_routes._cron_forecast_sync('every 5m', 0, 0, None, 'default', once['id'])['remaining'] is None
+
+
+def test_skipped_slots_are_not_checks_and_any_terminal_row_can_mark_history_limited(owner, monkeypatch):
+    job_id = jobs.create_job(prompt='p', name='skips', schedule='every 5m')['id']
+    executions.record_missed_occurrences(job_id, count=3, first_instant='2026-12-14T10:00:00+00:00', detail='offline')
+    row = _by_id(cron_routes._cron_usage_sync('default', 30)['jobs'])[job_id]
+    assert (row['checks'], row['retries'], row['history_limited']) == (0, 0, False)
+    # Retention counts cancelled and missed rows toward the cap, so reaching it on them warns too.
+    monkeypatch.setattr(executions, 'MAX_TERMINAL_EXECUTIONS', 1)
+    assert _by_id(cron_routes._cron_usage_sync('default', 30)['jobs'])[job_id]['history_limited'] is True

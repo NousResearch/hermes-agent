@@ -13,7 +13,7 @@ Unpriced spend stays unknown: it is counted in ``unknown_cost_runs`` and never a
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
 from cron.jobs import compute_next_run, parse_schedule
@@ -29,23 +29,31 @@ _MAX_CHECKS = 24 * 60 + 1
 
 def forecast_checks(
     schedule: str, *, repeat: Optional[int] = None, completed: int = 0, timezone: Any = None,
-    now: Optional[datetime] = None,
+    now: Optional[datetime] = None, next_run_at: Optional[str] = None,
 ) -> dict[str, Any]:
     """Fires of ``schedule`` in the next ``FORECAST_HORIZON_HOURS``: ``checks`` (after the cap),
     ``scheduled`` (before it), ``remaining`` (runs a repeat limit leaves, None without one),
     ``limited`` (the cap cut the count), ``first_at`` / ``last_at`` (ISO, None without a fire) and
-    ``kind``. Raises ValueError for a schedule the scheduler would refuse."""
+    ``kind``. ``next_run_at`` is a saved job's stored next fire for this same schedule: the count
+    continues from it, so an interval keeps its position instead of restarting at ``now``. The
+    horizon is elapsed time (UTC), so a daylight-saving change never makes the day 23 or 25 hours.
+    Raises ValueError for a schedule the scheduler would refuse."""
     parsed = parse_schedule(schedule, timezone=timezone)
     start = now or _hermes_now()
-    end = start + timedelta(hours=FORECAST_HORIZON_HOURS)
+    end = (start.astimezone(UTC) + timedelta(hours=FORECAST_HORIZON_HOURS)).astimezone(start.tzinfo)
     fires: list[datetime] = []
     cursor = start.isoformat()
+    stored = _aware(next_run_at) if parsed["kind"] != "once" else None
+    if stored is not None and stored.tzinfo is not None and stored >= start:
+        if stored <= end:
+            fires.append(stored)
+        cursor = stored.isoformat()
     if parsed["kind"] == "once":
         # The parsed instant itself: ``compute_next_run`` judges a one-shot against the wall clock,
         # not against ``start``.
         run_at = _aware(parsed.get("run_at"))
         fires = [run_at] if run_at is not None and start <= run_at <= end else []
-    else:
+    elif stored is None or stored <= end:
         while len(fires) < _MAX_CHECKS:
             fire = _aware(compute_next_run(parsed, cursor, timezone=timezone))
             if fire is None or fire > end:

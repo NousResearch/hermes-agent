@@ -468,3 +468,10 @@ def test_cron_job_run_usage_sums_each_run_over_its_own_work(backend, scope_a):
     assert (silent["cost_kind"], silent["cost_usd"], silent["tokens"], silent["api_calls"]) == ("none", 0.0, 0, 0)
     assert [run["session_id"] for run in run_usage("j2", started_after=C)] == ["cron_j2_20260921_120001"]
     assert run_usage("j1", started_after=FAR) == []
+    # CONTRACT: a priced call followed by an unpriced one leaves a positive partial sum under an ``unknown``
+    # status; that sum is never reported as the run's price.
+    _cron_session(backend, scope_a, store, "cron_j3_20260921_120001", C + 10)
+    _delta(store, "cron_j3_20260921_120001", "m-a", "p-1", estimated=0.5, cost_status="estimated", input_tokens=10, output_tokens=1)
+    _delta(store, "cron_j3_20260921_120001", "m-a", "p-1", cost_status="unknown", input_tokens=10, output_tokens=1)
+    (partial,) = run_usage("j3", started_after=C)
+    assert (partial["cost_kind"], partial["cost_usd"]) == ("unknown", None)

@@ -106,7 +106,7 @@ def _session_spend(record: Any) -> tuple[float, str]:
         return record.actual_cost_usd, "actual"
     if (record.cost_status or "") in _INCLUDED:
         return record.estimated_cost_usd or 0.0, "included"
-    if record.cost_status == "estimated" or (record.estimated_cost_usd or 0) > 0:
+    if record.cost_status == "estimated" or (record.cost_status != "unknown" and (record.estimated_cost_usd or 0) > 0):
         return record.estimated_cost_usd or 0.0, "estimated"
     return 0.0, "unknown"
 

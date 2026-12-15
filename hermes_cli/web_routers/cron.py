@@ -661,13 +661,34 @@ def _cron_usage_sync(profile: Optional[str] = None, days: int = 30, job_id: Opti
 
 
 def _cron_forecast_sync(schedule: str, repeat: Optional[int], completed: int, timezone: Optional[str],
-                        profile: Optional[str]):
-    """Checks the schedule would make over the next day, read in the profile's own clock."""
+                        profile: Optional[str], job_id: Optional[str] = None):
+    """Checks the schedule would make over the next day, read in the profile's own clock.
+
+    With ``job_id`` the saved job is the base the save path would update: its pinned zone, its run
+    limit re-derived by the update rule when ``repeat`` is omitted (``repeat <= 0`` = no limit), its
+    completed count, and its stored next fire when the schedule is unchanged."""
+    from cron.jobs import _rederive_repeat_for_schedule_change, parse_schedule
     from cron.usage import forecast_checks
 
-    with _owner_home_scope((profile or "").strip() or None):
+    selected = (profile or "").strip() or None
+    job = _found(_call_cron_for_profile(_job_profile(job_id, selected), "get_job", job_id)) if job_id else None
+    next_run_at = None
+    with _owner_home_scope(selected):
         try:
-            return forecast_checks(schedule, repeat=repeat, completed=completed, timezone=timezone or None)
+            if job is not None:
+                timezone = timezone or job.get("timezone")
+                stored_repeat = dict(job.get("repeat") or {})
+                completed = int(stored_repeat.get("completed") or 0)
+                if repeat is None:
+                    updates: dict[str, Any] = {"schedule": schedule, "timezone": timezone}
+                    _rederive_repeat_for_schedule_change(job, updates)
+                    repeat = dict(updates.get("repeat") or stored_repeat).get("times")
+                if parse_schedule(schedule, timezone=timezone or None) == job.get("schedule"):
+                    next_run_at = job.get("next_run_at")
+            if repeat is not None and repeat <= 0:
+                repeat = None
+            return forecast_checks(schedule, repeat=repeat, completed=completed, timezone=timezone or None,
+                                   next_run_at=next_run_at)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -918,10 +939,10 @@ async def list_cron_usage(profile: Optional[str] = None, days: int = 30, job_id:
 @router.get("/api/cron/forecast")
 async def forecast_cron_checks(
     schedule: str, repeat: Optional[int] = None, completed: int = 0, timezone: Optional[str] = None,
-    profile: Optional[str] = None,
+    profile: Optional[str] = None, job_id: Optional[str] = None,
 ):
     """How many times ``schedule`` would fire in the next day, capped by a run limit's remainder."""
-    return await _run_cron_dashboard_io(_cron_forecast_sync, schedule, repeat, completed, timezone, profile)
+    return await _run_cron_dashboard_io(_cron_forecast_sync, schedule, repeat, completed, timezone, profile, job_id)
 
 
 @router.post("/api/cron/jobs")

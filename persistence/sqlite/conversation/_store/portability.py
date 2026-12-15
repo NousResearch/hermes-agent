@@ -213,7 +213,9 @@ def _session_cost(row) -> tuple[float, str]:
     status = row["cost_status"] or ""
     if status in _INCLUDED_COST_STATUSES:
         return float(row["estimated_cost_usd"] or 0), "included"
-    if status == "estimated" or (row["estimated_cost_usd"] or 0) > 0:
+    # A stored ``unknown`` means a call the session summed was unpriced: its positive estimate is a
+    # partial sum, never a complete price, so it stays unknown.
+    if status == "estimated" or (status != "unknown" and (row["estimated_cost_usd"] or 0) > 0):
         return float(row["estimated_cost_usd"] or 0), "estimated"
     return 0.0, "unknown"
 

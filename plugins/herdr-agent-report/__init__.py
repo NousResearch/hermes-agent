@@ -144,7 +144,13 @@ def _next_seq() -> int:
 def _run_herdr(args: list[str]) -> bool:
     """Run one fire-and-forget herdr CLI call. Never raises; True only on exit code 0."""
     command = [_binary(), *args]
-    kwargs: dict = {"timeout": 1.0, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    kwargs: dict = {
+        "timeout": 0.25,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+        "start_new_session": True,
+    }
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:

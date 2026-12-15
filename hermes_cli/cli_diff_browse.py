@@ -283,6 +283,9 @@ class CLIDiffBrowseMixin:
         from cli import _cprint
         browser, self._diff_browser = self._diff_browser, None
         if browser is not None and keep and browser.saved and event is not None:
+            # The draft is the user's to edit, not a paste: keep it in full instead of collapsing it
+            # into a ``[Pasted text #N]`` placeholder.
+            self._skip_paste_collapse = True
             _append_to_composer(event.app, browser.compose_draft())
             _cprint(f"  {t('cli.diff_browse.drafted', count=len(browser.saved))}")
         elif browser is not None and browser.saved:

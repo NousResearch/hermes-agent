@@ -49,6 +49,7 @@ def _drive(cli, script):
     from prompt_toolkit.output import DummyOutput
 
     editor = cli._tui_build_input_area()
+    editor.buffer.on_text_changed += cli._tui_on_text_changed  # paste collapsing, as the layout wires it
     cli._input_area = editor
 
     async def run():
@@ -69,19 +70,21 @@ def _drive(cli, script):
 
 
 @pytest.mark.parametrize(("finish", "drafted"), [("d", True), ("q", False), ("\x03", False)])
-def test_keyboard_picks_a_removed_line_into_one_unsent_draft_or_cancels(cli, finish, drafted):
+def test_keyboard_picks_lines_into_one_unsent_draft_or_cancels(cli, finish, drafted):
     async def script(pipe, editor):
         cli._handle_diff_command("/diff pick")
         assert cli._diff_browser is not None and cli._diff_browser.mode == "files"
         pipe.send_text("\r")  # open calc.txt; the cursor starts on its first line
         await async_wait_until(lambda: cli._diff_browser.mode == "lines", timeout=3.0, interval=0.01)
-        pipe.send_text("jx ")  # down to the removed line; a stray letter is swallowed; save it
-        await async_wait_until(lambda: len(cli._diff_browser.saved) == 1, timeout=3.0, interval=0.01)
+        # Save the context line, then the removed line and the added line; a stray letter is swallowed.
+        pipe.send_text(" jx j ")
+        await async_wait_until(lambda: len(cli._diff_browser.saved) == 3, timeout=3.0, interval=0.01)
         assert editor.text == ""  # the typed "x" never reached the composer
         pipe.send_text(finish)
         await async_wait_until(lambda: cli._diff_browser is None, timeout=3.0, interval=0.01)
         if drafted:
-            assert editor.text == "calc.txt:2 (removed)\n> -two\n"
+            # In full and editable, never collapsed into a [Pasted text] placeholder.
+            assert editor.text == "calc.txt:1\n>  one\n\ncalc.txt:2 (removed)\n> -two\n\ncalc.txt:2\n> +TWO\n"
         else:
             assert editor.text == ""
         assert cli._pending_input.empty()  # nothing was submitted either way

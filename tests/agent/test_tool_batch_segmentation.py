@@ -348,6 +348,30 @@ class TestReaderWriterPathRoles:
             assert not (kind == "parallel" and {"r1", "w1"} <= set(ids))
 
 
+def test_serialization_trace_explains_each_barrier_without_paths_or_reordering(tmp_path, monkeypatch):
+    """Two overlapping reads stay parallel; a write into their parent directory waits for them;
+    an MCP call whose server did not opt in stays serial. The trace names each barrier by call
+    index and reason code, carries no path, and the plan is identical with or without it."""
+    monkeypatch.chdir(tmp_path)
+    calls = [
+        _tc("read_file", '{"path":"pkg/secret_a.py"}', call_id="r1"),
+        _tc("read_file", '{"path":"pkg/secret_a.py"}', call_id="r2"),
+        _tc("write_file", '{"path":"pkg","content":"x"}', call_id="w1"),
+        _tc("mcp__srv__lookup", "{}", call_id="m1"),
+    ]
+    untraced = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
+    trace: list = []
+    segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path, trace=trace)
+
+    assert [(k, [tc.id for tc in c]) for k, c in segments] == [(k, [tc.id for tc in c]) for k, c in untraced]
+    assert _kinds(segments) == ["parallel", "sequential"] and _flatten_ids(segments) == ["r1", "r2", "w1", "m1"]
+    assert trace == [
+        {"index": 2, "reason": "overlapping_writer", "waits_for": 0},
+        {"index": 3, "reason": "server_opt_out"},
+    ]
+    assert "pkg" not in json.dumps(trace) and "secret" not in json.dumps(trace)
+
+
 class TestShouldParallelizeBackwardCompat:
     """The boolean gate is now a view over the planner — same answers as before."""
 

@@ -4,7 +4,7 @@ name: routed-model
 repo: https://github.com/ErtzFiend/hermes-routed-model
 sha: "e19617ce872b6b67a2d1bbd565d14c80e0fd0ae3"
 version: "0.2.0"
-description: "Shows captured served-model metadata for routed requests in the Desktop status bar, with session details and settings. Requires a manually configured post_api_request shell hook that records routing metadata in local Hermes state and logs. Missing upstream metadata remains unknown."
+description: "Shows captured served-model metadata for routed requests in the Desktop status bar, with session details and settings. Missing upstream metadata remains unknown. Disclosure — capture requires a post_api_request shell hook you copy and configure separately. It writes session and profile IDs, model and provider details and the base URL to local state, and appends routing metadata to a local log. The Desktop panel can show the latest call from another session when the focused session has no record. Remove the hook separately to stop capture."
 maintainer: ErtzFiend
 tier: community
 category: desktop

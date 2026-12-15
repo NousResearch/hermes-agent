@@ -65,6 +65,11 @@ def _worker_turn(holder, conn, session_id, payload, operation):
     return {'value': value}
 
 
+# The pricing statuses one auxiliary call can carry (agent.usage_pricing.CostStatus); anything else
+# would decide whether a run's spend reads as known, so the receipt refuses it.
+_AUX_COST_STATUSES = frozenset({"actual", "estimated", "included", "unknown"})
+
+
 def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
     from ..conversation._store.usage import (
         _MODEL_USAGE_FIELDS, _TOKEN_COUNTERS, _record_model_usage, _update_token_counts_in_transaction,
@@ -89,6 +94,8 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
             valid = value is None or (type(value) in (int, float) and 0 <= value <= 1e12)
         elif key == 'absolute':
             valid = type(value) is bool
+        elif key == 'cost_status' and auxiliary:
+            valid = value is None or value in _AUX_COST_STATUSES
         else:
             valid = value is None or (isinstance(value, str) and len(value) <= 4096)
         if not valid:

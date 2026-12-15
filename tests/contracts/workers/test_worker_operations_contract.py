@@ -86,6 +86,10 @@ def test_record_auxiliary_usage_refuses_bad_reports_and_leaves_the_sequence_free
     for main_only in ("actual_cost_usd", "cost_source", "billing_mode", "pricing_version", "absolute"):
         with refused("invalid_params"):
             aux(**ident(epoch), task="vision", input_tokens=1, **{main_only: None})
+    # Its value is one of the pricing statuses, never free text or another type.
+    for malformed in ("free-ish", "", 7):
+        with refused("invalid_params"):
+            aux(**ident(epoch), task="vision", input_tokens=1, cost_status=malformed)
     store.worker_executions.append_transcript(**ident(epoch), messages=[{"role": "assistant", "content": "still-first"}])
 
 

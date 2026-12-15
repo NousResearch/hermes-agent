@@ -5,7 +5,14 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { type CronJob, type CronRunRow, getCronJobRuns, getCronUsage, getUsageAnalytics, type SessionInfo } from '@/hermes'
+import {
+  type CronJob,
+  type CronRunRow,
+  getCronJobRuns,
+  getCronUsage,
+  getUsageAnalytics,
+  type SessionInfo
+} from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $changeEventsAvailable, $cronChangeTick } from '@/store/live-sync'
 
@@ -21,6 +28,7 @@ import { outputRunStatus, RUN_TONE, runChip, runDurationSeconds } from './routin
 import { RUN_LABEL_TONE, useAgentLabel } from './routine-parts'
 import { capitalized, formatDuration, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
+import { refreshRoutineUsage, ROUTINE_USAGE_QUERY } from './routine-usage-query'
 import { useRoutinesCopy } from './routines-copy'
 
 // Runs come from the scheduler's tick: events re-read at once on backends that send them, so the poll
@@ -48,6 +56,21 @@ function runAttemptKey(job: CronJob): string {
   return [execution?.id, execution?.status, job.last_run_at, job.last_status].map(part => part ?? '').join('|')
 }
 
+/** Each routine's last-read runs: which exist, which finished, with what they recorded. */
+const runsSeenForSpend = new Map<string, string>()
+
+/** A run that starts or settles moves the routine's spend too: re-read every spend figure beside
+ *  the rows. A poll that finds the same runs reads nothing more. */
+function noteRunsForSpend(routineKey: string, list: readonly CronRunRow[]) {
+  const settled = list.map(run => `${run.id}:${run.ended_at ?? ''}:${run.run_usage?.tokens ?? ''}`).join('|')
+  const previous = runsSeenForSpend.get(routineKey)
+  runsSeenForSpend.set(routineKey, settled)
+
+  if (previous !== undefined && previous !== settled) {
+    void refreshRoutineUsage()
+  }
+}
+
 /** Run history (rev 1383:21029): When · Duration · Outcome, newest first, each run opening as a chat
  *  (`openCronRun`); its View / View error shows on hover, on keyboard focus, and always on touch. */
 export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsProps) {
@@ -68,6 +91,7 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
       const result = await getCronJobRuns(job.id, limit, scope)
       // A fresh read re-evaluates every run already opened (#88443).
       reconcileCronRunVerdicts(result)
+      noteRunsForSpend(`${source.connectionId ?? ''}\0${job.profile ?? ''}\0${job.id}`, result)
 
       return result
     },
@@ -218,7 +242,9 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
       <tr className="routines-runs-row">
         <td>
           {when}
-          {run.retry_attempt ? <span className="routines-runs-retry"> · {costCopy.retry(run.retry_attempt)}</span> : null}
+          {run.retry_attempt ? (
+            <span className="routines-runs-retry"> · {costCopy.retry(run.retry_attempt)}</span>
+          ) : null}
         </td>
         <td className="routines-runs-muted">{seconds === null ? '—' : formatDuration(seconds, locale)}</td>
         <td className="routines-runs-muted" data-run-usage="">
@@ -273,7 +299,11 @@ function runUsageText(run: CronRunRow, copy: RoutineCostCopy, locale: string): s
   }
 
   const amount =
-    spend.kind === 'usd' ? formatUsd(spend.usd, locale) : spend.kind === 'included' ? copy.includedShort : copy.unknownShort
+    spend.kind === 'usd'
+      ? formatUsd(spend.usd, locale)
+      : spend.kind === 'included'
+        ? copy.includedShort
+        : copy.unknownShort
 
   return `${copy.runTokens(compactNumber(usage.tokens), usage.api_calls)} · ${amount}`
 }
@@ -287,14 +317,15 @@ function RoutineSpendSummary({ job, source }: { job: CronJob; source: RoutineSou
 
   const routine = useQuery({
     queryFn: async () => (await getCronUsage(PACE_DAYS, scope, job.id))[0] ?? null,
-    queryKey: ['routine-usage', source.connectionId ?? '', scope.profile ?? '', job.id, PACE_DAYS],
+    queryKey: [ROUTINE_USAGE_QUERY, source.connectionId ?? '', scope.profile ?? '', job.id, PACE_DAYS],
     retry: false,
     staleTime: 60_000
   })
 
   const agent = useQuery({
     enabled: Boolean(routine.data?.model_runs),
-    queryFn: () => getUsageAnalytics(PACE_DAYS, { connectionId: source.connectionId ?? null, profile: scope.profile ?? 'default' }),
+    queryFn: () =>
+      getUsageAnalytics(PACE_DAYS, { connectionId: source.connectionId ?? null, profile: scope.profile ?? 'default' }),
     queryKey: ['routine-agent-usage', source.connectionId ?? '', scope.profile ?? '', PACE_DAYS],
     retry: false,
     staleTime: 60_000
@@ -310,15 +341,25 @@ function RoutineSpendSummary({ job, source }: { job: CronJob; source: RoutineSou
 
   const share =
     totals && usage.share_tokens !== undefined
-      ? shareOfAgentTokens(usage.share_tokens, (totals.total_input || 0) + (totals.total_output || 0) + (totals.total_cache_read || 0))
+      ? shareOfAgentTokens(
+          usage.share_tokens,
+          (totals.total_input || 0) + (totals.total_output || 0) + (totals.total_cache_read || 0)
+        )
       : null
 
   const percent =
-    share === null ? null : new Intl.NumberFormat(locale, { maximumFractionDigits: 0, style: 'percent' }).format(share / 100)
+    share === null
+      ? null
+      : new Intl.NumberFormat(locale, { maximumFractionDigits: 0, style: 'percent' }).format(share / 100)
 
   return (
     <p className="routines-runs-note" data-routine-spend="">
-      {costCopy.periodSummary(PACE_DAYS, usage.model_runs, compactNumber(usage.tokens), periodSpend(usage, costCopy, locale))}
+      {costCopy.periodSummary(
+        PACE_DAYS,
+        usage.model_runs,
+        compactNumber(usage.tokens),
+        periodSpend(usage, costCopy, locale)
+      )}
       {percent ? ` · ${costCopy.shareOfAgent(percent)}` : ''}
     </p>
   )

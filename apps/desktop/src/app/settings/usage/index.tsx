@@ -13,6 +13,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from '../../chat/sidebar/use-simplified-agents'
 import { UsagePanel } from '../../command-center'
 import type { UsagePeriod } from '../../command-center/header'
+import { refreshRoutineUsage } from '../../routines/routine-usage-query'
 import { openExternal } from '../billing/open-external'
 import { FALLBACK_PORTAL_BILLING_URL, useBillingState } from '../billing/use-billing-state'
 import { SettingsContent } from '../primitives'
@@ -163,6 +164,12 @@ export function UsageSettings() {
   const { error, loading, refresh, usage } = useAgentUsage(period, agentId, machineAgents)
   const routineScopes = useMemo(() => labeledScopes(agentId, machineAgents), [agentId, machineAgents])
 
+  // Refresh re-reads the routines ranked below with the chat totals, never one without the other.
+  const refreshAll = () => {
+    refresh()
+    void refreshRoutineUsage()
+  }
+
   return (
     <SettingsContent>
       <SettingsPageDescription>{cc.sectionEntries.usage.detail}</SettingsPageDescription>
@@ -191,7 +198,7 @@ export function UsageSettings() {
             )}
           </div>
           <div className="global-settings-card-body usage-settings-panel">
-            <UsagePanel error={error} loading={loading} onRefresh={refresh} period={period} usage={usage} />
+            <UsagePanel error={error} loading={loading} onRefresh={refreshAll} period={period} usage={usage} />
             <Button
               className="mt-3 text-(--portal-text-brand)"
               onClick={() => openExternal(billingUrl)}

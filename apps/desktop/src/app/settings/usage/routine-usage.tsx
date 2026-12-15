@@ -1,42 +1,43 @@
 import { compactNumber } from '@hermes/shared'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { type CronJobUsage, pauseCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { queryClient } from '@/lib/query-client'
 import { notifyError } from '@/store/notifications'
 
 import { CRON_ROUTE } from '../../routes'
 import { formatUsd, rankRoutines } from '../../routines/routine-cost'
 import { type RoutineCostCopy, useRoutineCostCopy } from '../../routines/routine-cost-copy'
 import { capitalized, formatMoment } from '../../routines/routine-schedule'
+import { ROUTINE_USAGE_QUERY } from '../../routines/routine-usage-query'
 import { selectRoutine } from '../../routines/routines-store'
 import { SettingsCard } from '../settings-card'
 
 import { type LabeledUsageScope, loadRoutineUsage, type ScopedRoutineUsage } from './routine-load'
 
-type Loaded = Awaited<ReturnType<typeof loadRoutineUsage>>
-
 /** The period's routine figures for these agents (undefined while the first read is out, null when it
- *  failed outright); a stale answer never overwrites a newer period or agent pick. */
+ *  failed outright). It shares the routine spend key, so a run change or the page's Refresh
+ *  re-reads it with every other routine figure; a stale answer never stands in for another pick. */
 function useRoutineUsage(period: number, scopes: readonly LabeledUsageScope[]) {
-  const [result, setResult] = useState<Loaded | null | undefined>(undefined)
-  const [reloadToken, setReloadToken] = useState(0)
-  const requestRef = useRef(0)
+  const scopeKey = scopes.map(scope => `${scope.connectionId ?? ''}\0${scope.profile}`).join('\n')
 
-  useEffect(() => {
-    const requestId = ++requestRef.current
+  const query = useQuery(
+    {
+      queryFn: () => loadRoutineUsage(period, scopes),
+      queryKey: [ROUTINE_USAGE_QUERY, 'agents', period, scopeKey],
+      retry: false
+    },
+    queryClient
+  )
 
-    loadRoutineUsage(period, scopes).then(
-      loaded => requestRef.current === requestId && setResult(loaded),
-      () => requestRef.current === requestId && setResult(null)
-    )
-  }, [period, reloadToken, scopes])
-
-  const refresh = useCallback(() => setReloadToken(token => token + 1), [])
-
-  return { refresh, result }
+  return {
+    refresh: () => void query.refetch(),
+    result: query.isPending ? undefined : query.isError ? null : query.data
+  }
 }
 
 const rowKey = (row: ScopedRoutineUsage) => `${row.scope.connectionId ?? ''}\0${row.scope.profile}\0${row.job_id}`

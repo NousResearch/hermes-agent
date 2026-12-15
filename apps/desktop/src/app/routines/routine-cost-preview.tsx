@@ -14,6 +14,7 @@ import type { RoutineDraft } from './routine-draft'
 import { runLimit } from './routine-model'
 import { composeSchedule } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
+import { ROUTINE_USAGE_QUERY } from './routine-usage-query'
 
 /** How long the schedule must sit still before it is read (a custom phrase is typed a key at a time). */
 const SETTLE_MS = 300
@@ -87,7 +88,7 @@ export function RoutineCostPreview({ draft, job, source }: RoutineCostPreviewPro
   const history = useQuery({
     enabled: Boolean(job) && kind !== 'script',
     queryFn: async () => (await getCronUsage(PACE_DAYS, scope, job?.id))[0] ?? null,
-    queryKey: ['routine-usage', source.connectionId ?? '', scope.profile ?? '', job?.id ?? '', PACE_DAYS],
+    queryKey: [ROUTINE_USAGE_QUERY, source.connectionId ?? '', scope.profile ?? '', job?.id ?? '', PACE_DAYS],
     retry: false,
     staleTime: 60_000
   })

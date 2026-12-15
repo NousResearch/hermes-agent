@@ -1,8 +1,9 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { AnalyticsResponse } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 import { $shellChoice } from '@/store/shell-variant'
 
 import type { AgentUsageScope } from './load'
@@ -55,6 +56,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('./load', () => ({ loadUsageAnalytics: mocks.loadUsageAnalytics }))
 
+const routineMocks = vi.hoisted(() => ({ loadRoutineUsage: vi.fn(async () => ({ rows: [], unavailable: false })) }))
+
+vi.mock('./routine-load', () => ({ loadRoutineUsage: routineMocks.loadRoutineUsage }))
+
 vi.mock('../../chat/sidebar/use-simplified-agents', () => ({
   useSimplifiedAgents: () => ({ agents: AGENTS }),
   useSimplifiedOwner: () => 'local'
@@ -69,6 +74,8 @@ beforeEach(() => $shellChoice.set(true))
 afterEach(() => {
   cleanup()
   mocks.loadUsageAnalytics.mockClear()
+  routineMocks.loadRoutineUsage.mockClear()
+  queryClient.clear()
   $shellChoice.set(null)
 })
 
@@ -92,4 +99,23 @@ it('fetches once with the deduplicated machine scopes and settles without a rend
     { connectionId: 'local', profile: 'default' },
     { connectionId: 'local', profile: 'research' }
   ])
+})
+
+it('the page refresh re-reads the routines ranked below the chat totals, not only the totals', async () => {
+  mocks.loadUsageAnalytics.mockResolvedValueOnce({
+    error: '',
+    usage: { by_model: [], daily: [], period_days: 30 } as never
+  })
+  render(
+    <MemoryRouter>
+      <UsageSettings />
+    </MemoryRouter>
+  )
+
+  await waitFor(() => expect(routineMocks.loadRoutineUsage).toHaveBeenCalledTimes(1))
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+
+  await waitFor(() => expect(mocks.loadUsageAnalytics).toHaveBeenCalledTimes(2))
+  await waitFor(() => expect(routineMocks.loadRoutineUsage).toHaveBeenCalledTimes(2))
 })

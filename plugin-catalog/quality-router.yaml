@@ -1,8 +1,8 @@
 name: quality-router
 title: Hermes Quality Router
 repo: https://github.com/JediPieHut/hermes-quality-router
-sha: 144cbe6f2c9fea8a48dfd667ca8a7f9025c944cb
-version: "0.2.1"
+sha: dc3ce63ab71ddaeeb919d18ad688520a91fe8646
+version: "0.2.2"
 maintainer: JediPieHut
 tier: community
 category: models
@@ -12,11 +12,11 @@ description: >-
   Choose a quality mode per chat. Assign specialist roles to APIs, local models
   or subscriptions in Hermes. The built-in preset tracks Codex and Claude usage.
   See routing decisions in Desktop or change modes with /quality.
-docs_url: https://github.com/JediPieHut/hermes-quality-router/blob/144cbe6f2c9fea8a48dfd667ca8a7f9025c944cb/README.md
-image: https://raw.githubusercontent.com/JediPieHut/hermes-quality-router/144cbe6f2c9fea8a48dfd667ca8a7f9025c944cb/docs/banner.png
+docs_url: https://github.com/JediPieHut/hermes-quality-router/blob/dc3ce63ab71ddaeeb919d18ad688520a91fe8646/README.md
+image: https://raw.githubusercontent.com/JediPieHut/hermes-quality-router/dc3ce63ab71ddaeeb919d18ad688520a91fe8646/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/JediPieHut/hermes-quality-router/144cbe6f2c9fea8a48dfd667ca8a7f9025c944cb/docs/panel.png
-  - https://raw.githubusercontent.com/JediPieHut/hermes-quality-router/144cbe6f2c9fea8a48dfd667ca8a7f9025c944cb/docs/custom.png
+  - https://raw.githubusercontent.com/JediPieHut/hermes-quality-router/dc3ce63ab71ddaeeb919d18ad688520a91fe8646/docs/panel.png
+  - https://raw.githubusercontent.com/JediPieHut/hermes-quality-router/dc3ce63ab71ddaeeb919d18ad688520a91fe8646/docs/custom.png
 readme: true
 known_issues:
   - Desktop controls require an existing chat in the default profile. Model availability depends on your accounts.

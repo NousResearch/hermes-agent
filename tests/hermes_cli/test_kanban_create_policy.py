@@ -15,6 +15,7 @@ import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli.kanban_db_boards import CreationRefusedError
 from hermes_cli.kanban_swarm import SwarmWorkerSpec, create_swarm
 
 
@@ -42,14 +43,14 @@ def _row_counts(conn) -> tuple[int, int]:
 
 def test_policy_refuses_card_and_whole_swarm_without_writing(board_home):
     with kb.scoped_current_board("research"), kbc.connect_closing(board="research") as conn:
-        with pytest.raises(kb.CreationRefusedError) as refused:
+        with pytest.raises(CreationRefusedError) as refused:
             kb.create_task(conn, title="Scrape the dataset", assignee="intern", board="research")
         msg = str(refused.value)
         assert "research" in msg and "intern" in msg and "analyst" in msg
         assert refused.value.revision.startswith("rev-")
         assert _row_counts(conn) == (0, 0)
 
-        with pytest.raises(kb.CreationRefusedError):
+        with pytest.raises(CreationRefusedError):
             create_swarm(
                 conn, goal="Survey the field",
                 workers=[SwarmWorkerSpec(profile="analyst", title="Read papers", body=""),

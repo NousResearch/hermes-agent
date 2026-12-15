@@ -162,14 +162,18 @@ def _create_policy_violations(policy: Any, card: dict) -> list[str]:
     return reasons
 
 
-def check_create_policy(board: Optional[str], card: dict) -> Optional[str]:
-    """Raise :class:`CreationRefusedError` when ``board``'s policy rejects ``card``.
+def _board_meta_for(board: Optional[str]) -> dict:
+    return read_board_metadata(board if board else _kb.get_current_board())
 
-    Pure: reads ``board.json`` and compares fields, so it is safe inside a caller's
-    write transaction (a swarm builds every node under one) and a refusal there
-    rolls the whole graph back. Returns the admitting policy revision, or None
-    when the board has no policy."""
-    meta = read_board_metadata(board)
+
+def check_create_policy(meta: dict, card: dict) -> Optional[str]:
+    """Raise :class:`CreationRefusedError` when the board's policy (``meta`` is its
+    ``board.json``) rejects ``card``.
+
+    Pure: compares fields, never calls out, so it is safe inside a caller's write
+    transaction (a swarm builds every node under one) and a refusal there rolls the
+    whole graph back. Returns the admitting policy revision, or None when the board
+    has no policy."""
     policy = meta.get("create_policy")
     if policy is None:
         return None

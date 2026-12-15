@@ -10,6 +10,7 @@ from typing import Optional
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli.kanban_db_boards import create_policy_revision, set_create_policy
 from hermes_cli.kanban_output import _err, _fmt_counts, _json_out
 
 
@@ -168,11 +169,11 @@ def _cmd_boards_policy(args: argparse.Namespace) -> int:
             return rc
     if args.clear or args.require or args.assignee:
         try:
-            kb.set_create_policy(normed, require=args.require, assignees=args.assignee, clear=args.clear)
+            set_create_policy(normed, require=args.require, assignees=args.assignee, clear=args.clear)
         except ValueError as exc:
             return _err(f"kanban boards policy: {exc}", 2)
     policy = kb.read_board_metadata(normed).get("create_policy")
-    revision = kb.create_policy_revision(policy) if policy is not None else None
+    revision = create_policy_revision(policy) if policy is not None else None
     if _json_out(args, {"board": normed, "create_policy": policy, "revision": revision}):
         return 0
     if policy is None:

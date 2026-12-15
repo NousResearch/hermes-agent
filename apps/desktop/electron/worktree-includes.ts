@@ -103,6 +103,18 @@ function within(child: string, root: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
 }
 
+// One key per listed path, like os.path.normpath: `cache`, `cache/` and
+// `./cache` name the same entry.
+function includeKey(entry: string): string {
+  let key = path.normalize(entry)
+
+  while (key.length > 1 && key.endsWith(path.sep)) {
+    key = key.slice(0, -1)
+  }
+
+  return key
+}
+
 function lexists(p: string): fs.Stats | null {
   try {
     return fs.lstatSync(p)
@@ -138,7 +150,7 @@ export function planWorktreeIncludes(
       continue
     }
 
-    const key = path.normalize(entry)
+    const key = includeKey(entry)
     const duplicate = seen.has(key)
     seen.add(key)
 
@@ -216,10 +228,10 @@ export function planWorktreeIncludes(
 // through the link into the main checkout. Mirrors
 // hermes_cli/worktree_ops.py::_skip_entries_inside_links.
 function skipEntriesInsideLinks(plan: WorktreeIncludeItem[]) {
-  const linked = plan.filter(item => item.action === 'link').map(item => path.normalize(item.path))
+  const linked = plan.filter(item => item.action === 'link').map(item => includeKey(item.path))
 
   for (const item of plan) {
-    const key = path.normalize(item.path)
+    const key = includeKey(item.path)
 
     if ((item.action === 'copy' || item.action === 'link') && linked.some(dir => dir !== key && within(key, dir))) {
       Object.assign(item, { action: 'skip', reason: 'inside-linked' })
@@ -376,8 +388,9 @@ export function applyWorktreeIncludes(root: string, dir: string, approveSensitiv
       continue
     }
 
-    const src = path.join(root, item.path)
-    const dst = path.join(dir, item.path)
+    // A link written at `cache/` (trailing separator) fails, so place by key.
+    const src = path.join(root, includeKey(item.path))
+    const dst = path.join(dir, includeKey(item.path))
 
     try {
       fs.mkdirSync(path.dirname(dst), { recursive: true })

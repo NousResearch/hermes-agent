@@ -7,7 +7,12 @@ import path from 'node:path'
 import { test } from 'vitest'
 
 import { addWorktree, previewWorktreeIncludes } from './git-worktree-ops'
-import { INCLUDE_WALK_LIMIT, includeIsSensitive, planWorktreeIncludes } from './worktree-includes'
+import {
+  INCLUDE_WALK_LIMIT,
+  includeIsSensitive,
+  planWorktreeIncludes,
+  type WorktreeIncludeItem
+} from './worktree-includes'
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], {
@@ -266,4 +271,50 @@ test('a checked secret folder shows the nested secret it still waits on; overlap
   assert.equal(fs.readFileSync(path.join(both.dir, '.aws', 'credentials'), 'utf8'), 'synthetic\n')
   assert.equal(fs.readFileSync(path.join(both.dir, 'config', 'app.json'), 'utf8'), '{}\n')
   fs.rmSync(base, { force: true, recursive: true })
+})
+
+test('one folder listed as `cache` and `cache/` is planned and placed once in either order; its nested secret stays held', async () => {
+  for (const [label, listing] of [
+    ['bare-first', 'cache\ncache/\ncache/.env\n'],
+    ['slash-first', 'cache/\ncache\ncache/.env\n']
+  ] as const) {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `wt-alias-${label}-`)))
+    const repo = path.join(base, 'repo')
+    fs.mkdirSync(path.join(repo, 'cache'), { recursive: true })
+    git(repo, 'init', '-q', '-b', 'main')
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'cache/\n')
+    git(repo, 'add', '.gitignore')
+    git(repo, 'commit', '-q', '-m', 'init')
+    fs.writeFileSync(path.join(repo, 'cache', 'blob'), 'b')
+    fs.writeFileSync(path.join(repo, 'cache', '.env'), 'TOKEN=synthetic\n')
+    fs.writeFileSync(path.join(repo, '.worktreeinclude'), listing)
+    const [first, second] = listing.split('\n')
+
+    const create = async (name: string, approveSensitive: string[] = []) => {
+      const made = await addWorktree(repo, { approveSensitive, name }, 'git', 0)
+
+      return { dir: made.path, items: (made.includes ?? []) as WorktreeIncludeItem[] }
+    }
+
+    // Nested secret unchecked: the one folder row waits on it, the other spelling is a duplicate.
+    const held = await create(`${label}-held`)
+    const heldBy = Object.fromEntries(held.items.map(i => [i.path, i]))
+    assert.deepEqual([heldBy[first].action, heldBy[first].exposes], ['review', ['cache/.env']], label)
+    assert.equal(heldBy[second].reason, 'duplicate', label)
+    assert.equal(heldBy['cache/.env'].reason, 'needs-approval', label)
+    assert.equal(fs.existsSync(path.join(held.dir, 'cache')), false, label)
+
+    // Approving the folder by the other spelling grants nothing extra.
+    const other = await create(`${label}-other`, [second])
+    assert.equal(fs.existsSync(path.join(other.dir, 'cache')), false, label)
+
+    // Nested secret checked: the folder is placed exactly once, by the first spelling.
+    const ok = await create(`${label}-ok`, ['cache/.env'])
+    assert.deepEqual(ok.items.filter(i => i.action === 'link' || i.action === 'copy').map(i => i.path), [first], label)
+    assert.deepEqual(ok.items.filter(i => i.reason === 'inside-linked').map(i => i.path), ['cache/.env'], label)
+    assert.equal(fs.readFileSync(path.join(ok.dir, 'cache', 'blob'), 'utf8'), 'b', label)
+    assert.deepEqual(fs.readdirSync(path.join(repo, 'cache')).sort(), ['.env', 'blob'], label)
+    assert.equal(fs.readFileSync(path.join(repo, 'cache', 'blob'), 'utf8'), 'b', label)
+    fs.rmSync(base, { force: true, recursive: true })
+  }
 })

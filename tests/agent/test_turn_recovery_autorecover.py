@@ -466,6 +466,7 @@ def _closed_port():
         return s.getsockname()[1]
 
 
+@pytest.mark.real_retry_backoff
 def test_offline_turn_waits_for_the_network_then_resumes_the_same_call(monkeypatch):
     """Retries AND every ladder cycle are spent (5 min into an outage); the route's first hop refuses
     TCP. The turn must park — no cycle spent — and resume the same call once the hop answers again,
@@ -613,7 +614,7 @@ def _probe_tables(monkeypatch):
 
 
 def test_simultaneous_polls_share_one_probe_per_hop_and_stop_cancels_only_its_turn(_probe_tables, monkeypatch):
-    """Two profiles' turns poll the same hop at once: one connect answers both. A third turn on another
+    """Two turns poll the same hop at once: one connect answers both. A third turn on another
     hop is never answered by it. Stop on one turn returns at once while the other still gets the
     verdict, and the shared table keeps only ``(host, port)`` — no URL, credential or profile data."""
     import threading
@@ -709,9 +710,16 @@ def test_a_hop_answering_at_the_wait_limit_resumes_and_a_silent_one_gives_up(mon
     assert any("wait limit reached" in s for s in agent.statuses) is not resumed
 
 
-def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_probe_tables, monkeypatch):
-    """Two profiles share the reconnect check. A stagger is skipped if it would spend the
-    remaining budget, and Stop during a stagger ends the turn like any other poll."""
+@pytest.mark.real_retry_backoff
+def test_offline_poll_intervals_are_bounded():
+    from agent.turn_recovery_autorecover import poll_slice
+    for polls, (low, high) in enumerate(((4, 6), (8, 12), (12, 18), (12, 18))):
+        assert low <= poll_slice(polls) <= high
+
+
+@pytest.mark.real_retry_backoff
+@pytest.mark.parametrize("spent", [0.0, 57.0])
+def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_probe_tables, monkeypatch, spent):
     import threading
     from agent.turn_recovery_autorecover import wait_for_network
     from tests.waiting import wait_until
@@ -743,18 +751,9 @@ def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_p
     agents = [_Agent(), _Agent()]
     for agent, key in zip(agents, ("sk-a", "sk-b")):
         agent.base_url = f"https://u:{key}@api.example.test/v1"
-    retries = [TurnRetryState(), TurnRetryState(offline_waited_s=57.0)]  # B has 3 s of budget left
-    released = []  # (turn index, stagger slot) in release order
-    real_delay = ar.reconnect_delay
-
-    def _delay(hop):
-        slot = real_delay(hop)
-        released.append((int(threading.current_thread().name), slot))
-        return slot
-    monkeypatch.setattr(ar, "reconnect_delay", _delay)
+    retries = [TurnRetryState(offline_waited_s=spent) for _ in agents]
     out = {}
-    runs = [threading.Thread(target=_wait, args=(a, r, out), name=str(i), daemon=True)
-            for i, (a, r) in enumerate(zip(agents, retries))]
+    runs = [threading.Thread(target=_wait, args=(a, r, out), daemon=True) for a, r in zip(agents, retries)]
     for run in runs:
         run.start()
     wait_until(lambda: sum(1 for _, kind, _ in sleeps if kind == "down") == 2, timeout=5)
@@ -764,24 +763,21 @@ def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_p
     assert set(out) == set(agents)  # both turns finished
     assert all(verdict == {"action": "continue"} and kept for verdict, kept in out.values())
     assert [up for _, up in net.connects].count(True) == 1  # one probe saw the reconnect for both
-    released.sort(key=lambda item: item[1])
-    assert len(released) == 2 and released[0][1] == 0
-    second, slot = released[1]
-    assert 4.0 < slot <= 10.0
-    staggered = [(agents.index(a), s) for a, kind, s in sleeps if kind == "stagger"]
-    # A slot past B's 3 s budget is dropped, not slept to the deadline; A (budget left) sleeps it.
-    assert staggered == ([] if second == 1 else [(0, slot)])
+    staggered = [s for _, kind, s in sleeps if kind == "stagger"]
+    if spent:
+        assert staggered == []
+    else:
+        assert len(staggered) == 1 and 5.0 <= staggered[0] <= 10.0
     assert all(r.offline_waited_s < 60.0 for r in retries)
     assert all(sum("Waiting for network" in s for s in a.statuses) == 1 for a in agents)
 
-    # Stop during the stagger: the interrupted result, no "Network back", the budget untouched.
     late = _Agent()
     late.base_url = "https://api.example.test/v1"
     late.sleep_outcome = {"interrupted": True}
     monkeypatch.setattr(ar, "_PROBES", {})  # a new outage: the reconnect probe above is not reused
     monkeypatch.setattr(ar, "_RELEASES", {("api.example.test", 443): (10.0, 1)})
     net.up.clear()
-    t = threading.Thread(target=_wait, args=(late, TurnRetryState(), out), name="2", daemon=True)
+    t = threading.Thread(target=_wait, args=(late, TurnRetryState(), out), daemon=True)
     t.start()
     wait_until(lambda: any(a is late for a, *_ in sleeps), timeout=5)
     net.up.set()

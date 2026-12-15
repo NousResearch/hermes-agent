@@ -36,6 +36,7 @@ import time
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
+from agent import retry_utils
 from agent.error_classifier import TRANSIENT_REASONS
 from agent.turn_interrupt_exit import is_interrupt_requested
 
@@ -65,11 +66,12 @@ def auto_recovery_cycles(agent: Any) -> int:
 def ladder_wait_seconds(cycle: int, api_error: Any) -> float:
     """Wait before recovery ``cycle`` (1-based): jittered 15/30/60/60/60 s, or the provider's
     ``Retry-After`` when present (honoured past the 60 s cap, up to 120 s)."""
-    from agent.retry_utils import jittered_backoff, provider_retry_after_seconds
-    retry_after = provider_retry_after_seconds(api_error)
+    retry_after = retry_utils.provider_retry_after_seconds(api_error)
     if retry_after is not None:
         return min(retry_after, _RETRY_AFTER_CAP_S)
-    return jittered_backoff(cycle, base_delay=_LADDER_BASE_DELAY_S, max_delay=_LADDER_CAP_S, jitter_ratio=0.2)
+    return retry_utils.jittered_backoff(
+        cycle, base_delay=_LADDER_BASE_DELAY_S, max_delay=_LADDER_CAP_S, jitter_ratio=0.2,
+    )
 
 
 def _stop_hint(agent: Any) -> str:
@@ -103,7 +105,6 @@ _CONNECT_FAILURE_TYPES = frozenset({
     "ConnectionRefusedError",
 })
 _DEFAULT_OFFLINE_WAIT_MINUTES = 360.0
-_OFFLINE_POLL_S = (5.0, 10.0, 15.0)  # then 15 s flat
 _PROBE_TIMEOUT_S = 2.0
 _DEFAULT_PORTS = {"http": 80, "https": 443, "socks5": 1080, "socks5h": 1080, "socks4": 1080}
 
@@ -160,24 +161,15 @@ def _connect_any(hop: tuple[str, int], deadline: float, outcome: list[bool]) -> 
     outcome.append(False)
 
 
-# One probe per hop, shared by every turn in this process waiting on that hop (any profile: the
-# probe reads nothing but ``(host, port)`` and keeps nothing but a bool). A resolver stuck past the
-# probe bound is waited on again by the next poll instead of stacking a fresh blocked thread every
-# 5-15 s, and a probe that started within ``_PROBE_SHARE_S`` answers simultaneous polls once.
 _PROBE_SHARE_S = 1.0
 _PROBES: dict[tuple[str, int], tuple[threading.Thread, list[bool], float]] = {}
 _PROBES_LOCK = threading.Lock()
-# Reconnect stagger: turns released by the same hop coming back resume ``_RECONNECT_SPACING_S``
-# apart (plus jitter) instead of all calling their provider at once. Slots wrap inside the stagger
-# cap, so a burst larger than cap/spacing spreads over the window again instead of piling at the cap.
 _RECONNECT_SPACING_S = 0.5
 _RECONNECT_STAGGER_CAP_S = 10.0
 _RELEASES: dict[tuple[str, int], tuple[float, int]] = {}
 
 
 def _prune_locked(now: float) -> None:
-    """Drop finished probes past the share window and release windows past the stagger cap, so the
-    tables hold only hops something is waiting on right now."""
     for hop in [h for h, (w, _o, began) in _PROBES.items() if not w.is_alive() and now - began >= _PROBE_SHARE_S]:
         del _PROBES[hop]
     for hop in [h for h, (began, _n) in _RELEASES.items() if now - began > _RECONNECT_STAGGER_CAP_S]:
@@ -198,15 +190,13 @@ def reconnect_delay(hop: tuple[str, int]) -> float:
 
 
 def poll_slice(polls: int) -> float:
-    """Next poll interval: 5/10/15 s then 15 s flat, each ±20% (4-18 s) so turns parked by one outage
-    do not probe (or come back) in lockstep."""
-    return _OFFLINE_POLL_S[min(polls, len(_OFFLINE_POLL_S) - 1)] * random.uniform(0.8, 1.2)
+    """Wait 4–6 s, then 8–12 s, then 12–18 s between checks."""
+    return retry_utils.jittered_backoff(polls + 1, base_delay=4.0, max_delay=12.0, jitter_ratio=0.5)
 
 
 def hop_reachable(agent: Any, hop: tuple[str, int], *, newer_than: Optional[float] = None) -> Optional[bool]:
-    """Join an in-flight TCP check or start one. Return None on Stop or redirect.
-    Parked turns can share a recent check newer than their last observation. A new
-    connection failure invalidates a cached success, even inside the share window."""
+    """Join an in-flight check or reuse a recent verdict newer than the last observation.
+    On initial connection failure, reuse a finished failure but never a finished success."""
     if is_interrupt_requested(agent):
         return None
     with _PROBES_LOCK:
@@ -283,9 +273,9 @@ def _await_hop(agent: Any, hop: tuple[str, int], reachable: Optional[bool], cap_
             announced = True
             _announce_wait(agent, hop, cap_s, waited)
         elapsed = time.monotonic() - started
-        slice_s = min(poll_slice(polls), cap_s - waited - elapsed)
-        if slice_s <= 0:
+        if cap_s - waited - elapsed <= 0:  # only the deadline ends the wait, never a zero interval
             break
+        slice_s = min(poll_slice(polls), cap_s - waited - elapsed)
         polls += 1
         agent._touch_activity(f"waiting for network ({elapsed:.0f}s)")
         interrupted = interruptible_backoff_sleep(

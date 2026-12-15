@@ -4507,6 +4507,8 @@
     "settings.appearance.colorModeDesc",
     "settings.appearance.composerPopoutDesc",
     "settings.appearance.composerPopoutTitle",
+    "settings.appearance.edgeHoverRevealDesc",
+    "settings.appearance.edgeHoverRevealTitle",
     "settings.appearance.embedsAlways",
     "settings.appearance.embedsAsk",
     "settings.appearance.embedsDesc",

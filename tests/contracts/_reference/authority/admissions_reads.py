@@ -75,6 +75,9 @@ class AdmissionReadsMixin:
         row = rows.lookup(self._committed(), admission_id)
         return rows.record(row) if row is not None else None
 
+    def steer_evidence(self, *, admission_id: str) -> str | None:
+        return self._committed()["meta"].get(rows._evidence_key(admission_id))
+
     def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
         selected = rows.session_rows(self._committed(), session_id)
         row = next((r for r in reversed(selected) if isinstance(r["payload"], dict) and payload_marker in r["payload"]), None)

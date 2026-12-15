@@ -284,6 +284,7 @@ export function DocumentPreviewBody({
       </div>
       <div
         className={DOCUMENT_PREVIEW_CLASS}
+        data-selectable-text="true"
         onClick={rememberPickedObject(pickedRef)}
         ref={rootRef}
         {...(source ? documentPreviewSourceAttributes(source) : {})}

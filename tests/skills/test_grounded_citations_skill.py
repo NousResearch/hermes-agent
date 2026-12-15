@@ -654,6 +654,42 @@ def test_concurrent_merges_rewrite_each_draft_once(sources_mod, tmp_path: Path) 
         assert draft.read_text(encoding="utf-8") == "Two [2]. One [1].\n" * 2000
 
 
+@pytest.mark.parametrize("worker_only", [False, True])
+def test_reset_starts_a_fresh_rewrite_generation_without_touching_drafts(sources_mod, tmp_path: Path, worker_only) -> None:
+    report = ["--report", str(tmp_path)]
+    lane = [*report, "--worker", "w"]
+    other = [*report, "--worker", "other"]
+    draft = tmp_path / "section.md"
+    sources_mod.main([*report, "add", "https://first.example"])
+    sources_mod.main([*lane, "add", "https://second.example"])
+    draft.write_text("Original [1].", encoding="utf-8")
+    sources_mod.main([*report, "merge", "--rewrite", f"w={draft}"])
+    sources_mod.main([*other, "add", "https://pending.example"])
+    assert sources_mod.main([*(lane if worker_only else report), "reset"]) == 0
+    assert draft.read_text(encoding="utf-8") == "Original [2]."
+    sources_mod.main([*report, "merge"])
+    path = sources_mod.resolve_ledger_path(report=str(tmp_path))
+    urls = [e["url"] for e in sources_mod.load_ledger(path)["sources"]]
+    assert urls == (["https://first.example", "https://second.example", "https://pending.example"] if worker_only else [])
+    sources_mod.main([*report, "add", "https://anchor.example"])
+    sources_mod.main([*lane, "add", "https://new.example"])
+    draft.write_text("New [1].", encoding="utf-8")
+    sources_mod.main([*report, "merge", "--rewrite", f"w={draft}"])
+    assert draft.read_text(encoding="utf-8") == f"New [{len(urls) + 2}]."
+
+
+def test_report_reset_does_not_overwrite_unrecognized_json(sources_mod, tmp_path: Path) -> None:
+    report = ["--report", str(tmp_path)]
+    sources_mod.main([*report, "add", "https://a.example"])
+    unrelated = tmp_path / ".citations" / "fragments" / "draft.json"
+    unrelated.write_text('{"draft": "notes"}', encoding="utf-8")
+    with pytest.raises(SystemExit, match="draft.json"):
+        sources_mod.main([*report, "reset"])
+    assert unrelated.read_text(encoding="utf-8") == '{"draft": "notes"}'
+    assert sources_mod.main([*report, "list"]) == 0
+    assert sources_mod.load_ledger(sources_mod.resolve_ledger_path(report=str(tmp_path)))["sources"]
+
+
 def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path: Path, monkeypatch, capsys) -> None:
     """Concurrent reports never share ids, a profile reset cannot reach them,
     and merged worker drafts resolve to the report's own ids."""

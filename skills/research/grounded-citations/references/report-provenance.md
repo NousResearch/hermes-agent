@@ -23,8 +23,9 @@ this report's citations.
 
 **Parallel writers.** Give each one `--report DIR --worker <name>`. Each writer
 gets its own fragment, `DIR/.citations/fragments/<name>.json`, numbered
-from `[1]`. Writers never share a file, so there are no lost updates. The
-parent then merges once:
+from `[1]`. Commands for one report take the same lock, so concurrent merges
+cannot lose each other's draft records. Different reports remain independent.
+The parent then merges:
 
 ```bash
 python "$S" --report "$R" merge --rewrite lane1=lane1.md --rewrite lane2=lane2.md
@@ -39,7 +40,17 @@ the draft path, so a later `--rewrite` of it is skipped even after the prose was
 edited (its numbers are report ids by then, and converting them again would
 point claims at other sources). A draft citing an id its fragment never
 assigned fails with the ids named. The id map is kept in the manifest, and a
-claim's resolving account is remapped together with its accounts.
+claim's resolving account is remapped together with its accounts. This also
+remaps `[n]` references in worker annotations, but leaves verbatim quotes and
+fenced code intact. Overlapping origin groups join transitively. A later merge
+can resolve an open claim but never replaces an existing report decision.
+
+**Starting over.** `--report DIR reset` clears that report's ledger, worker
+fragments, id maps and rewrite records. `--report DIR --worker NAME reset`
+clears just that worker's fragment and its maps and rewrite records; sources
+already merged into the report stay there. Neither command edits drafts. Use
+fresh worker-local numbers before passing a draft to `--rewrite` again after
+reset. Keep drafts outside the private `.citations/` store.
 
 ## 2. Record what was actually read
 

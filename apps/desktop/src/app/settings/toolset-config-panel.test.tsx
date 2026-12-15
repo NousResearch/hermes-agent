@@ -397,7 +397,13 @@ describe('ToolsetConfigPanel', () => {
           plugin: 'openrouter',
           models: [
             { id: 'openai/gpt-5.4-image-2', display: 'OpenAI: GPT-5.4 Image 2', speed: '', strengths: '', price: '' },
-            { id: 'google/gemini-3-pro-image', display: 'Google: Gemini 3 Pro Image', speed: '', strengths: '', price: '' }
+            {
+              id: 'google/gemini-3-pro-image',
+              display: 'Google: Gemini 3 Pro Image',
+              speed: '',
+              strengths: '',
+              price: ''
+            }
           ],
           // Inactive returns null; once active, backend returns a non-default configured model so the refetch is proven.
           current: activeProvider === 'OpenRouter' ? 'google/gemini-3-pro-image' : null,
@@ -423,7 +429,9 @@ describe('ToolsetConfigPanel', () => {
         has_models: true,
         provider: 'Nous Subscription',
         plugin: 'nous',
-        models: [{ id: 'gpt-image-2.6-starburst', display: 'GPT Image 2.6 Starburst', speed: '', strengths: '', price: '' }],
+        models: [
+          { id: 'gpt-image-2.6-starburst', display: 'GPT Image 2.6 Starburst', speed: '', strengths: '', price: '' }
+        ],
         current: 'gpt-image-2.6-starburst',
         default: 'gpt-image-2.6-starburst'
       }
@@ -452,7 +460,9 @@ describe('ToolsetConfigPanel', () => {
     // Activating OpenRouter re-fetches /models and selects the non-default model returned after activation.
     fireEvent.click(screen.getByRole('button', { name: /Use this backend/ }))
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /Google: Gemini 3 Pro Image/ }).getAttribute('aria-pressed')).toBe('true')
+      expect(screen.getByRole('button', { name: /Google: Gemini 3 Pro Image/ }).getAttribute('aria-pressed')).toBe(
+        'true'
+      )
     )
     expect(screen.getByRole('button', { name: /OpenAI: GPT-5\.4 Image 2/ }).getAttribute('aria-pressed')).toBe('false')
     expect(screen.getByText('In use')).toBeTruthy()

@@ -129,7 +129,48 @@ async def mutate_session(authority, actor, ref, params):
     # A request socket can disappear while its writer is inside to_thread. The owner task keeps
     # the session gate until commit AND publication finish, and retirement joins that same task.
     task = track_mutation(authority, _owned_mutation(authority, actor, ref, params))
-    return await asyncio.shield(task)
+    result = await asyncio.shield(task)
+    await _rehome_gone_workspace(authority, actor, ref, params)
+    return result
+
+
+async def _rehome_gone_workspace(authority, actor, ref, params):
+    """Filing a chat whose working folder is gone in a project also moves it into that project's
+    folder. Such a chat refuses every turn, and its refusal names Move to project as the way out,
+    but a project assignment is membership metadata only, so the chat stayed bricked after the move
+    (a project folder renamed outside Hermes). A chat whose folder still exists keeps it. The move
+    is the user's own ``workspace`` mutation, through this door, after the assignment committed."""
+    payload = params.get('payload')
+    if params.get('operation') != 'sidebar' or not isinstance(payload, dict) or 'project_membership' not in payload:
+        return
+    from persistence.authority.runtime import parse_project_membership
+    membership = parse_project_membership(payload['project_membership'])
+    project_id = membership.project_id
+    if membership.state != 'assigned' or not project_id:
+        return
+    from gateway.session_policy import restore_policy, workspace_ready
+    from hermes_cli.projects_db import active_project_primary_path
+    store = authority_persistence(authority)
+    owner = _owner_ref(authority, ref, params)
+    try:
+        receipt = await asyncio.to_thread(store.bindings.receipt, owner.session_id)
+    except AuthorityRefusal:
+        return  # no frozen policy (a messaging chat): nothing to re-home
+    if workspace_ready(restore_policy(receipt.policy)):
+        return
+    folder = await asyncio.to_thread(active_project_primary_path, store.scope.profile_dir, project_id)
+    row = await asyncio.to_thread(store.sessions.get, owner.session_id)
+    if folder is None or row is None:
+        return
+    move = {'session_id': owner.session_id, 'request_id': f"{params['request_id']}:workspace",
+            'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
+            'operation': 'workspace', 'payload': {'cwd': folder}}
+    try:
+        await mutate_session(authority, actor, owner, move)
+    except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
+        # The assignment stands; the chat keeps its refusal, which still names the way out.
+        logger.warning('Moving session %s into project folder %s refused: %s', owner.session_id, folder,
+                       getattr(exc, 'reason', exc))
 
 
 async def _owned_mutation(authority, actor, ref, params):

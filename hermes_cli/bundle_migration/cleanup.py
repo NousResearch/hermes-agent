@@ -49,9 +49,9 @@ def _remove_source_shims(
     shim_paths: tuple[str, ...], *, platform: str, warnings: list[str], desktop_home: Path | None = None,
 ) -> list[str]:
     removed: list[str] = []
-    for raw in shim_paths:
+    for index, raw in enumerate(shim_paths):
         if desktop_home is not None:
-            if reason := switch_desktop_launcher(Path(raw), desktop_home, platform):
+            if reason := switch_desktop_launcher(Path(raw), desktop_home, platform, shim_paths[index + 1:]):
                 warnings.append(reason)
             else:
                 removed.append(raw)
@@ -602,7 +602,7 @@ def _desktop_handoff_blocker(
     if any(service.kind == "launchd_dashboard" for service in inspection.services):
         return "Cannot replace a source dashboard LaunchAgent."
     for raw in shims:
-        if reason := desktop_launcher_blocker(Path(raw), home, platform):
+        if reason := desktop_launcher_blocker(Path(raw), home, platform, shims):
             return reason
     return None
 

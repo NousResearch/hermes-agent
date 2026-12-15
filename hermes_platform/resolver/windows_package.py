@@ -123,8 +123,10 @@ def _same_alias(private: str, public: str) -> bool:
     return bool(payload) and payload == _alias_payload(public)
 
 
-def alias_replaces_command(shim: str, alias: str, environ: Mapping[str, str]) -> bool:
-    """Will a shell find this package's alias when only ``shim`` disappears?"""
+def alias_replaces_command(
+    shim: str, alias: str, environ: Mapping[str, str], *, also_removing: tuple[str, ...] = (),
+) -> bool:
+    """Will a shell find this package's alias after removing the verified source launchers?"""
     stem = ntpath.splitext(ntpath.basename(shim))[0]
     extensions = {ext.lower() for ext in environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if ext}
     if ".exe" not in extensions or ntpath.basename(alias).lower() != f"{stem}.exe".lower():
@@ -132,7 +134,7 @@ def alias_replaces_command(shim: str, alias: str, environ: Mapping[str, str]) ->
     private = ntpath.dirname(alias)
     shared = ntpath.dirname(private)
     public = ntpath.join(shared, ntpath.basename(alias))
-    expected = {ntpath.normcase(path) for path in (alias, public, ntpath.normpath(shim))}
+    expected = {ntpath.normcase(ntpath.normpath(path)) for path in (alias, public, shim, *also_removing)}
     # PowerShell also considers scripts. Never skip the entire source bin directory:
     # a different command there can still shadow the package after the switch.
     extensions.add(".ps1")

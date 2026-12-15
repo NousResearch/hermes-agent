@@ -97,7 +97,7 @@ def drive_preview_tool(
 def _send(callback: Callable, payload: dict) -> str:
     try:
         raw = callback(payload)
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- the renderer bridge's failure IS the tool's answer (main's catch, moved)
         return redact_preview_result(tool_error(f"Failed to act on the in-app browser: {exc}"))
     if not raw:
         return tool_error(

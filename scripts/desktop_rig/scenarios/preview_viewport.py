@@ -129,7 +129,7 @@ def _wait_idle(leg, timeout=60):
 def _last_tool_result(leg) -> str:
     db = leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes" / "state.db"
     import sqlite3
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)  # health: allow HX015 -- the rig leg's throwaway home, read-only
     try:
         row = con.execute("SELECT content FROM messages WHERE role='tool' ORDER BY id DESC LIMIT 1").fetchone()
     finally:
@@ -168,18 +168,21 @@ class _Frames:
     """~4 fps full-window PNGs for the MP4 (one leg only)."""
 
     def __init__(self, leg, out: str | None):
-        self.leg, self.out, self.n, self.stop = leg, Path(out) if out else None, 0, threading.Event()
+        self.leg, self.out, self.n, self.missed, self.stop = leg, Path(out) if out else None, 0, 0, threading.Event()
         self.thread = threading.Thread(target=self._loop, daemon=True)
 
     def _loop(self):
         import base64
+        out = self.out
+        assert out is not None  # started only with a frames dir
         while not self.stop.is_set():
             try:
                 data = self.leg.cdp("Page.captureScreenshot", format="png")["data"]
-                (self.out / f"f{self.n:05d}.png").write_bytes(base64.b64decode(data))
+            except (RuntimeError, TimeoutError):  # a capture refused mid-navigation: skip that frame
+                self.missed += 1
+            else:
+                (out / f"f{self.n:05d}.png").write_bytes(base64.b64decode(data))
                 self.n += 1
-            except Exception:
-                pass
             self.stop.wait(0.25)
 
     def __enter__(self):

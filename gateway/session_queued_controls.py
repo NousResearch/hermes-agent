@@ -196,6 +196,28 @@ def _deliver_and_notify(authority, ref, generation, agent, admission_id, text, c
     return delivered, newly_delivered
 
 
+# The ``detail`` an exact steer retry is refused with once the turn that took it ended ``interrupted``:
+# the reason stays ``admission_started`` (it never runs again) and the detail says what its delivery
+# reached, the same evidence ``prompt.receipt`` answers as ``steer_evidence`` (EDGE-031).
+_INTERRUPTED_STEER_DETAIL = {
+    'consumed': 'a model response came back after it before the turn ended; it will not run again',
+    'needs_confirmation': 'the turn ended before any model response to it; it will not run again, check what changed',
+    'unknown': 'the turn ended and its delivery could not be confirmed; it will not run again, check what changed',
+}
+
+
+async def _started_refusal(authority, receipt) -> AuthorityRefusal:
+    """``admission_started`` for a steer of an admission no longer queued; a delivered-then-interrupted
+    transfer also names its delivery evidence (field ``admission_id``), every other row stays bare."""
+    if (receipt.status, receipt.outcome) == ('terminal', 'interrupted'):
+        evidence = await asyncio.to_thread(authority_persistence(authority).admissions.steer_evidence,
+                                           admission_id=receipt.admission_id)
+        if evidence in _INTERRUPTED_STEER_DETAIL:
+            return AuthorityRefusal('admission_started', field='admission_id',
+                                    detail=f'steer_evidence={evidence}: {_INTERRUPTED_STEER_DETAIL[evidence]}')
+    return AuthorityRefusal('admission_started')
+
+
 async def steer_queued(connection, ref, params):
     from gateway.session_control_actions import has_running_goal, pause_interrupted_goal
     interrupted_at = time.time()
@@ -217,7 +239,7 @@ async def steer_queued(connection, ref, params):
                 await pause_interrupted_goal(authority, ref, interrupted_at)
         return asdict(receipt)  # an exact retry replays the committed transfer
     if receipt.status != 'queued':
-        raise AuthorityRefusal('admission_started')
+        raise await _started_refusal(authority, receipt)
     if 'steer' not in queued_controls(authority, row):
         raise AuthorityRefusal('unsupported_control')
     handle = authority._handle(ref)

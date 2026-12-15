@@ -1,5 +1,6 @@
 """Security-focused integration tests for CLI worktree setup."""
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -144,6 +145,52 @@ class TestWorktreeIncludeSecurity:
             assert (linked_dir / "lib" / "marker.txt").read_text() == "venv marker"
         finally:
             _force_remove_worktree(info)
+
+
+class TestWorktreeIncludePlan:
+    """The include planner shared by the CLI and Desktop (fixture: tests/fixtures/worktree_include_cases.json)."""
+
+    def test_tracked_destination_is_never_overwritten(self, git_repo):
+        import cli as cli_mod
+
+        (git_repo / "settings.json").write_text('{"tracked": true}\n')
+        subprocess.run(["git", "add", "settings.json"], cwd=git_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "track settings"], cwd=git_repo, check=True, capture_output=True)
+        (git_repo / "settings.json").write_text('{"local edit": true}\n')
+        (git_repo / ".worktreeinclude").write_text("settings.json\n")
+
+        info = None
+        try:
+            info = cli_mod._setup_worktree(str(git_repo), sync_base=False)
+            assert info is not None
+            assert (Path(info["path"]) / "settings.json").read_text() == '{"tracked": true}\n'
+        finally:
+            _force_remove_worktree(info)
+
+    def test_plan_reports_missing_required_sensitive_and_optional(self, git_repo, tmp_path):
+        from hermes_cli.worktree_ops import plan_worktree_includes, worktree_include_is_sensitive
+
+        (git_repo / "local.cfg").write_text("x=1\n")
+        (git_repo / ".env").write_text("TOKEN=***\n")
+        (git_repo / ".worktreeinclude").write_text(
+            "local.cfg\n.env\nfixtures/required.db\n?fixtures/optional.db\n../escape.txt\n"
+        )
+        wt = tmp_path / "wt"
+        wt.mkdir()
+
+        plan = {item["path"]: item for item in plan_worktree_includes(str(git_repo), wt)}
+
+        assert plan["local.cfg"]["action"] == "copy" and not plan["local.cfg"]["sensitive"]
+        assert plan[".env"]["action"] == "copy" and plan[".env"]["sensitive"]
+        assert plan["fixtures/required.db"]["action"] == "missing"
+        assert plan["fixtures/optional.db"]["action"] == "skip"
+        assert plan["fixtures/optional.db"]["optional"] is True
+        assert plan["../escape.txt"]["reason"] == "outside-repo"
+        assert not any((wt / name).exists() for name in ("local.cfg", ".env"))  # planning copies nothing
+
+        cases = json.loads((Path(__file__).parents[1] / "fixtures" / "worktree_include_cases.json").read_text())
+        assert [c for c in cases["sensitive"] if not worktree_include_is_sensitive(c)] == []
+        assert [c for c in cases["not_sensitive"] if worktree_include_is_sensitive(c)] == []
 
 
 class TestWorktreeIncludeEncoding:

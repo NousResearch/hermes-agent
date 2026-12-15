@@ -5,6 +5,7 @@ bounded timeout). Classification helpers fail SAFE toward "preserve". ``cli`` re
 these names; ``_cprint`` is imported lazily from ``cli`` to avoid a cycle.
 """
 import concurrent.futures
+import fnmatch
 import json
 import logging
 import os
@@ -286,8 +287,8 @@ def _ensure_worktrees_gitignored(repo_root: str) -> None:
         logger.debug("Could not update .gitignore: %s", e)
 
 
-def _worktreeinclude_entries(repo_root) -> list:
-    """Non-blank, non-comment entries of *repo_root*/``.worktreeinclude`` (``[]`` when absent).
+def _worktreeinclude_lines(repo_root) -> list:
+    """Raw non-blank, non-comment lines of *repo_root*/``.worktreeinclude`` (``[]`` when absent).
 
     utf-8-sig, not the locale default: a cp1251/GBK locale would mojibake or raise on a UTF-8
     list, and a Notepad BOM would glue to the first entry.
@@ -303,49 +304,115 @@ def _worktreeinclude_entries(repo_root) -> list:
     return entries
 
 
-def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
-    """Copy/symlink the entries listed in ``.worktreeinclude`` (gitignored files the agent needs)."""
+def _worktreeinclude_entries(repo_root) -> list:
+    """Include paths without the ``?`` optional marker (a leading ``?`` = no warning when absent)."""
+    return [entry.lstrip("?").strip() for entry in _worktreeinclude_lines(repo_root) if entry.lstrip("?").strip()]
+
+
+# Mirrored in apps/desktop/electron/worktree-includes.ts::SENSITIVE_PATTERNS; both suites check
+# tests/fixtures/worktree_include_cases.json so the two planners cannot drift.
+_SENSITIVE_INCLUDE_PATTERNS = (
+    ".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore",
+    "id_rsa*", "id_ecdsa*", "id_ed25519*", ".npmrc", ".pypirc", ".netrc", ".git-credentials",
+    "*credential*", "*secret*", ".aws", ".ssh", ".gnupg",
+)
+
+
+def worktree_include_is_sensitive(entry: str) -> bool:
+    """True when any component of *entry* names a file that commonly carries credentials."""
+    parts = [p for p in re.split(r"[\\/]+", entry.lower()) if p]
+    return any(fnmatch.fnmatchcase(part, pat) for part in parts for pat in _SENSITIVE_INCLUDE_PATTERNS)
+
+
+def plan_worktree_includes(repo_root: str, wt_path: Path) -> list:
+    """Classify each ``.worktreeinclude`` entry for *wt_path* without touching the disk.
+
+    Each item: ``{path, action, reason, sensitive, optional}``; ``action`` is ``copy`` (file),
+    ``link`` (directory, symlinked back), ``skip`` (with a ``reason``) or ``missing`` (a required
+    input the main checkout lacks). Never reads file contents. Desktop mirrors this planner.
+    """
+    repo_root_resolved = Path(repo_root).resolve()
+    wt_path_resolved = Path(wt_path).resolve()
+    plan = []
+    for raw in _worktreeinclude_lines(repo_root):
+        optional = raw.startswith("?")
+        entry = raw.lstrip("?").strip()
+        if not entry:
+            continue
+        item = {"path": entry, "action": "skip", "reason": "", "optional": optional,
+                "sensitive": worktree_include_is_sensitive(entry)}
+        plan.append(item)
+        src, dst = Path(repo_root) / entry, Path(wt_path) / entry
+        try:
+            src_resolved, dst_resolved = src.resolve(strict=False), dst.resolve(strict=False)
+        except (OSError, ValueError):
+            item["reason"] = "invalid"
+            continue
+        # Traversal/symlink-escape guard: both resolved endpoints must stay inside their roots.
+        if not _path_is_within_root(src_resolved, repo_root_resolved):
+            item["reason"] = "outside-repo"
+        elif not _path_is_within_root(dst_resolved, wt_path_resolved):
+            item["reason"] = "escapes-worktree"
+        elif dst.exists() or dst.is_symlink():
+            item["reason"] = "exists"  # tracked by the checkout (or already placed): never overwrite
+        elif src.is_file():
+            item["action"] = "copy"
+        elif src.is_dir():
+            item["action"] = "link"
+        elif src.exists() or src.is_symlink():
+            item["reason"] = "unsupported"
+        elif optional:
+            item["reason"] = "optional-absent"
+        else:
+            item["action"], item["reason"] = "missing", "absent-in-main-checkout"
+    return plan
+
+
+def _copy_worktree_includes(repo_root: str, wt_path: Path) -> list:
+    """Copy files / symlink directories listed in ``.worktreeinclude`` -> the executed plan."""
     try:
-        entries = _worktreeinclude_entries(repo_root)
-        if not entries:
-            return
-        repo_root_resolved = Path(repo_root).resolve()
-        wt_path_resolved = wt_path.resolve()
-        for entry in entries:
-            src, dst = Path(repo_root) / entry, wt_path / entry
-            # Traversal/symlink-escape guard: both resolved endpoints must stay inside their roots.
-            try:
-                src_resolved = src.resolve(strict=False)
-                dst_resolved = dst.resolve(strict=False)
-            except (OSError, ValueError):
-                logger.debug("Skipping invalid .worktreeinclude entry: %s", entry)
-                continue
-            if not _path_is_within_root(src_resolved, repo_root_resolved):
-                logger.warning("Skipping .worktreeinclude entry outside repo root: %s", entry)
-                continue
-            if not _path_is_within_root(dst_resolved, wt_path_resolved):
-                logger.warning("Skipping .worktreeinclude entry that escapes worktree: %s", entry)
-                continue
-            if src.is_file():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(str(src), str(dst))
-            elif src.is_dir() and not dst.exists():
-                # Symlink directories (no disk). Windows needs Developer Mode for symlinks: copy there.
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    os.symlink(str(src_resolved), str(dst))
-                except (OSError, NotImplementedError) as _sym_err:
-                    if sys.platform != "win32":
-                        raise
-                    logger.info(".worktreeinclude: symlink failed (%s) — falling back to copytree on Windows.",
-                                _sym_err)
-                    try:
-                        shutil.copytree(str(src_resolved), str(dst), symlinks=True, dirs_exist_ok=False)
-                    except Exception as _copy_err:
-                        logger.warning(".worktreeinclude: copy fallback also failed for %s -> %s: %s",
-                                       src, dst, _copy_err)
+        plan = plan_worktree_includes(repo_root, wt_path)
     except Exception as e:
-        logger.debug("Error copying .worktreeinclude entries: %s", e)
+        logger.debug("Error planning .worktreeinclude entries: %s", e)
+        return []
+    for item in plan:
+        if item["action"] not in ("copy", "link"):
+            if item["reason"] in ("outside-repo", "escapes-worktree"):
+                logger.warning("Skipping .worktreeinclude entry (%s): %s", item["reason"], item["path"])
+            continue
+        src, dst = Path(repo_root) / item["path"], Path(wt_path) / item["path"]
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if item["action"] == "copy":
+                shutil.copy2(str(src), str(dst))
+                continue
+            # Symlink directories (no disk). Windows needs Developer Mode for symlinks: copy there.
+            try:
+                os.symlink(str(src.resolve()), str(dst))
+            except (OSError, NotImplementedError) as _sym_err:
+                if sys.platform != "win32":
+                    raise
+                logger.info(".worktreeinclude: symlink failed (%s) — falling back to copytree on Windows.", _sym_err)
+                shutil.copytree(str(src.resolve()), str(dst), symlinks=True, dirs_exist_ok=False)
+        except Exception as e:
+            item["action"], item["reason"] = "skip", "failed"
+            logger.warning(".worktreeinclude: could not place %s: %s", item["path"], e)
+    return plan
+
+
+def _report_worktree_includes(plan: list) -> None:
+    """Print what ``.worktreeinclude`` placed, which secret-bearing files to review, and what is missing."""
+    placed = [i for i in plan if i["action"] in ("copy", "link")]
+    if placed:
+        print("  Inputs: " + ", ".join(i["path"] + ("/ (linked)" if i["action"] == "link" else "") for i in placed))
+    sensitive = [i["path"] for i in placed if i["sensitive"]]
+    if sensitive:
+        _cprint("\033[33m  Review: copied files that may hold credentials: " + ", ".join(sensitive) + "\033[0m")
+    missing = [i["path"] for i in plan if i["action"] == "missing"]
+    if missing:
+        _cprint("\033[33m⚠ Missing required inputs (listed in .worktreeinclude, absent in the main checkout): "
+                + ", ".join(missing) + "\033[0m")
+        print("  Tests in this worktree may fail until they exist; prefix an entry with ? to mark it optional.")
 
 
 def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str, base_label: str):
@@ -451,7 +518,7 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     if added is None:
         return None
     base_ref, base_label = added
-    _copy_worktree_includes(repo_root, wt_path)
+    include_plan = _copy_worktree_includes(repo_root, wt_path)
     # Bind the branch to this session now: the association has to outlive the tree,
     # which is gone by the time the pruner comes to reap the branch.
     _record_branch_owner(repo_root, branch_name)
@@ -472,6 +539,7 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     _cprint(f"\033[32m✓ Worktree created:\033[0m {wt_path}")
     print(f"  Branch: {branch_name}")
     print(f"  Base:   {base_label}")
+    _report_worktree_includes(include_plan)
     return {"path": str(wt_path), "branch": branch_name, "repo_root": repo_root, "base": base_ref}
 
 

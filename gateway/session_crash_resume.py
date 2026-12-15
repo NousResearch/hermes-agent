@@ -8,10 +8,13 @@ for local (Desktop/TUI/CLI) and messaging sessions and automation wakes alike. I
 NOT a replay of the dead request: ``crash_resume_scope`` makes the turn runner hand the model the
 gateway's existing recovery note (tools may already have run; inspect state before redoing).
 
-Bounded by ``desktop.auto_continue`` (``enabled``, ``freshness_minutes``, ``max_attempts``), the
-knob the Desktop's attach-time auto-continue already reads: one resume per interruption, and a
-turn that dies again on every boot stops after ``max_attempts`` resumes. A user's Stop settles the
-turn and is never resumed; cron keeps its own fire semantics, a Kanban card its dispatcher's.
+Switched per profile by ``gateway.auto_resume_interrupted`` (``auto_resume_interrupted``: the
+owning profile's config.yaml, else the launch profile's, else the default), which also gates the
+legacy ``resume_pending`` synthetic resume. Bounded by ``desktop.auto_continue`` (``enabled``,
+``freshness_minutes``, ``max_attempts``), the knob the Desktop's attach-time auto-continue already
+reads: one resume per interruption, and a turn that dies again on every boot stops after
+``max_attempts`` resumes. A user's Stop settles the turn and is never resumed; cron keeps its own
+fire semantics, a Kanban card its dispatcher's.
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ import logging
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +31,66 @@ _FRESHNESS_MINUTES_DEFAULT = 15
 _MAX_ATTEMPTS_DEFAULT = 2
 
 
+def _configured_auto_resume(home) -> bool | None:
+    """*home*'s own ``gateway.auto_resume_interrupted``; None when its config.yaml does not set it.
+    Raises when that config.yaml is unreadable (fail_closed: never the last-good copy or a default)."""
+    from hermes_cli.config_effective import load_user_config_effective
+    from utils import is_truthy_value
+    loaded = load_user_config_effective(Path(home) / 'config.yaml', fail_closed=True, backup=False)
+    section = loaded.get('gateway') if isinstance(loaded, dict) else None
+    value = section.get('auto_resume_interrupted') if isinstance(section, dict) else None
+    return None if value is None else is_truthy_value(value, default=True)
+
+
+def auto_resume_interrupted(profile_dir=None) -> bool:
+    """Whether boot may resume a restart-interrupted turn of the profile at *profile_dir* (None: the
+    launch profile) unattended: that profile's ``gateway.auto_resume_interrupted``, else the launch
+    profile's, else the shipped default. An unreadable config.yaml on that chain reads as off."""
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
+    launch = get_routing_process_hermes_home()
+    chain = [launch] if profile_dir is None or hermes_home_key(profile_dir) == hermes_home_key(launch) else [
+        Path(profile_dir), launch]
+    for home in chain:
+        try:
+            value = _configured_auto_resume(home)
+        except Exception:  # health: allow BLE001 -- one profile's bad config must not abort boot recovery
+            logger.warning('Unreadable config.yaml in %s: interrupted turns are not auto-resumed', home,
+                           exc_info=True)
+            return False
+        if value is not None:
+            return value
+    return bool(DEFAULT_CONFIG['gateway']['auto_resume_interrupted'])
+
+
+def session_profile_home(runner, source):
+    """The home whose config governs *source*'s session: its pinned identity's runtime home, else its named
+    (or routed) profile's directory; None for the launch profile. Served-ness is not checked here: delivery
+    refuses an unserved profile on its own, and a missing directory has no config, so it falls to launch."""
+    from gateway.session_identity import identity_of
+    from hermes_cli.profiles import get_profile_dir
+    identity = identity_of(source)
+    if identity is not None:
+        return identity.runtime_home
+    name = (getattr(source, 'profile', None) or '').strip() or runner._profile_name_for_source(source)
+    return get_profile_dir(name) if name else None
+
+
+def auto_resume_interrupted_for_source(runner, source) -> bool:
+    """``auto_resume_interrupted`` for the profile owning *source*'s session; an owner that cannot be
+    resolved reads as off (fail safe: the session waits for its person, as with the toggle off)."""
+    try:
+        home = session_profile_home(runner, source)
+    except Exception:  # health: allow BLE001 -- a bad route must not abort the boot resume pass
+        logger.warning('Skipping auto-resume of %s/%s: owning profile unresolved',
+                       getattr(source, 'platform', '?'), getattr(source, 'chat_id', '?'), exc_info=True)
+        return False
+    return auto_resume_interrupted(home)
+
+
 def auto_continue_settings(profile_dir) -> tuple[bool, float, int]:
-    """``(enabled, freshness window in seconds, max attempts)`` from the profile's ``desktop.auto_continue``."""
+    """``(enabled, freshness window in seconds, max attempts)`` from the profile's ``desktop.auto_continue``;
+    ``enabled`` also needs that profile's ``gateway.auto_resume_interrupted`` (``auto_resume_interrupted``)."""
     from hermes_cli.config_effective import load_user_config_effective
     from utils import is_truthy_value
     try:
@@ -49,7 +111,8 @@ def auto_continue_settings(profile_dir) -> tuple[bool, float, int]:
         attempts = max(0, int(cfg.get('max_attempts', _MAX_ATTEMPTS_DEFAULT)))
     except (TypeError, ValueError):
         attempts = _MAX_ATTEMPTS_DEFAULT
-    return is_truthy_value(cfg.get('enabled'), default=True), max(0.0, minutes) * 60.0, attempts
+    enabled = is_truthy_value(cfg.get('enabled'), default=True) and auto_resume_interrupted(profile_dir)
+    return enabled, max(0.0, minutes) * 60.0, attempts
 
 
 def resume_recovered_lost_turns(store, epoch) -> list[str]:

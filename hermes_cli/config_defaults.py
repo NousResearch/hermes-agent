@@ -2136,6 +2136,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # auto-resume is SKIPPED for that boot (inbound messages still served). Gap-based chaining
         # also catches SLOW ~150s crash cycles. max_restarts=0 disables.
         "restart_loop_guard": {"max_restarts": 3, "window_seconds": 60, "max_gap_seconds": 300},
+        "auto_resume_interrupted": True,  # Boot auto-resume, per profile: own > launch profile > this; bad yaml = off
         # Respawn-storm circuit breaker (complements restart_loop_guard): counts (re)starts in a
         # sliding window and sleeps an exponential backoff before booting so a crash-looping
         # supervisor can't hammer the process. max_starts <= 0 disables. Env escape hatches:
@@ -2601,9 +2602,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Boot resume of a turn a crash/reboot/forced stop cut short, every surface but cron/Kanban,
         # as a recovery turn; never a Stop, a close or a saved reply. Off: the turn waits for /discard.
         "auto_continue": {
-            "enabled": True,
-            # How recent the interruption must be to auto-continue (minutes).
-            "freshness_minutes": 15,
+            "enabled": True,  # Needs gateway.auto_resume_interrupted on too (the per-profile switch).
+            "freshness_minutes": 15,  # How recent the interruption must be to auto-continue (minutes).
             "max_attempts": 2,  # Crash-loop breaker: max extra executions of one interrupted turn.
         },
     },

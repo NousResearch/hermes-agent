@@ -1052,6 +1052,15 @@ desktop:
     max_attempts: 2        # extra executions of one interrupted turn, at most
 ```
 
+The on/off switch is per profile, with a global default:
+
+```yaml
+gateway:
+  auto_resume_interrupted: true   # false = this profile's interrupted turns wait for a person
+```
+
+Each profile's own `config.yaml` (`profiles/<name>/config.yaml`) decides for that profile's sessions. A profile that does not set the key follows the profile the gateway was launched with (on a multiplexing host, the default profile), and that one falls back to the shipped default, `true`. Turning it off stops every boot-time resume of that profile's turns, including the older `resume_pending` resume of a messaging chat; `desktop.auto_continue` keeps bounding the resume as described above. It does not change what happens when you send the next message yourself.
+
 An unreadable `config.yaml` turns resuming off for that profile until it is fixed. A turn older than the window, past its attempts, or with resuming disabled stays as before. A person's chat shows the lost turn and waits for `/discard` or `/reset`, and an unattended automation turn settles as interrupted. The gateway log names each resumed turn (`Turn <id> lost when the gateway stopped is queued to resume`).
 
 Only turns that were actually in flight are resumed, each within its `max_attempts`. A chat whose turn had already finished is never answered again just because it was active shortly before a crash. If the gateway was killed after the agent finished a reply but before it was sent, the stored reply is delivered (with a "Recovered reply" notice) instead of being regenerated.

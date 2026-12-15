@@ -668,6 +668,9 @@ class GatewayStartupMixin:
             if self._is_session_running(entry.session_key):
                 continue
             source = self._restored_source(entry)
+            from gateway.session_crash_resume import auto_resume_interrupted_for_source
+            if not auto_resume_interrupted_for_source(self, source):  # per profile; unreadable config = off
+                continue
             adapter = self._delivery_adapter_for(source)
             if adapter is None:
                 logger.debug(

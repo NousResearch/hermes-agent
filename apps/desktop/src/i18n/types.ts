@@ -3986,6 +3986,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         ram: string
         unifiedNote: string
         toggle: string
+        processesLoading: string
+        processesEmpty: string
+        processesError: string
+        openTaskManager: string
+        openActivityMonitor: string
+        openSystemMonitor: string
       }
       contextUsagePanel: {
         categories: {

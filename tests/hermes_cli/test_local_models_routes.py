@@ -166,6 +166,19 @@ def test_hardware_plain_facts(client):
     assert "gpu_name" in data and "gpu_util_percent" in data and "vram_used_bytes" in data
 
 
+def test_processes_answers_per_meter(client):
+    data = client.get("/api/local-models/processes", params={"metric": "ram"}).json()
+    assert data["metric"] == "ram" and data["unit"] == "bytes"
+    assert 0 < len(data["processes"]) <= 5
+    values = [row["value"] for row in data["processes"]]
+    assert values == sorted(values, reverse=True)
+    assert all(row["name"] and row["count"] >= 1 for row in data["processes"])
+
+
+def test_processes_rejects_an_unknown_meter(client):
+    assert client.get("/api/local-models/processes", params={"metric": "cpu"}).status_code == 422
+
+
 # ── catalog ──────────────────────────────────────────────────
 
 

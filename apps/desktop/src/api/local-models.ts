@@ -1,4 +1,11 @@
-import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
+import type {
+  LocalCatalogModel,
+  LocalHardware,
+  LocalModelsStatus,
+  LocalProcessMetric,
+  LocalRuntimeJob,
+  LocalTopProcesses
+} from '@/types/hermes'
 
 import { hermesApi, profileScoped } from './client'
 
@@ -21,6 +28,14 @@ export function getLocalHardware(scope?: LocalModelsScope): Promise<LocalHardwar
   return hermesApi<LocalHardware>({
     ...(scope ?? profileScoped()),
     path: '/api/local-models/hardware'
+  })
+}
+
+/** The top processes behind one System Resources meter, on the backend's host. */
+export function getLocalTopProcesses(metric: LocalProcessMetric, scope?: LocalModelsScope): Promise<LocalTopProcesses> {
+  return hermesApi<LocalTopProcesses>({
+    ...(scope ?? profileScoped()),
+    path: `/api/local-models/processes?metric=${encodeURIComponent(metric)}`
   })
 }
 

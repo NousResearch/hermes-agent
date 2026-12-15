@@ -34,7 +34,7 @@ from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import _config_profile_scope
 from hermes_cli.local_runtime import (
     binaries, bootstrap, catalog, context_policy, estimator, growth, hardware, hf_browse,
-    load_progress, presets, supervisor,
+    load_progress, presets, supervisor, top_processes,
 )
 from agent.memory_provider import spawn_context_thread
 from pm.downloader import Download, DownloadPaused, Source
@@ -606,6 +606,13 @@ def local_models_hardware():
     }
     out.update(_quiet(_nvidia_smi_facts, {}))
     return out
+
+
+@router.get("/api/local-models/processes")
+def local_models_processes(metric: top_processes.Metric):
+    """The processes behind one System Resources meter, read only while that meter is expanded.
+    Sync def: PDH sampling, psutil walks and nvidia-smi block — threadpool."""
+    return top_processes.top_processes(metric)
 
 
 # ── catalog: priced for THIS machine before download ─────────

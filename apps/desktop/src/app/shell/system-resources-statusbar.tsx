@@ -1,13 +1,14 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
+import { SystemMonitorButton, SystemResourcesProcessList } from '@/app/shell/system-resources-processes'
 import { getLocalHardware } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { Activity } from '@/lib/icons'
+import { Activity, ChevronRight } from '@/lib/icons'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
-import type { LocalHardware } from '@/types/hermes'
+import type { LocalHardware, LocalProcessMetric } from '@/types/hermes'
 
 // Live host-resource readout for the bottom bar: GPU utilization + VRAM +
 // RAM, fed by /api/local-models/hardware. Hidden by default (an item most
@@ -24,26 +25,52 @@ function gbLong(bytes: number | null | undefined): string {
   return bytes ? `${(bytes / (1 << 30)).toFixed(1)} GB` : '—'
 }
 
-function MeterRow({ label, percent, value }: { label: string; percent: number | null; value: string }) {
+interface MeterRowProps {
+  label: string
+  percent: number | null
+  value: string
+  expanded: boolean
+  onToggle: () => void
+  /** The processes behind this meter; rendered (and fetched) only while expanded. */
+  children: ReactNode
+}
+
+// Each meter is a disclosure: clicking it lists the processes driving that
+// number. One open at a time (the parent owns which), so the panel stays short.
+function MeterRow({ children, expanded, label, onToggle, percent, value }: MeterRowProps) {
   return (
-    <div className="grid gap-1">
-      <div className="flex items-baseline justify-between gap-2">
-        {/* Label yields, value never does: if anything ever narrows the row
-            again, a truncated label beats a clipped number — "15.2 GB" losing
-            its tail reads as a wrong number, not a cut one. */}
-        <span className="truncate text-muted-foreground">{label}</span>
+    <div className="grid gap-1.5">
+      <button
+        aria-expanded={expanded}
+        className="-mx-1 grid gap-1 rounded-sm px-1 py-0.5 text-left transition-colors hover:bg-(--chrome-action-hover)"
+        onClick={onToggle}
+        type="button"
+      >
+        <span className="flex items-baseline justify-between gap-2">
+          {/* Label yields, value never does: if anything ever narrows the row
+              again, a truncated label beats a clipped number — "15.2 GB" losing
+              its tail reads as a wrong number, not a cut one. */}
+          <span className="flex min-w-0 items-center gap-1 text-muted-foreground">
+            <ChevronRight
+              className={`size-3 shrink-0 transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`}
+            />
+            <span className="truncate">{label}</span>
+          </span>
 
-        <span className="shrink-0 whitespace-nowrap tabular-nums text-foreground">{value}</span>
-      </div>
+          <span className="shrink-0 whitespace-nowrap tabular-nums text-foreground">{value}</span>
+        </span>
 
-      {percent !== null && (
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
-          <div
-            className="h-full rounded-full bg-primary transition-[width] duration-500"
-            style={{ width: `${Math.max(1, Math.min(100, percent))}%` }}
-          />
-        </div>
-      )}
+        {percent !== null && (
+          <span className="block h-1.5 w-full overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
+            <span
+              className="block h-full rounded-full bg-primary transition-[width] duration-500"
+              style={{ width: `${Math.max(1, Math.min(100, percent))}%` }}
+            />
+          </span>
+        )}
+      </button>
+
+      {expanded && <div className="pl-4">{children}</div>}
     </div>
   )
 }
@@ -57,6 +84,12 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
   const enabled = $localModelsEnabled.get()
   const shown = enabled && !hiddenIds.includes('system-resources')
   const [hardware, setHardware] = useState<LocalHardware | null>(null)
+  const [expanded, setExpanded] = useState<LocalProcessMetric | null>(null)
+  const meter = (metric: LocalProcessMetric) => ({
+    children: <SystemResourcesProcessList metric={metric} />,
+    expanded: expanded === metric,
+    onToggle: () => setExpanded(current => (current === metric ? null : metric))
+  })
 
   useEffect(() => {
     if (!shown) {
@@ -167,6 +200,7 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
 
         {hasGpu && (
           <MeterRow
+            {...meter('gpu_util')}
             label={copy.gpuUtilization}
             percent={hardware?.gpu_util_percent ?? null}
             value={`${hardware?.gpu_util_percent ?? 0}%`}
@@ -175,6 +209,7 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
 
         {hasGpu && (
           <MeterRow
+            {...meter('vram')}
             label={copy.gpuMemory}
             percent={vramPercent}
             value={`${gbLong(hardware?.vram_used_bytes)} / ${gbLong(hardware?.vram_total_bytes)}`}
@@ -182,12 +217,15 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
         )}
 
         <MeterRow
+          {...meter('ram')}
           label={copy.ram}
           percent={ramPercent}
           value={`${gbLong(ramUsed)} / ${gbLong(hardware?.ram_total_bytes)}`}
         />
 
         {hardware?.uma && <p className="text-[0.6875rem] text-muted-foreground">{copy.unifiedNote}</p>}
+
+        <SystemMonitorButton />
       </div>
     ),
     toggleLabel: enabled ? copy.toggle : undefined,

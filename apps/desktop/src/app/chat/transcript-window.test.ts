@@ -288,6 +288,23 @@ describe('advanceTranscriptWindow', () => {
     expect(r3.window.messages.some(m => m.id.startsWith('rest-'))).toBe(true)
   })
 
+  it('keeps page 1 on baseBudget so old heavy messages roll off as new light messages arrive (HADESK-883)', () => {
+    const veryHeavyChars = RENDER_WEIGHT_CHARS * 250
+    const messages = transcript(40, veryHeavyChars)
+    const p1 = advanceTranscriptWindow(null, messages, 1)
+
+    expect(p1.window.windowed).toBe(true)
+    expect(p1.budget).toBe(TRANSCRIPT_WINDOW_BUDGET)
+
+    // One light message appended pushes the 30-message heavy tail past baseBudget + slack,
+    // letting the oldest heavy message leave the window instead of lingering for 300 messages.
+    const withLight = [...messages, message('light-1', 100)]
+    const next = advanceTranscriptWindow(p1, withLight, 1)
+
+    expect(next.window.messages.length).toBe(TRANSCRIPT_WINDOW_MIN_MESSAGES)
+    expect(next.window.messages[0].id).not.toBe(p1.window.messages[0].id)
+  })
+
   it('stays pass-through (uncut) while the transcript fits the budget', () => {
     const messages = transcript(50, 100)
     const state = advanceTranscriptWindow(null, messages)
@@ -329,6 +346,30 @@ describe('advanceTranscriptWindow', () => {
 })
 
 describe('advanceSessionTranscriptWindow', () => {
+  it('keeps an expanded heavy store head through a streaming flush without pinning the array (HADESK-883)', () => {
+    const memos = new Map<string, SessionWindowMemo>()
+    const chars = RENDER_WEIGHT_CHARS * 250
+    const messages = transcript(34, chars)
+
+    advanceSessionTranscriptWindow(memos, 'live', messages, 1)
+    const expanded = advanceSessionTranscriptWindow(memos, 'live', messages, 2)
+    expect(expanded.window.messages).toBe(messages)
+    expect(memos.has('live')).toBe(false)
+
+    const streamed = [...messages.slice(0, -1), message('m-33', chars + 1)]
+    const next = advanceSessionTranscriptWindow(memos, 'live', streamed, 2)
+    expect(next.window.messages).toHaveLength(34)
+    expect(next.window.windowed).toBe(false)
+    expect(memos.has('live')).toBe(false)
+
+    // Appending a small new message at the same page count also preserves the revealed head.
+    const appended = [...streamed, message('m-34', 100)]
+    const afterAppend = advanceSessionTranscriptWindow(memos, 'live', appended, 2)
+    expect(afterAppend.window.messages).toHaveLength(35)
+    expect(afterAppend.window.windowed).toBe(false)
+    expect(memos.has('live')).toBe(false)
+  })
+
   it('keeps the store head on screen on the flush after the cut reaches it', () => {
     const memos = new Map<string, SessionWindowMemo>()
     const messages = transcript(400, RENDER_WEIGHT_CHARS * 50)

@@ -178,10 +178,11 @@ function expandWindowBefore(messages: readonly ChatMessage[], prevStart: number)
 interface PrevWindowHead {
   firstId: string
   pages: number
+  passThroughBudget?: number
 }
 
 function holdStickyWindow(
-  prev: TranscriptWindowState,
+  prev: Pick<TranscriptWindowState, 'anchorId'>,
   messages: readonly ChatMessage[],
   pages: number,
   stickyBudget: number
@@ -231,6 +232,24 @@ function ensureBackwardStep(
   return prevStart > 0 && nextStart >= prevStart ? expandWindowBefore(messages, prevStart) : window
 }
 
+// A pass-through expansion releases the source array, not the reader's budget.
+function resolveStickySource(
+  prev: null | TranscriptWindowState,
+  prevHead: null | PrevWindowHead | undefined,
+  messages: readonly ChatMessage[],
+  pageCount: number
+): null | Pick<TranscriptWindowState, 'anchorId' | 'budget' | 'pages'> {
+  if (prev) {
+    return prev
+  }
+
+  if (pageCount > 1 && prevHead?.passThroughBudget && prevHead.firstId === messages[0]?.id) {
+    return { anchorId: null, budget: prevHead.passThroughBudget, pages: prevHead.pages }
+  }
+
+  return null
+}
+
 export function advanceTranscriptWindow(
   prev: null | TranscriptWindowState,
   messages: readonly ChatMessage[],
@@ -239,11 +258,12 @@ export function advanceTranscriptWindow(
 ): TranscriptWindowState {
   const pageCount = Math.max(1, Math.floor(pages))
   const baseBudget = TRANSCRIPT_WINDOW_BUDGET * pageCount
-  const samePage = Boolean(prev && prev.pages === pages)
-  const stickyBudget = samePage && prev ? Math.max(baseBudget, prev.budget ?? baseBudget) : baseBudget
+  const sticky = resolveStickySource(prev, prevHead, messages, pageCount)
+  const samePage = sticky?.pages === pages
+  const stickyBudget = samePage ? Math.max(baseBudget, sticky.budget ?? baseBudget) : baseBudget
 
-  if (samePage && prev && messages.length > 0) {
-    const held = holdStickyWindow(prev, messages, pages, stickyBudget)
+  if (samePage && messages.length > 0) {
+    const held = holdStickyWindow(sticky, messages, pages, stickyBudget)
 
     if (held) {
       return held
@@ -253,13 +273,18 @@ export function advanceTranscriptWindow(
   // Same-page streaming overflow on an expanded heavy transcript (`pages > 1`):
   // trim ~one slack unit off the top against `stickyBudget` instead of snapping
   // every expanded page back to the 30-message floor. Keep `pages === 1` on
-  // `baseBudget` so a temporary heavy turn ages out cleanly.
+  // `baseBudget` so heavy turns roll off naturally as the 30-message floor moves.
   const sameExpandedPage = samePage && pageCount > 1
   const walked = selectTranscriptWindowWithBudget(messages, sameExpandedPage ? stickyBudget : baseBudget)
   const head = prev?.window.messages.length ? { firstId: prev.window.messages[0].id, pages: prev.pages } : prevHead
   const window = ensureBackwardStep(walked, messages, pages, head)
   const cutStart = window.windowed ? messages.length - window.messages.length : 0
-  const budget = sameExpandedPage ? stickyBudget : Math.max(baseBudget, windowWeight(messages, cutStart))
+  const budget =
+    pageCount <= 1
+      ? baseBudget
+      : sameExpandedPage
+        ? stickyBudget
+        : Math.max(baseBudget, windowWeight(messages, cutStart))
 
   return { anchorId: window.windowed ? window.messages[0].id : null, budget, pages, window }
 }
@@ -339,7 +364,11 @@ export function advanceSessionTranscriptWindow(
   const state = advanceTranscriptWindow(memo?.state ?? null, messages, pages, continuity.get(sessionKey) ?? null)
 
   if (state.window.messages.length > 0) {
-    continuity.set(sessionKey, { firstId: state.window.messages[0].id, pages })
+    continuity.set(sessionKey, {
+      firstId: state.window.messages[0].id,
+      pages,
+      passThroughBudget: !state.window.windowed && pages > 1 ? state.budget : undefined
+    })
 
     if (continuity.size > MAX_SESSION_WINDOWS) {
       const oldestHead = continuity.keys().next().value as string

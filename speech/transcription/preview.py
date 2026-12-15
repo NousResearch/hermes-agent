@@ -12,7 +12,8 @@ a run that finishes after cancel is dropped, and past ``PREVIEW_MAX_AUDIO_S`` th
 refreshing and keeps no more audio (each run re-reads the whole utterance, so a long take would grow
 quadratically). The provider is the one checked when the preview opened: before each run the gate
 is re-read, and a profile now routing to another provider (a paid API in place of local Whisper)
-ends the preview instead of re-billing the audio.
+ends the preview instead of re-billing the audio. A run transcribes with the provider and config
+its gate check admitted, never a second read a switch could land in between.
 Nothing is sent before the take holds speech (Whisper reads silence as "You" / "Thank you"), and a
 cut-off clip's trailing non-word tokens ("// //", "...") are dropped from the shown text.
 
@@ -200,12 +201,18 @@ def open_preview_session(on_partial: Optional[PartialCallback] = None,
     if not preview_available(cfg, purpose):
         return None
     provider = tt._get_provider(cfg)
+    checked = [cfg]
 
     def still_allowed() -> bool:
         # Re-read per run: the profile may have moved to a provider this preview never admitted.
-        now = tt._load_stt_config() if stt_config is None else stt_config
-        return tt._get_provider(now) == provider and preview_available(now, purpose)
+        checked[0] = tt._load_stt_config() if stt_config is None else stt_config
+        return tt._get_provider(checked[0]) == provider and preview_available(checked[0], purpose)
 
-    session = RetranscribeSession(provider, on_partial, still_allowed=still_allowed)
+    def transcribe(path: str) -> dict[str, Any]:
+        # The session runs this right after a passing still_allowed() on the same worker: transcribe
+        # with what that check admitted, not a fresh read a provider switch could land in between.
+        return tt.transcribe_audio(path, source="live_preview", route=(provider, checked[0]))
+
+    session = RetranscribeSession(provider, on_partial, transcribe=transcribe, still_allowed=still_allowed)
     session.start()
     return session

@@ -205,6 +205,46 @@ def test_open_preview_rechecks_the_gate_per_run(monkeypatch):
         session.cancel()
 
 
+def test_a_run_transcribes_with_the_provider_its_gate_check_admitted(monkeypatch):
+    cfg = {"enabled": True, "provider": "local"}
+    state = {"armed": False, "signed_in": False}  # autodetect reads login state as well as config
+    gate = tp.preview_available
+
+    def gate_then_switch(*args, **kwargs):
+        admitted = gate(*args, **kwargs)
+        if state["armed"]:
+            # Right after a run's gate check, the profile moves to a paid API and a sign-in lands.
+            cfg["provider"] = "groq"
+            state["signed_in"] = True
+        return admitted
+
+    monkeypatch.setattr(tt, "_load_stt_config", lambda: dict(cfg))
+    monkeypatch.setattr(tt, "_get_provider", lambda c: "openai" if state["signed_in"] else c["provider"])
+    monkeypatch.setattr(tp, "streaming_available", lambda c, purpose="dictation": False)
+    monkeypatch.setattr(tp, "_streaming_stt_mode", lambda voice: "auto")
+    monkeypatch.setattr(tp, "preview_available", gate_then_switch)
+    sent: list[tuple[str, str, str]] = []
+    ran = threading.Event()
+
+    def dispatch(path, provider, stt_config, model=None, source=None):
+        sent.append((provider, stt_config["provider"], stt_config.get("prompt")))
+        ran.set()
+        return {"success": True, "transcript": "hello"}
+
+    monkeypatch.setattr(tt, "_dispatch_stt_provider", dispatch)
+    session = tp.open_preview_session(None)
+    assert session is not None
+    cfg["prompt"] = "edited after open"  # a same-provider edit the run's own gate read picks up
+    state["armed"] = True
+    try:
+        _push_seconds(session, 1)
+        assert ran.wait(5)
+    finally:
+        session.cancel()
+
+    assert sent == [("local", "local", "edited after open")]
+
+
 @pytest.mark.parametrize(
     ("provider", "voice_mode", "stt_streaming", "purpose", "expected"),
     [

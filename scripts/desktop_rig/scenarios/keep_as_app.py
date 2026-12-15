@@ -39,13 +39,17 @@ document.getElementById('add').addEventListener('keydown', e => {{
   if (e.key !== 'Enter' || !e.target.value.trim()) return
   localStorage.setItem('books', JSON.stringify([...books(), e.target.value.trim()])); e.target.value = ''; draw() }})
 document.addEventListener('securitypolicyviolation', () => {{ localStorage.setItem('network', 'blocked'); net.textContent = 'internet: blocked by the app policy' }})
-fetch('https://example.com/').then(() => {{ localStorage.setItem('network', 'reached'); net.textContent = 'internet: reached' }}, () => {{}})
+fetch('http://127.0.0.1:9/').then(() => {{ localStorage.setItem('network', 'reached'); net.textContent = 'internet: reached' }}, () => {{}})
 draw()
 </script></body></html>"""
 
 RETRY = '[data-slot="kept-apps-error"] button'
 V1 = TRACKER.format(bg="#ffffff", head="#3d4a63", tagline="Books I am reading")
-V2 = TRACKER.format(bg="#f3f7ff", head="#2f6fd6", tagline="Books I am reading, now in blue")
+# The update arrives with a commented-out <head> ahead of the real one: the offline policy and the
+# storage stand-in must still be in force before its scripts run (they record under network_v2).
+V2 = "<!doctype html><!-- <head> -->" + TRACKER.format(
+    bg="#f3f7ff", head="#2f6fd6", tagline="Books I am reading, now in blue"
+).removeprefix("<!doctype html>").replace("setItem('network'", "setItem('network_v2'")
 
 
 def reply(page: str) -> str:
@@ -222,3 +226,5 @@ def _drive(leg) -> None:
     meta = json.loads(app_files(leg)[-1].read_text(encoding="utf-8-sig"))
     leg.record("revision", meta["revision"])
     leg.record("books_after_update", json.loads(saved(leg).get("books", "[]")))
+    leg.hold(2.0)
+    leg.record("network_after_update", saved(leg).get("network_v2", "none"))

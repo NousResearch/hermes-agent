@@ -19,7 +19,7 @@ describe('KeepAppDialog', () => {
   it('keeps the app only on submit; Space types into the name and toggles choices', async () => {
     const onClose = vi.fn()
 
-    render(
+    const { baseElement } = render(
       <I18nProvider configClient={null} initialLocale="en">
         <KeepAppDialog existing={null} html="<p>x</p>" onClose={onClose} open source="s" title="Reading" />
       </I18nProvider>
@@ -36,7 +36,7 @@ describe('KeepAppDialog', () => {
     fireEvent.keyDown(screen.getByRole('checkbox'), { code: 'Space', key: ' ' })
     expect(keepApp).not.toHaveBeenCalled()
 
-    fireEvent.click(document.querySelector('[data-slot="keep-app-submit"]')!)
+    fireEvent.click(baseElement.querySelector('[data-slot="keep-app-submit"]')!)
     await waitFor(() => expect(keepApp).toHaveBeenCalledTimes(1))
     expect(keepApp.mock.calls[0]![0]).toMatchObject({ network: false, title: 'Reading tracker' })
     await waitFor(() => expect(onClose).toHaveBeenCalled())

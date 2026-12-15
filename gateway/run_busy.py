@@ -20,6 +20,7 @@ from agent.i18n import t
 from agent.session_activity import format_iteration_progress
 from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
+from gateway.delivery_ledger import relay_turn_route
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
@@ -396,6 +397,17 @@ class GatewayBusySessionMixin:
             event._reply_private = private
         return scoped_turn_actor(event, self._session_state(session_key).turn)
 
+    async def _advance_relay_marker(
+            self, key: str, token: str, source: SessionSource, follow_up: MessageEvent) -> bool:
+        try:
+            routing = relay_turn_route(getattr(follow_up, "source", None))
+            if routing is None and getattr(source, "delivered_via_upstream_relay", False) is not True:
+                return True
+            return await self.async_session_store.advance_relay_turn(key, token, routing)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        except Exception:
+            logger.warning("Could not move the relay recovery marker to the queued turn", exc_info=True)
+            return False
+
     async def _rotate_durable_active_turn(
             self, session_key: Optional[str], private: bool, source: SessionSource,
             follow_up: MessageEvent, pending: Optional[str]) -> bool:
@@ -403,7 +415,8 @@ class GatewayBusySessionMixin:
         on its resolved event *follow_up*, ``_follow_up_turn_event``), not the opener: a private
         follow-up drops it. A normal one never sets it: after a private turn the transcript's
         unanswered tail is that turn's input until the follow-up's own is stored, and a resume
-        would answer it in the channel. The token stays on the opener, whose cleanup clears it.
+        would answer it in the channel. An existing relay marker moves to the follow-up's
+        sender and start time. The token stays on the opener, whose cleanup clears it.
         From here on the shutdown resume mark takes the same verdict (``_restart_resume_skipped``):
         the follow-up carries it, and the opener and the turn running now (a drained follow-up: the
         event shutdown reads) carry it for the gap until the follow-up runs, set before any await.
@@ -411,12 +424,18 @@ class GatewayBusySessionMixin:
 
         False when the follow-up must not run in-band now: it is private and the opener's marker
         may still stand (``_private_turn_may_start``), or a shutdown already under way may have
-        marked the session for resume while the public opener ran. It goes back to the queue head,
-        like one the recursion cap refuses; a fresh turn passes the same check again."""
+        marked the session for resume while the public opener ran, or the relay route write failed.
+        It goes back to the queue head like one the recursion cap refuses; a fresh turn
+        passes the same check again."""
         state = self._peek_session_state(session_key) if session_key else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         opener = state.turn.event if state is not None else None
         running = state.turn.running_event() if state is not None else None  # what shutdown reads: a drained follow-up's event
         running_skipped = running is not None and self._turn_resume_skipped(running)
+        token = getattr(opener, "_gateway_active_turn_token", None)
+        if session_key and token and not private and not running_skipped:
+            if not await self._advance_relay_marker(session_key, token, source, follow_up):
+                self._requeue_at_depth_cap(session_key, source, follow_up, pending)
+                return False
         held = [(event, getattr(event, "_no_restart_resume", False)) for event in (opener, running) if event is not None]
         if not (opener is not None and private and self._draining and not running_skipped):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             for event in (opener, running, follow_up):

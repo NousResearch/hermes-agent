@@ -54,8 +54,8 @@ class RoutedConnector(StubConnector):
         return await super().send_outbound(action, platform=platform)
 
 
-def relay(connector_type=RoutedConnector):
-    descriptor = make_desc(platform="slack")
+def relay(connector_type=RoutedConnector, *, platform="slack"):
+    descriptor = make_desc(platform=platform)
     connector = connector_type(descriptor)
     adapter = RelayAdapter(
         PlatformConfig(), descriptor, cast(RelayTransport, connector)
@@ -127,24 +127,36 @@ async def test_failed_send_snapshot_survives_cold_cache_and_session_origin(origi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy_marker", [False, True])
-async def test_crash_before_ledgering_uses_only_the_active_turn_route(tmp_path, legacy_marker):
-    """Two people share a thread. The second turn's reply survives only in the transcript."""
-    adapter, _ = relay()
+@pytest.mark.parametrize("scenario", ["shared", "discord", "discord-opener", "queued", "legacy"])
+async def test_crash_before_ledgering_uses_only_the_active_turn_route(tmp_path, scenario):
+    """A crash leaves only the transcript and the active turn's marker."""
+    platform = Platform.DISCORD if scenario.startswith("discord") else Platform.SLACK
+    adapter, _ = relay(platform=platform.value)
     original = replay_runner(adapter)
     original.session_store = store = SessionStore(tmp_path / "sessions", GatewayConfig())
     source = SessionSource(
-        platform=Platform.SLACK, chat_id="C1", chat_type="channel", thread_id="171.001",
+        platform=platform, chat_id="C1", chat_type="thread", thread_id="171",
         delivered_via_upstream_relay=True, **ROUTING,
     )
     try:
-        first = store.get_or_create_session(replace(source, user_id="first-user"))
+        if scenario == "discord-opener":
+            source = replace(source, chat_type="group", thread_id=None, prospective_thread_id="171")
+        opener = source if scenario == "discord-opener" else replace(source, user_id="first-user")
+        if scenario == "discord":
+            opener = replace(opener, chat_type="group", thread_id=None, prospective_thread_id="171")
+        first = store.get_or_create_session(opener)
         entry = store.get_or_create_session(source)
         assert first.session_id == entry.session_id
-        assert entry.origin.user_id == "first-user"
-        event = MessageEvent(text="question", message_type=MessageType.TEXT, source=source)
-        assert await original._mark_durable_active_turn(event, entry.session_key)
-        if legacy_marker:
+        assert entry.origin.user_id == opener.user_id
+        event = MessageEvent(text="question", message_type=MessageType.TEXT, source=source, message_id="171")
+        if scenario == "queued":
+            opening = MessageEvent(text="first", source=opener)
+            original._session_state(entry.session_key).turn.event = opening
+            assert await original._mark_durable_active_turn(opening, entry.session_key)
+            assert await original._rotate_durable_active_turn(entry.session_key, False, opener, event, event.text)
+        else:
+            assert await original._mark_durable_active_turn(event, entry.session_key)
+        if scenario == "legacy":
             # A marker without routing must not inherit even the preceding turn's route.
             assert store.mark_turn_active(entry.session_key)
         store.append_to_transcript(entry.session_id, {"role": "user", "content": event.text})
@@ -152,12 +164,12 @@ async def test_crash_before_ledgering_uses_only_the_active_turn_route(tmp_path, 
     finally:
         store.close_all_db_handles()
 
-    replacement, connector = relay()
+    replacement, connector = relay(platform=platform.value)
     runner = replay_runner(replacement)
     runner.session_store = SessionStore(tmp_path / "sessions", GatewayConfig())
     try:
         assert await runner._recover_unclean_sessions() == (0, 1)
-        if legacy_marker:
+        if scenario == "legacy":
             assert await runner._redeliver_pending_obligations() == 0
             assert connector.sent == []
             return
@@ -165,11 +177,57 @@ async def test_crash_before_ledgering_uses_only_the_active_turn_route(tmp_path, 
         assert await runner._redeliver_pending_obligations() == 0
         assert len(connector.sent) == 1
         sent = connector.sent[0]
-        assert sent["metadata"]["thread_id"] == source.thread_id
+        if scenario == "discord-opener":
+            # The connector creates the thread on the first reply to the parent message.
+            assert sent["reply_to"] == "171"
+            assert "thread_id" not in sent["metadata"]
+        else:
+            assert sent["metadata"]["thread_id"] == source.thread_id
+            assert sent["reply_to"] is None
         assert {key: sent["metadata"][key] for key in ROUTING} == ROUTING
         assert sent["content"] == dl.RECOVERED_MARKER + "answer"
     finally:
         runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["newer-turn", "write-error"])
+async def test_queued_relay_handoff_cannot_clobber_a_turn_or_run_under_a_stale_route(
+    tmp_path, monkeypatch, failure,
+):
+    from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+    adapter, _ = relay()
+    runner_type, runner, ctx, _ = _chain_runner_and_ctx(None)
+    runner.session_store = store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    runner._intake_adapter_for = runner._delivery_adapter_for = lambda source: adapter
+    source = SessionSource(
+        platform=Platform.SLACK, chat_id="C1", chat_type="thread", thread_id="171",
+        delivered_via_upstream_relay=True, **ROUTING,
+    )
+    opener = MessageEvent(text="first", source=replace(source, user_id="first-user"))
+    queued = MessageEvent(text="next", source=source)
+    try:
+        entry = store.get_or_create_session(opener.source)
+        key = entry.session_key
+        runner._session_key_for_source = lambda source: key
+        ctx.source, ctx.session_key, ctx.session_id = opener.source, key, entry.session_id
+        runner._session_state(key).turn.event = opener
+        assert await runner._mark_durable_active_turn(opener, key)
+        if failure == "newer-turn":
+            newer = MessageEvent(text="new", source=replace(source, user_id="third-user"))
+            assert await runner._mark_durable_active_turn(newer, key)
+        else:
+            monkeypatch.setattr(runner.async_session_store, "advance_relay_turn", AsyncMock(side_effect=OSError()))
+        token = entry.active_turn_token
+        await runner_type._run_agent_queued_followup(
+            runner, ctx, adapter, queued.text, queued, "first", {"interrupted": True, "messages": []}, None)
+        runner._run_agent.assert_not_awaited()
+        assert adapter._pending_messages[key] is queued
+        assert entry.active_turn_token == token
+        assert entry.active_turn_routing["user_id"] == ("third-user" if failure == "newer-turn" else "first-user")
+    finally:
+        store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -253,6 +311,7 @@ def test_ledger_snapshot_excludes_unrelated_metadata():
             **ROUTING,
             "authorization": "synthetic-secret",
             "thread_id": "171.001",
+            "reply_to_message_id": "unrelated",
         }
     )
     _orphan("ob-1")

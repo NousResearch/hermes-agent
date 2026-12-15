@@ -275,6 +275,11 @@ class SessionLifecycleMixin(SessionStoreHost):
         # epoch transcript timestamps and may run in another zone (DST, container vs unit TZ).
         return token if self._persist_turn_marker(session_key, token, datetime.now(UTC), routing=routing) else None
 
+    def advance_relay_turn(self, session_key: str, token: str, routing: Optional[dict[str, str]]) -> bool:
+        """Keep the opener's cleanup token, but never recover its reply under the next sender's route."""
+        return self._persist_turn_marker(
+            session_key, token, datetime.now(UTC), expected_token=token, routing=routing)
+
     def clear_turn_active(self, session_key: str, token: str) -> bool:
         """Compare-and-swap clear an active-turn marker; ``False`` when the entry disappeared or a
         newer turn owns it."""

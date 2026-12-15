@@ -21,7 +21,7 @@ from pathlib import Path
 
 from agent.i18n import t
 from gateway.config import Platform
-from gateway.delivery_ledger import routing_snapshot
+from gateway.delivery_ledger import relay_turn_route
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
@@ -1846,11 +1846,9 @@ class GatewayInboundMixin(
         if self._reply_is_private(event):
             return False
         try:
-            source = getattr(event, "source", None)
-            if source is not None and getattr(source, "delivered_via_upstream_relay", False) is True:
-                # A shared thread's origin can belong to a different author than this turn.
-                token = await self.async_session_store.mark_turn_active(
-                    session_key, routing=routing_snapshot(source.to_dict()))
+            routing = relay_turn_route(getattr(event, "source", None))
+            if routing is not None:
+                token = await self.async_session_store.mark_turn_active(session_key, routing=routing)
             else:
                 token = await self.async_session_store.mark_turn_active(session_key)
         except Exception as exc:

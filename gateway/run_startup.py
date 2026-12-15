@@ -782,8 +782,8 @@ class GatewayStartupMixin:
                     record_crash_left_reply,
                     obligation_id=compute_obligation_id(key, f"crash:{token}", text), session_key=key,
                     platform=str(getattr(origin.platform, "value", origin.platform)), chat_id=origin.chat_id,
-                    thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile,
-                    routing_metadata=routing)
+                    thread_id=routing.get("thread_id") if routing is not None else origin.thread_id,
+                    content=text, since=started, adapter_profile=profile, routing_metadata=routing)
             if await self.async_session_store.clear_turn_active(key, token) and text:
                 ledgered += 1
         return ledgered

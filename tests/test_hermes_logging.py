@@ -990,6 +990,62 @@ def test_bounded_log_queue_drops_the_oldest_record_without_blocking_or_raising()
     assert hermes_logging.dropped_log_record_count() - before == 3
 
 
+def test_bounded_log_queue_never_evicts_the_listener_sentinel():
+    """Capacity must never cost the shutdown sentinel: a full queue still takes it, and the records
+    that follow evict around it. Evicting (or refusing) it would leave ``QueueListener.stop()``
+    joining a worker that never sees its sentinel — a hung shutdown on a full queue."""
+    from logging.handlers import QueueListener
+
+    sentinel = QueueListener._sentinel
+    assert sentinel is hermes_logging._LISTENER_SENTINEL, "the queue must guard the stdlib's sentinel"
+    queue = hermes_logging._BoundedLogQueue(maxsize=2)
+    queue.put_nowait("record-0")
+    queue.put_nowait("record-1")
+    queue.put_nowait(sentinel)
+
+    assert queue.qsize() == 3, "the sentinel was dropped (or displaced a record) at capacity"
+    for i in range(2, 8):
+        queue.put_nowait(f"record-{i}")  # the storm arrives after the sentinel, as at shutdown
+        queued = list(queue.queue)
+        assert sentinel in queued, f"record-{i} evicted the sentinel"
+        assert queued.count(sentinel) == 1
+        assert queue.qsize() == 3
+
+    assert list(queue.queue)[1:] == ["record-6", "record-7"]
+
+
+def test_bounded_log_queue_stop_joins_after_the_sentinel_lands_on_a_full_queue():
+    """The regression the queue exists for: the sentinel is enqueued on a full queue and a storm
+    follows it, as when logs keep arriving while shutdown starts. A real ``QueueListener`` must read
+    it first — an evicted sentinel would leave its ``stop()`` joining a worker that never ends."""
+    from logging.handlers import QueueListener
+
+    class _RecordingHandler(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.records = []
+
+        def emit(self, record):
+            self.records.append(record)
+
+    queue = hermes_logging._BoundedLogQueue(maxsize=2)
+    queue.put_nowait("record-0")
+    queue.put_nowait("record-1")
+    queue.put_nowait(QueueListener._sentinel)
+    for i in range(2, 8):
+        queue.put_nowait(f"record-{i}")  # the storm arrives after the shutdown began
+
+    handler = _RecordingHandler()
+    listener = QueueListener(queue, handler)
+    listener.start()
+    stopper = threading.Thread(target=listener.stop, name="stopper", daemon=True)
+    stopper.start()
+    stopper.join(5.0)
+
+    assert not stopper.is_alive(), "QueueListener.stop() hung on a sentinel the full queue lost"
+    assert handler.records == [], "the listener consumed a record ahead of the shutdown sentinel"
+
+
 class TestSafeStderr:
     """Tests for _safe_stderr() — Unicode tolerance on Windows console."""
 

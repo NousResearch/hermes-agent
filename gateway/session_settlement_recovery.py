@@ -320,9 +320,9 @@ async def _settle_when_space_returns(authority, live, ref, row, response, outcom
         except (OSError, *STORE_FAILURES) as exc:
             if 'settled' in settlement:
                 raise
+            wait = _next_disk_full_wait(wait)
             logger.debug('Settlement of admission %s still deferred by storage (%r); retrying in %.0fs',
                          row['admission_id'], exc, wait)
-            wait = _next_disk_full_wait(wait)
 
 
 def publish_terminal(authority, ref, row, settled, response, captured, *, shown=False):

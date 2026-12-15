@@ -535,6 +535,9 @@ def _build_children(
                 # A spawn always inherits the parent's toolsets; a continued child keeps its own.
                 **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
             )
+            # Registered before any post-build setup: a failure below (a route report, a progress
+            # tee, a resumed child's route write) must release child ``i`` too, not only 0..i-1.
+            children.append((i, t, child))
             pin_child_service_tier(child, route.creds)
             if isinstance(getattr(child, "_delegate_resume", None), dict):
                 child._delegate_resume["route"] = route
@@ -568,7 +571,6 @@ def _build_children(
             # leaves the same reservations behind; nothing runs, so release every sibling first.
             _discard_built_children(children, parent_agent)
             raise
-        children.append((i, t, child))
     return children, None
 
 

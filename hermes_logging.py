@@ -841,30 +841,64 @@ def _note_dropped_log_record() -> None:
         _dropped_log_records += 1
 
 
+# ``QueueListener.stop()`` ends its worker by putting this on the queue: CPython's private
+# ``QueueListener._sentinel``, which is ``None``. Aliased here because typeshed leaves the private
+# attribute undeclared, and a log record is never ``None``.
+_LISTENER_SENTINEL = None
+
+
 class _BoundedLogQueue(queue.Queue):
     """Fixed-capacity log queue that never blocks or raises for its producer.
 
     At capacity the OLDEST queued record is discarded to admit the new one: a log
-    storm then costs the stalest lines instead of the caller's thread. Dropping the
-    oldest (rather than refusing) also keeps ``QueueListener.stop()``'s sentinel
-    deliverable — refusing it would turn a full queue at shutdown into a hung join.
+    storm then costs the stalest lines instead of the caller's thread. The listener's
+    shutdown sentinel is exempt: it is never evicted, and a full queue still accepts it,
+    because dropping it would turn ``QueueListener.stop()``'s join into a hung shutdown.
     """
 
     def put_nowait(self, item) -> None:
-        while True:
-            try:
-                super().put_nowait(item)
+        dropped = False
+        with self.mutex:
+            if item is _LISTENER_SENTINEL:
+                # Every enqueue of the sentinel must land: ``stop()`` blocks on this queue's
+                # consumer reading it, so refusing (or evicting) it at capacity hangs the join.
+                self._put(item)
+                self.unfinished_tasks += 1
+                self.not_empty.notify()
                 return
-            except queue.Full:
-                try:
-                    self.get_nowait()
-                except queue.Empty:
-                    continue
-                self.task_done()  # keep unfinished_tasks honest for a queue.join() anyone adds later
-                _note_dropped_log_record()
+            enqueued = True
+            if self.maxsize > 0 and self._qsize() >= self.maxsize:
+                dropped = True
+                enqueued = self._drop_oldest_record_locked()
+            if enqueued:
+                self._put(item)
+                if not dropped:
+                    # Net growth only: an evicted record's unfinished task leaves with it, so a
+                    # queue kept at capacity does not inflate unfinished_tasks forever.
+                    self.unfinished_tasks += 1
+                self.not_empty.notify()
+        if dropped:
+            # Outside ``self.mutex``: the counter's lock must never invert against the queue's.
+            _note_dropped_log_record()
+
+    def _drop_oldest_record_locked(self) -> bool:
+        """Evict the stalest queued record (``self.mutex`` held); ``False`` if all are sentinels.
+
+        Callers then drop the arriving record instead: a sentinel is never displaced.
+        """
+        for index, queued in enumerate(self.queue):
+            if queued is _LISTENER_SENTINEL:
+                continue
+            if index:
+                self.queue.rotate(-index)
+            self.queue.popleft()
+            if index:
+                self.queue.rotate(index)
+            return True
+        return False
 
 
-_log_queue: Optional[queue.Queue] = None
+_log_queue: Optional[_BoundedLogQueue] = None
 _queue_listener: Optional[QueueListener] = None
 _queued_file_handlers: list = []
 _queue_atexit_registered = False
@@ -904,10 +938,15 @@ def _start_queue_listener_locked() -> None:
     A running listener is stopped first; this only happens while handlers are being
     added (queue empty), so ``stop()`` returns immediately.
     """
-    global _queue_listener
+    global _queue_listener, _log_queue
     if _queue_listener is not None:
         _queue_listener.stop()
-    _queue_listener = QueueListener(_log_queue, *_queued_file_handlers, respect_handler_level=True)
+    log_queue = _log_queue
+    if log_queue is None:
+        # Only reachable if a caller starts a listener before registering a handler; binding it
+        # keeps the queue global and the listener on one object rather than a ``None`` queue.
+        log_queue = _log_queue = _BoundedLogQueue(maxsize=_LOG_QUEUE_MAXSIZE)
+    _queue_listener = QueueListener(log_queue, *_queued_file_handlers, respect_handler_level=True)
     _queue_listener.start()
 
 

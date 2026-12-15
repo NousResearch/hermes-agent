@@ -57,6 +57,45 @@ def test_disk_full_building_a_later_child_closes_the_siblings_already_built(monk
     assert all("failed sibling" in reason for _, reason in closed)
 
 
+@pytest.mark.parametrize(
+    "failure, tool_error",
+    [(ValueError("owner refused this child"), True), (DiskFull("database or disk is full"), False)],
+    ids=["value-error", "other-exception"],
+)
+def test_a_post_build_failure_closes_the_child_it_was_setting_up(monkeypatch, failure, tool_error):
+    """Setup after the build (tier pinning, a route report, a resumed route) can fail for child ``i``.
+    That child holds the same reservations as its siblings and is never handed to a runner, so the
+    cleanup must release it too — appending only after the whole block left it leaking."""
+    built, detached, closed = [], [], []
+
+    def build(*, task_index, **_kwargs):
+        child = SimpleNamespace(name=f"child-{task_index}")
+        built.append(child)
+        return child
+
+    def pin_fails(child, creds):
+        raise failure
+
+    monkeypatch.setattr(spawn, "_build_child_preserving_parent_tools", build)
+    monkeypatch.setattr(spawn, "pin_child_service_tier", pin_fails)
+    monkeypatch.setattr(spawn, "_detach_child", lambda parent, child: detached.append(child))
+    monkeypatch.setattr(spawn, "_close_child", lambda child, reason: closed.append((child, reason)))
+
+    args = ([{"goal": "only"}], [None], [_route()])
+    kwargs = {"top_role": "leaf", "max_iterations": 5, "parent_agent": SimpleNamespace(session_id="parent"),
+              "live_deleg_id": None, "live_writers": []}
+    if tool_error:
+        children, error = spawn._build_children(*args, **kwargs)
+        assert children == [] and error == str(failure)
+    else:
+        with pytest.raises(DiskFull):
+            spawn._build_children(*args, **kwargs)
+
+    assert len(built) == 1, "the child was never built, so the cleanup path is untested"
+    assert detached == built, "the child whose post-build setup failed was not detached"
+    assert [child for child, _ in closed] == built
+
+
 def test_only_an_owner_refusal_still_returns_a_tool_error(monkeypatch):
     """A ``ValueError`` refusal keeps its contract (an error string, not an exception); every
     other build failure propagates, because it is an operational failure, not a verdict."""

@@ -52,14 +52,15 @@ def _refusal_data(exc: AuthorityRefusal) -> dict:
     return data
 
 
-def _title_refusal(exc) -> AuthorityRefusal:
-    """A rename the store refused (``TitleConflict``: another session holds the title;
-    ``CanonicalTitleLocked``: the canonical Bot Chat's name) as the wire refusal. Desktop and the
-    TUI print ``error.message`` verbatim, so it carries the store's sentence (which names the
-    holder); ``data`` keeps the code and the field."""
-    refusal = AuthorityRefusal('invalid_title', field='title', detail=str(exc))
-    refusal.wire_message = str(exc)
-    return refusal
+class TitleRefusal(AuthorityRefusal):
+    """A user title the store refused (``TitleConflict``: another session holds it;
+    ``CanonicalTitleLocked``: the canonical Bot Chat's name; or past ``MAX_TITLE_LENGTH``), under the
+    API server's ``invalid_title`` code. Desktop and the TUI print ``error.message`` verbatim, so it
+    is the store's sentence (which names the holder); ``data`` keeps the code and the field."""
+
+    def __init__(self, message):
+        super().__init__('invalid_title', field='title', detail=message)
+        self.wire_message = message
 
 
 def _profile_label(profile_id) -> str:
@@ -1074,12 +1075,12 @@ class AuthorityConnection:
             # running admission gets (REST maps it to 409), not an internal error.
             raise busy_refusal(exc) from exc
         except (TitleConflict, CanonicalTitleLocked) as exc:
-            # A held title or the canonical Bot Chat's name: a refusal the user can act on, under
-            # the API server's code for the same check, not a dispatch crash (#160463).
-            raise _title_refusal(exc) from exc
+            # A held title or the canonical Bot Chat's name: a refusal the user can act on, not a
+            # dispatch crash (#160463).
+            raise TitleRefusal(str(exc)) from exc
         except AuthorityRefusal as exc:
-            if exc.reason == 'invalid_title' and exc.detail:
-                exc.wire_message = exc.detail  # the store's sentence (a title too long), as _title_refusal
+            if exc.reason == 'invalid_title':  # a title too long, refused before any write
+                raise TitleRefusal(exc.detail or exc.reason) from exc
             if exc.reason in {'revision_conflict', 'stale_generation'}:
                 # The fresh fences ride on the refusal, so the client retries once without a re-read.
                 row = await asyncio.to_thread(authority_persistence(self.authority).sessions.get, ref.session_id)

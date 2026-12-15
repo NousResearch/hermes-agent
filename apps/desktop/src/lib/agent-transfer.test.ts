@@ -218,6 +218,38 @@ it.each(['/api/ops/transfer/chunk', '/api/ops/transfer/restore', '/api/ops/impor
   }
 )
 
+it.each([
+  ['remote', 'oauth', agent.dashboardUrl, true],
+  ['remote', 'token', agent.dashboardUrl, false],
+  ['ssh', 'oauth', agent.dashboardUrl, false],
+  ['missing', 'oauth', agent.dashboardUrl, false],
+  ['remote', 'oauth', 'https://other.example', false]
+] as const)('checks %s %s at %s on Replace and Retry', async (kind, authMode, url, supported) => {
+  const row = savedGateway()
+  Object.assign(row, { authMode, id: kind === 'missing' ? 'removed' : 'saved', kind, url })
+  vi.useFakeTimers()
+  try {
+    const first = fakeBackends(new Uint8Array(2), { importFails: true })
+    vi.mocked(transferRequest).mockImplementation(first.request)
+    startTransfer(SOURCE, agent)
+    await vi.runAllTimersAsync()
+    const retry = fakeBackends(new Uint8Array(2))
+    vi.mocked(transferRequest).mockImplementation(retry.request)
+    retryTransfer($agentTransfers.get()[transferKey(SOURCE)])
+    await vi.runAllTimersAsync()
+    for (const { calls } of [first, retry]) {
+      expect(calls.some(({ req }) => req.path === '/api/ops/transfer/restore')).toBe(supported)
+      expect(calls.length === 0).toBe(!supported)
+    }
+    expect($agentTransfers.get()[transferKey(SOURCE)].status.kind).toBe(supported ? 'done' : 'failed')
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    $agentTransfers.set({})
+    vi.mocked(transferRequest).mockReset()
+  }
+})
+
 it.each(['Retry', 'Undo', 'mid-upload', 'label'])('checks the saved destination on %s', async action => {
   const row = savedGateway()
   const backend = fakeBackends(new Uint8Array(2), { importFails: action === 'Retry' })

@@ -121,7 +121,8 @@ function boundRequest(operation: Operation, target: TransferEndpoint): TransferR
     if (owner === target) {
       const registry = await window.hermesDesktop?.connections?.list()
       const row = registry?.connections.find(connection => connection.id === target.connectionId)
-      if (!expected || row?.kind !== 'cloud' || reservationUrl(row.url) !== expected) {
+      const supported = row?.kind === 'cloud' || (row?.kind === 'remote' && row.authMode === 'oauth')
+      if (!expected || !supported || reservationUrl(row.url) !== expected) {
         throw new TransferTargetChanged()
       }
     }

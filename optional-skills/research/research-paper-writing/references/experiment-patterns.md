@@ -86,9 +86,11 @@ Use YAML configs for reproducibility (install `ruamel.yaml==0.18.17` in the expe
 
 ```yaml
 # config.yaml
-model: anthropic/claude-sonnet-4-20250514
-author_temperature: 0.8
-judge_temperature: 0.3
+model: anthropic/claude-sonnet-5
+# No author/judge temperature here: current Claude models reject non-default
+# temperature/top_p/top_k. Get author diversity and judge consistency from the
+# prompts (and effort) instead. Add sampling parameters only for providers
+# and models that still accept them.
 max_tokens: 4096
 num_judges: 3
 max_passes: 15

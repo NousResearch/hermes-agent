@@ -185,10 +185,28 @@ export function rememberPrompt(
   cache?.set(key, entry)
 
   if (gateway) {
-    void requestCompletion(gateway, owner, 'prompt.history.add', { ...params(profile), text: trimmed }).catch(
-      () => undefined
-    )
+    void requestCompletion<{ remembered?: unknown }>(gateway, owner, 'prompt.history.add', {
+      ...params(profile),
+      text: trimmed
+    })
+      .then(result => {
+        // The owner left it out of the shared history (a credential shape): stop suggesting it here too.
+        if (result?.remembered === false) {
+          // Also the entry cached now: a read that settled meanwhile may have replaced it.
+          for (const held of new Set([entry, cacheFor(gateway, owner)?.get(key)])) {
+            if (held) {
+              forget(held, trimmed)
+            }
+          }
+        }
+      })
+      .catch(() => undefined)
   }
+}
+
+function forget(entry: CacheEntry, text: string) {
+  entry.entries = entry.entries.filter(e => e !== text)
+  entry.sentDuringRead = entry.sentDuringRead.filter(e => e !== text)
 }
 
 function emptyEntry(): CacheEntry {

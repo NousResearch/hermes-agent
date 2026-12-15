@@ -36557,10 +36557,15 @@
           "ok": {
             "title": "Ok",
             "type": "boolean"
+          },
+          "remembered": {
+            "title": "Remembered",
+            "type": "boolean"
           }
         },
         "required": [
-          "ok"
+          "ok",
+          "remembered"
         ],
         "title": "PromptHistoryAddResult",
         "type": "object"

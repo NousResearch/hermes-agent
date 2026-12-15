@@ -5194,6 +5194,7 @@ export interface PromptHistoryAddParams {
 }
 export interface PromptHistoryAddResult {
   ok: boolean
+  remembered: boolean
 }
 export interface CommandObserveParams {
   session_id: string

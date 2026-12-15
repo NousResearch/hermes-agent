@@ -154,6 +154,7 @@ class PromptHistoryAddParams(ProfileParams):
 
 class PromptHistoryAddResult(Result):
     ok: bool
+    remembered: bool  # False: left out (credential shape); the sender drops its cached copy
 
 
 canonical_method("prompt.history.list", params=ProfileParams, result=PromptHistoryListResult,

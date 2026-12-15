@@ -71,6 +71,41 @@ describe('scanGitRepos', () => {
     ])
   })
 
+  it('shares the read budget across nested folders without dropping repositories', async () => {
+    const root = tempDir()
+    const expected = Array.from({ length: 64 }, (_, i) => makeRepoAt(root, String(i % 8), String(i)))
+    let pending = 0
+    let peak = 0
+
+    // Return siblings in the same microtask turn so the peak does not depend
+    // on filesystem scheduling or the size of the host's thread pool.
+    const files: { readdir(dir: string, options: { withFileTypes: true }): Promise<fs.Dirent[]> } = fs.promises
+    vi.spyOn(files, 'readdir').mockImplementation(async (dir, options) => {
+      pending += 1
+      peak = Math.max(peak, pending)
+      await Promise.resolve()
+      pending -= 1
+
+      return fs.readdirSync(dir, options)
+    })
+
+    expect(foundRoots(await scanGitRepos([root]))).toEqual(expected.sort())
+    expect(peak).toBeLessThanOrEqual(32)
+  })
+
+  it('excludes normalized subtrees without matching sibling prefixes or crossing the depth boundary', async () => {
+    const root = tempDir()
+    makeRepoAt(root, 'lib', 'app')
+    const keep = makeRepoAt(root, 'lib-extra', 'app')
+    makeRepoAt(root, 'nested', 'too', 'deep')
+
+    for (const excluded of ['other/../lib/', 'lib /inner/..']) {
+      const result = await scanGitRepos([root], { excludePaths: [root + path.sep + excluded], maxDepth: 2 })
+
+      expect(foundRoots(result)).toEqual([keep])
+    }
+  })
+
   it('deduplicates overlapping roots', async () => {
     const root = tempDir()
     const repo = path.join(root, 'repo')

@@ -840,8 +840,11 @@ def worktree_add(cwd: str, options: dict) -> dict:
             raise RuntimeError(err.strip() or "git worktree add failed")
         _git_ok(root, ["worktree", "add", target, branch])
     from hermes_cli.worktree_registry import record_worktree_repo
+    from hermes_cli.worktree_ops import _copy_worktree_includes
     record_worktree_repo(root)
-    return {"path": target, "branch": branch, "repoRoot": root}
+    # Desktop semantics: credential-like inputs wait for the user's per-path approval.
+    includes = _copy_worktree_includes(root, Path(target), approve_sensitive=options.get("approveSensitive") or [])
+    return {"path": target, "branch": branch, "repoRoot": root, "includes": includes}
 
 
 def worktree_remove(cwd: str, worktree_path: str, force: bool) -> dict:

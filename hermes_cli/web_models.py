@@ -243,6 +243,7 @@ class GitWorktreeAddBody(BaseModel):
     base: Optional[str] = None
     existingBranch: Optional[str] = None
     ignoreDiskSpace: bool = False  # create it even when the disk is below worktree_min_free_gb
+    approveSensitive: list[str] = []  # credential-like .worktreeinclude paths the user approved
 
 class GitWorktreeRemoveBody(BaseModel):
     path: str

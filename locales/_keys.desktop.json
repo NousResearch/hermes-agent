@@ -6680,6 +6680,8 @@
     "sidebar.projects.startWorkFailed",
     "sidebar.projects.toggle",
     "sidebar.projects.undoHide",
+    "sidebar.projects.worktreeInputsMissing",
+    "sidebar.projects.worktreeInputsReview",
     "sidebar.projects.worktreeProjectLabel",
     "sidebar.projects.worktreeProjectNone",
     "sidebar.projects.worktreeProjectPlaceholder",

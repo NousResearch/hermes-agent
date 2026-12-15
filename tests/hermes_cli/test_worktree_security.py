@@ -194,6 +194,23 @@ class TestWorktreeIncludePlan:
         assert [c for c in cases["not_sensitive"] if worktree_include_is_sensitive(c)] == []
 
 
+    def test_desktop_remote_route_holds_back_unapproved_secrets(self, git_repo):
+        from hermes_cli import web_git
+
+        (git_repo / "local.cfg").write_text("x=1\n")
+        (git_repo / ".env").write_text("TOKEN=synthetic\n")
+        (git_repo / ".worktreeinclude").write_text("local.cfg\n.env\nfixtures/required.db\n")
+
+        held = web_git.worktree_add(str(git_repo), {"name": "held"})
+        actions = {i["path"]: i["action"] for i in held["includes"]}
+        assert actions == {"local.cfg": "copy", ".env": "review", "fixtures/required.db": "missing"}
+        assert (Path(held["path"]) / "local.cfg").read_text() == "x=1\n"
+        assert not (Path(held["path"]) / ".env").exists()
+
+        approved = web_git.worktree_add(str(git_repo), {"name": "ok", "approveSensitive": [".env"]})
+        assert (Path(approved["path"]) / ".env").read_text() == "TOKEN=synthetic\n"
+
+
 class TestWorktreeIncludeEncoding:
     """The include list and .gitignore are UTF-8 files; reading them with the
     locale default breaks Windows (cp1251/GBK mojibake or UnicodeDecodeError,

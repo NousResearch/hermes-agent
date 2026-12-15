@@ -324,13 +324,16 @@ def worktree_include_is_sensitive(entry: str) -> bool:
     return any(fnmatch.fnmatchcase(part, pat) for part in parts for pat in _SENSITIVE_INCLUDE_PATTERNS)
 
 
-def plan_worktree_includes(repo_root: str, wt_path: Path) -> list:
+def plan_worktree_includes(repo_root: str, wt_path: Path, approve_sensitive=None) -> list:
     """Classify each ``.worktreeinclude`` entry for *wt_path* without touching the disk.
 
     Each item: ``{path, action, reason, sensitive, optional}``; ``action`` is ``copy`` (file),
     ``link`` (directory, symlinked back), ``skip`` (with a ``reason``) or ``missing`` (a required
     input the main checkout lacks). Never reads file contents. Desktop mirrors this planner.
+    With *approve_sensitive* (an iterable of paths; Desktop) a credential-like entry not in it
+    becomes ``review`` / ``needs-approval``; ``None`` (CLI) treats the listing as consent.
     """
+    approved = None if approve_sensitive is None else {str(p) for p in approve_sensitive}
     repo_root_resolved = Path(repo_root).resolve()
     wt_path_resolved = Path(wt_path).resolve()
     plan, seen = [], set()
@@ -360,10 +363,10 @@ def plan_worktree_includes(repo_root: str, wt_path: Path) -> list:
             item["reason"] = "escapes-worktree"
         elif dst.exists() or dst.is_symlink():
             item["reason"] = "exists"  # tracked by the checkout (or already placed): never overwrite
-        elif src.is_file():
-            item["action"] = "copy"
-        elif src.is_dir():
-            item["action"] = "link"
+        elif src.is_file() or src.is_dir():
+            item["action"] = "copy" if src.is_file() else "link"
+            if item["sensitive"] and approved is not None and entry not in approved:
+                item["action"], item["reason"] = "review", "needs-approval"
         elif src.exists() or src.is_symlink():
             item["reason"] = "unsupported"
         elif optional:
@@ -373,10 +376,10 @@ def plan_worktree_includes(repo_root: str, wt_path: Path) -> list:
     return plan
 
 
-def _copy_worktree_includes(repo_root: str, wt_path: Path) -> list:
+def _copy_worktree_includes(repo_root: str, wt_path: Path, approve_sensitive=None) -> list:
     """Copy files / symlink directories listed in ``.worktreeinclude`` -> the executed plan."""
     try:
-        plan = plan_worktree_includes(repo_root, wt_path)
+        plan = plan_worktree_includes(repo_root, wt_path, approve_sensitive)
     except Exception as e:
         logger.debug("Error planning .worktreeinclude entries: %s", e)
         return []

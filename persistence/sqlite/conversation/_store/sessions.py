@@ -27,6 +27,7 @@ from persistence.sqlite.conversation._store.compression import (
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
+from persistence.sqlite.conversation._store.recall_scope import project_scope_clause
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
 
 
@@ -1140,6 +1141,7 @@ def list_recent_sessions_bounded(
     timeout_seconds: float = 3.0,
     candidate_limit: int | None = None,
     lineage_limit: int | None = None,
+    project_scope: Any = None,
 ) -> list[dict[str, Any]]:
     """Latency-bounded recent-conversation browse (``session_search()``): preselect a small candidate set
     from the indexed durable activity timestamp (fallback ``started_at``), resolve only those across
@@ -1168,6 +1170,8 @@ def list_recent_sessions_bounded(
         placeholders = ",".join("?" for _ in exclude_sources)
         candidate_clauses.append(f"s.source NOT IN ({placeholders})")
         candidate_params.extend(exclude_sources)
+    if project_scope is not None:
+        project_scope_clause(candidate_clauses, candidate_params, project_scope)
     candidate_where = " AND ".join(candidate_clauses)
 
     # A compression continuation is an implementation edge, unlike /new

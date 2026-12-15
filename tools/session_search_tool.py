@@ -46,9 +46,6 @@ _HIDDEN_SESSION_SOURCES = ("kanban", "subagent", "tool")
 # Demoting — not excluding — keeps cron content reachable when it's the only match, while interactive
 # sessions always win when both match.
 _DEMOTED_SESSION_SOURCES = ("cron",)
-# Browse over-fetch under a project-only recall boundary, so the other side's recent rows can't crowd
-# the reader's own out of the page.
-_BOUNDARY_BROWSE_SLACK = 200
 
 # Read-shape per-message content cap. #69334 capped discovery bookends (1200) and
 # scroll windows (4000) but left ``_read_session`` returning whole messages, so a
@@ -900,9 +897,8 @@ def _list_recent_sessions(persistence, limit: int, current_session_id: str | Non
         # bounded browse query preselects an indexed candidate set and carries a
         # cooperative SQLite VM cancellation deadline.
         sessions = persistence.sessions.list_recent_sessions(RecentBrowseQuery(
-            # extra so we can skip current / compression roots, and under a recall boundary the other side's rows
-            limit=limit + (15 if scope is None else _BOUNDARY_BROWSE_SLACK),
-            exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=3.0))
+            # extra so we can skip current / compression roots; the recall boundary applies before LIMIT
+            limit=limit + 15, exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=3.0, project_scope=scope))
         current_root, has_compression_hop = (
             _resolve_to_parent(persistence, current_session_id) if current_session_id else (None, False))
         # Compression continuation: the root was summarised into the live child, so hide
@@ -1089,7 +1085,11 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
         # store when ``db`` has no file (a managed worker's RuntimeSessionStore, whose every read is an owner
         # RPC without the FTS read API, #141705). Opened for a read of another profile too when this profile has a
         # project-only recall project: the caller's own session decides whether it may read no other profile.
-        if persistence is None and (profile_store is None or recall_only_projects(get_hermes_home())):
+        guarded = profile_store is not None and _quiet(lambda: bool(recall_only_projects(get_hermes_home())), None,
+                                                       "project recall store unreadable for session_search")
+        if guarded is None:  # an unreadable boundary fails only this recall, closed
+            return tool_error("Session recall is unavailable: the project store could not be read.", success=False)
+        if persistence is None and (profile_store is None or guarded):
             db_path = getattr(db, "db_path", None)
             target = Path(db_path) if isinstance(db_path, (str, Path)) else get_hermes_home()
 

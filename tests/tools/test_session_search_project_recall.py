@@ -122,6 +122,36 @@ def test_carried_and_delegated_sessions_keep_their_conversations_side(recall_hom
         assert ("zephyr-carried" in found) is carried, (current, found)
 
 
+def test_browse_is_scoped_before_its_limit(recall_home):
+    """Hundreds of newer chats on the other side of the boundary do not push an inside chat's older history off
+    the browse page."""
+    home, _ = recall_home
+    with sqlite3.connect(home / "state.db") as conn:
+        since = conn.execute("SELECT started_at FROM sessions WHERE id = 's_alpha'").fetchone()[0] - 5
+    with open_persistence(profile_scope(home=home)) as db:
+        for i in range(260):
+            seed_session(db, f"s_crowd_{i}", "cli", title=f"crowd {i}")
+    with sqlite3.connect(home / "state.db") as conn:
+        conn.execute("UPDATE sessions SET started_at = ?, last_activity_at = ? WHERE id LIKE 's_crowd_%'",
+                     (since + 1000, since + 1000))
+    browsed = {r["session_id"] for r in _call(home, "s_alpha_now", limit=10)["results"]}
+    assert "s_alpha" in browsed and not any(s.startswith("s_crowd_") for s in browsed), browsed
+
+
+def test_unreadable_projects_store_fails_only_the_recall(recall_home, monkeypatch):
+    """A worker naming a profile while its own projects store is unreadable gets a recall error back, not an
+    exception that would end the turn."""
+    home, _ = recall_home
+    from tools import session_search_tool as sst
+    monkeypatch.setattr(sst, "_resolve_profile_db", lambda profile, handles: handles.enter_context(
+        open_persistence(profile_scope(home=home))))
+    (home / "projects.db").write_bytes(b"this is not a database" * 64)
+    worker_db = type("RuntimeStoreLike", (), {})()
+    result = json.loads(session_search(db=worker_db, current_session_id="s_alpha_now", session_id="s_beta",
+                                       profile="work"))
+    assert result["success"] is False and _seen(result) == set(), result
+
+
 def test_profile_selection_keeps_the_callers_boundary(recall_home, monkeypatch):
     """Naming the caller's own profile stays on the scoped path; a worker with no persistence handle that names
     another profile is still judged as inside its project and refused."""

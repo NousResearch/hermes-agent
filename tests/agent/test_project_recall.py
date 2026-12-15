@@ -5,6 +5,7 @@ of the profile's shared memory; a chat outside never sees the project's memory. 
 across the boundary in either direction.
 """
 
+import json
 import sqlite3
 from types import SimpleNamespace
 
@@ -59,6 +60,32 @@ def test_memory_is_two_way_isolated(project_home):
         snapshot = outside._memory_store.format_for_system_prompt("memory") or ""
         assert "Orion" in snapshot and "Zephyr" not in snapshot, sid
     assert "Zephyr" in (_agent(home, "inside")._memory_store.format_for_system_prompt("memory") or "")
+
+
+def test_staged_project_note_is_approved_into_its_own_store_only(project_home):
+    """A note staged for approval inside a project lands in that project's store whoever approves it: the
+    gateway's shared store or an outside chat's live store. A record naming another profile's store is refused."""
+    from approval import write_approval as wa
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.memory_tool import load_on_disk_store, memory_tool
+    home, pid, _ = project_home
+    (home / "config.yaml").write_text("memory:\n  write_approval: true\n", encoding="utf-8")
+    project_md, shared_md = home / "memories" / "projects" / pid / "MEMORY.md", home / "memories" / "MEMORY.md"
+    inside, outside = _agent(home, "inside"), _agent(home, "outside")
+    for approver, note in ((load_on_disk_store(), "Zephyr Corp"), (outside._memory_store, "Zephyr Labs")):
+        staged = json.loads(memory_tool(action="add", target="memory", content=f"project fact: client is {note}",
+                                        store=inside._memory_store))
+        assert staged.get("staged") is True, staged
+        assert "Approved 1" in handle_pending_subcommand(wa.MEMORY, ["approve", staged["pending_id"]],
+                                                         memory_store=approver)
+        assert note in project_md.read_text(encoding="utf-8")
+        assert note not in shared_md.read_text(encoding="utf-8")
+        assert note not in (approver.format_for_system_prompt("memory") or "") + str(approver.memory_entries)
+    foreign = wa.stage_write(wa.MEMORY, {"action": "add", "target": "memory", "content": "foreign fact: Vega",
+                                         "memory_dir": str(home.parent / "other" / "memories")},
+                             summary="add", origin="foreground")
+    refused = handle_pending_subcommand(wa.MEMORY, ["approve", foreign["id"]], memory_store=load_on_disk_store())
+    assert "Approved 0" in refused and "Vega" not in shared_md.read_text(encoding="utf-8"), refused
 
 
 def test_refiling_across_the_boundary_is_refused(project_home):

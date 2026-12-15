@@ -5,7 +5,8 @@ Browser pane, then asks for a phone viewport while the turn is held open (``rig-
 the shot shows the page at that width. Records what the guest page itself measures
 (innerWidth/innerHeight/devicePixelRatio, horizontal overflow) and the viewport pill, then the
 same after the turn settles (restore), after a Stop mid-check (restore on cancellation) and at
-desktop width.
+desktop width. Last, a right-to-left page overflowing leftward: the tool result must name the
+element past the left edge (``rtl_tool_result``).
 
 ``RIG_VIEWPORT_FRAMES=<dir>`` also writes a ~4 fps PNG sequence of the whole flow (one leg)
 for an MP4. Run it against a ``--scale 2`` rig for the high-DPI case:
@@ -62,10 +63,18 @@ main{flex:1;padding:20px}
 const s=()=>{size.textContent=m('width')+'\\u00d7'+m('height')+' @'+devicePixelRatio+'x'};s();addEventListener('resize',s)</script>
 """
 
+# A right-to-left page whose banner reaches past the LEFT edge at phone width.
+RTL_PAGE = """<!doctype html><html dir=rtl lang=ar><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>Acme RTL</title>
+<style>body{margin:0;font:15px system-ui,sans-serif}.promo{width:560px;background:#fde68a;padding:12px}</style>
+<main><h1>Acme</h1><div class=promo>RTL banner: a fixed 560px wide.</div></main></html>
+"""
+
 
 def _serve() -> tuple[str, subprocess.Popen]:
     root = Path(tempfile.mkdtemp(prefix="vp-", dir=os.environ.get("TMPDIR")))
     (root / "index.html").write_text(PAGE, encoding="utf-8")
+    (root / "rtl.html").write_text(RTL_PAGE, encoding="utf-8")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -354,6 +363,16 @@ def run(leg):
             leg.record("cancel_after_pill", _pill(leg))
             leg.shot("5-after-stop")
             _popout_cancel(leg)
+
+            # Wherever the Browser now lives (pane or pop-out), the tool answers the same way.
+            _send(leg, "Open the RTL page and check it at phone width. "
+                  + "rig-tools: " + json.dumps([
+                      ["tool_call", {"calls": [{"name": "desktop_preview",
+                                                "arguments": {"action": "open", "url": url + "rtl.html"}}]}],
+                      ["tool_call", {"calls": [{"name": "drive_preview",
+                                                "arguments": {"action": "viewport", "size": "mobile"}}]}]]))
+            _wait_idle(leg, 60)
+            leg.record("rtl_tool_result", _last_tool_result(leg)[:600])
     finally:
         server.terminate()
         server.wait(5)

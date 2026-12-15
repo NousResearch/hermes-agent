@@ -757,8 +757,9 @@ class HostedRoomService:
             if any(event.get("event_id") == message_id and event["kind"] == "message.member" for event in task_events):
                 # Finish an already visible immutable reply even if a later request arrived.
                 mode = "normal"  # finish an already published final reply across a concurrent Stop
-                task_events = [event for event in task_events if event["kind"] != "message.user"
-                               or int(event["seq"]) <= int(task["payload"]["source_event_seq"])]
+                if not task["payload"].get("room_followup"):
+                    task_events = [event for event in task_events if event["kind"] != "message.user"
+                                   or int(event["seq"]) <= int(task["payload"]["source_event_seq"])]
             result = task.get("result")
             if mode == "cancel":
                 status,result = "cancelled",{"reason":"The room task was stopped or superseded."}

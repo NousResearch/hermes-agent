@@ -900,7 +900,7 @@ def plan_next_task(
     if len(member_messages) >= max_messages and batch is None:
         return decide("bounded", "max_messages")
     if (close := peer_handoffs.boundary(validated, discussion)) is not None:
-        return peer_handoffs.next_turn(room, discussion, validated, thread_messages, discussion_messages, context,
+        return peer_handoffs.next_turn(room, discussion, validated, thread_messages, context,
             _effective_watermarks(validated,initial_watermarks), close, max_rounds, decide)
     routed = router.routed_responders(room, discussion, validated, context)
     if routed is router.ROUTE_PENDING:
@@ -1143,9 +1143,11 @@ def plan_publication(
             raise DiscussionValidationError(message)
     if status == "deferred":
         _bounded_int(execution_generation, message="deferred publication requires an execution generation", low=1)
-    newer_same_thread = any(
-        event.kind == "message.user" and event.seq > int(task.payload["source_event_seq"])
-        and event.payload.get("thread_id") == task.identity.thread_id for event in validated)
+    newer_source = next((
+        event for event in reversed(validated)
+        if event.kind == "message.user" and event.seq > int(task.payload["source_event_seq"])
+        and event.payload.get("thread_id") == task.identity.thread_id), None)
+    newer_same_thread = newer_source is not None
     effective_status: TerminalKind = ("cancelled" if newer_same_thread and status != "deferred"
                                       and not task.payload.get("room_followup") else status)
     source = next((event for event in validated if event.event_id == task.discussion_event_id), None)
@@ -1166,9 +1168,11 @@ def plan_publication(
         newer_same_thread=newer_same_thread, execution_generation=execution_generation)
     if routing:
         effects = lead_routing.assignment_effect(result, task=task, room=room, status=effective_status) + effects
-    if effective_status == "settled" and not newer_same_thread and (post := next((e for e in effects if e.kind=="message.member"),None)):
-        if marker := (orchestrator.intent(room, task, source, post, room_context) or
-                      peer_handoffs.intent(room, task, source, post, room_context)):
+    if effective_status == "settled" and (post := next((e for e in effects if e.kind == "message.member"), None)):
+        marker = None if newer_same_thread else orchestrator.intent(room, task, source, post, room_context)
+        if marker is None:
+            marker = peer_handoffs.intent(room, task, newer_source or source, post, room_context, events=validated)
+        if marker is not None:
             effects.append(marker)
     if read := peer_handoffs.read_effect(room,task):
         effects.append(read)

@@ -146,17 +146,26 @@ def _apply_discussion_event(tables: HostedTables, event: Mapping[str, Any], payl
                        e["kind"]=="message.member" and e["payload"].get("member_id")!=member_id) for e in unseen):
                 seen_through_seq = max(seen_through_seq, int(committed["seq"]))
             _store_transcript_event(tables, event=committed, thread_id=thread_id, settled_seq=seq)
-            marker = (find_event(tables,room_id,"dpeer:"+task_id.removeprefix("dtask:")) or
-                      find_event(tables,room_id,"dhost:"+task_id.removeprefix("dtask:")))
-            if marker and thread_id not in tables["hosted_room_policy_threads"].get(room_id,{}):
-                m=event_from_row(marker)
-                if (m["kind"] in ("room.peer_handoff","room.host_assignment") and committed["seq"]<m["seq"]<seq and
-                        m["payload"].get("message_event_id")==committed["event_id"] and m["payload"].get("discussion_event_id")==discussion_event_id):
-                    controls=[event_from_row(raw) for raw in room_events(tables,room_id)
-                              if raw["seq"]<seq and raw["kind"] in ("room.activity","room.continued")
-                              and event_from_row(raw)["payload"].get("discussion_event_id")==discussion_event_id]
-                    if controls and controls[-1]["seq"]<committed["seq"] and controls[-1]["payload"].get("status")=="settled":
-                        _apply_continued(tables,event,payload)
+            digest = task_id.removeprefix("dtask:")
+            marker = find_event(tables, room_id, f"dpeer:{digest}") or find_event(tables, room_id, f"dhost:{digest}")
+            if marker and thread_id not in tables["hosted_room_policy_threads"].get(room_id, {}):
+                m = event_from_row(marker)
+                target_id = _text(m["payload"], "discussion_event_id")
+                target = find_event(tables, room_id, target_id)
+                if (
+                    m["kind"] in ("room.peer_handoff", "room.host_assignment")
+                    and (m["kind"] == "room.peer_handoff" or target_id == discussion_event_id)
+                    and committed["seq"] < m["seq"] < seq
+                    and _text(m["payload"], "message_event_id") == committed["event_id"]
+                    and _text(m["payload"], "task_id") == task_id and _text(m["payload"], "thread_id") == thread_id
+                    and target and target["kind"] == "message.user" and target["seq"] < committed["seq"]
+                    and _text(event_from_row(target)["payload"], "thread_id") == thread_id
+                ):
+                    controls = [event_from_row(raw) for raw in room_events(tables, room_id)
+                                if raw["seq"] < seq and raw["kind"] in ("room.activity", "room.continued")
+                                and event_from_row(raw)["payload"].get("discussion_event_id") == target_id]
+                    if controls and controls[-1]["seq"] < committed["seq"] and controls[-1]["payload"].get("status") == "settled":
+                        _apply_continued(tables, event, {"discussion_event_id": target_id})
 
     else:
         _store_transcript_event(tables, event=event, thread_id=thread_id)
@@ -242,11 +251,11 @@ def _ensure_cursor_and_transcript(tables: HostedTables, room_id: str) -> int:
 
 
 def _published_task_events(tables: HostedTables, *, room_id: str, task_id: str | None) -> list[dict[str, Any]]:
-    """The task's ``dmessage:`` and ``dterminal:`` receipts, which must name the task."""
+    """The task's message, handoff and terminal events, which must name the task."""
     if not task_id:
         return []
     digest = task_id.removeprefix("dtask:")
-    names = {f"dmessage:{digest}", f"dterminal:{digest}"}
+    names = {f"dmessage:{digest}", f"dpeer:{digest}", f"dterminal:{digest}"}
     events = [event_from_row(row) for row in room_events(tables, room_id) if row["event_id"] in names]
     if any(event["payload"].get("task_id") != task_id for event in events):
         raise PolicyProjectionError("published task receipt identity changed")

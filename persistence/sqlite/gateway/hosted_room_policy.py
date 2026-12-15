@@ -293,19 +293,31 @@ def _apply_discussion_event(conn: sqlite3.Connection, event: Mapping[str, Any], 
             if not unread:
                 seen_through_seq = max(seen_through_seq, int(committed["seq"]))
             _store_transcript_event(conn, event=committed, thread_id=thread_id, settled_seq=seq)
-            # A new owner explicitly recorded this ordinary report's intended recipients. It
-            # reopens a settled discussion only when the paired post and settlement are committed.
-            marker = conn.execute("""SELECT 1 FROM hosted_room_events WHERE room_id=? AND event_id IN (?,?)
-                    AND kind IN ('room.peer_handoff','room.host_assignment') AND seq>? AND seq<? AND json_extract(payload_json,'$.message_event_id')=?
-                    AND json_extract(payload_json,'$.discussion_event_id')=?""",(room_id,"dpeer:"+task_id.removeprefix("dtask:"),"dhost:"+task_id.removeprefix("dtask:"),
-                    committed["seq"],seq,committed["event_id"],discussion_event_id)).fetchone()
+            # A committed report can address the latest discussion on its thread. Its
+            # transcript and settlement still belong to the task's original discussion.
+            digest = task_id.removeprefix("dtask:")
+            marker = conn.execute("""SELECT source.event_id FROM hosted_room_events marker
+                JOIN hosted_room_events source ON source.room_id=marker.room_id
+                    AND source.event_id=json_extract(marker.payload_json, '$.discussion_event_id')
+                WHERE marker.room_id=? AND marker.event_id IN (?,?)
+                    AND marker.kind IN ('room.peer_handoff','room.host_assignment')
+                    AND marker.seq>? AND marker.seq<?
+                    AND json_extract(marker.payload_json, '$.message_event_id')=?
+                    AND json_extract(marker.payload_json, '$.task_id')=?
+                    AND json_extract(marker.payload_json, '$.thread_id')=?
+                    AND source.kind='message.user' AND source.seq<?
+                    AND json_extract(source.payload_json, '$.thread_id')=?
+                    AND (marker.kind='room.peer_handoff' OR source.event_id=?)""",
+                (room_id, f"dpeer:{digest}", f"dhost:{digest}", committed["seq"], seq,
+                 committed["event_id"], task_id, thread_id, committed["seq"], thread_id,
+                 discussion_event_id)).fetchone()
             if marker and not conn.execute("SELECT 1 FROM hosted_room_policy_threads WHERE room_id=? AND thread_id=?",
-                                            (room_id,thread_id)).fetchone():
+                                            (room_id, thread_id)).fetchone():
                 closed = conn.execute(f"""SELECT {_ROOM_EVENT_COLUMNS} FROM hosted_room_events WHERE room_id=? AND
                     seq<? AND kind IN ('room.activity','room.continued') AND json_extract(payload_json,'$.discussion_event_id')=?
-                    ORDER BY seq DESC LIMIT 1""",(room_id,seq,discussion_event_id)).fetchone()
-                if closed and closed["seq"]<committed["seq"] and json.loads(closed["payload_json"]).get("status")=="settled":
-                    _apply_continued(conn,event,payload)
+                    ORDER BY seq DESC LIMIT 1""", (room_id, seq, marker[0])).fetchone()
+                if closed and closed["seq"] < committed["seq"] and json.loads(closed["payload_json"]).get("status") == "settled":
+                    _apply_continued(conn, event, {"discussion_event_id": marker[0]})
 
     else:
         # Non-visible receipts still supply historical reconstruction watermarks.
@@ -418,15 +430,15 @@ def _ensure_cursor_and_transcript(conn: sqlite3.Connection, room_id: str) -> int
     return cursor
 
 
-# The message and terminal events published for ``task_id``; refuses one whose payload names another task.
+# The message, handoff and terminal events published for ``task_id``; refuses one whose payload names another task.
 def _published_task_events(conn: sqlite3.Connection, *, room_id: str, task_id: str | None) -> list[dict[str, Any]]:
     if not task_id:
         return []
     digest = task_id.removeprefix("dtask:")
     rows = conn.execute(
         """SELECT * FROM hosted_room_events
-           WHERE room_id=? AND event_id IN (?, ?) ORDER BY seq""",
-        (room_id, f"dmessage:{digest}", f"dterminal:{digest}"),
+           WHERE room_id=? AND event_id IN (?, ?, ?) ORDER BY seq""",
+        (room_id, f"dmessage:{digest}", f"dpeer:{digest}", f"dterminal:{digest}"),
     ).fetchall()
     events = [_event_from_room_row(row) for row in rows]
     if any(event["payload"].get("task_id") != task_id for event in events):

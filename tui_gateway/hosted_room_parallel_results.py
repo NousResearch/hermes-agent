@@ -5,10 +5,23 @@ its children still run; the reporting turn then owns that seat until its own chi
 """
 
 from gateway import hosted_room_driver as driver
-from persistence.gateway.hosted_rooms import StaleTaskError
+from persistence.gateway.hosted_rooms import StaleTaskError, TaskConflictError
 
 
 def admit_assignment(service, plans, *, cursor):
+    first = driver.get_task_for_turn(service.store, plans[0].identity, placement=service.placement)
+    if first is not None:
+        # A renamed room can change the planned prompt and task ID. The durable turn coordinate
+        # still owns that seat; a replay must never mix old seats with fresh admissions.
+        existing = [first, *(driver.get_task_for_turn(service.store, plan.identity, placement=service.placement)
+                            for plan in plans[1:])]
+        binding_fields = ("target_member_id", "target_profile", "source_event_seq", "host_assignment", "parallel_members")
+        for plan, task in zip(plans, existing, strict=True):
+            if task is None:
+                raise TaskConflictError("host assignment cannot replay with missing seats")
+            if any(task["payload"].get(key) != plan.payload.get(key) for key in binding_fields):
+                raise TaskConflictError("thread_id and turn_id are already bound to a task")
+        return
     try:
         service.store.hosted_room_driver.admit_assignment(
             [(plan.identity, plan.payload) for plan in plans], placement=service.placement,

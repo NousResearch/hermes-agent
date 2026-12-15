@@ -78,9 +78,10 @@ def read_effect(room, task):
     )
 
 
-def intent(room, task, source, message, context=None):
-    """An explicit gateway intent makes old transcripts inert, even on full checkpoint rebuild."""
+def intent(room, task, source, message, context=None, *, events=()):
+    """Record a fresh handoff against the discussion that can act on the public report."""
     from gateway.hosted_room_discussion import EventPlan
+    from gateway.hosted_room_context import scheduled_post_kind
 
     if (
         not (task.payload.get("room_followup") or task.payload.get("peer_handoff_seqs"))
@@ -88,6 +89,16 @@ def intent(room, task, source, message, context=None):
         or source is None
     ):
         return None
+    event_id = "dpeer:" + task.identity.task_id.removeprefix("dtask:")
+    if any(e.kind == EVENT_KIND and e.event_id == event_id for e in events):
+        return None  # Complete publication with the already committed handoff.
+    newer_discussion = source.event_id != task.discussion_event_id
+    if newer_discussion and (
+        not task.payload.get("room_followup")
+        or scheduled_post_kind(source.actor) is not None
+        or any(e.event_id == message.event_id and e.seq < source.seq for e in events)
+    ):
+        return None  # A newer message cannot adopt a report that was already public.
     recipients = [
         m.member_id
         for m in directed(room, task.member.member_id, message.payload["text"], context)
@@ -96,14 +107,14 @@ def intent(room, task, source, message, context=None):
     if not recipients:
         return None
     return EventPlan(
-        event_id="dpeer:" + task.identity.task_id.removeprefix("dtask:"),
+        event_id=event_id,
         kind=EVENT_KIND,
         actor={"kind": "gateway", "id": room.gateway_id},
         authority_gateway_id=room.gateway_id,
         authority_epoch=room.authority_epoch,
         payload={
             "thread_id": task.identity.thread_id,
-            "discussion_event_id": task.discussion_event_id,
+            "discussion_event_id": source.event_id,
             "task_id": task.identity.task_id,
             "message_event_id": message.event_id,
             "member_ids": recipients,
@@ -183,34 +194,34 @@ def boundary(events, source):
     )
     if close is None:
         return None
-    marked = {
-        e.payload["message_event_id"]: e
-        for e in events
-        if e.seq > close
-        and e.kind == EVENT_KIND
-        and e.payload["discussion_event_id"] == source.event_id
-        and e.payload["thread_id"] == source.payload["thread_id"]
-    }
-    messages = {
-        e.event_id: e
-        for e in events
-        if e.seq > close and e.kind == "message.member" and e.payload["discussion_event_id"] == source.event_id
-    }
-    for e in events:
-        if e.kind != "turn.settled" or e.payload.get("passed"):
+    return close if _committed_handoffs(events, source, close) else None
+
+
+def _committed_handoffs(events, source, close):
+    thread_id = source.payload["thread_id"]
+    marked, messages, settled = {}, {}, {}
+    for event in events:
+        payload = event.payload
+        if event.seq <= close or payload.get("thread_id") != thread_id:
             continue
-        mid = e.payload.get("message_event_id")
-        marker = marked.get(mid)
-        post = messages.get(mid)
-        if (
-            marker
-            and post
-            and post.seq < marker.seq < e.seq
-            and marker.payload["task_id"] == post.payload["task_id"] == e.payload["task_id"]
-            and e.payload["member_id"] == post.payload["member_id"]
-        ):
-            return close
-    return None
+        if event.kind == EVENT_KIND and payload["discussion_event_id"] == source.event_id:
+            marked[payload["message_event_id"]] = event
+        elif event.kind == "message.member":
+            messages[event.event_id] = event
+        elif event.kind == "turn.settled" and not payload["passed"]:
+            settled[payload["message_event_id"]] = event
+    # A newer discussion can own the handoff without changing the emitter's post or terminal receipt.
+    return [
+        (post, marker.payload["member_ids"])
+        for event_id, post in messages.items()
+        if (marker := marked.get(event_id)) is not None
+        and (terminal := settled.get(event_id)) is not None
+        and post.seq < marker.seq < terminal.seq
+        and marker.payload["task_id"] == post.payload["task_id"] == terminal.payload["task_id"]
+        and post.payload["discussion_event_id"] == terminal.payload["discussion_event_id"]
+        and post.payload["turn_id"] == terminal.payload["turn_id"]
+        and post.payload["member_id"] == terminal.payload["member_id"]
+    ]
 
 
 def next_turn(
@@ -218,7 +229,6 @@ def next_turn(
     source,
     events,
     messages,
-    discussion_messages,
     context,
     watermarks,
     close,
@@ -228,18 +238,6 @@ def next_turn(
     from gateway import hosted_room_discussion as p
 
     represented = {m.member_id: m for m in room.members}
-    committed = {
-        e.payload.get("message_event_id"): e
-        for e in events
-        if e.kind == "turn.settled"
-        and not e.payload.get("passed")
-        and e.payload["discussion_event_id"] == source.event_id
-    }
-    marked = {
-        e.payload["message_event_id"]: set(e.payload["member_ids"])
-        for e in events
-        if e.kind == EVENT_KIND and e.payload["discussion_event_id"] == source.event_id and e.seq > close
-    }
     # Completion of unrelated child reports does not acknowledge a peer message.
     # Only a committed input receipt of the addressed turn (including PASS) can consume it.
     terminal_by_id = {
@@ -255,15 +253,8 @@ def next_turn(
         if terminal and read.seq < terminal.seq and terminal.payload["member_id"] == read.payload["member_id"]:
             consumed.setdefault(read.payload["member_id"], set()).update(read.payload["event_seqs"])
     pending = {}
-    for post in discussion_messages:
-        if (
-            post.kind != "message.member"
-            or post.seq <= close
-            or post.event_id not in committed
-            or post.event_id not in marked
-        ):
-            continue
-        for member in marked[post.event_id]:
+    for post, recipients in _committed_handoffs(events, source, close):
+        for member in recipients:
             if (
                 member != post.payload["member_id"]
                 and member in represented
@@ -315,8 +306,9 @@ def next_turn(
                 break
         else:
             raise p.DiscussionValidationError("Could not fit the oldest addressed peer message in the turn")
+        report_round = int(post.payload["round_index"]) if post.payload["discussion_event_id"] == source.event_id else 0
         idx = 1 + max(
-            [int(post.payload["round_index"])]
+            [report_round]
             + [int(e.payload["round_index"]) for e in term if e.payload["member_id"] == member.member_id]
         )
         if idx >= max_rounds:

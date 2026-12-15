@@ -160,7 +160,15 @@ graph of agent tasks) only after you approve the exact plan. Adds one tool, `age
   per stage) into the subagent's context. Ids from another conversation or profile are refused.
 - **Ordering and ceiling.** Stages with `after` wait for those stages and receive their summaries; a stage
   whose dependency did not succeed is skipped. When the children's reported cost reaches
-  `budget.max_cost_usd`, no further stage starts. `budget.max_children` caps the number of subagents.
+  `budget.max_cost_usd`, no further stage starts. `budget.max_children` caps the number of subagent runs.
+  A workflow has at most 6 stages, so the whole plan fits on the approval card.
+- **Reusing a reviewer.** A stage with `continue: "<stage id>"` gives that earlier stage's subagent another
+  turn in its own conversation (same transcript, toolsets, route and working directory) instead of starting a
+  new one; `receipts: [stage ids]` hands it those stages' results, each at most once per subagent. A
+  continuation takes no `toolsets`, `model` or `provider` of its own. If the subagent cannot be continued
+  (no longer retained, its route now resolves to a different endpoint, a one-shot session), the stage is
+  reported as `PAUSED` with the reason, nothing after it runs, and a new workflow (new approval) has to give
+  the work to a fresh stage.
 
 The run is synchronous inside the tool call and children run through the
 [subagent lifecycle API](../../developer-guide/subagent-lifecycle-api.md); it is not durable across a restart

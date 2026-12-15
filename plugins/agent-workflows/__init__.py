@@ -45,8 +45,10 @@ _SCHEMA = {
             "spec": {
                 "type": "object",
                 "description": (
-                    "{name, budget: {max_children, max_cost_usd?}, stages: [{id, goal, context?, toolsets, "
-                    "model?, provider?, after?: [stage ids], events?: [event ids]}]}"
+                    "{name, budget: {max_children, max_cost_usd?}, stages (at most 6): [{id, goal, context?, "
+                    "toolsets, model?, provider?, after?: [stage ids], events?: [event ids]}]}. A stage with "
+                    "continue: '<earlier stage id>' (and no toolsets/model/provider) gives that stage's subagent "
+                    "another turn in its own conversation; receipts: [stage ids] hands it those results."
                 ),
             },
             "kinds": {"type": "array", "items": {"type": "string",

@@ -12,10 +12,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, Optional
 
-MAX_STAGES = 16
+MAX_STAGES = 6
 MAX_GOAL_CHARS = 8000
 MAX_CONTEXT_CHARS = 16000
 MAX_EVENTS_PER_STAGE = 20
@@ -28,7 +28,10 @@ _SHELL_KEYS = frozenset({"shell", "command", "cmd", "run", "script", "exec", "ba
 # list does not know) counts as a write scope, so an unknown plugin toolset is shown to the user as one.
 _READ_ONLY_TOOLSETS = frozenset({"web", "search", "vision", "session_search", "skills", "todo", "clarify"})
 
-_STAGE_KEYS = frozenset({"id", "goal", "context", "toolsets", "model", "provider", "after", "events"})
+_STAGE_KEYS = frozenset({"id", "goal", "context", "toolsets", "model", "provider", "after", "events", "continue",
+                         "receipts"})
+# A continuation runs on the conversation it continues: its tools and route are that stage's, never its own.
+_PINNED_BY_CONTINUE = ("toolsets", "model", "provider")
 _SPEC_KEYS = frozenset({"name", "budget", "stages"})
 _BUDGET_KEYS = frozenset({"max_children", "max_cost_usd"})
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -59,6 +62,8 @@ class Stage:
     provider: Optional[str]
     after: tuple[str, ...]
     events: tuple[EventRef, ...]
+    continues: Optional[str] = None  # the stage whose subagent this one continues (its root, after linking)
+    receipts: tuple[str, ...] = ()  # stages whose results this continuation hands that subagent
 
     @property
     def write_scopes(self) -> tuple[str, ...]:
@@ -154,7 +159,16 @@ def _stage(index: int, raw: Any, resolve_events) -> Stage:
     sid = body.get("id")
     if not isinstance(sid, str) or not _ID_RE.match(sid):
         raise PlanError(f"{where}.id must match {_ID_RE.pattern}.")
-    toolsets = _str_list(f"{where}.toolsets", body.get("toolsets"), required=True)
+    continues = body.get("continue")
+    if continues is not None:
+        if not isinstance(continues, str) or not _ID_RE.match(continues):
+            raise PlanError(f"{where}.continue must name a stage id.")
+        pinned = [k for k in _PINNED_BY_CONTINUE if k in body]
+        if pinned:
+            raise PlanError(f"{where}: a continuation keeps the continued subagent's {', '.join(pinned)}; remove them.")
+    elif "receipts" in body:
+        raise PlanError(f"{where}.receipts only applies to a stage that continues another.")
+    toolsets = _str_list(f"{where}.toolsets", body.get("toolsets"), required=continues is None)
     if "agent_workflows" in toolsets:
         raise PlanError(f"{where}: a stage cannot start workflows of its own.")
     event_ids = body.get("events")
@@ -170,7 +184,41 @@ def _stage(index: int, raw: Any, resolve_events) -> Stage:
         provider=_opt_name(f"{where}.provider", body.get("provider")),
         after=_str_list(f"{where}.after", body.get("after"), required=False),
         events=tuple(resolve_events(list(dict.fromkeys(event_ids)))) if event_ids else (),
+        continues=continues,
+        receipts=_str_list(f"{where}.receipts", body.get("receipts"), required=False),
     )
+
+
+def _link_continuations(stages: list[Stage]) -> list[Stage]:
+    """Point each continuation at the subagent it continues (the root stage that launched it), give it that
+    stage's toolsets and route, and order it after its target, its receipts and the previous continuation of
+    the same subagent. A receipt reaches a subagent once: handing the same stage's result to it twice is
+    refused."""
+    by_id = {s.id: s for s in stages}
+    linked: dict[str, Stage] = {}
+    last_turn: dict[str, str] = {}  # root -> the stage that last ran on that subagent
+    delivered: dict[str, set[str]] = {}
+    for s in stages:
+        if s.continues is None:
+            linked[s.id] = s
+            last_turn[s.id] = s.id
+            continue
+        target = linked.get(s.continues)
+        if target is None:
+            raise PlanError(f"stage '{s.id}' continues '{s.continues}', which must be an earlier stage.")
+        root = target.continues or target.id
+        unknown = [r for r in s.receipts if r not in by_id or r == s.id]
+        if unknown:
+            raise PlanError(f"stage '{s.id}' has unknown receipt stage(s) {', '.join(unknown)}.")
+        repeated = sorted(set(s.receipts) & delivered.setdefault(root, set()))
+        if repeated:
+            raise PlanError(f"stage '{s.id}' would hand {', '.join(repeated)} to the '{root}' subagent a second time.")
+        delivered[root].update(s.receipts)
+        order = (*s.after, last_turn[root], *s.receipts)
+        linked[s.id] = replace(s, continues=root, toolsets=linked[root].toolsets, model=linked[root].model,
+                               provider=linked[root].provider, after=tuple(dict.fromkeys(order)))
+        last_turn[root] = s.id
+    return [linked[s.id] for s in stages]
 
 
 def _digest(name: str, max_children: int, max_cost: Optional[float], stages: tuple[Stage, ...]) -> str:
@@ -179,6 +227,7 @@ def _digest(name: str, max_children: int, max_cost: Optional[float], stages: tup
         "stages": [{
             "id": s.id, "goal": s.goal, "context": s.context, "toolsets": list(s.toolsets), "model": s.model,
             "provider": s.provider, "after": list(s.after), "events": [[e.id, e.sha256] for e in s.events],
+            "continues": s.continues, "receipts": list(s.receipts),
         } for s in stages],
     }
     return hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -199,6 +248,7 @@ def compile_plan(spec: Any, resolve_events) -> Plan:
     ids = [s.id for s in stages]
     if len(set(ids)) != len(ids):
         raise PlanError("stage ids must be unique.")
+    stages = _link_continuations(stages)
     for s in stages:
         missing = [d for d in s.after if d not in ids]
         if missing or s.id in s.after:
@@ -211,19 +261,24 @@ def compile_plan(spec: Any, resolve_events) -> Plan:
 
 def describe(plan: Plan) -> str:
     """The consent text: everything the approval binds, in plain words."""
-    ceiling = f", spend ceiling ${plan.max_cost_usd:.2f}" if plan.max_cost_usd is not None else ""
-    lines = [f"Run workflow '{plan.name}' (digest {plan.digest[:16]}): {len(plan.stages)} stage(s), "
-             f"at most {plan.max_children} subagent(s){ceiling}."]
-    for n, s in enumerate(plan.stages, 1):
-        scope = f"WRITES via {', '.join(s.write_scopes)}" if s.write_scopes else "read-only"
-        route = "/".join(p for p in (s.provider, s.model) if p) or "default route"
-        extras = [f"after {', '.join(s.after)}"] if s.after else []
+    # One line per stage and MAX_STAGES kept small: the CLI approval card shows about ten description rows, and
+    # consent text the user cannot see is not consent.
+    ceiling = f", spend <= ${plan.max_cost_usd:.2f}" if plan.max_cost_usd is not None else ""
+    lines = [f"Workflow '{plan.name}' #{plan.digest[:12]}: {len(plan.stages)} stages, "
+             f"<= {plan.max_children} subagents{ceiling}"]
+    for s in plan.stages:
+        if s.continues:
+            parts = [f"continues {s.continues}"] + ([f"gets {', '.join(s.receipts)}"] if s.receipts else [])
+        else:
+            parts = [f"WRITES [{', '.join(s.write_scopes)}]" if s.write_scopes else f"read-only [{', '.join(s.toolsets)}]"]
+            if s.provider or s.model:
+                parts.append("@" + "/".join(p for p in (s.provider, s.model) if p))
+            if s.after:
+                parts.append(f"after {', '.join(s.after)}")
         if s.events:
-            extras.append(f"receives {len(s.events)} committed event(s) #{', #'.join(str(e.id) for e in s.events)}")
-        lines.append(f"  {n}. {s.id}: {scope}; toolsets {', '.join(s.toolsets)}; {route}"
-                     + (f"; {'; '.join(extras)}" if extras else ""))
-    lines.append("Approval covers this one run only; any change to a stage, route, toolset, event or ceiling asks again. "
-                 "Each subagent's own tool approvals still apply.")
+            parts.append("events #" + ",#".join(str(e.id) for e in s.events))
+        lines.append(f"- {s.id}: {'; '.join(parts)}")
+    lines.append("This run only: any change asks again. Subagent tool approvals still apply.")
     return "\n".join(lines)
 
 
@@ -234,6 +289,7 @@ def to_dict(plan: Plan) -> dict[str, Any]:
         "stages": [{
             "id": s.id, "toolsets": list(s.toolsets), "write_scopes": list(s.write_scopes),
             "route": {"provider": s.provider, "model": s.model}, "after": list(s.after),
+            "continues": s.continues, "receipts": list(s.receipts),
             "events": [{"id": e.id, "kind": e.kind, "tool": e.tool, "sha256": e.sha256, "bytes": len(e.text.encode())}
                        for e in s.events],
         } for s in plan.stages],

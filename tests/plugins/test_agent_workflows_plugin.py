@@ -40,8 +40,19 @@ def workflows(tmp_path, monkeypatch):
         return SimpleNamespace(terminal_state=SubagentState.SUCCEEDED, handle=handle, summary=f"done {handle.subagent_id}",
                                error_message=None, usage_metadata={"api_calls": 1, "cost_usd": 0.01})
 
-    state = {"answer": True}
+    resumes = []
+
+    def resume(self, handle, message):
+        resumes.append((handle.subagent_id, message))
+        if state["resume_refusal"]:
+            return SimpleNamespace(ready=False, handle=handle, error_message=state["resume_refusal"])
+        return SimpleNamespace(ready=True, terminal_state=SubagentState.SUCCEEDED, handle=handle,
+                               summary=f"re-reviewed by {handle.subagent_id}", error_message=None,
+                               usage_metadata={"api_calls": 1, "cost_usd": 0.01})
+
+    state = {"answer": True, "resume_refusal": None}
     monkeypatch.setattr("approval.gate.request_tool_approval", human)
+    monkeypatch.setattr(SubagentLifecycleService, "resume", resume)
     monkeypatch.setattr(SubagentLifecycleService, "launch", launch)
     monkeypatch.setattr(SubagentLifecycleService, "wait", lambda self, handle, **_: None)
     monkeypatch.setattr(SubagentLifecycleService, "result", result)
@@ -50,7 +61,7 @@ def workflows(tmp_path, monkeypatch):
         from tools.calls import handle_function_call
         return json.loads(handle_function_call("agent_workflow", args, task_id="t1", session_id=session_id))
 
-    return SimpleNamespace(call=call, asks=asks, launches=launches, state=state, home=home)
+    return SimpleNamespace(call=call, asks=asks, launches=launches, resumes=resumes, state=state, home=home)
 
 
 def _spec(fix_toolsets=("file",)):
@@ -70,13 +81,13 @@ def test_changed_writer_needs_fresh_consent_before_any_spawn(workflows):
     first = workflows.call({"action": "run", "spec": _spec()})
     assert first["success"] is True, first
     assert [launch["correlation_id"].split(":")[-1] for launch in workflows.launches] == ["fix", "review"]
-    assert "WRITES via file" in workflows.asks[0]["reason"]
+    assert "fix: WRITES [file]" in workflows.asks[0]["reason"]
     assert "Result of earlier stage 'fix'" in workflows.launches[1]["context"]
 
     workflows.state["answer"] = False
     second = workflows.call({"action": "run", "spec": _spec(fix_toolsets=("file", "terminal"))})
     assert len(workflows.asks) == 2, "a changed writer must be put to the user again"
-    assert "WRITES via file, terminal" in workflows.asks[1]["reason"]
+    assert "fix: WRITES [file, terminal]" in workflows.asks[1]["reason"]
     assert workflows.asks[0]["rule_key"] != workflows.asks[1]["rule_key"]
     assert second.get("success") is not True and len(workflows.launches) == 2, "nothing may spawn without consent"
 
@@ -93,6 +104,36 @@ def test_embedded_shell_is_refused_without_asking_or_spawning(workflows, smuggle
     result = workflows.call({"action": "run", "spec": spec})
     assert "embedded shell is not allowed" in json.dumps(result)
     assert workflows.asks == [] and workflows.launches == []
+
+
+def test_reviewer_is_continued_with_both_fix_receipts_once_or_paused_for_reassignment(workflows):
+    """review -> fix-a, fix-b -> the SAME reviewer subagent gets one turn carrying both receipts. When that
+    subagent cannot be continued (expired, endpoint changed), the stage pauses and nothing after it runs."""
+    spec = {"name": "review-loop", "budget": {"max_children": 5}, "stages": [
+        {"id": "review", "goal": "Review the change.", "toolsets": ["file"]},
+        {"id": "fix-a", "goal": "Fix finding A.", "toolsets": ["file"], "after": ["review"]},
+        {"id": "fix-b", "goal": "Fix finding B.", "toolsets": ["file"], "after": ["review"]},
+        {"id": "re-review", "continue": "review", "goal": "Check both fixes.", "receipts": ["fix-a", "fix-b"]},
+        {"id": "ship", "goal": "Write the release note.", "toolsets": ["file"], "after": ["re-review"]},
+    ]}
+    ran = workflows.call({"action": "run", "spec": spec})
+    assert ran["success"] is True, ran
+    assert "re-review: continues review; gets fix-a, fix-b" in workflows.asks[0]["reason"]
+    reviewer = "sa-1"  # the first launch
+    assert [sid for sid, _ in workflows.resumes] == [reviewer], "one continued turn, on the original reviewer"
+    message = workflows.resumes[0][1]
+    assert message.count("done sa-2") == 1 and message.count("done sa-3") == 1, message
+
+    twice = json.loads(json.dumps(spec))
+    twice["stages"].insert(4, {"id": "again", "continue": "re-review", "goal": "x", "receipts": ["fix-a"]})
+    assert "a second time" in json.dumps(workflows.call({"action": "preview", "spec": twice}))
+
+    workflows.state["resume_refusal"] = "Subagent 'sa-6' ran on provider 'a', and its route now resolves to 'b'"
+    paused = workflows.call({"action": "run", "spec": spec})
+    stages = {s["id"]: s for s in paused["stages"]}
+    assert paused["success"] is False and paused["paused"] == ["re-review"]
+    assert "could not continue" in stages["re-review"]["reason"] and stages["ship"]["state"] == "SKIPPED"
+    assert len(workflows.launches) == 4 + 3, "the paused run launched only review and the two fixes"
 
 
 def test_selected_events_travel_redacted_and_bind_the_digest(workflows):

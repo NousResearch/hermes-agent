@@ -35,6 +35,7 @@ from hermes_cli.web_routers._common import (
     config_scoped_to_thread, config_write_scope, destructive_profile, http_failure,
     spawn_profile_action,
 )
+from hermes_cli.web_routers import import_ops
 from hermes_cli.web_routers.files import stream_upload_to_path
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -655,11 +656,13 @@ async def download_dashboard_backup(archive: str, profile: Optional[str] = None)
 
 
 def _spawn_import(archive: str, force: bool, profile: Optional[str] = None, *, keep_host: bool = False,
-                  messaging_off: bool = False, routines_paused: bool = False) -> dict:
+                  messaging_off: bool = False, routines_paused: bool = False,
+                  request_key: Optional[str] = None) -> dict:
     """``hermes import``; ``keep_host`` (the Hermes Cloud transfer and its undo) also forces it,
     ``messaging_off`` (the transfer only) brings the bots over switched off, and ``routines_paused``
     (the transfer only) brings the scheduled jobs over paused. The undo point the import
-    takes is reported by ``/api/actions/import/status`` once it exists."""
+    takes is reported by ``/api/actions/import/status`` once it exists. One import runs at a time,
+    and a repeated *request_key* answers with the import it started (``import_ops``)."""
     refuse_without_config_file("Restore")
     args = ["import", archive]
     if force or keep_host:
@@ -670,8 +673,7 @@ def _spawn_import(archive: str, force: bool, profile: Optional[str] = None, *, k
         args.append("--messaging-off")
     if keep_host and routines_paused:
         args.append("--routines-paused")
-    return _spawn_action(args, "import", log_msg="Failed to spawn import",
-                         prefix="Failed to run import", profile=profile)
+    return import_ops.start_import(args, profile, request_key)
 
 
 @router.post("/api/ops/import")
@@ -682,7 +684,9 @@ async def run_import(body: ImportRequest, profile: Optional[str] = None):
         raise HTTPException(status_code=400, detail="archive path is required")
     if not os.path.isfile(archive):
         raise HTTPException(status_code=404, detail=f"Archive not found: {archive}")
-    return _spawn_import(archive, body.force, profile, keep_host=body.keep_host)
+    if body.keep_host:
+        import_ops.refuse_superseded_undo(archive, profile)
+    return _spawn_import(archive, body.force, profile, keep_host=body.keep_host, request_key=body.request_key)
 
 
 def _safe_backup_upload_name(filename: str | None) -> str:

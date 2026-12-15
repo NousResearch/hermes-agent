@@ -17,7 +17,10 @@ use crate::credential_reload::{
     CredentialReload, ensure_not_cancelled, reload_rotated_credential, sleep_or_cancel,
 };
 use crate::diagnostics::{ApiAttemptTiming, FirstOutputKind};
-use crate::pool::{CredentialPool, RetryConfig, compute_backoff, is_retryable_status};
+use crate::pool::{
+    CredentialPool, LIVE_RETRY_WAIT_CAP, RetryConfig, compute_backoff, is_retryable_status,
+    retry_after_delay,
+};
 use crate::types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk,
 };
@@ -118,8 +121,13 @@ impl OpenAiCompatibleProvider {
         timing.headers();
         let status = response.status();
         if !status.is_success() {
+            let retry_after = if status == StatusCode::TOO_MANY_REQUESTS {
+                retry_after_delay(response.headers())
+            } else {
+                None
+            };
             let err_body = read_error_body(response, timing).await;
-            return Err(status_error(status, &err_body));
+            return Err(status_error(status, &err_body, retry_after));
         }
         if body.get("stream").and_then(Value::as_bool) == Some(true) {
             parse_stream(model, response, stream_tx, timing).await
@@ -162,7 +170,9 @@ impl OpenAiCompatibleProvider {
         let mut rotated_credential = None;
         loop {
             ensure_not_cancelled(cancel.as_ref())?;
-            let credential = rotated_credential.take().or_else(|| self.pool.next_key());
+            let credential = rotated_credential
+                .take()
+                .or_else(|| self.pool.next_key_for_endpoint(&self.endpoint));
             let result = self
                 .send_once(
                     &request.model,
@@ -201,7 +211,23 @@ impl OpenAiCompatibleProvider {
             if status == StatusCode::TOO_MANY_REQUESTS
                 && let Some(key) = credential.as_deref()
             {
-                self.pool.mark_rate_limited(key, delay);
+                let long_first_429 = attempt == 0
+                    && error
+                        .retry_after()
+                        .is_some_and(|reset| reset > LIVE_RETRY_WAIT_CAP);
+                if long_first_429 {
+                    if self
+                        .pool
+                        .should_rotate_first_429(key, &self.endpoint, error.retry_after())
+                    {
+                        self.pool
+                            .mark_rate_limited(key, error.retry_after().unwrap_or(delay));
+                    } else {
+                        rotated_credential = credential.clone();
+                    }
+                } else {
+                    self.pool.mark_rate_limited(key, delay);
+                }
             }
             tracing::warn!(
                 provider = %self.name,
@@ -658,11 +684,18 @@ async fn read_error_body(response: reqwest::Response, timing: &ApiAttemptTiming)
     }
 }
 
-fn status_error(status: StatusCode, body: &str) -> ProviderError {
+fn status_error(
+    status: StatusCode,
+    body: &str,
+    retry_after: Option<std::time::Duration>,
+) -> ProviderError {
     let code = status.as_u16();
     let msg = format!("HTTP {code}: {body}");
     if status == StatusCode::TOO_MANY_REQUESTS {
-        ProviderError::RateLimited(msg)
+        ProviderError::RateLimited {
+            message: msg,
+            retry_after,
+        }
     } else if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
         ProviderError::Auth(msg)
     } else {
@@ -671,10 +704,10 @@ fn status_error(status: StatusCode, body: &str) -> ProviderError {
 }
 
 fn provider_status(error: &ProviderError) -> Option<StatusCode> {
-    let (ProviderError::Http(msg) | ProviderError::RateLimited(msg) | ProviderError::Auth(msg)) =
-        error
-    else {
-        return None;
+    let msg = match error {
+        ProviderError::Http(msg) | ProviderError::Auth(msg) => msg,
+        ProviderError::RateLimited { message, .. } => message,
+        _ => return None,
     };
     let rest = msg.strip_prefix("HTTP ")?;
     let code_str = rest.split(':').next()?.trim();

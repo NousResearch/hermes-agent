@@ -20,7 +20,10 @@ pub use anthropic::AnthropicProvider;
 pub use catalog::{ModelCatalog, ModelInfo};
 pub use credential_reload::{CredentialReload, FileCredentialReload, SecretStoreCredentialReload};
 pub use openai::OpenAiCompatibleProvider;
-pub use pool::{CredentialPool, RetryConfig, compute_backoff, is_retryable_status};
+pub use pool::{
+    CredentialPool, LIVE_RETRY_WAIT_CAP, PooledCredential, RetryConfig, compute_backoff,
+    is_retryable_status,
+};
 pub use router::{AuxiliaryTask, ProviderRouter};
 pub use types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, MockProvider, ProviderError, StreamChunk,
@@ -89,6 +92,7 @@ mod tests {
         status: StatusCode,
         content_type: &'static str,
         body: String,
+        retry_after: Option<Duration>,
     }
 
     #[derive(Debug)]
@@ -171,12 +175,15 @@ mod tests {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             content_type: "application/json",
             body: json!({"error": "test server ran out of replies"}).to_string(),
+            retry_after: None,
         });
-        Response::builder()
+        let mut response = Response::builder()
             .status(reply.status)
-            .header("content-type", reply.content_type)
-            .body(Body::from(reply.body))
-            .unwrap()
+            .header("content-type", reply.content_type);
+        if let Some(retry_after) = reply.retry_after {
+            response = response.header("retry-after", retry_after.as_secs().to_string());
+        }
+        response.body(Body::from(reply.body)).unwrap()
     }
 
     async fn spawn_server(path: &str, replies: Vec<Reply>) -> TestServer {
@@ -205,6 +212,7 @@ mod tests {
             status: StatusCode::OK,
             content_type: "application/json",
             body: value.to_string(),
+            retry_after: None,
         }
     }
 
@@ -213,6 +221,14 @@ mod tests {
             status,
             content_type: "application/json",
             body: body.to_owned(),
+            retry_after: None,
+        }
+    }
+
+    fn long_rate_limit_reply() -> Reply {
+        Reply {
+            retry_after: Some(Duration::from_secs(600)),
+            ..status_reply(StatusCode::TOO_MANY_REQUESTS, "limited")
         }
     }
 
@@ -221,6 +237,7 @@ mod tests {
             status: StatusCode::OK,
             content_type: "text/event-stream",
             body: body.to_owned(),
+            retry_after: None,
         }
     }
 
@@ -456,6 +473,83 @@ mod tests {
         assert_eq!(
             requests[1].authorization.as_deref(),
             Some(format!("Bearer {second}").as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn first_long_429_keeps_the_only_usable_endpoint_key_selectable() {
+        let current = "sk-azure-abcdefghijklmnop";
+        let server = spawn_server(
+            "/v1/chat/completions",
+            vec![long_rate_limit_reply(), json_reply(openai_json("retried"))],
+        )
+        .await;
+        let base_url = server.base_url("/v1");
+        let pool = CredentialPool::from_credentials(vec![
+            PooledCredential::new(Zeroizing::new(current.to_owned())).with_base_url(&base_url),
+            PooledCredential::new(Zeroizing::new("sk-public-abcdefghijklmnop".to_owned()))
+                .with_base_url("https://public.example.test/v1"),
+        ]);
+        let provider = OpenAiCompatibleProvider::new(
+            "openai-test",
+            &base_url,
+            true,
+            pool,
+            RetryConfig {
+                max_retries: 1,
+                base_delay_ms: 1,
+                max_delay_ms: 1,
+            },
+        )
+        .unwrap();
+
+        let response = provider.complete(&request(false), None).await.unwrap();
+        assert_eq!(response.message.content, "retried");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| {
+            request.authorization.as_deref() == Some(format!("Bearer {current}").as_str())
+        }));
+    }
+
+    #[tokio::test]
+    async fn first_long_429_rotates_only_to_a_usable_endpoint_sibling() {
+        let current = "sk-current-abcdefghijklmnop";
+        let sibling = "sk-sibling-abcdefghijklmnop";
+        let server = spawn_server(
+            "/v1/chat/completions",
+            vec![long_rate_limit_reply(), json_reply(openai_json("rotated"))],
+        )
+        .await;
+        let base_url = server.base_url("/v1");
+        let pool = CredentialPool::from_credentials(vec![
+            PooledCredential::new(Zeroizing::new(current.to_owned())).with_base_url(&base_url),
+            PooledCredential::new(Zeroizing::new(sibling.to_owned())).with_base_url(&base_url),
+        ]);
+        let provider = OpenAiCompatibleProvider::new(
+            "openai-test",
+            &base_url,
+            true,
+            pool,
+            RetryConfig {
+                max_retries: 1,
+                base_delay_ms: 1,
+                max_delay_ms: 1,
+            },
+        )
+        .unwrap();
+
+        let response = provider.complete(&request(false), None).await.unwrap();
+        assert_eq!(response.message.content, "rotated");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].authorization.as_deref(),
+            Some(format!("Bearer {current}").as_str())
+        );
+        assert_eq!(
+            requests[1].authorization.as_deref(),
+            Some(format!("Bearer {sibling}").as_str())
         );
     }
 

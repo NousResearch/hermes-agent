@@ -19,6 +19,7 @@ pub mod approval;
 pub mod pairing;
 pub mod path;
 pub mod redact;
+mod shell;
 pub mod ssrf;
 pub mod tls;
 

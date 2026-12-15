@@ -2,9 +2,31 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `023cbfb9ad50f3b915826ad93fd1584b33943ce7`
+Pinned commit: `6cef38a0e2bc36f15a6142a9addd5604b94c1dc7`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `6cef38a0e2`
+
+The table accounts for all 13 non-merge commits in `023cbfb9ad50f3b915826ad93fd1584b33943ce7..6cef38a0e2bc36f15a6142a9addd5604b94c1dc7`: three are ported and ten have no corresponding Rust subsystem.
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `cfa1ecf17a4b88ceeb5852b50ad6be07ec5dc924` | N/A | Launcher-named install state and sealed-install guidance depend on the Python PM/update-admission contract. The Rust updater validates, downloads, and stages release artifacts; it has no launcher environment or in-place dependency sync. |
+| `4922e7519eb7fad1f58e838d2ddbd49f8e97b8c4` | Ported | `crates/hermes-security/src/shell.rs` strips word-start comments without letting backslash-newline reset word state or padding. Exact word-start-comment and in-word-hash regressions cover quote handling after the continuation. `approval.rs` uses this analyzed command text. |
+| `989ad1718d41cf7c2013886d163d00ae349d9384` | Ported | Literal heredoc spans now permit leading tabs on the closing delimiter only for `<<-`; plain `<<` retains a tab-indented delimiter as body data. Exact span tests and an approval false-positive test cover the upstream examples. |
+| `1667d01b0fc8f27d2b7bee57699e639158407065` | N/A | Versions an Open Graph video URL in the upstream Next.js docs site. No docs application or Open Graph renderer exists here. |
+| `83c8e7c44665e595deb9910e05f754ccc93cd5cb` | N/A | Invalidates an Electron gateway-connection cache after a token-cleanup read failure. Rust has no Electron registry cache or machine-token cleanup read loop. |
+| `7b8eaa89a4e45e89213f4f15ed4037f769eb069b` | N/A | Refuses Python in-place updates from launcher-named dependency state before pull or dashboard apply. The Rust updater has neither operation nor that launcher state. |
+| `d96554f09ffceabc2c020da761c8dff650da4b35` | N/A | Guards Python PM dependency synchronization before PM runtime preparation. This workspace has no Python PM runtime or dependency-sync command. |
+| `d339ce2bbeecc037d6c326faef0748e0799470d3` | N/A | Prevents replay of a Python PM generation journal from launcher-owned state. No generation collector or publication journal exists here. |
+| `e179c2734de2c11a373f9e94e1cc22a237294cc1` | N/A | Drops Cloud machine passes when Electron gateway account links detach. Rust has no gateway-account registry or Cloud machine-pass store. |
+| `d00ac2a38e0461c4ce277530bf82ab277fa97aa2` | Ported | `hermes-providers/src/pool.rs` requires a distinct, nonblank, opted-in, uncooled sibling whose base URL serves the session before early long-429 rotation. Its read-only snapshot does not move the cursor or clear cooldowns; endpoint-constrained selection is shared with the retry path. Both OpenAI-compatible and Anthropic transports honor the decision. Regression tests cover wrong endpoints, blank secrets, duplicate keys, opt-out, cooldowns, state immutability, and real HTTP retries. |
+| `e0464c121a2bd0d6e64e8b0e6b3251ae4560a8b8` | N/A | Strengthens an Electron attachment-submission test only; there is no corresponding Rust test or Desktop prompt hook. |
+| `3699cf2d0b4a47706f2a3755fca1f715f0107a09` | N/A | Retains and wakes an Electron Cloud-machine gateway during attachment staging. No Desktop tile, attachment composer, or machine-wake route exists here. |
+| `d861262374f5cd550cfd616f6e807710ec96eb71` | N/A | Repairs Nous Cloud scope selection for registered self-hosted dashboards. Rust's generic OAuth client accepts explicit scopes and has no Nous hosting marker, dashboard registration flow, or Cloud machine authority. |
+
+No Cargo manifest or lockfile change is needed for these ports.
 
 ## Synchronization through `023cbfb9ad`
 

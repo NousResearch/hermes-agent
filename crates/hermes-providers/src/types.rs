@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use hermes_core::{HermesError, Message, TokenUsage};
 use serde_json::Value;
@@ -17,8 +18,13 @@ pub enum ProviderError {
     #[error("provider authentication error: {0}")]
     Auth(String),
     /// The provider rejected the request because a rate limit was exceeded.
-    #[error("provider rate limit exceeded: {0}")]
-    RateLimited(String),
+    #[error("provider rate limit exceeded: {message}")]
+    RateLimited {
+        /// Sanitized provider status and response text.
+        message: String,
+        /// Delay advertised by the provider's `Retry-After` response header.
+        retry_after: Option<Duration>,
+    },
     /// The provider returned malformed, incomplete, or unusable data.
     #[error("invalid provider response: {0}")]
     InvalidResponse(String),
@@ -33,13 +39,22 @@ pub enum ProviderError {
     Ssrf(String),
 }
 
+impl ProviderError {
+    pub(crate) fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
+}
+
 impl From<ProviderError> for HermesError {
     fn from(error: ProviderError) -> Self {
         match error {
             ProviderError::Http(message)
             | ProviderError::Auth(message)
-            | ProviderError::RateLimited(message)
-            | ProviderError::InvalidResponse(message) => Self::Provider(message),
+            | ProviderError::InvalidResponse(message)
+            | ProviderError::RateLimited { message, .. } => Self::Provider(message),
             ProviderError::Protocol(message) => Self::Protocol(message),
             ProviderError::Cancelled(message) => Self::Cancelled(message),
             ProviderError::Ssrf(message) => Self::Security(message),

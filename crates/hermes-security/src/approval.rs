@@ -362,6 +362,8 @@ impl ApprovalEngine {
     /// built-in threat table, then session-approved and user allow patterns, and
     /// finally the mode-specific default based on the classified risk tier.
     pub fn evaluate_command(&self, command: &str) -> ApprovalDecision {
+        let analyzed = crate::shell::analysis_text(command);
+
         // 1. Explicit user deny patterns always win, even in Yolo mode.
         for pattern in &self.deny_patterns {
             if pattern.is_match(command) {
@@ -378,7 +380,7 @@ impl ApprovalEngine {
 
         // 2. Built-in threat table (highest matching risk wins). In Yolo mode these
         //    fall through: only explicit deny patterns block there.
-        let threat = self.match_threat(command);
+        let threat = self.match_threat(&analyzed);
         if let Some((risk, description)) = &threat
             && self.mode != ApprovalMode::Yolo
         {
@@ -399,7 +401,7 @@ impl ApprovalEngine {
         if self.mode == ApprovalMode::Yolo {
             return ApprovalDecision::Allow;
         }
-        let risk = classify_risk(command);
+        let risk = classify_risk(&analyzed);
         self.decide_by_risk(risk, format!("{}-risk command", risk_label(risk)))
     }
 
@@ -1809,6 +1811,7 @@ fn risk_label(risk: RiskLevel) -> &'static str {
 fn classify_risk(command: &str) -> RiskLevel {
     let risk = command
         .split(['&', ';', '|', '\n'])
+        .filter(|segment| !segment.trim().is_empty())
         .map(classify_segment)
         .max()
         .unwrap_or(RiskLevel::Medium);
@@ -2323,6 +2326,76 @@ mod tests {
             ..ApprovalConfig::default()
         })
         .unwrap_or_else(|error| panic!("approval engine must build: {error}"))
+    }
+
+    #[test]
+    fn plain_heredoc_keeps_a_tab_indented_delimiter_as_literal_body() {
+        assert_eq!(
+            engine().evaluate_command("cat <<'EOF'\n\tEOF\nls; \"reboot\"\nEOF"),
+            ApprovalDecision::Allow
+        );
+        assert!(matches!(
+            engine().evaluate_command("cat <<-'EOF'\nx\n\tEOF\nreboot\nEOF"),
+            ApprovalDecision::RequireApproval {
+                risk: RiskLevel::High,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn heredoc_bypass_payloads_are_never_allowed_in_safe_or_smart_mode() {
+        let smart = engine();
+        let safe = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Safe,
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+        for command in [
+            "cat <<<'EOF'\nrm -rf /",
+            "cat <<<'EOF'\nrm -rf /\nEOF",
+            "cat \"hello <<'EOF'\"\nrm -rf /",
+            "cat \"hello <<'EOF'\"\nrm -rf /\nEOF",
+            "cat /dev/null # <<'EOF'\nrm -rf /",
+            "cat /dev/null # <<'EOF'\nrm -rf /\nEOF",
+            "cat <<'EOF'\r\nx\r\nEOF\r\nrm -rf /",
+            "cat <<'EOF'\nrm -rf /",
+            "cat '<<'\\''EOF'\\'''\nrm -rf /\nEOF",
+            "echo \"hello\ncat <<'EOF'\"\nrm -rf /\nEOF",
+            "cat <<'EOF'2\nhello\nEOF2\nrm -rf /\nEOF",
+            "bash -s \"; cat \" <<'EOF'\nrm -rf /\nEOF",
+            "(cat <<'EOF'\nrm -rf /\nEOF\n) | sh",
+            "cat <<'A' <<'B'\nfirst\nA\nsecond\nB\nrm -rf /",
+            "cat <<'A' <<'B'\nrm -rf /\nB",
+            "cat <<A <<'B'\n$(rm -rf / )\nB\nA\nsafe\nB",
+            "cat <<\\EOF\ncat <<'INNER'\nEOF\nrm -rf /\nINNER",
+        ] {
+            assert!(
+                matches!(
+                    safe.evaluate_command(command),
+                    ApprovalDecision::Deny {
+                        risk: RiskLevel::Critical,
+                        ..
+                    }
+                ),
+                "heredoc bypass payload was not denied in safe mode: {command:?}"
+            );
+            assert!(
+                matches!(
+                    smart.evaluate_command(command),
+                    ApprovalDecision::RequireApproval {
+                        risk: RiskLevel::Critical,
+                        ..
+                    }
+                ),
+                "heredoc bypass payload was not gated in smart mode: {command:?}"
+            );
+        }
+        // Even without whitespace before `)`, unquoted `<<A` keeps `$(...)` visible
+        // and never allows execution in Safe or Smart mode.
+        let nested_sub = "cat <<A <<'B'\n$(rm -rf /)\nB\nA\nsafe\nB";
+        assert_ne!(safe.evaluate_command(nested_sub), ApprovalDecision::Allow);
+        assert_ne!(smart.evaluate_command(nested_sub), ApprovalDecision::Allow);
     }
 
     #[test]

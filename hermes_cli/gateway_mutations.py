@@ -6,7 +6,7 @@ from hermes_cli.gateway_client import COMPRESS_RPC_TIMEOUT, GatewayClientError
 
 # The owner's definitive answers to a ``session.mutate``: it committed nothing and never will for
 # this tuple, so the retained identity is dropped and the surface shows the refusal as the answer.
-DEFINITIVE_REFUSALS = frozenset({'invalid_params', 'revision_conflict', 'stale_generation', 'session_busy',
+DEFINITIVE_REFUSALS = frozenset({'invalid_params', 'invalid_title', 'revision_conflict', 'stale_generation', 'session_busy',
                                  'unknown_execution', 'permission_denied', 'model_resolution_failed',
                                  'provider_reauth_required', 'nothing_to_compress', 'unsupported_compress_options',
                                  'compression_failed'})

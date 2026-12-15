@@ -23,7 +23,7 @@ from gateway.session_queue_hold import in_flight
 from gateway.session_runtime_workers import cancel_turn_warmup
 from hermes_constants import profile_name_for_home
 from persistence.core.answering import answers_client, to_thread
-from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
+from persistence.core.errors import REFUSAL_DETAIL_LIMIT, STORE_FAILURES, AuthorityRefusal, PersistenceError
 from persistence.conversation.sessions import CanonicalTitleLocked, TitleConflict
 from storage_errors import is_disk_full_error
 
@@ -63,10 +63,17 @@ class TitleRefusal(AuthorityRefusal):
     """A user title the store refused (``TitleConflict``: another session holds it;
     ``CanonicalTitleLocked``: the canonical Bot Chat's name; or past ``MAX_TITLE_LENGTH``), under the
     API server's ``invalid_title`` code. Desktop and the TUI print ``error.message`` verbatim, so it
-    is the store's sentence (which names the holder); ``data`` keeps the code and the field."""
+    is the store's sentence (which names the holder); ``data`` keeps the code and the field.
 
-    def __init__(self, message):
-        super().__init__('invalid_title', field='title', detail=message)
+    ``data.detail`` is what a forwarded REST call and the CLI show, and it is bounded: a long held
+    title is shortened there so the holder's id still fits."""
+
+    def __init__(self, message, title=None):
+        over = len(message) - REFUSAL_DETAIL_LIMIT
+        detail = message
+        if title and over > 0:
+            detail = message.replace(title, title[:max(len(title) - over - 1, 0)] + '…', 1)
+        super().__init__('invalid_title', field='title', detail=detail)
         self.wire_message = message
 
 
@@ -100,7 +107,8 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
             f' field={exc.field}' if getattr(exc, 'field', None) else '',
             f' detail={exc.detail}' if getattr(exc, 'detail', None) else '')
     field = getattr(exc, 'field', None)
-    if exc.reason == 'session_busy' or not (field or getattr(exc, 'detail', None)):
+    if exc.reason in {'session_busy', 'invalid_title'} or not (field or getattr(exc, 'detail', None)):
+        # A refused title's detail quotes the user's title: user content stays at debug (gateway/AGENTS.md).
         logger.debug(line, *args)
     elif (field, exc.reason) in (('request_id', 'admission_conflict'), ('admission_id', 'admission_started')):
         logger.info(line, *args)
@@ -1320,9 +1328,10 @@ class AuthorityConnection:
             # A live turn lease / compression lock is the same retryable busy verdict a
             # running admission gets (REST maps it to 409), not an internal error.
             raise busy_refusal(exc) from exc
-        except (TitleConflict, CanonicalTitleLocked) as exc:
-            # A held title or the canonical Bot Chat's name: a refusal the user can act on, not a
-            # dispatch crash (#160463).
+        except TitleConflict as exc:
+            # A held title: a refusal the user can act on, not a dispatch crash (#160463).
+            raise TitleRefusal(str(exc), exc.title) from exc
+        except CanonicalTitleLocked as exc:
             raise TitleRefusal(str(exc)) from exc
         except AuthorityRefusal as exc:
             if exc.reason == 'invalid_title':  # a title too long, refused before any write

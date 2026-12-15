@@ -311,6 +311,10 @@ class CapabilityUnsupported(PersistenceError):
         super().__init__(f"backend does not support capability {capability!r}")
 
 
+#: How long a refusal's ``detail`` may be (the log line and the client frame carry it).
+REFUSAL_DETAIL_LIMIT = 160
+
+
 class AuthorityRefusal(PersistenceError, ValueError):
     """A refusal by the state authority. ``reason`` is the bounded wire code (callers compare it as a string); ``field`` and ``detail`` name the check that fired and why, so a client and the gateway log can tell the reasons' many checks apart instead of reporting the bare code.
 
@@ -320,7 +324,7 @@ class AuthorityRefusal(PersistenceError, ValueError):
     def __init__(self, reason: str, *, field: str | None = None, detail: str | None = None) -> None:
         self.reason = reason
         self.field = _one_line(field, 80)
-        self.detail = _one_line(detail, 160)
+        self.detail = _one_line(detail, REFUSAL_DETAIL_LIMIT)
         super().__init__(reason)
 
 

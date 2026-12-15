@@ -135,26 +135,40 @@ export function evidenceUrl(url: string): string {
  * Guest-side check, built by concatenation (no template literal) so it stays
  * a constant string. Reports whether any visible field asks for account
  * secrets, and how many visible frames the page itself cannot inspect.
+ *
+ * One bounded walk covers the page, every open shadow root, and every
+ * readable frame at any nesting depth (frames inside frames, frames inside
+ * shadow roots, shadow roots inside frames). A visible frame whose document
+ * cannot be read, at any depth, counts as opaque. Past the walk's bounds
+ * (roots, elements, frame depth) the answer is "sensitive": fail closed.
+ * Closed shadow roots are invisible to page script and cannot be checked.
  */
 export const EVIDENCE_ACCOUNT_ENTRY_PROBE =
   '(() => {' +
   'const SENSITIVE = \'input[type="password" i], input[autocomplete~="current-password" i],' +
   ' input[autocomplete~="new-password" i], input[autocomplete~="one-time-code" i], input[autocomplete^="cc-" i]\';' +
-  'const visible = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);' +
+  'const FRAMES = "iframe, frame, embed, object";' +
+  'const MAX_ROOTS = 500, MAX_ELEMENTS = 100000, MAX_FRAME_DEPTH = 8;' +
+  'const visible = el => { const r = el.getBoundingClientRect(); const view = el.ownerDocument.defaultView;' +
+  ' const s = (view || window).getComputedStyle(el);' +
   ' return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" };' +
-  // Open shadow roots hide their fields from document.querySelectorAll.
-  'const roots = [document];' +
-  'for (let i = 0; i < roots.length && i < 500; i++) {' +
-  ' for (const el of roots[i].querySelectorAll("*")) { if (el.shadowRoot) roots.push(el.shadowRoot) } }' +
-  'if (roots.length > 500) return { sensitive: true, opaqueFrames: 0 };' +
-  'const sensitive = roots.some(root => Array.from(root.querySelectorAll(SENSITIVE)).some(visible));' +
-  'let opaqueFrames = 0;' +
-  'for (const root of roots) for (const frame of Array.from(root.querySelectorAll("iframe, frame, embed, object"))) {' +
-  ' if (!visible(frame)) continue;' +
-  ' try { const doc = frame.contentDocument; if (!doc) { opaqueFrames++; continue }' +
-  '  if (doc.querySelector(SENSITIVE)) return { sensitive: true, opaqueFrames };' +
-  ' } catch { opaqueFrames++ } }' +
-  'return { sensitive, opaqueFrames, url: location.href };' +
+  'const blocked = { sensitive: true, opaqueFrames: 0 };' +
+  'const roots = [[document, 0]];' +
+  'let elements = 0, opaqueFrames = 0;' +
+  'for (let i = 0; i < roots.length; i++) {' +
+  ' if (roots.length > MAX_ROOTS) return blocked;' +
+  ' const [root, depth] = roots[i];' +
+  ' for (const el of root.querySelectorAll("*")) {' +
+  '  if (++elements > MAX_ELEMENTS) return blocked;' +
+  '  if (el.shadowRoot) roots.push([el.shadowRoot, depth]);' +
+  '  if (el.matches(SENSITIVE) && visible(el)) return { sensitive: true, opaqueFrames };' +
+  '  if (!el.matches(FRAMES) || !visible(el)) continue;' +
+  '  let doc = null;' +
+  '  try { doc = el.contentDocument } catch { doc = null }' +
+  '  if (!doc) { opaqueFrames++; continue }' +
+  '  if (depth >= MAX_FRAME_DEPTH) return blocked;' +
+  '  roots.push([doc, depth + 1]) } }' +
+  'return { sensitive: false, opaqueFrames, url: location.href };' +
   '})()'
 
 /** True only for a clean answer: no account fields, no opaque frames, same page. */

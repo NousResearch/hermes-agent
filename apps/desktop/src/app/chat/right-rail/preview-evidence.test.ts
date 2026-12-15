@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  accountEntryClear,
   createEvidenceRecorder,
+  EVIDENCE_ACCOUNT_ENTRY_PROBE,
   type EvidenceGuest,
   type EvidencePresence,
   withEvidencePresence
@@ -223,7 +226,12 @@ describe('preview evidence recorder', () => {
     const doc = { visibilityState: 'visible' as DocumentVisibilityState }
     let layerHidden = false
     const base = fakeGuest({ probe: clean }).guest
-    const guest = withEvidencePresence(base, () => current, () => layerHidden, doc)!
+    const guest = withEvidencePresence(
+      base,
+      () => current,
+      () => layerHidden,
+      doc
+    )!
 
     expect(guest.presence?.()).toBe('shown')
     doc.visibilityState = 'hidden'
@@ -234,6 +242,104 @@ describe('preview evidence recorder', () => {
     layerHidden = false
     current = element(true)
     expect(guest.presence?.()).toBe('gone')
-    expect(withEvidencePresence(base, () => null, () => false, doc)).toBeNull()
+    expect(
+      withEvidencePresence(
+        base,
+        () => null,
+        () => false,
+        doc
+      )
+    ).toBeNull()
+  })
+})
+
+describe('account entry probe on a real DOM', () => {
+  const laidOut = new Map<typeof Element.prototype, PropertyDescriptor | undefined>()
+
+  // jsdom has no layout: give every element in a window a box so `visible` sees it.
+  const layOut = (win: Window & typeof globalThis) => {
+    const proto = win.Element.prototype
+
+    if (!laidOut.has(proto)) {
+      laidOut.set(proto, Object.getOwnPropertyDescriptor(proto, 'getBoundingClientRect'))
+      Object.defineProperty(proto, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ bottom: 20, height: 20, left: 0, right: 20, top: 0, width: 20, x: 0, y: 0 })
+      })
+    }
+
+    return win.document
+  }
+
+  // Appends a same-origin frame to `doc` and returns its document, laid out.
+  const frameIn = (doc: Document, html = ''): Document => {
+    const frame = doc.createElement('iframe')
+    doc.body.append(frame)
+    const inner = layOut(frame.contentWindow as Window & typeof globalThis)
+    inner.body.innerHTML = html
+
+    return inner
+  }
+
+  const probe = () => new Function(`return ${EVIDENCE_ACCOUNT_ENTRY_PROBE}`)() as unknown
+  const clear = () => accountEntryClear(probe(), location.href)
+
+  afterEach(() => {
+    for (const [proto, original] of laidOut) {
+      if (original) {
+        Object.defineProperty(proto, 'getBoundingClientRect', original)
+      } else {
+        delete (proto as unknown as Record<string, unknown>).getBoundingClientRect
+      }
+    }
+
+    laidOut.clear()
+    document.body.innerHTML = ''
+  })
+
+  it('finds account fields and unreadable frames below a same-origin wrapper frame', () => {
+    layOut(window)
+    const wrapper = frameIn(document)
+    const payment = frameIn(wrapper, '<label>Card <input autocomplete="cc-number"></label>')
+    expect(clear()).toBe(false)
+    expect(probe()).toMatchObject({ sensitive: true })
+
+    // The same nesting without the card field is clear (control).
+    payment.body.innerHTML = '<p>Thanks</p>'
+    expect(clear()).toBe(true)
+
+    // A nested frame that refuses access (cross-origin) or has no document is opaque.
+    const denied = frameIn(payment)
+    Object.defineProperty(denied.defaultView!.frameElement!, 'contentDocument', {
+      get: () => {
+        throw new DOMException('Blocked a frame', 'SecurityError')
+      }
+    })
+    expect(probe()).toMatchObject({ opaqueFrames: 1, sensitive: false })
+    expect(clear()).toBe(false)
+
+    denied.defaultView!.frameElement!.remove()
+    wrapper.body.append(wrapper.createElement('embed'))
+    expect(probe()).toMatchObject({ opaqueFrames: 1 })
+  })
+
+  it('walks open shadow roots inside nested frames, and fails closed past the frame depth bound', () => {
+    layOut(window)
+    const shadowFrameDoc = frameIn(frameIn(document))
+    const widget = shadowFrameDoc.createElement('div')
+    shadowFrameDoc.body.append(widget)
+    widget.attachShadow({ mode: 'open' }).innerHTML = '<input type="password">'
+    expect(probe()).toMatchObject({ sensitive: true })
+
+    widget.remove()
+    expect(clear()).toBe(true)
+
+    let doc = shadowFrameDoc
+
+    for (let depth = 0; depth < 9; depth++) {
+      doc = frameIn(doc)
+    }
+
+    expect(probe()).toEqual({ opaqueFrames: 0, sensitive: true })
   })
 })

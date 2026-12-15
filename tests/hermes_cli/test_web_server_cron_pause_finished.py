@@ -54,6 +54,25 @@ async def test_paused_draft_replay_is_atomic_and_profile_local(isolated_profiles
 
 
 @pytest.mark.asyncio
+async def test_deleted_paused_draft_cannot_be_recreated_on_retry(isolated_profiles):
+    app = FastAPI()
+    app.include_router(_rt_cron.router)
+    path = "/api/cron/jobs/paused/b957cb03-5399-49a9-9419-290c4217afeb"
+    draft = {"prompt": "Deleted instructions", "schedule": "every 1h", "paused": True}
+    worker = {"profile": "worker_alpha"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        job = (await client.post(path, params=worker, json=draft)).json()
+        deleted = await client.delete(f"/api/cron/jobs/{job['id']}", params=worker)
+        assert deleted.is_success
+        ordinary = await client.post("/api/cron/jobs", params=worker, json={"prompt": "New", "schedule": "every 1h"})
+        assert ordinary.json()["enabled"]
+        assert (await client.post(path, params=worker, json=draft)).status_code == 409
+        assert (await client.post(path, params=worker, json={**draft, "prompt": "Updated"})).status_code == 409
+        assert [j["id"] for j in (await client.get("/api/cron/jobs", params=worker)).json()] == [ordinary.json()["id"]]
+        assert (await client.post(path, params={"profile": "default"}, json=draft)).is_success
+
+
+@pytest.mark.asyncio
 async def test_pausing_a_finished_job_is_refused_with_its_reason(isolated_profiles):
     from cron import jobs as cron_jobs
 

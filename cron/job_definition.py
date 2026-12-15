@@ -6,14 +6,17 @@ into a live one (profile distributions) import this rather than duplicating the 
 """
 import hashlib
 import json
-from typing import Any, Dict
+from pathlib import Path
+from typing import Any, Collection, Dict
 
 from cron.jobs import (
-    _apply_schedule_update, _fire_job_lock, _jobs_lock, create_job, is_job_runnable, load_jobs, parse_schedule, save_jobs,
+    _apply_schedule_update, _current_cron_store, _fire_job_lock, _jobs_lock, create_job, is_job_runnable,
+    load_jobs, parse_schedule, save_jobs,
 )
 from cron.jobs_time import normalize_timezone, prune_inherited_knobs
 from cron.quota_hold import clear_state as _clear_quota_hold
 from hermes_time import now as _hermes_now
+from utils import atomic_write_text
 
 JOB_DEFINITION_FIELDS = frozenset({
     "name", "prompt", "skills", "skill", "model", "provider", "base_url",
@@ -26,6 +29,28 @@ JOB_DEFINITION_FIELDS = frozenset({
 
 class PausedDraftConflict(ValueError):
     """A previous attempt already committed this draft, but it no longer matches."""
+
+
+def _retired_draft(draft_id: str) -> Path:
+    # Only a hash of the random key. Never use a field from imported JSON as a path component.
+    key = hashlib.sha256(draft_id.encode()).hexdigest()
+    return _current_cron_store().cron_dir / f".retired-draft-{key}"
+
+
+def retire_paused_drafts(jobs: list[dict] | None, removed_ids: Collection[str]) -> None:
+    """Before deleting under the store lock, spend the key permanently, including on expiry.
+
+    An interrupted delete leaves the live job authoritative. Without it, the durable empty
+    marker prevents replay, even across restarts. A failed marker write aborts the deletion.
+    """
+    if jobs is None:
+        raise RuntimeError("Cannot verify deleted draft keys in a corrupt cron store.")
+    for job in jobs:
+        if not isinstance(job, dict) or job.get("id") not in removed_ids:
+            continue
+        receipt = job.get("paused_draft")
+        if isinstance(receipt, dict) and isinstance(receipt.get("id"), str):
+            atomic_write_text(_retired_draft(receipt["id"]), "", mode=0o600, fsync_dir=True)
 
 
 def create_paused_draft(draft_id: str, **fields: Any) -> dict[str, Any]:
@@ -51,7 +76,11 @@ def create_paused_draft(draft_id: str, **fields: Any) -> dict[str, Any]:
                 if saved != receipt or job.get("enabled") or job.get("state") != "paused" or job.get("next_run_at"):
                     raise PausedDraftConflict("This routine was already saved. Open it in Routines to review or edit it.")
                 return job
-            return create_job(**fields, _paused_draft=receipt)
+            try:
+                _retired_draft(draft_id).lstat()
+            except FileNotFoundError:
+                return create_job(**fields, _paused_draft=receipt)
+            raise PausedDraftConflict("This routine was deleted. Start a new draft to create another routine.")
 
 
 def merge_job_definition(local: dict[str, Any], authored: dict[str, Any]) -> dict[str, Any]:

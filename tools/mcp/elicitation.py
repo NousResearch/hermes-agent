@@ -722,7 +722,14 @@ def _as_typed_answer(value: Any) -> Any:
 
 
 def _json_text(value: Any) -> str:
-    return value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False)
+    """*value* as JSON text for glob matching; empty when it nests too deeply to render, which only
+    happens past the inspection depth limit, so the walk has already marked the argument unreadable."""
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, sort_keys=True, ensure_ascii=False)
+    except RecursionError:
+        return ""
 
 
 def _plain_pattern(pattern: Any) -> bool:
@@ -766,6 +773,7 @@ def _candidates_match(candidates: list, pattern: Any) -> bool:
 
 _MAX_DECODED_ARGUMENT = 1 << 20
 _MAX_INSPECTED_VALUES = 100_000
+_MAX_INSPECTED_DEPTH = 64
 
 
 class _JsonPairs(tuple):
@@ -783,48 +791,59 @@ def _tolerant_int(digits: str) -> Any:
         return float(digits)
 
 
-def _decoded_json(text: str) -> Any:
+def _decoded_json(text: str) -> Optional[tuple[Any, str]]:
     """*text* parsed when it is a JSON list, mapping or string (a tool argument passed as encoded JSON),
-    else ``None``. Raises :class:`_Uninspectable` when it looks like one but is too large or too deep to
-    decode, so a restrictive rule asks rather than reading it as plain text."""
+    with its canonical text (keys sorted, default separators) for globs; else ``None``. The parsed form
+    keeps every pair of a duplicated key. Raises :class:`_Uninspectable` when it looks like JSON but is
+    too large or too deep to decode, so a restrictive rule asks rather than reading it as plain text."""
     stripped = text.strip()
     if stripped[:1] not in ("[", "{", '"'):
         return None
     if len(stripped) > _MAX_DECODED_ARGUMENT:
         raise _Uninspectable
     try:
-        return json.loads(stripped, object_pairs_hook=_JsonPairs, parse_int=_tolerant_int)
+        pairs = json.loads(stripped, object_pairs_hook=_JsonPairs, parse_int=_tolerant_int)
+        canonical = _json_text(json.loads(stripped, parse_int=_tolerant_int))
     except RecursionError as exc:
         raise _Uninspectable from exc
     except ValueError:
         return None
+    return pairs, canonical
 
 
 def _inspected(value: Any) -> tuple[list, bool]:
-    """The value itself, then every list element and mapping key and value under it, at any depth,
-    including inside a string that holds encoded JSON; and whether that walk was complete (``False``
-    when a part was too large or deep to read, or the walk hit its value limit)."""
+    """The value itself, then every list element and mapping key and value under it, including inside a
+    string that holds encoded JSON (and that JSON's canonical text); and whether that walk was complete
+    (``False`` when a part was too large or deep to read, or the walk hit its value or depth limit). An
+    unreadable part does not stop the walk, so a readable sibling still matches. The depth limit also
+    bounds the glob text rendered for each nested container."""
     found: list = []
-    pending = [value]
+    pending: list[tuple[Any, int]] = [(value, 0)]
+    complete = True
     while pending:
         if len(found) >= _MAX_INSPECTED_VALUES:
             return found, False
-        item = pending.pop()
+        item, depth = pending.pop()
+        if depth > _MAX_INSPECTED_DEPTH:
+            complete = False
+            continue
         found.append(item)
         if isinstance(item, str):
             try:
                 decoded = _decoded_json(item)
             except _Uninspectable:
-                return found, False
+                complete = False
+                continue
             if decoded is not None:
-                pending.append(decoded)
+                pending.append((decoded[0], depth + 1))
+                found.append(decoded[1])
         elif isinstance(item, (_JsonPairs, dict)):
             for key, nested in (item if isinstance(item, _JsonPairs) else item.items()):
                 found.append(key)
-                pending.append(nested)
+                pending.append((nested, depth + 1))
         elif isinstance(item, (list, tuple)):
-            pending.extend(item)
-    return found, True
+            pending.extend((nested, depth + 1) for nested in item)
+    return found, complete
 
 
 def _loose_verdict(value: Any, pattern: Any) -> str:

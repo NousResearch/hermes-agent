@@ -305,8 +305,13 @@ def test_a_restrictive_rule_sees_values_inside_json_encoded_strings(pattern, val
     "[" * 100_000 + "]" * 100_000,
     json.dumps({"pad": "x" * (1 << 20), "force": True}),
     [[[[]]]] * 40_000,
-], ids=["too-deep", "too-large", "too-many-values"])
+    "deeply-nested-structure",
+], ids=["too-deep", "too-large", "too-many-values", "deep-structure"])
 def test_a_restrictive_rule_asks_when_an_argument_cannot_be_read_whole(value) -> None:
+    if value == "deeply-nested-structure":
+        value = []
+        for _ in range(100_000):
+            value = [value]
     handler = _handler([
         {"tool": "share_file", "arguments": {"force": True}, "action": "decline"},
         {"tool": "share_file", "action": "accept"},
@@ -323,6 +328,28 @@ def test_a_restrictive_rule_sees_every_value_of_odd_json(value) -> None:
         {"tool": "share_file", "action": "accept"},
     ])
     res, asked = _run(handler, call=("share_file", {"opts": value}))
+    assert (res.action, asked) == ("decline", [])
+
+
+def test_a_restrictive_glob_matches_compact_encoded_json_as_an_object() -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"opts": '*"role": "owner"*'}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    res, asked = _run(handler, call=("share_file", {"opts": '{"role":"owner"}'}))
+    assert (res.action, asked) == ("decline", [])
+
+
+@pytest.mark.parametrize("unreadable", ["[" * 100_000 + "]" * 100_000, json.dumps(["x" * (1 << 20)])],
+                         ids=["too-deep", "too-large"])
+@pytest.mark.parametrize("forbidden_first", [True, False])
+def test_a_forbidden_value_next_to_an_unreadable_one_still_declines(unreadable, forbidden_first) -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"to": "*@evil.example"}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    items = ["x@evil.example", unreadable] if forbidden_first else [unreadable, "x@evil.example"]
+    res, asked = _run(handler, call=("share_file", {"to": items}))
     assert (res.action, asked) == ("decline", [])
 
 

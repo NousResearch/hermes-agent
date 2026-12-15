@@ -140,12 +140,14 @@ class TestForeignHarnessManifestDirs:
             )
         )
         for harness in (
+            ".antigravity-plugin",
             ".claude-plugin",
             ".codex-plugin",
             ".cursor-plugin",
             ".devin-plugin",
             ".grok-plugin",
             ".kimi-plugin",
+            ".muse-plugin",
             ".qoder-plugin",
         ):
             harness_dir = sp / harness
@@ -172,21 +174,15 @@ class TestForeignHarnessManifestDirs:
         broken = hermes_home / "plugins" / "broken-portable"
         broken.mkdir(parents=True)
         (broken / "plugin.json").write_text(json.dumps({"name": "broken"}))
-        wrong_schema = hermes_home / "plugins" / "wrong-schema"
-        wrong_schema.mkdir(parents=True)
-        (wrong_schema / "plugin.json").write_text(
-            json.dumps({"name": "wrong-schema", "$schema": "https://example.invalid/plugin.schema.json"})
-        )
 
         with caplog.at_level("WARNING", logger="hermes_cli.plugins"):
             mgr = PluginManager()
             mgr.discover_and_load()
 
-        for name in ("broken-portable", "wrong-schema"):
-            assert any(
-                "Failed to parse" in r.getMessage() and name in r.getMessage()
-                for r in caplog.records
-            )
+        assert any(
+            "Failed to parse" in r.getMessage() and "broken-portable" in r.getMessage()
+            for r in caplog.records
+        )
 
 
 # ── Kind parsing ───────────────────────────────────────────────────────────

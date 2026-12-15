@@ -4602,7 +4602,7 @@ export const zhOverrides = {
     documentMacrosBlocked: '未运行宏',
     documentExternalBlocked: count => `未获取 ${count} 个外部链接`,
     documentEmbedsBlocked: count => `未打开 ${count} 个嵌入对象`,
-    documentTruncated: '文件较大：仅显示前面的工作表、行和幻灯片',
+    documentTruncated: '已达预览上限，部分内容或图片未显示。',
     documentEncryptedTitle: '受密码保护的文档',
     documentEncryptedBody: label => `${label} 已加密。Hermes 不会为预览解密文件；请在其自己的编辑器中打开。`,
     documentTooLargeTitle: '文件过大，无法预览',

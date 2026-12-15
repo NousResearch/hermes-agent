@@ -5211,7 +5211,7 @@ export const frOverrides = {
       `${count} ${count === 1 ? 'lien externe non récupéré' : 'liens externes non récupérés'}`,
     documentEmbedsBlocked: count =>
       `${count} ${count === 1 ? 'objet incorporé non ouvert' : 'objets incorporés non ouverts'}`,
-    documentTruncated: 'Fichier volumineux : seules les premières feuilles, lignes et diapositives sont affichées',
+    documentTruncated: 'Limite de prévisualisation atteinte. Certains contenus ou images ne sont pas affichés.',
     documentEncryptedTitle: 'Document protégé par mot de passe',
     documentEncryptedBody: label =>
       `${label} est chiffré. Hermes ne déchiffre pas les fichiers pour l’aperçu ; ouvrez-le dans son propre éditeur.`,

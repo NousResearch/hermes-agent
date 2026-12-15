@@ -5186,7 +5186,7 @@ export const esOverrides = {
       `${count} ${count === 1 ? 'enlace externo no obtenido' : 'enlaces externos no obtenidos'}`,
     documentEmbedsBlocked: count =>
       `${count} ${count === 1 ? 'objeto incrustado no abierto' : 'objetos incrustados no abiertos'}`,
-    documentTruncated: 'Archivo grande: solo se muestran las primeras hojas, filas y diapositivas',
+    documentTruncated: 'Se alcanzó el límite de la vista previa. Se omitieron algunos contenidos o imágenes.',
     documentEncryptedTitle: 'Documento protegido con contraseña',
     documentEncryptedBody: label =>
       `${label} está cifrado. Hermes no descifra archivos para la vista previa; ábrelo en su propio editor.`,

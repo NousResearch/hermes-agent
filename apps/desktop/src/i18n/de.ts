@@ -5201,7 +5201,7 @@ export const deOverrides = {
     documentExternalBlocked: count => `${count} ${count === 1 ? 'externer Link' : 'externe Links'} nicht abgerufen`,
     documentEmbedsBlocked: count =>
       `${count} ${count === 1 ? 'eingebettetes Objekt' : 'eingebettete Objekte'} nicht geöffnet`,
-    documentTruncated: 'Große Datei: nur die ersten Tabellenblätter, Zeilen und Folien werden angezeigt',
+    documentTruncated: 'Die Vorschau ist begrenzt. Einige Inhalte oder Bilder fehlen.',
     documentEncryptedTitle: 'Passwortgeschütztes Dokument',
     documentEncryptedBody: label =>
       `${label} ist verschlüsselt. Hermes entschlüsselt keine Dateien für die Vorschau; öffne sie in ihrem eigenen Editor.`,

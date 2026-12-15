@@ -4725,7 +4725,7 @@ export const en: Translations = {
     documentMacrosBlocked: 'Macros not run',
     documentExternalBlocked: count => `${count} external ${count === 1 ? 'link' : 'links'} not fetched`,
     documentEmbedsBlocked: count => `${count} embedded ${count === 1 ? 'object' : 'objects'} not opened`,
-    documentTruncated: 'Large file: only the first sheets, rows and slides are shown',
+    documentTruncated: 'Preview limit reached. Some content or images are omitted.',
     documentEncryptedTitle: 'Password-protected document',
     documentEncryptedBody: label =>
       `${label} is encrypted. Hermes does not decrypt files for preview; open it in its own editor.`,

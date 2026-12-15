@@ -91,7 +91,7 @@ export const zhHantArtifacts = {
     documentMacrosBlocked: '未執行巨集',
     documentExternalBlocked: count => `未擷取 ${count} 個外部連結`,
     documentEmbedsBlocked: count => `未開啟 ${count} 個內嵌物件`,
-    documentTruncated: '檔案較大：僅顯示前面的工作表、列和投影片',
+    documentTruncated: '已達預覽上限，部分內容或圖片未顯示。',
     documentEncryptedTitle: '受密碼保護的文件',
     documentEncryptedBody: label => `${label} 已加密。Hermes 不會為預覽解密檔案；請在其自己的編輯器中開啟。`,
     documentTooLargeTitle: '檔案過大，無法預覽',

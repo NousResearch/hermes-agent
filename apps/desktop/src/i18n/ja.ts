@@ -3664,7 +3664,7 @@ export const jaOverrides = {
     documentMacrosBlocked: 'マクロは実行されていません',
     documentExternalBlocked: count => `${count} 件の外部リンクを取得していません`,
     documentEmbedsBlocked: count => `${count} 件の埋め込みオブジェクトを開いていません`,
-    documentTruncated: '大きなファイルです：最初のシート、行、スライドのみを表示しています',
+    documentTruncated: 'プレビューの上限に達したため、一部の内容や画像は表示されません。',
     documentEncryptedTitle: 'パスワードで保護されたドキュメント',
     documentEncryptedBody: label =>
       `${label} は暗号化されています。Hermes はプレビューのためにファイルを復号しません。専用のエディターで開いてください。`,

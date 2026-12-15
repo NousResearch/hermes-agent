@@ -977,6 +977,7 @@ export const zhHantSettings = {
       windowCaptureFailed: '該視窗已關閉或無法擷取。未附加任何內容。',
       windowExpired: '視窗清單已過期。請重新搜尋。',
       windowPermission: '請允許 Hermes 錄製螢幕，以擷取其他 App 的視窗。',
+      windowX11Unavailable: '無法列出視窗。請確認 X11 或 XWayland 正在執行，且已安裝 xprop 和 xwininfo。',
       windowListFailed: '無法列出已開啟的視窗。',
       windowReattach: '視窗影像未傳送。請重新附加該視窗以包含它。'
     },

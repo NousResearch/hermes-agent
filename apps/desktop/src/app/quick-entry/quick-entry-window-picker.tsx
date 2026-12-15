@@ -66,7 +66,9 @@ export function QuickEntryWindowPicker({
               ? null
               : result.reason === 'screen-permission'
                 ? copy.windowPermission
-                : `${copy.windowListFailed} ${result.reason}`
+                : result.reason === 'x11-unavailable'
+                  ? copy.windowX11Unavailable
+                  : `${copy.windowListFailed} ${result.reason}`
           )
         }
       })
@@ -75,7 +77,7 @@ export function QuickEntryWindowPicker({
     return () => {
       live = false
     }
-  }, [copy.windowListFailed, copy.windowPermission, revision])
+  }, [copy.windowListFailed, copy.windowPermission, copy.windowX11Unavailable, revision])
 
   const pick = async (choice: QuickEntryWindowChoice) => {
     if (busy) {

@@ -1148,6 +1148,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       windowCaptureFailed: string
       windowExpired: string
       windowPermission: string
+      windowX11Unavailable: string
       windowListFailed: string
       windowReattach: string
     }

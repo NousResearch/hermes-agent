@@ -1187,6 +1187,7 @@ export const jaOverrides = {
       windowCaptureFailed: 'そのウィンドウは閉じられたか、キャプチャできませんでした。何も添付されていません。',
       windowExpired: 'ウィンドウの一覧が古くなっています。もう一度検索してください。',
       windowPermission: '他のアプリのウィンドウをキャプチャするには、Hermes に画面収録を許可してください。',
+      windowX11Unavailable: 'ウィンドウを一覧表示できません。X11 または XWayland が動作中で、xprop と xwininfo がインストールされているか確認してください。',
       windowListFailed: '開いているウィンドウを一覧表示できませんでした。',
       windowReattach: 'ウィンドウの画像は送信されませんでした。含めるにはウィンドウをもう一度添付してください。'
     },

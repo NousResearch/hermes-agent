@@ -108,10 +108,14 @@ export async function readX11Windows(
   }
 
   const list = await exec('xprop', ['-root', '_NET_CLIENT_LIST_STACKING'])
-  const ids = list ? parseClientList(list) : []
+  if (!list?.includes('#')) {
+    return null
+  }
+
+  const ids = parseClientList(list)
 
   if (ids.length === 0) {
-    return null
+    return []
   }
 
   const windows = await Promise.all(
@@ -127,5 +131,9 @@ export async function readX11Windows(
     })
   )
 
-  return windows.filter((w): w is EnumeratedWindow => w !== null).reverse()
+  const readable = windows.filter((w): w is EnumeratedWindow => w !== null)
+
+  // A single window may have closed. No readable rows at all can indicate
+  // missing X11 utilities; don't turn that failure into a successful search.
+  return readable.length ? readable.reverse() : null
 }

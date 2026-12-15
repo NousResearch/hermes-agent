@@ -30,7 +30,7 @@ export function installQuickEntryWindowPicker(
 
       // desktopCapturer matches X ids, not Hyprland compositor addresses.
       if (process.platform === 'linux') {
-        return (await readX11Windows()) ?? []
+        return (await readX11Windows()) ?? { reason: 'x11-unavailable' }
       }
 
       return enumerateWindowsFrontToBack(process.pid, true)

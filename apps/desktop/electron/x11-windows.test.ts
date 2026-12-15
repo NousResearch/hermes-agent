@@ -36,6 +36,18 @@ function fakeExec(closed: Set<string> = new Set()) {
 }
 
 describe('readX11Windows', () => {
+  it('distinguishes an empty window list from unavailable X11 helpers', async () => {
+    const env = { DISPLAY: ':0' }
+    const noGeometry = async (command: string, args: string[]) =>
+      command === 'xwininfo' ? null : fakeExec()(command, args)
+
+    expect.soft(await readX11Windows(env, 'linux', noGeometry)).toBeNull()
+    expect
+      .soft(await readX11Windows(env, 'linux', async () => '_NET_CLIENT_LIST_STACKING(WINDOW): window id # '))
+      .toEqual([])
+    expect(await readX11Windows(env, 'linux', async () => '_NET_CLIENT_LIST_STACKING: not found.')).toBeNull()
+  })
+
   it('lists managed windows front-to-back under their own X ids', async () => {
     const windows = await readX11Windows({ DISPLAY: ':0' }, 'linux', fakeExec())
 

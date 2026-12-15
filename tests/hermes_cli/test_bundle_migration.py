@@ -990,29 +990,36 @@ def test_desktop_switch_requires_a_working_posix_replacement(
         assert not switch().ok
         assert shim.read_text(encoding="utf-8") == command
     assert switch().status == "switched_only"
-    assert subprocess.check_output([str(shim)], text=True).strip() == "bundled"
+    assert subprocess.check_output(["hermes"], env={"PATH": str(shim.parent)}, text=True).strip() == "bundled"
 
 
+@pytest.mark.platforms("any")
 def test_desktop_switch_checks_windows_alias_before_removing_source_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from hermes_cli import gateway_windows_store
+    from hermes_cli import _launchers, gateway_windows_store
     from hermes_cli.bundle_migration import cleanup
     from hermes_platform.resolver import windows_package
 
-    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
     source_root = hermes_home / "hermes-agent"
     _init_source_repo(source_root)
     shim = hermes_home / "bin" / "hermes.cmd"
     shim.parent.mkdir()
-    command = f'@echo off\n"C:\\python.exe" -I -c "sys.path.insert(0, \'{source_root}\')" %*\n'
-    shim.write_text(command, encoding="utf-8")
-    monkeypatch.setenv("LOCALAPPDATA", str(fake_home))
+    target = source_root / "venv" / "Scripts" / "hermes.exe"
+    command = f'@echo off\n"{target}" %*\n'.encode()
+    shim.write_bytes(command)
+    console = {"LOCALAPPDATA": r"C:\Local", "PATH": r"C:\Tools", "PATHEXT": ".COM;.EXE;.BAT;.CMD"}
+    monkeypatch.setattr(_launchers, "_new_console_environment", lambda: console)
+    monkeypatch.setenv("LOCALAPPDATA", console["LOCALAPPDATA"])
     monkeypatch.setattr(cleanup, "_clean_windows_source_env", lambda *a, **kw: [])
     monkeypatch.setattr(gateway_windows_store, "_alias_name", lambda: "hermes")
     monkeypatch.setattr(windows_package, "package_full_name", lambda *_: "Nous.Hermes_1.2.3.0_x64__abc123")
-    enabled = False
-    monkeypatch.setattr(windows_package, "alias_present", lambda path: enabled and path.endswith("hermes.exe"))
+    apps = r"C:\Local\Microsoft\WindowsApps"
+    private = apps + r"\Nous.Hermes_abc123\hermes.exe"
+    shared = apps + r"\hermes.exe"
+    links: dict[str, bytes] = {}
+    monkeypatch.setattr(windows_package, "alias_present", lambda path: path in links)
     assert str(shim) in inspect_source_install(hermes_home, platform="win32").cli_shims
 
     def switch():
@@ -1022,8 +1029,17 @@ def test_desktop_switch_checks_windows_alias_before_removing_source_command(
         )
 
     assert switch().status == "deferred"
-    assert shim.read_text(encoding="utf-8") == command
-    enabled = True
+    assert shim.read_bytes() == command
+    links[private] = b"our package"
+    assert switch().status == "deferred"  # WindowsApps missing from PATH
+    assert shim.read_bytes() == command
+    console["PATH"] = apps
+    monkeypatch.setattr(windows_package, "_alias_payload", links.get)
+    assert switch().status == "deferred"  # shared alias disabled
+    links[shared] = b"another package"
+    assert switch().status == "deferred"
+    assert shim.read_bytes() == command
+    links[shared] = links[private]
     assert switch().status == "switched_only"
     assert not shim.exists()
 

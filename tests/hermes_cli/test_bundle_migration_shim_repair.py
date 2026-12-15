@@ -235,22 +235,26 @@ def test_unproven_bundled_cli_fails_closed_and_keeps_launcher(env):
 
 
 def test_windows_availability_requires_own_package_alias(monkeypatch, tmp_path):
+    from hermes_cli import _launchers
     import hermes_cli.gateway_windows_store as store
     import hermes_platform.resolver.windows_package as pkg
     from hermes_cli.bundle_migration.shim_repair import bundled_cli_unavailable_reason
 
     shim = tmp_path / "hermes.cmd"
-    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\u\AppData\Local")
+    console = {"LOCALAPPDATA": r"C:\Users\u\AppData\Local", "PATH": r"C:\Users\u\AppData\Local\Microsoft\WindowsApps"}
+    monkeypatch.setenv("LOCALAPPDATA", console["LOCALAPPDATA"])
+    monkeypatch.setattr(_launchers, "_new_console_environment", lambda: console)
     monkeypatch.setattr(store, "_alias_name", lambda: "hermes-canary")
     monkeypatch.setattr(pkg, "package_full_name", lambda _p, _e: None)
-    assert "installed Hermes package" in bundled_cli_unavailable_reason("win32", shim)
+    assert "installed Hermes package" in (bundled_cli_unavailable_reason("win32", shim) or "")
 
     monkeypatch.setattr(pkg, "package_full_name", lambda _p, _e: "Nous.Hermes_1.2.3.0_x64__abc123")
     seen: list[str] = []
     monkeypatch.setattr(pkg, "alias_present", lambda p: seen.append(p) or False)
-    assert "off or missing" in bundled_cli_unavailable_reason("win32", shim)
+    assert "off or missing" in (bundled_cli_unavailable_reason("win32", shim) or "")
     monkeypatch.setattr(pkg, "alias_present", lambda p: seen.append(p) or True)
-    assert bundled_cli_unavailable_reason("win32", shim) is None
+    # A channel-specific alias doesn't replace the unqualified `hermes` command.
+    assert bundled_cli_unavailable_reason("win32", shim) is not None
     # The per-package alias folder, never a versioned package folder.
     assert seen[-1].endswith(r"WindowsApps\Nous.Hermes_abc123\hermes-canary.exe")
 

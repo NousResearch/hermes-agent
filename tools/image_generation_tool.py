@@ -28,6 +28,7 @@ def _load_fal_client() -> Any:
     return fal_client
 
 
+from agent.image_references import upload_approval
 from tools.context import run_async
 from tools.debug_helpers import DebugSession
 from tools.fal_common import (
@@ -834,6 +835,10 @@ def _handle_image_generate(args, **kw):
     aspect_ratio = args.get("aspect_ratio", DEFAULT_ASPECT_RATIO)
     upscale = args.get("upscale")
     task_id = kw.get("task_id")
+    # A photo the user saved by name leaves this machine only after they approve its destination.
+    refs = args.get("reference_image_urls")
+    if refusal := upload_approval([args.get("image_url"), *(refs if isinstance(refs, (list, tuple)) else ())]):
+        return tool_error(refusal)
     # Confinement chokepoint BEFORE any dispatch: every route receives sandbox-confined bytes.
     image_url, reference_image_urls, confine_error = _confine_source_images(
         args.get("image_url"), args.get("reference_image_urls"), task_id)

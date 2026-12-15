@@ -141,17 +141,18 @@ def run(leg):
     token = f"r{int(time.time())}"
     photo = _photo(leg.out_dir.parent / f"{leg.name}-product.png")
     leg.record("save", _hermes(leg, "save", str(photo), "--name", "product", "--replace"))
-    library = str(_home(leg) / "image_references" / "product.png")
+    library = str(_home(leg) / "image_references" / "product-")  # saved copies are content-named
 
     # Chat 1: a message naming the saved photo, then the @ popover in that (now stored) chat.
     _new_chat(leg)
     frames.grab(hold=1.0)
-    _type(leg, frames, f"{token} Make a summer poster with @ref:product on a beach")
+    _type(leg, frames, f"{token}a Make a summer poster with @ref:product on a beach")
     bubble = _send_and_wait(leg, frames)
     leg.record("chip_kind", leg.eval("""(() => { const u = [...document.querySelectorAll('[data-slot="aui_user-message-root"]')].pop();
         const c = u && u.querySelector('[data-ref]'); return c ? c.getAttribute('data-ref') : '' })()""") or "")
     leg.record("chat1_bubble", bubble[:300])
-    leg.record("chat1_attached", library in _stored_turn(leg, token))
+    stored_chat1 = _stored_turn(leg, f"{token}a")  # distinct marker: later turns carry {token}b / {token}c
+    leg.record("chat1_attached", library in stored_chat1)
     leg.shot("chat1")
     leg.eval(f"{VISIBLE}.focus()")
     _type(leg, frames, "Now a square version with")
@@ -182,4 +183,4 @@ def run(leg):
     leg.record("after_revoke_warning", next((line for line in stored.splitlines() if "@ref:product:" in line), ""))
     leg.shot("revoked")
     leg.record("frames", frames.n)
-    leg.record("stored_chat1", json.dumps(_stored_turn(leg, token)[-600:]))
+    leg.record("stored_chat1", json.dumps(stored_chat1[-600:]))

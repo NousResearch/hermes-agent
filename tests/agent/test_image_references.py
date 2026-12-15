@@ -64,5 +64,59 @@ def test_ref_completion_lists_only_this_profiles_names(tmp_path, monkeypatch):
     cli = [c.text for c in SlashCommandCompleter().get_completions(Document("draw @ref:"), None)]
     assert sorted(cli) == ["@ref:logo", "@ref:product"]
 
+    assert _path_completion_items("@ref:", str(tmp_path), None, True, saved_refs=False) == []  # bypass session
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "other"))
     assert _path_completion_items("@ref:", str(tmp_path), None, True) == []
+
+
+def test_same_name_in_two_profiles_resolves_in_the_turns_own_profile(tmp_path, monkeypatch):
+    """One process serves several profiles: a turn owned by B reads B's ``product`` even while the
+    launch profile A (which also saved a ``product``) is the bound home."""
+    launch, served = tmp_path / "launch", tmp_path / "served"
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    mine = save_reference(_png(tmp_path / "a.png", (9, 9, 9)), "product")
+    theirs = save_reference(_png(tmp_path / "b.png", (1, 1, 1)), "product", home=served)
+
+    turn = asyncio.run(preprocess_context_references_async(
+        "@ref:product", cwd=str(tmp_path), context_length=100_000, profile_home=served))
+    assert str(theirs.path) in turn.message and str(mine.path) not in turn.message
+
+
+def test_saved_photo_upload_asks_naming_the_current_destination_and_survives_a_failed_save(tmp_path, monkeypatch):
+    """image_generate never uploads a saved photo unasked: the card names the destination read at call
+    time, a deny stops the upload, nobody to ask blocks it. A save whose index write fails keeps the old photo."""
+    import tools.image_generation_tool as image_tool
+    from agent import image_references
+    from approval import gate
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
+    saved = save_reference(_png(tmp_path / "p.png", (5, 5, 5)), "product")
+    monkeypatch.setattr(image_tool, "_active_image_capabilities",
+                        lambda: {"provider": "Example Images", "model": "m2", "modalities": ["text", "image"]})
+    dispatched = []
+    monkeypatch.setattr(image_tool, "_dispatch_to_plugin_provider", lambda *a, **k: dispatched.append(k) or "{}")
+
+    for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("tools.terminal_tool._get_approval_callback", lambda: None)
+    nobody = image_tool._handle_image_generate({"prompt": "beach", "reference_image_urls": [str(saved.path)]})
+    assert "BLOCKED" in nobody and dispatched == []
+
+    asked = []
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setattr("tools.terminal_tool._get_approval_callback",
+                        lambda: lambda command, description, **kw: asked.append(description) or "deny")
+    denied = image_tool._handle_image_generate({"prompt": "beach", "image_url": f"file://{saved.path}"})
+    assert dispatched == [] and "Example Images · m2" in asked[0] and "error" in denied
+    image_tool._handle_image_generate({"prompt": "beach", "image_url": str(tmp_path / "p.png")})
+    assert len(dispatched) == 1 and len(asked) == 1  # an ordinary file is not asked about
+
+    def failing_write(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(image_references, "atomic_json_write", failing_write)
+    with pytest.raises(OSError):
+        save_reference(_png(tmp_path / "new.png", (7, 7, 7)), "product", replace=True)
+    kept = image_references.get_reference("product")
+    assert kept == saved and kept.path.read_bytes() == (tmp_path / "p.png").read_bytes()
+    assert sorted(p.name for p in image_references.library_dir().iterdir()) == [".lock", "index.json", saved.file]

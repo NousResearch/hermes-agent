@@ -27,7 +27,7 @@ def rpc(tmp_path, monkeypatch):
     monkeypatch.setenv('TERMINAL_CWD', str(daemon))
     backend = {'TERMINAL_ENV': 'local'}
     monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, source: SimpleNamespace(
-        cwd=str(project), terminal_json=json.dumps({**backend, 'TERMINAL_CWD': str(project)})))
+        cwd=str(project), ignore_user_config=False, terminal_json=json.dumps({**backend, 'TERMINAL_CWD': str(project)})))
     with open_persistence(profile_scope(home=tmp_path)) as db:
         seed_session(db, 's', 'test')
         epoch = db.runtime.begin_epoch(instance_id='current')

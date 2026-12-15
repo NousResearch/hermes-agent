@@ -247,9 +247,11 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, {"items": _path_completion_items(word, root, session_key, local)})
 
 
-def _path_completion_items(word: str, root: str, session_key: str | None, local: bool) -> list[dict]:
+def _path_completion_items(word: str, root: str, session_key: str | None, local: bool, *,
+                           saved_refs: bool = True) -> list[dict]:
     """``complete.path``'s items for ``word`` resolved against ``root``; the shared gateway serves the
-    same listing against a local session's own folder (``gateway/session_complete_path.py``)."""
+    same listing against a local session's own folder (``gateway/session_complete_path.py``).
+    ``saved_refs=False`` (a bypass session, which reads no user state) lists no saved images."""
     is_context = word.startswith("@")
     query = word[1:] if is_context else word
     if is_context and not query:
@@ -258,6 +260,8 @@ def _path_completion_items(word: str, root: str, session_key: str | None, local:
     if is_context and ":" in query:
         pfx, _, qval = query.partition(":")
         if pfx == "ref":
+            if not saved_refs:
+                return []
             from agent.image_references import matching_references
             return [_item(f"@ref:{ref.name}", f"saved image · {ref.source_name}") for ref in matching_references(qval)]
         if pfx not in _BUILTIN_AT_PREFIXES and (plugin_items := _plugin_reference_items(pfx, qval)) is not None:

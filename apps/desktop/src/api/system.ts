@@ -110,7 +110,7 @@ export function getMemoryStatus(profile?: ProfileScope): Promise<MemoryStatusRes
   })
 }
 
-export function resetMemory(target: 'all' | 'memory' | 'user'): Promise<{ ok: boolean; deleted: string[] }> {
+export function resetMemory(target: 'all' | 'memory' | 'user' | 'goals'): Promise<{ ok: boolean; deleted: string[] }> {
   return hermesApi<{ ok: boolean; deleted: string[] }>({
     ...profileScoped(),
     path: '/api/memory/reset',

@@ -214,7 +214,7 @@ export function MaintenancePanel() {
   }, [curator, mm])
 
   const doResetMemory = useCallback(
-    async (target: 'all' | 'memory' | 'user', label: string) => {
+    async (target: 'all' | 'memory' | 'user' | 'goals', label: string) => {
       if (!(await confirm({ destructive: true, title: mm.resetConfirm(label) }))) {
         return
       }
@@ -371,6 +371,14 @@ export function MaintenancePanel() {
               resetLabel={mm.resetUser}
               size={memory.builtin_files.user}
               sizeLabel={memory.builtin_files.user > 0 ? formatBytes(memory.builtin_files.user) : mm.empty}
+            />
+            <MemoryFileRow
+              busy={memoryBusy}
+              label={mm.goalsFile}
+              onReset={() => void doResetMemory('goals', mm.goalsFile)}
+              resetLabel={mm.resetGoals}
+              size={memory.builtin_files.goals}
+              sizeLabel={memory.builtin_files.goals > 0 ? formatBytes(memory.builtin_files.goals) : mm.empty}
             />
           </div>
         )}

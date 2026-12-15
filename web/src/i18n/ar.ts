@@ -98,6 +98,7 @@ export const ar = defineLocale({
     noProvider: "لا يوجد — المدمجة فقط",
     builtinLayer: "الطبقة المدمجة",
     builtinNote: "MEMORY.md وUSER.md هما ذاكرة Hermes الخاصة، مستقلتان عن أي مزوّد خارجي. يُحمَّل كلاهما في الجلسات افتراضيًا؛ ويعطّل مفتاحا الإعداد (memory.memory_enabled / memory.user_profile_enabled) كلًّا منهما. يضيف المزوّد إليهما ولا يستبدلهما أبدًا.",
+    goalsNote: "يحفظ GOALS.md الأهداف التي طلبت من Hermes تذكّرها عبر الجلسات؛ ويتبع memory.memory_enabled.",
   },
 
   status: {

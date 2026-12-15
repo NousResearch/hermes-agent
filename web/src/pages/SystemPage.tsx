@@ -82,6 +82,21 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
+type MemoryResetTarget = Parameters<typeof api.resetMemory>[0];
+
+const MEMORY_RESET_FILES: [Exclude<MemoryResetTarget, "all">, string][] = [
+  ["memory", "MEMORY.md"],
+  ["user", "USER.md"],
+  ["goals", "GOALS.md"],
+];
+
+/** Names every file a reset deletes, with its size, so "Reset all" never hides GOALS.md. */
+function memoryResetFiles(target: MemoryResetTarget, memory: MemoryStatus | null): string {
+  return MEMORY_RESET_FILES.filter(([key]) => target === "all" || target === key)
+    .map(([key, name]) => `${name} (${formatBytes(memory?.builtin_files?.[key] ?? 0)})`)
+    .join(", ");
+}
+
 function formatDuration(seconds: number): string {
   const d = Math.floor(seconds / 86400);
   const h = Math.floor((seconds % 86400) / 3600);
@@ -445,13 +460,12 @@ export default function SystemPage() {
   // Memory provider selection lives on the /plugins page now (see the
   // read-only display + link below); the dropdown was intentionally
   // dropped from this card during the admin-panel refresh.
+  const [memoryResetTarget, setMemoryResetTarget] = useState<MemoryResetTarget>("all");
   const memoryReset = useConfirmDelete({
     onDelete: useCallback(
       async (target: string) => {
         try {
-          const res = await api.resetMemory(
-            target as "all" | "memory" | "user",
-          );
+          const res = await api.resetMemory(target as MemoryResetTarget);
           showToast(`Reset: ${res.deleted.join(", ") || "nothing"}`, "success");
           loadAll();
         } catch (e) {
@@ -798,7 +812,7 @@ export default function SystemPage() {
         onCancel={memoryReset.cancel}
         onConfirm={memoryReset.confirm}
         title="Reset memory"
-        description="This permanently erases the selected built-in memory files. This cannot be undone."
+        description={`This permanently erases ${memoryResetFiles(memoryResetTarget, memory)}. This cannot be undone.`}
         loading={memoryReset.isDeleting}
       />
       <DeleteConfirmDialog
@@ -1216,7 +1230,7 @@ export default function SystemPage() {
       </section>
 
       {/* ── Memory ────────────────────────────────────────────────── */}
-      <MemorySection memory={memory} onReset={memoryReset.requestDelete} />
+      <MemorySection memory={memory} onReset={(t) => (setMemoryResetTarget(t), memoryReset.requestDelete(t))} />
 
       {/* ── Credential pool ───────────────────────────────────────── */}
       <section className="flex flex-col gap-3">
@@ -1563,7 +1577,7 @@ function MemorySection({
   onReset,
 }: {
   memory: MemoryStatus | null;
-  onReset: (target: "all" | "memory" | "user") => void;
+  onReset: (target: MemoryResetTarget) => void;
 }) {
   const { t } = useI18n();
   const activeMemoryProvider = memory?.active
@@ -1611,9 +1625,11 @@ function MemorySection({
                 <span>
                   <span className="text-foreground">{t.systemMemory.builtinLayer}</span>
                   {" "}· MEMORY.md: {formatBytes(memory?.builtin_files.memory ?? 0)} · USER.md:{" "}
-                  {formatBytes(memory?.builtin_files.user ?? 0)}
+                  {formatBytes(memory?.builtin_files.user ?? 0)} · GOALS.md:{" "}
+                  {formatBytes(memory?.builtin_files.goals ?? 0)}
                 </span>
                 <span>{t.systemMemory.builtinNote}</span>
+                <span>{t.systemMemory.goalsNote}</span>
               </div>
               <div className="flex items-center gap-2 ml-auto">
                 <Button size="sm" ghost className="text-destructive" onClick={() => onReset("memory")}>
@@ -1621,6 +1637,9 @@ function MemorySection({
                 </Button>
                 <Button size="sm" ghost className="text-destructive" onClick={() => onReset("user")}>
                   Reset USER.md
+                </Button>
+                <Button size="sm" ghost className="text-destructive" onClick={() => onReset("goals")}>
+                  Reset GOALS.md
                 </Button>
                 <Button size="sm" ghost className="text-destructive" onClick={() => onReset("all")}>
                   Reset all

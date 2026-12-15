@@ -97,6 +97,7 @@ export const zh: Translations = {
     noProvider: "无 — 仅内置",
     builtinLayer: "内置层",
     builtinNote: "MEMORY.md 和 USER.md 是 Hermes 自己的记忆，独立于任何外部提供方。两者默认都会载入会话；配置开关 (memory.memory_enabled / memory.user_profile_enabled) 可分别关闭。外部提供方是对它们的补充，绝不会取代它们。",
+    goalsNote: "GOALS.md 保存你要求 Hermes 跨会话记住的目标；跟随 memory.memory_enabled 设置。",
   },
 
   status: {

@@ -98,6 +98,7 @@ export const af: Translations = {
     noProvider: "geen — slegs ingebou",
     builtinLayer: "Ingeboude laag",
     builtinNote: "MEMORY.md en USER.md is Hermes se eie geheue, apart van enige eksterne verskaffer. Albei word by verstek in sessies gelaai; die konfigurasieskakelaars (memory.memory_enabled / memory.user_profile_enabled) skakel elkeen af. 'n Verskaffer voeg daarby; dit vervang hulle nooit.",
+    goalsNote: "GOALS.md bevat doelwitte wat jy Hermes gevra het om oor sessies heen in gedagte te hou; dit volg memory.memory_enabled.",
   },
 
   status: {

@@ -1907,7 +1907,7 @@ export interface MemoryStatusResponse {
     configured: boolean
     status: MemoryProviderStatus
   }[]
-  builtin_files: { memory: number; user: number }
+  builtin_files: { memory: number; user: number; goals: number }
 }
 
 /** `GET /api/curator` — background skill-curator status. */

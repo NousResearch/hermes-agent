@@ -35,7 +35,7 @@ function status(active: string, readiness: Partial<Record<string, MemoryProvider
         status: readiness.retaindb ?? 'needs_config'
       }
     ],
-    builtin_files: { memory: 67, user: 17 }
+    builtin_files: { memory: 67, user: 17, goals: 0 }
   }
 }
 

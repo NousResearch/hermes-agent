@@ -98,6 +98,7 @@ export const hu: Translations = {
     noProvider: "nincs — csak beépített",
     builtinLayer: "Beépített réteg",
     builtinNote: "A MEMORY.md és a USER.md a Hermes saját memóriája, független minden külső szolgáltatótól. Alapértelmezés szerint mindkettő betöltődik a munkamenetekbe; a (memory.memory_enabled / memory.user_profile_enabled) beállítások külön-külön kikapcsolják őket. A szolgáltató kiegészíti őket, de sosem helyettesíti.",
+    goalsNote: "A GOALS.md azokat a célokat tárolja, amelyeket kérésedre a Hermes munkamenetek között is szem előtt tart; a memory.memory_enabled szerint működik.",
   },
 
   status: {

@@ -98,6 +98,7 @@ export const ru: Translations = {
     noProvider: "нет — только встроенная",
     builtinLayer: "Встроенный слой",
     builtinNote: "MEMORY.md и USER.md — собственная память Hermes, независимая от внешних провайдеров. По умолчанию оба файла загружаются в сессии; переключатели конфигурации (memory.memory_enabled / memory.user_profile_enabled) отключают каждый из них. Внешний провайдер дополняет их, но никогда не заменяет.",
+    goalsNote: "GOALS.md хранит цели, которые вы попросили Hermes помнить между сеансами; подчиняется memory.memory_enabled.",
   },
 
   status: {

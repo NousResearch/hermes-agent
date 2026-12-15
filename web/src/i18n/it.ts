@@ -98,6 +98,7 @@ export const it: Translations = {
     noProvider: "nessuno — solo integrata",
     builtinLayer: "Livello integrato",
     builtinNote: "MEMORY.md e USER.md sono la memoria propria di Hermes, indipendente da qualsiasi provider esterno. Entrambi vengono caricati nelle sessioni per impostazione predefinita; le opzioni di configurazione (memory.memory_enabled / memory.user_profile_enabled) disattivano ciascuno. Un provider si aggiunge a essi; non li sostituisce mai.",
+    goalsNote: "GOALS.md contiene gli obiettivi che hai chiesto a Hermes di tenere a mente tra le sessioni; segue memory.memory_enabled.",
   },
 
   status: {

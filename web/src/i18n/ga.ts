@@ -98,6 +98,7 @@ export const ga: Translations = {
     noProvider: "dada — ionsuite amháin",
     builtinLayer: "Ciseal ionsuite",
     builtinNote: "Is iad MEMORY.md agus USER.md cuimhne Hermes féin, ar leith ó aon soláthraí seachtrach. Luchtaítear an dá cheann i seisiúin de réir réamhshocraithe; múchann na lasca cumraíochta (memory.memory_enabled / memory.user_profile_enabled) gach ceann acu. Cuireann soláthraí leo; ní chuireann sé ina n-áit riamh.",
+    goalsNote: "Coinníonn GOALS.md na spriocanna a d'iarr tú ar Hermes a choinneáil i gcuimhne thar sheisiúin; leanann sé memory.memory_enabled.",
   },
 
   status: {

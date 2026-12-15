@@ -2406,10 +2406,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       memoryData: string
       memoryFile: string
       userFile: string
+      goalsFile: string
       bytes: (size: string) => string
       empty: string
       resetMemory: string
       resetUser: string
+      resetGoals: string
       resetAll: string
       resetConfirm: (target: string) => string
       resetDone: (files: string) => string

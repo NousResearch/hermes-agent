@@ -28,6 +28,7 @@ from persistence.authority.coordination import (
 from agent.daemon_pool import DaemonThreadPoolExecutor
 from tools.context import propagate_context_to_thread
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
+from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
 from agent.subagents.redaction import redact_child_result, redact_completion_event
 
@@ -681,7 +682,6 @@ def failed_delegation_rows(rows, *, limit: int = 20) -> list[dict[str, Any]]:
         task, result = row.task, redact_child_result(row.result)
         goals = task.get("goals") if isinstance(task.get("goals"), list) and task["goals"] else [task.get("goal") or ""]
         tasks = result["results"] if isinstance(result.get("results"), list) else [] if task.get("is_batch") else [result]
-        from agent.subagents.auto_resume import waiting_on_resume
         if waiting_on_resume(result):  # every child waits on its automatic resume (or its one give-up failure)
             continue
         if not tasks and str(state).lower() in _FAILED_TASK_STATES:  # crash, stall or owner exit: no per-task rows

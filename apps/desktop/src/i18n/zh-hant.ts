@@ -15,6 +15,7 @@ import { zhHantDiagnostics } from './zh-hant_diagnostics'
 import { zhHantFirstRun } from './zh-hant_first_run'
 import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantMeet } from './zh-hant_meet'
+import { zhHantMeetingAudioReadiness } from './zh-hant_meeting_audio_readiness'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
@@ -159,6 +160,7 @@ export const zhHantOverrides = {
     copyUrl: '複製連結',
     close: '關閉'
   },
+  meetingAudioReadiness: zhHantMeetingAudioReadiness,
   sharedMetrics: {
     consentTitle: '分享使用統計？',
     dialogTitle: '使用統計',

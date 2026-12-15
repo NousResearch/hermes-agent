@@ -11,6 +11,7 @@ import { arDiagnostics } from './ar_diagnostics'
 import { arFirstRun } from './ar_first_run'
 import { arInbox } from './ar_inbox'
 import { arMeet } from './ar_meet'
+import { arMeetingAudioReadiness } from './ar_meeting_audio_readiness'
 import { arSettings } from './ar_settings'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { portalComposerCopy } from './portal-composer-copy'
@@ -132,6 +133,7 @@ export const arOverrides = {
       signInFailed: 'تعذّر الاتصال. انقر لإعادة المحاولة'
     }
   },
+  meetingAudioReadiness: arMeetingAudioReadiness,
   sharedMetrics: arCommon.sharedMetrics,
   inbox: arInbox,
   firstRun: arFirstRun,

@@ -17,6 +17,7 @@ import { jaGatewayHost } from './ja_gateway_host'
 import { jaInbox } from './ja_inbox'
 import { jaLocalModels } from './ja_local_models'
 import { jaMeet } from './ja_meet'
+import { jaMeetingAudioReadiness } from './ja_meeting_audio_readiness'
 import { jaMemoryLayers } from './ja_memory_layers'
 import { jaModelMenu } from './ja_model_menu'
 import { jaModelSettings } from './ja_model_settings'
@@ -85,6 +86,7 @@ export const jaOverrides = {
     copyUrl: 'リンクをコピー',
     close: '閉じる'
   },
+  meetingAudioReadiness: jaMeetingAudioReadiness,
   sharedMetrics: jaSharedMetrics,
   inbox: jaInbox,
   firstRun: jaFirstRun,

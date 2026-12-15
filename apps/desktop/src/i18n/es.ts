@@ -17,6 +17,7 @@ import { esGatewayHost } from './es_gateway_host'
 import { esInbox } from './es_inbox'
 import { esLocalModels } from './es_local_models'
 import { esMeet } from './es_meet'
+import { esMeetingAudioReadiness } from './es_meeting_audio_readiness'
 import { esMemoryLayers } from './es_memory_layers'
 import { esModelMenu } from './es_model_menu'
 import { esModelSettings } from './es_model_settings'
@@ -76,6 +77,7 @@ export const esOverrides = {
     lookupFailed: 'No se pudo encontrar este grupo en la pasarela. Inténtalo de nuevo.',
     missing: 'Este chat de grupo ya no existe.'
   },
+  meetingAudioReadiness: esMeetingAudioReadiness,
   sharedMetrics: esSharedMetrics,
   inbox: esInbox,
   firstRun: esFirstRun,

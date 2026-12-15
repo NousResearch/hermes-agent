@@ -1,0 +1,40 @@
+import type { TranslationOverride } from '@hermes/shared/i18n'
+
+import type { Translations } from './types'
+
+export const arMeetingAudioReadiness: TranslationOverride<Translations['meetingAudioReadiness']> = {
+  title: 'فحص صوت الاجتماع',
+  modeOnline: 'مكالمة عبر الإنترنت',
+  modeInPerson: 'ملاحظات حضورية',
+  micLabel: 'الميكروفون الخاص بك',
+  systemLabel: 'المشاركون الآخرون (صوت النظام)',
+  micIdle: 'لم يُختبر بعد',
+  micRequesting: 'بانتظار إذن الميكروفون…',
+  micMeasuring: 'نستمع لبضع ثوانٍ — قل شيئًا',
+  micHeard: 'الميكروفون يلتقط الصوت',
+  micSilent: 'لم يُكتشف أي صوت. تحقّق من جهاز الإدخال أو مفتاح كتم الصوت.',
+  micDenied: 'رُفض إذن الميكروفون',
+  micNoDevice: 'لم يُعثر على ميكروفون',
+  micInUse: 'تطبيق آخر يستخدم الميكروفون',
+  micUnsupported: 'الوصول إلى الميكروفون غير متاح هنا',
+  micPermissionTimeout: 'لا رد على طلب الإذن. أعد الاختبار عندما تكون جاهزًا.',
+  micInterrupted: 'توقف الاختبار قبل أن يكتمل',
+  micError: 'فشل اختبار الميكروفون',
+  systemUnknown: 'لا يوجد مسار التقاط يمكنه تأكيد الصوت البعيد',
+  systemUnavailable: 'الصوت البعيد غير متاح',
+  systemDenied: 'رُفض إذن صوت النظام',
+  systemVerified: 'أكّد مسار الالتقاط الصوت البعيد',
+  overallReady: 'جاهز للالتقاط',
+  overallChecking: 'جارٍ الفحص…',
+  overallNeedsMicCheck: 'اختبر الميكروفون قبل الالتقاط',
+  overallMicUnavailable: 'الميكروفون غير متاح',
+  overallRemoteAudioUnavailable: 'غير جاهز: سيُلتقط جانبك فقط. لا يوجد مسار متاح يسمح بسماع المشاركين الآخرين.',
+  overallNeedsConfirmation: 'أكّد الالتقاط من الميكروفون فقط للمتابعة',
+  testMic: 'اختبار الميكروفون',
+  retestMic: 'اختبار مرة أخرى',
+  cancelTest: 'إيقاف الاختبار',
+  dismiss: 'إغلاق',
+  confirmMicOnly: 'الالتقاط من الميكروفون الخاص بي فقط (الجميع في الغرفة)',
+  privacyNote: 'يقيس الاختبار مستوى الصوت لبضع ثوانٍ فقط. لا يُسجَّل أي شيء ولا يُحفظ ولا يُرفع.',
+  levelLabel: 'مستوى الميكروفون'
+}

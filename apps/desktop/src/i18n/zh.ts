@@ -18,6 +18,7 @@ import { zhGatewayHost } from './zh_gateway_host'
 import { zhInbox } from './zh_inbox'
 import { zhLocalModels } from './zh_local_models'
 import { zhMeet } from './zh_meet'
+import { zhMeetingAudioReadiness } from './zh_meeting_audio_readiness'
 import { zhMemoryLayers } from './zh_memory_layers'
 import { zhModelMenu } from './zh_model_menu'
 import { zhModelSettings } from './zh_model_settings'
@@ -74,6 +75,7 @@ export const zhOverrides = {
     copyUrl: '复制链接',
     close: '关闭'
   },
+  meetingAudioReadiness: zhMeetingAudioReadiness,
   sharedMetrics: zhSharedMetrics,
   inbox: zhInbox,
   firstRun: zhFirstRun,

@@ -31,6 +31,7 @@ import type { GithubPrLinkCopy } from './types_github_pr'
 import type { InboxCopy } from './types_inbox'
 import type { LinearIssueLinkCopy } from './types_linear_issue'
 import type { MeetCopy } from './types_meet'
+import type { MeetingAudioReadinessCopy } from './types_meeting_audio_readiness'
 import type { MemoryLayersTranslations } from './types_memory_layers'
 import type { ModelMenuTranslations } from './types_model_menu'
 import type { ModelSettingsTranslations } from './types_model_settings'
@@ -114,6 +115,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   simplifiedAgents: SimplifiedAgentsCopy
   /** Shared-metrics consent: first-run dialog + Settings › Safety toggles. */
   sharedMetrics: SharedMetricsTranslations
+  meetingAudioReadiness: MeetingAudioReadinessCopy
   /** A profile a plugin runs in a sandbox: its planned start, restart and stop. */
   sandbox: SandboxCopy
   /** This computer's gateway login service: onboarding checkbox + Settings row. */

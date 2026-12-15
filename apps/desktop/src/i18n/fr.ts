@@ -17,6 +17,7 @@ import { frGatewayHost } from './fr_gateway_host'
 import { frInbox } from './fr_inbox'
 import { frLocalModels } from './fr_local_models'
 import { frMeet } from './fr_meet'
+import { frMeetingAudioReadiness } from './fr_meeting_audio_readiness'
 import { frMemoryLayers } from './fr_memory_layers'
 import { frModelMenu } from './fr_model_menu'
 import { frModelSettings } from './fr_model_settings'
@@ -76,6 +77,7 @@ export const frOverrides = {
     lookupFailed: 'Impossible de retrouver ce groupe sur la passerelle. Réessayez.',
     missing: 'Cette discussion de groupe n’existe plus.'
   },
+  meetingAudioReadiness: frMeetingAudioReadiness,
   sharedMetrics: frSharedMetrics,
   inbox: frInbox,
   firstRun: frFirstRun,

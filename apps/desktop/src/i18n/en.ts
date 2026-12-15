@@ -26,6 +26,7 @@ import { enInbox } from './en_inbox'
 import { enLinearIssueLink } from './en_linear_issue'
 import { enLocalModels } from './en_local_models'
 import { enMeet } from './en_meet'
+import { enMeetingAudioReadiness } from './en_meeting_audio_readiness'
 import { enMemoryLayers } from './en_memory_layers'
 import { enModelMenu } from './en_model_menu'
 import { enModelSettings } from './en_model_settings'
@@ -54,6 +55,7 @@ export const en: Translations = {
   externalOpenFailed: enExternalOpenFailed,
   githubPrLink: enGithubPrLink,
   linearIssueLink: enLinearIssueLink,
+  meetingAudioReadiness: enMeetingAudioReadiness,
   sharedMetrics: enSharedMetrics,
   sandbox: enSandbox,
   gatewayAutostart: enGatewayAutostart,

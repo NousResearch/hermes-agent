@@ -15,6 +15,7 @@ import { ruFirstRun } from './ru_first_run'
 import { ruGatewayHost } from './ru_gateway_host'
 import { ruInbox } from './ru_inbox'
 import { ruMeet } from './ru_meet'
+import { ruMeetingAudioReadiness } from './ru_meeting_audio_readiness'
 import { ruMemoryLayers } from './ru_memory_layers'
 import { ruModelMenu } from './ru_model_menu'
 import { ruModelSettings } from './ru_model_settings'
@@ -68,6 +69,7 @@ export const ruOverrides = {
   },
   catalog: ruCatalog,
   connectors: ruConnectors.connectors,
+  meetingAudioReadiness: ruMeetingAudioReadiness,
   sharedMetrics: ruSharedMetrics,
   inbox: ruInbox,
   firstRun: ruFirstRun,

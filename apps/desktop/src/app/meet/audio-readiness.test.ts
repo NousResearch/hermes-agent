@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { BUNDLED_LOCALES, TRANSLATIONS } from '@/i18n'
+
 import {
   deriveMeetingAudioReadiness,
   type MicCheckState,
   micStateForError,
   startMicLevelCheck
 } from './audio-readiness'
-import { AUDIO_READINESS_COPY_EN, AUDIO_READINESS_COPY_KEYS } from './audio-readiness-copy'
 import { syntheticMedia } from './audio-readiness-test-media'
 
 const heard = { state: 'heard' as const, peak: 0.3 }
@@ -156,12 +157,27 @@ describe('startMicLevelCheck (synthetic streams)', () => {
   })
 })
 
-describe('copy', () => {
-  it('documents every English key with a non-empty string', () => {
-    expect(AUDIO_READINESS_COPY_KEYS.length).toBeGreaterThan(30)
+describe('meetingAudioReadiness catalogs', () => {
+  const CORE = ['en', 'de', 'es', 'fr', 'ja', 'ar', 'ru', 'zh', 'zh-hant'] as const
+  const english = new Map(Object.entries(TRANSLATIONS.en.meetingAudioReadiness))
+  const keys = [...english.keys()]
 
-    for (const key of AUDIO_READINESS_COPY_KEYS) {
-      expect(AUDIO_READINESS_COPY_EN[key].trim()).not.toBe('')
+  it('translates every key in all nine core locales', () => {
+    expect(keys).toHaveLength(34)
+
+    for (const locale of CORE) {
+      expect(BUNDLED_LOCALES).toContain(locale)
+      const copy = new Map(Object.entries(TRANSLATIONS[locale].meetingAudioReadiness))
+
+      for (const key of keys) {
+        const value = copy.get(key)
+        expect(typeof value === 'string' && value.trim() !== '', `${locale}.${key}`).toBe(true)
+
+        // A full translation, not the English fallback leaking through the override merge.
+        if (locale !== 'en') {
+          expect(value, `${locale}.${key}`).not.toBe(english.get(key))
+        }
+      }
     }
   })
 })

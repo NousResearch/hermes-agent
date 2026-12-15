@@ -2,6 +2,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { I18nProvider } from '@/i18n'
+
 import type { MeetingAudioReadiness } from './audio-readiness'
 import { MeetingAudioReadinessPanel, type MeetingAudioReadinessProps } from './audio-readiness-panel'
 import { syntheticMedia } from './audio-readiness-test-media'
@@ -124,5 +126,32 @@ describe('MeetingAudioReadinessPanel', () => {
     await act(() => vi.advanceTimersByTimeAsync(0))
     expect(screen.getByText('Mikrofon verweigert')).toBeTruthy()
     expect(rig.last()).toMatchObject({ overall: 'mic-unavailable', canStart: false })
+  })
+
+  it('renders the Japanese catalog through the i18n provider, with per-key overrides kept', async () => {
+    const rig = syntheticMedia(0.2)
+    render(
+      <I18nProvider configClient={null} initialLocale="ja">
+        <MeetingAudioReadinessPanel
+          checkDurationMs={1_000}
+          copy={{ dismiss: '閉じる（会議UI）' }}
+          media={rig.media}
+          mode="online"
+          onDismiss={() => undefined}
+        />
+      </I18nProvider>
+    )
+
+    expect(screen.getByRole('region', { name: '会議の音声チェック' })).toBeTruthy()
+    expect(screen.getByText('オンライン通話')).toBeTruthy()
+    expect(screen.getByText('相手側の音声を確認できるキャプチャ経路がありません')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '閉じる（会議UI）' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'マイクをテスト' }))
+    rig.grant()
+    await act(() => vi.advanceTimersByTimeAsync(1_100))
+    expect(screen.getByText('マイクが音を拾っています')).toBeTruthy()
+    expect(overall()).toMatch(/^準備ができていません/)
+    expect(screen.getByRole('button', { name: 'もう一度テスト' })).toBeTruthy()
   })
 })

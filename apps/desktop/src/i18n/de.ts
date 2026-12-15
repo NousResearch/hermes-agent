@@ -16,6 +16,7 @@ import { deGatewayHost } from './de_gateway_host'
 import { deInbox } from './de_inbox'
 import { deLocalModels } from './de_local_models'
 import { deMeet } from './de_meet'
+import { deMeetingAudioReadiness } from './de_meeting_audio_readiness'
 import { deMemoryLayers } from './de_memory_layers'
 import { deModelMenu } from './de_model_menu'
 import { deModelSettings } from './de_model_settings'
@@ -76,6 +77,7 @@ export const deOverrides = {
     lookupFailed: 'Diese Gruppe konnte auf dem Gateway nicht gefunden werden. Versuche es erneut.',
     missing: 'Dieser Gruppenchat existiert nicht mehr.'
   },
+  meetingAudioReadiness: deMeetingAudioReadiness,
   sharedMetrics: deSharedMetrics,
   inbox: deInbox,
   firstRun: deFirstRun,

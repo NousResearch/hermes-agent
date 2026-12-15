@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
 import {
@@ -14,14 +15,14 @@ import {
   startMicLevelCheck,
   type SystemAudioReport
 } from './audio-readiness'
-import { type AudioReadinessCopy, resolveAudioReadinessCopy } from './audio-readiness-copy'
+import type { AudioReadinessCopy } from './audio-readiness-copy'
 
 export interface MeetingAudioReadinessProps {
   /** Online call (needs remote audio) or in-person notes (mic-only allowed after confirmation). */
   mode: MeetingAudioMode
   /** Remote-audio attestation from a capable capture route. Omit when none: shown as unavailable. */
   systemAudio?: SystemAudioReport
-  /** Localized strings from the parent catalog; missing keys fall back to English. */
+  /** Per-key overrides on top of the active locale's `meetingAudioReadiness` catalog. */
   copy?: Partial<AudioReadinessCopy>
   /** Mic to test; changing it stops a running check. */
   deviceId?: string
@@ -155,7 +156,9 @@ function useMicLevelCheck(props: MeetingAudioReadinessProps) {
 
 export function MeetingAudioReadinessPanel(props: MeetingAudioReadinessProps) {
   const { mode, systemAudio, onReadinessChange, onDismiss, className } = props
-  const copy = useMemo(() => resolveAudioReadinessCopy(props.copy), [props.copy])
+  const { t } = useI18n()
+  const catalog = t.meetingAudioReadiness
+  const copy = useMemo(() => (props.copy ? { ...catalog, ...props.copy } : catalog), [catalog, props.copy])
   const { mic, level, start, stop } = useMicLevelCheck(props)
   const [confirmed, setConfirmed] = useState(false)
 

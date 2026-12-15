@@ -1,0 +1,40 @@
+import type { TranslationOverride } from '@hermes/shared/i18n'
+
+import type { Translations } from './types'
+
+export const zhHantMeetingAudioReadiness: TranslationOverride<Translations['meetingAudioReadiness']> = {
+  title: '會議音訊檢查',
+  modeOnline: '線上通話',
+  modeInPerson: '實體會議筆記',
+  micLabel: '你的麥克風',
+  systemLabel: '其他與會者（系統音訊）',
+  micIdle: '尚未測試',
+  micRequesting: '正在等待麥克風權限…',
+  micMeasuring: '正在聆聽幾秒鐘，請說點什麼',
+  micHeard: '麥克風正在收音',
+  micSilent: '未偵測到聲音。請檢查輸入裝置或靜音開關。',
+  micDenied: '麥克風權限遭拒',
+  micNoDevice: '找不到麥克風',
+  micInUse: '另一個應用程式正在使用麥克風',
+  micUnsupported: '此處無法存取麥克風',
+  micPermissionTimeout: '權限要求沒有得到回應。準備好後請再次測試。',
+  micInterrupted: '測試在完成前已停止',
+  micError: '麥克風測試失敗',
+  systemUnknown: '沒有可確認遠端音訊的擷取途徑',
+  systemUnavailable: '遠端音訊無法使用',
+  systemDenied: '系統音訊權限遭拒',
+  systemVerified: '擷取途徑已確認遠端音訊',
+  overallReady: '可以開始擷取',
+  overallChecking: '正在檢查…',
+  overallNeedsMicCheck: '擷取前請先測試麥克風',
+  overallMicUnavailable: '麥克風無法使用',
+  overallRemoteAudioUnavailable: '尚未就緒：只會擷取你這一側。沒有可用途徑能聽到其他與會者。',
+  overallNeedsConfirmation: '請確認僅使用麥克風擷取以繼續',
+  testMic: '測試麥克風',
+  retestMic: '重新測試',
+  cancelTest: '停止測試',
+  dismiss: '關閉',
+  confirmMicOnly: '僅使用我的麥克風擷取（所有人都在同一個房間）',
+  privacyNote: '測試只會在幾秒鐘內測量音量，不會錄音、儲存或上傳任何內容。',
+  levelLabel: '麥克風音量'
+}

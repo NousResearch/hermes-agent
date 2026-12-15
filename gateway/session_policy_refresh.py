@@ -6,7 +6,8 @@ The owner keeps that line on ``session.resume``: it re-derives exactly those fie
 current config and commits them as a new policy generation. ``reload.mcp`` commits the MCP part alone for the
 calling session. The creation flags (request_json), the model route and a committed ``/reasoning`` or workspace
 pick stay; a session with a turn running or queued keeps the policy that turn was admitted under. A Bot Chat an
-earlier build committed frozen follows its profile from the open on (``follow_bot_chat``).
+earlier build committed frozen follows its profile from the open on (``follow_bot_chat``), and one committed on
+a terminal surface runs on the Desktop's from then on (``desktop_bot_chat``).
 """
 import asyncio
 import json
@@ -154,8 +155,9 @@ def _prepare(authority, session_id, mcp_only=False, adopt_only=False):
     base = old
     if not mcp_only:
         # Opening a Bot Chat an earlier build froze adopts it: it follows its profile from now on.
-        from gateway.session_local_migration import follow_bot_chat
-        base = follow_bot_chat(authority, session_id, old, live, picked)
+        # The canonical Bot Chat committed on a terminal surface moves to the Desktop's on the same open.
+        from gateway.session_local_migration import desktop_bot_chat, follow_bot_chat
+        base = desktop_bot_chat(authority, session_id, follow_bot_chat(authority, session_id, old, live, picked))
     if adopt_only:
         return None if base is old else (stored, old, base, {}, set(), generation)
     policy, secrets, replaced = refreshed_policy(base, live, terminal, picked=picked, mcp_only=mcp_only)
@@ -226,7 +228,7 @@ async def _commit_refresh(authority, ref, mcp_only, adopt_only=False):
         pending.discard(ref.session_id)
         return False
     stored, old, policy, secrets, replaced, generation = prepared
-    if policy.follows_profile and not old.follows_profile:
+    if (policy.follows_profile and not old.follows_profile) or policy.platform != old.platform:
         pending.add(ref.session_id)  # until this commit lands
     moved = json.loads(policy.terminal_json) != json.loads(old.terminal_json)
     policy = _rebind(authority, ref.session_id, old, policy, secrets, replaced)

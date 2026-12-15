@@ -13,6 +13,14 @@ Hermes Agent lets you run **Gemini models from Google** in two ways:
 
 For enterprise Google Cloud billing using service accounts or Application Default Credentials (ADC), see the [Google Vertex AI guide](./google-vertex.md).
 
+:::info[Provided by the official `google` plugin]
+Gemini support (the `gemini` and `google-ai-ultra` providers, including the `google`, `google-gemini` and `google-ai-studio` aliases) ships as the official `google` plugin and is updated with plugin releases. New installs get it by default, and existing Gemini users are migrated automatically. If `hermes model` doesn't offer Google, install it with:
+
+```bash
+hermes plugins install google
+```
+:::
+
 ## Choose an Authentication Path
 
 | Feature | Google AI Ultra plan | Gemini API key |
@@ -20,7 +28,7 @@ For enterprise Google Cloud billing using service accounts or Application Defaul
 | **Sign-in / credential** | `Sign in with Google (AI Ultra)` in your system browser | `GOOGLE_API_KEY` or `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com/apikey) |
 | **Billing** | Covered by an eligible [Google AI Ultra](https://ai.dev/ultra) subscription (no Google Cloud project needed) | Pay-as-you-go via a billing-enabled Google Cloud project |
 | **Data governance** | [Gemini API Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services) — prompts, code context, tool calls, and outputs are logged for model improvement and human review; **not** Zero Data Retention | [Gemini API Paid Services Terms](https://ai.google.dev/gemini-api/terms) when on a billing-enabled project |
-| **Models** | Four release model families (`Gemini 4 Hydrogen`, `Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 3.5 Flash-Lite`, `Gemini Flash-Lite (Latest)`) | Full Gemini and Gemma catalog, including long decode |
+| **Models** | Supported release models (`Gemini 4 Hydrogen`, `Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 3.5 Flash-Lite`, `Gemini Flash-Lite (Latest)`) | Full Gemini and Gemma catalog, including long decode |
 | **Allowance** | Included monthly allowance pooled across all supported Gemini models in third-party apps (separate from AI Studio and Antigravity), with cached input tokens discounted | Project-level API rate limits |
 | **Session lifetime** | Re-sign in every 7 days | Until rotated or revoked |
 
@@ -30,10 +38,8 @@ For enterprise Google Cloud billing using service accounts or Application Defaul
 
 Use your personal Google Account to run Gemini models in Hermes Agent against your **Google AI Ultra plan**. All sign-in exchanges and model requests run directly between your machine and Google.
 
-:::caution[Unpaid Services Terms & Data Governance]
-Requests made using your **Google AI Ultra plan** are governed by the [Gemini API Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services) ([full Gemini API Terms](https://ai.google.dev/gemini-api/terms)). Under Unpaid Services Terms, Google logs prompts, code context, tool calls, and outputs for model improvement and human review.
-
-**Google AI Ultra plan sign-in does not provide Zero Data Retention (ZDR) or Enterprise Private guarantees.** If you work with confidential codebases or require Paid Services data governance, use a [**Gemini API key**](#option-2-gemini-api-key) on a billing-enabled Google Cloud project (or [Google Vertex AI](./google-vertex.md)) instead.
+:::info[Data Terms]
+Requests made with your Google AI Ultra plan follow Google's [Gemini API Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services), under which prompts, context, and outputs may be logged for model improvement and human review (no Zero Data Retention). For Paid Services data governance or confidential codebases, use a [Gemini API key](#option-2-gemini-api-key) on a billing-enabled Google Cloud project or [Google Vertex AI](./google-vertex.md).
 :::
 
 ### Prerequisites
@@ -124,8 +130,8 @@ Key details for these models:
 - **Rolling monthly reset:** Your monthly allowance refreshes automatically on a rolling monthly window per account rather than at midnight Pacific Time.
 - **When your monthly allowance is reached (`429`):**
   - Hermes pauses all supported Gemini models on your Google Account cleanly without auto-retrying or silently switching providers.
-  - Hermes shows a reset countdown when Google provides reset timing, a link to **[Antigravity](https://antigravity.google/)** (for weekly Google AI Ultra limits), and **`Use a Gemini API key`** ([Google AI Studio](https://aistudio.google.com/apikey)) so you can continue on pay-as-you-go billing.
-  - Because all supported Gemini models share one monthly pool, switching to another Gemini model will also return `429`. Monthly-allowance notices do not show an upgrade link; wait for reset, continue in Antigravity, or switch to a `Gemini API key`. See Google's [end-user guide](https://ai.dev/connect) for full plan-allowance details.
+  - Hermes shows a reset countdown when Google provides reset timing and offers **`Use a Gemini API key`** ([Google AI Studio](https://aistudio.google.com/apikey); Google AI Ultra subscribers can also [claim monthly Gemini API credits in Google AI Studio](https://aistudio.google.com/learn/use-google-ai-plan-credits-in-ai-studio)) so you can continue without interruption.
+  - Because all supported Gemini models share one monthly pool, switching to another Gemini model will also return `429`. Monthly-allowance notices do not show an upgrade link; wait for reset or switch to a `Gemini API key`. See Google's [end-user guide](https://ai.dev/connect) for full plan-allowance details.
 - **Per-minute burst limits:** Short per-minute (RPM) burst limits apply per model family and are separate from your monthly allowance; Hermes backs off and retries them automatically without showing a monthly-allowance pause.
 - **Plan eligibility (`403` / `402`):** If your Google Account does not hold an active Google AI Ultra subscription (or your subscription lapses or downgrades during a 7-day grant), Hermes prompts you with **`Upgrade to Google AI Ultra`** ([https://ai.dev/ultra](https://ai.dev/ultra)) or **`Gemini API key`**.
 
@@ -158,7 +164,7 @@ Use a **Gemini API key** from Google AI Studio (or a Vertex AI express-mode key)
 
 - **Gemini API key** — create one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
 - **Billing-enabled Google Cloud project** — strongly recommended for agent use. Gemini API free-tier quotas are too small for long-running agent sessions because Hermes makes multiple model calls per user turn.
-- **Hermes installed** — no extra Python package is required for the native Gemini provider.
+- **Hermes installed** with the official `google` plugin (included by default) — no extra Python package is required for the native Gemini provider.
 
 :::tip[Environment variable names]
 Set `GOOGLE_API_KEY` or `GEMINI_API_KEY` in `~/.hermes/.env`. Hermes checks both names for the `gemini` provider.
@@ -393,9 +399,8 @@ The gateway reads `config.yaml` and uses the same Gemini provider configuration.
 
 You reached your monthly Google AI Ultra allowance in third-party apps. All supported Gemini models share this pooled monthly allowance, so switching to another Gemini model on your Google AI Ultra plan will also return `429`:
 
-- Continue in **[Antigravity](https://antigravity.google/)** for weekly Google AI Ultra limits,
 - Wait for your rolling monthly allowance to reset, or
-- Switch to a **`Gemini API key`** ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)) to continue on pay-as-you-go billing.
+- Switch to a **`Gemini API key`** ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)) to continue without interruption (Google AI Ultra subscribers can also [claim monthly Gemini API credits in Google AI Studio](https://aistudio.google.com/learn/use-google-ai-plan-credits-in-ai-studio)).
 
 ### Plan not eligible (`403` / `402`)
 

@@ -30,6 +30,11 @@ export const enModelMenu: Translations['shell']['modelMenu'] = {
   modelResets: (time: string) => `resets ${time}`,
   modelLimitedTip: (time: string) =>
     `This model hit its own limit and resets at ${time}. Other models here still work.`,
+  allowanceUsed: (percent: string) => `${percent}% used`,
+  allowanceRemaining: (percent: string) => `${percent}% remaining`,
+  modelShares: 'Share of usage by model',
+  usageUnavailable: 'Usage temporarily unavailable',
+  usageLastKnown: (percent: number, ago: string) => `${percent}% left as of ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `${percent}% left · resets ${time}` : `${percent}% left`,
   poolAccounts: (count: number) => `${count} ${count === 1 ? 'account' : 'accounts'}`,

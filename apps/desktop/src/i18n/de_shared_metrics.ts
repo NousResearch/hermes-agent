@@ -5,7 +5,7 @@ export const deSharedMetrics = {
     'Hermes kann zählen, wie Sie es nutzen: Sitzungsdauer, welche Modelle und Tools laufen und wann etwas fehlschlägt. Ihre Nachrichten, Dateien, Pfade oder Fehlertexte werden nie aufgezeichnet.',
   whatIsCollected: 'Was gezählt wird',
   collectedActivity: 'Sitzungen: Dauer, Ergebnis, Fehlertyp, aktive Zeit pro Tag',
-  collectedModels: 'Modelle: welche, Token-Summen',
+  collectedModels: 'Modelle, Token-Summen, Welcome- oder Portal-Routen, erneute Versuche und Ausweichrouten. Außerdem: Auslöser von Installationen, unterbrochene Aufgaben und Übertragungsstatus der Metriken',
   collectedNames:
     'Funktionen: genutzte integrierte Tools, Befehle und App-Bereiche sowie geänderte oder abgeschaltete Einstellungen',
   collectedMilestones:

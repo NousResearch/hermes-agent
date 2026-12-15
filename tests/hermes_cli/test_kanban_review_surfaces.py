@@ -325,7 +325,6 @@ def test_goal_mode_review_handoff_cannot_bypass_judge(
 
     from agent import auxiliary_client
     from hermes_cli import goals
-
     monkeypatch.setattr(
         auxiliary_client,
         "get_text_auxiliary_client",
@@ -347,16 +346,15 @@ def test_goal_mode_review_handoff_cannot_bypass_judge(
 def test_goal_loop_stops_after_reviewer_requests_changes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from hermes_cli import goals
-
+    from hermes_cli.goals import kanban_loop as kanban_goal_loop
     monkeypatch.setattr(
-        goals,
+        kanban_goal_loop,
         "judge_goal",
         lambda *args, **kwargs: pytest.fail(
             "a terminal review verdict must not be judged"
         ),
     )
-    result = goals.run_kanban_goal_loop(
+    result = kanban_goal_loop.run_kanban_goal_loop(
         task_id="t_review",
         goal_text="review the change",
         run_turn=lambda prompt: pytest.fail("must not run another reviewer turn"),

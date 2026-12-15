@@ -252,7 +252,7 @@ function ownerScopedDeletion(
       return { store, removedRows }
     })
 
-    tombstoneSessions(mutationIds)
+    tombstoneSessions(mutationIds, removed ?? owner)
     beginSessionMutation(mutationIds)
     $pinnedSessionIds.set(previousPins.filter(id => !removedPins.includes(id)))
 
@@ -377,7 +377,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // still lists it until its next refresh), so grouped + flat views drop the
     // row in lockstep. Pin the tombstone against the projects.tree prune while
     // the delete RPC is in flight, so a racing refresh can't flash it back.
-    tombstoneSessions(removedIds)
+    tombstoneSessions(removedIds, removed ?? profile)
     beginSessionMutation(removedIds)
     $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== removedPinId))
 

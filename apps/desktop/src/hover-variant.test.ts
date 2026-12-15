@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { compile } from '@tailwindcss/node'
 import { describe, expect, it } from 'vitest'
 
+import styles from './styles.css?inline'
+
 const SRC = dirname(fileURLToPath(import.meta.url))
 
 const CANDIDATES = ['hover:opacity-100', 'group-hover/attachment:opacity-100', 'group-hover/code:opacity-100']
@@ -38,4 +40,11 @@ describe('hover variant (Windows hover-reveal)', () => {
     expect(utilities).toContain('.hover\\:opacity-100')
     expect(gatesHoverOnCapabilityQuery(utilities)).toBe(false)
   })
+})
+
+it('emits sidebar hover utilities without universal descendant matches for relational groups', () => {
+  // Blink can restyle unrelated panes even when the group has no mounted rows.
+  // Check the emitted selector since Tailwind supplies the descendant combinator.
+  expect(styles).toContain('.group-hover\\/workspace\\:opacity-0')
+  expect(styles.match(/:is\(:where\([^)]+\):has\([^{}]*?\)\s+\*\)/g) ?? []).toEqual([])
 })

@@ -374,13 +374,15 @@ def _install_into(home: Path, *, consent: Optional[bool] = None) -> Callable[[st
     """The unattended install into *home*: a ``plugins.disabled`` entry naming the plugin when its enable
     runs keeps it off (``kept_disabled``), never lifted."""
     def _install(name: str) -> dict:
+        from hermes_cli.observability.shared_metrics.install_origin import install_origin
         from hermes_cli.plugins_cmd import dashboard_install_plugin
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         token = set_hermes_home_override(home)
         try:
-            return dashboard_install_plugin("", force=False, enable=True, catalog_name=name, unattended=True,
-                                            assume_deps_consent=(name in _LEFT_CORE and _unattended_consent())
-                                            if consent is None else consent)
+            with install_origin("migration"):
+                return dashboard_install_plugin("", force=False, enable=True, catalog_name=name, unattended=True,
+                                                assume_deps_consent=(name in _LEFT_CORE and _unattended_consent())
+                                                if consent is None else consent)
         finally:
             reset_hermes_home_override(token)
     return _install

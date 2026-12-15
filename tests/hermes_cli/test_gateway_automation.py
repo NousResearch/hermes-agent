@@ -23,7 +23,7 @@ class _Conn:
 
 @pytest.fixture
 def cli(tmp_path, monkeypatch):
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     from hermes_cli.gateway_session_store import GatewaySessionStore
     from persistence_assembly import open_persistence, profile_scope
     store_handle = open_persistence(profile_scope(home=tmp_path))
@@ -44,7 +44,7 @@ def test_goal_manager_is_the_gateways(cli):
     assert cli.conn.calls == [('goal', 'state')]  # loaded from the gateway, not this process's store
     state = mgr.set('ship it')
     assert state.goal == 'ship it' and mgr.is_active()
-    assert mgr.status_line() == '⊙ Goal (active, 0/20 turns): ship it'
+    assert mgr.status_line() == '⊙ Goal (active, 0/250 turns): ship it'
     assert json.loads(cli.db.state_meta.get('goal:sid-1'))['goal'] == 'ship it'
     with pytest.raises(IndexError, match='index out of range'):
         mgr.remove_subgoal(4)
@@ -57,7 +57,7 @@ def test_no_manager_before_the_gateway_session_is_open(cli):
 
 
 def test_judge_decision_comes_from_the_gateway(cli, monkeypatch):
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     monkeypatch.setattr(goals, 'judge_goal', lambda *a, **k: ('done', 'the report is written', False, None, False))
     mgr = cli.cli._get_goal_manager()
     mgr.set('write the report')
@@ -107,14 +107,29 @@ def test_the_watchdog_fires_a_heartbeat_another_viewer_resumed(cli, monkeypatch)
 
 
 def test_goal_draft_drafts_on_the_gateway(cli, monkeypatch):
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     from hermes_cli.gateway_automation import dispatch_goal_command
     drafted = []
-    monkeypatch.setattr(goals, 'draft_contract', lambda objective, **k: drafted.append(objective) or None)
+    monkeypatch.setattr('hermes_cli.goals.draft_contract', lambda objective, **k: drafted.append(objective) or None)
     mgr = cli.cli._get_goal_manager()
     lines = []
     result = dispatch_goal_command(mgr, 'draft ship the API', authorize_gate=lambda: None, progress=lines.append)
     assert drafted == ['ship the API'] and ('goal', 'command') in cli.conn.calls
     assert lines == ['Drafting completion contract…']
-    assert result.output.startswith('⊙ Goal set (20-turn budget): ship the API') and result.kickoff
+    assert result.output.startswith('⊙ Goal set (250-turn budget): ship the API') and result.kickoff
     assert mgr.state.goal == 'ship the API'
+
+
+@pytest.mark.parametrize('command, budget', [('resume', None), ('continue', None), ('continue 30', 30)])
+def test_resume_and_continue_run_on_the_gateway(cli, command, budget):
+    """The classic CLI's /goal resume|continue [N] reach the gateway's manager through the proxy; a bare
+    form keeps the goal's own budget."""
+    from hermes_cli.gateway_automation import dispatch_goal_command
+    mgr = cli.cli._get_goal_manager()
+    budget = budget or mgr.set('ship it').max_turns
+    mgr.set('ship it')
+    mgr.pause(reason='turn budget exhausted')
+    result = dispatch_goal_command(mgr, command, authorize_gate=lambda: None)
+    assert not result.error and result.prompt
+    stored = json.loads(cli.db.state_meta.get('goal:sid-1'))
+    assert (stored['status'], stored['turns_used'], stored['max_turns']) == ('active', 0, budget)

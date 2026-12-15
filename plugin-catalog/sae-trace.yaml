@@ -1,0 +1,24 @@
+name: sae-trace
+title: SAE Trace
+repo: https://github.com/SolshineCode/hermes-sae-trace
+sha: 5006e9b46a999691ce8e22db9af6edef3aa35860
+image: https://raw.githubusercontent.com/SolshineCode/hermes-sae-trace/5006e9b46a999691ce8e22db9af6edef3aa35860/assets/dashboard-summary.png
+description: Per-turn sparse autoencoder (SAE) feature traces for a local model running under Hermes Agent. Each turn is paired with the SAE features from the same forward pass that produced its text. Ships a /sae demo replay of a recorded CPU session, a /sae summary command, and a single-file offline dashboard with summary, timeline and feature-explorer views.
+maintainer: SolshineCode
+tier: community
+category: general
+requires_hermes: ">=0.21.7"
+version: "0.3.0"
+docs_url: https://github.com/SolshineCode/hermes-sae-trace/blob/5006e9b46a999691ce8e22db9af6edef3aa35860/README.md
+known_issues:
+  - Live tracing needs an SAE-hooked OpenAI-compatible server that writes the documented sidecar JSONL. The bundled demo needs none.
+  - Hermes asks custom providers for a streamed reply, so a non-streaming server needs scripts/stream_adapter.py in front of it.
+  - Feature ids carry no labels. Auto-labeled SAE features can miss the behavior they name, so the dashboard lists recurring ids as unverified.
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_api_request
+    - post_api_request
+  provides_middleware: []
+  requires_env:
+    - HERMES_SAE_TRACE_FILE

@@ -305,17 +305,21 @@ function relativeTime(ms: number | undefined, u: Translations['updates']): strin
  * The "Hermes Desktop / version / brand mark" hero shared by the About page
  * and the updates overlay, including the bundle-out-of-sync warning. The
  * heading render is injectable so a dialog surface can emit a DialogTitle
- * for its accessible name while About keeps a plain h2.
+ * for its accessible name while About keeps a plain h2. A backend target
+ * names the connected backend's version, the one its update window acts on.
  */
 export function VersionHero({
   renderHeading,
+  target = 'client',
   version
 }: {
   renderHeading?: (heading: string) => ReactNode
+  target?: UpdateTarget
   version: DesktopVersionInfo | null
 }): ReactElement {
   const { t } = useI18n()
   const u = t.updates
+  const shownVersion = target === 'backend' ? version?.backendVersion : version?.appVersion
 
   return (
     <div className="flex flex-col items-center gap-3 pt-6 pb-2 text-center">
@@ -327,7 +331,7 @@ export function VersionHero({
           <h2 className="text-lg font-semibold tracking-tight">{u.appName}</h2>
         )}
         <p className="mt-1 text-xs text-muted-foreground">
-          {version?.appVersion ? u.version(shortVersion(version.appVersion)) : u.versionUnavailable}
+          {shownVersion ? u.version(shortVersion(shownVersion)) : u.versionUnavailable}
           {version?.channel ? ` · ${channelDisplayLabel(version.channel, u)}` : ''}
         </p>
       </div>

@@ -31,7 +31,6 @@ function pinnedAgentText(agents: SimplifiedAgent[], sessions: ReturnType<typeof 
       <StableNavigateProvider>
         <RootTooltipProvider>
           <SimplifiedPinnedSessions
-            activeSessionId={null}
             agentLabel={sessionAgentLabeler(agents, 'laptop')}
             ambiguousIds={new Set()}
             onArchiveSession={noop}

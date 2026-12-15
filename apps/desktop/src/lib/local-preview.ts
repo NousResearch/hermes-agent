@@ -697,11 +697,15 @@ export function remoteHtmlPreviewDocument(dataUrl: string): string | null {
     return null
   }
 
-  const csp = `default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline'`
-
   const html = new TextDecoder().decode(
     Uint8Array.from(atob(validated.slice(validated.indexOf(',') + 1)), char => char.charCodeAt(0))
   )
+
+  return sanitizeRemoteHtml(html)
+}
+
+export function sanitizeRemoteHtml(html: string): string {
+  const csp = `default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline'`
 
   const document = new DOMParser().parseFromString(
     getRemoteHtmlPurifier().sanitize(html, {

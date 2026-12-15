@@ -276,9 +276,9 @@ test('a cold saved SSH machine lists and opens profiles end to end in the Webapp
       await page.goto(link)
       await expect(composer(page)).toBeVisible({ timeout: 120_000 })
 
-      // Save the cold SSH machine through Settings → Gateways, the real user flow.
+      // Save the cold SSH machine through Settings → Machines, the real user flow.
       await page.goto(`${hubOrigin}/#/settings?tab=gateway`)
-      await page.getByRole('button', { name: 'Add connection' }).click()
+      await page.getByRole('button', { name: 'Add machine' }).click()
       await page.getByRole('button', { exact: true, name: 'SSH' }).click()
       await page.getByPlaceholder('Homelab', { exact: true }).fill('SSH Box')
       await page.getByPlaceholder('user@host:22', { exact: true }).fill(`127.0.0.1:${sshHost.port}`)

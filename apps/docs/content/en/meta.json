@@ -1,0 +1,16 @@
+{
+  "title": "Hermes Agent",
+  "pages": [
+    "user-stories",
+    "external:[Browse the Marketplace](https://hermesagent.com/marketplace)",
+    "getting-started",
+    "user-guide",
+    "user-guide/features",
+    "user-guide/messaging",
+    "integrations",
+    "guides",
+    "developer-guide",
+    "reference",
+    "external:[Compare Hermes Agent](https://hermesagent.com/compare)"
+  ]
+}

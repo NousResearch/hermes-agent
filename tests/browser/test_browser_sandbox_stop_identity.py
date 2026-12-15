@@ -115,3 +115,100 @@ def test_stop_leaves_alone_a_pid_that_now_names_another_process(local_sandbox, t
     finally:
         job.kill()
         job.wait()
+
+
+def test_start_clears_stale_singleton_files_from_replaced_container(local_sandbox, tmp_path):
+    """Regression for #166411: a replaced container leaves Singleton* symlinks pointing to the old
+    container hostname; sandbox launch clears them so Chromium does not refuse to start."""
+    import os
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    for name, target in (
+        ("SingletonLock", "old-container-host-99999"),
+        ("SingletonCookie", "1234567890"),
+        ("SingletonSocket", "/tmp/old-chromium/SingletonSocket"),
+    ):
+        os.symlink(target, profile / name)
+
+    info = local_sandbox.create_sandbox_session("task-A")
+    pid = _launched_pid(local_sandbox, info)
+    try:
+        for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+            assert not os.path.lexists(profile / name), f"stale {name} was not cleared before launch"
+    finally:
+        _kill_if_ours(pid, tmp_path)
+
+
+def test_start_preserves_singleton_lock_held_by_live_local_chromium(local_sandbox, tmp_path):
+    """If a live Chromium on this host holds SingletonLock with --user-data-dir=<profile>, launch
+    must not unlink its Singleton* files."""
+    import os
+    import socket
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(120)",
+         f"--user-data-dir={profile}"],
+        stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "ready"
+        os.symlink(f"{socket.gethostname()}-{holder.pid}", profile / "SingletonLock")
+        os.symlink("1234567890", profile / "SingletonCookie")
+        os.symlink("/tmp/live-chromium/SingletonSocket", profile / "SingletonSocket")
+
+        info = local_sandbox.create_sandbox_session("task-A")
+        pid = _launched_pid(local_sandbox, info)
+        try:
+            for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+                assert os.path.lexists(profile / name), f"live local browser's {name} was deleted"
+        finally:
+            _kill_if_ours(pid, tmp_path)
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def test_clear_stale_singleton_skips_rm_when_absent_and_does_not_leak_launch_flock(local_sandbox, tmp_path):
+    """When no SingletonLock exists, _CLEAR_STALE_SINGLETON must never invoke rm (so a racing launch
+    cannot unlink a newly-created live Chromium lock), and the launched child must not hold the flock."""
+    import fcntl
+    import os
+    from browser.session_sandbox import _CLEAR_STALE_SINGLETON
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    proc = subprocess.run(
+        ["bash", "-c", 'u=$1; rm() { echo "CALLED_RM $*"; }; ' + _CLEAR_STALE_SINGLETON, "probe", str(profile)],
+        capture_output=True, text=True, check=True,
+    )
+    assert proc.stdout == "", f"rm should not run without an observed stale lock: {proc.stdout!r}"
+
+    # If a stale lock is replaced by a live browser's lock before unlink, re-check skips rm.
+    os.symlink("old-host-99999", profile / "SingletonLock")
+    race = subprocess.run(
+        [
+            "bash", "-c",
+            'u=$1; uname() { ln -sfn "live-host-42" "$u/SingletonLock"; command uname "$@"; }; '
+            'rm() { echo "CALLED_RM $*"; }; ' + _CLEAR_STALE_SINGLETON,
+            "probe", str(profile),
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    assert race.stdout == "", f"rm ran after SingletonLock target changed: {race.stdout!r}"
+    assert os.readlink(profile / "SingletonLock") == "live-host-42"
+    os.unlink(profile / "SingletonLock")
+
+    # Cross-process launch lock is created alongside profile and released once launch returns (fd 9 closed in child).
+    info = local_sandbox.create_sandbox_session("task-A")
+    pid = _launched_pid(local_sandbox, info)
+    try:
+        lockfile = tmp_path / "profile.hermes-launch.lock"
+        if lockfile.exists():
+            with open(lockfile, "a+", encoding="utf-8") as fh:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    finally:
+        _kill_if_ours(pid, tmp_path)

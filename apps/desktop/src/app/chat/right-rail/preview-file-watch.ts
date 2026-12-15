@@ -4,9 +4,9 @@ import { type RefObject, useCallback, useEffect, useMemo, useState } from 'react
 
 import { sessionFileOwnerScope } from '@/api/client'
 import type { Translations } from '@/i18n'
-import { desktopFsCacheKey, isDesktopFsRemoteMode, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import { desktopFsCacheKey, isDesktopFsRemoteMode, isReadFileErrorResult, readDesktopFileDataUrl, readDesktopFileText } from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
-import { remoteHtmlPreviewDocument, validatedRemoteHtmlDataUrl } from '@/lib/local-preview'
+import { remoteHtmlPreviewDocument, sanitizeRemoteHtml, validatedRemoteHtmlDataUrl } from '@/lib/local-preview'
 import type { PreviewTarget } from '@/store/preview'
 import { $connection } from '@/store/session'
 
@@ -135,6 +135,43 @@ export function usePreviewFileWatch(
   }, [appendConsoleEntry, copy, fsScopeKey, reloadPreview, sessionId, target.kind, target.url])
 }
 
+// Transient targets start in source mode. Only an explicit Preview selection
+// requests full markup. Never put that payload in the tab store or editor.
+function useFullHtml(target: PreviewTarget, key: string, enabled: boolean, reload: number, sessionId?: string) {
+  const [snapshot, setSnapshot] = useState<{ key: string; document: string | null }>()
+
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
+    let active = true
+
+    const accept = (document: string | null) => {
+      if (active) {
+        // As with inline HTML, a failed refresh keeps this file's last good
+        // document. Never reuse it across files, sessions or connections.
+        setSnapshot(previous => (!document && previous?.key === key ? previous : { key, document }))
+      }
+    }
+
+    void readDesktopFileText(target.path || target.source, { sessionId }, true)
+      .then(result => {
+        // An older gateway ignores full_html and sends only the first 512 KiB.
+        const valid = !result.truncated && !result.binary && result.mimeType === 'text/html'
+
+        accept(active && valid ? sanitizeRemoteHtml(result.text) : null)
+      })
+      .catch(() => accept(null))
+
+    return () => {
+      active = false
+    }
+  }, [enabled, key, reload, sessionId, target.path, target.source])
+
+  return snapshot?.key === key ? snapshot : undefined
+}
+
 /** Keeps an authenticated remote/browser HTML preview's sanitized `srcDoc` fresh
  *  when `reload()` is called after a file-change event, without mutating `$previewTabs`. */
 export function useRemoteHtmlPreviewData(
@@ -144,6 +181,7 @@ export function useRemoteHtmlPreviewData(
 ): {
   dataUrl: string | undefined
   document: null | string
+  fullRead: boolean
   reload: () => void
 } {
   const fsScopeKey = desktopFsCacheKey(useStore($connection))
@@ -151,12 +189,14 @@ export function useRemoteHtmlPreviewData(
   const [reloadState, setReloadState] = useState<{ forKey: string; seq: number }>({ forKey: '', seq: 0 })
   const [refreshed, setRefreshed] = useState<{ dataUrl: string; forKey: string } | null>(null)
 
+  const full = useFullHtml(target, key, isRemoteHtml && !target.dataUrl, reloadState.seq, sessionId)
+
   const reload = useCallback(() => {
     setReloadState(prev => ({ forKey: key, seq: prev.seq + 1 }))
   }, [key])
 
   useEffect(() => {
-    if (!isRemoteHtml || reloadState.seq === 0 || reloadState.forKey !== key) {
+    if (!isRemoteHtml || !target.dataUrl || reloadState.seq === 0 || reloadState.forKey !== key) {
       return
     }
 
@@ -191,7 +231,7 @@ export function useRemoteHtmlPreviewData(
   const dataUrl = refreshed?.forKey === key ? refreshed.dataUrl : target.dataUrl
   const document = useMemo(() => (isRemoteHtml && dataUrl ? remoteHtmlPreviewDocument(dataUrl) : null), [dataUrl, isRemoteHtml])
 
-  return { dataUrl, document, reload }
+  return { dataUrl, document: full?.document ?? document, fullRead: Boolean(full), reload }
 }
 
 /** Handles watch-driven background refreshes for `LocalFilePreview`: while the
@@ -289,10 +329,15 @@ export function usePreviewReloads(
         return
       }
 
-      if (webviewRef.current?.reloadIgnoringCache) {
-        webviewRef.current.reloadIgnoringCache()
-      } else {
-        navigationRef.current?.reload?.()
+      try {
+        if (webviewRef.current?.reloadIgnoringCache) {
+          webviewRef.current.reloadIgnoringCache()
+        } else {
+          navigationRef.current?.reload?.()
+        }
+      } catch {
+        // Electron throws until the guest attaches. Its first load is still
+        // ahead, so there is nothing stale to reload.
       }
     },
     [isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, reloadRemoteHtml, setLoadError, targetUrl, webviewRef]

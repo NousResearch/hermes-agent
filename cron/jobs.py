@@ -40,7 +40,7 @@ from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
     _normalize_base_url, _normalize_context_from, _normalize_failure_deliver, _normalize_job_optional_text,
 )
-from cron import jobs_time
+from cron import jobs_time, manual_schedule
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
@@ -786,10 +786,12 @@ def _interval_schedule(minutes: int) -> dict[str, Any]:
 
 
 def parse_schedule(schedule: str, *, timezone: Any = None) -> dict[str, Any]:
-    """Parse a schedule string into ``{"kind": "once"|"interval"|"cron", ...}`` with ``run_at`` /
-    ``minutes`` / ``expr``. "30m" and "every 30m" are recurring intervals; "every monday 9am" and
-    "0 9 * * *" are cron; an ISO timestamp is once — offset-less, it is the wall clock of the job's
+    """Parse a schedule string into ``{"kind": "once"|"interval"|"cron"|"manual", ...}``. "30m" and
+    "every 30m" are recurring intervals; "every monday 9am" and "0 9 * * *" are cron; "manual" has no
+    clock (``cron/manual_schedule.py``); an ISO timestamp is once — offset-less, it is the wall clock of the job's
     pinned *timezone* (record or zone name, as for ``compute_next_run``), else the profile's."""
+    if (manual := manual_schedule.parse(schedule)) is not None:
+        return manual
     schedule = schedule.strip()
     original = schedule
     schedule_lower = schedule.lower()
@@ -858,8 +860,7 @@ def parse_schedule(schedule: str, *, timezone: Any = None) -> dict[str, Any]:
         f"  - One-shot delay: 'in 30m', 'in 2h' (fires once)\n"
         f"  - Weekly/daily: 'every monday 9am', 'weekdays at 9am' (recurring)\n"
         f"  - Cron: '0 9 * * *' (cron expression)\n"
-        f"  - Timestamp: '2026-02-03T14:00:00' (one-shot at time)"
-    )
+        f"  - Timestamp: '2026-02-03T14:00:00' (one-shot at time)\n  - No clock: 'manual' (only when run)")
 
 
 def _ensure_aware(dt: datetime, target_tz: Optional[Any] = None) -> datetime:
@@ -2463,7 +2464,7 @@ def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = Fal
 
     job["next_run_at"] = compute_next_run(
         job["schedule"], now, timezone=job.get("timezone"))
-    if job["next_run_at"] is not None:
+    if job["next_run_at"] is not None or manual_schedule.is_manual(job):  # manual: waits for the next ask
         if job.get("state") != "paused":
             job["state"] = "scheduled"
     elif kind in {"cron", "interval"}:
@@ -2785,11 +2786,10 @@ def claim_job_for_fire(
         job.pop("pending_slot", None)
         if slot := extra_fire.pending_slot(job, now, manual_fire):
             extra_fire.stamp_claim(job, slot)  # off-schedule: the pending occurrence stays
-        elif job.get("schedule", {}).get("kind") in {"cron", "interval"}:
-            nxt = compute_next_run(
-                job["schedule"], now.isoformat(), timezone=job.get("timezone"))
-            if nxt:
-                job["next_run_at"] = nxt
+        elif job.get("schedule", {}).get("kind") in {"cron", "interval", manual_schedule.KIND}:
+            job["next_run_at"] = compute_next_run(  # manual: the claim owns its run-now stamp
+                job["schedule"], now.isoformat(), timezone=job.get("timezone")) or (
+                None if manual_schedule.is_manual(job) else job.get("next_run_at"))
         save_jobs(jobs)
         return dict(copy.deepcopy(job), _scheduled_instant=instant) if return_job else True
 

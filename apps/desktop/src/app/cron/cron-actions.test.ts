@@ -257,4 +257,41 @@ describe('a confirmed pause whose re-read fails', () => {
 
     expect($cronJobs.get()).toEqual([moved])
   })
+
+  it('does not hide a newer resume whose list reads the same as the row acted on', async () => {
+    // Pause in flight; meanwhile the routine is resumed elsewhere and a refresh lands that
+    // reads exactly like the row the user paused. The pause's own re-read then fails.
+    const acted = brief('work')
+    showList(null, 'all', [acted])
+    const pause = deferred<typeof paused>()
+
+    const result = mutateAndRefreshCronJobs('all', () => pause.promise, undefined, pauseResumeAcknowledgement(acted))
+
+    showList(null, 'all', [{ ...acted }])
+    pause.resolve(paused)
+    await result
+
+    expect($cronJobs.get()).toEqual([acted])
+    expect($cronJobsAwaitingRefresh.get().size).toBe(0)
+  })
+
+  it('keeps the confirmed pause when a newer read supersedes its re-read and both fail', async () => {
+    const acted = brief('work')
+    showList(null, 'all', [acted])
+    const ownRead = deferred<CronJob[]>()
+    const newerRead = deferred<CronJob[]>()
+    getCronJobs.mockReturnValueOnce(ownRead.promise).mockReturnValueOnce(newerRead.promise)
+
+    const result = mutateAndRefreshCronJobs('all', async () => paused, undefined, pauseResumeAcknowledgement(acted))
+    await vi.waitFor(() => expect(getCronJobs).toHaveBeenCalledTimes(1))
+
+    const poll = refreshCronJobs('all')
+    ownRead.reject(new Error('offline'))
+    await result
+    newerRead.reject(new Error('offline'))
+    await poll
+
+    expect($cronJobs.get()).toEqual([{ ...acted, enabled: false, next_run_at: null, state: 'paused' }])
+    expect([...$cronJobsAwaitingRefresh.get()]).toEqual(['work\u0000brief'])
+  })
 })

@@ -8,6 +8,7 @@ import {
   commitCronJobsRequest,
   type CronJobsRequest,
   failCronJobsRequest,
+  getCronJobsListRevision,
   isCronJobsScopeCurrent
 } from '@/store/cron'
 import { activeGateway } from '@/store/gateway'
@@ -88,6 +89,8 @@ export async function mutateAndRefreshCronJobs<T>(
   acknowledgement?: CronAcknowledgement<T>
 ): Promise<CronMutationRefreshResult<T>> {
   const scopeToken = beginCronJobsAction(cronRequestScope(profile))
+  // Newer list data landing after this point outranks this action's answer (a resume made elsewhere).
+  const revision = getCronJobsListRevision()
   // Multi-step writes must check the same generation before dispatch, not just after completion.
   const isCurrent = () => isCronJobsScopeCurrent(scopeToken) && ownsAction()
   let value: T
@@ -112,17 +115,19 @@ export async function mutateAndRefreshCronJobs<T>(
     return { jobs: null, refreshError: null, stale: true, value: null }
   }
 
+  // The change happened even when the list could not be re-read: show what the backend confirmed
+  // on that row (only if this list and row are still the ones acted on and nothing newer landed).
+  // A newer read that superseded ours counts the same way: if it fails too, nothing else would
+  // ever show the confirmed change; if it lands, it advances the revision (or replaces the row).
+  if (acknowledgement && (refreshed.stale || refreshed.refreshError)) {
+    applyAcknowledgedCronJob(scopeToken, acknowledgement.job, acknowledgement.fields(value), revision)
+  }
+
   // A newer request in the same scope may supersede this refresh after the
   // mutation itself has already succeeded. Preserve the mutation result so
   // callers can settle dialogs/toasts without publishing the older snapshot.
   if (refreshed.stale) {
     return { jobs: null, refreshError: null, stale: false, value }
-  }
-
-  // The change happened even though the list could not be re-read: show what the backend
-  // confirmed on that row (only if this list and row are still the ones acted on).
-  if (refreshed.refreshError && acknowledgement) {
-    applyAcknowledgedCronJob(scopeToken, acknowledgement.job, acknowledgement.fields(value))
   }
 
   return { ...refreshed, value }

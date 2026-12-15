@@ -1012,7 +1012,7 @@ mcp_servers:
 | Key | Matches |
 |-----|---------|
 | `tool` | Glob on the name of the server's tool whose call raised the request (case-sensitive) |
-| `arguments` | Mapping of argument name to a glob string or a single value, matched against that argument's value in the same call: a glob string matches a string argument, and any other value (`false`, `3`) must equal the argument as the same type, so `false` never matches the string `"false"` |
+| `arguments` | Mapping of argument name to a glob string or a single value, matched against that argument's value in the same call. On an `accept` rule a glob string matches a string argument and any other value (`false`, `3`) must equal the argument as the same type, so `false` never matches the string `"false"`. On `decline`, `cancel` and `ask` rules matching is looser, so a restrictive rule cannot be slipped past by an argument's type: the pattern is checked against the argument and every value nested in it (list elements, mapping keys and values, at any depth): a glob also matches the JSON text of a non-string, numbers compare by value (`3` matches `3.0` and `"3"`), and `false`/`true`/`null` also match their text spelling. A pattern is a string, `true`/`false`, a number or `null`; anything else (a list, a date) makes the rule list invalid |
 | `message` | Glob on the request's message, case-insensitive |
 | `session` | `interactive`, `unattended` (cron, `-q`, webhook and API sessions, and chat turns Hermes started itself, such as a Kanban wake) or `any` (default) |
 | `action` | `accept`, `decline`, `cancel`, or `ask` to stop at this rule and ask (a narrow exception above a broad rule) |

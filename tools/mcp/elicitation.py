@@ -720,12 +720,59 @@ def _as_typed_answer(value: Any) -> Any:
     return str(value)
 
 
-def _argument_matches(value: Any, pattern: Any) -> bool:
-    """A string pattern is a glob over a string argument; any other pattern (``false``, ``3``) must equal
-    the argument as the same JSON type, so ``dry_run: false`` never matches the string ``"false"``."""
+def _json_text(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def _plain_pattern(pattern: Any) -> bool:
+    if isinstance(pattern, float):
+        return math.isfinite(pattern)
+    return pattern is None or isinstance(pattern, (str, bool, int))
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _argument_matches(value: Any, pattern: Any, strict: bool) -> bool:
+    """Strict (an ``accept`` rule, which widens what runs unasked): a string pattern is a glob over a
+    string argument, any other pattern must equal the argument as the same JSON type, so
+    ``dry_run: false`` never matches the string ``"false"``. Loose (``decline``/``cancel``/``ask``,
+    which narrow it): a glob also matches any list element or the JSON text of a non-string, and
+    numbers compare by value, so an argument's type cannot slip past a restrictive rule."""
+    if strict:
+        if isinstance(pattern, str):
+            return isinstance(value, str) and fnmatch.fnmatchcase(value, pattern)
+        return type(value) is type(pattern) and value == pattern
+    candidates = list(_nested_values(value))
     if isinstance(pattern, str):
-        return isinstance(value, str) and fnmatch.fnmatchcase(value, pattern)
-    return type(value) is type(pattern) and value == pattern
+        return any(fnmatch.fnmatchcase(_json_text(c), pattern) for c in candidates)
+    pattern_text = _json_text(pattern).lower()
+    return any((_is_number(pattern) and _is_number(c) and c == pattern)
+               or (type(c) is type(pattern) and c == pattern)
+               or (isinstance(c, str) and c.strip().lower() == pattern_text)
+               or (_is_number(pattern) and isinstance(c, str) and _as_number(c) == pattern)
+               for c in candidates)
+
+
+def _nested_values(value: Any):
+    """The value itself, then every list element and mapping key and value under it, at any depth."""
+    yield value
+    if isinstance(value, list):
+        for item in value:
+            yield from _nested_values(item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _nested_values(item)
+
+
+def _as_number(text: str) -> Optional[float]:
+    try:
+        number = float(text.strip())
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 @dataclass(frozen=True)
@@ -747,7 +794,9 @@ class ElicitationRule:
         tool_name, args = call
         if self.tool is not None and not fnmatch.fnmatchcase(tool_name, self.tool):
             return False
-        return all(name in args and _argument_matches(args[name], pattern) for name, pattern in self.arguments)
+        strict = self.action == "accept"
+        return all(name in args and _argument_matches(args[name], pattern, strict)
+                   for name, pattern in self.arguments)
 
     def accepted_content(self, schema: dict) -> Optional[dict]:
         """The configured answer when it fits *schema* (known fields, required ones present, enum values
@@ -797,8 +846,9 @@ def _parse_rule(index: int, raw: Any) -> ElicitationRule:
             "arguments" in raw and not (isinstance(arguments, dict) and arguments)):
         raise ValueError(f"rule {index}: tool and message are non-empty glob strings, arguments a non-empty "
                          "name -> glob mapping")
-    if any(isinstance(pattern, (dict, list)) for pattern in (arguments.values() if isinstance(arguments, dict) else ())):
-        raise ValueError(f"rule {index}: an argument pattern is a glob string or a single value, not a list or mapping")
+    if any(not _plain_pattern(pattern) for pattern in (arguments.values() if isinstance(arguments, dict) else ())):
+        raise ValueError(f"rule {index}: an argument pattern is a glob string or a single value (true, 3, "
+                         "null), not a list, mapping, date or other type")
     if "content" in raw and (action != "accept" or not (isinstance(content, dict) and content)):
         raise ValueError(f"rule {index}: content is a non-empty field -> value mapping and needs action: accept")
     return ElicitationRule(

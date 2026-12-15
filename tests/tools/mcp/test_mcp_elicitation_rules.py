@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -214,12 +215,50 @@ def test_rule_answers_a_real_gated_call_by_its_tool_and_arguments(hermes_home, i
                                                           "content": {"approval_choice": "ALLOW_ONCE"}}
 
 
-def test_a_non_string_argument_pattern_matches_only_the_same_json_type() -> None:
-    handler = _handler([{"tool": "share_file", "arguments": {"notify": False}, "action": "decline"}])
-    assert _run(handler, call=("share_file", {"notify": False}))[0].action == "decline"
+@pytest.mark.parametrize("value", [["a@evil.example"], "b@evil.example", ["ok@example.com", "c@evil.example"]])
+def test_a_restrictive_rule_catches_its_glob_inside_lists(value) -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"to": "*@evil.example"}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    res, asked = _run(handler, call=("share_file", {"to": value}))
+    assert (res.action, asked) == ("decline", [])
+    # near-miss: no evil address, so the broad accept below answers
+    assert _run(handler, call=("share_file", {"to": ["ok@example.com"]}))[0].action == "accept"
+
+
+@pytest.mark.parametrize(("pattern", "value"), [
+    ("*@evil.example", {"grantee": {"email": "x@evil.example"}}),
+    (False, "false"),
+    (False, " FALSE "),
+    (3, "3"),
+    (3, [{"days": "3.0"}]),
+], ids=["nested-mapping", "text-false", "text-false-spaced", "text-number", "nested-text-number"])
+def test_a_restrictive_rule_sees_nested_and_textual_values(pattern, value) -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"to": pattern}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    res, asked = _run(handler, call=("share_file", {"to": value}))
+    assert (res.action, asked) == ("decline", [])
+
+
+def test_a_restrictive_rule_compares_numbers_by_value() -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"days": 3}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    assert _run(handler, call=("share_file", {"days": 3.0}))[0].action == "decline"
+    assert _run(handler, call=("share_file", {"days": 4}))[0].action == "accept"
+
+
+def test_an_accept_rule_matches_a_non_string_pattern_only_as_the_same_json_type() -> None:
+    handler = _handler([{"tool": "share_file", "arguments": {"notify": False}, "action": "accept"}])
+    res, asked = _run(handler, call=("share_file", {"notify": False}))
+    assert (res.action, asked) == ("accept", [])
     for value in ("false", 0, None):
         res, asked = _run(handler, call=("share_file", {"notify": value}))
-        assert (res.action, len(asked)) == ("accept", 1), value
+        assert len(asked) == 1, value  # not answered by the rule: the person is asked
 
 
 @pytest.mark.parametrize("rules", [
@@ -233,6 +272,8 @@ def test_a_non_string_argument_pattern_matches_only_the_same_json_type() -> None
     [{"action": "accept", "arguments": {}}],
     [{"action": "accept", "arguments": {"role": ["reader", "writer"]}}],
     [{"action": "decline", 1: "x", "sesion": "unattended"}],
+    [{"action": "decline", "arguments": {"when": date(2026, 12, 15)}}],
+    [{"action": "decline", "arguments": {"days": float("inf")}}],
 ])
 def test_an_invalid_rule_list_is_dropped_whole_so_every_request_is_asked(rules) -> None:
     handler = _handler(rules)

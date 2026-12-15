@@ -26,7 +26,9 @@ import base64
 import io
 import logging
 import mimetypes
-from typing import Any, Optional
+import tempfile
+from dataclasses import dataclass
+from typing import IO, Any, Optional
 
 import httpx
 
@@ -51,9 +53,9 @@ _UPLOAD_PATH = "/api/uploads/fal"
 _FREE_TIER_CODE = "FREE_CREDITS_TOOL_NOT_COVERED"
 # Local video/audio reads use the resolver's host ceiling (the gateway allows 500 MiB video, 100 MiB audio).
 _MAX_LOCAL_MEDIA_BYTES = 250 * 1024 * 1024
-# The gateway's default per-file caps (hermes-portal FAL_CDN_UPLOAD_MAX_*_BYTES), checked before any upload so
-# a list never half-uploads; an image over its cap is downscaled instead (it used to be inlined and shrunk).
-_MANAGED_UPLOAD_CAPS = {"image": 50 * 1024 * 1024, "video": _MAX_LOCAL_MEDIA_BYTES, "audio": 100 * 1024 * 1024}
+# The gateway's default per-file image cap (hermes-portal FAL_CDN_UPLOAD_MAX_IMAGE_BYTES). An image above it is
+# downscaled before upload (it used to be inlined and shrunk); nothing is refused on this number.
+_MANAGED_IMAGE_DOWNSCALE_BYTES = 50 * 1024 * 1024
 
 _ROUTE_TIMEOUT_SECONDS = 30.0
 # A PUT carries up to hundreds of MB on an ordinary uplink, so only its write phase is long.
@@ -193,10 +195,90 @@ def _read_source(source: str, kind: str, task_id: Optional[str]) -> ResolvedImag
             raise ValueError("Could not read source video: its content is not a recognized video "
                              "(mp4, mov, webm, mkv or avi expected)")
         resolved = ResolvedImage(data=resolved.data, mime=sniffed, origin=resolved.origin)
-    cap = _MANAGED_UPLOAD_CAPS[kind]
-    if kind != "image" and len(resolved.data) > cap:
-        raise ValueError(f"Could not read source {kind}: {len(resolved.data)} bytes is over the {cap}-byte upload limit")
     return resolved
+
+
+@dataclass
+class StagedMedia:
+    """One validated local/``data:`` input, held in an anonymous temporary file (never in memory)."""
+
+    index: int
+    kind: str
+    mime: str
+    size: int
+    file: IO[bytes]
+
+    def read(self) -> bytes:
+        self.file.seek(0)
+        return self.file.read()
+
+
+class StagedMediaBatch:
+    """Inputs (any mix of kinds) that ALL passed validation. Each local/``data:`` input sits in its
+    own anonymous temporary file (``tempfile.TemporaryFile``: mode 0600, unlinked or ``O_TMPFILE``,
+    gone on close), so a batch costs one input of memory at a time however long it is. Use as a
+    context manager; :meth:`close` releases every file."""
+
+    def __init__(self, sources: list[str], kinds: list[str]):
+        self.sources, self.kinds = sources, kinds
+        self.staged: dict[int, StagedMedia] = {}
+
+    def __enter__(self) -> StagedMediaBatch:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        for item in self.staged.values():
+            item.file.close()
+
+
+def _stage_one(resolved: ResolvedImage, index: int, kind: str) -> StagedMedia:
+    handle = tempfile.TemporaryFile(prefix="hermes-media-")
+    try:
+        handle.write(resolved.data)
+    except BaseException:
+        handle.close()
+        raise
+    return StagedMedia(index, kind, resolved.mime, len(resolved.data), handle)
+
+
+def stage_media_batch(items: list[tuple[str, str]], *, task_id: Optional[str] = None) -> StagedMediaBatch:
+    """Read and validate EVERY ``(value, kind)`` item before anything is sent anywhere, through the
+    guarded resolver (credential guard, sandbox confinement, content sniff for that item's kind),
+    staging each local/``data:`` one to anonymous temporary disk as soon as it is read. Remote
+    ``http(s)`` URLs are kept as-is. Raises ``ValueError`` on the first bad item, nothing left staged.
+
+    One call per job covers all of its media (a face image and a speech track, a reference list of
+    mixed kinds), so a bad input of one kind never lets another kind's file go public first."""
+    kinds = [kind for _value, kind in items]
+    for kind in kinds:
+        _check_kind(kind)
+    sources = [(v or "").strip() if isinstance(v, str) else "" for v, _kind in items]
+    for source, kind in zip(sources, kinds):
+        if not source:
+            raise ValueError(f"source {kind} is empty")
+    batch = StagedMediaBatch(sources, kinds)
+    try:
+        for index, (source, kind) in enumerate(zip(sources, kinds)):
+            if _is_remote_url(source):
+                continue
+            resolved = _read_source(source, kind, task_id)
+            try:
+                batch.staged[index] = _stage_one(resolved, index, kind)
+            except OSError as exc:
+                raise ValueError(f"Could not stage source {kind} on temporary disk ({type(exc).__name__})") from exc
+            del resolved  # only the input being read is ever in memory
+    except BaseException:
+        batch.close()
+        raise
+    return batch
+
+
+def stage_media_inputs(values: list[str], *, kind: str, task_id: Optional[str] = None) -> StagedMediaBatch:
+    """:func:`stage_media_batch` for a list of one kind."""
+    return stage_media_batch([(v, kind) for v in values], task_id=task_id)
 
 
 def _managed_token() -> str:
@@ -206,34 +288,31 @@ def _managed_token() -> str:
     return token
 
 
-def _fit_managed_image(resolved: ResolvedImage) -> ResolvedImage:
-    """An image over the gateway's per-file cap is re-encoded smaller instead of being refused with
-    a 413 (before uploads such images were inlined and downscaled; keep them working)."""
-    cap = _MANAGED_UPLOAD_CAPS["image"]
-    if len(resolved.data) <= cap:
-        return resolved
-    header, _, payload = _shrink_data_url(_data_url(resolved), cap * 4 // 3 - 64).partition(",")
-    data = base64.b64decode(payload)
-    if len(data) > cap:
-        raise ValueError(f"Could not read source image: it is over the {cap}-byte upload limit even after downscaling")
-    return ResolvedImage(data=data, mime=header[len("data:"):].split(";", 1)[0], origin=resolved.origin)
+def _fit_managed_image(data: bytes, mime: str) -> tuple[bytes, str]:
+    """An image over the gateway's default per-file cap is re-encoded smaller rather than drawing a
+    413 (before uploads such images were inlined and downscaled; keep them working). Not a refusal:
+    whatever the re-encode yields is sent, and the gateway has the last word."""
+    if len(data) <= _MANAGED_IMAGE_DOWNSCALE_BYTES:
+        return data, mime
+    header, _, payload = _shrink_image(data, mime, _MANAGED_IMAGE_DOWNSCALE_BYTES * 4 // 3 - 64).partition(",")
+    return base64.b64decode(payload), header[len("data:"):].split(";", 1)[0]
 
 
-def _upload_managed(resolved: ResolvedImage, kind: str, token: str) -> str:
+def _upload_managed(data: bytes, mime: str, kind: str, token: str) -> str:
     try:
-        file_url = upload_to_managed_fal_cdn(resolved.data, resolved.mime, _file_name(resolved.mime, kind), token=token)
+        file_url = upload_to_managed_fal_cdn(data, mime, _file_name(mime, kind), token=token)
     except UploadRefused as exc:
         raise UploadRefused(f"Could not upload source {kind} through the Nous tool gateway: {exc}", exc.code) from exc
     except ValueError as exc:
         raise ValueError(f"Could not upload source {kind} through the Nous tool gateway: {exc}") from exc
-    logger.debug("Uploaded a %s (%d bytes, %s) to fal CDN through the Nous tool gateway", kind, len(resolved.data), resolved.mime)
+    logger.debug("Uploaded a %s (%d bytes, %s) to fal CDN through the Nous tool gateway", kind, len(data), mime)
     return file_url
 
 
-def _upload_direct(resolved: ResolvedImage, kind: str) -> str:
+def _upload_direct(data: bytes, mime: str, kind: str) -> str:
     """Direct FAL: a video/audio file goes to fal storage with the user's own FAL_KEY."""
     try:
-        url = direct_fal_client(import_fal_client()).upload(resolved.data, resolved.mime, file_name=_file_name(resolved.mime, kind))
+        url = direct_fal_client(import_fal_client()).upload(data, mime, file_name=_file_name(mime, kind))
     except Exception as exc:  # fal_client raises its own HTTP/transport errors; never echo the request
         raise ValueError(f"Could not upload source {kind} to fal storage ({type(exc).__name__})") from exc
     if not (isinstance(url, str) and url.startswith("https://")):
@@ -270,39 +349,71 @@ def _fit_inline_budget(urls: list, budget: int, *, min_side: int = 256) -> list:
 def _inline_fal_sources(sources: list, task_id: Optional[str] = None) -> list:
     """FAL only fetches URLs: inline local paths and ``data:`` URLs as validated images, fitted to
     the managed gateway's body budget. Raises ``ValueError`` when the list cannot fit at all."""
-    resolved = {i: _read_source(s, "image", task_id) for i, s in enumerate(sources) if not _is_remote_url(s)}
-    return _inline_resolved(sources, resolved)
+    with stage_media_inputs(sources, kind="image", task_id=task_id) as batch:
+        return _inline_staged(batch)
 
 
-def _inline_resolved(sources: list, resolved: dict) -> list:
-    """Enforce the AGGREGATE budget: the 256px floor alone let 16 small alpha images total ~5.6M."""
-    fitted = _fit_inline_budget([_data_url(resolved[i]) if i in resolved else s for i, s in enumerate(sources)],
-                                _FAL_INLINE_BUDGET)
-    if _inline_chars(fitted) > _FAL_INLINE_BUDGET:
-        fitted = _fit_inline_budget(fitted, _FAL_INLINE_BUDGET, min_side=_FAL_MIN_INLINE_SIDE)
-    if (total := _inline_chars(fitted)) > _FAL_INLINE_BUDGET:
+def _inline_staged(batch: StagedMediaBatch, out: Optional[list] = None) -> list:
+    """Inline the batch's staged IMAGES (into ``out``, default the sources) within the AGGREGATE
+    budget, one input in memory at a time.
+
+    Sizes are known from staging, so images that already fit go out untouched. Otherwise each image
+    over an equal share is shrunk as it is read (256 px floor, as before), then, if they are still
+    over, the shrunk results are squeezed further toward 32 px. An image that cannot come under the
+    whole budget on its own (an unreadable raster) fails at once instead of being held."""
+    out = list(batch.sources) if out is None else out
+    staged = {i: item for i, item in batch.staged.items() if item.kind == "image"}
+    if not staged:
+        return out
+    sizes = {i: _data_url_chars(item) for i, item in staged.items()}
+    share = _FAL_INLINE_BUDGET if sum(sizes.values()) <= _FAL_INLINE_BUDGET else _FAL_INLINE_BUDGET // len(staged)
+    for i, item in staged.items():
+        data = item.read()
+        out[i] = _shrink_image(data, item.mime, share) if sizes[i] > share else _bytes_data_url(data, item.mime)
+        del data
+        if len(out[i]) > _FAL_INLINE_BUDGET:
+            raise ValueError(f"A source image is too large to send inline ({len(out[i])} characters, limit "
+                             f"{_FAL_INLINE_BUDGET}); pass a public https URL instead.")
+    if _inline_chars(out) > _FAL_INLINE_BUDGET:
+        out = _fit_inline_budget(out, _FAL_INLINE_BUDGET, min_side=_FAL_MIN_INLINE_SIDE)
+    if (total := _inline_chars(out)) > _FAL_INLINE_BUDGET:
         raise ValueError(f"The source images are too large to send inline together ({total} characters, limit "
                          f"{_FAL_INLINE_BUDGET}); pass fewer images or public https URLs.")
-    return fitted
+    return out
+
+
+def _data_url_chars(item: StagedMedia) -> int:
+    return len(f"data:{item.mime or 'application/octet-stream'};base64,") + 4 * -(-item.size // 3)
 
 
 def _inline_chars(urls: list) -> int:
     return sum(len(u) for u in urls if u.startswith("data:"))
 
 
-def _data_url(resolved: ResolvedImage) -> str:
-    return f"data:{resolved.mime or 'application/octet-stream'};base64,{base64.b64encode(resolved.data).decode('ascii')}"
+def _bytes_data_url(data: bytes, mime: str) -> str:
+    return f"data:{mime or 'application/octet-stream'};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def _shrink_data_url(url: str, budget: int, *, min_side: int = 256) -> str:
     """Re-encode a ``data:`` image (JPEG unless it has alpha), shrinking the long edge until it fits
     or reaches ``min_side``."""
+    header, _, payload = url.partition(",")
+    try:
+        data = base64.b64decode(payload)
+    except ValueError:
+        return url
+    return _shrink_image(data, header[len("data:"):].split(";", 1)[0], budget, min_side=min_side, original=url)
+
+
+def _shrink_image(data: bytes, mime: str, budget: int, *, min_side: int = 256, original: Optional[str] = None) -> str:
+    """:func:`_shrink_data_url` from raw bytes: returns a ``data:`` URL of at most ``budget`` characters
+    (or the ``min_side`` rendition); an unreadable raster comes back unchanged."""
     from PIL import Image, ImageOps  # health: allow PLC0415 -- Pillow only loads when a source must be downscaled, not at tool registration
     try:
-        img = Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2])))
+        img = Image.open(io.BytesIO(data))
         img.load()
     except (OSError, ValueError, Image.DecompressionBombError):
-        return url  # not a raster Pillow reads (e.g. SVG): send as-is and let FAL report it
+        return original or _bytes_data_url(data, mime)  # not a raster Pillow reads (e.g. SVG): send as-is
     img = ImageOps.exif_transpose(img)  # re-encoding drops EXIF, so bake the orientation into the pixels
     has_alpha = "A" in img.getbands() or "transparency" in img.info  # palette PNGs carry alpha in info
     fmt, mime = ("PNG", "image/png") if has_alpha else ("JPEG", "image/jpeg")
@@ -339,26 +450,44 @@ def prepare_media_input(value: str, *, kind: str, managed: bool, task_id: Option
 def prepare_media_inputs(values: list[str], *, kind: str, managed: bool, task_id: Optional[str] = None) -> list[str]:
     """:func:`prepare_media_input` over a list, keeping order. Inlined images share one body budget.
 
-    Every local/``data:`` input is read and validated before anything is uploaded, so an invalid
-    list never leaves some of its files public on fal's CDN.
+    Every local/``data:`` input is read and validated (and staged to anonymous temporary disk) before
+    anything is uploaded, so an invalid list never leaves some of its files public on fal's CDN, and
+    memory holds one input at a time.
     """
-    _check_kind(kind)
-    sources = [(v or "").strip() if isinstance(v, str) else "" for v in values]
-    if not all(sources):
-        raise ValueError(f"source {kind} is empty")
-    resolved = {i: _read_source(s, kind, task_id) for i, s in enumerate(sources) if not _is_remote_url(s)}
-    if not resolved:
-        return sources
+    return prepare_media_batch([(v, kind) for v in values], managed=managed, task_id=task_id)
+
+
+def prepare_media_batch(items: list[tuple[str, str]], *, managed: bool, task_id: Optional[str] = None) -> list[str]:
+    """Every media input of one job, any mix of kinds (``[(face, "image"), (speech, "audio")]``), as
+    FAL-fetchable URLs in input order. All items are validated and staged before the first upload."""
+    with stage_media_batch(items, task_id=task_id) as batch:
+        return deliver_staged_media(batch, managed=managed)
+
+
+def deliver_staged_media(batch: StagedMediaBatch, *, managed: bool) -> list[str]:
+    """Send a validated batch from :func:`stage_media_batch` to FAL (upload or inline per route), one
+    input in memory at a time; returns the fetchable URLs in input order. On direct FAL the images are
+    inlined first, so an inline-budget failure happens before any video/audio is uploaded."""
+    out = list(batch.sources)
+    if not batch.staged:
+        return out
     if not managed:
-        if kind == "image":
-            return _inline_resolved(sources, resolved)
-        return [_upload_direct(resolved[i], kind) if i in resolved else s for i, s in enumerate(sources)]
-    uploads = {i: _fit_managed_image(r) for i, r in resolved.items()} if kind == "image" else resolved
+        out = _inline_staged(batch, out)
+        for i, item in batch.staged.items():
+            if item.kind != "image":
+                out[i] = _upload_direct(item.read(), item.mime, item.kind)
+        return out
     token = _managed_token()
     try:
-        return [_upload_managed(uploads[i], kind, token) if i in uploads else s for i, s in enumerate(sources)]
+        for i, item in batch.staged.items():
+            data, mime = item.read(), item.mime
+            if item.kind == "image":
+                data, mime = _fit_managed_image(data, mime)
+            out[i] = _upload_managed(data, mime, item.kind, token)
+            del data
     except UploadRefused as exc:
-        if kind != "image" or exc.code != _FREE_TIER_CODE:
+        if exc.code != _FREE_TIER_CODE or any(item.kind != "image" for item in batch.staged.values()):
             raise
-        logger.info("Managed media uploads are paid-only; inlining %d source image(s) instead", len(resolved))
-        return _inline_resolved(sources, resolved)
+        logger.info("Managed media uploads are paid-only; inlining %d source image(s) instead", len(batch.staged))
+        return _inline_staged(batch)
+    return out

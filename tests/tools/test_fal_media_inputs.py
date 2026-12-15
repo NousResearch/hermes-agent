@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
-
+import os
 from types import SimpleNamespace
 
 import httpx
@@ -194,8 +194,6 @@ def test_wrong_kind_is_refused_before_any_request(net, png, kind):
 
 
 def _noise_png(path, side, mode="RGBA"):
-    import os
-
     from PIL import Image
     Image.frombytes(mode, (side, side), os.urandom(side * side * len(mode))).save(path)
     return path
@@ -251,7 +249,7 @@ def test_inline_route_holds_the_aggregate_budget_past_the_256px_floor(net, tmp_p
 
 def test_image_over_the_managed_cap_is_downscaled_before_upload(net, monkeypatch, tmp_path):
     from tools import fal_media_inputs
-    monkeypatch.setitem(fal_media_inputs._MANAGED_UPLOAD_CAPS, "image", 60_000)
+    monkeypatch.setattr(fal_media_inputs, "_MANAGED_IMAGE_DOWNSCALE_BYTES", 60_000)
     big = _noise_png(tmp_path / "big.png", 512, mode="RGB")
     fake = net({
         ("POST", ROUTE): httpx.Response(200, json={"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "x"}),
@@ -260,6 +258,72 @@ def test_image_over_the_managed_cap_is_downscaled_before_upload(net, monkeypatch
     assert prepare_media_inputs([str(big)], kind="image", managed=True) == [FILE_URL]
     route, put = fake.requests
     assert json.loads(route.content)["content_type"] == "image/jpeg" and len(put.content) <= 60_000
+
+
+def test_mixed_kind_batch_validates_every_kind_before_any_upload(net, png, wav, tmp_path):
+    """A talking-avatar job's face and speech share one preflight: a bad audio means the face is
+    never published; a good pair uploads both with their own sniffed types, in order."""
+    from tools.fal_media_inputs import prepare_media_batch
+    (tmp_path / "speech.wav").write_bytes(b"definitely not audio" * 8)
+    fake = net({})
+    with pytest.raises(ValueError, match="Could not read source audio"):
+        prepare_media_batch([(str(png), "image"), (str(tmp_path / "speech.wav"), "audio")], managed=True)
+    assert fake.requests == []
+    fake = net({
+        ("POST", ROUTE): httpx.Response(200, json={"upload_url": UPLOAD_URL, "file_url": FILE_URL, "expires_at": "x"}),
+        ("PUT", UPLOAD_URL): httpx.Response(200),
+    })
+    out = prepare_media_batch([(str(png), "image"), ("https://example.com/v.mp4", "video"), (str(wav), "audio")], managed=True)
+    assert out == [FILE_URL, "https://example.com/v.mp4", FILE_URL]
+    assert [json.loads(r.content)["content_type"] for r in fake.requests if r.method == "POST"] == ["image/png", "audio/wav"]
+
+
+def _peak_bytes_for(paths, monkeypatch):
+    """tracemalloc peak while a direct-route video batch is staged and uploaded (sizes recorded only)."""
+    import tracemalloc
+    sizes = []
+
+    class _Client:
+        def upload(self, data, content_type, file_name=None):
+            sizes.append(len(data))
+            return "https://v3b.fal.media/files/direct/video.mp4"
+
+    monkeypatch.setattr("tools.fal_media_inputs.import_fal_client", lambda: object())
+    monkeypatch.setattr("tools.fal_media_inputs.direct_fal_client", lambda _module: _Client())
+    tracemalloc.start()
+    try:
+        prepare_media_inputs([str(p) for p in paths], kind="video", managed=False)
+        return tracemalloc.get_traced_memory()[1], sizes
+    finally:
+        tracemalloc.stop()
+
+
+def test_batch_memory_is_one_input_not_the_whole_list(net, monkeypatch, tmp_path):
+    """Staging keeps each validated input on anonymous temporary disk, so a long list costs about one
+    input of memory. Control: the same measurement over one input."""
+    size = 4 * 1024 * 1024
+    paths = []
+    for n in range(8):
+        path = tmp_path / f"clip{n}.mp4"
+        path.write_bytes(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + os.urandom(size))
+        paths.append(path)
+    one, _ = _peak_bytes_for(paths[:1], monkeypatch)
+    eight, sizes = _peak_bytes_for(paths, monkeypatch)
+    assert sizes == [p.stat().st_size for p in paths]
+    assert eight < one + size // 2, (one, eight)  # does not grow with the list
+    assert eight < 3 * size < 8 * size  # holding every input would need 8x
+
+
+@pytest.mark.skipif(os.name != "posix", reason="link count and mode are POSIX concepts")
+def test_staged_inputs_are_anonymous_private_and_released(png):
+    from tools.fal_media_inputs import stage_media_inputs
+    with stage_media_inputs([str(png), "https://example.com/a.png"], kind="image") as batch:
+        (item,) = batch.staged.values()
+        info = os.fstat(item.file.fileno())
+        assert info.st_nlink == 0 and info.st_mode & 0o077 == 0  # no name on disk, owner-only
+        assert item.read() == png.read_bytes() and item.mime == "image/png"
+        assert batch.sources[1] == "https://example.com/a.png" and 1 not in batch.staged
+    assert item.file.closed
 
 
 def test_direct_route_uploads_video_with_the_users_fal_key(net, monkeypatch, mp4):

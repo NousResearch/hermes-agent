@@ -41,9 +41,17 @@ edited (its numbers are report ids by then, and converting them again would
 point claims at other sources). A draft citing an id its fragment never
 assigned fails with the ids named. The id map is kept in the manifest, and a
 claim's resolving account is remapped together with its accounts. This also
-remaps `[n]` references in worker annotations, but leaves verbatim quotes and
-fenced code intact. Overlapping origin groups join transitively. A later merge
+remaps `[n]` references in worker annotations, but leaves verbatim quotes,
+fenced code, URL array keys and tool diagnostics intact. Older `unavailable`
+notes have no author marker; they are kept as literal errors. Use `read --note`
+to explicitly author a new annotation. Overlapping origin groups join transitively. A later merge
 can resolve an open claim but never replaces an existing report decision.
+
+Draft paths and their symlink aliases refer to the same file. If a rewrite
+was interrupted, retry it with the same worker and draft. The manifest records
+the before and after fingerprints until the rewrite commits; if the draft
+matches neither, the command refuses to guess. Recover a known worker-local
+copy under a fresh path instead of converting the edited file again.
 
 **Starting over.** `--report DIR reset` clears that report's ledger, worker
 fragments, id maps and rewrite records. `--report DIR --worker NAME reset`

@@ -9,6 +9,7 @@ one reader-safe document after verifying it privately.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -235,6 +236,10 @@ def rewrite_citations(text: str, local_map: dict[int, int]) -> tuple[str, list[i
     return rewritten, sorted(unknown)
 
 
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def rewrite_worker_draft(report: str | Path, worker: str, draft: Path, local_map: dict[int, int]) -> str:
     """Rewrite one worker draft in place, once per draft path.
 
@@ -243,18 +248,39 @@ def rewrite_worker_draft(report: str | Path, worker: str, draft: Path, local_map
     not) would remap them a second time onto other sources.
     """
     manifest = ensure_report(report)
-    key = str(draft.resolve())
-    done = manifest.get("rewritten", {}).get(key)
-    if done:
-        return f"{draft.name}: already rewritten to report ids ({done['worker']}, {done['at']}); left unchanged"
-    new_text, unknown = rewrite_citations(draft.read_text(encoding="utf-8"), local_map)
+    # Use one identity for the manifest, the read and the atomic replace. Replacing
+    # a symlink itself would give the very next call a different manifest key.
+    target = draft.resolve(strict=True)
+    key = str(target)
+    records = manifest.setdefault("rewritten", {})
+    record = records.get(key)
+    if record and "pending" not in record:
+        return f"{draft.name}: already rewritten to report ids ({record['worker']}, {record['at']}); left unchanged"
+    text = target.read_text(encoding="utf-8")
+    before = _digest(text)
+    if record:
+        pending = record["pending"]
+        if before == pending["after"]:
+            del record["pending"]
+            save_ledger(_manifest_path(report), manifest)
+            return f"{draft.name}: already rewritten to report ids; recovered interrupted save"
+        if before != pending["before"] or worker != record["worker"]:
+            raise SystemExit(f"error: {draft.name}: interrupted rewrite; check the draft's citation ids before retrying")
+    new_text, unknown = rewrite_citations(text, local_map)
     if unknown:
         raise SystemExit(
             f"error: {draft.name} cites ids that {worker}'s fragment never assigned: "
             + ", ".join(f"[{i}]" for i in unknown)
         )
-    write_atomic(draft, new_text)
-    manifest.setdefault("rewritten", {})[key] = {"worker": worker, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    # Journal intent before replacing the draft. Hashes distinguish the two
+    # crash windows only; after commit even edited drafts are never renumbered.
+    intent = {"before": before, "after": _digest(new_text)}
+    if record and record["pending"] != intent:
+        raise SystemExit(f"error: {draft.name}: id mapping changed during interrupted rewrite")
+    records[key] = {"worker": worker, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "pending": intent}
+    save_ledger(_manifest_path(report), manifest)
+    write_atomic(target, new_text)
+    del records[key]["pending"]
     save_ledger(_manifest_path(report), manifest)
     return f"{draft.name}: citations rewritten to report ids"
 

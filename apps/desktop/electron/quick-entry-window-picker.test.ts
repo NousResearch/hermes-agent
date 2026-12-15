@@ -58,6 +58,18 @@ describe('Quick Entry window picker', () => {
     expect(getSources).not.toHaveBeenCalled()
   })
 
+  it('refuses a recycled XID even within one process when the WM frame changed', async () => {
+    const { getSources, picker, windows } = setup()
+    Object.assign(windows[2], { x11ParentId: 500 })
+    const listed = await picker.list(7)
+    if (!listed.ok) {
+      throw Error('list failed')
+    }
+    Object.assign(windows[2], { x11ParentId: 501 })
+    expect(await picker.capture(7, listed.windows[1].id)).toMatchObject({ ok: false })
+    expect(getSources).not.toHaveBeenCalled()
+  })
+
   it.each(['before', 'during', 'owner lost'])('refuses a window replaced %s capture', async timing => {
     const { getSources, picker, save, windows } = setup()
     const listed = await picker.list(7)

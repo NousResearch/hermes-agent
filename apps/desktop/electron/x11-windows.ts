@@ -92,7 +92,10 @@ export function parseX11Window(id: number, propsStdout: string, geometryStdout: 
     },
     id,
     pid: pid > 0 && pid <= 0xffffffff ? pid : 0,
-    title
+    title,
+    // A process can reconnect to X and obtain the same XID, even with
+    // identical title and class. Also bind the independently allocated frame.
+    x11ParentId: Number(/^\s*Parent window id:\s+(0x[\da-f]+)/im.exec(geometryStdout)?.[1])
   }
 }
 
@@ -126,11 +129,12 @@ export async function readX11Windows(
       const hex = `0x${id.toString(16)}`
       const [props, geometry] = await Promise.all([
         exec('xprop', ['-id', hex, '_NET_WM_PID', 'WM_CLASS', '_NET_WM_NAME', 'WM_NAME']),
-        exec('xwininfo', ['-id', hex])
+        exec('xwininfo', ['-id', hex, '-stats', '-children'])
       ])
 
       // A window that closed between the list and this read is simply gone.
-      return props && geometry ? parseX11Window(id, props, geometry) : null
+      const window = props && geometry ? parseX11Window(id, props, geometry) : null
+      return window?.x11ParentId ? window : null
     })
   )
 

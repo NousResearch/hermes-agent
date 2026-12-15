@@ -21,7 +21,7 @@ const XPROP: Record<string, string> = {
 }
 
 const geometry = (x: number) =>
-  `  Absolute upper-left X:  ${x}\n  Absolute upper-left Y:  20\n  Width: 400\n  Height: 300\n`
+  `  Parent window id: 0x8302 (has no name)\n  Absolute upper-left X:  ${x}\n  Absolute upper-left Y:  20\n  Width: 400\n  Height: 300\n`
 
 function fakeExec(closed: Set<string> = new Set()) {
   return async (command: string, args: string[]) => {
@@ -62,6 +62,7 @@ describe('readX11Windows', () => {
       [0x1400049, 'Xedit', 'notes "q1"', 0],
       [0x1200008, 'Evince', 'Invoice 2041.pdf', 4100]
     ])
+    expect(windows?.[0].x11ParentId).toBe(0x8302)
     expect(windows?.[0].bounds).toEqual({ height: 300, width: 400, x: 0x1600004 % 1000, y: 20 })
   })
 

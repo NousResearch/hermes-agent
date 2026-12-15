@@ -114,6 +114,7 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
     return current &&
       hasOwner(current) &&
       current.pid === expected.pid &&
+      current.x11ParentId === expected.x11ParentId &&
       current.app === expected.app &&
       current.title === expected.title &&
       current.bounds.width > 0 &&

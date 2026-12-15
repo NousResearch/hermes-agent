@@ -692,6 +692,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     _SPLIT_THRESHOLD = 1900  # near the 2000-char split point
     supports_code_blocks = True  # Discord markdown renders fenced code blocks natively
     allow_from_covers_groups = True  # no group_allow_from: allow_from is the one user allowlist
+    # Flat cron briefs are continuable: a native reply is never auto-threaded and keys the flat
+    # channel session; a thread opened on the brief has chat_id == thread_id (the companion seed).
+    supports_inchannel_continuable = True
     splits_long_messages = True  # send() chunks via truncate_message(MAX_MESSAGE_LENGTH)
     # A reply needing more messages goes out as one .md file (#152012; the #86581 flood was 31 messages).
     # If that upload fails the reply is still sent in full, paced by discord.py's rate-limit buckets.

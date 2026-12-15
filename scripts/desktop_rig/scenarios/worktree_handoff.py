@@ -32,6 +32,7 @@ import threading
 import time
 from pathlib import Path
 
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 ID = ["-c", "user.email=demo@example.com", "-c", "user.name=Demo"]
@@ -40,7 +41,7 @@ VISIBLE = f"[...document.querySelectorAll('{EDITOR}')].find(e => e.getBoundingCl
 
 
 def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *ID, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *ID, *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60).stdout
 
 
 def status(cwd: Path) -> str:
@@ -103,7 +104,7 @@ class Recorder:
                 msg = json.loads(self.ws.recv(timeout=0.5))
             except TimeoutError:
                 continue
-            except Exception:
+            except (OSError, ConnectionClosed):  # the take ended and the socket closed
                 return
             if msg.get("method") != "Page.screencastFrame":
                 continue
@@ -127,7 +128,7 @@ class Recorder:
         listing.write_text("\n".join(lines) + "\n")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
                         "-vf", "fps=30,format=yuv420p", "-c:v", "libx264", "-crf", "18", "-movflags", "+faststart",
-                        str(self.out)], check=True)
+                        str(self.out)], check=True, timeout=300)
         return str(self.out)
 
 

@@ -135,15 +135,19 @@ def _invoke_tool(home, cfg: dict, args: dict, tool_name: str = "video_generate")
 # FAL: every family × {text-only, text+image}
 # ─────────────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("source", ["model", "fal", "env"])
+@pytest.mark.parametrize("source", ["model", "fal", "env", "model+env"])
 @pytest.mark.parametrize("selected,expected", [
     ("not-a-real-family", None),
+    ("bytedance/seedance-2.0/mni/text-to-video", None),
     ("bytedance/seedance-2.0/mini/text-to-video", "seedance-2.0-mini"),
+    ("bytedance/seedance-2.0/mini/text-to-video/", "seedance-2.0-mini"),
     ("  ", "pixverse-v6"),
 ])
 def test_fal_tool_preserves_configured_model_identity(matrix_env, monkeypatch, source, selected, expected):
-    """A tool call cannot replace the operator's unknown family with a paid default (#167402)."""
+    """A tool call cannot replace the operator's unknown family with a paid default (#167402), and the schema the model
+    sees describes the family dispatch actually submits to (`video_gen.model` outranks FAL_VIDEO_MODEL in both)."""
     from plugins.video_gen.fal import FAL_FAMILIES
+    from tools.video_generation_tool import _build_dynamic_video_schema
 
     home, fal_calls, _ = matrix_env
     monkeypatch.delenv("FAL_VIDEO_MODEL", raising=False)
@@ -154,8 +158,12 @@ def test_fal_tool_preserves_configured_model_identity(matrix_env, monkeypatch, s
         config["fal"] = {"model": selected}
     else:
         config["model"] = selected
+        if source == "model+env":  # a valid, different family in the env must not win over video_gen.model
+            monkeypatch.setenv("FAL_VIDEO_MODEL", "wan-3.0")
+            if not selected.strip():
+                expected = "wan-3.0"
     # A model-authored argument remains ignored, even when the configured id is invalid.
-    result = _invoke_tool(home, {"video_gen": config}, {"prompt": "a dog", "model": "wan-3.0"})
+    result = _invoke_tool(home, {"video_gen": config}, {"prompt": "a dog", "model": "wan-3.0" if source != "model+env" else "ltx-2.3"})
     if expected is None:
         assert result["success"] is False
         assert result["error_type"] == "invalid_model"
@@ -165,6 +173,8 @@ def test_fal_tool_preserves_configured_model_identity(matrix_env, monkeypatch, s
         assert result["success"] is True
         assert result["model"] == expected
         assert fal_calls[-1]["endpoint"] == FAL_FAMILIES[expected]["text_endpoint"]
+        durations = _build_dynamic_video_schema()["parameters"]["properties"]["duration"]
+        assert (durations["minimum"], durations["maximum"]) == FAL_FAMILIES[expected]["durations"]
 
 
 # We parametrize over the catalog so the test discovers new families

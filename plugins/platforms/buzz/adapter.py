@@ -497,8 +497,9 @@ def _event_reply_parent_id(event: dict) -> Optional[str]:
 
 # Hermes's own status notices, which the gateway sends as ``non_conversational`` (gateway/run.py). The Buzz CLI
 # can't carry that flag on the wire, so a receiver recognizes the texts, as Discord does for older gateways
-# (_DISCORD_NONCONVERSATIONAL_HISTORY_MESSAGE_PATTERNS). 💾 alone covers every locale of the review summary.
-# ``display.review.summary_callback`` label per bundled locale (locales/*.yaml); the patch test checks them.
+# (_DISCORD_NONCONVERSATIONAL_HISTORY_MESSAGE_PATTERNS).
+# The ``display.review.summary_callback`` label in each bundled locale (locales/*.yaml);
+# tests/gateway/test_buzz_agent_notices.py renders the template in every supported language against them.
 _REVIEW_SUMMARY_LABELS = (
     "Self-improvement review", "Selfverbetering-hersiening", "مراجعة التحسين الذاتي", "Selbstverbesserungs-Review",
     "Revisión de automejora", "Revue d'auto-amélioration", "Athbhreithniú féinfheabhsúcháin",

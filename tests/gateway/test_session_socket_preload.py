@@ -1,5 +1,6 @@
 """The /api/ws handler is imported off the loop before READY, and a failed or hung import never holds READY."""
 import asyncio
+import importlib.util
 import sys
 import threading
 from types import SimpleNamespace
@@ -12,17 +13,30 @@ from gateway import run_api
 @pytest.fixture
 def unloaded(monkeypatch):
     """``tui_gateway.ws`` absent from sys.modules; record which thread imports it."""
-    import importlib
-    monkeypatch.delitem(sys.modules, "tui_gateway.ws", raising=False)
+    import tui_gateway
     seen = {}
-    real = importlib.import_module
 
-    def spy(name, *args, **kwargs):
-        if name == "tui_gateway.ws":
+    async def handle(ws, **kwargs):
+        seen["served"] = (ws, asyncio.get_running_loop(), kwargs["auth_identity"])
+
+    # Catch both a direct import and import_module. Undo both attributes even if the
+    # module was originally absent, so the stub cannot leak to later attach tests.
+    class SocketLoader:
+        def find_spec(self, fullname, path, target=None):
+            if fullname == "tui_gateway.ws":
+                return importlib.util.spec_from_loader(fullname, self)
+
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
             seen["thread"] = threading.current_thread()
-            return SimpleNamespace(handle_ws=None)
-        return real(name, *args, **kwargs)
-    monkeypatch.setattr(importlib, "import_module", spy)
+            module.handle_ws = handle
+
+    monkeypatch.setitem(sys.modules, "tui_gateway.ws", None)
+    del sys.modules["tui_gateway.ws"]
+    monkeypatch.setattr(tui_gateway, "ws", None, raising=False)
+    monkeypatch.setattr(sys, "meta_path", [SocketLoader(), *sys.meta_path])
     return seen
 
 
@@ -53,6 +67,17 @@ async def test_an_attach_never_imports_the_handler_on_the_event_loop(unloaded):
     """An import still running past READY must not block the loop for the first attach."""
     await run_api.session_socket_handler()
     assert unloaded["thread"] is not threading.main_thread()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_attach_loads_off_loop_and_serves_on_the_owner_loop(unloaded):
+    """An authenticated dashboard socket can be the first consumer of the same cold module."""
+    from hermes_cli.web_routers.chat_ws import _gateway_ws_in_process
+
+    ws = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()), _hermes_auth_identity={"user_id": "owner"})
+    await _gateway_ws_in_process(ws)
+    assert unloaded["thread"] is not threading.current_thread()
+    assert unloaded["served"] == (ws, asyncio.get_running_loop(), {"user_id": "owner", "profile_scope": "host"})
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 
 from agent.interrupt_scope import InterruptScope, bind_interrupt_scope
+from gateway.run_api import session_socket_handler
 from hermes_cli.active_sessions import ActiveSessionRegistryError, active_session_registry_snapshot
 from hermes_cli.backend_retirement import retirement
 from hermes_cli.pty_session import RegistryFull, terminal_admission
@@ -686,7 +687,10 @@ async def gateway_ws(ws: WebSocket) -> None:
 async def _gateway_ws_in_process(ws: WebSocket) -> None:
     """Main's path: the in-process dispatcher (or this process's composed authority) answers the socket."""
     from hermes_cli.mcp_startup import start_deferred_mcp_discovery_now
-    from tui_gateway.ws import handle_ws
+
+    # As on the native ticket path, a cold import or an in-progress preload must not
+    # hold the owner loop (and every other socket) on the dispatcher import lock.
+    handle_ws = await session_socket_handler()
 
     # First chat client of a standalone dashboard: fire the discovery armed at boot (no-op
     # otherwise). Off-loop: the first act is a config read + the ~350 ms `mcp` SDK import.

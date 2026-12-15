@@ -1237,6 +1237,63 @@ def _write_windows_launcher(launcher: Path, script: bytes, interpreter: Path) ->
 
 
 @pytest.mark.platforms("any")
+def test_installer_desktop_output_allows_switch_but_never_checkout_deletion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_cli import _launchers, source_stamp
+    from hermes_cli.bundle_migration import cleanup
+
+    _, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    head = _init_source_repo(root)
+    (root / ".git" / "info" / "exclude").write_text(
+        ".hermes/\napps/desktop/release/\n.hermes-bootstrap-complete\ninstall-stamp.json\n.bytecode-fingerprint\n",
+        encoding="utf-8",
+    )
+    local = root / ".hermes" / "bin"
+    local.mkdir(parents=True)
+    python = _record_source_python(home)
+    script = _launchers._launcher_script("hermes", root, None).encode()
+    for suffix in (".cmd", ".exe"):
+        _write_windows_launcher(local / f"hermes{suffix}", script, python)
+    app = root / "apps" / "desktop" / "release" / "win-unpacked"
+    stamp = app / "resources" / "install-stamp.json"
+    stamp.parent.mkdir(parents=True)
+    exe = app / "Hermes.exe"
+    exe.touch()
+    receipt = root / source_stamp.BOOTSTRAP_RECEIPT
+    built = {
+        "commit": head, "dirty": False, "source": "local", "payload": "bootstrap",
+        "distribution": "desktop-app", "updateMechanism": "self",
+    }
+    stamp.write_text(json.dumps(built), encoding="utf-8")
+    monkeypatch.setattr(cleanup, "_clean_windows_source_env", lambda *a, **kw: [])
+
+    def inspect():
+        return inspect_git_state(root, hermes_home=home)
+
+    assert not inspect().safe_to_switch
+    receipt.write_text(json.dumps({"schemaVersion": 1, "pinnedCommit": head}), encoding="utf-8-sig")
+    state = inspect()
+    assert state.safe_to_switch and not state.safe_to_delete
+    assert source_stamp.write_source_stamp(root)
+    (root / ".bytecode-fingerprint").write_text(f"git:refs/heads/main:{head}", encoding="utf-8")
+    for mismatch in ({"dirty": True}, {"commit": "0" * 40}):
+        stamp.write_text(json.dumps({**built, **mismatch}), encoding="utf-8")
+        assert not inspect().safe_to_switch
+    stamp.write_text(json.dumps(built), encoding="utf-8")
+    note = app.parent / "notes.txt"
+    note.touch()
+    assert not inspect().safe_to_switch
+    note.unlink()
+    assert not inspect().safe_to_delete
+    result = migrate_from_source(
+        source_root=root, hermes_home=home, platform="win32", delete_checkout=False, require_compatible=True,
+    )
+    assert result.status == "switched_only" and exe.is_file()
+
+
+@pytest.mark.platforms("any")
 @pytest.mark.parametrize("stale", [False, True], ids=["desktop", "repair"])
 def test_windows_alias_replaces_only_verified_source_launchers_together(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stale: bool,

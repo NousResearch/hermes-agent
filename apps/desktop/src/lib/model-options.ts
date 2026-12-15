@@ -1,4 +1,5 @@
 import type { ModelCapabilities, ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
+import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { getGlobalModelOptions, type HermesGateway } from '@/hermes'
 import { queryClient } from '@/lib/query-client'
@@ -147,7 +148,22 @@ export function customDefaultSupersedesPick(pickProvider: string, defaultProvide
   return key.length > 0 && pick === key
 }
 
+// A pricing poll or remount can start a new read even after the original fetch was cancelled.
+// Keep the exact query's optimistic selection until the owning switch settles.
+const pendingCatalogs = new WeakSet<object>()
+
+export function markCatalogPending(query: object | undefined, pending: boolean) {
+  if (query) {
+    if (pending) {
+      pendingCatalogs.add(query)
+    } else {
+      pendingCatalogs.delete(query)
+    }
+  }
+}
+
 export interface ModelOptionsRequest {
+  catalog?: Pick<QueryFunctionContext, 'client' | 'queryKey'>
   pickerUsage?: boolean
   /** When false, include ambient/unconfigured providers (onboarding/setup
    *  surfaces). Chat pickers default to true so only explicitly configured
@@ -230,6 +246,7 @@ export function withoutRouteUsage(providers: ModelOptionProvider[]): ModelOption
 }
 
 export async function requestModelOptions({
+  catalog,
   explicitOnly = true,
   gateway,
   pickerUsage = false,
@@ -238,6 +255,12 @@ export async function requestModelOptions({
   request,
   sessionId
 }: ModelOptionsRequest): Promise<ModelOptionsResult> {
+  if (catalog) {
+    const query = catalog.client.getQueryCache().find<ModelOptionsResult>({ queryKey: catalog.queryKey, exact: true })
+    if (query?.state.data && pendingCatalogs.has(query)) {
+      return query.state.data
+    }
+  }
   const dispatch = request ?? (gateway ? gateway.request.bind(gateway) : null)
 
   if (dispatch) {

@@ -733,6 +733,17 @@ def owned_config_url_credential(
     return _owning_entry_credential(rp, base_url)
 
 
+def declared_endpoint_key(base_url: str, config: dict[str, Any]) -> str:
+    """Read only the exact endpoint owner's static declaration; never mint or infer a key."""
+    match = custom_entry_for_endpoint(base_url, config=config)
+    if not match:
+        return ""
+    name, entry = match
+    if _clean(entry.get("key_cmd")) or _clean(entry.get("base_url")).rstrip("/") != base_url:
+        return ""
+    return _entry_credential(_rp(), entry, name)
+
+
 def _entry_credential(rp, entry: dict[str, Any], name: str) -> Any:
     """A ``providers:`` entry's own credential, for the named and the URL-matched bare routes alike:
     ``key_cmd`` (minted per request) first, else the first usable of ``api_key`` / ``key_env``, else "".

@@ -203,6 +203,12 @@ export function beginModelPick(
   return token
 }
 
+/** A rollback may restore an earlier, still unconfirmed selection. */
+export function hasPendingModelPick(pickKey: string): boolean {
+  const picks = picksBySession.get(pickKey)
+  return !!picks?.pending.some(entry => entry.token > picks.confirmedToken)
+}
+
 export function isPickSuperseded(pickKey: string, token: number): boolean {
   const latest = latestPickBySession.get(pickKey)
 

@@ -38,11 +38,15 @@ def calls(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def bound_mirror(calls, tmp_path):
+def bound_mirror(calls, tmp_path, request):
     home = tmp_path / "profile"
     home.mkdir(exist_ok=True)
+    provider = getattr(request, "param", "openrouter")
+    (home / "auth.json").write_text(json.dumps({"credential_pool": {"openrouter": [{
+        "id": "b", "source": "manual:api_key", "auth_type": "api_key", "priority": 0,
+        "label": "secondary", "access_token": B, "base_url": NATIVE}]}}))
     (home / "config.yaml").write_text(json.dumps({
-        "model": {"provider": "openrouter", "default": "openai/gpt-4o"},
+        "model": {"provider": provider, "default": "openai/gpt-4o"},
         "providers": {"mirror": {"base_url": MIRROR, "api_key": B}},
     }))
 
@@ -111,6 +115,7 @@ def test_unproven_session_never_inherits_ambient_or_calls_a_token_source(calls, 
     assert not calls
 
 
+@pytest.mark.parametrize("bound_mirror", ["openai-codex"], indirect=True)
 def test_codex_and_anthropic_explicit_routes_never_use_an_ambient_login(calls, monkeypatch, bound_mirror):
     seen = []
 
@@ -202,6 +207,7 @@ def test_inherited_credential_is_not_a_destination_binding(provider, calls, boun
     assert not ctx.session_route.proven()
 
 
+@pytest.mark.parametrize("bound_mirror", ["openai-codex"], indirect=True)
 def test_codex_aliases_share_one_cooldown(calls, bound_mirror, monkeypatch):
     def limited(url, headers, **kwargs):
         calls.append(url)
@@ -232,3 +238,25 @@ def test_ambient_override_never_redirects_an_unbound_login(calls, tmp_path, monk
     _apply_usage([result])
     join()
     assert not calls and not result.get("usage")
+
+@pytest.mark.parametrize("field", ["key_env", "api_key_env"])
+def test_declared_mirror_key_is_bound_only_to_its_endpoint(calls, tmp_path, monkeypatch, field):
+    home = tmp_path / "profile"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("TEST_MIRROR_SECRET", B)
+    mirror = {"base_url": MIRROR, field: "TEST_MIRROR_SECRET"}
+    cfg = {"model": {"provider": "openrouter", "base_url": MIRROR}, "providers": {"acme": mirror}}
+    (home / "config.yaml").write_text(json.dumps(cfg))
+    assert not row(B, NATIVE)
+    assert not row(A, MIRROR)
+    join()
+    assert not calls
+    assert not row(B, MIRROR)
+    join()
+    assert row(B, MIRROR)["windows"][0]["used_percent"] == pytest.approx(55)
+    calls.clear()
+    monkeypatch.delenv("TEST_MIRROR_SECRET")
+    assert not row(B, MIRROR)
+    assert not row(A, MIRROR)
+    join()
+    assert not calls

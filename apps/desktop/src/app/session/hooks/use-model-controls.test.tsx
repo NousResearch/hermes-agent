@@ -786,6 +786,7 @@ describe('useModelControls', () => {
     expect(queryClient.getQueryData(modelOptionsQueryKey('profile-a', 'runtime-b'))).toBeUndefined()
     expect(queryClient.getQueryData(modelOptionsQueryKey('profile-b', 'runtime-b', 'connection-a'))).toBeUndefined()
     expect(invalidateQueries).toHaveBeenCalledWith({
+      exact: true,
       queryKey: modelOptionsQueryKey('profile-b', 'runtime-b', 'connection-b')
     })
   })

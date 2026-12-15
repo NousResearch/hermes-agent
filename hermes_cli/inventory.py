@@ -569,6 +569,9 @@ def _pool_entry_route_base_url(slug: str, entry) -> Optional[str]:
         from hermes_cli.auth_codex import _codex_pool_route_base_url
 
         return _codex_pool_route_base_url(entry.runtime_base_url)
+    if slug == "openrouter":
+        from hermes_constants import OPENROUTER_BASE_URL
+        return entry.runtime_base_url or OPENROUTER_BASE_URL
     return getattr(entry, "runtime_base_url", None) or None
 
 

@@ -51,26 +51,48 @@ def native_ambient_route(provider: str) -> bool:
         return False
 
 
-def destination_bound(provider: str, base_url: str | None, token: str) -> bool:
-    """A runtime URL can be an override; only trust explicit credential/URL pairs off native."""
-    if not endpoint_id(provider, base_url):
-        return True
-    from hermes_cli.auth import read_credential_pool
+def _native_grant(provider: str, token: str) -> bool:
+    if provider == "openrouter":
+        from hermes_cli.runtime_provider_backends import openrouter_usage_route
+        key, base = openrouter_usage_route()
+        return key == token and not endpoint_id(provider, base)
+    if provider == "openai-codex":
+        from hermes_cli.auth import get_provider_auth_state
+        state = get_provider_auth_state(provider) or {}
+        return ((state.get("tokens") or {}).get("access_token") == token
+                and not endpoint_id(provider, state.get("base_url")))
+    return False
+
+
+def _declared_mirror(provider: str, url: str, token: str) -> bool:
     from hermes_cli.config_store import ConfigStore
+    from hermes_cli.runtime_provider_custom import declared_endpoint_key
+
+    config = ConfigStore.active().read(readonly=True, backup=False)
+    model = config.get("model") or {}
+    if not isinstance(model, dict) or model.get("provider") != provider:
+        return False
+    candidates = [url]
+    if provider == "openai-codex":
+        candidates.append(url.removesuffix("/codex") if url.endswith("/codex") else url + "/codex")
+    return any(declared_endpoint_key(candidate, config) == token for candidate in candidates)
+
+
+def destination_bound(provider: str, base_url: str | None, token: str) -> bool:
+    """A resumed route can override either endpoint. Prove the pair in both directions."""
+    from hermes_cli.auth import read_credential_pool
 
     try:
-        url = str(base_url).rstrip("/")
+        url = str(base_url or "").strip().rstrip("/")
         parsed = urlsplit(url)
-        if not token or parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.query or parsed.fragment:
+        if not token or parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
             return False
+        endpoint = endpoint_id(provider, url)
         rows = read_credential_pool().get(provider, [])
-        if any(row.get("access_token") == token and endpoint_id(provider, row.get("base_url")) == endpoint_id(provider, url)
+        if any(row.get("access_token") == token and endpoint_id(provider, row.get("base_url")) == endpoint
                and str(row.get("source") or "").startswith("manual") for row in rows):
             return True
-        config = ConfigStore.active().read(readonly=True, backup=False)
-        return any(isinstance(row, dict) and row.get("api_key") == token
-                   and endpoint_id(provider, row.get("base_url")) == endpoint_id(provider, url)
-                   for row in (config.get("providers") or {}).values())
+        return _declared_mirror(provider, url, token) if endpoint else _native_grant(provider, token)
     except Exception:  # health: allow BLE001 -- no usable declaration means no automatic request
         return False
 

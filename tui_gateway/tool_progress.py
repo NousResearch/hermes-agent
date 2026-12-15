@@ -472,7 +472,8 @@ _SUBAGENT_FIELDS = (
     ("reasoning_tokens", _not_none, _int_or_skip), ("api_calls", _not_none, _int_or_skip),
     ("files_read", bool, _str_list), ("files_written", bool, _str_list), ("output_tail", bool, list),
     ("tool_name", bool, str), ("text", bool, str), ("status", bool, str), ("summary", bool, str),
-    ("duration_seconds", _not_none, float), ("stop_receipt", bool, dict),
+    ("duration_seconds", _not_none, float), ("stop_receipt", bool, dict), ("cleanup", bool, str),
+    ("stop_requested_at", _not_none, float),
 )
 
 

@@ -2459,6 +2459,8 @@ export const en: Translations = {
     stopOverdue: seconds => `Still stopping after ${seconds}s: its current step has not exited`,
     stopReceipt: (succeeded, failed, skipped, unknown) =>
       `Stopped — succeeded: ${succeeded}, failed: ${failed}, not started: ${skipped}, outcome unknown: ${unknown}. Nothing was undone.`,
+    stopCallsSucceeded: 'Succeeded',
+    stopReceiptEvidence: 'Open its recorded calls',
     stopCallsFailed: 'Failed',
     stopCallsUnknown: 'Unknown',
     stopCallsSkipped: 'Not started',

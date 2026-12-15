@@ -116,6 +116,28 @@ describe('Simple layout tasks-running line', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: /tasks? running/ })).toBeNull())
     expect(screen.queryByText('Summarise')).toBeNull()
   })
+
+  it('keeps counting a stopped child whose step has not exited, even once it is the only work left', async () => {
+    stubGateway([])
+    upsertSubagent(SID, { goal: 'Sibling keeps going', subagent_id: 'sub-b' })
+    upsertSubagent(SID, { goal: 'Stuck step', status: 'running', stop_requested_at: 1, subagent_id: 'sub-a' })
+    upsertSubagent(
+      SID,
+      { cleanup: 'pending', status: 'interrupted', subagent_id: 'sub-a' },
+      false,
+      'subagent.complete'
+    )
+    renderStack()
+
+    fireEvent.click(await screen.findByRole('button', { name: /^2 tasks running$/ }))
+    expect(screen.getByText('Stuck step')).toBeTruthy()
+    expect(screen.getByText('Sibling keeps going')).toBeTruthy()
+
+    // The sibling finishes; the stuck step is still alive, so the line (and its subagent polling) stays.
+    act(() => upsertSubagent(SID, { status: 'completed', subagent_id: 'sub-b' }, false, 'subagent.complete'))
+    expect(await screen.findByRole('button', { name: /^1 task running$/ })).toBeTruthy()
+  })
+
   it('starts collapsed again when the user comes back from another chat', async () => {
     stubGateway([])
     upsertSubagent(SID, { goal: 'Alpha', subagent_id: 'a1' })

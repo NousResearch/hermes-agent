@@ -150,6 +150,13 @@ def note_stop_requested(subagent_id: Any, agent: Any) -> None:
         if record is not None and record.get("agent") is agent:
             record.setdefault("stop_requested_at", time.time())
 
+def stop_requested_at_of(subagent_id: Any, agent: Any) -> Optional[float]:
+    """Epoch seconds of the first accepted stop on this exact child's live record, else None."""
+    with _active_subagents_lock:
+        record = _active_subagents.get(subagent_id) if isinstance(subagent_id, str) else None
+        stamp = record.get("stop_requested_at") if record is not None and record.get("agent") is agent else None
+    return stamp if isinstance(stamp, (int, float)) else None
+
 def tool_workers_running(agent: Any) -> bool:
     """True while one of *agent*'s tool worker threads has not exited. ``_registered_tool_worker`` drops a tid
     only when the worker itself returns, so a call the loop gave up on (abandoned after a stop) stays counted."""

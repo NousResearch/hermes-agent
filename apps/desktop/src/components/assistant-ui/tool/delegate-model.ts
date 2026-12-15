@@ -227,14 +227,16 @@ export function stopPendingText(stopRequestedAt: number, nowMs: number, copy: St
 }
 
 interface ReceiptCopy {
+  stopCallsSucceeded: string
   stopCallsFailed: string
   stopCallsSkipped: string
   stopCallsUnknown: string
 }
 
-/** The calls behind each non-success count, e.g. "Failed: write_file (ro.txt) · Unknown: terminal". */
-export function stopReceiptDetail(receipt: StopReceipt, copy: ReceiptCopy): string {
+/** The calls behind each count, one line per outcome, e.g. ["Succeeded: write_file (a.txt)", "Unknown: rig_wedge"]. */
+export function stopReceiptDetail(receipt: StopReceipt, copy: ReceiptCopy): string[] {
   const groups: [StopReceipt['calls'][number]['outcome'], string][] = [
+    ['succeeded', copy.stopCallsSucceeded],
     ['failed', copy.stopCallsFailed],
     ['unknown', copy.stopCallsUnknown],
     ['skipped', copy.stopCallsSkipped]
@@ -249,5 +251,4 @@ export function stopReceiptDetail(receipt: StopReceipt, copy: ReceiptCopy): stri
         : ''
     })
     .filter(Boolean)
-    .join(' · ')
 }

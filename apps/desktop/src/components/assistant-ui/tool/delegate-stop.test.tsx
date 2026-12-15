@@ -8,6 +8,7 @@ import type { ChatMessage } from '@/lib/chat-messages'
 import { $activeSessionId } from '@/store/session'
 import {
   $subagentsBySession,
+  activeSubagentCount,
   clearSessionSubagents,
   pruneFinishedSessionSubagents,
   reconcileSubagentSnapshot,
@@ -111,7 +112,10 @@ describe('delegate card after a stop', () => {
     expect(text(container, 'delegate-stop-note')).toBeUndefined()
     expect(text(container, 'delegate-stop-receipt')).toBe(
       'Stopped — succeeded: 1, failed: 1, not started: 1, outcome unknown: 2. Nothing was undone.' +
-        'Failed: write_file (ro.txt) · Unknown: write_file (b.txt), terminal · Not started: write_file'
+        'Succeeded: write_file (a.txt)' +
+        'Failed: write_file (ro.txt)' +
+        'Unknown: write_file (b.txt), terminal' +
+        'Not started: write_file'
     )
     expect(container.textContent).not.toMatch(/retry|rerun|undo it/i)
   })
@@ -125,18 +129,22 @@ describe('delegate card after a stop', () => {
       {
         goal: GOAL,
         status: 'interrupted',
+        cleanup: 'pending',
         stop_receipt: { failed: 0, skipped: 0, succeeded: 0, unknown: 1 },
         subagent_id: 'sa-3'
       },
       false,
       'subagent.complete'
     )
-    // The roster still lists it: its run reported, but the step that ignored the stop has not exited.
+    // A new turn prunes finished rows before any roster poll ran: the completion itself said the step
+    // that ignored the stop has not exited, so the row stays, and it still counts as running work.
+    pruneFinishedSessionSubagents(SESSION)
+    expect($subagentsBySession.get()[SESSION]?.[0]).toMatchObject({ cleanupPending: true, status: 'interrupted' })
+    expect(activeSubagentCount($subagentsBySession.get()[SESSION] ?? [])).toBe(1)
+    // The roster still lists it on the next poll.
     reconcileSubagentSnapshot(SESSION, [
       { cleanup: 'pending', goal: GOAL, status: 'running', subagent_id: 'sa-3', stop_requested_at: 960 }
     ])
-    // A new turn prunes finished rows, never one whose worker can still act.
-    pruneFinishedSessionSubagents(SESSION)
     expect($subagentsBySession.get()[SESSION]?.[0]).toMatchObject({ cleanupPending: true, status: 'interrupted' })
 
     const pending = renderCard()
@@ -150,6 +158,7 @@ describe('delegate card after a stop', () => {
     const rows = $subagentsBySession.get()[SESSION] ?? []
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ cleanupPending: false, status: 'interrupted' })
+    expect(activeSubagentCount(rows)).toBe(0)
     expect(text(renderCard().container, 'delegate-stop-note')).toBeUndefined()
   })
 

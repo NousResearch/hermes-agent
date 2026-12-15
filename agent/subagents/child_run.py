@@ -21,12 +21,13 @@ from agent.subagents.config import _get_child_timeout, _get_subagent_approval_ca
 from agent.subagents.progress import _quiet, _resolve_workspace_hint, _safe_progress
 from agent.subagents.registry import (
     _capture_gateway_steer_authority, _close_subagent_steering, _mark_subagent_resumable, _register_subagent,
-    _unregister_subagent, hold_for_worker_exit, tool_workers_running,
+    _unregister_subagent, hold_for_worker_exit, stop_requested_at_of, tool_workers_running,
 )
 from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
 )
 from tools.terminal_tool import set_approval_callback
+from tools.tool_search_catalog import TOOL_CALL_NAME
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -723,9 +724,25 @@ def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
 _STOP_RECEIPT_CALLS_CAP = 20
 
 
+def _reports_failure(content: str) -> bool:
+    """The tool's own failure signal: an error marker (``_looks_like_error_output``), or a structured result
+    whose ``success`` is false or whose ``exit_code`` is non-zero (terminal, execute_code, file tools)."""
+    if _looks_like_error_output(content):
+        return True
+    try:
+        parsed = json.loads(content) if content.lstrip().startswith("{") else None
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return False
+    exit_code = parsed.get("exit_code")
+    return parsed.get("success") is False or (
+        isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0)
+
+
 def _stop_outcome(row: Optional[dict[str, Any]]) -> str:
-    """One call's recorded outcome. ``succeeded`` means the tool returned without an error (the tool's own
-    report, not an independent check of its effect); ``failed`` returned an error; ``skipped`` never started
+    """One call's recorded outcome. ``succeeded`` means the tool returned without reporting a failure (its own
+    report, not an independent check of its effect); ``failed`` reported one; ``skipped`` never started
     (``effect_disposition: none``); ``unknown`` was cut off mid-run or has no result row at all."""
     if row is None:
         return "unknown"
@@ -734,7 +751,25 @@ def _stop_outcome(row: Optional[dict[str, Any]]) -> str:
         return "skipped"
     if disposition is not None:
         return "unknown"
-    return "failed" if _looks_like_error_output(_stringify_tool_content(row.get("content", ""))) else "succeeded"
+    return "failed" if _reports_failure(_stringify_tool_content(row.get("content", ""))) else "succeeded"
+
+
+def _receipt_operation(fn: dict[str, Any]) -> tuple[str, Any]:
+    """The operation a call performed and its arguments. A deferred-tool bridge call (``tool_call``) names the
+    tool it ran in ``calls[].name``, so the receipt shows that tool, never the bridge."""
+    name, arguments = str(fn.get("name") or "unknown"), fn.get("arguments", "")
+    if name != TOOL_CALL_NAME:
+        return name, arguments
+    try:
+        parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except ValueError:
+        return name, arguments
+    calls = parsed.get("calls") if isinstance(parsed, dict) else None
+    entries = [c for c in (calls if isinstance(calls, list) else [parsed]) if isinstance(c, dict) and c.get("name")]
+    if not entries:
+        return name, arguments
+    inner = entries[0].get("arguments")
+    return ", ".join(str(c["name"]) for c in entries), json.dumps(inner) if isinstance(inner, dict) else ""
 
 
 def _stop_receipt(messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -751,11 +786,11 @@ def _stop_receipt(messages: list[dict[str, Any]]) -> dict[str, Any]:
                 continue
             outcome = _stop_outcome(rows.get(call.get("id")))
             receipt[outcome] += 1
-            fn = call.get("function") or {}
-            targets = _summarize_tool_arguments(fn.get("arguments", ""))["targets"]
+            tool, arguments = _receipt_operation(call.get("function") or {})
+            targets = _summarize_tool_arguments(arguments)["targets"]
             target = next((str(v)[:120] for v in targets.values() if isinstance(v, str) and v), None)
             receipt["calls"].append({
-                "tool": str(fn.get("name") or "unknown"), "outcome": outcome, "call_id": str(call.get("id") or ""),
+                "tool": tool, "outcome": outcome, "call_id": str(call.get("id") or ""),
                 **({"target": target} if target else {}),
             })
     receipt["calls"] = receipt["calls"][-_STOP_RECEIPT_CALLS_CAP:]
@@ -1327,6 +1362,12 @@ class _ChildRun:
         }
         if entry.get("stop_receipt"):
             complete_kwargs["stop_receipt"] = entry["stop_receipt"]
+        if entry.get("cleanup") == "pending":
+            # The run reported, its worker did not exit: every surface keeps the row live until it does.
+            complete_kwargs["cleanup"] = "pending"
+            stop_requested_at = stop_requested_at_of(self.subagent_id, self.child)
+            if stop_requested_at is not None:
+                complete_kwargs["stop_requested_at"] = stop_requested_at
         if entry.get("failure_reason"):
             # Classified verdict rides the event so every surface glosses the failure the same way.
             complete_kwargs["failure_reason"] = entry["failure_reason"]

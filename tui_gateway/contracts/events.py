@@ -738,6 +738,10 @@ class SubagentEventPayload(Payload):
     tool_preview: str | None = None
     #: ``subagent.complete`` of a stopped child only: nothing it did was undone.
     stop_receipt: SubagentStopReceipt | None = None
+    #: ``subagent.complete`` of a stopped child whose tool worker has not exited: the row stays live until it does.
+    cleanup: Literal["pending"] | None = None
+    #: Epoch seconds of the first accepted stop, beside ``cleanup``.
+    stop_requested_at: float | None = None
 
 
 for _name, _doc in (

@@ -113,6 +113,8 @@ export const arCapabilities = {
     stopOverdue: seconds => `لا يزال الإيقاف جاريًا بعد ${seconds} ث: لم تنتهِ الخطوة الحالية`,
     stopReceipt: (succeeded, failed, skipped, unknown) =>
       `تم الإيقاف — نجحت: ${succeeded}، فشلت: ${failed}، لم تبدأ: ${skipped}، النتيجة غير معروفة: ${unknown}. لم يتم التراجع عن أي شيء.`,
+    stopCallsSucceeded: 'نجحت',
+    stopReceiptEvidence: 'فتح استدعاءاته المسجلة',
     stopCallsFailed: 'فشلت',
     stopCallsUnknown: 'غير معروفة',
     stopCallsSkipped: 'لم تبدأ',

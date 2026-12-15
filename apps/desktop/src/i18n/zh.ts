@@ -2458,6 +2458,8 @@ export const zhOverrides = {
     stopOverdue: seconds => `${seconds} 秒后仍在停止：当前步骤尚未结束`,
     stopReceipt: (succeeded, failed, skipped, unknown) =>
       `已停止 — 成功：${succeeded}，失败：${failed}，未开始：${skipped}，结果未知：${unknown}。没有撤销任何操作。`,
+    stopCallsSucceeded: '成功',
+    stopReceiptEvidence: '打开其记录的调用',
     stopCallsFailed: '失败',
     stopCallsUnknown: '未知',
     stopCallsSkipped: '未开始',

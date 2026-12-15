@@ -305,7 +305,8 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     currentTool: TERMINAL.has(status) ? undefined : tool || prev?.currentTool,
     stopRequestedAt: (num(payload.stop_requested_at) ?? 0) * 1000 || prev?.stopRequestedAt,
     stopReceipt: asStopReceipt(payload.stop_receipt) ?? prev?.stopReceipt,
-    ...(prev?.cleanupPending ? { cleanupPending: true } : {})
+    // A stopped child's completion says when its worker outlived the run (`cleanup: pending`).
+    ...(str(payload.cleanup) === 'pending' || prev?.cleanupPending ? { cleanupPending: true } : {})
   }
 }
 

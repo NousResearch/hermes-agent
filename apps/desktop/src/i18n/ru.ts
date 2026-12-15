@@ -1836,6 +1836,8 @@ export const ruOverrides = {
     stopOverdue: seconds => `Всё ещё останавливается через ${seconds} с: текущий шаг не завершился`,
     stopReceipt: (succeeded, failed, skipped, unknown) =>
       `Остановлено — успешно: ${succeeded}, с ошибкой: ${failed}, не начато: ${skipped}, результат неизвестен: ${unknown}. Ничего не отменено.`,
+    stopCallsSucceeded: 'Успешно',
+    stopReceiptEvidence: 'Открыть записанные вызовы',
     stopCallsFailed: 'С ошибкой',
     stopCallsUnknown: 'Неизвестно',
     stopCallsSkipped: 'Не начато',

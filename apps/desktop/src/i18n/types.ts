@@ -2234,6 +2234,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     stopLeftRunning: string
     stopOverdue: (seconds: number) => string
     stopReceipt: (succeeded: number, failed: number, skipped: number, unknown: number) => string
+    stopCallsSucceeded: string
+    stopReceiptEvidence: string
     stopCallsFailed: string
     stopCallsUnknown: string
     stopCallsSkipped: string

@@ -1721,6 +1721,8 @@ export const jaOverrides = {
     stopOverdue: seconds => `${seconds} 秒経っても停止中: 現在のステップが終了していません`,
     stopReceipt: (succeeded, failed, skipped, unknown) =>
       `停止しました — 成功: ${succeeded}、失敗: ${failed}、未開始: ${skipped}、結果不明: ${unknown}。元に戻された操作はありません。`,
+    stopCallsSucceeded: '成功',
+    stopReceiptEvidence: '記録された呼び出しを開く',
     stopCallsFailed: '失敗',
     stopCallsUnknown: '不明',
     stopCallsSkipped: '未開始',

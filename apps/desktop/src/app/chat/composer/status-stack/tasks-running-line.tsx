@@ -5,7 +5,7 @@ import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { useI18n } from '@/i18n'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import type { StatusGroup } from '@/store/composer-status'
-import { $subagentsBySession } from '@/store/subagents'
+import { $subagentsBySession, activeSubagentCount } from '@/store/subagents'
 
 export interface SimpleTasks {
   /** Hidden work running right now; 0 outside Simple, so the line is absent there. */
@@ -63,9 +63,9 @@ export function useSimpleTasks(input: SimpleTasksInput): SimpleTasks {
     .flatMap(group => group.items)
     .filter(item => item.state === 'running' && !item.placeholder).length
 
-  // Counted the way the subagent group counts its rows: the live roster first, the stored
-  // summary while the runtime slice is still empty after a switch.
-  const liveSubagentCount = liveSubagents.filter(item => item.status === 'running' || item.status === 'queued').length
+  // Counted the way the subagent group counts its rows (a stopped child whose step has not exited
+  // yet included): the live roster first, the stored summary while the runtime slice is still empty.
+  const liveSubagentCount = activeSubagentCount(liveSubagents)
   const runningSubagents = liveSubagentCount || (seededSubagents ? (subagentSummary?.activeCount ?? 0) : 0)
   const count = executionHidden ? runningBackground + runningSubagents : 0
   const here = { durableId, sessionId }

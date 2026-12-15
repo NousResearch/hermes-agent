@@ -6738,6 +6738,8 @@ export interface SubagentEventPayload {
   duration_seconds?: number | null
   tool_preview?: string | null
   stop_receipt?: SubagentStopReceipt | null
+  cleanup?: 'pending' | null
+  stop_requested_at?: number | null
 }
 /** ``agent/subagents/results.py::_extract_output_tail`` row. */
 export interface SubagentOutputTailEntry {

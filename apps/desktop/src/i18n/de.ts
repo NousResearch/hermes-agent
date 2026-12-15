@@ -2898,6 +2898,8 @@ export const deOverrides = {
     stopOverdue: seconds => `Stoppt noch nach ${seconds} s: Der aktuelle Schritt ist nicht beendet`,
     stopReceipt: (succeeded, failed, skipped, unknown) =>
       `Gestoppt – erfolgreich: ${succeeded}, fehlgeschlagen: ${failed}, nicht gestartet: ${skipped}, Ergebnis unbekannt: ${unknown}. Nichts wurde rückgängig gemacht.`,
+    stopCallsSucceeded: 'Erfolgreich',
+    stopReceiptEvidence: 'Aufgezeichnete Aufrufe öffnen',
     stopCallsFailed: 'Fehlgeschlagen',
     stopCallsUnknown: 'Unbekannt',
     stopCallsSkipped: 'Nicht gestartet',

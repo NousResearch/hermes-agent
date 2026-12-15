@@ -79,9 +79,10 @@ function stopSettledText(row: DelegateRow, agents: ReturnType<typeof useI18n>['t
     return row.cleanupPending && !row.stopRequestedAt ? [agents.stopLeftRunning] : []
   }
 
-  const detail = stopReceiptDetail(receipt, agents)
-
-  return [agents.stopReceipt(receipt.succeeded, receipt.failed, receipt.skipped, receipt.unknown), ...(detail ? [detail] : [])]
+  return [
+    agents.stopReceipt(receipt.succeeded, receipt.failed, receipt.skipped, receipt.unknown),
+    ...stopReceiptDetail(receipt, agents)
+  ]
 }
 
 /**
@@ -168,6 +169,19 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
               {line}
             </p>
           ))}
+          {open ? (
+            <button
+              className={cn(
+                SCAFFOLD_LABEL_CLASS,
+                'text-left underline-offset-2 hover:text-foreground hover:underline focus-visible:text-foreground'
+              )}
+              data-slot="delegate-stop-evidence"
+              onClick={open}
+              type="button"
+            >
+              {t.agents.stopReceiptEvidence}
+            </button>
+          ) : null}
         </div>
       ) : null}
       {row.stopRequestedAt && (live || row.cleanupPending) ? (

@@ -2891,6 +2891,8 @@ export const esOverrides = {
     stopOverdue: seconds => `Sigue deteniéndose tras ${seconds} s: el paso actual no ha terminado`,
     stopReceipt: (succeeded, failed, skipped, unknown) =>
       `Detenido: correctos: ${succeeded}, con error: ${failed}, sin iniciar: ${skipped}, resultado desconocido: ${unknown}. No se deshizo nada.`,
+    stopCallsSucceeded: 'Correctas',
+    stopReceiptEvidence: 'Abrir sus llamadas registradas',
     stopCallsFailed: 'Con error',
     stopCallsUnknown: 'Desconocido',
     stopCallsSkipped: 'Sin iniciar',

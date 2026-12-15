@@ -350,7 +350,8 @@ def _stop_receipt_lines(r: dict) -> list:
                      f"never started, {counts['unknown']} unknown (cut off mid-run or no result recorded: check "
                      "before redoing them). \"Succeeded\" is the tool's own report. Stopping undid nothing.")
         calls = [c for c in receipt.get("calls") or () if isinstance(c, dict)]
-        for outcome, label in (("failed", "failed"), ("unknown", "unknown"), ("skipped", "never started")):
+        for outcome, label in (("succeeded", "succeeded"), ("failed", "failed"), ("unknown", "unknown"),
+                               ("skipped", "never started")):
             names = [f"{c.get('tool')} ({c['target']})" if c.get("target") else str(c.get("tool"))
                      for c in calls if c.get("outcome") == outcome]
             if names:

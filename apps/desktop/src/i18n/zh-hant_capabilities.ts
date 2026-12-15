@@ -154,6 +154,8 @@ export const zhHantCapabilities = {
     stopOverdue: seconds => `${seconds} 秒後仍在停止：目前步驟尚未結束`,
     stopReceipt: (succeeded, failed, skipped, unknown) =>
       `已停止 — 成功：${succeeded}，失敗：${failed}，未開始：${skipped}，結果未知：${unknown}。沒有復原任何操作。`,
+    stopCallsSucceeded: '成功',
+    stopReceiptEvidence: '開啟其記錄的呼叫',
     stopCallsFailed: '失敗',
     stopCallsUnknown: '未知',
     stopCallsSkipped: '未開始',

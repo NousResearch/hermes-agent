@@ -2907,6 +2907,8 @@ export const frOverrides = {
     stopOverdue: seconds => `Toujours en cours d’arrêt après ${seconds} s : l’étape actuelle n’est pas terminée`,
     stopReceipt: (succeeded, failed, skipped, unknown) =>
       `Arrêté — réussis : ${succeeded}, en échec : ${failed}, non démarrés : ${skipped}, résultat inconnu : ${unknown}. Rien n’a été annulé.`,
+    stopCallsSucceeded: 'Réussis',
+    stopReceiptEvidence: 'Ouvrir ses appels enregistrés',
     stopCallsFailed: 'En échec',
     stopCallsUnknown: 'Inconnu',
     stopCallsSkipped: 'Non démarré',

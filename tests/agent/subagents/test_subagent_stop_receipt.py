@@ -147,9 +147,16 @@ def test_stopped_child_receipt_separates_success_error_skipped_and_unknown():
         {"role": "tool", "tool_call_id": "c1", "content": '{"bytes_written": 3}'},
         {"role": "assistant", "content": "", "tool_calls": [_tool_call("c0", "write_file", '{"path": "ro.txt"}')]},
         {"role": "tool", "tool_call_id": "c0", "content": '{"error": "Permission denied: ro.txt"}'},
+        # A tool's own failure report without an "error" key is still a failure, never "succeeded".
+        {"role": "assistant", "content": "", "tool_calls": [_tool_call("c5", "terminal", '{"command": "make"}'),
+                                                            _tool_call("c6", "write_file", '{"path": "c.txt"}')]},
+        {"role": "tool", "tool_call_id": "c5", "content": '{"output": "", "exit_code": 1}'},
+        {"role": "tool", "tool_call_id": "c6", "content": '{"success": false, "message": "disk full"}'},
         {"role": "assistant", "content": "", "tool_calls": [
             _tool_call("c2", "write_file", '{"path": "b.txt"}'), _tool_call("c3", "write_file"),
-            _tool_call("c4", "terminal")]},
+            _tool_call("c4", "terminal"),
+            # A deferred tool run through the bridge is named by the tool it ran, with that tool's target.
+            _tool_call("c7", "tool_call", '{"calls": [{"name": "archive_put", "arguments": {"path": "x.zip"}}]}')]},
         {"role": "tool", "tool_call_id": "c2", "content": "interrupted; effects are unknown",
          "effect_disposition": "unknown"},
         {"role": "tool", "tool_call_id": "c3", "content": "skipped", "effect_disposition": "none"},
@@ -162,10 +169,12 @@ def test_stopped_child_receipt_separates_success_error_skipped_and_unknown():
     receipt = entry["stop_receipt"]
     # c4 has no result row at all: nothing says whether it ran, so it is unknown, never "skipped".
     assert {k: receipt[k] for k in ("succeeded", "failed", "skipped", "unknown")} == {
-        "succeeded": 1, "failed": 1, "skipped": 1, "unknown": 2}
+        "succeeded": 1, "failed": 3, "skipped": 1, "unknown": 3}
     assert [(c["call_id"], c["outcome"]) for c in receipt["calls"]] == [
-        ("c1", "succeeded"), ("c0", "failed"), ("c2", "unknown"), ("c3", "skipped"), ("c4", "unknown")]
+        ("c1", "succeeded"), ("c0", "failed"), ("c5", "failed"), ("c6", "failed"), ("c2", "unknown"),
+        ("c3", "skipped"), ("c4", "unknown"), ("c7", "unknown")]
     assert receipt["calls"][0]["tool"] == "write_file" and receipt["calls"][0]["target"] == "a.txt"
+    assert receipt["calls"][-1]["tool"] == "archive_put" and receipt["calls"][-1]["target"] == "x.zip"
 
     done = _build_result_entry(child, {"completed": True, "final_response": "ok", "messages": messages[:3],
                                        "api_calls": 1}, 0, 1.0, schema)
@@ -174,6 +183,8 @@ def test_stopped_child_receipt_separates_success_error_skipped_and_unknown():
     # The stored completion notice is the durable receipt the parent (and a reopened chat) reads.
     notice = _format_batch_delegation({"goals": ["write four files"], "results": [{**entry, "task_index": 0}]},
                                       "deleg_x", time.time())
-    assert "Stop receipt: 1 succeeded, 1 failed, 1 never started, 2 unknown" in notice
-    assert "failed: write_file (ro.txt)" in notice and "unknown: write_file (b.txt), terminal" in notice
+    assert "Stop receipt: 1 succeeded, 3 failed, 1 never started, 3 unknown" in notice
+    assert "succeeded: write_file (a.txt)" in notice
+    assert "failed: write_file (ro.txt), terminal, write_file (c.txt)" in notice
+    assert "unknown: write_file (b.txt), terminal, archive_put (x.zip)" in notice
     assert "Stopping undid nothing" in notice

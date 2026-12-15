@@ -173,6 +173,16 @@ def test_text_hidden_from_view_is_flagged_and_notes_can_be_dropped(tmp_path):
     wb.active.append(["Ops", 10, "Dana Whitfield 184500"])
     wb.active.column_dimensions["C"].hidden = True
     wb.save(tmp_path / "cols.xlsx")
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 8675309
+    wb.active["A1"].number_format = ";;;"
+    wb.save(tmp_path / "masked.xlsx")
+    wb.active["A1"].number_format = "General"
+    wb.active["A1"].font = openpyxl.styles.Font(color="FFFFFFFF")
+    wb.save(tmp_path / "white.xlsx")
+    with zipfile.ZipFile(tmp_path / "white.xlsx") as zf:
+        cached = [(name, zf.read(name)) for name in zf.namelist()]
+    _archive(tmp_path / "cache.xlsx", cached + [("xl/pivotCache/pivotCacheRecords1.xml", b"<pivotCacheRecords/>")])
     d = docx.Document()
     d.add_paragraph("Report")
     d.save(tmp_path / "tc.docx")
@@ -188,6 +198,8 @@ def test_text_hidden_from_view_is_flagged_and_notes_can_be_dropped(tmp_path):
     prs.save(tmp_path / "deck.pptx")
 
     for name, kind in (("cols.xlsx", "hidden_rows_cols"), ("tc.docx", "tracked_changes"),
+                       ("masked.xlsx", "hidden_format"), ("white.xlsx", "hidden_format"),
+                       ("cache.xlsx", "pivot_cache"),
                        ("deck.pptx", "speaker_notes")):
         code, rev = run("review", tmp_path / name, "--out", tmp_path / "r.json")
         found = {f["kind"]: f for f in rev["files"][0]["findings"]}

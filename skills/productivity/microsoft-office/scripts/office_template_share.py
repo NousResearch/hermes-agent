@@ -147,6 +147,8 @@ def _external_rels(name: str, text: str) -> list[dict]:
 def _part_findings(name: str, data: bytes) -> list[dict]:
     if ACTIVE_PART_RE.search(name):
         return [{"kind": "active_content", "part": name, "detail": "macro or embedded program"}]
+    if name.lower().startswith("xl/pivotcache/"):
+        return [{"kind": "pivot_cache", "part": name, "detail": "pivot cache can retain source records"}]
     if CONNECTION_PART_RE.search(name):
         return [{"kind": "data_connection", "part": name,
                  "detail": "data connection (may carry a connection string)"}]
@@ -217,6 +219,23 @@ def _png_strip(path: Path) -> None:
     path.write_bytes(PNG_MAGIC + b"".join(c for k, c in _png_chunks(data) if k in PNG_KEEP))
 
 
+def _concealed_cell(cell) -> bool:
+    """Common explicit formats only; not a renderer for themes or conditional styles."""
+    if not cell.has_style:
+        return False
+    if cell.number_format.strip() == ";;;":
+        return True
+    color = cell.font.color
+    if color is None or color.type != "rgb":
+        return False
+    ink = color.rgb[-6:].upper()
+    fill = cell.fill
+    if not fill.patternType:
+        return ink == "FFFFFF"
+    return (fill.patternType == "solid" and fill.fgColor.type == "rgb"
+            and ink == fill.fgColor.rgb[-6:].upper())
+
+
 def _hidden_rows_cols(path: Path) -> list[dict]:
     from openpyxl import load_workbook
     from openpyxl.utils import column_index_from_string
@@ -231,8 +250,14 @@ def _hidden_rows_cols(path: Path) -> list[dict]:
             if d.hidden:
                 lo = d.min or column_index_from_string(key)
                 cols.update(range(lo, max(d.max or lo, lo) + 1))
-        cells = sum(1 for row in ws.iter_rows() for c in row
-                    if c.value is not None and (c.row in rows or c.column in cols))
+        cells = masked = 0
+        for cell in ws._cells.values():  # materialized cells only, not the empty sparse grid
+            if cell.value is not None:
+                cells += int(cell.row in rows or cell.column in cols)
+                masked += int(_concealed_cell(cell))
+        if masked:
+            out.append({"kind": "hidden_format", "part": f"sheet {ws.title}",
+                        "detail": f"{masked} filled cells with a hidden format or matching text and background"})
         if cells:
             out.append({"kind": "hidden_rows_cols", "part": f"sheet {ws.title}",
                         "detail": f"{cells} filled cells in hidden rows or columns of "

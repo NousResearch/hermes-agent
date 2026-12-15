@@ -152,9 +152,11 @@ has seen the review and approved its token.
    `approval_token` (an edited review or changed source is refused) and a
    `--drop ID` for every blocking finding. Hidden sheets, links, comments and
    custom properties are droppable in workbooks, speaker notes in decks;
-   everything else (hidden rows or columns, tracked changes, hidden slides)
-   must be fixed in the source and reviewed again. The copy is rescanned, so a
-   hidden sheet's names, account numbers or the link target cannot survive.
+   everything else (hidden rows or columns, `;;;` formats, matching explicit RGB
+   text and fill, white text on an unfilled cell, pivot caches, tracked changes, hidden slides)
+   must be fixed in the source and reviewed again. The copy is rescanned for residual values
+   and links. Review it yourself too: theme colors, conditional formatting and
+   text inside images are not reliably detected.
    The zip holds only `share-manifest.json` and `files/<name>`, with fixed timestamps; `excluded`
    names the kind of each dropped item, never its content.
 3. `inspect` treats a received zip as untrusted and extracts nothing: traversal

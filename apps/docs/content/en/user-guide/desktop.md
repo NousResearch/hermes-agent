@@ -268,6 +268,8 @@ Sidebar selection follows the focused chat pane. Opening or focusing a session t
 
 ### Chat
 
+Right-click a chat and choose **Mark as unread** or **Mark as read**. The sidebar updates immediately, even on a slow connection. If the save fails, the previous mark returns and you see an error.
+
 The center of the app. You get:
 
 - **Streaming responses** with live tool activity and structured tool-call summaries as the agent works. When a tool works on an image (for example `vision_analyze` on a file under the backend's filesystem), expand its activity row to see the image and click it to open it full-size; on a remote connection the image is fetched from the remote machine, not from the computer running the app.

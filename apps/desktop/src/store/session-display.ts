@@ -14,6 +14,7 @@ import { $activeConnectionId } from './connections'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { $activeSessionId, $sessions, lineageAliases, onStoredSessionSelected } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
+import { onUserSessionOpen } from './session-open-intent'
 import { isSessionOwnerRoute, type SessionOwnerScope } from './session-request-router'
 import { $sessionStates, $sessionTiles, type SessionTile } from './session-states'
 import { clearUnreadOnOpen } from './session-unread-remote'
@@ -67,7 +68,7 @@ function hasVersionedReceipt(storedId: string): boolean {
 }
 
 // Stored ids whose versioned receipt already fired and is held only while the chat stays focused: a
-// later explicit selection of the same chat is a new open, so it asks the receipt's owner for a fresh
+// later deliberate open of the same chat is a new open, so it asks the receipt's owner for a fresh
 // versioned receipt (a failed or refused one is retried) instead of the sidebar's unversioned clear.
 const reopeners = new Map<string, () => void>()
 
@@ -265,16 +266,22 @@ export function whenSessionDisplayed(
 
 /** Clear a selected session's persisted unread flag once it is on screen, as the connection and
  *  profile it was selected in: a switch meanwhile (whose list may hold a same-id row) drops it. A chat
- *  with a versioned receipt (an Inbox result) is left to that receipt; once that receipt has fired, a
- *  new selection asks its owner for a fresh one. Call once at boot. */
+ *  with a versioned receipt (an Inbox result) is left to that receipt; once that receipt has fired,
+ *  only a deliberate open (`onUserSessionOpen`) asks its owner for a fresh one. A selection a
+ *  reconnect or recovery announces on its own is not an open: refreshing the receipt's revision then
+ *  would clear another client's newer mark-unread the first receipt was refused for. Call once at boot. */
 export function watchOpenedSessionReads(): () => void {
-  return onStoredSessionSelected(id => {
+  const stopOpens = onUserSessionOpen(id => {
+    if (hasVersionedReceipt(id)) {
+      reopenVersionedReceipt(id)
+    }
+  })
+
+  const stopSelections = onStoredSessionSelected(id => {
     const profile = $activeGatewayProfile.get()
     const connectionId = $activeConnectionId.get() ?? null
 
     if (hasVersionedReceipt(id)) {
-      reopenVersionedReceipt(id)
-
       return
     }
 
@@ -292,4 +299,9 @@ export function watchOpenedSessionReads(): () => void {
       { owner: { connectionId, profile } }
     )
   })
+
+  return () => {
+    stopOpens()
+    stopSelections()
+  }
 }

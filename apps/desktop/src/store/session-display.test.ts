@@ -20,6 +20,7 @@ vi.mock('@/hermes', () => ({ setApiRequestProfile: () => {}, setSessionUnreadRem
 import { $activeGatewayProfile } from './profile'
 import { $activeSessionId, $sessions, setSelectedStoredSessionId } from './session'
 import { $chatViewCover, watchOpenedSessionReads, whenSessionDisplayed } from './session-display'
+import { noteUserSessionOpen } from './session-open-intent'
 import { $sessionStates, $sessionTiles, publishSessionState } from './session-states'
 
 const focused = () => focus.storedId as WritableAtom<null | string>
@@ -227,13 +228,46 @@ describe('whenSessionDisplayed: owner, cover and the versioned receipt (PR #1703
     await flush()
     await flush()
 
-    setSelectedStoredSessionId('a') // the user clicks the same chat again (the receipt failed)
+    noteUserSessionOpen('a') // the user clicks the same chat again (the receipt failed)
+    setSelectedStoredSessionId('a')
     await flush()
     expect(reopen).toHaveBeenCalledTimes(1)
     expect(remote.setUnread).not.toHaveBeenCalled() // never the unversioned clear
 
     focused().set('previous') // leaving the chat ends that open
+    noteUserSessionOpen('a')
     setSelectedStoredSessionId('a')
+    expect(reopen).toHaveBeenCalledTimes(1)
+    stop()
+    setSelectedStoredSessionId(null)
+  })
+
+  it('takes a fresh versioned receipt only from a deliberate open, never from a reconnect re-selecting the chat', async () => {
+    remote.setUnread.mockClear()
+    $sessions.set([{ id: 'a', unread: true } as never])
+    const stop = watchOpenedSessionReads()
+    const reopen = vi.fn()
+    whenSessionDisplayed('a', vi.fn(), { onReopen: reopen, purpose: 'inbox', versioned: true })
+    setSelectedStoredSessionId('a')
+    focused().set('a')
+    showInMain('a', 'rt-a')
+    await flush()
+    await flush()
+
+    // The receipt was refused (another client marked the result unread). A reconnect resumes the open
+    // chat, which selects it again with no click: that keeps the other client's choice.
+    setSelectedStoredSessionId('a')
+    await flush()
+    expect(reopen).not.toHaveBeenCalled()
+    expect(remote.setUnread).not.toHaveBeenCalled()
+
+    noteUserSessionOpen('a') // the user opens it again (sidebar, Inbox, tab focus)
+    setSelectedStoredSessionId('a')
+    await flush()
+    expect(reopen).toHaveBeenCalledTimes(1)
+    expect(remote.setUnread).not.toHaveBeenCalled()
+
+    noteUserSessionOpen('other') // a deliberate open of another chat is not this one's
     expect(reopen).toHaveBeenCalledTimes(1)
     stop()
     setSelectedStoredSessionId(null)

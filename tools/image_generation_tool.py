@@ -28,6 +28,7 @@ def _load_fal_client() -> Any:
     return fal_client
 
 
+from agent.image_gen_provider import normalize_reference_images
 from agent.image_references import upload_approval
 from tools.context import run_async
 from tools.debug_helpers import DebugSession
@@ -668,13 +669,19 @@ def _add_provider_kwargs(kwargs, image_url, reference_image_urls, upscale, model
     if isinstance(image_url, str) and image_url.strip():
         kwargs["image_url"] = image_url.strip()
     if reference_image_urls is not None:
-        from agent.image_gen_provider import normalize_reference_images
         norm_refs = normalize_reference_images(reference_image_urls)
         if norm_refs:
             kwargs["reference_image_urls"] = norm_refs
     if upscale is not None:
         kwargs["upscale"] = bool(upscale)
     return kwargs
+
+
+def _saved_upload_refusal(kwargs: dict[str, Any], destination: str) -> Optional[str]:
+    """Error JSON when ``kwargs`` (exactly what is about to be sent) carry a saved photo the user did
+    not approve sending to ``destination``, the route that receives it; ``None`` to send."""
+    refusal = upload_approval([kwargs.get("image_url"), *(kwargs.get("reference_image_urls") or ())], destination)
+    return tool_error(refusal) if refusal else None
 
 
 def _declared_controls(provider, controls: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
@@ -721,6 +728,9 @@ def _dispatch_to_plugin_provider(
     try:
         _add_provider_kwargs(kwargs, image_url, reference_image_urls, upscale,
                              model=_read_configured_image_model(), controls=_declared_controls(provider, controls))
+        if refusal := _saved_upload_refusal(
+                kwargs, f"{getattr(provider, 'display_name', pname)} · {kwargs.get('model') or provider.default_model()}"):
+            return refusal
         result = provider.generate(**kwargs)
     except Exception as exc:
         # A TypeError from generate() predating image_url support (third-party plugin not yet
@@ -791,6 +801,8 @@ def _maybe_route_managed_model(
     try:
         _add_provider_kwargs(kwargs, image_url, reference_image_urls, upscale,
                              controls=_declared_controls(provider, controls))
+        if refusal := _saved_upload_refusal(kwargs, f"{provider.display_name} · {model_id}"):
+            return refusal
         result = provider.generate(**kwargs)
     except Exception as exc:
         logger.warning("Managed %s routing failed: %s", plugin_name, exc)
@@ -835,13 +847,14 @@ def _handle_image_generate(args, **kw):
     aspect_ratio = args.get("aspect_ratio", DEFAULT_ASPECT_RATIO)
     upscale = args.get("upscale")
     task_id = kw.get("task_id")
-    # A photo the user saved by name leaves this machine only after they approve its destination.
-    refs = args.get("reference_image_urls")
-    if refusal := upload_approval([args.get("image_url"), *(refs if isinstance(refs, (list, tuple)) else ())]):
-        return tool_error(refusal)
+    # The sources are normalized once here; every route sends (and asks about) these same values.
+    # A photo the user saved by name leaves this machine only after they approve the route that
+    # actually sends it, so each route asks right before its send (``_saved_upload_refusal``).
+    image_url = args.get("image_url")
+    image_url = image_url.strip() if isinstance(image_url, str) and image_url.strip() else None
     # Confinement chokepoint BEFORE any dispatch: every route receives sandbox-confined bytes.
     image_url, reference_image_urls, confine_error = _confine_source_images(
-        args.get("image_url"), args.get("reference_image_urls"), task_id)
+        image_url, normalize_reference_images(args.get("reference_image_urls")), task_id)
     if confine_error is not None:
         return confine_error
     # Order matters: explicit plugin provider, then the model-driven managed gateways (Krea /
@@ -855,7 +868,9 @@ def _handle_image_generate(args, **kw):
         if raw is not None:
             raw = _fall_back_to_fal(raw, prompt, aspect_ratio, sources)
     if raw is None:
-        raw = image_generate_tool(prompt, aspect_ratio, **sources)
+        fal_model, meta = _resolve_fal_model()
+        raw = _saved_upload_refusal(sources, f"FAL.ai · {meta.get('display', fal_model)}") \
+            or image_generate_tool(prompt, aspect_ratio, fal_model=fal_model, **sources)
     return _postprocess_image_generate_result(raw, task_id=task_id)
 
 

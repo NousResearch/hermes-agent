@@ -143,7 +143,9 @@ def reference_for_path(source: object, home: str | Path | None = None) -> SavedR
     """The saved reference ``source`` (a local path, ``~`` form or ``file://`` URL) points at, if any."""
     if not isinstance(source, str) or not source.strip():
         return None
-    text = source.strip().removeprefix("file://")
+    text = source.strip()
+    if text[:7].lower() == "file://":  # the source readers accept any case of the scheme
+        text = text[7:]
     if "://" in text or text.startswith("data:"):
         return None
     try:
@@ -213,7 +215,8 @@ def remove_reference(name: str, home: str | Path | None = None) -> SavedReferenc
 
 def image_destination() -> str:
     """``provider · model`` a reference photo would be uploaded to, read now in the bound profile;
-    ``""`` when the configured image model takes no reference images."""
+    ``""`` when the configured image model takes no reference images. Only the attached-photo note
+    uses it: the upload approval names the route ``image_generate`` actually sends to."""
     from tools.image_generation_tool import _active_image_capabilities  # never raises
     caps = _active_image_capabilities()
     if "image" not in set(caps.get("modalities") or ()):
@@ -251,17 +254,16 @@ def expand_reference(raw: str, name: str, home: str | Path | None = None) -> tup
     return None, block
 
 
-def upload_approval(sources: list[object]) -> str | None:
+def upload_approval(sources: list[object], destination: str) -> str | None:
     """Ask the user before ``image_generate`` uploads a saved photo: ``None`` when allowed (or no
-    source is a saved photo), else the refusal for the model. The destination is read at call time,
-    so a provider switched since the photo was attached is the one named, and a grant covers one
-    photo (by content digest, so a replacement saved under the same name is asked about again) for
-    one destination."""
+    source is a saved photo), else the refusal for the model. The caller passes the exact sources
+    and the provider it is about to send them to, so the card names the route that really receives
+    the photo, and a grant covers one photo (by content digest, so a replacement saved under the
+    same name is asked about again) for one destination."""
     refs = dict.fromkeys(ref for ref in map(reference_for_path, sources) if ref is not None)
     if not refs:
         return None
     from approval.gate import _run_approval_gate
-    destination = image_destination() or "the image provider"
     for ref in refs:
         blocked = (f"BLOCKED: uploading the saved image '{ref.name}' to {destination} needs the user's "
                    "approval and did not get it. Do not retry with a copy of the file.")

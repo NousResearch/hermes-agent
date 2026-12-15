@@ -19,6 +19,17 @@ def _png(path, rgb):
     return path
 
 
+def _route_to_example_provider(monkeypatch, image_tool, sent):
+    """Configure a stand-in image provider "Example Images · m2" that records what it would send."""
+    class Example:
+        name, display_name = "example", "Example Images"
+        def default_model(self): return "m2"
+        def capabilities(self): return {"modalities": ["text", "image"], "max_reference_images": 4}
+        def generate(self, **kwargs): return sent.append(kwargs) or {"success": True}
+    monkeypatch.setattr(image_tool, "_plugin_provider_name", lambda: "example")
+    monkeypatch.setattr(image_tool, "_get_plugin_provider", lambda name, force=False: Example())
+
+
 def _expand(text, cwd, *, plugins=True):
     return asyncio.run(preprocess_context_references_async(
         text, cwd=str(cwd), context_length=100_000, plugins=plugins))
@@ -92,10 +103,8 @@ def test_saved_photo_upload_asks_naming_the_current_destination_and_survives_a_f
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
     saved = save_reference(_png(tmp_path / "p.png", (5, 5, 5)), "product")
-    monkeypatch.setattr(image_tool, "_active_image_capabilities",
-                        lambda: {"provider": "Example Images", "model": "m2", "modalities": ["text", "image"]})
     dispatched = []
-    monkeypatch.setattr(image_tool, "_dispatch_to_plugin_provider", lambda *a, **k: dispatched.append(k) or "{}")
+    _route_to_example_provider(monkeypatch, image_tool, dispatched)
 
     for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE"):
         monkeypatch.delenv(name, raising=False)
@@ -144,11 +153,10 @@ def test_damaged_index_refuses_changes_and_a_replaced_photo_is_asked_about_again
     save_reference(tmp_path / "p.png", "product")
 
     monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setattr(gate, "_session_approved", {})  # the session grant below ends with this test
     monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-    monkeypatch.setattr(image_tool, "_active_image_capabilities",
-                        lambda: {"provider": "Example Images", "model": "m2", "modalities": ["text", "image"]})
-    monkeypatch.setattr(image_tool, "_dispatch_to_plugin_provider", lambda *a, **k: "{}")
+    _route_to_example_provider(monkeypatch, image_tool, [])
     asked = []
     monkeypatch.setattr("tools.terminal_tool._get_approval_callback",
                         lambda: lambda command, description, **kw: asked.append(description) or "session")
@@ -158,3 +166,37 @@ def test_damaged_index_refuses_changes_and_a_replaced_photo_is_asked_about_again
     swapped = save_reference(_png(tmp_path / "s.png", (0, 0, 0)), "product", replace=True)
     image_tool._handle_image_generate({"prompt": "beach", "image_url": str(swapped.path)})
     assert len(asked) == 2  # different content under the same name is asked about again
+
+
+def test_every_send_route_asks_for_the_destination_that_actually_receives_the_photo(tmp_path, monkeypatch):
+    """The approval sees the same normalized sources the provider gets (a bare-string reference list,
+    an upper-case ``FILE://`` URL) and names the route that sends them: a Krea model with no reachable
+    Krea gateway is sent to FAL, so FAL is the destination asked about."""
+    import tools.image_generation_tool as image_tool
+    from approval import gate
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name in ("HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE", "KREA_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    saved = save_reference(_png(tmp_path / "p.png", (5, 5, 5)), "product")
+    asked, sent = [], []
+    monkeypatch.setattr("tools.terminal_tool._get_approval_callback",
+                        lambda: lambda command, description, **kw: asked.append(description) or "deny")
+    _route_to_example_provider(monkeypatch, image_tool, sent)
+    for args in ({"reference_image_urls": str(saved.path)}, {"image_url": f"FILE://{saved.path}"}):
+        image_tool._handle_image_generate({"prompt": "beach", **args})
+    assert sent == [] and len(asked) == 2 and all("Example Images · m2" in a for a in asked)
+
+    monkeypatch.undo()  # back to the real routing, with a Krea model and no Krea gateway
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.delenv("KREA_API_KEY", raising=False)
+    (tmp_path / "config.yaml").write_text("image_gen:\n  model: krea-2-medium\n", encoding="utf-8")
+    monkeypatch.setattr("tools.terminal_tool._get_approval_callback",
+                        lambda: lambda command, description, **kw: asked.append(description) or "deny")
+    monkeypatch.setattr(image_tool, "_submit_fal_request", lambda *a, **k: sent.append(k) or object())
+    image_tool._handle_image_generate({"prompt": "beach", "image_url": str(saved.path)})
+    assert sent == [] and len(asked) == 3 and "FAL.ai" in asked[2] and "Krea" not in asked[2]

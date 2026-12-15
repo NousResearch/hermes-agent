@@ -29,7 +29,7 @@ from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
-    _UTF8_BOM, _detect_line_ending, _has_bom, _keep_untouched_line_endings, _normalize_line_endings,
+    _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
@@ -1707,8 +1707,8 @@ class ShellFileOperations(FileOperations):
         preservation → atomic write (content rides stdin: no ARG_MAX limit) →
         sha256 verification → lint delta → LSP check when syntax is clean
         (non-blocking; the pre-edit content is its baseline, see ``_maybe_lsp_diagnostics``). ``pre_content``: pre-edit content the
-        caller already has (skips the read; also the line-ending reference, so only
-        lines that differ from it take a new ending); BOM detection always probes disk.
+        caller already has (skips the read; the caller has already given its edit the
+        file's line endings, so ``content`` is written as is); BOM detection always probes disk.
         """
         started = time.monotonic()
         path = self._expand_path(path)
@@ -1734,11 +1734,9 @@ class ShellFileOperations(FileOperations):
                 return refused
         # read_file strips the BOM and models send bare-LF text, so a round-trip would
         # otherwise normalize CRLF files and drop the BOM (prepend only when absent).
-        if edited_from is not None:
-            # The patch modes hand over the exact text they edited: only the lines they
-            # changed may take a new ending.
-            content = _keep_untouched_line_endings(_strip_bom(edited_from)[0], content, original_ending)
-        elif original_ending == "\r\n":
+        # The patch modes (which pass pre_content) splice each replacement with the
+        # endings of the lines it replaces, so their text is written as is.
+        if edited_from is None and original_ending == "\r\n":
             content = _normalize_line_endings(content, "\r\n")
         if has_bom and not _has_bom(content):
             content = _UTF8_BOM + content
@@ -1834,11 +1832,12 @@ class ShellFileOperations(FileOperations):
         from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
         correction_notes = []
         new_content, match_count, strategy, error = fuzzy_find_and_replace(
-            content, old_string, new_string, replace_all, correction_notes=correction_notes)
+            content, old_string, new_string, replace_all, correction_notes=correction_notes,
+            keep_line_endings=True)
         if error or match_count == 0:
             return self._no_match_result(path, content, old_string, new_string, match_count, error)
-        # Models send bare-LF old/new strings; write_file gives the substituted region
-        # the file's ending and leaves every other line's ending as it was.
+        # Models send bare-LF old/new strings; the splice gave each replacement the
+        # endings of the lines it replaced and left every other byte as it was.
         write_result = self.write_file(path, new_content, pre_content=raw_content)
         if write_result.error:
             return PatchResult(error=f"Failed to write changes: {write_result.error}")

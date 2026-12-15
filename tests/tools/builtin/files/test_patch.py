@@ -152,6 +152,41 @@ def test_new_lines_take_the_ending_of_the_lines_they_replace(tmp_path, mode):
     assert target.read_bytes() == b"keep\nx = 9\r\nnew\r\ny = 8\r\nlast"
 
 
+_DISTANT_V4A = """*** Begin Patch
+*** Update File: {path}
+@@
+-MARK
++UPDATED
++insert
+ one
+@@
+ padding
+-MARK
++UPDATED
++insert
+*** End Patch
+"""
+
+
+@pytest.mark.parametrize("mode", ["replace_all", "v4a"])
+def test_edits_far_apart_leave_the_lines_between_untouched(tmp_path, mode):
+    """Two edits with a long, line-shifting gap between them: the CRLF line next to the
+    first edit keeps its ending (Greptile on #170634: whole-file pairing past its size
+    limit lined the shifted lines up by position)."""
+    original = b"MARK\none\nspecial\r\n" + b"padding\n" * 20_001 + b"MARK\n"
+    target = tmp_path / "f.txt"
+    target.write_bytes(original)
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    if mode == "replace_all":
+        res = fops.patch_replace(str(target), "MARK", "UPDATED\ninsert", replace_all=True)
+    else:
+        ops_list, err = parse_v4a_patch(_DISTANT_V4A.format(path=target))
+        assert err is None
+        res = apply_v4a_operations(ops_list, fops)
+    assert res.success is True, res.error
+    assert target.read_bytes() == original.replace(b"MARK\n", b"UPDATED\ninsert\n")
+
+
 @pytest.mark.platforms("posix")
 def test_v4a_overlay_key_respects_symlink_dotdot_resolution(tmp_path):
     """Replays 5b435020bd9: sub/link/../f.txt resolves through symlink, not lexical collapse."""

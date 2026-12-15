@@ -8,7 +8,7 @@ maintainer: xpost
 tier: community
 category: tools
 docs_url: https://github.com/xpost-to/xpost-agent#hermes-agent--plugin-skill--mcp-server
-requires_hermes: ">=0.23.6"
+requires_hermes: ">=1.0.0"
 readme: true
 platforms: []
 capabilities:

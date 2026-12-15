@@ -374,9 +374,14 @@ def _inline_staged(batch: StagedMediaBatch, out: Optional[list] = None) -> list:
         if len(out[i]) > _FAL_INLINE_BUDGET:
             raise ValueError(f"A source image is too large to send inline ({len(out[i])} characters, limit "
                              f"{_FAL_INLINE_BUDGET}); pass a public https URL instead.")
-    if _inline_chars(out) > _FAL_INLINE_BUDGET:
-        out = _fit_inline_budget(out, _FAL_INLINE_BUDGET, min_side=_FAL_MIN_INLINE_SIDE)
-    if (total := _inline_chars(out)) > _FAL_INLINE_BUDGET:
+    # Only the staged images share this budget: a video/audio data: URL in the same batch is still in
+    # ``out`` here (the direct route uploads it afterwards), so it must neither count nor be shrunk.
+    indices = list(staged)
+    if _inline_chars([out[i] for i in indices]) > _FAL_INLINE_BUDGET:
+        fitted = _fit_inline_budget([out[i] for i in indices], _FAL_INLINE_BUDGET, min_side=_FAL_MIN_INLINE_SIDE)
+        for i, url in zip(indices, fitted):
+            out[i] = url
+    if (total := _inline_chars([out[i] for i in indices])) > _FAL_INLINE_BUDGET:
         raise ValueError(f"The source images are too large to send inline together ({total} characters, limit "
                          f"{_FAL_INLINE_BUDGET}); pass fewer images or public https URLs.")
     return out

@@ -107,6 +107,19 @@ def _code_result_suffix(payload: dict) -> str:
     return _cc()._failure_suffix(reason, notes)
 
 
+def execute_code_outcome(content: str, args: dict) -> tuple[str | None, str]:
+    """Keep refusals distinct from execution failures on both compaction paths."""
+    payload = _code_result_payload(content)
+    status, error = payload.get("status"), payload.get("error")
+    if status in ("blocked", "pending_approval") or (
+        isinstance(error, str) and error.lstrip().startswith("BLOCKED")
+    ):
+        refused = _cc()._summarize_refused_tool_result("execute_code", args, json.dumps(payload))
+        if refused is not None:
+            return refused, ""
+    return None, _code_result_suffix(payload)
+
+
 def execute_code_stub(args: dict, content: str, line_count: int) -> str:
     """Keep the execution outcome when deterministic compaction drops the output."""
     from tools.results import has_archive_pointer
@@ -118,19 +131,13 @@ def execute_code_stub(args: dict, content: str, line_count: int) -> str:
         if len(content) <= limit or has_archive_pointer(content):
             return content
 
-    payload = _code_result_payload(content)
-    status, error = payload.get("status"), payload.get("error")
-    if status in ("blocked", "pending_approval") or (
-        isinstance(error, str) and error.lstrip().startswith("BLOCKED")
-    ):
-        refused = cc._summarize_refused_tool_result("execute_code", args, json.dumps(payload))
-        if refused is not None:
-            return refused
-
+    refused, outcome = execute_code_outcome(content, args)
+    if refused:
+        return refused
     code = cc._str_arg(args, "code")
     preview = code[:60].replace("\n", " ") + ("..." if len(code) > 60 else "")
     stub = f"[execute_code] `{preview}` ({line_count} lines output)"
-    return (stub + _code_result_suffix(payload))[:limit]
+    return (stub + outcome)[:limit]
 
 
 def stub_arguments(args: dict) -> str:

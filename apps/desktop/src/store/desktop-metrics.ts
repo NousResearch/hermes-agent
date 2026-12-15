@@ -508,7 +508,7 @@ const LAUNCH_ID = randomUuid()
 let boundOwner: string | null = requestScopeOwner()
 let scope = scopeKey(boundOwner)
 let request: SharedMetricsRequester | null = null
-let queue: [string, Record<string, unknown>][] = []
+let queue: (() => void)[] = []
 let flushingDays = false
 /** Onboarding transitions before the consent answer (memory only); null once the answer is known. */
 let preConsent: (() => void)[] | null = []
@@ -1110,7 +1110,7 @@ function send(method: string, params: Record<string, unknown>): void {
   }
 
   if (!request) {
-    queue = [...queue, [method, params] as [string, Record<string, unknown>]].slice(-QUEUE_MAX)
+    queue = [...queue, () => send(method, params)].slice(-QUEUE_MAX)
 
     return
   }
@@ -1485,7 +1485,8 @@ function sendFirstUse(step: DesktopOnboardingStep, event: DesktopOnboardingEvent
   const key = `${step}:${event}`
 
   if (!requester) {
-    send('shared_metrics.desktop_onboarding', { event, step })
+    // Reconnect must use the same ordered delivery as a connected gateway.
+    queue = [...queue, () => sendFirstUse(step, event)].slice(-QUEUE_MAX)
 
     return
   }
@@ -1770,8 +1771,8 @@ export function flushDesktopMetrics(): void {
 
   queue = []
 
-  for (const [method, params] of waiting) {
-    send(method, params)
+  for (const deliver of waiting) {
+    deliver()
   }
 
   void flushPendingDays()

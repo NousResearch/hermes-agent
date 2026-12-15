@@ -166,6 +166,43 @@ describe('first-use funnel entry points', () => {
     expect(funnel(sent)).toEqual(['first_exposure:reached', 'agent_ready:reached'])
   })
 
+  it('reconnect waits for exposure before delivering readiness and drops held steps on profile switch', async () => {
+    const sent: string[] = []
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    const request: SharedMetricsRequester = async (_, params) => {
+      if (params?.step) {
+        sent.push(String(params.step))
+      }
+      if (params?.step === 'first_exposure') {
+        await blocked
+      }
+
+      return undefined as never
+    }
+
+    bindDesktopMetrics(null, '|other')
+    setupGuideTransition('idle', 'shown')
+    bindDesktopMetrics(null)
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    await flush()
+    bindDesktopMetrics(request)
+    await flush()
+    expect(sent).toEqual([])
+    bindDesktopMetrics(null)
+    $desktopOnboarding.set({ ...BOOT, configured: true })
+    setupGuideTransition('idle', 'shown')
+    await flush()
+    bindDesktopMetrics(request)
+    await flush()
+    const beforeAck = [...sent]
+
+    release()
+    await flush()
+    expect(beforeAck).toEqual(['first_exposure'])
+    expect(sent).toEqual(['first_exposure', 'agent_ready'])
+  })
+
   it('a Settings rerun of the setup guide is not a first exposure', async () => {
     $setupGuideRerun.set(true)
 
@@ -199,7 +236,9 @@ describe('first-use funnel entry points', () => {
       onboardingWalk({ configured: false })
     })
 
-    const stored = Object.values({ ...window.localStorage }).join('\n')
+    const stored = Array.from({ length: window.localStorage.length }, (_, index) =>
+      window.localStorage.getItem(window.localStorage.key(index) ?? '')
+    ).join('\n')
 
     expect(stored).toContain('first_exposure:reached')
     expect(stored).not.toMatch(/"open":\{[^}]*(first_exposure|choice_|auth_start)/)

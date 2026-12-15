@@ -11,6 +11,8 @@ import type { GatewayEventName } from '@hermes/shared'
 
 import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { bindDesktopMetrics, captureDesktopMetricsGate, recordOnboarding, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
+import { immediateMetricsLocks, setMetricsGate } from '@/store/desktop-metrics-test-locks'
 import { $activeGatewayProfile } from '@/store/profile'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
 import {
@@ -66,6 +68,35 @@ function context(type: GatewayEventName): GatewayEventContext {
 describe('handleMessageStreamEvent session-control integration', () => {
   beforeEach(() => {
     refreshSupportedSessionControlAfterTurn.mockClear()
+  })
+
+  it('a completed reply on another profile cannot claim the focused profile’s first reply', async () => {
+    immediateMetricsLocks()
+    resetDesktopMetricsForTests()
+    const sent: string[] = []
+
+    try {
+      bindDesktopMetrics(async (_, params) => {
+        if (params?.step) {
+          sent.push(String(params.step))
+        }
+
+        return undefined as never
+      })
+      await setMetricsGate(captureDesktopMetricsGate, 'on')
+      recordOnboarding('first_exposure', 'reached')
+      recordOnboarding('agent_ready', 'reached')
+      const reply = { ...context('message.complete'), payload: { status: 'complete', text: 'answer' } }
+
+      handleMessageStreamEvent({ ...reply, fromActiveSource: () => false })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(sent).toEqual(['first_exposure', 'agent_ready'])
+      handleMessageStreamEvent(reply)
+      await vi.waitFor(() => expect(sent).toEqual(['first_exposure', 'agent_ready', 'first_reply']))
+    } finally {
+      resetDesktopMetricsForTests()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('refreshes only after message.complete, through the store seam', () => {

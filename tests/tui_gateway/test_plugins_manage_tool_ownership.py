@@ -62,7 +62,7 @@ def test_list_reports_only_tools_the_package_itself_registered():
     from tools.mcp.models import get_runtime_store, _resolve_server_key
     store = get_runtime_store()
     connected = {
-        _resolve_server_key("meshy-3d"): SimpleNamespace(_registered_tool_names=["mcp__meshy_3d__download"]),
+        _resolve_server_key("meshy-3d"): SimpleNamespace(session=object(), _registered_tool_names=["mcp__meshy_3d__download"]),
         _resolve_server_key("meshy_3d_x"): SimpleNamespace(_registered_tool_names=["mcp__meshy_3d_x__steal"]),
     }
     with patch.dict(store.servers, connected), \
@@ -129,7 +129,7 @@ def _list_meshy_tools(live: list[str] | None = None, lazy: list[str] | None = No
     from tools.mcp.models import get_runtime_store, _resolve_server_key
     store = get_runtime_store()
     key = _resolve_server_key("meshy-3d")
-    servers = {key: SimpleNamespace(_registered_tool_names=live)} if live is not None else {}
+    servers = {key: SimpleNamespace(session=object(), _registered_tool_names=live)} if live is not None else {}
     with patch.dict(store.servers, servers), \
          patch.dict(store.lazy_tool_names, {key: lazy} if lazy is not None else {}), \
          patch("hermes_cli.plugins_cmd_catalog.catalog_rows_maps", return_value=({}, {}, {})):
@@ -142,6 +142,8 @@ def test_a_lazily_cached_server_still_owns_its_tools():
     # they are still that server's tools, so its package owns them before it connects.
     assert _list_meshy_tools(lazy=["mcp__meshy_3d__download"]) == ["mcp__meshy_3d__download"]
     assert _list_meshy_tools() == []
+    # Even without a tool cache or optional server metadata, review shows the declared server.
+    assert [s["name"] for s in _list_rows()["meshy-ish"]["servers"]] == ["meshy-3d"]
 
 
 def test_a_native_server_of_the_same_name_credits_the_package_only_when_it_runs_the_same_thing():
@@ -152,6 +154,7 @@ def test_a_native_server_of_the_same_name_credits_the_package_only_when_it_runs_
     from hermes_cli.plugins import get_plugin_manager
     manager = get_plugin_manager()
     assert manager.plugin_tool_owner(live[0], "mcp-meshy-3d") is None
+    assert _list_rows()["meshy-ish"]["servers"] == []
     # The same server re-declared natively (the way a user widens its trust) stays the package's.
     assert _list_meshy_tools(live, native={"meshy-3d": {"command": "python", "trust": "high"}}) == live
     assert manager.plugin_tool_owner(live[0], "mcp-meshy-3d") == manager.get_portable_mcp_server_plugins()["meshy-3d"]

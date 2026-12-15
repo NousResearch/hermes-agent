@@ -745,10 +745,10 @@ const ChatViewContent = memo(function ChatViewContent({
           {...dropHandlers}
         >
           <Thread
+            {...landing}
             clampToComposer={showChatBar}
             cwd={currentCwd}
             gateway={gateway}
-            intro={landing.intro}
             loading={threadLoading}
             onBranchInNewChat={onBranchInNewChat}
             onCancel={haltRun}

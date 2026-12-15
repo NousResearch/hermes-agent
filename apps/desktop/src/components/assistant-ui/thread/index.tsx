@@ -42,6 +42,7 @@ interface ThreadEditContextValue {
 const ThreadEditContext = createContext<ThreadEditContextValue>({ cwd: null, gateway: null, sessionId: null })
 
 interface ThreadProps {
+  centered?: boolean
   clampToComposer?: boolean
   cwd?: string | null
   gateway?: HermesGateway | null
@@ -80,6 +81,7 @@ function historyBranchRowId(page: readonly ChatMessage[], messageId: string): nu
 // and loadingIndicator memos below), so the only thing that gets through is a
 // genuine change.
 export const Thread = memo(function Thread({
+  centered,
   clampToComposer = false,
   cwd = null,
   gateway = null,
@@ -251,7 +253,8 @@ export const Thread = memo(function Thread({
         className="relative grid h-full min-h-0 max-w-full grid-rows-[minmax(0,1fr)] overflow-hidden bg-transparent contain-[layout_paint]"
         data-slot="thread"
       >
-        {!signedOut && (
+        {/* New chat can center the composer before the runtime clears the previous transcript. */}
+        {!signedOut && !centered && (
           <>
             <ThreadMessageList
               clampToComposer={clampToComposer}

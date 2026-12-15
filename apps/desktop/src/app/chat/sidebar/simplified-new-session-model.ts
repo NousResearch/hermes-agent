@@ -29,6 +29,8 @@ export function startSimplifiedAgentSession(
 
   setWorkspaceScope('sessions')
 
+  const starter: [] | [string] = options?.starter === undefined ? [] : [options.starter]
+
   if (agent.connectionId) {
     newSessionInAgent(
       {
@@ -36,10 +38,10 @@ export function startSimplifiedAgentSession(
         profile: agent.profile,
         ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
       },
-      options?.starter
+      ...starter
     )
   } else {
-    newSessionInProfile(agent.profile, options?.starter)
+    newSessionInProfile(agent.profile, ...starter)
   }
 }
 

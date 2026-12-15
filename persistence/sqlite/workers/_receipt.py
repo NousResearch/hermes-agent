@@ -95,7 +95,7 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
         elif key == 'absolute':
             valid = type(value) is bool
         elif key == 'cost_status' and auxiliary:
-            valid = value is None or value in _AUX_COST_STATUSES
+            valid = value is None or (isinstance(value, str) and value in _AUX_COST_STATUSES)
         else:
             valid = value is None or (isinstance(value, str) and len(value) <= 4096)
         if not valid:

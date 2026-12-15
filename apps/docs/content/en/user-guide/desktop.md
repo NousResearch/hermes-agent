@@ -496,6 +496,10 @@ desktop:
 
 The pre-window reader is a small YAML subset, not the full parser the rest of Hermes uses, because it has to run before the app loads anything. Other indentations are valid YAML but are ignored here; when that happens the app logs `desktop.electron_flags / desktop.renderer_max_old_space_mb were ignored` at startup and launches with Chromium's defaults.
 
+#### Interrupted chats resume after a crash or reboot
+
+If the gateway stops in the middle of a reply (crash, reboot, forced kill), the next gateway start picks the turn back up on its own, even if no Desktop window is open; when you open the chat you see the resumed turn like any other. `desktop.auto_continue` (`enabled`, `freshness_minutes`, `max_attempts`) controls it for every surface; see [Session resume across gateway restarts](./messaging/index.md#session-resume-across-gateway-restarts).
+
 ### Settings & onboarding
 
 Manage providers, models, tools, and credentials from a real UI instead of editing YAML. First-run onboarding gets you to your first message in seconds. The settings panes cover providers/keys, model selection, toolset configuration, MCP servers, machines, and session management.

@@ -101,6 +101,15 @@ function QuickComposer() {
     setState(next)
     const api = window.hermesDesktop?.quickEntry
 
+    // Main holds a staged file until told otherwise, so every file that leaves
+    // the surface (removed, dismissed, sent) is released here; a draft kept
+    // across a hide keeps its handles for the retry.
+    for (const file of current.files) {
+      if (!next.files.some(kept => kept.id === file.id)) {
+        void api?.releaseFile?.(file.id)
+      }
+    }
+
     if (send) {
       const submitId = submitIdRef.current
       void api

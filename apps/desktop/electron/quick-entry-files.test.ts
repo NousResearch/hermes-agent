@@ -55,8 +55,34 @@ describe('Quick Entry file staging', () => {
     })
     expect(files.heldCount(1)).toBe(1)
 
-    // Cancel (window hidden) drops every handle; nothing was ever uploaded.
+    // A closed or crashed window drops every handle; nothing was ever uploaded.
     files.clear(1)
     expect(await files.claim(1, ['f1'])).toEqual({ expired: true })
+  })
+
+  it('keeps both handles when two drops are checked at the same time', async () => {
+    const checks: (() => void)[] = []
+    let held = true
+    let n = 0
+    const files = createQuickEntryFileStage({
+      newId: () => `f${++n}`,
+      stat: () =>
+        held ? new Promise(resolve => checks.push(() => resolve({ isFile: true }))) : Promise.resolve({ isFile: true })
+    })
+    const first = files.stage(1, '/home/u/a.pdf')
+    const second = files.stage(1, '/home/u/b.pdf')
+    held = false
+    checks.forEach(release => release())
+    expect(await Promise.all([first, second])).toEqual([
+      { id: 'f1', label: 'a.pdf' },
+      { id: 'f2', label: 'b.pdf' }
+    ])
+    expect(files.heldCount(1)).toBe(2)
+    expect(await files.claim(1, ['f1', 'f2'])).toEqual({
+      files: [
+        { label: 'a.pdf', path: '/home/u/a.pdf' },
+        { label: 'b.pdf', path: '/home/u/b.pdf' }
+      ]
+    })
   })
 })

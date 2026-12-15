@@ -33,7 +33,10 @@ export function installQuickEntryFiles(isQuickEntrySender: (sender: WebContents)
     bind(win: BrowserWindow) {
       const owner = win.webContents.id
       const clear = () => files.clear(owner)
-      win.on('hide', clear)
+      // Not on hide: a draft retained across a hide (a send still pending
+      // whose refusal arrives later) keeps its chips, and those must stay
+      // sendable. The renderer releases every handle it drops (dismiss,
+      // removal, success); a dead or closed renderer loses them all here.
       win.webContents.on('render-process-gone', clear)
       win.webContents.once('destroyed', clear)
     }

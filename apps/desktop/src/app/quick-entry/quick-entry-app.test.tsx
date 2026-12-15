@@ -163,6 +163,39 @@ describe('QuickEntryApp', () => {
     )
   })
 
+  it('keeps the file handles of a retained draft across a hide and releases them on dismiss', async () => {
+    let shown!: () => void
+    let refuse!: (value: unknown) => void
+    const releaseFile = vi.fn()
+    const submit = vi.fn(() => new Promise(resolve => (refuse = resolve)))
+    Object.assign(window.hermesDesktop!, { getPathForFile: () => '/docs/report.pdf' })
+    Object.assign(window.hermesDesktop!.quickEntry!, {
+      onShown: (fn: () => void) => {
+        shown = fn
+      },
+      releaseFile,
+      stageFile: async () => ({ id: 'held', label: 'report.pdf' }),
+      submit
+    })
+    render(<QuickEntryApp />)
+    act(() => pushState?.({ connected: true, current: { agent: 'work', chat: 'alpha', machine: 'local' }, sessions: [] }))
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'summarize' } })
+    await act(async () => void fireEvent.drop(input, { dataTransfer: { files: [new File([], 'report.pdf')] } }))
+    await act(async () => void fireEvent.keyDown(input, { key: 'Enter' }))
+    // Clicked away mid-send; the send is refused while hidden; summoned again.
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+    await act(async () => refuse({ code: 'submit-rejected', ok: false, retryable: true }))
+    act(() => shown())
+    expect(screen.getAllByRole('button', { name: /report\.pdf/ })).toHaveLength(1)
+    expect(releaseFile).not.toHaveBeenCalled()
+    // Escape discards the draft: its handle is released in main.
+    act(() => void fireEvent.keyDown(input, { key: 'Escape' }))
+    expect(releaseFile).toHaveBeenCalledExactlyOnceWith('held')
+  })
+
   it.each(['reopen', 'switch chat'])('releases an unfinished file drop on %s', async action => {
     let shown!: () => void
     let finish!: (value: unknown) => void

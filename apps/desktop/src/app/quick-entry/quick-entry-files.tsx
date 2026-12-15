@@ -33,6 +33,7 @@ export function useQuickEntryFiles(
     }
   }, [state.visible, state.files.length])
 
+
   const stageFiles = useCallback(
     async (files: File[]) => {
       const api = window.hermesDesktop
@@ -93,10 +94,7 @@ export function useQuickEntryFiles(
         void stageFiles(Array.from(event.dataTransfer.files))
       }
     },
-    removeFile: (id: string) => {
-      dispatch({ id, type: 'file-remove' })
-      void window.hermesDesktop?.quickEntry?.releaseFile?.(id)
-    }
+    removeFile: (id: string) => dispatch({ id, type: 'file-remove' })
   }
 }
 

@@ -30,6 +30,8 @@ export function createQuickEntryFileStage(options: {
   let sequence = 0
   const newId = options.newId ?? (() => `qf-${Date.now().toString(36)}-${++sequence}`)
 
+  const heldCount = (owner: number) => owners.get(owner)?.size ?? 0
+
   async function readable(file: string) {
     const stat = await options.stat(file).catch(() => null)
 
@@ -44,9 +46,15 @@ export function createQuickEntryFileStage(options: {
         return null
       }
 
+      if (heldCount(owner) >= QUICK_ENTRY_MAX_FILES || !(await readable(raw))) {
+        return null
+      }
+
+      // Read the owner's map only after the pause: two overlapping drops must
+      // land in ONE map, or the later publish replaces the earlier handle.
       const files = owners.get(owner) ?? new Map<string, QuickEntryStagedPath>()
 
-      if (files.size >= QUICK_ENTRY_MAX_FILES || !(await readable(raw))) {
+      if (files.size >= QUICK_ENTRY_MAX_FILES) {
         return null
       }
 
@@ -106,6 +114,6 @@ export function createQuickEntryFileStage(options: {
 
       return missing.length ? { missing } : { files: resolved }
     },
-    heldCount: (owner: number) => owners.get(owner)?.size ?? 0
+    heldCount
   }
 }

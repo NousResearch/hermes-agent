@@ -9,11 +9,14 @@ a session is on.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Optional
 
 from hermes_cli.projects_db import recall_only_projects
 from persistence.conversation.search import ProjectRecallScope
+
+logger = logging.getLogger(__name__)
 
 # A delegated child has no project of its own: it recalls as the session that spawned it.
 _DELEGATED_SOURCE = "subagent"
@@ -85,3 +88,19 @@ def refuse_refile_across_boundary(store, session_id: str, membership) -> None:
 def project_memory_dir(home: Path | str, project_id: str) -> Path:
     """Where an inside session keeps its built-in memory (``MEMORY.md`` / ``USER.md``)."""
     return Path(home) / "memories" / "projects" / project_id
+
+
+def project_memory_side(agent, home: Path | str) -> tuple[Optional[Path], bool]:
+    """``(memory_dir, known)`` for an agent being built: the project store of a chat inside a project-only recall
+    project (``None`` outside every one), and ``known`` False when the boundary could not be read, so the caller
+    loads no memory at all. A delegated child is built before its row exists: it is judged by its spawner."""
+    judged = (agent._parent_session_id if getattr(agent, "platform", None) == _DELEGATED_SOURCE
+              and getattr(agent, "_parent_session_id", None) else getattr(agent, "session_id", None))
+    if not judged:
+        return None, True
+    try:
+        inside = inside_project(getattr(agent, "persistence", None), home, judged)
+    except Exception:  # health: allow BLE001 -- an unreadable boundary must not load memory across it
+        logger.warning("Project recall boundary unreadable; memory is off for this session", exc_info=True)
+        return None, False
+    return (project_memory_dir(home, inside) if inside else None), True

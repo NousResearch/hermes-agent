@@ -35,6 +35,7 @@ from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
 from agent.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
+from agent.project_recall import project_memory_side
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
 from agent.agent_init_compression_notice import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
@@ -1109,23 +1110,6 @@ def _apply_display_config(agent, _agent_cfg, platform):
         _ra().logger.warning("Tool loop guardrail config ignored: %s", _tlg_err)
 
 
-def _project_memory_side(agent):
-    """``(memory_dir, known)``: the project store of a chat inside a project-only recall project (``None``
-    outside every one); ``known`` is False when the boundary could not be read, so no memory is loaded."""
-    # A delegated child is built before its row exists: it is judged by the session that spawned it.
-    judged = (agent._parent_session_id if getattr(agent, "platform", None) == "subagent"
-              and getattr(agent, "_parent_session_id", None) else getattr(agent, "session_id", None))
-    if not judged:
-        return None, True
-    from agent.project_recall import inside_project, project_memory_dir
-    try:
-        inside = inside_project(getattr(agent, "persistence", None), get_hermes_home(), judged)
-    except Exception:  # health: allow BLE001 -- an unreadable boundary must not load memory across it
-        _ra().logger.warning("Project recall boundary unreadable; memory is off for this session", exc_info=True)
-        return None, False
-    return (project_memory_dir(get_hermes_home(), inside) if inside else None), True
-
-
 def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     # Persistent memory (MEMORY.md + USER.md) — loaded from disk
     agent._memory_store = None
@@ -1136,26 +1120,16 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     agent._iters_since_skill = 0
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
-    if safe_worker_enabled() or not host_feature_enabled("builtin_memory"):  # hosted: not the agent's memory
+    project_memory_dir, side_known = project_memory_side(agent, get_hermes_home())  # project-only recall
+    if safe_worker_enabled() or not host_feature_enabled("builtin_memory") or not side_known:  # hosted / no boundary
         agent._memory_manager = None
         return
-    # skip_memory skips the external *provider*; enabled_toolsets=["memory"] still gets the
-    # built-in store so the memory tool never sees store=None.
     # Flush/background agents can still pass enabled_toolsets=["memory"] so the built-in file store exists
     # and the memory tool does not fail with store=None (#65429). A toolset on disabled_toolsets is not a
     # request: a caller that denylists memory while its default toolset still names it must not get
-    # MEMORY.md loaded by an enabled-only check. (Cron agents now run with skip_memory=False and take the
-    # normal path here.)
-    _memory_toolset_requested = (
-        "memory" in (agent.enabled_toolsets or [])
-        and "memory" not in (agent.disabled_toolsets or [])
-    )
-    # Project-only recall: a chat inside such a project keeps its memory in the project's own store and
-    # runs no external provider (none keeps a per-project namespace). An unknown side loads no memory at all.
-    project_memory_dir, side_known = _project_memory_side(agent)
-    if not side_known:
-        agent._memory_manager = None
-        return
+    # MEMORY.md loaded by an enabled-only check.
+    _memory_toolset_requested = ("memory" in (agent.enabled_toolsets or [])
+                                 and "memory" not in (agent.disabled_toolsets or []))
     if not skip_memory or _memory_toolset_requested:
         # Memory is optional — don't break agent init
         with suppress(Exception):
@@ -1183,9 +1157,8 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
                 agent._memory_store.load_from_disk()
 
     agent._memory_manager = None  # external memory provider plugin (one at a time, alongside built-in)
-    if project_memory_dir is not None:
-        _ra().logger.info("Project-only recall: external memory provider off for this session")
-    elif memory_manager is not None and not skip_memory:
+    skip_memory = skip_memory or project_memory_dir is not None  # project-only recall: no per-project provider
+    if memory_manager is not None and not skip_memory:
         # A caller rebuilding the agent per turn (gateway api_server) hands back the session's initialized
         # manager: providers keep prefetch/retain state across turns, no initialize_all (#120116).
         agent._memory_manager = memory_manager

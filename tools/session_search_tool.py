@@ -22,7 +22,10 @@ from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
 from agent.message_metadata import DATA_USE
+from agent.project_recall import outside_scope, recall_scope
 from agent.redact import redact_derived_text
+from hermes_cli import profiles as profiles_mod
+from hermes_constants import get_hermes_home
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView
@@ -816,9 +819,6 @@ def _recall_boundary(own, current_session_id: Optional[str], other_profile: Opti
     The caller's side is judged in its own store; a read of another profile's store is a read from outside
     every project there, and a chat inside a project reads no other profile at all. An unreadable project
     store fails the read closed rather than treating protected history as unprotected."""
-    from agent.project_recall import outside_scope, recall_scope
-    from hermes_cli import profiles as profiles_mod
-    from hermes_constants import get_hermes_home
     try:
         scope = recall_scope(own, get_hermes_home(), current_session_id)
         if other_profile is not None:

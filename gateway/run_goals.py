@@ -16,10 +16,12 @@ import uuid
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, Optional
 
+from agent import auxiliary_client
 from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
+from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import DEFAULT_MAX_TURNS
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -375,12 +377,37 @@ class GatewayGoalsMixin:
         # judge_goal() is a synchronous aux-LLM HTTP call (10-40 s; would block Discord heartbeats).
         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars
         # without which aux credential resolution fails under multiplexing.
-        def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
-            with mgr.unless_replaced():
+        def judge():
+            # A pinned judge can run even when the session has no usable credentials.
+            provider, *_ = auxiliary_client._resolve_task_provider_model("goal_judge")
+            runtime_scope = nullcontext()
+            if provider == "auto":
+                try:
+                    model, runtime = self._resolve_session_agent_runtime(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                        source=source,
+                        session_key=getattr(session_entry, "session_key", None),
+                        record_notice=False,
+                    )
+                except AuthorityRefusal as exc:
+                    logger.warning("Goal judge skipped: session runtime refused (%s)", exc.reason)
+                    raise
+                except RuntimeError:
+                    # Fall back to config without inheriting another session's runtime.
+                    logger.warning(
+                        "Goal judge: session runtime resolution failed, falling back to configured defaults",
+                        exc_info=True,
+                    )
+                    judge_runtime = {}
+                else:
+                    judge_runtime = {**runtime, "model": model}
+                runtime_scope = auxiliary_client.scoped_runtime_main(judge_runtime)
+
+            with runtime_scope, mgr.unless_replaced():
                 return mgr.evaluate_after_turn(
                     final_response or "", user_initiated=True, background_processes=_bg_procs,
                     active_delegations=_active_deleg,
                 )
+
         decision = await self._run_in_executor_with_context(
             judge,
         )

@@ -66,3 +66,9 @@ def test_origin_block_with_no_user_words_collapses_to_none():
 
 def test_non_steer_text_is_untouched():
     assert steer_marker_text("just a normal message") is None
+
+
+def test_steers_buffered_together_each_drop_their_origin_block():
+    # AIAgent.steer() newline-joins steers that arrive before the next drain.
+    joined = "\n".join((_ORIGIN + "first note", _ORIGIN + "second note"))
+    assert steer_marker_text(format_steer_marker(joined)) == "first note\nsecond note"

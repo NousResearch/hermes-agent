@@ -3789,6 +3789,7 @@ export const zhOverrides = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `子代理更新延迟 · ${seconds} 秒`,
     hideStack: '隐藏状态面板',
     showStack: '显示状态面板',
     agents: '代理',

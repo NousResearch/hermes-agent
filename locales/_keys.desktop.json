@@ -7283,6 +7283,7 @@
     "statusStack.goalWaiting",
     "statusStack.hideStack",
     "statusStack.previousTodos",
+    "statusStack.rosterDelayed",
     "statusStack.running",
     "statusStack.showStack",
     "statusStack.stop",

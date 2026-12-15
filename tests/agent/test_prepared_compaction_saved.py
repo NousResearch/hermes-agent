@@ -114,3 +114,30 @@ def test_new_chat_deletes_the_saved_summary_and_a_changed_transcript_refuses_it(
     assert not [e for e in events if e[0] == "used"] and _saved(db) is None
     terminal = ("discarded", "text_changed", "restored") if end == "rewound" else ("discarded", "user_reset", None)
     assert terminal in events
+
+
+def test_saved_summary_key_is_a_registered_sidecar_and_literal_is_named_once():
+    """S1 regression (t_fde82fee): the crash was this writer's key missing from
+    the owner's SIDECAR_KEYS allowlist. Pin the three links of the convention
+    81af43c0e1 established: the writer's name is the vocabulary's constant, that
+    constant is registered in SIDECAR_KEYS, and no production module re-spells
+    the stored literal (it lives only in the vocabulary's naming site).
+    """
+    import pathlib
+    from persistence.workers import vocabulary
+
+    assert pc.SAVED_SUMMARY_KEY == getattr(vocabulary, "PREPARED_SUMMARY_MODEL_CONFIG_KEY")
+    assert pc.SAVED_SUMMARY_KEY in vocabulary.SIDECAR_KEYS
+
+    root = pathlib.Path(pc.__file__).resolve().parents[1]
+    naming_site = root / "persistence" / "workers" / "vocabulary.py"
+    needle = pc.SAVED_SUMMARY_KEY  # the stored key, read as a value, never re-spelled
+    offenders = []
+    for pkg in ("agent", "gateway", "hermes_cli", "persistence", "tools",
+                "tui_gateway", "cron", "session_rules"):
+        for path in (root / pkg).rglob("*.py"):
+            if path == naming_site:
+                continue
+            if needle in path.read_text(encoding="utf-8", errors="ignore"):
+                offenders.append(str(path.relative_to(root)))
+    assert offenders == []

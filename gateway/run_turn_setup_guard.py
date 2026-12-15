@@ -43,7 +43,9 @@ def _end_if_stopped(runner, event, quick_key: str, run_generation: int) -> None:
     invalidated this run generation (its reply said the turn was stopped), or the session authority
     latched it for this exact claim before the turn existed here (its reply saw no active task), which
     the agent would only obey after it was built."""
-    if not runner._is_session_run_current(quick_key, run_generation):
+    # /stop and /new only ever advance the monotonic generation: a key that never claimed one
+    # (current 0) is not stopped, only one a newer claim or invalidation moved past.
+    if quick_key and runner._current_session_run_generation(quick_key) > int(run_generation):
         raise PreagentSetupStopped
     claim = getattr(event, "_claimed_owner", None)
     if claim is None:

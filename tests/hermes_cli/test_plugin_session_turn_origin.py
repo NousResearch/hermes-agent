@@ -248,7 +248,7 @@ def test_a_delegated_child_reads_nothing_of_its_parent_s_turn():
     from gateway.platforms.event import MessageEvent
     from gateway.session_context import clear_session_vars, set_session_vars
     from hermes_cli.plugin_session import turn_origin
-    from tools.delegate_tool_child_run import _ChildRun
+    from agent.subagents.child_run import _ChildRun
     seen = []
 
     class Child:

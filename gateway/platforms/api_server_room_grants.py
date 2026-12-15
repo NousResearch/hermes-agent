@@ -1,6 +1,7 @@
 """RoomLink room-member grants and capability HTTP handlers."""
 
-import asyncio
+from __future__ import annotations
+
 import sqlite3
 import time
 import uuid
@@ -296,8 +297,9 @@ async def _handle_room_member_run_close(self, request: web.Request) -> web.Respo
             or type(generation) is not int or generation < 1):
         return _json_error(_openai_error, "Run close takes task_id and execution_generation.",
                            code="invalid_room_run_close", status=400)
+    from gateway.platforms.api_server_drain import drain_gate
     try:
-        outcome, record = await asyncio.to_thread(
+        outcome, record = await drain_gate(self).to_thread(
             self._run_idempotency_store.find_or_close, room_run_scope(claims), f"room:{task_id}:{generation}")
     except (sqlite3.Error, OSError):
         return _json_error(

@@ -8,6 +8,7 @@ delivers it.
 from __future__ import annotations
 
 import contextlib as _contextlib
+import logging as _logging
 from pathlib import Path as _Path
 from typing import TYPE_CHECKING as _TYPE_CHECKING, Any as _Any, Optional as _Optional
 
@@ -16,9 +17,12 @@ from cron.jobs import AmbiguousJobReference
 if _TYPE_CHECKING:
     from cron.scheduler import CronSchedulerRegistrationError
 
+_logger = _logging.getLogger(__name__)
+
 __all__ = [
     "AmbiguousJobReference",
     "CronSchedulerRegistrationError",
+    "agent_scheduling_allowed",
     "delivery_platforms",
     "ensure_named_job",
 ]
@@ -92,7 +96,7 @@ def ensure_named_job(
     """
     from cron.jobs import _normalize_job_record, load_jobs
     from cron.scheduler import CronSchedulerRegistrationError, create_job_with_scheduler_registration
-    from cron.scheduler_provider import resolve_cron_scheduler
+    from cron.scheduler_provider import effective_cron_scheduler
 
     if not isinstance(name, str) or not name or name != name.strip():
         raise ValueError(
@@ -108,7 +112,7 @@ def ensure_named_job(
             job = matches[0]
             if job.get("enabled", True):
                 try:
-                    resolve_cron_scheduler().register_job(job)
+                    effective_cron_scheduler().register_job(job)
                 except Exception as exc:
                     raise CronSchedulerRegistrationError(job, exc) from exc
             return job
@@ -153,3 +157,60 @@ def delivery_platforms(
             return None
         platforms = [str(target["platform"]).lower() for target in _resolve_delivery_targets(job)]
     return tuple(dict.fromkeys(platforms))
+
+
+@_contextlib.contextmanager
+def _config_only_scope(home: _Optional[_Path]):
+    """Bind only *home*'s profile scope without hydrating its secrets or running external secret
+    sources, for config-only policy reads."""
+    if home is None:
+        yield
+        return
+    from agent.runtime_scope import bind_profile_scope
+
+    with bind_profile_scope(home, hydrate_secrets=False):
+        yield
+
+
+def agent_scheduling_allowed(*, home: _Optional[str | _Path] = None) -> bool:
+    """Whether the profile lets a cron run schedule cron jobs itself (``cron.allow_agent_scheduling``).
+
+    ``True`` only when that setting is on, read the way cron reads it when it decides whether a cron
+    run gets the ``cronjob`` toolset. ``False`` when it is unset or off, and also when the profile's
+    config cannot be read or parsed (no last-known-good copy stands in) or its ``cron`` section is
+    not a mapping. Check it before ``ensure_named_job`` defers a follow-up job from inside a cron
+    run, so a profile that keeps agent scheduling off cannot chain jobs through a plugin.
+
+    ``home`` reads that profile's config instead of the active one's (``~`` and environment
+    variables expanded once) without hydrating that profile's secrets or running its secret sources;
+    a ``home`` that is not an existing directory returns ``False``.
+    A profile with no ``config.yaml`` returns ``False`` (cron skips its config then, so a managed
+    overlay alone never enables it). A frozen-policy worker is detached from profile files and
+    answers only for its own profile, from its config snapshot; another ``home`` returns ``False``.
+    """
+    from agent.safe_worker_policy import worker_config_snapshot
+    from hermes_cli.config_backend import ConfigBackendUnavailable, config_exists
+    from hermes_constants import get_hermes_home
+
+    home = _expanded(home)
+    if home is not None and not home.is_dir():
+        return False
+    try:
+        if (home is not None and worker_config_snapshot() is not None
+                and home.resolve() != get_hermes_home().resolve()):
+            return False  # a frozen worker must not read another profile's files
+        with _config_only_scope(home):
+            from hermes_cli.config import get_config_path
+            from hermes_cli.config_effective import load_user_config_effective
+            cfg_path = get_config_path()
+            if not config_exists(str(cfg_path)):
+                return False  # same guard cron/scheduler.py applies before reading the config
+            cfg = load_user_config_effective(cfg_path, fail_closed=True)
+    except (Exception, ConfigBackendUnavailable):  # unreadable, unparsable, backend down or unbindable
+        _logger.debug("cron.allow_agent_scheduling unreadable for %s", home or "the active profile",
+                      exc_info=True)
+        return False
+    cron_cfg = cfg.get("cron") if isinstance(cfg, dict) else None
+    if not isinstance(cron_cfg, dict):
+        return False
+    return bool(cron_cfg.get("allow_agent_scheduling"))

@@ -35,7 +35,7 @@ def test_unreachable_raw_host_falls_back_to_the_api_and_is_tried_once(monkeypatc
     SSRFConnectionBlocked, a ValueError the raw attempt did not catch: every install failed before
     the API fallback. A dropped-packet firewall costs a 15 s timeout per file, so stop after one."""
     import tools.skills_hub as hub
-    from tools.url_safety import SSRFConnectionBlocked
+    from utils.url_safety import SSRFConnectionBlocked
     hosts = []
 
     def fake_get(url, **_kw):

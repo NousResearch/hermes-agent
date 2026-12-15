@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const STORAGE_KEY = 'hermes.desktop.terminals.v1'
 
@@ -12,6 +13,10 @@ async function loadTerminalStore() {
 
   return { ...(await import('./terminals')), $currentCwd }
 }
+
+afterAll(() => {
+  vi.doUnmock('@/store/session')
+})
 
 describe('terminal store persistence', () => {
   beforeEach(() => {
@@ -136,6 +141,22 @@ describe('terminal store persistence', () => {
     updateTerminalReviveBuffer(id, 'late closed snapshot')
     expect($terminals.get()).toBe(closed)
     expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
+  })
+
+  it('closing a just-opened tab returns to the tab it was opened from', async () => {
+    const { $activeTerminalId, createTerminal, removeExitedTerminal, selectTerminal } = await loadTerminalStore()
+    const [one, two, three] = [createTerminal('/r'), createTerminal('/r'), createTerminal('/r')]
+
+    selectTerminal(one)
+    removeExitedTerminal(createTerminal('/r'))
+    expect($activeTerminalId.get()).toBe(one) // the slot rule would land on `three`
+
+    // Fronting another tab first forgets the opener: the slot rule applies again.
+    const four = createTerminal('/r')
+    selectTerminal(two)
+    selectTerminal(four)
+    removeExitedTerminal(four)
+    expect($activeTerminalId.get()).toBe(three)
   })
 
   it('clears remembered tabs when all terminals close', async () => {

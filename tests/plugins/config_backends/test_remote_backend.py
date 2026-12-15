@@ -260,6 +260,34 @@ def test_bulk_save_strips_locked_keys_and_sends_the_rest(plane, capsys):
     assert "locked by Remote Config were not saved: terminal" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("name, lock", [("poet", "personalities"), (r"a.b\c", r"personalities.a\.b\\c")])
+def test_config_put_refuses_a_locked_personality_removal(plane, name, lock):
+    plane.upper = {"personalities": {name: "Write verse."}}
+    plane.upper_locks = [{"path": lock, "level": "tenant"}]
+
+    from starlette.testclient import TestClient
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+
+    client = TestClient(app)
+    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
+    response = client.put("/api/config", json={
+        "config": {"display": {"personality": ""}}, "unset": [["personalities", name]],
+    })
+    assert plane.effective("default")["config"]["personalities"][name] == "Write verse."
+    assert response.status_code == 409, response.text
+    assert "locked by the tenant" in response.json()["detail"]
+    assert plane.patches() == []
+
+    # An ordinary document save still applies unlocked changes.
+    response = client.put("/api/config", json={
+        "config": {"personalities": {name: "New"}, "display": {"personality": "pirate"}},
+    })
+    assert response.status_code == 200, response.text
+    saved = plane.effective("default")["config"]
+    assert saved["display"]["personality"] == "pirate"
+    assert saved["personalities"][name] == "Write verse."
+
+
 def test_secret_literal_refused_client_side(plane, capsys):
     with pytest.raises(ConfigValueError) as exc:
         write_config_key(plane.home / "config.yaml", "mcp_servers.github.env.GITHUB_TOKEN", "ghp_live")
@@ -420,16 +448,16 @@ def test_old_writer_version_migrates_in_memory_only(plane):
 
 
 def test_migration_steps_persist_into_memory(plane, monkeypatch):
-    """A migration step's ``_persist_migration`` lands in the in-memory layer, not on disk/plane."""
+    """A transformed document lands in the in-memory layer, not on disk/plane."""
     from hermes_cli import config as config_mod
     from hermes_cli import config_migrations
     latest = backend_mod._latest_config_version()
     plane.profile("default").update(values={"old_key": 1}, version=1, writer=latest - 1)
 
     def fake_run_migrations(current, results, quiet, **kwargs):
-        doc = config_mod.read_raw_config()
+        doc = kwargs["config"].copy()
         doc["new_key"] = doc.pop("old_key")
-        config_mod._persist_migration(doc)
+        return doc
 
     monkeypatch.setattr(config_migrations, "run_migrations", fake_run_migrations)
     doc = config_mod.read_raw_config()
@@ -1015,10 +1043,11 @@ def test_edit_during_an_in_memory_migration_never_sends_the_migration(plane, mon
     real_run = config_migrations.run_migrations
 
     def paused(*args, **kwargs):
-        real_run(*args, **kwargs)
+        result = real_run(*args, **kwargs)
         if threading.current_thread().name == "migrator":  # the edit's own checks run unpaused
             steps_ran.set()
             assert resume.wait(10), "the edit waited for the migration"
+        return result
 
     monkeypatch.setattr(config_migrations, "run_migrations", paused)
     failures = []
@@ -1128,7 +1157,7 @@ def test_child_for_another_profile_keeps_the_remote_deployment(plane, monkeypatc
     import sys
 
     from hermes_cli.env_loader import load_hermes_dotenv
-    from tools.environments.local import served_profile_child_env
+    from terminal_backends.local import served_profile_child_env
     _drop_process_deployment(plane, monkeypatch, tmp_path)
     env = remote_env(plane)
     (plane.home / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()))
@@ -1488,7 +1517,6 @@ def test_config_only_migration_ladder_touches_no_file(tmp_path, monkeypatch, con
     """The whole ladder from the support floor, config-only, over a home whose files every
     file-touching step would change (.env dead/legacy values, a legacy SOUL.md section, no logs/):
     the only output is the config document. Control: a file-mode run does change them."""
-    from hermes_cli import config as config_mod
     from hermes_cli import config_migrations
     home = tmp_path / "home"
     home.mkdir()
@@ -1500,16 +1528,18 @@ def test_config_only_migration_ladder_touches_no_file(tmp_path, monkeypatch, con
     (home / "SOUL.md").write_text(_LEGACY_SOUL)
     _sibling_with_legacy_soul(home)
     doc = {"_config_version": config_migrations.SUPPORT_FLOOR_VERSION, "model": {"default": "m"}}
-    persisted = []
-    monkeypatch.setattr(config_mod, "read_raw_config", lambda: dict(persisted[-1] if persisted else doc))
-    monkeypatch.setattr(config_mod, "_persist_migration", lambda cfg: persisted.append(dict(cfg)))
+    effects = []
     before = _home_files(home)
 
-    config_migrations.run_migrations(config_migrations.SUPPORT_FLOOR_VERSION,
+    migrated = config_migrations.run_migrations(config_migrations.SUPPORT_FLOOR_VERSION,
                                      {"env_added": [], "config_added": [], "warnings": []}, True,
-                                     config_only=config_only)
+                                     config=doc, effects=effects, config_only=config_only)
+    assert _home_files(home) == before
+    for effect in effects:
+        effect()
 
-    assert persisted  # the document itself was migrated either way
+    assert migrated != doc  # the document itself was migrated either way
+    assert doc == {"_config_version": config_migrations.SUPPORT_FLOOR_VERSION, "model": {"default": "m"}}
     assert (_home_files(home) == before) is config_only
 
 

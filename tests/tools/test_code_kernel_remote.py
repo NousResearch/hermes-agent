@@ -429,7 +429,7 @@ class TestRemotePerCallSpillE2E(RemoteKernelBase):
         self._ship.stop()
         self._kernel_ship.stop()
         self._poll.stop()
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
         from tools.code_execution_tool import _run_remote_per_call
         env = LocalEnvironment(cwd="/", timeout=60)
         secret = "ghp_" + "0123456789abcdef"

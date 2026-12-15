@@ -6,7 +6,8 @@ The owner keeps that line on ``session.resume``: it re-derives exactly those fie
 current config and commits them as a new policy generation. ``reload.mcp`` commits the MCP part alone for the
 calling session. The creation flags (request_json), the model route and a committed ``/reasoning`` or workspace
 pick stay; a session with a turn running or queued keeps the policy that turn was admitted under. A Bot Chat an
-earlier build committed frozen follows its profile from the open on (``follow_bot_chat``).
+earlier build committed frozen follows its profile from the open on (``follow_bot_chat``), and one committed on
+a terminal surface runs on the Desktop's from then on (``desktop_bot_chat``).
 """
 import asyncio
 import json
@@ -94,7 +95,7 @@ def _mcp_servers(policy, config, live, toolsets, secrets, replaced):
     off as build_policy does (a managed worker binds this config, so it connects exactly these), and their
     names into the returned toolsets. An editor-MCP session keeps its frozen servers."""
     from gateway.session_policy import _extract_config_secrets, _resolve_toolsets
-    from hermes_cli.tools_config import enabled_mcp_server_names
+    from tools.toolsets import enabled_mcp_server_names
     from persistence.core.errors import AuthorityRefusal
     if policy.editor_mcp_json is not None:
         return toolsets
@@ -140,7 +141,7 @@ def _prepare(authority, session_id, mcp_only=False, adopt_only=False):
     from gateway.session_local import load_profile_config
     from gateway.session_persistence import authority_persistence
     from gateway.session_policy import SURFACES, restore_policy
-    from tools.terminal_scope import build_profile_terminal_scope
+    from terminal_backends.terminal_scope import build_profile_terminal_scope
     store = authority_persistence(authority)
     generation = store.sessions.get(session_id).runtime_generation
     stored = store.bindings.receipt(session_id).policy
@@ -154,8 +155,9 @@ def _prepare(authority, session_id, mcp_only=False, adopt_only=False):
     base = old
     if not mcp_only:
         # Opening a Bot Chat an earlier build froze adopts it: it follows its profile from now on.
-        from gateway.session_local_migration import follow_bot_chat
-        base = follow_bot_chat(authority, session_id, old, live, picked)
+        # The canonical Bot Chat committed on a terminal surface moves to the Desktop's on the same open.
+        from gateway.session_local_migration import desktop_bot_chat, follow_bot_chat
+        base = desktop_bot_chat(authority, session_id, follow_bot_chat(authority, session_id, old, live, picked))
     if adopt_only:
         return None if base is old else (stored, old, base, {}, set(), generation)
     policy, secrets, replaced = refreshed_policy(base, live, terminal, picked=picked, mcp_only=mcp_only)
@@ -226,7 +228,7 @@ async def _commit_refresh(authority, ref, mcp_only, adopt_only=False):
         pending.discard(ref.session_id)
         return False
     stored, old, policy, secrets, replaced, generation = prepared
-    if policy.follows_profile and not old.follows_profile:
+    if (policy.follows_profile and not old.follows_profile) or policy.platform != old.platform:
         pending.add(ref.session_id)  # until this commit lands
     moved = json.loads(policy.terminal_json) != json.loads(old.terminal_json)
     policy = _rebind(authority, ref.session_id, old, policy, secrets, replaced)
@@ -270,7 +272,7 @@ def drop_session_terminal(authority, ref):
     from gateway.session_authorities import owner_scope
     from gateway.session_persistence import authority_persistence
     from tools.terminal_tool import _qualify_task_key, clear_session_cwd
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.lifecycle import cleanup_vm
     ids = {ref.session_id, authority_persistence(authority).bindings.receipt(ref.session_id).current_target}
     route = authority.sessions[ref.session_id].route
     from gateway.session_policy import unbind_turn_workspace

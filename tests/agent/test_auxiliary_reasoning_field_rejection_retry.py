@@ -95,3 +95,66 @@ def test_model_gating_400_naming_a_thinking_model_still_reaches_the_fallback_cha
     assert result == {"fb": True}
     assert client.chat.completions.create.call_count == 1  # no wasted reasoning-strip retry
     assert fallback.called
+
+
+_CONFLICTING_REASONING_400 = (
+    "Error code: 400 - {'status': 400, 'message': 'This request is not valid. Check the request parameters. "
+    "Additional info: \"reasoning_effort\" and \"reasoning.effort\" are both provided with conflicting values'}"
+)
+
+
+@pytest.mark.parametrize("async_mode", [False, True], ids=["sync", "async"])
+def test_conflicting_reasoning_fields_400_retries_once_without_reasoning_fields(async_mode):
+    client = MagicMock()
+    client.base_url = "https://relay.example/v1"
+    side_effect = [RuntimeError(_CONFLICTING_REASONING_400), {"ok": True}]
+    client.chat.completions.create = AsyncMock(side_effect=side_effect) if async_mode else MagicMock(side_effect=side_effect)
+
+    assert _call(async_mode, client) == {"ok": True}
+
+    calls = client.chat.completions.create.call_args_list
+    assert len(calls) == 2
+    first, retry = calls[0].kwargs, calls[1].kwargs
+    assert first["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in retry
+    assert "reasoning" not in (retry.get("extra_body") or {})
+    assert retry["extra_body"]["response_format"] == {"type": "json_object"}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        _CONFLICTING_REASONING_400,
+        "HTTP 400: reasoning_effort and reasoning are both provided",
+        "HTTP 400: reasoning_effort and thinking are mutually exclusive",
+        "HTTP 400: reasoning and reasoning_effort cannot be used together",
+        "HTTP 400: conflicting values provided for reasoning_effort and reasoning.effort",
+    ],
+)
+def test_conflicting_reasoning_400_classified_as_reasoning_rejection(message):
+    from agent.error_classifier import FailoverReason, classify_api_error, is_reasoning_field_rejection
+
+    assert is_reasoning_field_rejection(message)
+    err = RuntimeError(message)
+    err.status_code = 400
+    verdict = classify_api_error(err, provider="nous", model="google/gemini-4-neon")
+    assert verdict.reason == FailoverReason.reasoning_mandatory
+    assert verdict.retryable is True and verdict.should_fallback is False
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        'HTTP 400: "temperature" and "top_p" are both provided with conflicting values',
+        "HTTP 400: messages and tools cannot be used together",
+        "HTTP 400: model kimi-k2-thinking and model-b are mutually exclusive",
+    ],
+)
+def test_non_reasoning_conflict_400_not_classified_as_reasoning_rejection(message):
+    from agent.error_classifier import FailoverReason, classify_api_error, is_reasoning_field_rejection
+
+    assert not is_reasoning_field_rejection(message)
+    err = RuntimeError(message)
+    err.status_code = 400
+    verdict = classify_api_error(err, provider="nous", model="google/gemini-4-neon")
+    assert verdict.reason != FailoverReason.reasoning_mandatory

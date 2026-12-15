@@ -2,7 +2,7 @@
 
 Registered onto the assembled backend as the ``maintenance`` attribute. Session rows are the sessions reference's row dicts and records (its ``_record`` builds the ``SessionRecord`` every read here starts from, usage and transcript counters included); transcripts are the messages reference's stored rows, read back through ``read_transcript``; deletes run through the sessions reference's ledger check and retirement on one staged authority transaction. Heartbeat rows live under the ``"gateway_heartbeats"`` key (one dict per ``backend_id``, epoch floats). Every public method runs under the backend lock, so each verb is one atomic step.
 
-Reference limits: imported usage columns (tokens, cost, billing) are not stored (the usage reference owns them); imported rows keep ``SessionLineageKind.NONE``; shadowed-checkpoint pruning on import is not modelled; ``tool_names`` in ``export_all`` is the resolved text (the reference has no prompt-store hash); ``session_projection_digest`` hashes the reference's own values, so only digest equality within one backend is meaningful.
+Reference limits: imported usage columns (tokens, cost, billing) are not stored (the usage reference owns them); imported rows keep ``SessionLineageKind.NONE``; shadowed-checkpoint pruning on import is not modelled; ``tool_names`` in ``export_all`` is the resolved text (the reference has no prompt-store hash); ``session_projection_digest`` hashes the reference's own values, so only digest equality within one backend is meaningful. It keeps no list revision (``session_projection_revision`` is None).
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from hermes_cli.projects_db import is_active_project_id
 from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, SessionId
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptRow, TranscriptView
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, SessionLineageKind, SessionRecord
@@ -25,6 +26,8 @@ from persistence.housekeeping.maintenance import (
     GHOST_SESSION_SOURCE,
     IMPORT_MAX_SESSIONS,
     ORPHAN_REAP_END_REASON,
+    STALE_OPEN_EMPTY_MIN_AGE,
+    STALE_OPEN_EMPTY_SOURCES,
     SESSION_PROJECTION_FIELDS,
     ForeignImportResult,
     ForeignOrigin,
@@ -44,7 +47,7 @@ from session_rules.session_ids import new_session_id
 
 from .._authority import authority_state
 from .._lease_fence import _lease_rows, lease_guarded
-from .._lineage_intent import direct_lineage_kind
+from .._lineage_intent import continues_compression, direct_lineage_kind, pinned_tail
 from ..backend import InMemoryBackend, register_repository
 from ..conversation import _turn_policy as policy
 from ..conversation.transcript_store import _messages_namespace, _Transcript, insert_rows, newest_transcript_timestamp
@@ -213,28 +216,11 @@ class InMemoryMaintenance:
         stamps = [stamp for stamp in (row.get("last_activity_at"), _epoch(newest_transcript_timestamp(self._backend, self._scope, row["session_id"]))) if stamp is not None]
         return max(stamps) if stamps else row["started_at"].timestamp()
 
-    @staticmethod
-    def _continues(child: Mapping[str, Any], parent: Optional[Mapping[str, Any]]) -> bool:
-        """The continuation edge: the parent ended by compression and the child is not a tool session nor a branch, delegate or reset fork of it."""
-        if parent is None or parent.get("end_reason") != END_REASON_COMPRESSION or child.get("source") == "tool":
-            return False
-        if direct_lineage_kind(child) not in (None, SessionLineageKind.NONE):
-            return False
-        config = child.get("model_config") or {}
-        return all(config.get(marker) != parent["session_id"] for marker in ("_branched_from", "_delegate_from", "_reset_from"))
+    _continues = staticmethod(continues_compression)
 
     def _pinned_tail(self) -> set[str]:
         """Unpinned continuations a pinned segment covers."""
-        table = self._rows()
-        tail: set[str] = set()
-        frontier = [sid for sid, row in table.items() if row.get("pinned")]
-        while frontier:
-            parent = table[frontier.pop()]
-            for sid, row in table.items():
-                if sid not in tail and row.get("parent_session_id") == parent["session_id"] and self._continues(row, parent):
-                    tail.add(sid)
-                    frontier.append(sid)
-        return tail
+        return pinned_tail(self._rows())
 
     # ── prune selection ───────────────────────────────────────────────────
 
@@ -395,6 +381,34 @@ class InMemoryMaintenance:
             sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
         return tuple(SessionId(sid) for sid in ghosts)
 
+    def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+        sessions = self._backend.sessions
+        transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
+        tail = self._pinned_tail()
+        with authority_state(self._backend, self._scope).transaction() as staged:
+            candidates = [
+                sid for sid, row in staged.scope.get("sessions", {}).items()
+                if row["ended_at"] is None and row["source"] in STALE_OPEN_EMPTY_SOURCES
+                and row["title"] is None and not (row.get("pinned") or sid in tail)
+                and row["started_at"].timestamp() < cutoff and self._recency(row) < cutoff
+                and not (sid in transcripts and transcripts[sid].rows)
+                and not self._guarded(sid)
+            ]
+            # As SQLite's ``retire_prunable``: a local reset/compression conversation is swept only
+            # whole, and only while none of its ids holds ledger work.
+            chosen = set(candidates)
+            doomed = [
+                sid for sid in candidates
+                if chosen.issuperset(whole := sessions._local_conversation_ids(self._scope, sid))
+                and all(sessions._ledger_idle(staged.authority, x) for x in whole)
+            ]
+            sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
+            for row in staged.scope.get("sessions", {}).values():
+                if row["parent_session_id"] in doomed:
+                    row["parent_session_id"] = None
+        return tuple(SessionId(sid) for sid in doomed)
+
     # ── orphan sweep ──────────────────────────────────────────────────────
 
     def _guarded(self, session_id: str) -> bool:
@@ -447,6 +461,10 @@ class InMemoryMaintenance:
         ]
         rows.sort(key=lambda row: row["started_at"])
         return tuple(SessionId(row["session_id"]) for row in rows)
+
+    def compact_settled_results(self) -> int:
+        """Reference limit: stored results are kept whole (session retirement does not compact them here either)."""
+        return 0
 
     def auto_archive_lineage(self, session_id: SessionId) -> bool:
         table = self._rows()
@@ -507,8 +525,15 @@ class InMemoryMaintenance:
         return authority_state(self._backend, self._scope).transaction()
 
     @staticmethod
-    def _insert_imported(tables: dict[str, Any], raw: Mapping[str, Any], messages: Sequence[Mapping[str, Any]], session_id: str) -> None:
-        """One normalized session and its messages on the staged ``tables``; the counters count live rows."""
+    def _imported_project_id(value: Optional[str], profile_dir: Path) -> Optional[str]:
+        """The membership an imported row keeps: an explicit detach, or a project id while this profile's ``projects.db`` holds it active; anything else imports as auto."""
+        if value == "":
+            return ""
+        return value if value and is_active_project_id(profile_dir, value) else None
+
+    @staticmethod
+    def _insert_imported(tables: dict[str, Any], raw: Mapping[str, Any], messages: Sequence[Mapping[str, Any]], session_id: str, *, project_id: Optional[str] = None) -> None:
+        """One normalized session and its messages on the staged ``tables``; the counters count live rows. ``project_id`` is the membership already resolved for this profile."""
         from ..conversation.sessions import blank_session_row
 
         config = json.loads(raw["model_config"]) if raw.get("model_config") else None
@@ -520,7 +545,7 @@ class InMemoryMaintenance:
         row.update(
             source=str(raw.get("source") or "import"), system_prompt=raw.get("system_prompt"),
             started_at=datetime.fromtimestamp(time.time() if started is None else started, UTC),
-            ended_at=None if ended is None else datetime.fromtimestamp(ended, UTC), parent_session_id=None,
+            ended_at=None if ended is None else datetime.fromtimestamp(ended, UTC), parent_session_id=None, project_id=project_id,
             **{column: raw.get(column) for column in _IMPORT_PASSTHROUGH}, **flags,
         )
         tables["sessions"][session_id] = row
@@ -564,6 +589,7 @@ class InMemoryMaintenance:
         if errors:
             return ImportResult(ok=False, imported=0, skipped=0, detached=0, errors=tuple(errors))
         ids = [str(item["session"].get("id") or "").strip() for item in normalized]
+        memberships = {sid: self._imported_project_id(item["session"].get("project_id"), self._scope.profile_dir) for item, sid in zip(normalized, ids)}
         imported: list[SessionId] = []
         skipped: list[SessionId] = []
         parent_updates: list[tuple[str, str]] = []
@@ -574,7 +600,7 @@ class InMemoryMaintenance:
                 if session_id in staged.scope["sessions"]:
                     skipped.append(SessionId(session_id))
                     continue
-                self._insert_imported(staged.scope, item["session"], item["messages"], session_id)
+                self._insert_imported(staged.scope, item["session"], item["messages"], session_id, project_id=memberships[session_id])
                 if parent_id := str(item["session"].get("parent_session_id") or "").strip():
                     parent_updates.append((session_id, parent_id))
                 imported.append(SessionId(session_id))
@@ -645,6 +671,9 @@ class InMemoryMaintenance:
             digest.update(repr(tuple(values[field] for field in SESSION_PROJECTION_FIELDS)).encode("utf-8", "backslashreplace"))
             digest.update(b"\0")
         return SESSION_PROJECTION_FIELDS, digest.digest()
+
+    def session_projection_revision(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[int, int]]:
+        return None  # no list revision kept: callers use session_projection_digest
 
     def _inside(self, worktree_path: str) -> list[Mapping[str, Any]]:
         inside = _inside_tree(worktree_path)

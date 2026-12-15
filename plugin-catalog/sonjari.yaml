@@ -1,0 +1,18 @@
+name: sonjari
+repo: https://github.com/sonjari/sonjari
+sha: 9895b14719fc67d2dc57a7bce074847efe0b57de
+subdir: hermes
+description: "Hand work that needs your real, logged-in Chrome or the files on this PC to Sonjari, a free, open-source (Apache-2.0) local AI agent that runs on your own GPU. Sonjari opens and reads the pages itself, reads Word, Excel and Hangul (.hwp) files and makes new documents, and does narrow coding jobs on a new branch that end only when a check command passes. Page text stays on the PC; only the answer and the source URLs come back, and numbers no tool returned are flagged. Requires the Sonjari app for Windows from the Microsoft Store; no automatic install. Disclosure — a thin launcher: the plugin holds no logic or credentials and downloads nothing, but it starts the MCP server of the separately installed Sonjari app, which keeps a background process running, drives the user's own logged-in Chrome, reads and writes files on this PC, runs the check command a handed-off coding task names inside a new branch of that repository outside Hermes' sandbox, downloads local models through Ollama, and updates itself through the Microsoft Store outside Hermes. Hermes asks before every Sonjari tool call (trust: untrusted). External web search calls a third party (Tavily, Exa or Brave) only after the user adds their own key; by default it searches in Chrome. Actions that can't be undone (sending, posting, paying, deleting) are not callable from this plugin by default (JARVIS_MCP_MAX_RISK=L1); they stay in the Sonjari window behind an approval card. No usage telemetry."
+maintainer: sonjari
+tier: community
+category: tools
+docs_url: https://github.com/sonjari/sonjari/tree/main/hermes
+version: "0.4.62"
+readme: true
+platforms: [windows]
+requires_hermes: ">=0.22.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

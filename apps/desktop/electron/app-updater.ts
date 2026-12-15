@@ -96,31 +96,3 @@ export function parseCheckOutput(code: number, stdout: string): AppInstallerChec
     error: parsed?.error || (code !== 0 ? `checker exited ${code}` : 'checker returned no availability')
   }
 }
-
-/** Open a local descriptor. The ms-appinstaller protocol is disabled by default. */
-export async function triggerAppInstallerUpdate(
-  feedBaseUrl: string,
-  channel: string,
-  light: boolean,
-  installer: { prepare: (url: string) => Promise<string>; open: (file: string) => Promise<string> },
-  beforeInstall?: () => void | Promise<void>,
-  sourceUri?: string
-): Promise<{ ok: true }> {
-  const appinstallerUrl =
-    sourceUri ||
-    `${feedBaseUrl.replace(/\/+$/, '')}/${win32AppInstallerFeedPath(channel, light)}${channel}.appinstaller`
-
-  const file = await installer.prepare(appinstallerUrl)
-
-  if (beforeInstall) {
-    await beforeInstall()
-  }
-
-  const error = await installer.open(file)
-
-  if (error) {
-    throw new Error(`App Installer could not open: ${error}`)
-  }
-
-  return { ok: true }
-}

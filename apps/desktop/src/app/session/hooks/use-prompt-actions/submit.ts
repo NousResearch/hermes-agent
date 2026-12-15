@@ -1,6 +1,8 @@
 import { type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
+import { libraryChips, refuseLibraryChipsInQueue } from '@/app/chat/composer/hooks/library-chip-queue'
+import { libraryRevisionsCurrent } from '@/app/library/library-attach'
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
@@ -511,6 +513,37 @@ function firstTitlePreview(attachments: ComposerAttachment[]): string | undefine
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
 
+function preparePromptTransport(rawText: string, options?: SubmitTextOptions) {
+  // Freeze `@terminal:` chips into transport text before send. Queue drains
+  // already carry frozen transport (tokens stripped at enqueue) — never
+  // re-resolve against the live selection map, or a later Cmd+L that reused
+  // the same shell:row label silently injects unrelated output (#77078).
+  let transportRaw = rawText
+  let bubbleOverride = options?.displayText
+
+  if (!options?.fromQueue) {
+    const frozen = freezeComposerTransportPayload(rawText)
+
+    if (frozen.missingLabels.length > 0) {
+      notify({
+        kind: 'warning',
+        title: translateNow('composer.terminalSelectionMissingTitle'),
+        message: translateNow('composer.terminalSelectionMissingBody')
+      })
+
+      return false
+    }
+
+    transportRaw = frozen.transportText
+
+    if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
+      bubbleOverride = frozen.displayText
+    }
+  }
+
+  return { transportRaw, bubbleOverride }
+}
+
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
     activeSessionIdRef,
@@ -547,33 +580,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       const titlePreview = firstTitlePreview(attachments)
 
-      // Freeze `@terminal:` chips into transport text before send. Queue drains
-      // already carry frozen transport (tokens stripped at enqueue) — never
-      // re-resolve against the live selection map, or a later Cmd+L that reused
-      // the same shell:row label silently injects unrelated output (#77078).
-      let transportRaw = rawText
-      let bubbleOverride = options?.displayText
+      const transport = preparePromptTransport(rawText, options)
 
-      if (!options?.fromQueue) {
-        const frozen = freezeComposerTransportPayload(rawText)
-
-        if (frozen.missingLabels.length > 0) {
-          notify({
-            kind: 'warning',
-            title: translateNow('composer.terminalSelectionMissingTitle'),
-            message: translateNow('composer.terminalSelectionMissingBody')
-          })
-
-          return false
-        }
-
-        transportRaw = frozen.transportText
-
-        if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
-          bubbleOverride = frozen.displayText
-        }
+      if (!transport) {
+        return false
       }
 
+      const { transportRaw, bubbleOverride } = transport
       const visibleText = sanitizeComposerInput(transportRaw).trim()
       const hasImage = attachments.some(a => a.kind === 'image')
 
@@ -628,6 +641,17 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           isTargetSessionBusy($sessionStates.get(), guardSessionId, busyRef.current))
       ) {
         return false
+      }
+
+      // A Library file must still be the revision the user picked when it leaves. Checked here for
+      // every send, queue drains included (a row queued before queues refused Library chips): a
+      // send that starts now is rechecked, one the owner admits behind work would run past the
+      // check, so it is refused and the row or draft stays. Awaited only when a chip is present,
+      // so every other send still leaves in the Enter task.
+      if (libraryChips(attachments).length > 0) {
+        if (queueAdmission ? refuseLibraryChipsInQueue(attachments) : !(await libraryRevisionsCurrent(attachments))) {
+          return false
+        }
       }
 
       // Typing barge-in: a new send silences any in-flight spoken reply.

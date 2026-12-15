@@ -99,6 +99,16 @@ export interface ComposerAttachment {
    * workspace (remote upload or local stage), and 'error' if that failed.
    * Drives the spinner / error state on the composer attachment card. */
   uploadState?: 'uploading' | 'error'
+  /** A Library file's revision when it was attached (`detail` is its gateway path): the send
+   *  rechecks it on the owner and stops if the file has changed since. */
+  libraryRevision?: LibraryRevision
+}
+
+export interface LibraryRevision {
+  owner: { connectionId: string; profile: string }
+  sessionId: string
+  /** The owner's `/api/fs/stat` change stamp. */
+  stamp: string
 }
 
 export type ComposerAttachmentPatch = Partial<Omit<ComposerAttachment, 'id' | 'occurrenceId'>>

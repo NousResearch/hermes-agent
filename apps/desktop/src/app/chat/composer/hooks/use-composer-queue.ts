@@ -2,7 +2,7 @@ import { randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
@@ -39,6 +39,24 @@ import { cloneAttachments, type QueueEditState } from '../composer-utils'
 import { replaceQueuedPrompt } from '../discard-lost-prompt'
 import { useComposerScope } from '../scope'
 import type { ChatBarProps } from '../types'
+
+import { refuseLibraryChipsInQueue } from './library-chip-queue'
+
+// Slash commands with attachments cannot drain. Library revisions must be
+// checked at send time, not when an editable queue row is saved.
+function refuseQueueAttachments(text: string, chips: ComposerAttachment[], desktop: Translations['desktop']) {
+  if (isSlashCommandText(text) && chips.length) {
+    notify({
+      kind: 'warning',
+      title: desktop.slashCommandIgnoredTitle,
+      message: slashWithAttachmentsRefusal(text, desktop)
+    })
+
+    return true
+  }
+
+  return refuseLibraryChipsInQueue(chips)
+}
 
 /** Freeze terminal chips for queue persistence. Persists the chip/display
  *  form; fenced selection CONTENTS stay in the runtime map. Returns null when
@@ -257,6 +275,11 @@ export function useComposerQueue({
       return index >= 0 // at the oldest: swallow; missing entry: let it fall through
     }
 
+    // A Library chip cannot be saved into a queued row: the edit stays open, chip and all.
+    if (refuseLibraryChipsInQueue(attachments)) {
+      return true
+    }
+
     const frozen = draftRef.current.trim()
       ? freezeQueuedDraftText(draftRef.current, t.composer)
       : { text: draftRef.current }
@@ -301,16 +324,7 @@ export function useComposerQueue({
         return false
       }
 
-      // Editing a queued entry into a slash-command + attachment combo would
-      // produce an undrainable entry (submitText rejects it on every attempt).
-      // Refuse the save so the queue can never hold an entry that livelocks.
-      if (isSlashCommandText(text) && next.length) {
-        notify({
-          kind: 'warning',
-          title: t.desktop.slashCommandIgnoredTitle,
-          message: slashWithAttachmentsRefusal(text, t.desktop)
-        })
-
+      if (refuseQueueAttachments(text, next, t.desktop)) {
         return false
       }
 
@@ -433,16 +447,7 @@ export function useComposerQueue({
       return false
     }
 
-    // Slash commands cannot ride alongside attachments — the drain path would
-    // reject the entry on every attempt (submitText warns + returns false) and
-    // the queue would livelock. Refuse to enqueue it in the first place.
-    if (isSlashCommandText(text) && attachments.length) {
-      notify({
-        kind: 'warning',
-        title: t.desktop.slashCommandIgnoredTitle,
-        message: slashWithAttachmentsRefusal(text, t.desktop)
-      })
-
+    if (refuseQueueAttachments(text, attachments, t.desktop)) {
       return false
     }
 

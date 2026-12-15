@@ -1,0 +1,80 @@
+import { cleanup } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { HermesConnection } from '@/global'
+import type { ComposerAttachment } from '@/store/composer'
+import { $notifications, clearNotifications } from '@/store/notifications'
+import { $connection } from '@/store/session'
+
+import { actRender, Harness, type HarnessHandle } from './index-test-utils'
+
+// A queued row carrying a Library chip (one queued before queues refused them) through the real
+// submit: a send that starts now rechecks the file on its owner, and one the owner would admit
+// behind work (past that check) is refused before any request.
+
+const stat = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/desktop-fs', () => ({ desktopFsGatewayApi: stat }))
+
+const chip: ComposerAttachment = {
+  detail: '/work/q4.xlsx',
+  id: 'file:q4',
+  kind: 'file',
+  label: 'q4.xlsx',
+  libraryRevision: { owner: { connectionId: 'local', profile: 'default' }, sessionId: 'older-chat', stamp: 'v1' },
+  refText: '@file:`/work/q4.xlsx`'
+}
+
+async function renderSubmit() {
+  const requests: string[] = []
+
+  const requestGateway = async <T,>(method: string): Promise<T> => {
+    requests.push(method)
+
+    return {} as T
+  }
+
+  let handle: HarnessHandle | null = null
+  await actRender(
+    <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
+  )
+
+  return { handle: handle!, requests }
+}
+
+describe('a queued row with a Library chip', () => {
+  beforeEach(() => {
+    stat.mockReset()
+    clearNotifications()
+  })
+
+  afterEach(() => {
+    cleanup()
+    $connection.set(null)
+    clearNotifications()
+  })
+
+  it('drains from the local queue only after the owner says the file is unchanged', async () => {
+    const { handle, requests } = await renderSubmit()
+
+    stat.mockResolvedValueOnce({ stamp: 'v2' })
+    expect(await handle.submitText('look', { attachments: [chip], fromQueue: true })).toBe(false)
+    expect(requests).not.toContain('prompt.submit')
+
+    stat.mockResolvedValueOnce({ stamp: 'v1' })
+    await handle.submitText('look', { attachments: [chip], fromQueue: true })
+    expect(stat).toHaveBeenCalledTimes(2)
+    expect(requests).toContain('prompt.submit')
+  })
+
+  it('is refused before the owner admits it to its queue', async () => {
+    // A native-dial window: the owner holds the queue, and a drain is admitted behind work.
+    $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as HermesConnection)
+    const { handle, requests } = await renderSubmit()
+
+    expect(await handle.submitText('look', { attachments: [chip], fromQueue: true })).toBe(false)
+    expect(stat).not.toHaveBeenCalled()
+    expect(requests).not.toContain('prompt.submit')
+    expect($notifications.get().map(n => n.message)).toEqual([expect.stringContaining('q4.xlsx')])
+  })
+})

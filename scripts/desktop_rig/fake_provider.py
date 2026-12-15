@@ -10,9 +10,11 @@ message can script the reply with marks (the first match wins, so a turn's own m
   ``prompt_tokens_details`` shape). ``[cache:<r1>/<w1>|<r2>/<w2>]`` scripts each request of the turn in
   order (the Nth request after the user message uses the Nth pair, the last pair repeats).
 - ``[upstream:<name>]`` names the upstream that served the reply (OpenRouter's ``provider`` field).
-- ``[tool]`` answers the turn's first request with a harmless ``read_file`` call, so the turn makes a
-  second request; ``[delegate:<goal>]]`` answers it with a ``delegate_task`` call for ``<goal>]``
-  (the goal ends with its own mark, whose closing bracket doubles the delimiter).
+- ``[tool]`` in a conversation's first user message (a subagent's goal) answers its first request with a
+  harmless ``read_file`` call, so it makes a second request; ``[delegate:<goal>]]`` answers the turn's first
+  request with a ``delegate_task`` call for ``<goal>]`` (the goal ends with its own mark, whose closing
+  bracket doubles the delimiter). The chat's completion notice quotes the goal, so its first cache pair is
+  also what that notice's turn reads, and its ``[tool]`` stays inert there.
 """
 
 import json
@@ -29,14 +31,16 @@ UPSTREAM_MARK = re.compile(r"\[upstream:([\w .-]+)\]")
 DELEGATE_MARK = re.compile(r"\[delegate:(.+?)\]\]")
 
 
-def _last_user(msgs: list) -> tuple[str, int]:
-    """The last user message's text and how many requests of its turn came before this one."""
+def _last_user(msgs: list) -> tuple[str, int, bool]:
+    """The last user message's text, how many requests of its turn came before this one, and whether it is
+    the conversation's first user message."""
     for index in range(len(msgs) - 1, -1, -1):
         if msgs[index].get("role") == "user":
             content = msgs[index].get("content")
             text = content if isinstance(content, str) else json.dumps(content)
-            return text or "", sum(1 for m in msgs[index + 1:] if m.get("role") == "assistant")
-    return "", 0
+            first = not any(m.get("role") == "user" for m in msgs[:index])
+            return text or "", sum(1 for m in msgs[index + 1:] if m.get("role") == "assistant"), first
+    return "", 0, False
 
 
 def _usage(text: str, step: int) -> dict:
@@ -51,14 +55,14 @@ def _usage(text: str, step: int) -> dict:
             "prompt_tokens_details": {"cached_tokens": read, "cache_write_tokens": write}}
 
 
-def _tool_call(text: str, step: int, tools: set) -> dict | None:
+def _tool_call(text: str, step: int, first: bool, tools: set) -> dict | None:
     """The tool call a ``[tool]`` / ``[delegate:…]]`` mark asks the turn's first request for."""
     if step:
         return None
     delegate = DELEGATE_MARK.search(text)
     if delegate and "delegate_task" in tools:
         return {"name": "delegate_task", "arguments": json.dumps({"goal": delegate.group(1) + "]"})}
-    if "[tool]" in text and "read_file" in tools:
+    if first and "[tool]" in text and "read_file" in tools:
         return {"name": "read_file", "arguments": json.dumps({"path": "rig-missing-file.txt"})}
     return None
 
@@ -81,10 +85,10 @@ class Handler(BaseHTTPRequestHandler):
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps({"t": time.time(), "path": self.path, "messages": len(msgs),
                                   "last_role": msgs[-1].get("role")}) + "\n")
-        text, step = _last_user(msgs)
+        text, step, first = _last_user(msgs)
         usage = _usage(text, step)
         tools = {(t.get("function") or {}).get("name") for t in req.get("tools") or [] if isinstance(t, dict)}
-        call = _tool_call(text, step, tools)
+        call = _tool_call(text, step, first, tools)
         upstream = UPSTREAM_MARK.search(text)
         extra = {"provider": upstream.group(1)} if upstream else {}
         rid = f"x{time.time_ns()}"

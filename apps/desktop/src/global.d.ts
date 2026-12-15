@@ -2050,7 +2050,7 @@ export interface HermesPrStack {
   focus: number
   /** The branch `chain[0]` targets. */
   root: string
-  /** The walk hit its hop limit; the stack goes on past what is shown. */
+  /** The walk hit its hop limit or time budget, or a hop had unread pages: the stack goes on past what is shown. */
   truncated: boolean
 }
 

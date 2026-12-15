@@ -7,7 +7,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import type { HermesBranchPullRequest, HermesPrStack, HermesPrStackEntry } from '@/global'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { $prStacks, numberPrKey, prStackHasLinks, pullRequestBucket, refreshPrStack } from '@/store/pull-requests'
+import { $primaryGatewayGeneration } from '@/store/gateway-primary-route'
+import { $prStacks, prStackHasLinks, prStackKey, pullRequestBucket, refreshPrStack } from '@/store/pull-requests'
 
 const STATE_ICON: Record<string, { className: string; icon: string }> = {
   closed: { className: 'text-(--ui-red)', icon: 'git-pull-request-closed' },
@@ -27,13 +28,24 @@ const SECTION = 'px-2 pt-1.5 pb-1 text-[0.625rem] font-semibold tracking-wider t
 export function PrStackChip({ pr, repoPath }: { pr: HermesBranchPullRequest; repoPath: string }) {
   const { t } = useI18n()
   const s = t.statusStack.coding
-  const stack = useStore($prStacks)[numberPrKey(repoPath, pr.number)]
+  const generation = useStore($primaryGatewayGeneration)
+  const stack = useStore($prStacks)[prStackKey(repoPath, pr.number)]
+  // A retarget or a merged parent shows up first in the PR's own metadata.
+  const signature = `${pr.base ?? ''}\u0000${pr.state}`
 
+  // Asked on mount, on window focus and whenever the gateway or the PR's base/state changes, so a
+  // failed first ask or a restacked chain is picked up without remounting.
   useEffect(() => {
-    if (pr.stackHint) {
-      void refreshPrStack(repoPath, pr.number)
+    if (!pr.stackHint) {
+      return
     }
-  }, [pr.number, pr.stackHint, repoPath])
+
+    const refresh = () => void refreshPrStack(repoPath, pr.number, signature)
+    refresh()
+    window.addEventListener('focus', refresh)
+
+    return () => window.removeEventListener('focus', refresh)
+  }, [generation, pr.number, pr.stackHint, repoPath, signature])
 
   if (!pr.stackHint || !prStackHasLinks(stack)) {
     return null
@@ -42,7 +54,7 @@ export function PrStackChip({ pr, repoPath }: { pr: HermesBranchPullRequest; rep
   const position = stack.chain.findIndex(entry => entry.number === stack.focus) + 1
 
   return (
-    <Popover>
+    <Popover onOpenChange={open => open && void refreshPrStack(repoPath, pr.number, signature)}>
       <PopoverTrigger asChild>
         <button
           aria-label={s.prStackTitle}
@@ -66,7 +78,8 @@ export function PrStackList({ stack }: { stack: HermesPrStack }) {
   const s = t.statusStack.coding
 
   return (
-    <div data-slot="coding-status-pr-stack-list">
+    // One height-capped scroll area for every section: the shared popover does not cap itself.
+    <div className="max-h-[min(60vh,28rem)] overflow-y-auto" data-slot="coding-status-pr-stack-list">
       <div className={SECTION}>{s.prStackTitle}</div>
       <div className="flex items-center gap-1 px-2 py-1 text-[0.68rem] text-(--ui-text-tertiary)">
         <Codicon name="git-branch" size="0.7rem" />
@@ -85,7 +98,7 @@ export function PrStackList({ stack }: { stack: HermesPrStack }) {
           </ul>
         </div>
       )}
-      <ol className="max-h-[40vh] overflow-y-auto">
+      <ol>
         {stack.chain.map(entry => (
           <PrStackRow current={entry.number === stack.focus} entry={entry} key={entry.number} />
         ))}
@@ -100,12 +113,22 @@ export function PrStackList({ stack }: { stack: HermesPrStack }) {
           </ul>
         </>
       )}
-      {stack.truncated && <div className="px-2 py-1 text-[0.66rem] text-(--ui-text-tertiary)">{s.prStackTruncated}</div>}
+      {stack.truncated && (
+        <div className="px-2 py-1 text-[0.66rem] text-(--ui-text-tertiary)">{s.prStackTruncated}</div>
+      )}
     </div>
   )
 }
 
-function PrStackRow({ current = false, entry, muted = false }: { current?: boolean; entry: HermesPrStackEntry; muted?: boolean }) {
+function PrStackRow({
+  current = false,
+  entry,
+  muted = false
+}: {
+  current?: boolean
+  entry: HermesPrStackEntry
+  muted?: boolean
+}) {
   const { t } = useI18n()
   const style = STATE_ICON[pullRequestBucket(entry)] ?? STATE_ICON.open
 

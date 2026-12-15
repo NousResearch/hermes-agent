@@ -87,7 +87,7 @@ function handlePromptSettledEvent(ctx: GatewayEventContext): boolean {
 
   const approval = sessionApprovalRequests(sessionId ?? null)
     .get()
-    .find(request => request.serverRequestId === promptId)
+    .find(request => request.serverRequestId === promptId || (request.lifetime === 'dispatch' && request.requestId === promptId))
 
   if (approval) {
     clearApprovalRequest(sessionId, approval.requestId)

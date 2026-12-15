@@ -4,10 +4,9 @@ The controller is side-effect free: it tracks per-turn tool-call observations
 and returns decisions. Runtime code decides whether a decision becomes warning
 guidance, a synthetic tool result, or a controlled turn halt.
 
-A repeated IDENTICAL call never ends the turn on any surface: past the threshold the
-decision is a ``steer`` that tells the model, inside the tool result, how many times it
-made the call and that it must change approach or answer. The iteration budget is the
-backstop for a model that ignores it (#96247).
+A repeated identical call gets a ``steer`` asking the model to change approach or answer
+(#96247). A Kanban worker can have an unlimited iteration budget, so it also bounds
+consecutive rounds spent entirely on the same refused replay (#170227).
 """
 
 from __future__ import annotations
@@ -39,6 +38,8 @@ STALL_GUARD_REPEATABLE_TOOLS = frozenset({"process_manage"})
 _STALL_GUARD_REPEATABLE_SUFFIXES = ("_get_result", "_poll")  # generated / MCP poller conventions
 # Nth consecutive identical (tool, args, result) call that fires the notice; 3 tolerates one double-check.
 STALL_GUARD_IDENTICAL_CALL_THRESHOLD = 3
+# The worker sees two refusals and can change course before the third ends its run.
+_KANBAN_REPLAY_REFUSAL_LIMIT = 3
 # Repeating multi-call cycles (A,B,A,B,... with identical args AND results) defeat the
 # consecutive streak above — every alternation resets it, so a model replaying the same
 # 2–4 call batch each iteration ran to the budget unflagged (port of can1357/oh-my-pi#10521,
@@ -357,6 +358,9 @@ class ToolCallGuardrailController:
         self._successful_streak_sig: ToolCallSignature | None = None
         self._successful_streak_result = ""
         self._successful_streak_count = 0
+        self._round_refusal: ToolGuardrailDecision | None = None
+        self._refused_signature: ToolCallSignature | None = None
+        self._refused_rounds = 0
         self._halt_decision: ToolGuardrailDecision | None = None
         # Identical-call streak: CONSECUTIVE identical (tool, args, result) calls; any different call or
         # result resets it, so re-reads after edits and varied polling are never flagged.
@@ -402,28 +406,51 @@ class ToolCallGuardrailController:
             self._successful_streak_count = 0
         # Argument-only replay protection: the (block_after+1)-th identical successful call never runs.
         # Steers (every surface) refuse the replay and count it, so a model that ignores the steer
-        # reads a rising count; the turn goes on and the iteration budget is the backstop.
+        # reads a rising count. Kanban checks for stalled rounds after the whole batch.
         elif (
             self._tracks_successful_replay(tool_name, args)
             and self._successful_streak_count >= self.config.no_progress_block_after
         ):
             self._successful_streak_count += 1
-            return self._steer("repeated_successful_call_steer", tool_name, self._successful_streak_count, signature)
+            return self._refuse_replay("repeated_successful_call_steer", tool_name, self._successful_streak_count, signature)
 
         # A mutation since this call last failed makes the retry a new experiment.
         exact_count = 0 if self._progress_since_failure.get(signature) else self._exact_failure_counts.get(signature, 0)
         if exact_count >= self.config.exact_failure_block_after:
             self._exact_failure_counts[signature] = exact_count + 1
-            return self._steer("repeated_exact_failure_steer", tool_name, exact_count + 1, signature)
+            return self._refuse_replay("repeated_exact_failure_steer", tool_name, exact_count + 1, signature)
         record = self._no_progress.get(signature) if self._is_idempotent(tool_name) else None
         if record is not None and record[1] >= self.config.no_progress_block_after:
             self._no_progress[signature] = (record[0], record[1] + 1)
-            return self._steer("idempotent_no_progress_steer", tool_name, record[1] + 1, signature)
+            return self._refuse_replay("idempotent_no_progress_steer", tool_name, record[1] + 1, signature)
         # Loop caps apply regardless of hard_stop_enabled.
         return self._check_loop_cap(tool_name, args, signature) or allow
 
     def _steer(self, code: str, tool_name: str, count: int, signature: ToolCallSignature, **fmt: Any) -> ToolGuardrailDecision:
         return self._decide("steer", code, tool_name, count, signature, **fmt)
+
+    def _refuse_replay(self, code: str, tool_name: str, count: int, signature: ToolCallSignature) -> ToolGuardrailDecision:
+        # Only a pre-dispatch refusal counts. An observational steer can ride a real poll.
+        decision = self._steer(code, tool_name, count, signature)
+        self._round_refusal = decision
+        return decision
+
+    def finish_kanban_round(self, call_count: int) -> ToolGuardrailDecision | None:
+        """A mixed batch may have made progress. Count only isolated, consecutive refusals."""
+        refusal, self._round_refusal = self._round_refusal, None
+        if call_count != 1 or refusal is None or refusal.signature is None:
+            self._refused_signature = None
+            self._refused_rounds = 0
+            return None
+        self._refused_rounds = self._refused_rounds + 1 if self._refused_signature == refusal.signature else 1
+        self._refused_signature = refusal.signature
+        if self._refused_rounds < _KANBAN_REPLAY_REFUSAL_LIMIT:
+            return None
+        return self._decide(
+            "halt", "kanban_replay_halt", refusal.tool_name, self._refused_rounds, refusal.signature,
+            message=f"Kanban worker stopped after {self._refused_rounds} consecutive refusals of the same "
+                    f"{refusal.tool_name} call. Review the last tool result before retrying the task.",
+        )
 
     def after_call(
         self, tool_name: str, args: Mapping[str, Any] | None, result: str | None,

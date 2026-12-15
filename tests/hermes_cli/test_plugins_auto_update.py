@@ -114,6 +114,35 @@ def test_hermes_update_names_catalog_pins_it_moved_and_rearms_the_check(home, mo
     assert not marker.exists()
 
 
+def test_hermes_update_notice_scopes_each_profiles_plugin_update_command(home, monkeypatch, capsys):
+    """The command under a sibling profile's notice names that profile (``-p profile2``), and a
+    sibling default profile is pinned too; only the invoking default home keeps the bare command."""
+    from hermes_cli import plugin_catalog
+    from hermes_cli.plugins_auto_update import report_catalog_updates_after_hermes_update
+
+    new_pin = "c" * 40
+    entry = plugin_catalog.PluginCatalogEntry(name="cat-plug", repo="https://example.invalid/r", sha=new_pin,
+                                              description="d", maintainer="m")
+    monkeypatch.setattr(plugin_catalog, "load_catalog", lambda catalog_dir=None: [entry])
+    metadata = json.dumps({"cat-plug": {"catalog": {"name": "cat-plug", "sha": "a" * 40, "pin": "a" * 40}}})
+    (home / "plugins" / ".install-metadata.json").write_text(metadata, encoding="utf-8")
+    sibling = home.parent / "profiles" / "profile2"
+    default_sibling = home.parent / "default-home"
+    for profile_home in (sibling, default_sibling):
+        (profile_home / "plugins").mkdir(parents=True)
+        (profile_home / "plugins" / ".install-metadata.json").write_text(metadata, encoding="utf-8")
+
+    report_catalog_updates_after_hermes_update(
+        home, [("profile2", sibling), ("default", default_sibling)])
+    out = capsys.readouterr().out
+    assert "in this profile: cat-plug" in out
+    assert "now: hermes plugins update" in out
+    assert "in profile2: cat-plug" in out
+    assert "now: hermes -p profile2 plugins update" in out
+    assert "in default: cat-plug" in out
+    assert "now: hermes -p default plugins update" in out
+
+
 def _held_install_metadata(home):
     """`hermes plugins install cat-plug --ref <older sha>`: pinned, off the catalog pin (empty `pin`), next
     to a catalog install that is simply behind its pin."""

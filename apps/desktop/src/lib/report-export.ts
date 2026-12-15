@@ -37,6 +37,10 @@ export async function preflightReportExport(filePath: string, scope?: DesktopFsS
   return result.formats
 }
 
+// The gateway runs the planner and writer sequentially (300s each). Leave another
+// minute for transport so the client doesn't time out while files are still being written.
+const REPORT_EXPORT_TIMEOUT_MS = 660_000
+
 /** Export `snapshot` (the text the preview showed) next to `filePath`, in the chosen formats. */
 export function exportReport(
   filePath: string,
@@ -44,7 +48,13 @@ export function exportReport(
   formats: ReportFormat[],
   scope?: DesktopFsSessionScope
 ): Promise<ReportExportResult> {
-  return desktopFsGatewayApi<ReportExportResult>('export-report', filePath, scope, { content: snapshot, formats })
+  return desktopFsGatewayApi<ReportExportResult>(
+    'export-report',
+    filePath,
+    scope,
+    { content: snapshot, formats },
+    { timeoutMs: REPORT_EXPORT_TIMEOUT_MS }
+  )
 }
 
 export interface ReportExportSummary {

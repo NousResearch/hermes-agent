@@ -177,8 +177,13 @@ function bridge() {
   return desktop
 }
 
-function remoteFsApi<T>(path: string, body?: Record<string, unknown>, owner = fsRoute().owner): Promise<T> {
-  return hermesApi<T>(body ? { ...owner, body, method: 'POST', path } : { ...owner, path })
+function remoteFsApi<T>(
+  path: string,
+  body?: Record<string, unknown>,
+  owner = fsRoute().owner,
+  options?: { timeoutMs: number }
+): Promise<T> {
+  return hermesApi<T>(body ? { ...owner, ...options, body, method: 'POST', path } : { ...owner, ...options, path })
 }
 
 /** A file route that only the gateway serves (no Electron twin), sent to the gateway owning the
@@ -188,17 +193,18 @@ export function desktopFsGatewayApi<T>(
   endpoint: string,
   filePath: string,
   scope?: DesktopFsSessionScope,
-  body?: Record<string, unknown>
+  body?: Record<string, unknown>,
+  options?: { timeoutMs: number }
 ): Promise<T> {
   const route = fsRoute(scope)
 
   if (body) {
     const session = route.sessionId ? { session_id: route.sessionId } : {}
 
-    return remoteFsApi<T>(`/api/fs/${endpoint}`, { ...body, path: filePath, ...session }, route.owner)
+    return remoteFsApi<T>(`/api/fs/${endpoint}`, { ...body, path: filePath, ...session }, route.owner, options)
   }
 
-  return remoteFsApi<T>(fsPath(endpoint, filePath, route.sessionId), undefined, route.owner)
+  return remoteFsApi<T>(fsPath(endpoint, filePath, route.sessionId), undefined, route.owner, options)
 }
 
 /** True when a bridge read returned the main process's structured "file is not

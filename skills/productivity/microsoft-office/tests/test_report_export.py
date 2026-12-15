@@ -345,3 +345,49 @@ def test_chart_frame_and_byte_limits_and_truncated_streams(tmp_path, monkeypatch
     with pytest.raises(ValueError, match='size'):
         report_export._snapshot_image(gif, tmp_path / 'large.gif')
     assert not (tmp_path / 'large.gif').exists()
+
+
+@pytest.mark.parametrize('fmt', ['docx', 'pdf'])
+def test_source_sections_quotes_caveats_and_appendix_stay_in_order(tmp_path, fmt):
+    from report_export import read_docx_links, read_pdf_links
+    if fmt == 'pdf' and not shutil.which('soffice'):
+        pytest.skip('LibreOffice not installed')
+    text = """Results [2][1].
+
+## Sources
+[2] https://example.org/b — Beta
+    > "Pilot [data](https://example.org/evidence)."
+Pilot only. Do not extrapolate.
+    > "After caveat."
+
+## Appendix
+See [details](https://example.org/detail) [2].
+
+## Sources
+[1] https://example.org/a — Alpha
+    > "Second section."
+Final qualification.
+
+## Appendix
+Closing text.
+"""
+    code, result = run(tmp_path, text, '--formats', fmt)
+    assert code == 0, result
+    path = result['outputs'][fmt]['path']
+    if fmt == 'docx':
+        doc = read_docx_links(path)
+        rendered, targets = doc['text'], doc['external']
+        assert doc['anchor_counts'] == {'source_2': 2, 'source_1': 1}
+    else:
+        from pypdf import PdfReader
+        rendered = ' '.join(p.extract_text() for p in PdfReader(path).pages)
+        targets, internal, _ = read_pdf_links(path)
+        assert internal == 3
+    assert targets == {'https://example.org/' + suffix for suffix in ('a', 'b', 'evidence', 'detail')}
+    assert result['outputs'][fmt]['supporting_quotes'] == 3
+    rest = ' '.join(rendered.split())
+    for marker in ('Results', 'Sources', 'Beta', 'Pilot data.', 'Pilot only.', 'After caveat.',
+                   'Appendix', 'See details', 'Sources', 'Alpha', 'Second section.',
+                   'Final qualification.', 'Appendix', 'Closing text.'):
+        assert marker in rest, (marker, rendered)
+        rest = rest.split(marker, 1)[1]

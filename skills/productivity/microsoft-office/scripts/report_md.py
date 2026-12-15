@@ -49,16 +49,17 @@ class Run:
 
 @dataclass
 class Block:
-    kind: str  # heading | paragraph | bullet | numbered | table
+    kind: str  # heading | paragraph | bullet | numbered | table | source | quote
     runs: list = field(default_factory=list)
     level: int = 0
     rows: list = field(default_factory=list)  # table: list of rows of run-lists
+    source_id: int | None = None
 
 
 @dataclass
 class Report:
     blocks: list
-    sources: dict  # id -> {"url": str, "title": str}
+    sources: dict  # id -> {"url": str, "title": str, "quotes": list}
 
     problems: list = field(default_factory=list)
 
@@ -76,10 +77,6 @@ class Report:
     def all_runs(self):
         for block in self.blocks:
             yield from _block_runs(block)
-        for src in self.sources.values():
-            yield from parse_inline(src["title"], citations=False)
-            for quote in src["quotes"]:
-                yield from parse_inline(quote, citations=False)
 
     def images(self) -> list:
         return [r.image for r in self.all_runs() if r.image]
@@ -204,7 +201,16 @@ def raw_link_targets(text):
         i += 1
 
 
-def _take_quote(lines, i, source):
+def _source_block(sid, source):
+    url = source["url"]
+    runs = [Run(f"[{sid}] "), Run(url, link=url)]
+    if source["title"]:
+        runs.append(Run(" — "))
+        runs.extend(parse_inline(source["title"], citations=False))
+    return Block("source", runs, source_id=sid)
+
+
+def _take_quote(lines, i, source, blocks):
     # The evidence renderer prefixes only the first line of a verbatim quote.
     quote = lines[i].strip()[1:].strip()
     if quote.startswith('"'):
@@ -215,6 +221,7 @@ def _take_quote(lines, i, source):
             i += 1
             quote += " " + following.strip()
     source["quotes"].append(quote)
+    blocks.append(Block("quote", parse_inline(quote, citations=False)))
     return i
 
 
@@ -245,11 +252,14 @@ def parse_report(text: str) -> Report:
             if entry[0] in sources:
                 problems.append(f"duplicate source ID [{entry[0]}]")
             last, sources[entry[0]] = entry[0], entry[1]
-        elif in_sources and last is not None and line.strip().startswith(">"):
-            i = _take_quote(lines, i, sources[last])
+            blocks.append(_source_block(last, sources[last]))
+        elif last is not None and line.strip().startswith(">"):
+            _flush(blocks, para)
+            i = _take_quote(lines, i, sources[last], blocks)
         elif _starts_sources(lines, i):
             _flush(blocks, para)
-            in_sources = True
+            blocks.append(_list_or_heading(line) or Block("heading", parse_inline(line.strip()), level=2))
+            in_sources, last = True, None
         elif not line.strip():
             _flush(blocks, para)
         elif "|" in line and i + 1 < len(lines) and _TABLE_RULE.match(lines[i + 1]):
@@ -263,7 +273,7 @@ def parse_report(text: str) -> Report:
             else:
                 _flush(blocks, para)
                 if block.kind == "heading":
-                    in_sources = False
+                    in_sources, last = False, None
                 blocks.append(block)
         i += 1
     _flush(blocks, para)

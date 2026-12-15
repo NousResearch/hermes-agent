@@ -171,30 +171,22 @@ def _write_table(doc, rows, base_dir):
                     run.bold = True
 
 
-_STYLES = {"bullet": "List Bullet", "numbered": "List Number"}
+_STYLES = {"bullet": "List Bullet", "numbered": "List Number", "quote": "Quote"}
 
 
 def write_docx(report, path, base_dir=""):
     from docx import Document
     doc = Document()
-    for block in report.blocks:
+    for n, block in enumerate(report.blocks, start=1):
         if block.kind == "heading":
             _write_runs(doc.add_heading("", level=min(block.level, 9)), block.runs, base_dir)
         elif block.kind == "table":
             _write_table(doc, block.rows, base_dir)
         else:
-            _write_runs(doc.add_paragraph(style=_STYLES.get(block.kind)), block.runs, base_dir)
-    if report.sources:
-        doc.add_heading("Sources", level=2)
-    for n, (sid, src) in enumerate(sorted(report.sources.items()), start=1):
-        para = doc.add_paragraph(f"[{sid}] ")
-        _external_link(para, src["url"], src["url"])
-        if src["title"]:
-            para.add_run(" — ")
-            _write_runs(para, parse_inline(src["title"], citations=False), base_dir)
-        _bookmark(para, f"source_{sid}", n)
-        for quote in src.get("quotes", []):
-            _write_runs(doc.add_paragraph(style="Quote"), parse_inline(quote, citations=False), base_dir)
+            para = doc.add_paragraph(style=_STYLES.get(block.kind))
+            _write_runs(para, block.runs, base_dir)
+            if block.source_id is not None:
+                _bookmark(para, f"source_{block.source_id}", n)
     doc.save(path)
 
 

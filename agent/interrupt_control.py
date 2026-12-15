@@ -197,6 +197,12 @@ def _steer_fates(agent) -> dict:
     return vars(agent).setdefault("_steer_ticket_fates", {})
 
 
+def steer_drain_calls(agent) -> dict:
+    """``{ticket: api_call_count}`` at the drain that handed a ticketed steer to the turn; the model first
+    sees it in call ``count + 1``. Kept with ``_steer_fates`` and settled with it."""
+    return vars(agent).setdefault("_steer_ticket_drained_at", {})
+
+
 def requeue_drained_steer(agent, steer_text: str) -> None:
     """Put drained steer text back (nothing took it). When it is the last drain's text, its parts go back
     with their tickets, so a transfer in it reads unconsumed again."""
@@ -206,6 +212,7 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
             parts = [SteerPart(None, steer_text)]
         for part in parts:
             _steer_fates(agent).pop(part.ticket, None)
+            steer_drain_calls(agent).pop(part.ticket, None)
         _set_steer_parts(agent, _steer_parts(agent) + parts)
 
 
@@ -541,9 +548,12 @@ class InterruptControlMixin:
             text = _ic_slot(self, "_pending_steer_lock", "_pending_steer")
             parts = _steer_parts(self)
             _set_steer_parts(self, [])
+            drained_at = steer_drain_calls(self)
             for part in parts:
                 if part.ticket is not None:
                     _steer_fates(self)[part.ticket] = True
+                    # The API call index when the model was first handed it (turn_liveness reconciles).
+                    drained_at[part.ticket] = getattr(self, "_api_call_count", 0) or 0
             self._steer_last_drain = (text, parts)  # requeue_drained_steer restores its tickets
         return text
 
@@ -580,6 +590,7 @@ class InterruptControlMixin:
             parts = _steer_parts(self)
             kept = [part for part in parts if part.ticket != ticket]
             consumed = _steer_fates(self).pop(ticket, True)
+            steer_drain_calls(self).pop(ticket, None)
             if len(kept) == len(parts):
                 return consumed is False
             _set_steer_parts(self, kept)

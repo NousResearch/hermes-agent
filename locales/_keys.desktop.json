@@ -6505,6 +6505,7 @@
     "shell.statusbar.promptCache.missNone",
     "shell.statusbar.promptCache.missRecached",
     "shell.statusbar.promptCache.missUnreported",
+    "shell.statusbar.promptCache.missWriteUnknown",
     "shell.statusbar.promptCache.missWritten",
     "shell.statusbar.promptCache.scopeChild",
     "shell.statusbar.promptCache.scopeMain",

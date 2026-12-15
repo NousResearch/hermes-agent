@@ -16,6 +16,7 @@ export const zhPromptCache: PromptCacheCopy = {
     `预期重建 ${expected} 次 · 意外未命中 ${surprises} 次`,
   missLastTokens: (read, written) =>
     `读取 ${read} · 写入 ${written} 个令牌（提供商报告）`,
+  missWriteUnknown: "未报告",
   missWritten: (tokens) => `意外未命中写入了 ${tokens} 个令牌（提供商报告）`,
   missRecached: (tokens) => `约 ${tokens} 个令牌未从缓存读取（Hermes 估计）`,
   scopeMain: "范围：此对话。不计入保活请求。",

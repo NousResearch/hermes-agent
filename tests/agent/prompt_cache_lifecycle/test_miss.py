@@ -34,7 +34,7 @@ def _request(*, effort="medium", tools=("read_file",), turns=1, thinking=None, c
 def _turn(agent, request, *, read, write, prompt=10_000, upstream=None):
     observe_request(agent, request)
     observe_response(agent, SimpleNamespace(cache_read_tokens=read, cache_write_tokens=write, prompt_tokens=prompt,
-                                            cache_reported=True), upstream=upstream)
+                                            cache_reported=True, cache_write_reported=True), upstream=upstream)
     return miss_payload(agent)
 
 
@@ -123,6 +123,19 @@ def test_unreported_cache_is_unknown_explicit_zero_is_a_miss_and_nothing_stored_
     reply({"prompt_tokens": 9_900, "prompt_tokens_details": {"cached_tokens": 0}})
     assert miss_payload(agent)["observed"] == "miss"
     assert SECRET not in json.dumps(miss_payload(agent)) and SECRET not in repr(agent._prompt_cache_miss_ledger)
+    # A warm read, then a reply naming only a write counter: no read was observed, so no miss is counted.
+    observe_request(agent, _request(turns=4))
+    reply({"prompt_tokens": 9_900, "prompt_tokens_details": {"cached_tokens": 9_000}})
+    observe_request(agent, _request(turns=5))
+    reply({"prompt_tokens": 10_000, "prompt_tokens_details": {"cache_write_tokens": 500}})
+    state = miss_payload(agent)
+    assert (state["observed"], state["surprises"]) == ("unreported", 1)
+    # A cold read naming no write counter (this one and the one above): the write is unknown, never a
+    # reported zero.
+    observe_request(agent, _request(turns=6))
+    reply({"prompt_tokens": 10_100, "prompt_tokens_details": {"cached_tokens": 0}})
+    state = miss_payload(agent)
+    assert (state["observed"], state["last"]["write_tokens"], state["writes_unknown"]) == ("miss", None, 2)
 
     # A subagent keeps its own ledger and its misses reach the root chat's tally.
     child = _agent()
@@ -131,3 +144,13 @@ def test_unreported_cache_is_unknown_explicit_zero_is_a_miss_and_nothing_stored_
     _turn(child, _request(turns=2), read=0, write=9_500)
     children = miss_payload(agent)["children"]
     assert (children["surprises"], children["written_tokens"], miss_payload(agent)["scope"]) == (1, 9_500, "main")
+
+
+def test_a_rebuilt_agent_keeps_its_profiles_history_and_another_profile_never_sees_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "alpha"))
+    agent = _agent()
+    _turn(agent, _request(), read=0, write=9_000)
+    _turn(agent, _request(effort="high", turns=2), read=0, write=9_500)
+    assert miss_payload(_agent(agent.session_id))["surprises"] == 1  # same profile, rebuilt agent
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "beta"))
+    assert miss_payload(_agent(agent.session_id)) is None  # same session id, other profile

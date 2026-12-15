@@ -114,7 +114,9 @@ function PromptCacheMissPanel({ copy, miss, state }: PanelProps) {
           <div className={MUTED}>
             {copy.missLastTokens(
               last.read_tokens.toLocaleString(),
-              last.write_tokens.toLocaleString(),
+              last.write_tokens == null
+                ? copy.missWriteUnknown
+                : last.write_tokens.toLocaleString(),
             )}
           </div>
         </>

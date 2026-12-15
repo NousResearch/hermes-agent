@@ -16,6 +16,7 @@ export const zhHantPromptCache: PromptCacheCopy = {
     `預期重建 ${expected} 次 · 意外未命中 ${surprises} 次`,
   missLastTokens: (read, written) =>
     `讀取 ${read} · 寫入 ${written} 個權杖（供應商回報）`,
+  missWriteUnknown: "未回報",
   missWritten: (tokens) => `意外未命中寫入了 ${tokens} 個權杖（供應商回報）`,
   missRecached: (tokens) => `約 ${tokens} 個權杖未從快取讀取（Hermes 估計）`,
   scopeMain: "範圍：此對話。不計入保活請求。",

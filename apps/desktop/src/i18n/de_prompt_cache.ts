@@ -19,6 +19,7 @@ export const dePromptCache: PromptCacheCopy = {
     `Erwartete Neuaufbauten: ${expected} · unerwartete Fehltreffer: ${surprises}`,
   missLastTokens: (read, written) =>
     `${read} gelesen · ${written} Tokens geschrieben (laut Anbieter)`,
+  missWriteUnknown: "nicht gemeldet",
   missWritten: (tokens) =>
     `${tokens} Tokens durch unerwartete Fehltreffer geschrieben (laut Anbieter)`,
   missRecached: (tokens) =>

@@ -442,7 +442,7 @@ def _sanitize_pptx(path: Path, fields, notes_policy) -> None:
     prs.save(path)
 
 
-def _sanitize_docx(path: Path, fields, _notes) -> None:
+def _sanitize_docx(path: Path, fields: dict[str, list[str]], _notes) -> None:
     from docx import Document
     from docx_common import replace_in_paragraph
     doc = Document(path)
@@ -573,8 +573,8 @@ def check(bundle: Path, filled: Path) -> tuple[int, dict]:
 
 
 def main(argv=None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if callable(reconfigure := getattr(sys.stdout, "reconfigure", None)):
+        reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], epilog=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)

@@ -146,6 +146,42 @@ export function findParentSplit(node: LayoutNode, childId: string): SplitNode | 
   return null
 }
 
+/** The row split holding the primary `'workspace'` pane, or null when none exists. */
+export function rowHoldingChat(node: LayoutNode): SplitNode | null {
+  if (node.type !== 'split') {
+    return null
+  }
+
+  if (node.orientation === 'row' && node.children.some(child => allPaneIds(child).includes('workspace'))) {
+    return node
+  }
+
+  for (const child of node.children) {
+    const hit = rowHoldingChat(child)
+
+    if (hit) {
+      return hit
+    }
+  }
+
+  return null
+}
+
+/** True when `paneId` lives in a dedicated horizontal band outside the row holding `'workspace'`. */
+export function isOutsideChatRow(tree: LayoutNode | null, paneId: string): boolean {
+  if (!tree || tree.type !== 'split' || tree.orientation !== 'column') {
+    return false
+  }
+
+  const row = rowHoldingChat(tree)
+
+  if (!row) {
+    return false
+  }
+
+  return Boolean(findGroupOfPane(tree, paneId)) && !allPaneIds(row).includes(paneId)
+}
+
 // ---------------------------------------------------------------------------
 // Structural edits (pure)
 // ---------------------------------------------------------------------------

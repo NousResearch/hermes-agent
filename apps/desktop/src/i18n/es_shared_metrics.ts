@@ -6,11 +6,11 @@ export const esSharedMetrics = {
   whatIsCollected: 'Qué se cuenta',
   collectedActivity: 'Sesiones: duración, resultado, tipo de error, tiempo activo por día',
   collectedModels: 'Modelos: cuáles, totales de tokens',
-  collectedNames: 'Funciones: herramientas integradas, comandos, áreas de la app y ajustes usados o desactivados',
+  collectedNames: 'Funciones: herramientas integradas, comandos y áreas de la app usados, ajustes cambiados o desactivados',
   collectedMilestones:
     'Configuración: qué pasos se completaron, conexiones con proveedores, cuántos skills, plugins y tareas',
   collectedReliability:
-    'Estado de la app: fallos, velocidad de inicio y de respuesta, actualizaciones, conexiones de mensajería',
+    'Estado de la app: fallos, velocidad de inicio y de respuesta, actualizaciones, conexiones de mensajería, cuántos gateways de cada tipo conectas, cómo inician sesión y arrancan, y si la conexión funciona',
   collectedUsage:
     'Calidad del agente: ediciones fallidas, llamadas a herramientas rotas, bucles atascados, coste por tarea',
   collectedMachine: 'Equipo: sistema operativo, rango de RAM, tipo de GPU, versión de Hermes, uso de modelos locales',

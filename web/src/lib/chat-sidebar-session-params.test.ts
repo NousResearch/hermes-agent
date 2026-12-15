@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest";
 
 import { sidecarSessionCreateParams } from "@/components/ChatSidebar";
+import { sidecarNeedsSession } from "@/lib/chat-sidebar-session";
 
 describe("sidecarSessionCreateParams", () => {
   it("opts into close_on_disconnect", () => {
@@ -31,5 +32,16 @@ describe("sidecarSessionCreateParams", () => {
   it("omits profile when undefined", () => {
     const params = sidecarSessionCreateParams();
     expect(params).not.toHaveProperty("profile");
+  });
+});
+
+describe("sidecarNeedsSession", () => {
+  it("is true for the in-process dispatcher's ready frame", () => {
+    expect(sidecarNeedsSession({ heartbeat: true })).toBe(true);
+    expect(sidecarNeedsSession(undefined)).toBe(true);
+  });
+
+  it("is false when the ready frame says session_authority", () => {
+    expect(sidecarNeedsSession({ session_authority: true })).toBe(false);
   });
 });

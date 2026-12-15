@@ -1,0 +1,18 @@
+name: sensei
+title: Sensei
+repo: https://github.com/raia-live/hermes-sensei-provider
+sha: b868515dd40cd01f11c1cc3fd5e394af4877a595
+description: "Sensei by SenseLab as a model provider: one model, Sensei, over the OpenAI-compatible API at models.sense-lab.ai/v1. Disclosure — registers one model provider at import and nothing else (no tools, hooks, commands, file access or background work); prompts, tool schemas and your SENSELAB_API_KEY go to models.sense-lab.ai, or to SENSEI_BASE_URL when you set it, with headers naming the agent, the conversation and whether a person is writing the asks. Sensei keys are by invitation for now."
+maintainer: raia-live
+tier: community
+category: models
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/raia-live/hermes-sensei-provider#readme
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SENSELAB_API_KEY

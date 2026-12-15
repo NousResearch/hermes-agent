@@ -69,9 +69,9 @@ def _in_dotenv(var: str) -> bool:
 
 
 def _in_project_dotenv(var: str) -> bool:
-    from dotenv import dotenv_values
     from hermes_cli.config import get_project_root
-    saved = str(dotenv_values(get_project_root() / ".env").get(var) or "").strip()
+    from hermes_cli.profile_env import load_env_file
+    saved = str(load_env_file(get_project_root() / ".env").get(var) or "").strip()
     return bool(saved) and saved == _env(var)
 
 

@@ -534,6 +534,24 @@ def test_update_sync_disables_later_plugin_of_unresolvable_union(admission_env):
 
 
 @pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
+def test_eviction_leaves_only_the_published_generation(admission_env):
+    """Each eviction probe builds a whole environment. Only the commit is published, so after an
+    update that disabled a plugin the install holds the selected generation and nothing else."""
+    from pm.environments import install_state_dir, selected_venv
+    from pm.install import sync_venv
+
+    tmp_path, home = admission_env
+    _local_conflict_members(home)
+    _write_enabled(home, ["plug-a", "plug-b"])
+
+    sync_venv(explicit=True, evict_incompatible_plugins=True)
+
+    core = tmp_path / "core"
+    generations = [g.resolve() for g in (install_state_dir(core) / "environments").iterdir() if g.is_dir()]
+    assert generations == [selected_venv(core).parent]
+
+
+@pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
 def test_identical_buildable_clone_in_two_homes_builds_and_stays_enabled_in_both(admission_env):
     """A cloned profile holds a byte-identical copy of the default home's buildable plugin (only
     its install record differs). Both homes enabling it declared one package name twice, so

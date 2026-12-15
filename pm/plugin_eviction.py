@@ -23,16 +23,18 @@ sits out until its config is fixed.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 from pm.environment import BuildFailure, ResolutionConflict  # noqa: TID251
 from pm.environments import install_state_dir, runtime_facts_path
-from pm.filesystem import durable_write_bytes, file_digest, native, read_bytes_or_none
+from pm.filesystem import durable_write_bytes, file_digest, long_root, native, read_bytes_or_none, remove_tree
 from pm.package import InstallError
 from pm.plugins_state import RECORD
 
@@ -270,6 +272,25 @@ class PluginEviction:
             durable_write_bytes(path, proposed)
 
 
+def _probe(package, enabled, *, explicit: bool, plugin_dirs: list[Path]) -> None:
+    """Prove *plugin_dirs* build on *enabled*. Only the commit publishes a generation, so the one
+    a probe builds is dropped here: kept, each probe left a full environment behind until the
+    day-old sweep, and an eviction pass over many plugins filled the disk."""
+    built = package.apply(enabled, explicit=explicit, plugin_dirs=plugin_dirs, skip_invalid_secondary=True)
+    generation = Path(built["environment"]).parent
+    # The marker goes last: a removal that fails part-way (a file held open on Windows) leaves a
+    # generation the day-old sweep still recognises, and the probe's verdict stands either way.
+    with contextlib.suppress(OSError):
+        for child in generation.iterdir():
+            if child.name == ".lease-managed":
+                continue
+            if child.is_dir() and not child.is_symlink():
+                remove_tree(child)
+            else:
+                child.unlink()
+        shutil.rmtree(long_root(generation))
+
+
 def _trial(package, enabled, explicit: bool, plugin_dirs: list[Path]) -> tuple[str, bool] | None:
     """Why the last of *plugin_dirs* cannot join the build, and whether that is a verdict on the
     plugin (a resolver proof or its build failing) rather than the moment; None when it builds."""
@@ -277,7 +298,7 @@ def _trial(package, enabled, explicit: bool, plugin_dirs: list[Path]) -> tuple[s
     # A fetch or tooling failure can be the moment rather than the plugin: one more try.
     for _attempt in range(2):
         try:
-            package.apply(enabled, explicit=explicit, plugin_dirs=plugin_dirs, skip_invalid_secondary=True)
+            _probe(package, enabled, explicit=explicit, plugin_dirs=plugin_dirs)
             return None
         except (ResolutionConflict, BuildFailure) as exc:
             return f"the dependency environment no longer builds with it: {exc.cause[-400:]}", True
@@ -428,8 +449,7 @@ class _EvictingUpdate:
                 return
             base_members = self._effective_members(baseline)
             if base_members or not self._base_is_current():
-                self.package.apply(self.base, explicit=self.explicit, plugin_dirs=base_members,
-                                   skip_invalid_secondary=True)
+                _probe(self.package, self.base, explicit=self.explicit, plugin_dirs=base_members)
         except InstallError as failure:
             self.evict_enabled(failure)
             return
@@ -461,7 +481,7 @@ class _EvictingUpdate:
         if not self._effective_members(self.kept):
             raise failure
         try:
-            self.package.apply(self.base, explicit=self.explicit, plugin_dirs=[], skip_invalid_secondary=True)
+            _probe(self.package, self.base, explicit=self.explicit, plugin_dirs=[])
         except InstallError:
             raise failure from None
         self.joined = [entry for entry in self.joined if entry not in self.due]

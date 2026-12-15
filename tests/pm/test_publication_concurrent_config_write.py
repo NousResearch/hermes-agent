@@ -177,7 +177,8 @@ def test_eviction_rolls_back_only_its_own_edits_on_a_late_profile_conflict(prepa
 
 
 @pytest.mark.platforms("posix")
-def test_eviction_rollback_keeps_an_edit_started_after_replacing_a_link(prepared, monkeypatch):
+@pytest.mark.parametrize("target_in_batch", [False, True])
+def test_eviction_rollback_keeps_an_edit_started_after_replacing_a_link(prepared, monkeypatch, target_in_batch):
     from hermes_cli import runtime_state
     from hermes_cli.config_backend import write_config_key
     from hermes_yaml import safe_load
@@ -188,14 +189,15 @@ def test_eviction_rollback_keeps_an_edit_started_after_replacing_a_link(prepared
 
     home, repo = prepared
     first = home / "config.yaml"
-    target = first.rename(home / "settings.yaml")
-    first.symlink_to(target)
     profile = home / "profiles" / "work"
     trees = [root / "plugins" / "feishu" for root in (home, profile)]
     for tree in trees:
         tree.mkdir(parents=True)
     second = profile / "config.yaml"
-    second.write_bytes(first.read_bytes())
+    target = first.rename(second if target_in_batch else home / "settings.yaml")
+    first.symlink_to(target)
+    if not target_in_batch:
+        second.write_bytes(first.read_bytes())
     theirs = b"plugins: {enabled: [other]}\n"
     waiting = watch_file_lock_contention(monkeypatch)
     write = publication.durable_write_bytes
@@ -230,7 +232,9 @@ def test_eviction_rollback_keeps_an_edit_started_after_replacing_a_link(prepared
 
 
 @pytest.mark.platforms("posix")
-def test_eviction_of_plugins_in_two_homes_sharing_one_config(prepared):
+@pytest.mark.parametrize("link_first", [False, True])
+def test_eviction_keeps_linked_homes_independent(prepared, link_first):
+    from hermes_cli.config_backend import write_config_key
     from hermes_cli.runtime_state import finish_publication, runtime_lock
     from hermes_yaml import safe_load
     from pm.plugin_eviction import PluginEviction
@@ -244,13 +248,22 @@ def test_eviction_of_plugins_in_two_homes_sharing_one_config(prepared):
     config.write_bytes(b"plugins: {enabled: [feishu, qqbot]}\n")
     link = profile / "config.yaml"
     link.symlink_to(config)
+    if link_first:
+        trees.reverse()
     with runtime_lock(repo):
         change = PluginEviction([(tree.parent, tree.name, tree) for tree in trees],
                                 {tree.resolve(): "cannot build" for tree in trees})
         change.publish(repo)
         finish_publication(repo)
-    assert link.is_symlink()
-    assert set(safe_load(config.read_bytes())["plugins"]["disabled"]) == {"feishu", "qqbot"}
+    write_config_key(link, "terminal.cwd", "work")
+    default = safe_load(config.read_bytes())
+    work = safe_load(link.read_bytes())
+    assert default["plugins"]["enabled"] == ["qqbot"]
+    assert default["plugins"]["disabled"] == ["feishu"]
+    assert work["plugins"]["enabled"] == ["feishu"]
+    assert work["plugins"]["disabled"] == ["qqbot"]
+    assert work["terminal"]["cwd"] == "work"
+    assert "terminal" not in default
 
 
 # PM and the CLI must contend on the same byte on Windows and the same flock on POSIX.

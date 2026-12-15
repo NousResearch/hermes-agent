@@ -155,14 +155,26 @@ def _durable_create_bytes(path: Path, data: bytes) -> bool:
 ConfigEdit = tuple[Path, bytes | None, bytes]  # path, previous bytes, proposed bytes
 
 
+def _link_depth(edit: ConfigEdit) -> int:
+    """Replace links before their targets, including chains through another profile."""
+    path = edit[0]
+    seen = set()
+    while path.is_symlink():
+        path = path.parent.resolve() / path.name
+        if path in seen:
+            raise SelectionChanged("config symlink cycle while preparing publication; retry")
+        seen.add(path)
+        path = path.parent / path.readlink()
+    return len(seen)
+
+
 def _refresh_edits(previews: list[ConfigEdit], render: Callable[[Path, bytes | None], bytes]) -> list[ConfigEdit]:
     """Validate the actual render inputs under lock, not just the earlier all-home scan."""
-    # A profile may link config.yaml to another home in this same eviction. Compose their edits
-    # on one document, without redirecting a write to any path outside the intended targets.
-    targets = {path.parent.resolve() / path.name: path for path, _, _ in previews}
+    # A directory alias names the same entry. A config symlink is a distinct entry:
+    # publication replaces it with that home's own selection, not the target's.
     edits: dict[Path, ConfigEdit] = {}
     for path, previous, proposed in previews:
-        target = targets.get(path.resolve(), path)
+        target = path.parent.resolve() / path.name
         current = edits[target][1] if target in edits else read_bytes_or_none(path)
         if selection_projection(current) != selection_projection(previous):
             raise SelectionChanged("plugin configuration changed while preparing publication; retry")
@@ -170,8 +182,9 @@ def _refresh_edits(previews: list[ConfigEdit], render: Callable[[Path, bytes | N
             proposed = render(path.parent, edits[target][2])
         elif current != previous:
             proposed = render(path.parent, current)
-        edits[target] = (target, current, proposed)
-    return list(edits.values())
+        edits[target] = (path, current, proposed)
+    # A target written first would invalidate the link's pre-write byte check.
+    return sorted(edits.values(), key=_link_depth, reverse=True)
 
 
 def publish_configs(project: Path, configs: dict[Path, bytes | None], previews: list[ConfigEdit],

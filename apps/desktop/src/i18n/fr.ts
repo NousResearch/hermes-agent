@@ -28,6 +28,7 @@ import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
+import { frRelatedChats } from './fr_related_chats'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
@@ -75,6 +76,7 @@ export const frOverrides = {
   },
   sharedMetrics: frSharedMetrics,
   inbox: frInbox,
+  relatedChats: frRelatedChats,
   firstRun: frFirstRun,
   intro: introFr,
   connectors: frConnectorCard,

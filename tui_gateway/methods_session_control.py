@@ -14,8 +14,14 @@ import json
 import logging
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # HandlerRegistry.install binds the handlers to server globals at registration.
+    def _err(rid, code: int, msg: str, data=None) -> dict: ...
+    def _ok(rid, result: dict) -> dict: ...
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -270,6 +276,24 @@ def _(rid, params: dict) -> dict:
     except Exception as exc:
         logger.debug("session.control.read failed: %s", exc, exc_info=True)
         return _err(rid, 5031, f"session.control.read failed: {exc}")
+
+
+@method("goals.related")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Tracked goals linking one stored chat, each with its linked chats (exact ids, read-only)."""
+    from hermes_cli.goals.related import current_profile_sessions, related_chats
+
+    stored_id = str(params.get("session_id") or "").strip()
+    if not stored_id:
+        return _err(rid, 4001, "session_id is required")
+    try:
+        with current_profile_sessions() as sessions:
+            goals = related_chats(stored_id, sessions)
+        return _ok(rid, {"goals": [goal.to_dict() for goal in goals]})
+    except Exception as exc:
+        logger.debug("goals.related failed: %s", exc, exc_info=True)
+        return _err(rid, 5031, f"goals.related failed: {exc}")
 
 
 @method("session.control")

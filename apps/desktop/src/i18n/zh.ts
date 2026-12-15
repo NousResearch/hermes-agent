@@ -29,6 +29,7 @@ import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
+import { zhRelatedChats } from './zh_related_chats'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
@@ -73,6 +74,7 @@ export const zhOverrides = {
   },
   sharedMetrics: zhSharedMetrics,
   inbox: zhInbox,
+  relatedChats: zhRelatedChats,
   firstRun: zhFirstRun,
   intro: introZh,
   connectors: zhConnectorCard,

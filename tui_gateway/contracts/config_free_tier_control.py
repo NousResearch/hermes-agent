@@ -833,6 +833,39 @@ method("session.control.read", params=SessionControlReadParams, result=SessionCo
        doc="Stable, allowlisted snapshot of one live session's goal / loop / heartbeat state.")
 
 
+class GoalsRelatedParams(ProfileParams):
+    """``session_id`` is the STORED chat id; links resolve in ``profile``'s own store."""
+
+    session_id: str
+
+
+class LinkedChatRow(Result):
+    """``hermes_cli/goals/related.py::LinkedChat`` — ``available`` is an exact-id hit in the
+    profile's session store; an unavailable link is never re-resolved by title."""
+
+    profile: str
+    session_id: str
+    title: str
+    available: bool
+    current: bool
+    linked_at: float
+
+
+class RelatedGoalRow(Result):
+    id: str
+    title: str
+    status: str
+    chats: list[LinkedChatRow]
+
+
+class GoalsRelatedResult(Result):
+    goals: list[RelatedGoalRow]
+
+
+method("goals.related", params=GoalsRelatedParams, result=GoalsRelatedResult,
+       doc="Tracked goals (`hermes goals`) linking one stored chat, with every chat linked to each.")
+
+
 class SessionControlAction(WireEnum):
     goal_pause = "goal.pause"
     goal_resume = "goal.resume"

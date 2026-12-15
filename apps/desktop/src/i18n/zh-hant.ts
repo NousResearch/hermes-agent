@@ -14,6 +14,7 @@ import { zhHantConnectors } from './zh-hant_connectors'
 import { zhHantDiagnostics } from './zh-hant_diagnostics'
 import { zhHantFirstRun } from './zh-hant_first_run'
 import { zhHantInbox } from './zh-hant_inbox'
+import { zhHantRelatedChats } from './zh-hant_related_chats'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
@@ -186,6 +187,7 @@ export const zhHantOverrides = {
   },
   firstRun: zhHantFirstRun,
   inbox: zhHantInbox,
+  relatedChats: zhHantRelatedChats,
   intro: introZhHant,
   sessionImport: zhHantConnectors.sessionImport,
   common: zhHantCommon.common,

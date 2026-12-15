@@ -4,6 +4,8 @@
   ``GoalManager`` (the one object every surface drives, through ``hermes_cli.goal_command``).
 - ``kanban_loop``: the kanban worker goal loop (a goal-mode worker driven turn by turn until it
   finishes its card), judged by ``manager``'s judge.
+- ``portfolio``: tracked goals and ideas kept per profile without running anything
+  (``hermes goals``); links chats but never drives their loops. Imported by module path.
 """
 from hermes_cli.goals.kanban_loop import (
     KANBAN_GOAL_CONTINUATION_TEMPLATE,

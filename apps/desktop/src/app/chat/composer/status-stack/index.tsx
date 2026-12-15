@@ -41,6 +41,8 @@ import { useAnimationsDisabled } from '../portal/portal-placeholder'
 
 import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from './durable-status'
 import { PreviewStatusRow } from './preview-row'
+import { goalsWithOtherChats } from './related-chats'
+import { RelatedChatsLoadFailed, RelatedChatsSection, useRelatedGoals } from './related-chats-section'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
 import { StatusItemRow } from './status-row'
@@ -144,6 +146,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, sessionId)
+  const related = useRelatedGoals(storedSessionId)
 
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
@@ -265,6 +268,8 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       node: <SessionControlSections entry={controlEntry} onSubmit={onSubmit} sessionBusy={busy} sessionId={sessionId} />
     })
   }
+
+  sections.push(...relatedChatSections(storedSessionId, related))
 
   for (const group of groups) {
     if (group.type === 'subagent') {
@@ -407,6 +412,25 @@ function useInstantExitEpoch(present: boolean, animate: boolean): number {
  * present in, so dismissing the last output folds it. Keyed by session: a chat switch is
  * navigation, which never animates, so the tray of the chat you land on is simply there.
  */
+function relatedChatSections(storedSessionId: null | string, related: ReturnType<typeof useRelatedGoals>) {
+  const sections: { key: string; node: ReactNode }[] = []
+
+  if (storedSessionId) {
+    for (const goal of goalsWithOtherChats(related.goals)) {
+      sections.push({
+        key: `related-chats:${goal.id}`,
+        node: <RelatedChatsSection goal={goal} storedSessionId={storedSessionId} />
+      })
+    }
+
+    if (related.error) {
+      sections.push({ key: 'related-chats-error', node: <RelatedChatsLoadFailed /> })
+    }
+  }
+
+  return sections
+}
+
 function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProps) {
   const portal = usePortalShell()
   const motionOff = useAnimationsDisabled()

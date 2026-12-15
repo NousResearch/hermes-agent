@@ -44,6 +44,7 @@ import type {
   PluginUpdateTranslations
 } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
+import type { RelatedChatsCopy } from './types_related_chats'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
@@ -117,6 +118,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   gatewayAutostart: GatewayAutostartCopy
   appTour: AppTourTranslations
   inbox: InboxCopy
+  /** Composer status stack: chats linked to the same tracked goal. */
+  relatedChats: RelatedChatsCopy
   firstRun: FirstRunCopy
   externalOpenFailed: ExternalOpenFailedCopy
   githubPrLink: GithubPrLinkCopy

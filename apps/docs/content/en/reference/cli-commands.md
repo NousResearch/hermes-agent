@@ -69,6 +69,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes usage` | Show the configured account's rate-limit windows (the `/usage` block) without a session; `--json` for scripts. |
 | `hermes cron` | Inspect and tick the cron scheduler. |
 | `hermes pause` / `hermes resume` | Global emergency stop: no new cron fires (built-in ticker, managed-cron webhook, misfire catch-up), kanban dispatch or gateway turns start until resumed. Interactive CLI, TUI and Desktop turns are gateway turns, so they are held too, and each surface shows "Hermes is paused" with the reason and "run `hermes resume`". Turns already running finish; in-flight work is never killed. |
+| `hermes goals` | Keep, rank, nest and retire goals and ideas without running them; link chats whose `/goal` loops serve them. Nothing here calls a model or starts work. See [Keeping goals without running them](../user-guide/features/goals.md#keeping-goals-without-running-them-hermes-goals). |
 | `hermes kanban` | Multi-agent collaboration board (tasks, links, dispatcher). |
 | `hermes project` | Manage named, multi-folder workspaces (projects). Anchors desktop session grouping; kanban tasks linked to a project with a primary folder default to a deterministic worktree + branch. State is per-agent. |
 | `hermes webhook` | Manage dynamic webhook subscriptions for event-driven activation. |

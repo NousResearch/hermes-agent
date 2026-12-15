@@ -1,6 +1,6 @@
 name: selection-to-chat-box
 repo: https://github.com/denohk/hermes-desktop-selection-to-chat-box
-sha: 5dd9a99df7def4c5058a1ca1543ad8940e7400bf
+sha: 587f26d32cb8567eed003eb52c9bf10e31146d27
 title: Hermes Desktop - Selection to Chat Box
 description: >-
   Hermes Desktop plugin (Hermes Agent for Desktop): reuse what is already in the
@@ -18,7 +18,7 @@ maintainer: denohk
 tier: community
 category: desktop
 version: "1.0.1"
-docs_url: https://github.com/denohk/hermes-desktop-selection-to-chat-box/blob/5dd9a99df7def4c5058a1ca1543ad8940e7400bf/README.md
+docs_url: https://github.com/denohk/hermes-desktop-selection-to-chat-box/blob/587f26d32cb8567eed003eb52c9bf10e31146d27/README.md
 requires_hermes: ">=1.0.3"
 platforms: []
 capabilities:

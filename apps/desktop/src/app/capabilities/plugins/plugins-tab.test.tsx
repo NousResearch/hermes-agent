@@ -593,60 +593,35 @@ describe('PluginsTab', () => {
       )
     }
 
-    it('turns the app-wide desktop half off only after the agent half turned off', async () => {
-      $shellChoice.set(true)
-      idleMeter()
-      requestGateway.mockImplementation((async (_method: string, params?: { action?: string }) =>
-        params?.action === 'toggle'
-          ? { ok: true, plugin: { key: 'meter', name: 'meter', status: 'not enabled' } }
-          : { plugins: $agentPlugins.get() }) as never)
-      renderPlugins({ agentControls: false, profile: 'workbot' })
-
-      await confirmTurnOff()
-      await waitFor(() => expect($pluginDecisions.get()['meter-ui']).toBe(false))
-    })
-
-    it('leaves the desktop half on when the agent half failed to turn off', async () => {
-      $shellChoice.set(true)
-      idleMeter()
-      requestGateway.mockImplementation((async (_method: string, params?: { action?: string }) =>
-        params?.action === 'toggle' ? { ok: false } : { plugins: $agentPlugins.get() }) as never)
-      renderPlugins({ agentControls: false, profile: 'workbot' })
-
-      await confirmTurnOff()
-      await act(async () => {
-        await Promise.resolve()
-      })
-      expect($pluginDecisions.get()['meter-ui']).toBeUndefined()
-      expect($pluginRecords.get()['meter-ui']?.status).toBe('loaded')
-    })
-
-    it.each(['switched agent', 'switched gateway'])(
-      'leaves the desktop half on when the owner changed before the agent half answered (%s)',
-      async change => {
+    it.each(['success', 'failure', 'switched agent', 'switched gateway'])(
+      'turns off the desktop half only on success for the original owner (%s)',
+      async outcome => {
         $shellChoice.set(true)
         idleMeter()
-        let answer: (value: unknown) => void = () => undefined
+        const reply = Promise.withResolvers<unknown>()
         requestGateway.mockImplementation((async (_method: string, params?: { action?: string }) =>
-          params?.action === 'toggle'
-            ? new Promise(resolve => (answer = resolve))
-            : { plugins: $agentPlugins.get() }) as never)
+          params?.action === 'toggle' ? reply.promise : { plugins: $agentPlugins.get() }) as never)
         const view = renderPlugins({ agentControls: false, profile: 'workbot' })
 
         await confirmTurnOff()
-
-        // Another agent remounts the tab (keyed by scope); another gateway reloads the list in place.
-        if (change === 'switched agent') {
+        expect($pluginDecisions.get()['meter-ui']).toBeUndefined()
+        if (outcome === 'switched agent') {
           view.unmount()
-        } else {
+        } else if (outcome === 'switched gateway') {
           $agentPluginsOwnerKey.set('other-gateway')
         }
-
         await act(async () => {
-          answer({ ok: true, plugin: { key: 'meter', name: 'meter', status: 'not enabled' } })
-          await Promise.resolve()
+          reply.resolve(outcome === 'failure' ? { ok: false } : {
+            ok: true, plugin: { key: 'meter', name: 'meter', status: 'not enabled' }
+          })
+          await reply.promise
         })
-        expect($pluginDecisions.get()['meter-ui']).toBeUndefined()
+        if (outcome === 'success') {
+          await waitFor(() => expect($pluginDecisions.get()['meter-ui']).toBe(false))
+        } else {
+          expect($pluginDecisions.get()['meter-ui']).toBeUndefined()
+          expect($pluginRecords.get()['meter-ui']?.status).toBe('loaded')
+        }
       }
     )
   })

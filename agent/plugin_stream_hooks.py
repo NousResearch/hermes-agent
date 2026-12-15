@@ -83,7 +83,7 @@ def _run_callback(dispatcher: _ConsumerDispatcher, payload: dict[str, Any]) -> N
 
     try:
         dispatcher.callback(**payload)
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- arbitrary plugin failures use the manager warn-once reporter below
         # Fires once per streaming delta: a mis-declared callback fails identically every
         # time, so it goes through the manager's warn-once reporter (#111922).
         get_plugin_manager()._report_hook_failure(dispatcher.hook_name, dispatcher.callback, payload, exc)

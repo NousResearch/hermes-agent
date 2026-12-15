@@ -281,6 +281,17 @@ export const initialQuickComposerState: QuickComposerState = {
   windowSpent: false
 }
 
+// Blur while awaiting delivery keeps this generation. If its rejection arrives
+// while hidden, the next summon must still show the text and spent-image hint.
+// A normal dismissal clears both the draft and error, so it cannot resurrect one.
+function ownsDraft(state: QuickComposerState) {
+  return state.submitting || state.unknownSubmitId !== null || (state.error !== null && state.draft !== '' && !state.window)
+}
+
+export function quickTargetAvailable(target: string, sessions: QuickEntrySessionOption[]) {
+  return target === QUICK_TARGET_CURRENT || target === QUICK_TARGET_NEW || sessions.some(session => session.id === target)
+}
+
 export function quickComposerReducer(state: QuickComposerState, event: QuickComposerEvent): QuickComposerTransition {
   switch (event.type) {
     case 'blur':
@@ -320,7 +331,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
       // generation and shows the text still being delivered. Otherwise the
       // surface is fresh — except that a failure whose generation lost the
       // window hands its text back rather than dropping it.
-      if (state.submitting || state.unknownSubmitId !== null) {
+      if (ownsDraft(state)) {
         return { send: null, state: { ...state, visible: true } }
       }
 
@@ -344,13 +355,9 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
     }
 
     case 'state': {
-      // Adopt the pushed truth. A selected session that no longer exists in the
-      // pushed list must not silently swallow the prompt — fall back to current.
-      const targetStillValid =
-        event.connected &&
-        (state.target === QUICK_TARGET_CURRENT ||
-          state.target === QUICK_TARGET_NEW ||
-          event.sessions.some(session => session.id === state.target))
+      // A reconnect must not redirect a retry to a different chat. Keep the
+      // original selection until it returns or the user explicitly changes it.
+      const keepTarget = ownsDraft(state) || (event.connected && quickTargetAvailable(state.target, event.sessions))
 
       return {
         send: null,
@@ -358,7 +365,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
           ...state,
           connected: event.connected,
           sessions: event.sessions,
-          target: targetStillValid ? state.target : QUICK_TARGET_CURRENT
+          target: keepTarget ? state.target : QUICK_TARGET_CURRENT
         }
       }
     }
@@ -373,6 +380,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
       if (
         !text ||
         !state.connected ||
+        !quickTargetAvailable(state.target, state.sessions) ||
         state.unknownSubmitId !== null ||
         (state.submitting && text === state.lastSubmitText)
       ) {

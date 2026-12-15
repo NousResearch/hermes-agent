@@ -12,7 +12,8 @@ import {
   quickComposerReducer,
   type QuickComposerState,
   quickEntryResultEvent,
-  type QuickEntrySubmitResult
+  type QuickEntrySubmitResult,
+  quickTargetAvailable
 } from '@/store/quick-entry'
 
 import { QUICK_ENTRY_SMALL_BUTTON_STYLE, QuickEntryWindowPicker } from './quick-entry-window-picker'
@@ -292,6 +293,11 @@ function QuickComposer() {
             <option style={QUICK_TARGET_OPTION_STYLE} value={QUICK_TARGET_NEW}>
               {copy.newSession}
             </option>
+            {!quickTargetAvailable(state.target, state.sessions) && (
+              <option disabled style={QUICK_TARGET_OPTION_STYLE} value={state.target}>
+                {state.target}
+              </option>
+            )}
             {state.sessions.map(session => (
               <option key={session.id} style={QUICK_TARGET_OPTION_STYLE} value={session.id}>
                 {session.title}

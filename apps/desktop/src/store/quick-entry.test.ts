@@ -365,6 +365,57 @@ describe('quickComposerReducer', () => {
     expect(state.visible).toBe(true)
   })
 
+  it('restores the hidden rejected draft and spent notice, never the image, on the next summon', () => {
+    const { state } = run([
+      connect,
+      { type: 'window', window: { id: 'cap', label: 'Invoice', preview: 'data:' } },
+      { draft: 'review this invoice', type: 'edit' },
+      { submitId: 1, type: 'submit' },
+      quickEntryResultEvent({ code: 'timeout', correlationId: 'first', ok: false }, 1),
+      { type: 'blur' },
+      { correlationId: 'first', message: 'rejected', ok: false, type: 'late-result' },
+      { type: 'shown' }
+    ])
+    expect(state).toMatchObject({
+      draft: 'review this invoice',
+      error: 'rejected',
+      target: QUICK_TARGET_CURRENT,
+      visible: true,
+      window: null,
+      windowSpent: true
+    })
+    expect(quickComposerReducer(state, { type: 'submit', submitId: 2 }).send).toEqual({
+      target: 'current',
+      text: 'review this invoice'
+    })
+    expect(run([{ type: 'dismiss' }, { type: 'shown' }], state).state.draft).toBe('')
+  })
+
+  it('preserves a hidden rejected target and never restores it over newer work', () => {
+    const { state } = run([
+      connect,
+      { target: 's2', type: 'target' },
+      { draft: 'stored chat only', type: 'edit' },
+      { submitId: 3, type: 'submit' },
+      quickEntryResultEvent({ code: 'timeout', correlationId: 'old', ok: false }, 3),
+      { type: 'blur' },
+      { type: 'state', connected: false, sessions: [] },
+      { correlationId: 'old', message: 'rejected', ok: false, type: 'late-result' },
+      { type: 'shown' }
+    ])
+    expect(state).toMatchObject({ draft: 'stored chat only', target: 's2', windowSpent: false })
+    expect(run([{ type: 'state', connected: true, sessions: [] }, { type: 'submit' }], state).sent).toEqual([])
+    const newer = run(
+      [
+        { type: 'edit', draft: 'new' },
+        { target: 's1', type: 'target' },
+        { correlationId: 'old', message: 'rejected', ok: false, type: 'late-result' }
+      ],
+      state
+    )
+    expect(newer.state).toMatchObject({ draft: 'new', target: 's1' })
+  })
+
   it('only reconciles the owning timeout and keeps an uncertain acknowledgement non-retryable', () => {
     const { state } = run([
       connect,

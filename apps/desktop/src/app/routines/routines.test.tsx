@@ -11,6 +11,7 @@ import type { AutomationBlueprint, CronJob, ProfileInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $cronJobs, setCronFocusJobId, setCronJobs } from '@/store/cron'
 import { bindDesktopMetrics, captureDesktopMetricsGate, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
 import {
@@ -699,7 +700,10 @@ describe('creating a routine', () => {
     expect($routineSelection.get()).toEqual({ id: 'job-staged', profile: 'ops' })
   })
 
-  it('keeps the paused draft in its sheet when the save fails, and never sends an armed copy', async () => {
+  it('keeps the paused draft in its sheet when the save fails, and never sends an armed copy', async ({ onTestFinished }) => {
+    const before = $apiRequestScope.get()
+    onTestFinished(() => $apiRequestScope.set(before))
+    $apiRequestScope.set({ ...before, connectionId: 'gateway' })
     api.createPausedCronJob.mockRejectedValue(new Error('network down'))
     renderPage()
     const created = await openNewRoutine()
@@ -726,12 +730,30 @@ describe('creating a routine', () => {
     expect(api.createPausedCronJob).toHaveBeenLastCalledWith(key, { ...payload, prompt: 'Updated draft' }, owner)
     expect(api.createPausedCronJob).toHaveBeenCalledTimes(2)
     const original = $apiRequestScope.get()
+    const registry = $connectionsRegistry.get()
     try {
       act(() => $apiRequestScope.set({ ...original, connectionId: 'another-machine' }))
       await act(async () => fireEvent.submit(form))
       expect(api.createPausedCronJob).toHaveBeenCalledTimes(2)
+      act(() => {
+        $apiRequestScope.set(original)
+        const id = original.connectionId || 'local'
+        $connectionsRegistry.set({
+          connections: [
+            { id, kind: 'ssh', label: 'Work', remoteProfile: 'retargeted', tokenPreview: null, tokenSet: false }
+          ],
+          primary: id,
+          secureTokenStorage: true,
+          version: 2
+        })
+      })
+      await act(async () => fireEvent.submit(form))
+      expect(api.createPausedCronJob).toHaveBeenCalledTimes(2)
     } finally {
-      act(() => $apiRequestScope.set(original))
+      act(() => {
+        $connectionsRegistry.set(registry)
+        $apiRequestScope.set(original)
+      })
     }
     api.createPausedCronJob.mockResolvedValueOnce({ ...brief, profile: owner.profile })
     await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.savePaused })))

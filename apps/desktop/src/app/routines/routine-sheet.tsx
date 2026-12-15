@@ -26,10 +26,13 @@ import {
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { firstRunText, nextFirstRun } from '@/lib/routine-first-run'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { agentBackendProfile } from '@/store/fleet-roster'
 import { captureIaRecorder } from '@/store/ia-metrics'
 import { $interfaceMode } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $profileRemoteOverrides } from '@/store/profile-remote-override'
 
 import { jobIsScriptOnly } from '../cron/cron-job-model'
 
@@ -59,6 +62,19 @@ function focusInvalidField(invalid: DraftError) {
   const field = document.getElementById(ERROR_FIELD[invalid])
   const control = field?.matches('input, textarea') ? field : field?.querySelector<HTMLElement>('button, input, textarea')
   control?.focus()
+}
+
+/** A profile alias can be repointed without changing the selected machine's ID. */
+function pausedTarget(source: RoutineSource, profile: string) {
+  const connectionId = source.connectionId ?? ambientOwnerConnectionId() ?? null
+  const backend = agentBackendProfile({ connectionId, profile }) ?? profile
+  const connection = $connectionsRegistry.get()?.connections.find(row => row.id === connectionId)
+  const override = source.connectionId ? null : $profileRemoteOverrides.get()[profile]?.url
+  const key = JSON.stringify([
+    connectionId, connection?.url, connection?.host, connection?.port, connection?.user, override, profile, backend
+  ])
+
+  return { backend, key }
 }
 
 function confirmedPaused(saved: CronJob, profile: string): boolean {
@@ -173,7 +189,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const [error, setError] = useState<DraftError | null>(null)
   const [saving, setSaving] = useState(false)
   // A retry belongs to this draft on this machine, even if its text changes after a lost response.
-  const [staged, setStaged] = useState<null | { id: string; machine: string | undefined }>(null)
+  const [staged, setStaged] = useState<null | { id: string; target: string }>(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const templates = useTemplates(source, draft.profile, !job && start === 'template')
   const set = (patch: Partial<RoutineDraft>) => setDraft(current => ({ ...current, ...patch }))
@@ -200,8 +216,8 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
       return
     }
 
-    const machine = source.connectionId ?? ambientOwnerConnectionId()
-    const attempt = staged ?? (paused ? { id: randomUuid(), machine } : null)
+    const target = pausedTarget(source, draft.profile)
+    const attempt = staged ?? (paused ? { id: randomUuid(), target: target.key } : null)
     setStaged(attempt)
     const invalid = validateDraft(draft, job ?? undefined)
     setError(invalid)
@@ -218,13 +234,13 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     const recordFirstRoutine = firstRoutineRecorder(job, source)
 
     try {
-      if (attempt && attempt.machine !== machine) {
+      if (attempt && attempt.target !== target.key) {
         throw new Error(copy.pausedTargetChanged)
       }
 
       const saved = await save(job, draft, source, attempt?.id)
 
-      if (attempt && saved !== null && !confirmedPaused(saved, draft.profile)) {
+      if (attempt && saved !== null && !confirmedPaused(saved, target.backend)) {
         throw new Error(copy.pauseUnconfirmed)
       }
 

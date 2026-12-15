@@ -104,17 +104,22 @@ def config_write_locks(configs: Iterable[Path]):
     """
     from hermes_cli.auth_store_paths import open_lock_file, store_lock_path
 
-    paths = {path.parent.resolve() / path.name for path in configs}
-    locks = {store_lock_path(path, append_suffix=True).resolve() for path in paths}
-    # Publication replaces each link, even when its target is also in the batch.
-    # Keep the replacement's lock through rollback alongside the original target's.
-    locks.update(path.with_name(path.name + ".lock").resolve() for path in paths)
+    def identity(config: Path) -> tuple[Path, Path, Path]:
+        entry = config.parent.resolve() / config.name
+        # Publication replaces a config symlink. Hold both locks through rollback.
+        current = store_lock_path(entry, append_suffix=True).resolve()
+        replacement = entry.with_name(entry.name + ".lock").resolve()
+        return entry, current, replacement
+
+    expected = {config: identity(config) for config in configs}
+    locks = {lock for _, current, replacement in expected.values() for lock in (current, replacement)}
     with ExitStack() as stack:
         for path in sorted(locks):
             handle = stack.enter_context(open_lock_file(path, "a+"))
             if not _lock(handle.fileno(), wait=True, timeout=INSTALL_LOCK_TIMEOUT_SECONDS):
                 raise TimeoutError(f"Timed out waiting for the config file lock ({path})")
-        if any(store_lock_path(path, append_suffix=True).resolve() not in locks for path in paths):
+        # A profile directory can move to another home, even one we also locked.
+        if any(identity(config) != original for config, original in expected.items()):
             raise OSError("config lock path changed while waiting; retry")
         yield
 

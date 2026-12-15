@@ -460,7 +460,7 @@ import { attachPresenceSource, sendToEveryWindow } from './presence'
 import { capturePreviewContents } from './preview-capture'
 import { installPreviewFileScope } from './preview-file-scope'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
-import { previewGuestInputAction } from './preview-guest-escape'
+import { attachPreviewGuestEscapeHatch, trackPreviewHostWindow } from './preview-guest-escape'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
@@ -11366,45 +11366,27 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
 }
 
 /**
- * The guaranteed exit path for a fullscreened preview guest (#97213).
+ * The guaranteed exit path for a fullscreened preview guest (#97213, #170453).
  *
- * `before-input-event` fires on the guest's own webContents before the page
- * sees the key, so this works even while the guest holds fullscreen input
- * focus — the one interception point neither the renderer (no focus
- * visibility into the guest) nor the OS (Wayland has no xdotool/wmctrl) can
- * provide. The routing decision lives in preview-guest-escape.ts.
+ * Tracks native vs. HTML5 fullscreen on every host window so leaving a guest's
+ * HTML5 fullscreen preserves macOS native fullscreen while still guaranteeing
+ * Escape exits a guest that took fullscreen from a normal window.
  */
 function installPreviewGuestEscapeHatch() {
+  app.on('browser-window-created', (_event, win) => {
+    trackPreviewHostWindow(win)
+  })
+
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() !== 'webview') {
       return
     }
 
-    contents.on('before-input-event', (event, input) => {
-      const owner = BrowserWindow.fromWebContents(contents.hostWebContents ?? contents)
-
-      switch (previewGuestInputAction(input, Boolean(owner?.isFullScreen()))) {
-        case 'exit-fullscreen': {
-          event.preventDefault()
-
-          if (owner && !owner.isDestroyed()) {
-            owner.setFullScreen(false)
-          }
-
-          break
-        }
-
-        case 'close-preview': {
-          event.preventDefault()
-          sendClosePreviewRequested()
-
-          break
-        }
-
-        default:
-          break
-      }
-    })
+    attachPreviewGuestEscapeHatch(
+      contents,
+      () => BrowserWindow.fromWebContents(contents.hostWebContents ?? contents),
+      sendClosePreviewRequested
+    )
   })
 }
 

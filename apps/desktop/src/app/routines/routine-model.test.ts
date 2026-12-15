@@ -149,6 +149,17 @@ describe('run chips', () => {
     expect(runChip(run({}), job({}))).toBeNull()
   })
 
+  it('marks an attempt whose owner died as interrupted, never succeeded, with or without a chat', () => {
+    const subject = job({ latest_execution: { id: 'exec-new', status: 'completed' } })
+
+    expect(runChip(run({ cron_execution_id: 'exec-dead', execution_outcome: { status: 'unknown' } }), subject)).toBe(
+      'interrupted'
+    )
+    expect(
+      runChip(run({ source: 'cron_output', title: 'UNKNOWN · whether side effects ran is unknown' }), subject)
+    ).toBe('interrupted')
+  })
+
   it('uses each older run’s matched outcome instead of the newest attempt or a status-shaped chat title', () => {
     const subject = job({ latest_execution: { id: 'exec-new', status: 'completed' } })
 

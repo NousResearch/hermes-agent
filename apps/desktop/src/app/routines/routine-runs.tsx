@@ -187,7 +187,7 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
   const seconds = runDurationSeconds(run)
   const when = capitalized(formatMoment((run.started_at || run.last_active) * 1000, locale), locale)
   const opens = isCronRunRow(run) && Boolean(onOpenSession)
-  const failed = chip === 'failed' || chip === 'delivery' || chip === 'missed'
+  const failed = chip === 'failed' || chip === 'delivery' || chip === 'missed' || chip === 'interrupted'
   // A run with no chat behind it says what went wrong in place.
   const reason =
     failed && !opens

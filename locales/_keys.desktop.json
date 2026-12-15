@@ -4135,6 +4135,7 @@
     "redesign.routines.routineId",
     "redesign.routines.runChips.delivery",
     "redesign.routines.runChips.failed",
+    "redesign.routines.runChips.interrupted",
     "redesign.routines.runChips.missed",
     "redesign.routines.runChips.running",
     "redesign.routines.runChips.stopped",

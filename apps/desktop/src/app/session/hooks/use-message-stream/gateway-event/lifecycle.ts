@@ -16,12 +16,12 @@ import {
   noteGatewayReady,
   notifyCronChanged,
   notifyPairingChanged,
-  notifyPetChanged,
+  notifyCompanionChanged,
   notifyPlatformsChanged,
   notifyProjectsChanged,
   notifySessionsChanged,
   notifySetupReady,
-  type PetChangeMeta,
+  type CompanionChangeMeta,
   setChangeEventsAvailable
 } from '@/store/live-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
@@ -89,7 +89,7 @@ function onGatewayReady(
     retainBackendProfileSkins(reported, connectionId)
   }
 
-  // Backends with the change watcher broadcast pet/cron/sessions change
+  // Backends with the change watcher broadcast companion/cron/sessions change
   // events; consumers demote their legacy polls to slow backstops.
   setChangeEventsAvailable(Boolean(ready?.change_events))
   noteChangeNoticeConnectionReady(connectionId, ready?.replay_epoch)
@@ -178,6 +178,7 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
 /** Change-watcher broadcasts (server._broadcast_watched_changes): the backend's on-disk signature
  *  moved. Most route to the live-sync ticks the former pollers now subscribe to. */
 const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
+  'companion.changed': ({ payload }) => notifyCompanionChanged(payload as CompanionChangeMeta | undefined),
   'cron.changed': () => notifyCronChanged(),
   'model_catalog.changed': ({ deps: { queryClient } }) => {
     // TanStack reuses a pending first read on invalidation when the query has no data yet.
@@ -185,7 +186,6 @@ const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext
     void queryClient.cancelQueries(filters).then(() => queryClient.invalidateQueries(filters))
   },
   'pairing.changed': () => notifyPairingChanged(),
-  'pet.changed': ({ payload }) => notifyPetChanged(payload as PetChangeMeta | undefined),
   'platforms.changed': () => notifyPlatformsChanged()
 }
 

@@ -345,10 +345,10 @@ export const SETTINGS_MANIFEST = {
         return { label: overview.artwork, description: overview.artworkDescription }
       }
     },
-    pet: {
-      subpage: 'pet',
-      keywords: ['pet', 'mascot', 'petdex', 'companion', 'buddy'],
-      copy: t => ({ label: t.settings.appearance.pet.chooseTitle, description: t.settings.appearance.pet.chooseDesc })
+    companion: {
+      subpage: 'companion',
+      keywords: ['companion', 'mascot', 'companiondex', 'companion', 'buddy'],
+      copy: t => ({ label: t.settings.appearance.companion.chooseTitle, description: t.settings.appearance.companion.chooseDesc })
     }
   },
   chat: {

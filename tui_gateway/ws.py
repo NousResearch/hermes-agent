@@ -477,7 +477,7 @@ async def _dispatch_request(authority_connection: Any, req: Any, req_method: Any
         if (_is_unknown_method(resp) and req_method in server._methods
                 and legacy_fallback_allowed(actor, req_method)):
             # Session verbs live on the authority; everything else the sidecar still
-            # registers (pet, wake word, connectors) keeps its legacy handler. A legacy
+            # registers (companion, wake word, connectors) keeps its legacy handler. A legacy
             # session writer keeps the authority's -32601 (ws_legacy_fallback), as does a
             # method neither side knows, which the client's capability fallbacks key on.
             resp = await asyncio.to_thread(dispatch_legacy, server, req, transport, actor)
@@ -950,7 +950,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         # Published onto server by change_watcher's bind_module at import, which ty cannot see.
         skin_payload, transport.skin_etag, skin_sig = await asyncio.to_thread(
             server.resolve_skin_snapshot)  # ty: ignore[missing-attribute]
-        # change_events: this backend broadcasts pet/cron/sessions.changed, so clients can demote legacy
+        # change_events: this backend broadcasts companion/cron/sessions.changed, so clients can demote legacy
         # polls to backstops. replay_epoch lets reconnecting clients detect a backend restart and reset
         # their per-session seq watermarks (event_replay). resumed_handshake: this socket's authority
         # answers client.hello, the capabilities call and every session's replay in ONE round trip.

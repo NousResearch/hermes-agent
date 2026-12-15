@@ -44,6 +44,7 @@ handler does; `client-local (cli_only)` commands are terminal/UI features of a c
 | `/bundles` | read | HermesCLI._handle_bundles_command | slash.exec | slash.exec | slash.exec |  |
 | `/busy` | control | HermesCLI._handle_busy_command | canonical route | unavailable: terminal | slash.exec | per-session setting (gateway handler) |
 | `/clear` | refused | HermesCLI._cmd_clear | local | action: new | session.mutate reset | client-local (cli_only) |
+| `/companion` | refused | HermesCLI._handle_companion_command | slash.exec | action: companion | slash.exec: refused | client-local (cli_only) |
 | `/compress` (/compact) | refused | HermesCLI._manual_compress | canonical route | action: compress | session.mutate compress |  |
 | `/config` | refused | HermesCLI.show_config | canonical route | action: config | slash.exec: refused | client-local (cli_only) |
 | `/context` (/ctx) | read | HermesCLI._show_context_breakdown | slash.exec | slash.exec | slash.exec | TUI session: main's live /context with the category table |
@@ -78,7 +79,6 @@ handler does; `client-local (cli_only)` commands are terminal/UI features of a c
 | `/paste` | refused | HermesCLI._handle_paste_command | local | unavailable: terminal | slash.exec: refused | client-local (cli_only) |
 | `/pause` | control | HermesCLI._handle_pause_command | slash.exec | slash.exec | slash.exec |  |
 | `/personality` | control | HermesCLI._handle_personality_command | canonical route | slash.exec | slash.exec | per-session setting (gateway handler) |
-| `/pet` | refused | HermesCLI._handle_pet_command | slash.exec | action: pet | slash.exec: refused | client-local (cli_only) |
 | `/plan` | control | HermesCLI._handle_plan_command | slash.exec | slash.exec | slash.exec |  |
 | `/platforms` | read | HermesCLI._cmd_platforms | slash.exec | unavailable: terminal | slash.exec |  |
 | `/plugins` | refused | HermesCLI._cmd_plugins | slash.exec | unavailable: terminal | slash.exec: refused | client-local (cli_only) |

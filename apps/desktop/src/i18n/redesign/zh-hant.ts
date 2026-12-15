@@ -160,9 +160,9 @@ export const zhHantRedesign: RedesignOverlay = {
       toursDesc: '讓智慧體逐步標示每個位置，帶你認識應用程式。開始使用滿30天後自動關閉，你可以重新開啟。',
       fileBrowserDesc: '開啟工作區時，在對話旁顯示檔案瀏覽器。標題列的切換按鈕也會變更此設定。',
       resumeLastSessionDesc: '開啟後，應用冷啟動時重新打開最近的對話。關閉則始終從空白新對話開始。',
-      pet: {
+      companion: {
         intro:
-          '領養一隻懸浮在應用上的 petdex 動畫寵物，它會根據智慧體的狀態做出反應——工具執行時奔跑、成功時歡呼、出錯時沮喪。'
+          '領養一隻懸浮在應用上的 companiondex 動畫寵物，它會根據智慧體的狀態做出反應——工具執行時奔跑、成功時歡呼、出錯時沮喪。'
       }
     },
     uninstallSection: {

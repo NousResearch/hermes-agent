@@ -49,7 +49,7 @@ export function offeredSlashCompletions(input: string, items: CompletionItem[], 
 }
 
 /** First-argument completions for a command the owner refuses on the shared gateway keep only the
- *  arguments Ink runs itself (`/pet h` offers no `hatch`: the owner refuses `/pet hatch` there). */
+ *  arguments Ink runs itself (`/companion h` offers no `hatch`: the owner refuses `/companion hatch` there). */
 function runnableArgCompletions(
   input: string,
   items: CompletionItem[],

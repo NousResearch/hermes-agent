@@ -1653,8 +1653,8 @@ slash:
     description: "Просмотреть ожидающие записи в память / переключить шлюз одобрения"
   bundles:
     description: "Показать бандлы навыков (псевдонимы /<имя> для нескольких навыков)"
-  pet:
-    description: "Переключить или завести питомца-маскота petdex (/pet, /pet list, /pet <slug>)"
+  companion:
+    description: "Переключить или завести питомца-маскота companiondex (/companion, /companion list, /companion <slug>)"
   learn:
     description: "Освоить переиспользуемый навык из чего угодно (каталоги, URL, этот чат, заметки)"
   init:
@@ -2790,20 +2790,20 @@ cli:
       progress_save: "┊ сохранение…"
       progress_drawing: "┊ рисуем {state}…"
       describe_prompt: "(o_o) Опишите своего питомца: "
-      usage: "(o_o) Использование: /pet hatch <описание>  (например, /pet hatch крошечная кибер-лиса)"
+      usage: "(o_o) Использование: /companion hatch <описание>  (например, /companion hatch крошечная кибер-лиса)"
       default_name: "Питомец"
       designing: "(o_o) Создаём «{concept}»… (около минуты вызовов модели изображений)"
       base_failed: "(x_x) Не удалось сгенерировать базовый облик: {error}"
       no_base_draft: "(x_x) Базовый набросок не получен — попробуйте ещё раз."
       failed: "(x_x) Hatch не удался: {error}"
       hatched: "(^_^)b {name} вылупился и принят — скоро появится!"
-    pet:
+    companion:
       is_out: "(^_^)b {name} выпущен — скоро появится."
       put_away_named: "(-_-)zzZ {name} убран."
       put_away: "(-_-)zzZ Питомец убран."
-      usage_scale: "(o_o) Использование: /pet scale <множитель>  (например, /pet scale 0.5)"
+      usage_scale: "(o_o) Использование: /companion scale <множитель>  (например, /companion scale 0.5)"
       scale_set: "(^_^) Масштаб питомца → {scale}."
-      fetching: "(o_o) Загружаем «{name}» из petdex…"
+      fetching: "(o_o) Загружаем «{name}» из companiondex…"
       adopt_failed: "(x_x) Не удалось принять «{name}»: {error}"
       error: "(x_x) {error}"
     diff:

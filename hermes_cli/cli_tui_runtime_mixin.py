@@ -176,7 +176,7 @@ class CLITuiRuntimeMixin:
         self._agent_running = self._interactive_turn = True
         self._sync_program_status()
         self._sync_program_resume()
-        self._pet_turn_error = self._pet_reasoning = False
+        self._companion_turn_error = self._companion_reasoning = False
         self._turn_summary_begin()
         self._app.invalidate()
         try:
@@ -205,14 +205,14 @@ class CLITuiRuntimeMixin:
     def _tui_after_turn(self):
         """Post-turn bookkeeping after chat() returns (normal, error, or interrupt)."""
         from cli import _DIM, _RST, _cprint
-        self._agent_running = self._pet_reasoning = False
+        self._agent_running = self._companion_reasoning = False
         self._sync_program_status()  # setup failures and early returns land here too
         self._sync_program_resume()
         self._spinner_text = self._last_scrollback_tool = ""
         self._tool_start_time = 0.0
         self._pending_tool_info.clear()
         self.__dict__.pop("_running_tool_labels", None)
-        self._pet_react_turn_end()
+        self._companion_react_turn_end()
         self._turn_summary_emit()
         self._interactive_turn = False
         self._app.invalidate()
@@ -551,7 +551,7 @@ class CLITuiRuntimeMixin:
         return self.session_id if getattr(self, "_gateway_session_open", False) else None
 
     def _tui_shutdown(self):
-        """Teardown after the app exits: interrupt agent, stop voice/pet, persist + close session, cleanup, exit summary."""
+        """Teardown after the app exits: interrupt agent, stop voice/companion, persist + close session, cleanup, exit summary."""
         from cli import _DIM, _RST, _cprint, _invoke_interrupted_session_end, _run_cleanup, set_approval_callback, set_secret_capture_callback, set_sudo_password_callback
         user_exit, self._should_exit = self._should_exit, True
         # First, before anything that can hang or be cut short by the exit watchdog: a pane back at its
@@ -570,7 +570,7 @@ class CLITuiRuntimeMixin:
             self._clear_program_resume()
         else:
             self._program_resume.keep()
-        self._pet_stop_anim()
+        self._companion_stop_anim()
         # Without this line the terminal sits silent through the whole cleanup window.
         with suppress(Exception):
             print(f"{_DIM}{t('cli.tui.shutting_down')}{_RST}", flush=True)

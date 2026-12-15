@@ -28,8 +28,8 @@ def test_underscore_and_hyphen_name_the_same_command():
 
 @pytest.mark.parametrize("old, new", [
     ("focus", "verbose focus"), ("battery", "statusbar battery"), ("indicator", "statusbar indicator"),
-    ("egress", "status"), ("codex-runtime", "model --runtime"), ("hatch", "pet hatch"),
-    ("generate-pet", "pet hatch"), ("subgoal", "goal add"), ("commands", "help"), ("topup", "billing topup"),
+    ("egress", "status"), ("codex-runtime", "model --runtime"), ("hatch", "companion hatch"),
+    ("generate-companion", "companion hatch"), ("subgoal", "goal add"), ("commands", "help"), ("topup", "billing topup"),
     ("subscription", "billing upgrade"), ("upgrade", "billing upgrade")])
 def test_folded_command_names_are_retired_into_their_parent(old, new):
     assert resolve_command(old) is None

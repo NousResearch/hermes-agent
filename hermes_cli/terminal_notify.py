@@ -8,7 +8,7 @@ can bring Hermes back across terminal/server restarts.
 
 Inside the running CLI, ``HermesCLI._ring_bell`` sends ``notification_sequence()`` through the
 prompt_toolkit output on the app loop (a second writer on the tty would splice into an in-flight kitty
-pet frame). ``write_tty`` is the no-app path: ``/dev/tty`` because ``patch_stdout``'s wrapper strips raw
+companion frame). ``write_tty`` is the no-app path: ``/dev/tty`` because ``patch_stdout``'s wrapper strips raw
 escapes, falling back to ``sys.stdout`` when ``/dev/tty`` can't be opened (Windows, no controlling
 terminal). Never raises.
 """

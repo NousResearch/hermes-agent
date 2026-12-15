@@ -1,7 +1,7 @@
 """The folded command forms behave like the commands they fold in, on every surface that ran them.
 
 ``/statusbar battery|indicator`` = /battery, /indicator; ``/model --runtime`` = /codex-runtime;
-``/pet hatch`` = /hatch; ``/goal add|remove|subgoals`` = /subgoal; ``/status`` carries /egress;
+``/companion hatch`` = /hatch; ``/goal add|remove|subgoals`` = /subgoal; ``/status`` carries /egress;
 ``/help <page>`` = /commands <page>.
 """
 import asyncio
@@ -114,11 +114,11 @@ def test_model_runtime_flag_is_codex_runtime_on_cli_and_gateway(value, monkeypat
     assert via_flag == reply(runner._handle_codex_runtime_command, value)
 
 
-def test_pet_hatch_runs_the_hatch_generator_with_the_description():
+def test_companion_hatch_runs_the_hatch_generator_with_the_description():
     cli, _ = _cli()
     hatched = []
     cli._handle_hatch_command = hatched.append
-    cli.process_command("/pet hatch a tiny dragon")
+    cli.process_command("/companion hatch a tiny dragon")
     assert hatched == ["/hatch a tiny dragon"]
 
 

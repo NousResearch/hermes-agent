@@ -1431,7 +1431,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
     if (inThread) {setReplyDrafts(prev => ({ ...prev, [thread]: seed(prev[thread] || '') }))} else {setDraft(seed)}
   }
 
-  // Same appearance pipeline as the roster: custom image/pet, else the deterministic shape+color face.
+  // Same appearance pipeline as the roster: custom image/companion, else the deterministic shape+color face.
   const speakerFace = (name: string, meta: BotMeta | null | undefined) => {
     const appearance = botAppearance(name, meta)
     const image = appearance.image ?? null

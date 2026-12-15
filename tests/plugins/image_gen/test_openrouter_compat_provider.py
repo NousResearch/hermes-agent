@@ -320,7 +320,7 @@ class TestGenerate:
 
     def test_payload_shape_and_references(self, tmp_path):
         """Wire payload must carry image modalities, aspect_ratio, and the
-        reference image inlined as a data URI (this is what makes pet rows
+        reference image inlined as a data URI (this is what makes companion rows
         stay on-model)."""
         ref = tmp_path / "base.png"
         ref.write_bytes(b"\x89PNG\r\n")
@@ -406,7 +406,7 @@ class TestGenerate:
 
 
 # ---------------------------------------------------------------------------
-# Registration + pet integration
+# Registration + companion integration
 # ---------------------------------------------------------------------------
 
 

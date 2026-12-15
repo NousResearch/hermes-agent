@@ -27,7 +27,7 @@ function arabicAgents(count: number, dual = 'وكيلان'): string {
 const en: BotsWording = {
   avatar: {
     blobFromName: 'Blob face — drawn from the agent’s name',
-    pickPet: 'Pick a pet as this agent’s picture.',
+    pickCompanion: 'Pick a companion as this agent’s picture.',
     tabBot: 'Agent',
     unlockFollowsName: 'Unlock — the face follows the agent’s name again'
   },
@@ -268,7 +268,7 @@ const en: BotsWording = {
 const ja: BotsWording = {
   avatar: {
     blobFromName: 'ブロブ顔 — エージェントの名前から描画',
-    pickPet: 'このエージェントのプロフィール画像としてペットを選びます。',
+    pickCompanion: 'このエージェントのプロフィール画像としてペットを選びます。',
     tabBot: 'エージェント',
     unlockFollowsName: 'ロック解除 — 顔がエージェントの名前に再び追従します'
   },
@@ -514,7 +514,7 @@ const ja: BotsWording = {
 const zh: BotsWording = {
   avatar: {
     blobFromName: '斑点脸 — 根据智能体名称绘制',
-    pickPet: '选择一只宠物作为此智能体的头像。',
+    pickCompanion: '选择一只宠物作为此智能体的头像。',
     tabBot: '智能体',
     unlockFollowsName: '解锁 — 面孔再次跟随智能体名称'
   },
@@ -726,7 +726,7 @@ const zh: BotsWording = {
 const zhHant: BotsWording = {
   avatar: {
     blobFromName: '斑點臉 — 依智慧體名稱繪製',
-    pickPet: '選擇一隻寵物作為此智慧體的頭像。',
+    pickCompanion: '選擇一隻寵物作為此智慧體的頭像。',
     tabBot: '智慧體',
     unlockFollowsName: '解鎖 — 面孔再次跟隨智慧體名稱'
   },

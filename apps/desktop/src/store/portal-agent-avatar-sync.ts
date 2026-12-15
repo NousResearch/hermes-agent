@@ -132,7 +132,7 @@ async function readServerRow(owner: PortalAgentOwner): Promise<null | ProfilesLi
 
 /** Drop the data-URL-only fields before a ui_meta write; they ride `profiles.set_asset`. */
 function withoutDataUrlFields(meta: Record<string, unknown>): Record<string, unknown> {
-  const { chat: _chat, image: _image, pet: _pet, ...rest } = meta
+  const { chat: _chat, image: _image, companion: _companion, ...rest } = meta
 
   return rest
 }

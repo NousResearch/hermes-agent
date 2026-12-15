@@ -174,7 +174,7 @@ type LayoutAssertion = (m: ArtworkRowMeasurement, context: string) => void
 
 // The layout each viewport width must show, without and with an uploaded photo. The full-width
 // Agent Settings page (chrome=false, HADESK-380) is a >= 42rem row from 1024px up. The orb plus
-// artwork, pet and upload actions (~28rem) fit beside the label there and on one stacked line
+// artwork, companion and upload actions (~28rem) fit beside the label there and on one stacked line
 // down to 768; with a photo the fourth action (~35rem) needs a ~48rem row beside the label, so
 // 1024 stacks on one line and 800/768 wrap. Phone widths always wrap, start-aligned (HADESK-394).
 const ARTWORK_ROW_LAYOUTS: {

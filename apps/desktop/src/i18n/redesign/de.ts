@@ -205,9 +205,9 @@ export const deRedesign: RedesignOverlay = {
         'Gelegentliche Hinweise der App und Ihres Agenten. Jeder Tipp erscheint nur einmal. Schaltet sich nach Ihren ersten 30 Tagen automatisch aus; Sie können ihn wieder einschalten.',
       toursDesc:
         'Lassen Sie den Agenten jeden Schritt hervorheben, während er Sie durch die App führt. Schaltet sich nach Ihren ersten 30 Tagen automatisch aus; Sie können es wieder einschalten.',
-      pet: {
+      companion: {
         intro:
-          'Adoptieren Sie ein animiertes Petdex-Maskottchen, das über der App schwebt und darauf reagiert, was der Agent gerade tut – es rennt, während Tools laufen, feiert bei Erfolg und schmollt bei Fehlern.'
+          'Adoptieren Sie ein animiertes Companiondex-Maskottchen, das über der App schwebt und darauf reagiert, was der Agent gerade tut – es rennt, während Tools laufen, feiert bei Erfolg und schmollt bei Fehlern.'
       }
     },
     uninstallSection: {

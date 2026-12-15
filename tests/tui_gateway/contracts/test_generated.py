@@ -37,7 +37,7 @@ def test_generated_files_are_current(gen):
 
 # The emitter inventory the old gateway-events.json scan used, kept as the completeness oracle:
 # names must come from CODE the gateway runs, never from the contract tables themselves.
-_EMIT_HELPERS = ("_emit", "_broadcast_global_event", "_voice_emit", "_pet_emit", "_emit_tool_lifecycle")
+_EMIT_HELPERS = ("_emit", "_broadcast_global_event", "_voice_emit", "_companion_emit", "_emit_tool_lifecycle")
 _LITERAL_EMIT = re.compile(r"\b(?:{})\(\s*\"([a-z_][a-z0-9_.]*)\"".format("|".join(_EMIT_HELPERS)))
 _OWNER_EMIT = re.compile(r"\b_fd_emit\(\s*\w+,\s*\"([a-z_][a-z0-9_.]*)\"")  # methods_voice: (owner, event, payload)
 _REQUEST_HELPERS = ("server_requests\\.send", "server_requests\\.send_async", "_ask", "_read_block")

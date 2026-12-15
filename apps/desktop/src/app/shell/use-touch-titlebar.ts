@@ -34,7 +34,7 @@ export function useTitlebarHeight(): number {
 }
 
 /** The band body-portalled and event-time readers place against. Classic's readers (find bar, toast
- *  stack, floating HUDs, pets, floating panes) have always used its compact band, touch or not, as on
+ *  stack, floating HUDs, companions, floating panes) have always used its compact band, touch or not, as on
  *  main; only the redesign's band follows touch sizing (`$touchPointer` is already browser-host only,
  *  the same host `touchSizedControls` names). The redesign's answer is the workspace frame's inset,
  *  which every body-portalled surface sits on. */

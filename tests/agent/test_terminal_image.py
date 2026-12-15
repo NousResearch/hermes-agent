@@ -174,7 +174,7 @@ def test_kitty_render_is_a_virtual_placement_sized_to_its_placeholder(tmp_path):
     image_id = int(image.color[1:], 16)  # the placeholder color names the image
     assert "U=1" in image.transmit and f"i={image_id}," in image.transmit
     assert f"c={image.cols}" in image.transmit and f"r={image.rows}" in image.transmit
-    # Pet ids own [1, 0x7FFF]; an image must never replace the mascot.
+    # Companion ids own [1, 0x7FFF]; an image must never replace the mascot.
     assert 0x7FFF < image_id <= 0xFFFFFF
 
 

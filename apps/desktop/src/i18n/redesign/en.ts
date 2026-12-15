@@ -257,9 +257,9 @@ export const enRedesign: RedesignOverlay = {
       toursDesc:
         'Let the agent spotlight each step as it guides you through the app. Turns off automatically after your first 30 days; you can turn it back on.',
       themeProfileNote: profile => `Saved for ${profile} — each agent keeps its own theme.`,
-      pet: {
+      companion: {
         intro:
-          'Adopt an animated petdex mascot that floats over the app and reacts to what the agent is doing — running while tools execute, celebrating on success, sulking on errors.'
+          'Adopt an animated companiondex mascot that floats over the app and reacts to what the agent is doing — running while tools execute, celebrating on success, sulking on errors.'
       },
       sessionDensityTitle: 'Chat List Density',
       sessionDensityDesc: 'Choose how much context appears beneath chat titles in the sidebar.'

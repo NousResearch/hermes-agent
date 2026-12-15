@@ -226,7 +226,7 @@ export function pullServerAvatars(roster: RosterRow[]) {
           // notices. Do not park it on the roster or the live face dies —
           // and remember the answer, or the empty image slot re-fetches the
           // same raster on every roster tick.
-          if (isBackfilledFacePng(res.data) && mine.imageKind !== 'photo' && !mine.pet) {
+          if (isBackfilledFacePng(res.data) && mine.imageKind !== 'photo' && !mine.companion) {
             avatarFaceOnly.add(key)
 
             return
@@ -279,7 +279,7 @@ function overlayBase<T extends BotMeta>(bot: RosterRow, key: string, meta: Recor
 
 interface ReconciledServerRow {
   key: string
-  merged: BotMeta & { chat?: unknown; pet?: unknown }
+  merged: BotMeta & { chat?: unknown; companion?: unknown }
   mine: Partial<BotMeta>
   server: BotMeta | null
 }
@@ -287,7 +287,7 @@ interface ReconciledServerRow {
 /** Fold one roster row's server metadata over its local record; null when the
  *  row cannot correct anything (retained/fenced/absent). */
 function reconcileRowImage(
-  merged: BotMeta & { chat?: unknown; pet?: unknown },
+  merged: BotMeta & { chat?: unknown; companion?: unknown },
   mine: Partial<BotMeta>,
   server: BotMeta | null,
   hasAvatar: boolean
@@ -332,7 +332,7 @@ function reconcileServerRow(
   }
 
   const mine = overlayBase(bot, key, next)
-  const merged: BotMeta & { chat?: unknown; pet?: unknown } = { ...mine, ...server }
+  const merged: BotMeta & { chat?: unknown; companion?: unknown } = { ...mine, ...server }
 
   // The name is the backend's: a local title it does not carry is stale or
   // another bot's (a restored record, a legacy name-keyed one), never this
@@ -402,7 +402,7 @@ function mirrorServerRowAppearance(bot: RosterRow, server: BotMeta, mine: Partia
 
 /** Server ui_meta (per roster row) beats local storage for the compact
  *  fields it carries; local-only fields (avatar image data URL, extracted
- *  pet icon) are PRESERVED — the server copy never includes them, so a
+ *  companion icon) are PRESERVED — the server copy never includes them, so a
  *  naive replace would wipe a just-saved image avatar on the next roster
  *  paint. When server bot metadata exists, an omitted chat is authoritative
  *  deletion; local still fills all gaps for older gateways with no metadata.

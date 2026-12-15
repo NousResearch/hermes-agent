@@ -3,11 +3,12 @@
 export type { ClearProfileBackendInput, SetProfileBackendInput } from './profile-backend'
 
 export type {
+  CompanionMessageTone,
+  CompanionSayOptions,
   HermesPlugin,
-  PetMessageTone,
-  PetSayOptions,
   PluginAppActionId,
   PluginAppActionInfo,
+  PluginCompanion,
   PluginContext,
   PluginContribution,
   PluginFileEntry,
@@ -17,7 +18,6 @@ export type {
   PluginNativeNotificationInput,
   PluginNotificationAction,
   PluginOs,
-  PluginPet,
   PluginPreview,
   PluginRequest,
   PluginRequestDeclined,

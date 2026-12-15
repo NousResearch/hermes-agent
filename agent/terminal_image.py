@@ -1,6 +1,6 @@
 """Terminal graphics: capability detection and image encoders for the CLI and the TUI.
 
-One home for the escape-level work so the pet mascot and inline images share it. Protocols
+One home for the escape-level work so the companion mascot and inline images share it. Protocols
 in fidelity order: ``kitty`` (kitty, Ghostty, WezTerm), ``iterm`` (iTerm2, WezTerm),
 ``sixel`` (xterm -ti vt340, foot, mlterm, …), ``unicode`` (24-bit half-blocks).
 
@@ -141,7 +141,7 @@ CELL_W, CELL_H = 8, 16
 def cell_box(image) -> tuple[int, int]:
     """Terminal cell box (~8×16 px per cell) for an image at its current pixel size.
 
-    kitty stretches the image to fill ``c``×``r`` cells, so track the scaled pixel size, not a native-aspect column count (that upscales small pets).
+    kitty stretches the image to fill ``c``×``r`` cells, so track the scaled pixel size, not a native-aspect column count (that upscales small companions).
     """
     return max(1, image.width // CELL_W), max(1, image.height // CELL_H)
 
@@ -291,7 +291,7 @@ _INLINE_IMAGE_MODES = ("auto", "kitty", "iterm", "unicode", "off")
 # The image files Pillow decodes: what the CLI and the TUI both draw (attachments and tool images).
 _RENDERABLE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".tif", ".ico"})
 
-# Pet ids live in [1, 0x7FFF] (``agent.pet.render.kitty_image_id``); images take the rest of
+# Companion ids live in [1, 0x7FFF] (``agent.companion.render.kitty_image_id``); images take the rest of
 # the 24-bit space the placeholder foreground color can carry, so neither replaces the other.
 _IMAGE_ID_BASE, _IMAGE_ID_SPAN = 0x8000, 0xFFFFFF - 0x8000
 # Multiplexers that swallow image transmits (and inherit the outer terminal's KITTY_WINDOW_ID).

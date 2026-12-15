@@ -1,7 +1,7 @@
 /**
  * Which image form this TUI's own terminal paints: `kitty` Unicode
  * placeholders or `unicode` half-blocks. Sent with `image.render` and
- * `pet.cells` because one gateway serves many clients, so its env names no
+ * `companion.cells` because one gateway serves many clients, so its env names no
  * client's terminal. Env vars only, never a terminal query that could hang.
  *
  * Mirrors `agent/terminal_image.py`'s `auto` pick (detect_terminal_graphics,

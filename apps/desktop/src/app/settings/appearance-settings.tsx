@@ -85,6 +85,7 @@ import { appearanceOverviewCopy } from './appearance-overview-copy'
 import { appearanceSearchEntries } from './appearance-search'
 import { APPEARANCE_SUBPAGES, type AppearanceSubpageId } from './appearance-subpages'
 import { ChatFontSetting } from './chat-font-setting'
+import { CompanionSettings } from './companion-settings'
 import { MODE_OPTIONS } from './constants'
 import { setNested } from './helpers'
 import {
@@ -93,7 +94,6 @@ import {
   RedesignedInterfaceToggle
 } from './interface-mode-settings'
 import { MinimizeToTraySetting } from './minimize-to-tray-setting'
-import { PetSettings } from './pet-settings'
 import { ListRow, RowFootnoteAction, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
@@ -1370,7 +1370,7 @@ function AdvancedGroup({ title, children }: AdvancedGroupProps) {
 }
 
 /** Redesigned Appearance › Advanced (829:2712): Text, Chat and Layout as drawn, then the controls
- *  that only mean something on this computer (theme gallery, window chrome, pet — note 832:2953). */
+ *  that only mean something on this computer (theme gallery, window chrome, companion — note 832:2953). */
 export function AppearanceAdvancedSettings() {
   const { locale } = useI18n()
   const copy = appearanceAdvancedCopy(locale)
@@ -1415,8 +1415,8 @@ export function AppearanceAdvancedSettings() {
         <ComposerPopoutRow />
         <ResumeLastSessionSetting />
         {/* Tips and tours: the overview's one "Tips & guided tours" switch, with the tip reset. */}
-        <div id={settingElementId(ids.pet)}>
-          <PetSettings />
+        <div id={settingElementId(ids.companion)}>
+          <CompanionSettings />
         </div>
       </AdvancedGroup>
       <AppearanceExtraSlot />
@@ -1476,12 +1476,12 @@ function AppearanceSettingsDetail({ search, subpage }: AppearanceSettingsDetailP
     </>
   )
 
-  const petRow = show('pet') && (
+  const companionRow = show('companion') && (
     <div
       className={cn(subpage === undefined ? 'mt-6' : 'global-settings-card-body')}
-      id={settingElementId(ids.pet)}
+      id={settingElementId(ids.companion)}
     >
-      <PetSettings />
+      <CompanionSettings />
     </div>
   )
 
@@ -1495,7 +1495,7 @@ function AppearanceSettingsDetail({ search, subpage }: AppearanceSettingsDetailP
             <SettingsGroup title={page ? t.settings.subpages[page.labelKey] : a.title}>
               <SettingsCard>
                 {bodyRows}
-                {petRow}
+                {companionRow}
               </SettingsCard>
             </SettingsGroup>
           </SettingsOverview>
@@ -1521,7 +1521,7 @@ function AppearanceSettingsDetail({ search, subpage }: AppearanceSettingsDetailP
         </div>
       </div>
 
-      {petRow}
+      {companionRow}
 
       {/* Plugin-provided appearance controls — the sanctioned seam for a
           plugin that used to inject nodes into this page. Top-level page only:

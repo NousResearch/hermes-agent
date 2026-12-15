@@ -602,32 +602,32 @@ describe('retired command names', () => {
 describe('folded command names', () => {
   // The current backend's catalog: the old spellings are retired, their new forms are live.
   const FOLDED_CATALOG = {
-    canon: { '/billing': '/billing', '/pet': '/pet', '/help': '/help' },
+    canon: { '/billing': '/billing', '/companion': '/companion', '/help': '/help' },
     commands: { '/billing': { argument_mode: 'mixed' as const, desktop: null } },
     retired: {
       '/topup': '`/topup` is now `/billing topup`.',
       '/subscription': '`/subscription` is now `/billing upgrade`.',
-      '/hatch': '`/hatch` is now `/pet hatch`.',
-      '/generate-pet': '`/generate-pet` is now `/pet hatch`.',
+      '/hatch': '`/hatch` is now `/companion hatch`.',
+      '/generate-companion': '`/generate-companion` is now `/companion hatch`.',
       '/commands': '`/commands` is now `/help`.'
     }
   }
 
   afterEach(() => rememberDesktopCommandsCatalog(undefined))
 
-  it.each(['/topup', '/subscription', '/hatch a cyber fox', '/generate-pet', '/commands'])(
+  it.each(['/topup', '/subscription', '/hatch a cyber fox', '/generate-companion', '/commands'])(
     'answers a typed %s with the catalog notice and runs nothing',
     async typed => {
-      const { $petGenerateOpen } = await import('@/store/pet-generate')
-      $petGenerateOpen.set(false)
+      const { $companionGenerateOpen } = await import('@/store/companion-generate')
+      $companionGenerateOpen.set(false)
       rememberDesktopCommandsCatalog(FOLDED_CATALOG, RUNTIME_SESSION_ID)
       const requestGateway = gateway(() => undefined)
       const handle = await mount(requestGateway)
 
       await handle.submitText(typed)
 
-      expect(renderedText(handle)).toMatch(/is now `\/(billing topup|billing upgrade|pet hatch|help)`\./)
-      expect($petGenerateOpen.get()).toBe(false)
+      expect(renderedText(handle)).toMatch(/is now `\/(billing topup|billing upgrade|companion hatch|help)`\./)
+      expect($companionGenerateOpen.get()).toBe(false)
 
       for (const method of ['slash.exec', 'command.dispatch', 'prompt.submit']) {
         expect(callsOf(requestGateway, method)).toEqual([])
@@ -645,13 +645,13 @@ describe('folded command names', () => {
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([expect.objectContaining({ command: 'billing topup' })])
   })
 
-  it.each(['/hatch a cyber fox', '/generate-pet a cyber fox'])(
-    'opens the pet generator for %s when the catalog predates `retired` (older backend)',
+  it.each(['/hatch a cyber fox', '/generate-companion a cyber fox'])(
+    'opens the companion generator for %s when the catalog predates `retired` (older backend)',
     async typed => {
-      const { $petGenInput, $petGenerateOpen } = await import('@/store/pet-generate')
-      $petGenerateOpen.set(false)
+      const { $companionGenInput, $companionGenerateOpen } = await import('@/store/companion-generate')
+      $companionGenerateOpen.set(false)
       rememberDesktopCommandsCatalog(
-        { canon: { '/hatch': '/hatch', '/generate-pet': '/hatch' }, commands: { '/hatch': { desktop: null } } },
+        { canon: { '/hatch': '/hatch', '/generate-companion': '/hatch' }, commands: { '/hatch': { desktop: null } } },
         RUNTIME_SESSION_ID
       )
       const requestGateway = gateway(() => undefined)
@@ -659,35 +659,35 @@ describe('folded command names', () => {
 
       await handle.submitText(typed)
 
-      expect($petGenerateOpen.get()).toBe(true)
-      expect($petGenInput.get()).toBe('a cyber fox')
+      expect($companionGenerateOpen.get()).toBe(true)
+      expect($companionGenInput.get()).toBe('a cyber fox')
       expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
     }
   )
 
   it('sends /hatch to the backend when the session has no loaded catalog', async () => {
-    const { $petGenerateOpen } = await import('@/store/pet-generate')
-    $petGenerateOpen.set(false)
+    const { $companionGenerateOpen } = await import('@/store/companion-generate')
+    $companionGenerateOpen.set(false)
     const requestGateway = gateway(method => (method === 'slash.exec' ? { output: 'answered' } : undefined))
     const handle = await mount(requestGateway)
 
     await handle.submitText('/hatch a cyber fox')
 
-    expect($petGenerateOpen.get()).toBe(false)
+    expect($companionGenerateOpen.get()).toBe(false)
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([expect.objectContaining({ command: 'hatch a cyber fox' })])
   })
 
-  it('opens the pet generator for /pet hatch, seeding the typed description', async () => {
-    const { $petGenInput, $petGenerateOpen } = await import('@/store/pet-generate')
-    $petGenerateOpen.set(false)
+  it('opens the companion generator for /companion hatch, seeding the typed description', async () => {
+    const { $companionGenInput, $companionGenerateOpen } = await import('@/store/companion-generate')
+    $companionGenerateOpen.set(false)
     rememberDesktopCommandsCatalog(FOLDED_CATALOG, RUNTIME_SESSION_ID)
     const requestGateway = gateway(() => undefined)
     const handle = await mount(requestGateway)
 
-    await handle.submitText('/pet hatch a cyber fox')
+    await handle.submitText('/companion hatch a cyber fox')
 
-    expect($petGenerateOpen.get()).toBe(true)
-    expect($petGenInput.get()).toBe('a cyber fox')
+    expect($companionGenerateOpen.get()).toBe(true)
+    expect($companionGenInput.get()).toBe('a cyber fox')
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
   })
 })

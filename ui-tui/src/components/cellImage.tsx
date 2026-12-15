@@ -2,7 +2,7 @@ import { Box, Text } from '@hermes/ink'
 import { memo } from 'react'
 
 // A cell is [tr,tg,tb,ta, br,bg,bb,ba] — the top + bottom pixel of one
-// half-block, as produced by the `pet.cells` and `image.render` gateway RPCs.
+// half-block, as produced by the `companion.cells` and `image.render` gateway RPCs.
 export type HalfBlockCell = number[]
 export type CellGrid = HalfBlockCell[][]
 
@@ -19,7 +19,7 @@ const hex = (r: number, g: number, b: number) =>
     .join('')}`
 
 /**
- * Renders a cell grid (a petdex frame, an inline image) as truecolor
+ * Renders a cell grid (a companiondex frame, an inline image) as truecolor
  * half-blocks using native Ink color props (no raw ANSI, so width measurement
  * stays correct). The engine (`agent/terminal_image.py`) does the decode +
  * downscale; this is a thin painter.
@@ -73,7 +73,7 @@ export const HalfBlockImage = memo(function HalfBlockImage({ grid }: { grid: Cel
  * Renders a kitty Unicode-placeholder grid: each line is a row of U+10EEEE
  * cells whose foreground color encodes the image id. The actual pixels are
  * drawn by the terminal (the frame image is transmitted out-of-band by
- * `usePet`); this only emits the placeholder text Ink can measure as width-1
+ * `useCompanion`); this only emits the placeholder text Ink can measure as width-1
  * cells. Truecolor-only — the color must reach the terminal verbatim for the
  * id to decode, which Ghostty/kitty support.
  */

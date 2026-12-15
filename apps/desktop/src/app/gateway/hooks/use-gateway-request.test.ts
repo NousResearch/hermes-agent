@@ -657,7 +657,7 @@ describe('useGatewayRequest', () => {
 
     await act(async () => {
       first = hookA.result.current.requestGateway('session.active_list')
-      second = hookB.result.current.requestGateway('pet.info')
+      second = hookB.result.current.requestGateway('companion.info')
       await Promise.resolve()
       await Promise.resolve()
     })
@@ -761,7 +761,7 @@ describe('a planned sandbox restart of a plugin-run profile', () => {
     const { result } = renderHook(() => useGatewayRequest())
 
     await act(async () => {
-      await expect(result.current.requestGateway('pet.generate', { prompt: 'a fox' })).rejects.toBe(silent)
+      await expect(result.current.requestGateway('companion.generate', { prompt: 'a fox' })).rejects.toBe(silent)
     })
     expect(primary.request).toHaveBeenCalledTimes(1)
     expect(primary.connect).not.toHaveBeenCalled()
@@ -806,7 +806,7 @@ describe('a write the old backend already received, cut off during a planned tra
   }
 
   const UNKEYED_WRITES = [
-    { method: 'pet.generate', params: { count: 4, prompt: 'a fox', style: 'auto' } },
+    { method: 'companion.generate', params: { count: 4, prompt: 'a fox', style: 'auto' } },
     { method: 'prompt.background', params: { session_id: 's1', text: 'summarize the repo' } },
     { method: 'session.steer', params: { session_id: 's1', text: 'use the other branch' } }
   ]
@@ -931,7 +931,7 @@ describe('a write the old backend already received, cut off during a planned tra
       beginBackendTransition('work', kind, { source })
 
       const { result } = renderHook(() => useGatewayRequest())
-      const sent = result.current.requestGateway('pet.generate', { prompt: 'a fox' })
+      const sent = result.current.requestGateway('companion.generate', { prompt: 'a fox' })
 
       await act(async () => {
         await Promise.resolve()
@@ -978,10 +978,10 @@ describe('a write the old backend already received, cut off during a planned tra
     const { result } = renderHook(() => useGatewayRequest())
 
     await act(async () => {
-      await expect(result.current.requestGateway('pet.generate', { prompt: 'a fox' })).resolves.toEqual({ ok: true })
+      await expect(result.current.requestGateway('companion.generate', { prompt: 'a fox' })).resolves.toEqual({ ok: true })
     })
 
-    expect(ran).toEqual({ before: ['pet.generate'], after: ['pet.generate'] })
+    expect(ran).toEqual({ before: ['companion.generate'], after: ['companion.generate'] })
   })
 
   it('a stall-probe drop holds and resends a safe read during a planned transition, and refuses unkeyed writes outside one', async () => {
@@ -1007,10 +1007,10 @@ describe('a write the old backend already received, cut off during a planned tra
     const { result: result2 } = renderHook(() => useGatewayRequest())
 
     await act(async () => {
-      await expect(result2.current.requestGateway('pet.generate', { prompt: 'a fox' })).rejects.toThrow(STALL_CUT)
+      await expect(result2.current.requestGateway('companion.generate', { prompt: 'a fox' })).rejects.toThrow(STALL_CUT)
     })
 
-    expect(unplanned.ran).toEqual({ after: [], before: ['pet.generate'] })
+    expect(unplanned.ran).toEqual({ after: [], before: ['companion.generate'] })
   })
 
   it.each([

@@ -551,7 +551,7 @@ The **Agents** view ships with both [Hermes Desktop](#agent-workspace) and the
 [Webapp](#use-the-desktop-workspace-from-a-browser) and is on by default: a
 "one chat per agent" roster where every [Hermes agent](./profiles.md) appears
 with its own avatar (blob face, geometric face, uploaded image,
-AI-generated portrait, or pixel pet), its own canonical **Bot Chat**
+AI-generated portrait, or pixel companion), its own canonical **Bot Chat**
 conversation, and its own **Routines** (recurring tasks backed by Hermes cron).
 
 - **Redesigned interface (default in Desktop and Webapp):** agents appear as

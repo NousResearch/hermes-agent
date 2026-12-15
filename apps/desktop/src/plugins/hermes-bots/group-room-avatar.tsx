@@ -13,7 +13,7 @@ interface RoomBotAvatarProps {
   size?: number
 }
 
-/** A bot's face from its Bot Mode appearance (custom image/pet, else its shape + color). */
+/** A bot's face from its Bot Mode appearance (custom image/companion, else its shape + color). */
 export function RoomBotAvatar({ connectionId, member, name, size = 24 }: RoomBotAvatarProps) {
   const meta = useValue($botMeta)
   const roster = useValue($lastRoster)

@@ -47,7 +47,7 @@ export function titlebarBandHeight({ portal, touch }: TitlebarBandInput): number
  * How far down the window's native drag chrome reaches. Electron hit-tests
  * `-webkit-app-region: drag` regions through the DOM stack, so a fixed/portalled surface that
  * overlaps one moves the window instead of taking the click — even with `no-drag` and a higher
- * z-index. Surfaces that can sit anywhere in the window (the floating pet) clamp below this line.
+ * z-index. Surfaces that can sit anywhere in the window (the floating companion) clamp below this line.
  */
 export function windowTopDragInset({ portal, touch }: TitlebarBandInput): number {
   if (portal) {

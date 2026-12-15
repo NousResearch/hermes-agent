@@ -25,16 +25,16 @@ const BACKEND = [
 const SLASH_EXEC: Record<string, boolean> = { status: true }
 
 describe('offeredSlashCompletions', () => {
-  it('offers only the /pet arguments Ink runs itself where the owner refuses /pet (no `hatch`)', () => {
+  it('offers only the /companion arguments Ink runs itself where the owner refuses /companion (no `hatch`)', () => {
     const args = ['toggle', 'list', 'scale', 'off', 'hatch'].map(text => ({ display: text, kind: 'command', text }))
 
-    setSlashCatalog({ canon: {}, categories: [], commands: { '/pet': { slash_exec: false } }, pairs: [], skillCount: 0, sub: {} })
+    setSlashCatalog({ canon: {}, categories: [], commands: { '/companion': { slash_exec: false } }, pairs: [], skillCount: 0, sub: {} })
 
     try {
-      expect(offeredSlashCompletions('/pet h', args.slice(4), true)).toEqual([])
-      expect(offeredSlashCompletions('/pet ', args, true).map(i => i.text)).toEqual(['list'])
-      // A standalone backend runs every /pet form in its slash worker.
-      expect(offeredSlashCompletions('/pet ', args, false)).toHaveLength(args.length)
+      expect(offeredSlashCompletions('/companion h', args.slice(4), true)).toEqual([])
+      expect(offeredSlashCompletions('/companion ', args, true).map(i => i.text)).toEqual(['list'])
+      // A standalone backend runs every /companion form in its slash worker.
+      expect(offeredSlashCompletions('/companion ', args, false)).toHaveLength(args.length)
     } finally {
       setSlashCatalog(null)
     }

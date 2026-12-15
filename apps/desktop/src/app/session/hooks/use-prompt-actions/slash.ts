@@ -35,8 +35,8 @@ import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
-import { setPetScale } from '@/store/pet-gallery'
-import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
+import { setCompanionScale } from '@/store/companion-gallery'
+import { $companionGenInput, openCompanionGenerate } from '@/store/companion-generate'
 import {
   $activeGatewayProfile,
   captureNewChatSource,
@@ -189,21 +189,21 @@ interface SlashCommandDeps {
   ) => ClientSessionState
 }
 
-/** Local rows kept only for backends that predate a retirement (`/hatch` is now `/pet hatch`). */
+/** Local rows kept only for backends that predate a retirement (`/hatch` is now `/companion hatch`). */
 const OLDER_BACKEND_ACTIONS: ReadonlySet<string> = new Set(['hatch'])
 
 /** The /slash command dispatcher, extracted from usePromptActions. */
 type CommandDispatch = NonNullable<ReturnType<typeof parseCommandDispatch>>
 
-/** `/pet hatch`: open the pet generator overlay, a typed description seeding its prompt. */
-function openPetGenerator(arg: string): void {
+/** `/companion hatch`: open the companion generator overlay, a typed description seeding its prompt. */
+function openCompanionGenerator(arg: string): void {
   const concept = arg.trim()
 
   // Open first: opening on a clean slate resets the generator, which would wipe a seeded prompt.
-  openPetGenerate()
+  openCompanionGenerate()
 
   if (concept) {
-    $petGenInput.set(concept)
+    $companionGenInput.set(concept)
   }
 }
 
@@ -1349,37 +1349,37 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         journey: async () => {
           openMemoryGraph()
         },
-        // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
-        hatch: async ({ arg }) => openPetGenerator(arg),
-        pet: async ctx => {
+        // An older backend's /hatch (a current one retires it before this table): `/companion hatch`.
+        hatch: async ({ arg }) => openCompanionGenerator(arg),
+        companion: async ctx => {
           const [sub = '', rawValue = ''] = ctx.arg.trim().split(/\s+/)
           const lower = sub.toLowerCase()
 
-          // `/pet hatch <description>` opens the pet generator overlay (the desktop's multi-step
-          // generate→pick→hatch→adopt flow); `/pet hatch a cyber fox` lands on the composer step prefilled.
+          // `/companion hatch <description>` opens the companion generator overlay (the desktop's multi-step
+          // generate→pick→hatch→adopt flow); `/companion hatch a cyber fox` lands on the composer step prefilled.
           if (lower === 'hatch') {
-            return openPetGenerator(ctx.arg.trim().slice(sub.length))
+            return openCompanionGenerator(ctx.arg.trim().slice(sub.length))
           }
 
           if (lower === 'list' || lower === 'gallery' || lower === 'browse' || lower === 'all') {
-            openCommandPalettePage('pets')
+            openCommandPalettePage('companions')
 
             return
           }
 
-          // `/pet scale <n>` resizes the floating pet locally (instant) and
+          // `/companion scale <n>` resizes the floating companion locally (instant) and
           // persists via the store — no round-trip to the slash worker.
           if (lower === 'scale') {
             const value = Number(rawValue)
 
             if (!rawValue || Number.isNaN(value)) {
               const resolved = await withSlashOutput(ctx)
-              resolved?.render('usage: /pet scale <factor>  (e.g. /pet scale 0.5)')
+              resolved?.render('usage: /companion scale <factor>  (e.g. /companion scale 0.5)')
 
               return
             }
 
-            setPetScale(requestGateway, value)
+            setCompanionScale(requestGateway, value)
 
             return
           }

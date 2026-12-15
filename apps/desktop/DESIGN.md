@@ -2053,9 +2053,9 @@ ink beside the brand pixel.
   The composer's local `ComposerStateInput` retains the hidden, non-tabbable
   plain-textarea binding; the visible contentEditable owns interaction, without
   an invisible autosizing input's layout work.
-- `ComposerHeartField` in `src/app/chat/index.tsx` owns pet-visibility
+- `ComposerHeartField` in `src/app/chat/index.tsx` owns companion-visibility
   subscriptions: reaction hearts rise from the composer only when neither the
-  in-window nor popped-out pet is present.
+  in-window nor popped-out companion is present.
 - **Inline widgets** — a tool result that renders as a panel the user reads or
   acts on (clarify, artifact card) wears `WIDGET_SHELL_CLASS`
   (`src/components/chat/widget-shell.ts`): shared radius, the

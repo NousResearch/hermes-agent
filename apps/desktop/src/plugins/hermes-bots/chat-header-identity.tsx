@@ -97,7 +97,7 @@ export function botChatHeaderIdentity(props: ChatHeaderIdentityProps): ChatHeade
   const meta = botRosterMeta(bot, $botMeta.get())
   const name = displayName(bot, meta)
   const { color, image, shape } = botAppearance(bot.name, meta)
-  // Same rule the rows use: keep a real photo or pet, drop the SVG backfill so
+  // Same rule the rows use: keep a real photo or companion, drop the SVG backfill so
   // the math face can animate.
   const photo = Boolean(image && !isBackfilledFacePng(image))
 

@@ -21,7 +21,7 @@ import { GatewayConnectingOverlay } from '@/components/gateway-connecting-overla
 import { NotificationStack } from '@/components/notifications'
 import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
-import { FloatingPet } from '@/components/pet/floating-pet'
+import { FloatingCompanion } from '@/components/companion/floating-companion'
 import { RemoteDisplayBanner } from '@/components/remote-display-banner'
 import { SendDiagnosticsHost } from '@/components/send-diagnostics-dialog'
 import { ShellModalHosts } from '@/components/shell-modal-hosts'
@@ -118,7 +118,7 @@ import {
   StarmapView,
   WebhooksView
 } from '../page-views'
-import { PetGenerateOverlay } from '../pet-generate/pet-generate-overlay'
+import { CompanionGenerateOverlay } from '../companion-generate/companion-generate-overlay'
 import { PortalFreeTierSignIn } from '../redesign/portal-free-tier-sign-in'
 import { PortalStatusBar } from '../redesign/portal-status-bar'
 import { FileActionDialogs } from '../right-sidebar/file-actions'
@@ -186,7 +186,7 @@ import { useDesktopIntegrations } from './hooks/use-desktop-integrations'
 import { useDesktopMetrics } from './hooks/use-desktop-metrics'
 import { useFirstRunOnboarding } from './hooks/use-first-run-onboarding'
 import { useNewProjectSessionRequest } from './hooks/use-new-project-session-request'
-import { usePetBridge } from './hooks/use-pet-bridge'
+import { useCompanionBridge } from './hooks/use-companion-bridge'
 import { PreviewSigninsBoot } from './hooks/use-preview-signins-boot'
 import { useQuickEntryBridge } from './hooks/use-quick-entry-bridge'
 import { useSessionTileDelegate } from './hooks/use-session-tile-delegate'
@@ -859,8 +859,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     updateSessionState
   })
 
-  // The popped-out pet overlay's bridge back into the app.
-  usePetBridge({ requestGateway, resumeSession, submitText })
+  // The popped-out companion overlay's bridge back into the app.
+  useCompanionBridge({ requestGateway, resumeSession, submitText })
 
   // The Quick Entry window's captured text, and a message held until sign up (held-prompt-run.ts),
   // ride the SAME submit machinery the normal composer uses (current chat / picked session / new
@@ -1345,7 +1345,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         <UpdateHoldOverlay />
         <CommandPalette />
         <PluginInstallModal />
-        <PetGenerateOverlay />
+        <CompanionGenerateOverlay />
         <SessionSwitcher />
         <FileActionDialogs />
         <McpInstallDeepLinkDialog />
@@ -1440,9 +1440,9 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           so a dead system-browser click is never silent. */}
         <ExternalOpenFailedDialog />
 
-        {/* Petdex floating mascot — renders nothing unless installed + enabled.
+        {/* Companiondex floating mascot — renders nothing unless installed + enabled.
           Never in the HUD: that window is the chat bar and nothing else. */}
-        {!isHudWindow() && !isBrowserWindow() && <FloatingPet />}
+        {!isHudWindow() && !isBrowserWindow() && <FloatingCompanion />}
 
         {/* In-app tips. Renders nothing until the app is quiet and has something
           to point at, and nothing at all once they're off or all retired. The

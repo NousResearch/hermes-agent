@@ -413,24 +413,24 @@ describe('createSlashHandler', () => {
     })
   })
 
-  it('opens the pet picker for /pet list only', () => {
+  it('opens the companion picker for /companion list only', () => {
     const ctx = buildCtx()
 
-    expect(createSlashHandler(ctx)('/pet list')).toBe(true)
-    expect(getOverlayState().petPicker).toBe(true)
+    expect(createSlashHandler(ctx)('/companion list')).toBe(true)
+    expect(getOverlayState().companionPicker).toBe(true)
     expect(gatewayWork(ctx)).toEqual([])
 
     resetOverlayState()
-    expect(createSlashHandler(ctx)('/pet')).toBe(true)
-    expect(getOverlayState().petPicker).toBe(false)
-    expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', expect.objectContaining({ command: 'pet' }))
+    expect(createSlashHandler(ctx)('/companion')).toBe(true)
+    expect(getOverlayState().companionPicker).toBe(false)
+    expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', expect.objectContaining({ command: 'companion' }))
 
     resetOverlayState()
-    expect(createSlashHandler(ctx)('/pet toggle')).toBe(true)
-    expect(getOverlayState().petPicker).toBe(false)
+    expect(createSlashHandler(ctx)('/companion toggle')).toBe(true)
+    expect(getOverlayState().companionPicker).toBe(false)
     expect(ctx.gateway.gw.request).toHaveBeenCalledWith(
       'slash.exec',
-      expect.objectContaining({ command: 'pet toggle' })
+      expect.objectContaining({ command: 'companion toggle' })
     )
   })
 
@@ -1390,7 +1390,7 @@ describe('createSlashHandler', () => {
 
   // The owner's truth for every registry name and alias (scripts/dump_slash_exec_verdicts.py): a
   // command Ink offers and forwards to slash.exec must be one the owner runs; one it offers because
-  // Ink handles it must not forward the bare form anyway (bare /pet did, and was refused).
+  // Ink handles it must not forward the bare form anyway (bare /companion did, and was refused).
   it('runs every registry command it offers on the shared gateway', async () => {
     const catalog = {
       canon: {},

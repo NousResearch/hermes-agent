@@ -294,7 +294,7 @@ export interface OverlayState {
   journey: boolean
   modelPicker: boolean | { refresh?: boolean }
   pager: null | PagerState
-  petPicker: boolean
+  companionPicker: boolean
   pluginsHub: boolean
   rewind: null | RewindOverlay
   secret: null | SecretReq

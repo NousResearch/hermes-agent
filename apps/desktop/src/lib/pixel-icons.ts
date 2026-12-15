@@ -67,7 +67,7 @@ export const TABLER_PIXEL = {
   Download: 'download',
   Ear: 'headphone',
   EarOff: 'volume-x',
-  Egg: KEEP_CLASSIC, // pet hatching; no egg in the set
+  Egg: KEEP_CLASSIC, // companion hatching; no egg in the set
   Eject: 'arrow-up-box',
   ExternalLink: 'external-link',
   Eye: 'eye',

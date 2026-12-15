@@ -246,7 +246,7 @@ describe('useGatewayBoot primary request recovery', () => {
         return inFlightA.promise
       }
 
-      if (method === 'pet.info') {
+      if (method === 'companion.info') {
         return inFlightB.promise
       }
 
@@ -254,7 +254,7 @@ describe('useGatewayBoot primary request recovery', () => {
     })
 
     const callA = fixture.requestA('session.active_list').catch(err => err)
-    const callB = fixture.requestB('pet.info').catch(err => err)
+    const callB = fixture.requestB('companion.info').catch(err => err)
 
     act(() => {
       FakeWebSocket.instances[0].drop()
@@ -316,7 +316,7 @@ describe('useGatewayBoot primary request recovery', () => {
       params?: Record<string, unknown>,
       timeoutMs?: number
     ) {
-      if ((method === 'session.active_list' || method === 'pet.info') && this.connectionState === 'open') {
+      if ((method === 'session.active_list' || method === 'companion.info') && this.connectionState === 'open') {
         return Promise.resolve({ ok: method })
       }
 
@@ -330,7 +330,7 @@ describe('useGatewayBoot primary request recovery', () => {
     expect(fixture.getMintCalls()).toBe(2)
 
     const callA = fixture.requestA('session.active_list')
-    const callB = fixture.requestB('pet.info')
+    const callB = fixture.requestB('companion.info')
     await flushAsync()
     expect(fixture.getMintCalls()).toBe(2)
 
@@ -340,7 +340,7 @@ describe('useGatewayBoot primary request recovery', () => {
     })
 
     await expect(callA).resolves.toEqual({ ok: 'session.active_list' })
-    await expect(callB).resolves.toEqual({ ok: 'pet.info' })
+    await expect(callB).resolves.toEqual({ ok: 'companion.info' })
     expect(fixture.getMintCalls()).toBe(2)
     expect(configCalls).toBe(2)
 
@@ -421,7 +421,7 @@ describe('useGatewayBoot primary request recovery', () => {
       params?: Record<string, unknown>,
       timeoutMs?: number
     ) {
-      if ((method === 'session.active_list' || method === 'pet.info') && this.connectionState === 'open') {
+      if ((method === 'session.active_list' || method === 'companion.info') && this.connectionState === 'open') {
         return Promise.resolve({ ok: method })
       }
 
@@ -443,11 +443,11 @@ describe('useGatewayBoot primary request recovery', () => {
     act(() => FakeWebSocket.instances[1].drop())
 
     const callA = fixture.requestA('session.active_list')
-    const callB = fixture.requestB('pet.info')
+    const callB = fixture.requestB('companion.info')
     await flushAsync()
 
     await expect(callA).resolves.toEqual({ ok: 'session.active_list' })
-    await expect(callB).resolves.toEqual({ ok: 'pet.info' })
+    await expect(callB).resolves.toEqual({ ok: 'companion.info' })
     expect(fixture.getMintCalls()).toBe(3)
     expect(FakeWebSocket.instances).toHaveLength(3)
     expect($gatewayState.get()).toBe('open')
@@ -495,7 +495,7 @@ describe('useGatewayBoot primary request recovery', () => {
       params?: Record<string, unknown>,
       timeoutMs?: number
     ) {
-      if ((method === 'session.active_list' || method === 'pet.info') && this.connectionState === 'open') {
+      if ((method === 'session.active_list' || method === 'companion.info') && this.connectionState === 'open') {
         return Promise.resolve({ ok: method })
       }
 
@@ -513,11 +513,11 @@ describe('useGatewayBoot primary request recovery', () => {
     act(() => FakeWebSocket.instances[0].drop())
 
     const callA = fixture.requestA('session.active_list')
-    const callB = fixture.requestB('pet.info')
+    const callB = fixture.requestB('companion.info')
     await flushAsync()
 
     await expect(callA).resolves.toEqual({ ok: 'session.active_list' })
-    await expect(callB).resolves.toEqual({ ok: 'pet.info' })
+    await expect(callB).resolves.toEqual({ ok: 'companion.info' })
     expect(fixture.getMintCalls()).toBe(2)
     expect(FakeWebSocket.instances).toHaveLength(2)
     expect($gatewayState.get()).toBe('open')

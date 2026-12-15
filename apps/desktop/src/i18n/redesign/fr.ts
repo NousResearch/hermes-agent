@@ -229,9 +229,9 @@ export const frRedesign: RedesignOverlay = {
       toursDesc:
         'Laissez l’agent vous guider dans l’application en assombrissant l’écran et en mettant chaque étape en évidence.',
       themeProfileNote: profile => `Enregistré pour l’agent ${profile} — chaque agent conserve son propre thème.`,
-      pet: {
+      companion: {
         intro:
-          'Adoptez une mascotte petdex animée qui flotte au-dessus de l’application et réagit aux actions de l’agent — court pendant l’exécution des outils, fête les réussites, boude les erreurs.'
+          'Adoptez une mascotte companiondex animée qui flotte au-dessus de l’application et réagit aux actions de l’agent — court pendant l’exécution des outils, fête les réussites, boude les erreurs.'
       },
       sessionDensityTitle: 'Densité de la liste des discussions',
       sessionDensityDesc:

@@ -198,9 +198,9 @@ export const esRedesign: RedesignOverlay = {
         'Sugerencias ocasionales de la app y de tu agente. Cada consejo aparece una vez. Se desactiva automáticamente tras tus primeros 30 días; puedes volver a activarlo.',
       toursDesc:
         'Deja que el agente resalte cada paso mientras te guía por la app. Se desactiva automáticamente tras tus primeros 30 días; puedes volver a activarlo.',
-      pet: {
+      companion: {
         intro:
-          'Adopta una mascota animada de petdex que flota sobre la app y reacciona a lo que hace el agente: corre mientras se ejecutan herramientas, celebra los éxitos y se entristece con los errores.'
+          'Adopta una mascota animada de companiondex que flota sobre la app y reacciona a lo que hace el agente: corre mientras se ejecutan herramientas, celebra los éxitos y se entristece con los errores.'
       }
     },
     uninstallSection: {

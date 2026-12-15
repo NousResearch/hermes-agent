@@ -148,3 +148,24 @@ it('drops a live window at reset without a new catalog or an unrelated render', 
   act(() => void vi.advanceTimersByTime(60_000))
   expect(container.textContent).toBe('')
 })
+
+
+it('keeps one wake pending through a monthly reset beyond the browser timeout cap', () => {
+  vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const month = 30 * 24 * 60 * 60_000
+  const { container } = render(
+    view({
+      ...provider([]),
+      usage: { windows: [{ label: 'Monthly', used_percent: 92, resets_at: new Date(NOW + month).toISOString() }] }
+    })
+  )
+
+  act(() => void vi.advanceTimersByTime(2_147_483_000))
+  expect(container.textContent).toContain('8% left')
+  expect(vi.getTimerCount()).toBe(1)
+  act(() => void vi.advanceTimersByTime(month - 2_147_483_000 - 1))
+  expect(container.textContent).toContain('8% left')
+  act(() => void vi.advanceTimersByTime(100))
+  expect(container.textContent).toBe('')
+  expect(vi.getTimerCount()).toBe(0)
+})

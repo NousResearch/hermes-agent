@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-/** setTimeout caps its delay at ~24.8 days; a later wake simply re-arms on that render. */
+/** setTimeout caps its delay at ~24.8 days; chain capped waits without re-rendering early. */
 const MAX_TIMEOUT_MS = 2_147_483_000
 
 /**
@@ -25,7 +25,21 @@ export function useWakingClock(nextChangeAt: (nowMs: number) => null | number, s
       return
     }
 
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(Math.max(0, wake - Date.now()) + 50, MAX_TIMEOUT_MS))
+    const deadline = wake + 50
+    let timer: ReturnType<typeof setTimeout>
+    const schedule = () => {
+      timer = setTimeout(() => {
+        const current = Date.now()
+
+        if (current < deadline) {
+          schedule()
+        } else {
+          setNow(current)
+        }
+      }, Math.min(Math.max(0, deadline - Date.now()), MAX_TIMEOUT_MS))
+    }
+
+    schedule()
 
     return () => clearTimeout(timer)
   }, [wake])

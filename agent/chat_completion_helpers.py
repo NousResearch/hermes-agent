@@ -42,6 +42,7 @@ from agent.turn_context import substitute_api_content
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
 from agent.model_metadata import is_local_endpoint
+from agent.audio_eviction_policy import prepare_audio_for_route
 from agent.process_transport import waits_like_local
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
@@ -1385,7 +1386,7 @@ def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config
 
 def _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config):
     ephemeral_out = _consume_ephemeral_max_output(agent)  # one-shot truncation-retry cap, as on every other wire
-    return agent._get_transport().build_kwargs(model=agent.model, messages=api_messages, tools=tools_for_api,
+    return agent._get_transport().build_kwargs(model=agent.model, messages=prepare_audio_for_route(agent, api_messages), tools=tools_for_api,
         max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens, region=getattr(agent, "_bedrock_region", None)
         or "us-east-1", guardrail_config=getattr(agent, "_bedrock_guardrail_config", None), reasoning_config=reasoning_config)
 
@@ -2094,8 +2095,7 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     # Safe on the shallow row copies: the strip rebinds the row's ``content``, never the
     # nested list shared with history.
     strip_images_for_rejecting_model(agent, api_messages)
-    # Thinking-only assistant turns 400 on Anthropic-family providers; _thinking_prefill must
-    # survive until here so the drop pass recognizes stubs after reasoning is stripped.
+    # Thinking-only assistant turns 400 on Anthropic-family providers; _thinking_prefill must survive until here.
     api_messages = agent._drop_thinking_only_and_merge_users(api_messages)
     for api_msg in api_messages:  # underscore scaffolding: the transport's sweeper is bypassed here
         if isinstance(api_msg, dict):
@@ -2142,12 +2142,12 @@ def _summary_text(agent, response, **normalize_kwargs) -> str:
 
 def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
     def _attempt(retry_count: int) -> str:
-        codex_kwargs = agent._build_api_kwargs(api_messages)
-        # The transport emits these three as one block (transports/codex.py build_kwargs);
-        # strict Responses backends 400 on tool_choice/parallel_tool_calls without tools.
-        codex_kwargs.pop("tools", None)
-        codex_kwargs.pop("tool_choice", None)
-        codex_kwargs.pop("parallel_tool_calls", None)
+        from agent.transports.video_read import frames_only
+        with frames_only():  # no tools below, so no video_read: videos go as their frames groups
+            codex_kwargs = agent._build_api_kwargs(api_messages)
+        # One block in transports/codex.py build_kwargs; strict backends 400 on tool_choice without tools.
+        for key in ("tools", "tool_choice", "parallel_tool_calls"):
+            codex_kwargs.pop(key, None)
         # Route through the same seam as normal Codex turns: a direct _run_codex_stream
         # bypasses the stale/TTFB watchdogs, interrupt handling and client cleanup, so an
         # unattended cron summary could wedge forever (#70943).
@@ -2158,7 +2158,7 @@ def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
 def _anthropic_summary_attempt(agent, api_messages: list, api_request_id: str):
     def _attempt(retry_count: int) -> str:
         ant_kw = agent._get_transport().build_kwargs(
-            model=agent.model, messages=api_messages, tools=None, max_tokens=agent.max_tokens,
+            model=agent.model, messages=prepare_audio_for_route(agent, api_messages), tools=None, max_tokens=agent.max_tokens,
             reasoning_config=agent.reasoning_config, is_oauth=agent._is_anthropic_oauth,
             preserve_dots=agent._anthropic_preserve_dots(), base_url=getattr(agent, "_anthropic_base_url", None))
         ant_kw = _merge_nous_portal_messages_extra_body(agent, ant_kw, api_messages)

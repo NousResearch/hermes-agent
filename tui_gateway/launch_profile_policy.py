@@ -250,18 +250,18 @@ def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[
     *template_env* is what the ``.env``'s ``${VAR}``s resolve against in place of the live env: the launch env
     multiplexing froze (``launch_template_env``) for a caller that builds the mapping again later in a body (the
     plugin host's launcher), which must not follow a write to the live env since the body bound, and passes
-    the same mapping to its child's env. *process_home* is ``build_profile_secret_scope``'s, for a caller that decided
+    the same mapping to its child's env. *process_home* is ``build_profile_secret_snapshot``'s, for a caller that decided
     *launch_home* is the launch profile's by another rule (the plugin host's launcher, by the key the
     process remembered for its own path, where a renamed link no longer leads).
     """
-    from agent.secret_scope import build_profile_secret_scope  # health: allow PLC0415 -- importing agent preloads jiter; this module imports without it
     from gateway.bridged_env import follow_bridged_env
+    from hermes_cli.secret_snapshot import build_profile_secret_snapshot
     scope = {k: v for k, v in _launch_env().items() if not is_global_env(k)}
     # The frozen env's config.yaml-bridged lists follow the live bridge, or a user removed from the
     # launch profile's config.yaml stays admitted until a restart; operator values stay frozen.
     follow_bridged_env(scope)
-    scope.update(build_profile_secret_scope(Path(launch_home), process_home=process_home, template_env=template_env))
-    return scope
+    return build_profile_secret_snapshot(Path(launch_home), process_home=process_home, template_env=template_env,
+                                         launch_env=scope).as_env()
 
 
 def follow_launch_bridged_env() -> None:

@@ -1364,7 +1364,7 @@ Provider 行为：
 - `groq` 使用 Groq 的 Whisper 兼容端点，读取 `GROQ_API_KEY`。
 - `openai` 使用 OpenAI 语音 API，读取 `VOICE_TOOLS_OPENAI_KEY`。
 
-如果请求的 provider 不可用，Hermes 按此顺序自动回退：`local` → `groq` → `openai`。
+从未选择 provider 时：本配置已登录包含语音转文字的 Nous Portal 套餐则使用 Nous Subscription，否则使用本地 Whisper（首次使用时自动安装）。仅设置云端 API 密钥（Groq、OpenAI 等）不会自动选用该付费 provider，需设置 `stt.provider`。
 
 Groq 和 OpenAI 模型覆盖由环境变量驱动：
 

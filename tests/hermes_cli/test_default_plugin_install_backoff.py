@@ -58,7 +58,8 @@ _BOOT = textwrap.dedent("""
     def spawned(argv, **kwargs):  # the detached child itself would read the live catalog
         with open(signals / "spawned", "a", encoding="utf-8") as fh:
             fh.write("1\\n")
-    default_plugins.subprocess.Popen = spawned
+    # Windows asyncio subclasses subprocess.Popen when the fetch policy imports the gateway.
+    default_plugins._popen_detached = spawned
     print(json.dumps(default_plugins.step_install_default_plugins()))
 """)
 

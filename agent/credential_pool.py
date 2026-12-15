@@ -9,6 +9,7 @@ from agent.credential_pool_errors import (
 from agent.credential_pool_selection import CredentialPoolSelectionMixin, _endpoint_scope, _serving, borrowed_pool_root, persisted_row, seen_in_store
 from agent.credential_pool_timestamps import _parse_absolute_timestamp, singleton_predates_entry
 from agent.custom_entry_pool import bare_custom_owns_keyed_pool
+from agent.credential_sources import adopt_claude_code_login_enabled, claude_code_row_off
 
 import contextlib
 import logging
@@ -1440,7 +1441,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
                        allow_post: bool = True):
-        if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token:
+        if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry):
             if force:
                 self._mark_exhausted(entry, None)
             return None
@@ -1954,7 +1955,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.
-            if entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key:
+            if (entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key) or claude_code_row_off(self.provider, entry):
                 continue
             synced = self._resync_stale_entry(entry)
             if synced is not entry:
@@ -2382,10 +2383,9 @@ def _seed_anthropic_singletons(seed: _Seeder) -> None:
         read_claude_code_credentials,
         read_hermes_oauth_credentials,
     )
-    from agent.credential_sources import adopt_external_logins_enabled
 
     sources = [("hermes_pkce", read_hermes_oauth_credentials())]
-    if adopt_external_logins_enabled():
+    if adopt_claude_code_login_enabled():
         sources.append(("claude_code", read_claude_code_credentials()))
     else:
         # Singleton-seeded rows are otherwise never pruned; the opt-out must also drop the row an

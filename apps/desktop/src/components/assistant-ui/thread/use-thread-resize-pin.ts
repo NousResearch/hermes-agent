@@ -245,8 +245,12 @@ export function useThreadResizePin({
       }
 
       // Same transcript-only metric as the restore loop (resizeShouldPinBottom);
-      // use-stick-to-bottom stays the single scroll owner otherwise.
+      // use-stick-to-bottom stays the single scroll owner otherwise. A reader
+      // who scrolled up is never pinned: after a prepend lands them at their
+      // offset, this callback can run before that write's scroll event, and
+      // the new scrollTop against the old height reads as "at the bottom".
       if (
+        liveScrollStateRef.current.kind === 'bottom' &&
         resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, {
           isSelecting,
           running: isRunningRef.current,

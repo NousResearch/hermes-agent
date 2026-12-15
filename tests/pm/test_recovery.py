@@ -118,6 +118,130 @@ def recovery_graph(tmp_path):
     return core, plugin
 
 
+@pytest.mark.parametrize("fail_sync", [False, True])
+def test_desktop_preflight_syncs_restored_provider_before_gateway_start(tmp_path, monkeypatch, recovery_graph, fail_sync):
+    """A settled plugin catalog says nothing about a new Desktop payload's Python environment."""
+    import venv
+    from types import SimpleNamespace
+
+    from hermes_cli import default_plugins as defaults
+    from pm import paths
+    from pm.environments import selected_venv, venv_command, venv_python
+    from pm.packages import Venv
+
+    engine = importlib.import_module("pm.install")
+    core, plugin = recovery_graph
+    home = tmp_path / "home"
+    profile = home / "profiles" / "secondary"
+    provider = profile / "plugins" / "example"
+    provider.parent.mkdir(parents=True)
+    plugin.rename(provider)
+    config = profile / "config.yaml"
+    selection = "memory:\n  provider: example\n"
+    config.write_text(selection, encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setattr(paths, "repo_root", lambda: core)
+    uv = shutil.which("uv")
+    assert uv
+    monkeypatch.setattr("pm._uv._toolchain", lambda **kwargs: (Path(uv), Path(sys.executable)))
+    attempts = []
+
+    def sync(**kwargs):
+        attempts.append(kwargs)
+        if fail_sync:
+            raise RuntimeError("offline dependency failure")
+        engine.sync_venv(**kwargs)
+
+    monkeypatch.setattr("pm.client.sync_venv", sync)
+    env = {**runtime_environment(), "UV_PYTHON": sys.executable, "UV_OFFLINE": "1"}
+    env.pop("UV_NO_CONFIG", None)
+    subprocess.run([uv, "lock"], cwd=core, env=env, check=True, capture_output=True, timeout=60)
+    (core / "install-stamp.json").write_text(
+        json.dumps({"payload": "bundled", "distribution": "desktop-app", "updateMechanism": "microsoft-store"}),
+        encoding="utf-8")
+    # Boot the selected site via the payload's interpreter, as the packaged launcher does.
+    interpreter = tmp_path / "interpreter"
+    venv.EnvBuilder(with_pip=False, symlinks=False).create(interpreter)
+    manifest = {"repo": "core", "venv": "venv", "store": "tools",
+                "runtime": {"storePython": venv_python(interpreter).relative_to(tmp_path).as_posix()}}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    payload = tmp_path / "venv"
+    payload.mkdir()
+    (payload / "pyvenv.cfg").touch()
+    store = tmp_path / "tools"
+    store.mkdir()
+    Facts(store / "facts.json").record_state("venv", Venv(core).expected_stamp([], plugin_dirs=[]), [])
+    baked = (store / "facts.json").read_bytes()
+    monkeypatch.setattr(defaults, "_fast_settled_hit", lambda *_: True)
+    monkeypatch.setattr(defaults, "default_entries", list)
+    monkeypatch.setattr(defaults, "_live_catalog_unreachable", lambda: False)
+    default_passes = []
+
+    def install_defaults(**kwargs):
+        default_passes.append(kwargs)
+        return {"installed": [], "owed": []}
+
+    monkeypatch.setattr(defaults, "install_and_record", install_defaults)
+    discovery = importlib.import_module("pm.workspace")
+    discovered = []
+    real_build = discovery.build_member_dirs
+    monkeypatch.setattr(discovery, "build_member_dirs", lambda *a, **kw: discovered.append(1) or real_build(*a, **kw))
+
+    def run_child(run_id, home):
+        code = defaults._ensure_child_work(run_id, home, say=print)
+        return SimpleNamespace(poll=lambda: code, returncode=code)
+
+    monkeypatch.setattr(defaults, "_launch_ensure_child", run_child)
+    assert engine.drift()["venv"] == "out of sync with uv.lock"
+    config.write_text(selection + "security:\n  allow_lazy_installs: false\n", encoding="utf-8")
+    assert defaults.ensure_defaults()[0] == 0
+    assert attempts == []
+    config.write_text(selection, encoding="utf-8")
+    code, result = defaults.ensure_defaults()
+    assert attempts == [{}]
+    assert (store / "facts.json").read_bytes() == baked
+    if fail_sync:
+        assert code == defaults.ENSURE_EXIT_OWED
+        assert "offline dependency failure" in str(result["owed"])
+        assert selected_venv(core) == payload
+        assert "venv" in engine.drift()
+        # The failed sync neither skipped nor backed off this pass's default plugin installs.
+        from hermes_cli.memory_provider_migration import _failed_recently
+        from pm.environments import dependency_home_root
+        assert default_passes and not _failed_recently(Path(dependency_home_root()), defaults._BACKOFF)
+        defaults.ensure_defaults()
+        assert len(attempts) == 1  # backoff
+        return
+    assert code == 0
+    assert "venv" not in engine.drift()
+    selected = selected_venv(core)
+    assert selected != payload
+    command = venv_command(core, selected, ("-I",))
+    assert Path(command[0]) == venv_python(interpreter)
+    loaded = subprocess.run(
+        [*command, "-c", "import core_dep, plugin_dep; print(plugin_dep.__version__)"],
+        cwd=tmp_path, capture_output=True, text=True, check=True, timeout=30,
+    )
+    assert loaded.stdout.strip() == "1.0"
+    assert defaults.ensure_defaults()[0] == 0
+    assert len(attempts) == 1
+    checks = len(discovered)
+    assert defaults.ensure_defaults()[0] == 0
+    assert len(discovered) == checks  # unchanged inputs: the settled start skips discovery
+    config.write_text(selection + "# restored\n", encoding="utf-8")
+    assert defaults.ensure_defaults()[0] == 0
+    assert len(discovered) == checks + 1
+    # A provider's dependency declaration edited in place (its folder's stat unchanged) is checked too.
+    declaration = provider / "pyproject.toml"
+    declaration.write_text(declaration.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert defaults.ensure_defaults()[0] == 0
+    assert len(discovered) == checks + 2
+    assert selected_venv(core) == selected
+
+
 @pytest.mark.parametrize("failure", [None, "missing_lock", "corrupt_facts", "empty_environment", "missing_extras", "validation", "publication"])
 def test_repair_restores_recorded_plugin_dependencies_without_config(tmp_path, monkeypatch, recovery_graph, failure):
     from pm import paths

@@ -19,7 +19,13 @@ import { useQuery } from '@tanstack/react-query'
 import { type ReactElement, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import {
+  catalogProviderMatches,
+  compareCatalogProviders,
+  findCatalogProvider,
+  modelOptionsQueryKey,
+  requestModelOptions
+} from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { foldIncludes, normalize } from '@/lib/text'
@@ -71,6 +77,25 @@ interface ModelPickerDialogProps {
    * underneath and blocks pointer events.
    */
   contentClassName?: string
+}
+
+/** Enter with no query keeps the current model. Rows sort Nous-first, then by name, so the top
+ *  row is often not the current one: the highlight starts on the current row and follows the
+ *  user (or a search) once they move it. Resets when the dialog closes. */
+function useCurrentRowHighlight(
+  open: boolean,
+  providers: readonly ModelOptionProvider[],
+  current: { model: string; provider: string }
+): [string, (value: string) => void] {
+  const [moved, setMoved] = useState<null | string>(null)
+
+  if (!open && moved !== null) {
+    setMoved(null)
+  }
+
+  const row = findCatalogProvider(providers, current.provider)
+
+  return [moved ?? (row ? `${row.slug}:${current.model}` : ''), setMoved]
 }
 
 export function ModelPickerDialog({
@@ -169,6 +194,11 @@ export function ModelPickerDialog({
 
   const loading = modelOptions.isPending && !modelOptions.data
 
+  const [highlight, setHighlight] = useCurrentRowHighlight(open, providers, {
+    model: optionsModel || currentModel,
+    provider: optionsProvider || currentProvider
+  })
+
   const error = modelOptions.error
     ? modelOptions.error instanceof Error
       ? modelOptions.error.message
@@ -219,7 +249,12 @@ export function ModelPickerDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <Command className="rounded-none bg-card" shouldFilter={false}>
+        <Command
+          className="rounded-none bg-card"
+          onValueChange={setHighlight}
+          shouldFilter={false}
+          value={highlight}
+        >
           <CommandInput
             autoFocus
             onValueChange={setSearch}
@@ -334,9 +369,14 @@ function ModelResults({
   // mid-session.
   const localModelsShown = localModelsSelectable()
 
-  const configured = providers.filter(
-    p => (p.models ?? []).length > 0 && (localModelsShown || p.slug !== LOCAL_PROVIDER_SLUG)
-  )
+  const configured = providers
+    .filter(p => (p.models ?? []).length > 0 && (localModelsShown || p.slug !== LOCAL_PROVIDER_SLUG))
+    // The current provider stays on top (its row is where Enter lands); then Nous, then by name.
+    .sort(
+      (a, b) =>
+        Number(catalogProviderMatches(b, currentProvider)) - Number(catalogProviderMatches(a, currentProvider)) ||
+        compareCatalogProviders(a, b)
+    )
 
   // In-flight local downloads render as disabled progress rows: inside the
   // Local group when it exists, else as their own group (first download —

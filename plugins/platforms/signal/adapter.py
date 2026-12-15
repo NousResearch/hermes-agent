@@ -484,6 +484,11 @@ class SignalAdapter(BasePlatformAdapter):
         msg_type = MessageType.TEXT if not media_types else next(
             (mt for prefix, mt in _MEDIA_TYPE_BY_MIME_PREFIX if any(m.startswith(prefix) for m in media_types)),
             MessageType.DOCUMENT)
+        # signal-cli >= 0.14.8 says which attachment is a recorded voice note; an older one never does,
+        # so audio stays VOICE (speech-to-text) unless every audio attachment is marked a plain file.
+        audio_atts = [a for a in attachments_data if str(a.get("contentType") or "").startswith("audio/")]
+        if msg_type == MessageType.VOICE and audio_atts and all(a.get("isVoiceNote") is False for a in audio_atts):
+            msg_type = MessageType.AUDIO
         ts_ms = envelope_data.get("timestamp", 0)  # milliseconds since epoch
         timestamp = datetime.now(tz=UTC)
         if ts_ms:

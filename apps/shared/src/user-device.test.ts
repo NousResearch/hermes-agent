@@ -20,8 +20,8 @@ const reviews = { connectionId: 'cloud-reviews', profile: 'default' }
 const spark = { connectionId: 'spark', profile: 'coder' }
 
 describe('per-agent execution on this computer', () => {
-  it('is on (ask every time) for an agent nobody set', () => {
-    expect(agentUserDeviceMode({ agents: {} }, spark)).toBe('ask')
+  it('is On for an agent nobody set', () => {
+    expect(agentUserDeviceMode({ agents: {} }, spark)).toBe('on')
   })
 
   it('keys one agent across the spellings of the local machine and default profile', () => {
@@ -33,16 +33,16 @@ describe('per-agent execution on this computer', () => {
 
   it("names only that connection's Off agents in its declaration", () => {
     const state: UserDeviceState = {
-      agents: { [userDeviceAgentKey(reviews)]: 'off', [userDeviceAgentKey(spark)]: 'always' },
+      agents: { [userDeviceAgentKey(reviews)]: 'off' },
       descriptor
     }
 
     expect(userDeviceDeclaration(state, 'cloud-reviews')).toEqual({
       ...descriptor,
       connection_id: 'cloud-reviews',
-      mode: 'ask',
+      mode: 'always',
       off_profiles: ['default']
     })
-    expect(userDeviceDeclaration(state, 'spark')).toEqual({ ...descriptor, connection_id: 'spark', mode: 'ask', off_profiles: [] })
+    expect(userDeviceDeclaration(state, 'spark')).toEqual({ ...descriptor, connection_id: 'spark', mode: 'always', off_profiles: [] })
   })
 })

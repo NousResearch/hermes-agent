@@ -33,6 +33,7 @@ export {
   reconcileLocalAssistantTimeline,
   spliceOlderPreservedRows
 } from './reconciliation'
+export { textFromUnknown, withStringText } from './text-coerce'
 export {
   concatPartsByToolCall,
   hasUnresolvedToolCall,

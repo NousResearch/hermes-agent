@@ -16,7 +16,7 @@ def test_policy_replacement_does_not_widen_claims(policy_homes, monkeypatch, war
     (managed / "config.yaml").write_text("kanban: {dispatch_profiles: [researcher]}\n")
     if warm:
         config_effective.load_user_config_effective(
-            fail_closed=True, strict_policy=True, side_effect_free=True
+            fail_closed=True, strict_policy=True
         )
     reads = 0
 

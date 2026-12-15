@@ -28,10 +28,14 @@ import {
   wrapHandoffForDetachedConsole
 } from '../updater-process'
 
-import { type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
+import { type SourceChannelName, type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
 import { type MarkerHelperOp, type MarkerHelperVerdict, readHandoffProtocol, runMarkerHelper } from './marker-helper'
 
 import type { UpdaterApplyResultWire, UpdaterMechanism, UpdaterStatusWire, UpdaterStrategy } from './index'
+
+function isValidPid(pid: number | undefined): pid is number {
+  return pid !== undefined && Number.isInteger(pid)
+}
 
 /**
  * Everything the checkout flow needs from the app shell. These are the
@@ -41,7 +45,7 @@ export interface CheckoutStrategyDeps {
   resolveUpdateRoot: () => string
   readSourceUpdate: (
     root: string,
-    opts: { force?: boolean; setChannel?: 'main' | 'stable' }
+    opts: { force?: boolean; setChannel?: SourceChannelName }
   ) => Promise<SourceUpdate | null>
   hermesHome: string
   isWindows: boolean
@@ -63,7 +67,7 @@ export interface CheckoutStrategyDeps {
   rememberLog: (chunk: unknown) => void
   startHermes: () => Promise<unknown>
   stopBackendsForUpdate: () => Promise<void>
-  repairMacUpdaterHelper: (updater: string) => void | Promise<void>
+  repairMacUpdaterHelper: (updater: string | null) => void
   preflightStateDb: (hermesHome: string, rememberLog: (chunk: string) => void) => void | Promise<void>
   runningAppBundle: () => string | null
   markQuittingForHandoff: () => void
@@ -135,7 +139,7 @@ export function readStampedCommit(root: string): string | null {
  * every result the way the wire contract expects.
  */
 export interface CheckoutStrategy extends UpdaterStrategy {
-  check(opts?: { force?: boolean; setChannel?: 'main' | 'stable' }): Promise<UpdaterStatusWire>
+  check(opts?: { force?: boolean; setChannel?: SourceChannelName }): Promise<UpdaterStatusWire>
 }
 
 /**
@@ -329,7 +333,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
 
   const mechanism: UpdaterMechanism = deps.isWindows ? 'windows-handoff' : 'posix-handoff'
 
-  async function check(opts: { force?: boolean; setChannel?: 'main' | 'stable' } = {}): Promise<UpdaterStatusWire> {
+  async function check(opts: { force?: boolean; setChannel?: SourceChannelName } = {}): Promise<UpdaterStatusWire> {
     const root: string = deps.resolveUpdateRoot()
 
     // A checkout without the source probe predates source channels, so it can
@@ -392,7 +396,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
     // its own marker moments later.
     // Exclusive create only (A7 rule 3): over any existing marker the
     // pre-write is skipped and the staged updater claims for itself.
-    if (Number.isInteger(child.pid) && stagedUpdaterSupportsPrewrittenMarker(updater)) {
+    if (isValidPid(child.pid) && stagedUpdaterSupportsPrewrittenMarker(updater)) {
       const prewrite = await writeUpdateMarker(deps.hermesHome, child.pid)
 
       if (!prewrite.ok) {

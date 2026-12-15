@@ -308,26 +308,6 @@ def _install_defaults(names: list[str], *, verify: bool) -> None:
                   f"`hermes pm install {name}` succeeds", flush=True)
 
 
-def _first_selection(extras: list[str]) -> tuple[list[str], list[str]]:
-    """``(extras this install's sync requests, the ones it carries)``: the caller's, else ``[all]``.
-
-    Before PM has recorded a selection (a first migration that failed before writing facts),
-    the main-era venv's extras are carried too, minus any dropped with ``--without``, exactly as
-    the launch migration would; otherwise this sync's facts would end the re-scan without them.
-    The carried ones are not a request, so they never opt a declined extra back in.
-    """
-    from pm.environments import runtime_facts_path
-    from pm.extras import legacy_selection
-
-    requested = extras or ["all"]
-    if runtime_facts_path(repo_root()).is_file():
-        return requested, []
-    carried = legacy_selection(repo_root())
-    if carried == ["all"]:
-        return requested, []
-    return sorted(set(carried) | set(extras)), sorted(set(carried) - set(requested))
-
-
 def _install_python_environments(extras: list[str], *, sync: bool, test_environment) -> int:
     """Sync the venv and build the side test environment; return the failure count."""
     failed = 0
@@ -339,9 +319,12 @@ def _install_python_environments(extras: list[str], *, sync: bool, test_environm
             # `hermes update` force-syncs on every run (update_cmd.py) and
             # the installers' old `--extra all` did. sync_venv unions, so
             # any lazy extras already recorded survive this; it only makes
-            # a fresh bootstrap match what the first update would do.
-            selection, carried = _first_selection(extras)
-            sync_venv(selection, explicit=True, **({"automatic": carried} if carried else {}))
+            # a fresh bootstrap match what the first update would do. Before a selection is
+            # recorded, sync_venv carries the main-era venv's extras too (pm.carried_extras).
+            # A Nix package's variant chose its extras; [all] is a request only when the user names it.
+            from pm.nix_admission import nix_package
+
+            sync_venv(extras or ([] if nix_package() is not None else ["all"]), explicit=True)
             print(f"✓ venv{' +' + ' +'.join(extras) if extras else ''}")
         except InstallError as e:
             print(f"✗ {e}")
@@ -379,7 +362,11 @@ def cmd_install(args) -> int:
     if error:
         print(f"✗ {error}")
         return 1
-    names = args.names if args.names or extras else source_install_packages(_lockfile().names())
+    from pm.nix_admission import nix_package
+
+    # A Nix package's wrapper puts its pinned tools on PATH; only what the user names is PM's to fetch.
+    owed = [] if nix_package() is not None else source_install_packages(_lockfile().names())
+    names = args.names if args.names or extras else owed
     without = list(dict.fromkeys(getattr(args, "without", None) or ()))
     if without:
         from pm.defaults import record_declined
@@ -406,7 +393,10 @@ def cmd_install(args) -> int:
     # sync the venv in one breath, so a native build (Windows ARM64 source
     # wheels) resolved compilers and git from the host PATH. Publish every
     # tool first and put it on PATH; sync only after that.
-    tool_names = names if args.names else tool_roots(names)
+    from pm.testenv import developer_tools
+
+    tool_names = [*(names if args.names else tool_roots(names)),
+                  *(developer_tools(_lockfile().names()) if test_environment is not None else ())]
     if _install_names(tool_names, target=cross_target, verify=not trust_recorded):
         return 1
     if args.names and not cross_target:
@@ -448,13 +438,30 @@ def cmd_env(args) -> int:
     return 0
 
 
+def _doctor_staged_tool(package, lockfile, store, target, reason) -> int:
+    from pm.build_operations import verified_tools
+    from pm.package import Package
+
+    name = package.name
+    try:
+        tools = verified_tools([name], source_store=store.root, target=target, lock=lockfile)
+        if problem := Package.verify(package, tools.entries[name].path, target):
+            raise InstallError(name, problem)
+    except InstallError as exc:
+        print(f"✗ {exc}")
+        return 1
+    print(f"- {name}: staged bytes verified; not runnable ({reason})")
+    return 0
+
+
 def cmd_doctor(args) -> int:
-    from pm.install import _identity, _installed_location
+    from pm.install import _identity, _installed_location, sealed
+    from pm.nix_admission import nix_package
     from pm.store import digest_matches
 
+    nix = nix_package() is not None
     lockfile = _lockfile()
-    facts = _facts()
-    store = _store()
+    shipped_facts = _facts() if sealed() else None
     target = current_target()
     bad = 0
     for name in lockfile.names():
@@ -463,9 +470,15 @@ def cmd_doctor(args) -> int:
         if reason is not None:
             print(f"- {name}: n/a on {target} ({reason})")
             continue
+        if shipped_facts is not None and (blocker := package.native_abi_reason(target)):
+            store = _store()
+            version = lockfile.version(name)
+            if shipped_facts.get(name) is not None or (version and store.entry(package.store_entry(version, target)).exists()):
+                bad += _doctor_staged_tool(package, lockfile, store, target, blocker)
+                continue
         facts, store = _installed_location(package, lockfile, target) or (_facts(), _store())
         fact = facts.get(name)
-        soft = package.optional or package.internal
+        soft = package.is_optional(target) or package.internal
         identity = _identity(lockfile, name, target)
         if (
             fact is not None
@@ -477,19 +490,30 @@ def cmd_doctor(args) -> int:
             print(f"{'?' if soft else '✗'} {name}: legacy fact: no recorded identity, run `hermes pm install`")
             bad += 0 if soft else 1
             continue
-        if not facts.installed(name, lockfile.version(name), store.root, identity):
+        if fact is None and nix and not soft:
+            print(f"- {name}: provided by the Nix package")
+            continue
+        if fact is None or not facts.installed(name, lockfile.version(name), store.root, identity):
             state = "not installed" if fact is None else "outdated"
             print(f"{'?' if soft else '✗'} {name}: {state}")
             bad += 0 if soft else 1
             continue
         entry = store.entry(fact["entry"])
-        reason = package.verify(entry, target)
+        recorded = fact.get("digest")
+        try:
+            reason = package.verify(entry, target)
+            tampered = not reason and recorded is not None and not digest_matches(entry, recorded)
+        except OSError as exc:
+            # One unreadable entry must not abort the walk: the packages
+            # after it would go unreported, which is what doctor is for.
+            print(f"✗ {name}: could not be verified: {exc}")
+            bad += 1
+            continue
         if reason:
             print(f"✗ {name}: installed but failed verification: {reason}")
             bad += 1
             continue
-        recorded = fact.get("digest")
-        if recorded is not None and not digest_matches(entry, recorded):
+        if tampered:
             # Doctor is the expensive-path tool: re-hash the realized
             # bytes. Boot checks stay O(1) json compares.
             print(f"✗ {name}: realized bytes do not match recorded digest")
@@ -506,7 +530,7 @@ def _doctor_uv_cache(*, repair: bool) -> int:
     Read-only by default like the rest of doctor. Installs already purge a
     corrupt entry they trip over; this finds them before an install does.
     """
-    from pm.environment import managed_environment
+    from pm.environment import managed_environment  # noqa: TID251
     from pm.packages import uv_cache_path
     from pm.uv_cache_health import corrupt_cached_packages
 
@@ -532,6 +556,33 @@ def _doctor_uv_cache(*, repair: bool) -> int:
     return 0
 
 
+def _live_pin(store, lockfile):
+    """Whether a tool row in ``store``'s facts is still pinned by some checkout.
+
+    A row with no owners (written before per-install history) proves nothing either way and
+    stays, as does one matching this checkout's own lock. Otherwise a checkout still pins its
+    rows while its dependency state dir exists: the orphan sweep removes that only once it
+    proves the checkout deleted, so one this process cannot see (another mount, a container
+    sharing the data root) keeps its pins."""
+    from pm.environments import installs_root
+    from pm.install import _identity
+
+    roots = {installs_root(), store.root.parent / "installs"}
+
+    def live(name: str, row: dict) -> bool:
+        owners = row.get("owners")
+        if not owners:
+            return True
+        # This checkout's own pin, judged like ``Facts.installed``: an artifact-less pin by version.
+        target = row.get("target")
+        identity = _identity(lockfile, name, target) if isinstance(target, str) else None
+        if row.get("version") == lockfile.version(name) and (
+                identity is None or (target, tuple(row.get("artifacts") or ())) == identity):
+            return True
+        return any((root / owner).is_dir() for owner in owners for root in roots)
+    return live
+
+
 def _gc_store(store, facts) -> tuple[int, int]:
     """The sweep core shared by `pm gc` and `pm bundle`.
 
@@ -553,7 +604,7 @@ def _gc_store(store, facts) -> tuple[int, int]:
         from pm.defaults import RETIRED_DEFAULTS
 
         facts.forget(RETIRED_DEFAULTS)
-        facts.reload()
+        facts.drop_dead_pins(_live_pin(store, _lockfile()))
         keep = facts.entries_in_use()
         collect_partials(partials_dir)
         removed += _reclaim_set_aside(store)
@@ -580,24 +631,32 @@ def cmd_gc(args) -> int:
     from pm.store import Store
     store = Store(writable_store_root())
     facts = _facts() if store.root == _store().root else Facts(store.root / "facts.json")
+    from pm.environments import installs_root
+    from pm.install_states import collect_orphan_install_states
+    # Orphans first: a deleted checkout's tool pins are released in this same pass.
+    orphans = collect_orphan_install_states(installs_root())
     removed, kept = _gc_store(store, facts)
     from hermes_cli.runtime_state import collect_generations
     from pm.environments import install_state_dir
     from pm.paths import repo_root
     from pm.runtime import collect_runtime_generations
-    generations = collect_generations(repo_root())
+    leased: list[Path] = []
+    generations = collect_generations(repo_root(), leased_generations=leased)
     runtimes = collect_runtime_generations(install_state_dir(repo_root()) / "pm-runtime")
-    from pm.environments import installs_root
-    from pm.install_states import collect_orphan_install_states
-    orphans = collect_orphan_install_states(installs_root())
     print(f"gc: removed {removed}, kept {kept}; removed {len(generations)} dependency generations, "
           f"{len(runtimes)} PM runtime generations, {len(orphans)} install state dir(s) of deleted checkouts")
+    if leased:
+        # A live lease means a process still boots from that generation (a dashboard service
+        # started before the last rebuild, a TUI gateway it spawned, ...). Name the culprits:
+        # "removed 0" alone reads as "nothing to reclaim" while the volume fills (#137116).
+        pinned = ", ".join(sorted(f"{g.name[:8]}..." for g in leased))
+        print(f"gc: kept {len(leased)} leased generation(s) a running process still pins: {pinned}")
     return 0
 
 
 def _run_live(cmd: list[str], *, cwd, env, timeout: int = 3600) -> tuple[int, str]:
     """Stream CI progress with the Python engine's bounded drain and diagnostic tail."""
-    from pm.environment import _run_streaming
+    from pm.environment import _run_streaming  # noqa: TID251
 
     try:
         result = _run_streaming(cmd, cwd=cwd, env=env, timeout=timeout, output=sys.stdout)
@@ -725,38 +784,51 @@ def _refresh_uv_lock() -> int:
     return 0 if _sync_venv_step() else 1
 
 
-def _refresh_npm_lock() -> int:
+def _refresh_pnpm_lock() -> int:
+    from pm import pnpm_release_age
     from pm.install import env_for, installed_package
-    from pm.packages import npm_env
-    from pm.paths import writable_store_root
+    from pm.packages import pnpm_env
 
-    npm = installed_package("npm")
-    node = installed_package("node")
-    if npm is None or npm.binary is None or node is None or node.binary is None:
-        print("✗ npm or Node: not installed; run `hermes pm install`")
+    pnpm = installed_package("pnpm")
+    if pnpm is None or pnpm.binary is None:
+        print("✗ pnpm: not installed; run `hermes pm install`")
         return 1
-    env = npm_env(writable_store_root() / ".npm-cache", env_for("npm"))
-    code, tail = _run_live([str(npm.binary), "update"], cwd=str(repo_root()), env=env)
+    # Every workspace and the root, within the declared ranges: --no-save keeps the manifests'
+    # specifiers as written, and the release-age policy applies to every new pick.
+    command = [str(pnpm.binary), "update", "--recursive", "--lockfile-only", "--no-save"]
+    env = pnpm_env(env_for("pnpm"))
+    code, tail = _run_live(command, cwd=str(repo_root()), env=env)
     if code != 0:
-        print(f"✗ npm update failed:\n{tail}")
+        print(f"✗ pnpm update failed:\n{tail}")
+        # --no-save turns "only too-young versions match" into an error that names no package.
+        if pnpm_release_age.is_release_age_failure(tail):
+            picks = pnpm_release_age.immature_picks(str(pnpm.binary), repo_root(), env)
+            print(pnpm_release_age.exclude_hint(picks))
         return 1
-    print("✓ package-lock.json refreshed")
+    # pnpm's minimumReleaseAgeExcludePrune would fire on every install, user builds included, and
+    # rewrite the tracked pnpm-workspace.yaml there; the excludes the new lock no longer holds leave
+    # here instead, in the same commit as the lock change.
+    root = repo_root()
+    dropped = pnpm_release_age.prune_excludes(root / "pnpm-workspace.yaml", root / "pnpm-lock.yaml")
+    if dropped:
+        print(f"  dropped from minimumReleaseAgeExclude (no longer locked): {', '.join(dropped)}")
+    print("✓ pnpm-lock.yaml refreshed")
     return 0
 
 
 def cmd_update(args) -> int:
-    """`hermes pm update [names...] [--check] [--target T] [--skip-target T] [--uv] [--npm] [--termux]`.
+    """`hermes pm update [names...] [--check] [--target T] [--skip-target T] [--uv] [--pnpm] [--termux]`.
 
     Resolve each package's latest via its own latest_versions() hook,
     intersect across targets, and (real mode) re-pin the lockfile + install
     the changed ones. --check is dry-run: hits upstream indexes, writes
-    nothing. --uv / --npm also refresh uv.lock (+sync venv) / package-lock.
+    nothing. --uv / --pnpm also refresh uv.lock (+sync venv) / pnpm-lock.yaml.
     --termux is its own repair pass: it repins only the pool archives the
     rolling termux-main pool has retired under our pins.
     """
     if args.termux:
         ignored = [name for name, given in (("names", args.names), ("--target", args.target),
-                                            ("--uv", args.uv), ("--npm", args.npm)) if given]
+                                            ("--uv", args.uv), ("--pnpm", args.pnpm)) if given]
         if ignored:
             print(f"::warning::--termux repairs the termux pool pins only; ignoring {', '.join(ignored)}")
         return _termux_pass(check=args.check)
@@ -780,16 +852,16 @@ def cmd_update(args) -> int:
     if args.check:
         if args.uv:
             print("uv deps: would run `uv lock --upgrade` + venv sync")
-        if args.npm:
-            print("npm deps: would run `npm update`")
+        if args.pnpm:
+            print("pnpm deps: would run `pnpm update --recursive --lockfile-only --no-save`")
         return 1 if changed else 0
 
     if _apply_pins(changed, lockfile):
         return 1
     if args.uv and _refresh_uv_lock():
         return 1
-    if args.npm:
-        return _refresh_npm_lock()
+    if args.pnpm:
+        return _refresh_pnpm_lock()
     return 0
 
 
@@ -870,8 +942,13 @@ def cmd_status(args) -> int:
 
 def cmd_repair(args) -> int:
     from hermes_cli._early_recovery import recover_if_needed
+    from pm.nix_admission import nix_package
     from pm.paths import repo_root
 
+    if nix_package() is not None:
+        print("✗ this install's dependency environment is part of its Nix package; "
+              "rebuild or reinstall the package to repair it")
+        return 1
     if not recover_if_needed(repo_root(), explicit=True):
         return 1
     print("Restart Hermes to use the repaired dependency environment.")
@@ -951,14 +1028,19 @@ def cmd_bundle(args) -> int:
 
 
 def main(argv=None) -> int:
-    # Windows consoles default to cp1252; pm prints ✓/✗. Never let the
-    # status glyphs crash the command reporting them. line_buffering:
-    # pm output must stream live in a piped (CI) log, not sit in a block
-    # buffer and flush only at exit.
+    # Isolated (-I) PM runtime children ignore PYTHONUTF8/PYTHONIOENCODING, so
+    # redirected Windows pipes default to cp1252 (and bare C locales to ASCII).
+    # pm prints ✓/✗/⚠/→; pinning utf-8 keeps status glyphs intact instead of
+    # turning ✓ and ✗ into `?` (pm doctor's soft-warning marker).
+    # line_buffering: pm output must stream live in a piped (CI) log, not sit
+    # in a block buffer and flush only at exit.
     for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
         try:
-            stream.reconfigure(errors="replace", line_buffering=True)
-        except (AttributeError, OSError):
+            reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        except (OSError, ValueError):
             pass
     parser = argparse.ArgumentParser(prog="hermes pm")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1039,7 +1121,7 @@ def main(argv=None) -> int:
                    help="leave TARGET's pins as they are, e.g. linux-arm64-bionic while the termux "
                         "pool lags upstream (repeatable)")
     p.add_argument("--uv", action="store_true", help="also refresh uv.lock + venv (uv update + sync)")
-    p.add_argument("--npm", action="store_true", help="also refresh package-lock.json (npm update)")
+    p.add_argument("--pnpm", action="store_true", help="also refresh pnpm-lock.yaml (pnpm update)")
     p.add_argument("--termux", action="store_true",
                    help="repin the termux pool archives the pool has retired (the runtime-lib "
                         "table + the bionic lock rows); --check reports without writing")

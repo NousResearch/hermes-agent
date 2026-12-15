@@ -39,6 +39,16 @@ _RESPAWN_GUARD_SUCCESS_WINDOW = 3600  # 1 hour
 # Within this window a GitHub PR URL in a comment blocks re-spawn.
 _RESPAWN_GUARD_PR_WINDOW = 86400  # 24 hours
 
+# Backoff: when a card was guarded recently and nothing on the card has
+# changed since (no newer events/comments), the cached guard reason is
+# reused instead of re-running the full guard check every dispatcher tick
+# (t_f36a9daf: 5,168 respawn_guarded events in 7d on 30 cards).
+_RESPAWN_GUARD_BACKOFF_SECONDS = 300  # 5 minutes
+
+# Event-write dedupe: a ``respawn_guarded`` event is appended only when the
+# guard reason CHANGES or this many seconds elapsed since the last write.
+_RESPAWN_GUARD_EVENT_DEDUPE_SECONDS = 1800  # 30 minutes
+
 _RESPAWN_GUARD_PR_URL_RE = re.compile(
     r"https?://github\.com/[^/\s]+/[^/\s]+/pull/\d+",
     re.IGNORECASE,
@@ -77,6 +87,39 @@ def check_respawn_guard(
         return None
 
     now = int(time.time())
+
+    # 0. Backoff cache: if the card was guarded within the backoff window and
+    #    nothing on the card has changed since that guard event (no newer
+    #    events or comments), reuse the cached reason without re-running the
+    #    full check. The guard inputs (runs, comments, events) are unchanged,
+    #    so the result cannot differ — this stops the per-tick polling loop
+    #    that appended a respawn_guarded event every ~1-2 min for hours
+    #    (t_f36a9daf).
+    cached = conn.execute(
+        "SELECT payload, created_at FROM task_events "
+        "WHERE task_id = ? AND kind = 'respawn_guarded' "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if cached is not None:
+        cached_ts = _kb._to_epoch(cached["created_at"]) or 0
+        if (now - cached_ts) < _RESPAWN_GUARD_BACKOFF_SECONDS:
+            newer_event = conn.execute(
+                "SELECT 1 FROM task_events WHERE task_id = ? AND created_at > ? "
+                "AND kind != 'respawn_guarded' LIMIT 1",
+                (task_id, cached["created_at"]),
+            ).fetchone()
+            newer_comment = conn.execute(
+                "SELECT 1 FROM task_comments WHERE task_id = ? AND created_at > ? LIMIT 1",
+                (task_id, cached["created_at"]),
+            ).fetchone()
+            if newer_event is None and newer_comment is None:
+                try:
+                    cached_reason = (_kb._json_or(cached["payload"], {}) or {}).get("reason")
+                except Exception:
+                    cached_reason = None
+                if cached_reason:
+                    return cached_reason
 
     # 1. Rate-limit cooldown — see docstring for why this precedes blocker_auth.
     #    LATEST run only: a newer crash/completion supersedes the rate-limit run.
@@ -152,10 +195,18 @@ def check_respawn_guard(
                                           cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
                 if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
     if pr_times:
+        latest_pr = max(pr_times)
         # Strictly after: a same-second tie stays guarded (fail closed).
         if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(
-                conn, "task_events", task_id, max(pr_times),
+                conn, "task_events", task_id, latest_pr,
                 "AND kind IN ('assigned', 'changes_requested', 'review_reopened')", cols=", kind, payload", strict=True)):
+            return None
+        # Merge-aware release (t_f36a9daf): when the card's PR was merged after
+        # the newest PR comment, the duplicate-PR risk is gone — the card is a
+        # merge/close card now, not a re-implementation risk.
+        if any(True for _ in _rows_since(
+                conn, "task_events", task_id, latest_pr,
+                "AND kind = 'pr_merged'", strict=True)):
             return None
         return "active_pr"
 

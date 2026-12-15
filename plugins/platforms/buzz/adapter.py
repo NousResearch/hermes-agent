@@ -498,8 +498,23 @@ def _event_reply_parent_id(event: dict) -> Optional[str]:
 # Hermes's own status notices, which the gateway sends as ``non_conversational`` (gateway/run.py). The Buzz CLI
 # can't carry that flag on the wire, so a receiver recognizes the texts, as Discord does for older gateways
 # (_DISCORD_NONCONVERSATIONAL_HISTORY_MESSAGE_PATTERNS). 💾 alone covers every locale of the review summary.
+# ``display.review.summary_callback`` label per bundled locale (locales/*.yaml); the patch test checks them.
+_REVIEW_SUMMARY_LABELS = (
+    "Self-improvement review", "Selfverbetering-hersiening", "مراجعة التحسين الذاتي", "Selbstverbesserungs-Review",
+    "Revisión de automejora", "Revue d'auto-amélioration", "Athbhreithniú féinfheabhsúcháin",
+    "Önfejlesztési áttekintés", "Revisione di auto-miglioramento", "自己改善レビュー", "자기 개선 리뷰",
+    "Revisão de autoaperfeiçoamento", "Ревью самосовершенствования", "Kendini geliştirme incelemesi",
+    "Перевірка самовдосконалення", "自我改進檢閱", "自我改进回顾",
+)
 _HERMES_NOTICE_PATTERNS = (
-    re.compile(r"^\s*💾"),
+    # The background-review summary (locale key ``display.review.summary_callback``, "💾 Self-improvement
+    # review: …") in every bundled locale, and Discord's legacy skill line. Never a bare 💾 prefix: an
+    # agent may open an ordinary message with the icon ("💾 Database migration failed; …").
+    re.compile(
+        r"^\s*💾\s*(?:" + "|".join(re.escape(label) for label in _REVIEW_SUMMARY_LABELS) + r")\s*[:：]\s*\S",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^\s*💾\s+Skill\s+['\"].+?['\"]\s+(?:created|updated|improved|patched)\.?\s*$", re.IGNORECASE),
     re.compile(r"^\s*⚠️?\s*Model fallback:", re.IGNORECASE),
     re.compile(r"^\s*✅\s*Primary model restored:", re.IGNORECASE),
     re.compile(r"^\s*⚠️?\s*The model returned only a silence marker\b", re.IGNORECASE),

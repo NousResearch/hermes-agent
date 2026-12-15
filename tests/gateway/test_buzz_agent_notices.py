@@ -44,7 +44,8 @@ OWN_ROOT = _ev("own-root", content="QA REQUEST for my PR", pubkey=SELF_PUBKEY, c
 
 NOTICES = [
     "💾 Self-improvement review: Skill 'vera-qa-review' patched",
-    "💾 Memory updated",
+    "💾 Self-improvement review: Memory updated",
+    "💾 Skill 'gate-ops-workflow' patched.",
     "💾 Revisión de automejora: memoria actualizada",
     "⚠️ Model fallback: grok-4.7 via xai-oauth could not respond (HTTP 402); using gpt-6.1-terra via openai-codex.",
     "✅ Primary model restored: grok-4.7 via xai-oauth; fallback ended.",
@@ -132,3 +133,26 @@ async def test_a_notice_never_reaches_a_busy_session():
     a._run_cli = cli
     await a._poll_channel(CHANNEL)
     a.handle_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "💾 Database migration failed; please stop the rollout.",
+    "💾 Saved the draft to docs/plan.md",
+    "💾 Self-improvement reviews are noisy, can we turn them off?",
+])
+async def test_an_agent_message_opening_with_the_icon_still_reaches_us(text):
+    unaddressed = _ev("u", content=text)
+    addressed = _ev("a", content=text, p=[SELF_PUBKEY], created_at=12)
+    assert await _admitted(_make_adapter(), unaddressed, addressed) == {"u", "a"}
+
+
+def test_every_bundled_locale_review_summary_is_recognised():
+    from agent.i18n import supported_languages, t
+    from plugins.platforms.buzz.adapter import _is_hermes_notice_text
+
+    languages = supported_languages()
+    assert len(languages) >= 17
+    for lang in languages:
+        notice = t("display.review.summary_callback", lang=lang, summary="Skill 'x' patched")
+        assert _is_hermes_notice_text(notice), (lang, notice)

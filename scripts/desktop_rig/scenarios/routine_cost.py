@@ -277,7 +277,13 @@ def _sheets(leg) -> None:
     _open_sheet(leg)
     leg.record("sheet_small", leg.eval(PREVIEW))
     _shot(leg, "sheet-small")
-    # A run-limit change before saving: Advanced ▸ Run limit 3.
+    # A run-limit change before saving: Advanced ▸ Run limit 3. An error toast left by an earlier View
+    # (main's research-run View fails to resume) covers the sheet's lower rows, and a click on it lands
+    # outside the sheet and closes it: record it, then dismiss it by its own close button.
+    toasts = leg.eval("[...document.querySelectorAll('[data-slot=alert][data-variant=destructive]')].map(a => a.innerText)") or []
+    leg.record("error_toasts_before_limit", toasts)
+    leg.eval("[...document.querySelectorAll('[data-slot=alert][data-variant=destructive]')].forEach(a => a.querySelector('button')?.click())")
+    time.sleep(0.8)
     _tag(leg, "[...document.querySelectorAll('.routines-advanced-disclosure button, .routines-advanced-disclosure summary')][0]", "advanced")
     leg.eval("document.querySelector('[data-rig=\"advanced\"]').scrollIntoView({ block: 'center' })")
     _tap(leg, "advanced", 0.4)

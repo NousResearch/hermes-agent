@@ -12,6 +12,9 @@ dependencies = [
   # one of those releases must emit the same bytes (docs/catalogue/WRITERS.md). Wheels exist for
   # every build target; the sdist falls back to pure Python (Termux).
   "PyYAML==6.0.3",
+  # Both vendored croniters use dateutil; 6.0.0 also imports pytz (not its zone data).
+  "python-dateutil==2.9.0.post0",
+  "pytz==2026.3.post1",
 ]
 
 [project.scripts]
@@ -40,6 +43,7 @@ filterwarnings = ["error::DeprecationWarning", "error::PendingDeprecationWarning
 target-version = "py314"
 line-length = 110
 src = ["src", "tests"]
+extend-exclude = ["src/hermes_upgrade/_vendor"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "PTH", "RUF"]

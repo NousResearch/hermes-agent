@@ -188,8 +188,7 @@ describe('a build whose CapabilitiesView cannot route connections', () => {
   it('fails closed for a REMOTE bot \u2014 staged model + SOUL only', async () => {
     const { container } = await renderEditor(oldBuild(), remoteBot)
 
-    // The model catalog settles first so the picker is past its spinner.
-    expect(await screen.findByText('Provider')).toBeTruthy()
+    expect(await screen.findByText('Model')).toBeTruthy()
     expect(screen.getByText(/Remote capabilities require a newer desktop/)).toBeTruthy()
     expect(sdk.seen.CapabilitiesView).toHaveLength(0)
     expect(sdk.seen.ConnectorsTab).toHaveLength(0)

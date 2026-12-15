@@ -9,8 +9,9 @@ Slots are keyed per profile home AND per account: one process may serve many pro
 provider may have a pool of credentials whose usage must not contaminate each other. A fetcher
 that can identify its account (a decoded Codex JWT principal) dedupes several credentials of one
 account onto a single slot; fetchers that cannot get one slot per credential, never a
-provider-wide singleton. The legacy provider slot (``identity_id=None``) remains the single-account
-gauge: a per-turn or ``/usage`` fetch still lands there, so non-pooled chips are unchanged.
+provider-wide singleton. Single and pooled reads of a known login use the SAME account slot:
+changing the pool size must not resurrect a previous reading. The provider slot remains for
+providers without a discoverable credential (e.g. a self-managed plugin).
 """
 
 from __future__ import annotations
@@ -47,12 +48,11 @@ _last_try: dict[tuple[str, str, str, str], float] = {}
 # inside it restarts the provider-side penalty clock (#160978).
 _rate_limited_until: dict[tuple[str, str, str, str], float] = {}
 _inflight: set[tuple[str, str, str, str]] = set()
-# legacy slot key → monotonic start of the latest background refresh that failed (raised, or got
+# slot key → monotonic start of the latest background refresh that failed (raised, or got
 # no windows); cleared once a fetch that started later lands windows in that slot
 _failed: dict[tuple[str, str, str, str], float] = {}
-# legacy slot key → the login it was fetched under (``_login_id``): a reading never outlives a
-# switch to another account
-_logins: dict[tuple[str, str, str, str], Optional[str]] = {}
+# The resolver positively found conflicting or unreadable sources, not an anonymous provider.
+_AMBIGUOUS = "ambiguous"
 # Real IDs are prefixed. None is meaningful: the fetch started without a unique login.
 _UNCAPTURED = ""
 
@@ -107,21 +107,70 @@ def _token_identity(provider: str, token: str) -> str:
     return f"fp:{hashlib.sha256(token.encode('utf-8')).hexdigest()[:16]}"
 
 
+def _anthropic_login(entry: Any) -> Optional[str]:
+    """Mirror resolve_anthropic_token precedence without loading a pool or refreshing a grant."""
+    from agent.anthropic_credentials import (
+        _first_env, _is_oauth_token, is_claude_code_token_valid, read_claude_code_credentials,
+        read_hermes_oauth_credentials,
+    )
+
+    setup = _first_env("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+    if not setup:
+        token = _first_env("ANTHROPIC_API_KEY")
+        if token:
+            return _token_identity("anthropic", token)
+        # A Hermes-owned login is backed by the file, not its potentially stale pool mirror.
+        owned = (read_hermes_oauth_credentials() or {}).get("accessToken")
+        if entry and entry.source not in {"claude_code", "hermes_pkce"}:
+            saved = entry.runtime_api_key.strip()
+            if owned and saved != owned:
+                return _AMBIGUOUS
+            return _token_identity("anthropic", saved) if saved else _AMBIGUOUS
+        if owned:
+            return _token_identity("anthropic", owned)
+    # A refreshable Claude Code login takes precedence over a static setup token.
+    # Never attempt the refresh here: we cannot predict its resulting credential.
+    creds = read_claude_code_credentials() if not setup or _is_oauth_token(setup) else None
+    if creds and (not setup or creds.get("refreshToken")):
+        if not is_claude_code_token_valid(creds) or not creds.get("accessToken"):
+            return _AMBIGUOUS
+        return _token_identity("anthropic", creds["accessToken"])
+    return _token_identity("anthropic", setup) if setup else None
+
+
 def _login_id(provider: str) -> Optional[str]:
-    """The non-secret identity of the provider's current single login (``_identity_id_for`` of
-    its one pool entry), or None when it has none. Read from the auth store each time, so a login
-    written by another process (``hermes auth``) is seen too."""
-    from agent.credential_pool import PooledCredential
-    from hermes_cli.auth import read_credential_pool
+    """Non-secret single-login identity, re-read after env reloads and external sign-ins.
+
+    Inspect persisted entries and profile-scoped secrets only. A runtime resolver could seed,
+    rotate or heal a pool as a side effect of opening the picker.
+    """
+    from agent.credential_pool import PooledCredential, get_env_prefer_dotenv
+    from hermes_cli.auth import get_provider_auth_state, read_credential_pool
+    from providers import get_provider_profile
 
     try:
-        # This runs on catalog reads too: do not seed, heal or rewrite the pool.
-        entries = read_credential_pool(provider)
-        if len(entries) != 1:
-            return None
-        return _identity_id_for(provider, PooledCredential.from_dict(provider, entries[0]))
-    except Exception:  # health: allow BLE001 -- an unreadable pool binds the reading to no login
-        return None
+        entries = read_credential_pool().get(provider, [])
+        if len(entries) > 1:
+            return _AMBIGUOUS
+        entry = PooledCredential.from_dict(provider, entries[0]) if entries else None
+        if provider == "anthropic":
+            return _anthropic_login(entry)
+        if entry:
+            # Env-backed rows deliberately store a reference, not the token. Resolve it the
+            # same way as the pool seeder, without mutating the entry or using its old hash.
+            if entry.source.startswith("env:"):
+                token = get_env_prefer_dotenv(entry.source.removeprefix("env:"))
+                return _token_identity(provider, token) if token else _AMBIGUOUS
+            return _identity_id_for(provider, entry) if entry.runtime_api_key.strip() else _AMBIGUOUS
+        if provider == "openai-codex":
+            state = get_provider_auth_state(provider) or {}
+            token = (state.get("tokens") or {}).get("access_token")
+        else:
+            names = getattr(get_provider_profile(provider), "env_vars", ()) or ()
+            token = next((value for name in names if (value := get_env_prefer_dotenv(name))), None)
+        return _token_identity(provider, token) if token else None
+    except Exception:  # health: allow BLE001 -- a broken credential source cannot authorize a cached reading
+        return _AMBIGUOUS
 
 
 def remember_account_usage(
@@ -129,70 +178,42 @@ def remember_account_usage(
     *, identity_id: Optional[str] = None, base_url: Optional[str] = None,
     started_monotonic: Optional[float] = None, login_id: Optional[str] = _UNCAPTURED,
 ) -> None:
-    """Land one fetch result.
+    """Land the result under the fetched credential, never another login selected mid-fetch.
 
-    ``identity_id`` given (per-credential fetch): the snapshot is stored under that account's
-    slot only — one pool entry's usage must never pose as the provider-wide gauge. The snapshot's
-    own trusted ``identity`` (decoded from the very token it was fetched with) wins over the
-    caller's id, so a replaced credential cannot repopulate its old account's slot.
-
-    ``identity_id`` absent (per-turn / ``/usage`` fetch): stored in the provider's legacy slot —
-    the single-account gauge — and additionally in the account's identity slot when the fetcher
-    identified it, so a pooled picker sees per-turn data without waiting on its own refresh.
-
-    A snapshot without windows is never stored: a failed or empty fetch must not erase a fresher
-    snapshot. A fetch that STARTED before the freshest stored one cannot replace it either
-    (``started_monotonic``), however late its response arrives. ``login_id`` is the login the
-    fetch ran under (read now when the caller did not capture it); the legacy slot keeps it so a
-    reading is only ever read back for that login.
+    A trusted identity from the response wins. Otherwise the caller supplies the account or
+    the login captured at fetch start. An ambiguous fetch must not populate a shared gauge.
     """
     if not provider or snapshot is None or not snapshot.available or not snapshot.windows:
         return
     started = time.monotonic() if started_monotonic is None else started_monotonic
     if identity_id is None and login_id == _UNCAPTURED:
         login_id = _login_id(provider)
+    account = snapshot.identity or identity_id or login_id
+    if account == _AMBIGUOUS:
+        return
+    key = _key(provider, account, None if account else base_url)
     with _lock:
-        targets = []
-        snapshot_identity = getattr(snapshot, "identity", None)
-        if identity_id is None:
-            targets.append(_key(provider, None, base_url))
-            if snapshot_identity:
-                targets.append(_key(provider, snapshot_identity, None))
-        else:
-            targets.append(_key(provider, snapshot_identity or identity_id, None))
-        for key in targets:
-            if key in _started and _started[key] > started:
-                continue  # a fresher fetch already landed; this late result must not replace it
-            _snapshots[key] = snapshot
-            _started[key] = started
-            if key[2] == "":
-                _logins[key] = login_id
-            if _failed.get(key, float("inf")) <= started:
-                del _failed[key]
+        if _started.get(key, float("-inf")) > started:
+            return  # a later fetch already landed
+        _snapshots[key] = snapshot
+        _started[key] = started
+        if _failed.get(key, float("inf")) <= started:
+            del _failed[key]
 
 
 def cached_account_usage(
     provider: str, *, identity_id: Optional[str] = None, base_url: Optional[str] = None,
 ) -> Optional[AccountUsageSnapshot]:
-    """The slot's snapshot. The single-account (legacy) slot answers only while the login it was
-    fetched under is still the provider's login: another account signing in drops the old reading
-    at once instead of letting it pose as the new account's until a fetch lands."""
-    key = _key(provider, identity_id, base_url)
+    """Use the same account slot whether the login is alone or one member of a pool."""
+    account = identity_id or _login_id(provider)
+    if account == _AMBIGUOUS:
+        return None
+    key = _key(provider, account, None if account else base_url)
     with _lock:
         if identity_id is not None and key in _failed:
             # Pool rows have no dated-reading slot. Never advertise a throttled reading as live.
             return None
-        if key not in _snapshots or identity_id is not None:
-            return _snapshots.get(key)
-        fetched_under = _logins.get(key)
-    current = _login_id(provider)
-    with _lock:
-        if _logins.get(key) == current:
-            return _snapshots.get(key)
-        if _logins.get(key) == fetched_under:
-            for table in (_snapshots, _started, _failed, _logins):
-                table.pop(key, None)
-    return None
+        return _snapshots.get(key)
 
 
 @dataclass(frozen=True)
@@ -211,14 +232,13 @@ def last_known_account_usage(provider: str, snapshot: Optional[AccountUsageSnaps
     that started after it failed, and it is no older than ``LAST_KNOWN_MAX_AGE_S``; else None."""
     if snapshot is None:
         return None
-    key = _key(provider)
+    key = _key(provider, _login_id(provider))
     with _lock:
         failed = _failed.get(key)
         if failed is None or failed <= _started.get(key, float("-inf")):
             return None
-        claim = _key(provider, _logins.get(key))
-        limited_until = _rate_limited_until.get(claim, float("-inf"))
-        retry_mono = max(_last_try.get(claim, float("-inf")) + REFRESH_AFTER_S, limited_until)
+        limited_until = _rate_limited_until.get(key, float("-inf"))
+        retry_mono = max(_last_try.get(key, float("-inf")) + REFRESH_AFTER_S, limited_until)
     try:
         age = time.time() - snapshot.fetched_at.timestamp()
     except (AttributeError, TypeError, ValueError, OSError, OverflowError):
@@ -233,7 +253,7 @@ def account_usage_refresh_failed(provider: str) -> bool:
     """Whether *provider*'s latest background refresh failed after the cached snapshot's fetch
     started, within the staleness bound: a persistent display then says unavailable instead of
     showing older numbers. The cached snapshot itself is left untouched."""
-    key = _key(provider)
+    key = _key(provider, _login_id(provider))
     with _lock:
         failed = _failed.get(key)
         return (failed is not None and time.monotonic() - failed <= SNAPSHOT_STALE_AFTER_S
@@ -286,11 +306,8 @@ def note_rate_limited(provider: str, retry_after_s: float, *, identity_id: Optio
     with _lock:
         for key in {legacy, account}:
             _rate_limited_until[key] = max(_rate_limited_until.get(key, 0.0), deadline)
-        # Direct /usage and per-turn reads can fail outside _refresh_legacy. A sibling's
-        # failure must never make the current login's good reading look stale.
-        if _logins.get(legacy) == identity_id:
-            _failed[legacy] = max(_failed.get(legacy, 0.0), started)
-        if identity_id is not None and started > _started.get(account, 0.0):
+        # Direct /usage and per-turn reads can fail outside _refresh_legacy.
+        if started > _started.get(account, 0.0):
             _failed[account] = max(_failed.get(account, 0.0), started)
 
 
@@ -300,7 +317,7 @@ def _release_refresh(key: tuple[str, str, str, str]) -> None:
 
 
 def refresh_account_usage_async(providers: Iterable[str]) -> list[threading.Thread]:
-    """Background-refresh the provider-wide (legacy) slot for each provider not tried within
+    """Background-refresh the current login for each provider not tried within
     ``REFRESH_AFTER_S``. Returns the started threads (daemon; callers never join them)."""
     started: list[threading.Thread] = []
     now = time.monotonic()
@@ -319,18 +336,24 @@ def refresh_account_usage_async(providers: Iterable[str]) -> list[threading.Thre
 
 
 def _refresh_legacy(provider: str, key: tuple[str, str, str, str]) -> None:
+    try:
+        _refresh_claimed(provider, key)
+    finally:
+        _release_refresh(key)
+
+
+def _refresh_claimed(provider: str, key: tuple[str, str, str, str], **kwargs: Any) -> None:
+    """Record a failure against the claimed login even if it has never returned a snapshot."""
     from agent.account_usage import fetch_account_usage
 
     started, ok = time.monotonic(), False
     try:
-        snapshot = fetch_account_usage(provider)  # remembers its own result
+        snapshot = fetch_account_usage(provider, **kwargs)  # remembers its own result
         ok = snapshot is not None and snapshot.available and bool(snapshot.windows)
     finally:
-        legacy = _key(provider)
         with _lock:
-            if not ok and (_logins.get(legacy) or "") == key[2]:
-                _failed[legacy] = max(_failed.get(legacy, 0.0), started)
-            _inflight.discard(key)
+            if not ok and started > _started.get(key, 0.0):
+                _failed[key] = max(_failed.get(key, 0.0), started)
 
 
 def refresh_account_usage_entries_async(requests: Iterable[dict]) -> list[threading.Thread]:
@@ -360,12 +383,11 @@ def refresh_account_usage_entries_async(requests: Iterable[dict]) -> list[thread
 
 
 def _refresh_entries(requests: list[dict]) -> None:
-    from agent.account_usage import fetch_account_usage
-
     try:
         for request in requests:
-            fetch_account_usage(
-                request["provider"], base_url=request.get("base_url"), api_key=request.get("api_key"),
+            _refresh_claimed(
+                request["provider"], _key(request["provider"], request["identity_id"]),
+                base_url=request.get("base_url"), api_key=request.get("api_key"),
                 read_only=True, identity_id=request["identity_id"],
             )
     finally:

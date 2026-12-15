@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import threading
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -25,15 +26,20 @@ from hermes_cli.inventory import _apply_usage
 @pytest.fixture(autouse=True)
 def _fresh_cache():
     tables = [getattr(cache, name) for name in ("_snapshots", "_started", "_last_try", "_failed",
-                                                "_rate_limited_until", "_logins") if hasattr(cache, name)]
+                                                "_rate_limited_until") if hasattr(cache, name)]
     for table in tables:
         table.clear()
     yield
-    for worker in __import__("threading").enumerate():
-        if "hermes-account-usage-refresh" in worker.name:
-            worker.join(10)
+    _join_workers()
     for table in tables:
         table.clear()
+
+
+def _join_workers() -> None:
+    for worker in threading.enumerate():
+        if worker.name == "hermes-account-usage-refresh":
+            worker.join(10)
+            assert not worker.is_alive()
 
 
 def _login(home, token: str) -> None:
@@ -103,7 +109,7 @@ def test_throttled_refresh_shows_last_reading_with_its_age_and_retry_until_the_a
     assert datetime.fromisoformat(last["retry_at"]) - datetime.now(UTC) > timedelta(minutes=9)
 
     # Past the bound, the old reading is dropped rather than shown at any age.
-    key = cache._key("openrouter")
+    key = cache._key("openrouter", cache._login_id("openrouter"))
     old = cache._snapshots[key]
     cache._snapshots[key] = dataclasses.replace(
         old, fetched_at=old.fetched_at - timedelta(hours=6, minutes=1))
@@ -161,9 +167,7 @@ def test_direct_throttle_dates_the_gauge_and_survives_adding_a_sibling(monkeypat
     calls = []
     monkeypatch.setitem(account_usage._USAGE_FETCHERS, "openrouter", lambda _, token: calls.append(token))
     _row_usage()
-    for worker in __import__("threading").enumerate():
-        if worker.name == "hermes-account-usage-refresh":
-            worker.join(10)
+    _join_workers()
     assert calls == ["tok-b"]
 
 def test_new_login_does_not_inherit_previous_accounts_throttle(monkeypatch, tmp_path):
@@ -176,3 +180,74 @@ def test_new_login_does_not_inherit_previous_accounts_throttle(monkeypatch, tmp_
     for worker in cache.refresh_account_usage_async(["openrouter"]):
         worker.join(10)
     assert _row_usage()["windows"][0]["used_percent"] == 23
+
+def test_env_only_anthropic_reload_cannot_reuse_the_previous_login(monkeypatch, tmp_path):
+    from hermes_cli.config import reload_env
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_TOKEN", "")  # restore the process's prior value after reload_env
+    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
+    calls = []
+
+    def usage(token):
+        calls.append(token[-1])
+        return {"five_hour": {"utilization": 0.92 if token.endswith("A") else 0.23}}
+
+    monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload", usage)
+    for account, expected in (("A", 92), ("B", 23)):
+        (tmp_path / ".env").write_text(f"ANTHROPIC_TOKEN=sk-ant-oat01-test-{account}\n")
+        reload_env()
+        assert cache.cached_account_usage("anthropic") is None
+        for worker in cache.refresh_account_usage_async(["anthropic"]):
+            worker.join(10)
+        snapshot = cache.cached_account_usage("anthropic")
+        assert snapshot is not None and snapshot.windows[0].used_percent == expected
+        assert "sk-ant-" not in repr(cache._snapshots)
+    assert calls == ["A", "B"]
+    assert not (tmp_path / "auth.json").exists()
+
+
+def test_pool_expansion_and_contraction_share_the_latest_account_reading(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _login(tmp_path, "tok-a")
+    _answers(monkeypatch, _good(92))
+    _refresh()
+    auth = json.loads((tmp_path / "auth.json").read_text())
+    entries = auth["credential_pool"]["openrouter"]
+    entries.append(dict(entries[0], id="c2", label="c2", access_token="tok-b", priority=1))
+    (tmp_path / "auth.json").write_text(json.dumps(auth))
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, "openrouter",
+                        lambda _, token: _good(100 if token == "tok-a" else 23))
+    expanded = _row_usage()["accounts"]
+    _join_workers()
+    cache._last_try.clear()  # next refresh interval
+    _row_usage()
+    _join_workers()
+    assert _row_usage()["accounts"][0]["state"] == "limited"
+    _login(tmp_path, "tok-a")
+    assert _row_usage()["windows"][0]["used_percent"] == 100
+    assert expanded[0]["windows"][0]["used_percent"] == 92
+
+    # A subsequent failure in the pool also follows the account back to the sole-login view.
+    (tmp_path / "auth.json").write_text(json.dumps(auth))
+    _answers(monkeypatch, RuntimeError("offline"))
+    cache._last_try.clear()
+    _row_usage()
+    _join_workers()
+    _login(tmp_path, "tok-a")
+    dated = _row_usage()
+    assert not dated["windows"] and dated["last_known"]["reason"] == "failed"
+    assert dated["last_known"]["windows"][0]["used_percent"] == 100
+
+def test_hermes_oauth_file_replacement_invalidates_usage_without_loading_a_pool(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for key in ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
+    path = tmp_path / ".anthropic_oauth.json"
+    path.write_text(json.dumps({"accessToken": "sk-ant-oat01-fake-A"}))
+    cache.remember_account_usage("anthropic", dataclasses.replace(_good(92), provider="anthropic"))
+    assert cache.cached_account_usage("anthropic") is not None
+    path.write_text(json.dumps({"accessToken": "sk-ant-oat01-fake-B"}))
+    assert cache.cached_account_usage("anthropic") is None
+    assert not (tmp_path / "auth.json").exists()

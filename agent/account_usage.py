@@ -731,7 +731,8 @@ def _fetch_anthropic_account_usage(
         refreshed = _refresh_anthropic_usage_token(token)
         if not refreshed:
             raise
-        payload = _get_anthropic_usage_payload(refreshed)
+        token = refreshed
+        payload = _get_anthropic_usage_payload(token)
     windows = _usage_windows(
         payload, (("five_hour", "Current session"), ("seven_day", "Current week"), ("seven_day_opus", "Opus week"),
                   ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at", fraction=True,
@@ -742,7 +743,9 @@ def _fetch_anthropic_account_usage(
     used_credits, monthly_limit = extra.get("used_credits"), extra.get("monthly_limit")
     if extra.get("is_enabled") and _is_num(used_credits) and _is_num(monthly_limit):
         details.append(f"Extra usage: {used_credits:.2f} / {monthly_limit:.2f} {extra.get('currency') or 'USD'}")
-    return _snapshot("anthropic", "oauth_usage_api", windows, details)
+    from agent.account_usage_cache import _token_identity
+
+    return _snapshot("anthropic", "oauth_usage_api", windows, details, identity=_token_identity("anthropic", token))
 
 
 def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[str]) -> Optional[AccountUsageSnapshot]:
@@ -783,7 +786,9 @@ def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[s
             if _is_num(value) and float(value) > 0:
                 usage_parts.append(f"${float(value):.2f} {label}")
         details.append(" • ".join(usage_parts))
-    return _snapshot("openrouter", "credits_api", windows, details)
+    from agent.account_usage_cache import _token_identity
+
+    return _snapshot("openrouter", "credits_api", windows, details, identity=_token_identity("openrouter", token))
 
 
 _USAGE_FETCHERS: dict[str, Callable[[Optional[str], Optional[str]], Optional[AccountUsageSnapshot]]] = {
@@ -901,10 +906,7 @@ def fetch_account_usage(
         if policy and policy["display_mode"] == "persistent" and policy["show_unavailable"]:
             return _snapshot(slug, slug, [], [], unavailable_reason=UNAVAILABLE_USAGE_TEXT)
         return None
-    # Every fetch (``/usage``, the per-turn ``session.usage``) keeps the picker's cache current.
-    # A per-credential fetch is remembered under its account slot only; the provider-wide fetch
-    # keeps both the legacy gauge slot and (when the fetcher identifies the account) that
-    # account's slot current.
+    # CLI, per-turn and pooled reads all update the same slot for the resolved login.
     remember_account_usage(provider, snapshot, identity_id=identity_id, base_url=base_url,
                            started_monotonic=started, login_id=login_id)
     return snapshot

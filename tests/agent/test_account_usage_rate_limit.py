@@ -46,7 +46,7 @@ class _429Client:
 @pytest.fixture(autouse=True)
 def _isolated_cache(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
-    tables = [cache._snapshots, cache._started, cache._last_try, cache._inflight, cache._failed, cache._logins]
+    tables = [cache._snapshots, cache._started, cache._last_try, cache._inflight, cache._failed]
     if hasattr(cache, "_rate_limited_until"):
         tables.append(cache._rate_limited_until)
     for table in tables:

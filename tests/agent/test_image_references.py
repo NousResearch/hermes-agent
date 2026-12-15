@@ -120,3 +120,41 @@ def test_saved_photo_upload_asks_naming_the_current_destination_and_survives_a_f
     kept = image_references.get_reference("product")
     assert kept == saved and kept.path.read_bytes() == (tmp_path / "p.png").read_bytes()
     assert sorted(p.name for p in image_references.library_dir().iterdir()) == [".lock", "index.json", saved.file]
+
+
+def test_damaged_index_refuses_changes_and_a_replaced_photo_is_asked_about_again(tmp_path, monkeypatch):
+    """A save/remove never rewrites an index it could not read (that would drop every other name),
+    and an upload grant covers the photo it was given for, not a later photo saved under its name."""
+    import tools.image_generation_tool as image_tool
+    from agent import image_references
+    from approval import gate
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    save_reference(_png(tmp_path / "a.png", (1, 1, 1)), "logo")
+    first = save_reference(_png(tmp_path / "p.png", (5, 5, 5)), "product")
+    index = image_references.library_dir() / "index.json"
+    for damaged in ("{not json", '{"logo": {"name": "logo"}}', "[]"):
+        index.write_text(damaged, encoding="utf-8")
+        for change in (lambda: save_reference(tmp_path / "a.png", "extra"), lambda: remove_reference("product")):
+            with pytest.raises(ImageReferenceError, match="index"):
+                change()
+            assert index.read_text(encoding="utf-8") == damaged
+    index.unlink()  # a missing index is an empty library, not damage
+    assert save_reference(tmp_path / "a.png", "logo").name == "logo"
+    save_reference(tmp_path / "p.png", "product")
+
+    monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setattr(image_tool, "_active_image_capabilities",
+                        lambda: {"provider": "Example Images", "model": "m2", "modalities": ["text", "image"]})
+    monkeypatch.setattr(image_tool, "_dispatch_to_plugin_provider", lambda *a, **k: "{}")
+    asked = []
+    monkeypatch.setattr("tools.terminal_tool._get_approval_callback",
+                        lambda: lambda command, description, **kw: asked.append(description) or "session")
+    image_tool._handle_image_generate({"prompt": "beach", "image_url": str(first.path)})
+    image_tool._handle_image_generate({"prompt": "beach", "image_url": str(first.path)})
+    assert len(asked) == 1  # the session grant covers the same photo
+    swapped = save_reference(_png(tmp_path / "s.png", (0, 0, 0)), "product", replace=True)
+    image_tool._handle_image_generate({"prompt": "beach", "image_url": str(swapped.path)})
+    assert len(asked) == 2  # different content under the same name is asked about again

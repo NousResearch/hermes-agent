@@ -15,6 +15,7 @@ so concurrent saves or a failed index write never lose or swap a saved photo.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from collections.abc import Iterator
@@ -69,6 +70,24 @@ def _entries(directory: Path) -> dict[str, SavedReference]:
     return {name: SavedReference(**{key: entry[key] for key in _RECORD_FIELDS}, directory=directory)
             for name, entry in index.items()
             if isinstance(entry, dict) and all(key in entry for key in _RECORD_FIELDS)}
+
+
+def _entries_for_change(directory: Path) -> dict[str, SavedReference]:
+    """The whole library for a save/remove, which rewrites the index: only a missing index is
+    empty. One that cannot be read or holds anything but complete records is refused, because
+    rewriting it from what could be read would drop every other saved name."""
+    path = directory / "index.json"
+    if not path.exists():
+        return {}
+    try:
+        index = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ImageReferenceError(f"cannot read the saved image index {path} ({exc}); fix or remove it first") from exc
+    refs = _entries(directory)
+    if not isinstance(index, dict) or len(refs) != len(index):
+        raise ImageReferenceError(
+            f"the saved image index {path} has entries this version cannot read; fix or remove it first")
+    return refs
 
 
 @contextmanager
@@ -154,7 +173,7 @@ def save_reference(source: str | Path, name: str, *, replace: bool = False,
     digest = hashlib.sha256(data).hexdigest()
     directory = library_dir(home)
     with _library_lock(directory):
-        refs = _entries(directory)
+        refs = _entries_for_change(directory)
         old = refs.get(name)
         if old is not None and not replace:
             raise ImageReferenceError(
@@ -183,7 +202,7 @@ def remove_reference(name: str, home: str | Path | None = None) -> SavedReferenc
     """Delete the saved copy and its name; later ``@ref:<name>`` mentions attach nothing."""
     directory = library_dir(home)
     with _library_lock(directory):
-        refs = _entries(directory)
+        refs = _entries_for_change(directory)
         ref = refs.pop(name, None)
         if ref is None:
             raise ImageReferenceError(f"no saved reference named '{name}' in this profile")
@@ -236,7 +255,8 @@ def upload_approval(sources: list[object]) -> str | None:
     """Ask the user before ``image_generate`` uploads a saved photo: ``None`` when allowed (or no
     source is a saved photo), else the refusal for the model. The destination is read at call time,
     so a provider switched since the photo was attached is the one named, and a grant covers one
-    photo for one destination."""
+    photo (by content digest, so a replacement saved under the same name is asked about again) for
+    one destination."""
     refs = dict.fromkeys(ref for ref in map(reference_for_path, sources) if ref is not None)
     if not refs:
         return None
@@ -246,7 +266,7 @@ def upload_approval(sources: list[object]) -> str | None:
         blocked = (f"BLOCKED: uploading the saved image '{ref.name}' to {destination} needs the user's "
                    "approval and did not get it. Do not retry with a copy of the file.")
         result = _run_approval_gate(
-            pattern_key=f"saved_image_upload:{ref.name}:{destination}",
+            pattern_key=f"saved_image_upload:{ref.name}:{ref.sha256}:{destination}",
             description=f"Upload your saved image '{ref.name}' ({ref.source_name}) to {destination} "
                         "to generate an image?",
             display_target=f"image_generate: upload saved image '{ref.name}' to {destination}",

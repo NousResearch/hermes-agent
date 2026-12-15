@@ -127,11 +127,14 @@ def _drive(leg, orders: Path, events: Path) -> None:
     mounted.append(_stop(leg, "end"))
     leg.record("row1200_reachable", bool(active(leg, f"{IN_VIEW}.includes('1200')")))
     leg.shot("events-end")
+    # A screenshot can take focus from the page: put it back on the table before paging.
+    active(leg, "(t?.querySelector('[data-table-scroller]')?.focus(), true)")
+    leg.record("scroller_focused", bool(active(leg, "document.activeElement === t?.querySelector('[data-table-scroller]')")))
     for _ in range(80):
         if active(leg, f"{IN_VIEW}.includes('501')"):
             break
         _key(leg, "PageUp", 33)
-        leg.hold(0.15)
+        leg.hold(0.3)
     leg.hold(1.0)
     mounted.append(_stop(leg, "row501"))
     leg.record("row501_reachable", bool(active(leg, f"{IN_VIEW}.includes('501')")))

@@ -1707,8 +1707,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "allow_private_urls": False,  # private IPs for web/vision/media + cloud/CDP browsers; not local/sidecar Chromium
         # fake_ip_ranges: CIDRs a local TUN proxy (Mihomo/Clash fake-ip, Surge) answers DNS with; dialed.
         "fake_ip_ranges": [],
-        "allowed_private_networks": [],  # CIDRs trusted without allow_private_urls (every answer must match)
-        "allowed_private_hosts": {},  # server IP -> names pinned to it; any other answer is blocked + warned
+        "allowed_private_networks": [],  # CIDRs that excuse private answers without allow_private_urls
+        "allowed_private_hosts": [],  # [{server: IP, names: [...]}]; a name's other answers are blocked + warned
         "redact_secrets": True,
         "redact_phone_numbers": True,  # false: E.164 numbers shown in replies/chat only, never other secrets
         # Ack for unattended model overrides on a vendor-trains-on-prompts tier (startup still warns).

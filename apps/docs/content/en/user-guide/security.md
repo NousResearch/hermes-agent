@@ -936,9 +936,11 @@ security:
     - fd7a:115c:a1e0::/48    # the same tailnet (IPv6)
 ```
 
-Every other private destination stays blocked. Entries are IP addresses or CIDR blocks, never hostnames: each address a name resolves to must fall inside a listed block, or the request is refused. That check runs before the request and again when the TCP connection opens, so DNS rebinding cannot move an allowed name onto an unlisted address. The other side of that: any hostname that resolves only to listed addresses is allowed, including a public name an attacker points at one, so list only addresses whose every service you are willing to expose to the agent. A redirect is checked hop by hop against the same list. The web tools, cloud and CDP browsers (navigation and the raw-CDP guards), vision and media URL fetches, gateway media downloads, cron `monitor_url`, A2A push callbacks, and Skills Hub index and skill downloads all read the list. Hybrid browser routing is unchanged: with a cloud provider, a listed LAN host still opens in the local sidecar. Fetches that require public addresses (connector file transfers) ignore it.
+Every other private destination stays blocked. Entries are IP addresses or CIDR blocks, never hostnames (to trust a name, [pin it](#pinning-names-to-their-servers)). The list excuses answers that would otherwise be blocked as private; public answers never needed listing. A name is refused if any of its private answers falls outside the list. The other side of that: any hostname whose private answers are all listed is allowed, including a public name an attacker points at one, so list only addresses whose every service you are willing to expose to the agent.
 
-Some destinations can never be listed. Loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`) and unspecified addresses are refused, and an entry that overlaps any of them, including `0.0.0.0/0` and `::/0`, is ignored with a warning. Cloud-metadata endpoints stay blocked even when a listed block covers them (for example `100.100.100.200` under `100.64.0.0/10`). An IPv6 form that wraps an IPv4 address (`::ffff:a.b.c.d`, NAT64 `64:ff9b::a.b.c.d`) is matched by the IPv4 address it carries.
+Where the check runs: every surface in the table below that refuses private URLs checks the list before the request. Hermes' own HTTP fetches (web tools, vision and media URL fetches, gateway media downloads, cron `monitor_url`, A2A push callbacks, Skills Hub index and skill downloads) check it again when the TCP connection opens and dial the validated address, so DNS rebinding cannot move an allowed name onto an unlisted address, and check each redirect hop. A cloud or CDP browser, and a hosted extraction backend, resolve the name themselves after the pre-flight check, so for them the check is pre-flight only. The surfaces the table marks **Opens** (hybrid sidecar routing, local Chromium, `terminal`) do not consult the list at all. With an HTTP proxy configured, the proxy resolves names Hermes could not resolve locally and does its own lookup at connect; Hermes trusts that proxy. Fetches that require public addresses (connector file transfers) ignore the list.
+
+Some destinations can never be listed. Loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`) and unspecified addresses are refused, and so are IPv6 forms that carry an IPv4 address Hermes does not unwrap (local-use NAT64 `64:ff9b:1::/48`, 6to4 `2002::/16`, Teredo `2001::/32`, IPv4-compatible `::/96`), whose payload could be any of those. An entry that overlaps any of them, including `0.0.0.0/0` and `::/0`, is ignored with a warning. Cloud-metadata endpoints stay blocked even when a listed block covers them (for example `100.100.100.200` under `100.64.0.0/10`). An IPv6 form that wraps an IPv4 address (`::ffff:a.b.c.d`, NAT64 `64:ff9b::a.b.c.d`) is matched by the IPv4 address it carries.
 
 `allow_private_urls: true` makes the list redundant. The [managed scope](./managed-scope.md) can set the list, and a managed list replaces the profile's. A managed pin of `allow_private_urls: false` closes private space to the profile: its own `allowed_private_networks` is then ignored, and only a list the managed scope sets itself applies. `HERMES_ALLOW_PRIVATE_URLS=false` does not disable the list.
 
@@ -950,18 +952,19 @@ When the internal sites are names on known servers (a reverse proxy serving seve
 security:
   allow_private_urls: false
   allowed_private_hosts:
-    192.168.1.20:            # a reverse proxy: every site it serves
-      - skills.home.example
-      - wiki.home.example
-    192.168.1.50:            # a laptop
-      - laptop.home.example
-    10.0.0.12:
-      - "*.lab.example"      # any name under lab.example, never lab.example itself
+    - server: 192.168.1.20   # a reverse proxy: every site it serves
+      names: [skills.home.example, wiki.home.example]
+    - server: 192.168.1.50   # a laptop
+      names: [laptop.home.example]
+    - server: 10.0.0.12
+      names: ["*.lab.example"]   # any name under lab.example, never lab.example itself
 ```
 
-A pinned name may resolve only to the server or servers that list it, on any port. Any other answer, private or public, is refused before the request and again at connect, and logged as `Possible DNS spoofing` (see `hermes logs`). This holds even with `allow_private_urls: true`; unpinned names keep the ordinary verdict. A name listed under two servers may resolve to either or both.
+A pinned name may resolve only to the server or servers that list it, on any port. Any other answer, private or public, is refused and logged as `Possible DNS spoofing` (see `hermes logs`). This holds even with `allow_private_urls: true`; unpinned names keep the ordinary verdict. A name listed under two servers may resolve to either or both.
 
-The pin opens the name, not the address: a bare `http://192.168.1.20/` URL or another name that resolves there stays blocked unless `allowed_private_networks` lists the address. A pin trusts your DNS resolver to answer for that name; a forged answer can only reach the pinned servers. Keys must be single IP addresses (ranges belong in `allowed_private_networks`); loopback, link-local, unspecified and cloud-metadata keys, IP addresses given as names, and malformed names are ignored with a warning. Give a pinned server a fixed address (a DHCP reservation), or its names stop resolving to it. The managed scope's map replaces the profile's rather than merging into it, and a managed `allow_private_urls: false` pin ignores the profile's own map.
+Pins bind only where the guard runs, as [described above](#allowing-specific-private-networks): before the request and at connect for Hermes' own fetches, pre-flight only for cloud/CDP browsers and hosted extraction backends. Hybrid sidecar routing, the local Chromium, `browser.allow_private_urls: true` (which also turns off the raw-CDP private-page guard) and `terminal` do not check pins, so a pinned name can still open elsewhere through them. A pinned name that local DNS cannot resolve is refused even when an HTTP proxy could resolve it, because the pin could not be checked; when local DNS does resolve it, a configured proxy still does its own lookup, which Hermes trusts.
+
+The pin opens the name, not the address: a bare `http://192.168.1.20/` URL or another name that resolves there stays blocked unless `allowed_private_networks` lists the address. A pin trusts your DNS resolver to answer for that name; a forged answer can only reach the pinned servers. Each `server` must be a single IP address (ranges belong in `allowed_private_networks`); loopback, link-local, unspecified and cloud-metadata servers, IPv6 forms that carry an IPv4 address Hermes does not unwrap (local-use NAT64 `64:ff9b:1::/48`, 6to4, Teredo, IPv4-compatible), IP addresses given as names, and malformed names are ignored with a warning. Names may use `${VAR}` references. If `config.yaml` exists but cannot be parsed, the guard refuses every request until it is fixed, rather than reading it as "no pins". Give a pinned server a fixed address (a DHCP reservation), or its names stop resolving to it. A list set by the managed scope replaces the profile's, and a managed `allow_private_urls: false` pin ignores the profile's own list.
 
 #### What `allow_private_urls` covers, and what it doesn't
 

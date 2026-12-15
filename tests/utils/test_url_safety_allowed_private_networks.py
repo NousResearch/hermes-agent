@@ -130,6 +130,8 @@ def test_metadata_hostname_stays_blocked_under_a_covering_entry(profile):
     ([f"{LISTED}/32"], "64:ff9b::c0a8:3214", True),  # NAT64 answer carrying LISTED
     (["64:ff9b::/96"], "64:ff9b::a00:5", False),  # a wrapper-prefix entry excuses nothing inside
     (["::ffff:0:0/96"], "::ffff:10.0.0.5", False),
+    (["64:ff9b:1::/96"], "64:ff9b:1::7f00:1", False),  # local-use NAT64 carrying 127.0.0.1: entry dropped
+    (["2002::/16"], "2002:a00:5::1", False),  # 6to4 carrying 10.0.0.5: entry dropped
 ])
 def test_ipv6_wrappers_match_by_the_ipv4_they_carry(profile, entries, ip, allowed):
     profile(_allowlist(*entries))

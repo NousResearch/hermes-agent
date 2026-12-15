@@ -72,7 +72,7 @@ def profile(tmp_path, managed_dir):
 def _pins(pins: dict, extra: str = "") -> str:
     body = "security:\n" + extra + "  allowed_private_hosts:\n"
     for server, names in pins.items():
-        body += f"    '{server}':\n" + "".join(f"      - '{n}'\n" for n in names)
+        body += f"    - server: '{server}'\n      names:\n" + "".join(f"        - '{n}'\n" for n in names)
     return body
 
 
@@ -133,11 +133,22 @@ def test_ipv4_mapped_answer_matches_its_server(profile):
     assert _verdicts(f"::ffff:{SERVER}") == (True, True)
 
 
-@pytest.mark.parametrize("server", ["127.0.0.1", "169.254.169.254", "169.254.10.10", "0.0.0.0", "::1",
-                                    "fe80::1", "192.168.50.0/24", "not-an-ip"])
-def test_unpinnable_server_keys_are_dropped(profile, server):
+@pytest.mark.parametrize("server", [
+    "127.0.0.1", "169.254.169.254", "169.254.10.10", "0.0.0.0", "::1", "fe80::1", "::ffff:127.0.0.1",
+    "64:ff9b:1::7f00:1",                       # local-use NAT64 carrying 127.0.0.1
+    "2002:7f00:1::1",                          # 6to4 carrying 127.0.0.1
+    "2001:0:4136:e378:8000:63bf:80ff:fffe",    # Teredo
+    "::7f00:1",                                # IPv4-compatible 127.0.0.1
+])
+def test_unpinnable_servers_are_dropped(profile, server):
     profile(_pins({server: [HOST]}))
-    assert _verdicts("127.0.0.1" if server == "not-an-ip" else server.split("/")[0]) == (False, False)
+    assert _verdicts(server) == (False, False)
+
+
+@pytest.mark.parametrize("server", ["192.168.50.0/24", "not-an-ip"])
+def test_server_must_be_one_address(profile, server):
+    profile(_pins({server: [HOST]}))
+    assert _verdicts(SERVER) == (False, False)
 
 
 @pytest.mark.parametrize("name", ["192.168.50.20", "*", "*.", "bad name", "a..b"])
@@ -150,6 +161,41 @@ def test_managed_false_pin_ignores_profile_pins(profile, managed_dir):
     (managed_dir / "config.yaml").write_text("security:\n  allow_private_urls: false\n", encoding="utf-8")
     profile(_pins({SERVER: [HOST]}))
     assert _verdicts(SERVER) == (False, False)
+
+
+def test_managed_pins_are_not_copied_into_the_profile_on_save(profile, managed_dir):
+    """save_config strips managed keys by dotted path: a managed pin must not survive a round trip
+    into the profile's own config.yaml, where it would outlive the administrator's removal of it."""
+    from hermes_cli.config import load_config, save_config
+    (managed_dir / "config.yaml").write_text(_pins({"10.0.0.12": ["managed.home.example"]}), encoding="utf-8")
+    home = profile("model:\n  default: test/model\n")
+    save_config(load_config())
+    assert "10.0.0.12" not in (home / "config.yaml").read_text(encoding="utf-8")
+    (managed_dir / "config.yaml").write_text("{}\n", encoding="utf-8")
+    _reset()
+    assert _verdicts("10.0.0.12", host="managed.home.example") == (False, False)
+
+
+def test_names_expand_env_refs(profile, monkeypatch):
+    monkeypatch.setenv("PIN_TEST_HOST", HOST)
+    profile(_pins({SERVER: ["${PIN_TEST_HOST}"]}))
+    assert _verdicts(SERVER) == (True, True)
+
+
+def test_unreadable_config_fails_closed(profile, monkeypatch):
+    """A config.yaml that cannot be parsed must not read as "no pins": with the environment opting
+    into private URLs, that would silently lift every pin."""
+    monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "true")
+    profile("security:\n  allowed_private_hosts: [unclosed\n")
+    assert _verdicts(OTHER) == (False, False)
+
+
+def test_pinned_name_is_refused_when_only_a_proxy_could_resolve_it(profile, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    profile(_pins({SERVER: [HOST]}))
+    with patch("socket.getaddrinfo", side_effect=socket.gaierror("no local DNS")):
+        assert is_safe_url(f"https://{HOST}/") is False
+        assert is_safe_url("https://unpinned.home.example/") is True  # unchanged: the proxy resolves it
 
 
 def test_managed_pins_replace_the_profiles(profile, managed_dir):

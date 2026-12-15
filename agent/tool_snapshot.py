@@ -346,6 +346,22 @@ def _refresh_name_dependent_defs(merged: list, dropped: set, fresh: dict) -> lis
     return [_current(t) for t in merged]
 
 
+def _goals_targeted(tool_def: dict) -> bool:
+    params = (tool_def.get("function") or {}).get("parameters") or {}
+    return "goals" in (((params.get("properties") or {}).get("target") or {}).get("enum") or ())
+
+
+def _drop_opted_out_goals_target(agent, merged: list, fresh: dict) -> list:
+    """With memory turned off (GOALS.md follows it), a pinned ``memory`` schema still offering ``goals``
+    takes this build's definition, or drops when this build has none: the pin would keep advertising a
+    store that now refuses every write. While memory stays on, pinned bytes are untouched."""
+    if getattr(agent, "_memory_enabled", False) and getattr(agent, "_memory_store", None) is not None:
+        return merged
+    current = fresh.get("memory")
+    return [t if _def_name(t) != "memory" or not _goals_targeted(t) else current
+            for t in merged if current is not None or _def_name(t) != "memory" or not _goals_targeted(t)]
+
+
 def pinned_tool_defs(saved) -> list:
     """``saved``'s tool definitions as a fresh agent restores them, for an estimate with no agent built:
     pinned definitions keep their bytes, a legacy name list takes each tool's current registry schema."""
@@ -389,6 +405,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     _reinject_authorized_dynamic_tools(agent, merged, merged_names)
     merged, merged_names = _drop_session_tools(agent, merged, merged_names)
     merged = _refresh_name_dependent_defs(merged, {_def_name(d) for d in pinned_defs} - merged_names, fresh)
+    merged = _drop_opted_out_goals_target(agent, merged, fresh)
+    merged_names = {_def_name(t) for t in merged}
     # A pin keeps its bytes, except the ``device`` parameter, which follows the device this agent was built for.
     merged = apply_device_parameter(agent, merged)
     changed = merged != fresh_defs

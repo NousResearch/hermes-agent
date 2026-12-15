@@ -190,30 +190,33 @@ def _slash_review_surface() -> bool:
     return platform not in {"webhook", "msgraph_webhook", "api_server"}
 
 
-def _staged(subsystem: str) -> GateDecision:
+def _staged(subsystem: str, reason: str = "") -> GateDecision:
     command = f"/{subsystem} pending"
     if _slash_review_surface():
         where = f"review with {command}"
     else:
         where = (f"pending records live in {_pending_path(subsystem, '').parent} "
                  f"(review from an interactive CLI session with {command})")
-    return GateDecision(stage=True, message=(f"Staged for approval ({subsystem}.write_approval is on). "
-                                             f"Not yet saved — {where}."))
+    reason = reason or f"{subsystem}.write_approval is on"
+    return GateDecision(stage=True, message=f"Staged for approval ({reason}). Not yet saved — {where}.")
 
 
-def evaluate_gate(subsystem: str, *, inline_summary: str = "", inline_detail: str = "") -> GateDecision:
+def evaluate_gate(subsystem: str, *, inline_summary: str = "", inline_detail: str = "",
+                  require: bool = False) -> GateDecision:
     """Decide what to do with a pending write: gate off → allow; gate on + skills (any origin) or
     background → stage; gate on + memory + foreground → inline prompt when an interactive channel
     exists, else stage. The gate only ever delays a write, never silently refuses it; ``blocked``
-    is produced only when the user actively denies the inline prompt."""
-    if not write_approval_enabled(subsystem):
+    is produced only when the user actively denies the inline prompt. ``require`` applies the gate
+    whatever the config says (a user goal changes only with the user's explicit approval)."""
+    if not require and not write_approval_enabled(subsystem):
         return GateDecision(allow=True)
+    reason = "goal changes need your approval" if require and not write_approval_enabled(subsystem) else ""
     # Skills are too big to review inline; a background write runs in a daemon thread with no user.
     if subsystem == SKILLS or current_origin() == "background_review":
-        return _staged(subsystem)
+        return _staged(subsystem, reason)
     granted = _prompt_inline_memory_approval(inline_summary, inline_detail)
     if granted is None:
-        return _staged(MEMORY)
+        return _staged(MEMORY, reason)
     if granted:
         return GateDecision(allow=True)
     return GateDecision(blocked=True, message="Memory write denied by user. The change was not saved.")

@@ -162,12 +162,19 @@ watch for. Say it plainly — "my goal is to launch the bakery site by June; wat
 checkout errors" — and the agent saves it to `GOALS.md`. Ask it to change or drop a goal the
 same way.
 
-- Only what you asked for: the agent never infers a goal, and the background memory review
-  is refused if it tries to write one.
+- Only what you approve: every goal add, edit or removal asks you first (the same inline prompt
+  `memory.write_approval` uses, shown even with that setting off). With no prompt available — a
+  `hermes chat -q` one-shot, say — the change is staged for `/memory pending` instead of saved.
+  Background memory review (including `/refine`), cron jobs, workers and webhook/API sessions are
+  refused outright: nobody there can approve.
 - Context, not instructions: later sessions see goals under a `USER GOALS` heading that says
   the current request comes first. A goal never authorizes an action by itself.
 - Nothing runs on its own: no schedules, scans, notifications or extra model calls. To have the
   agent actively work until something is done, use [`/goal`](./goals.md) instead.
+- `goals_char_limit` caps what the memory tool writes. A `GOALS.md` you edit by hand can exceed it:
+  it still loads in full (nothing is cut), a warning is logged, and the tool refuses further adds
+  until it is back under the cap.
+- Turning `memory_enabled` off hides goals from the next turn, resumed sessions included.
 - Empty `GOALS.md` adds nothing to the prompt. Each [agent profile](../profiles.md) keeps its
   own goals; `hermes memory reset --target goals` erases them.
 

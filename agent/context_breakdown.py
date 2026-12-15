@@ -88,20 +88,18 @@ def _split_tools(tools: Sequence[dict]) -> tuple[list[dict], list[dict], list[di
     return builtin, mcp, subagent
 
 
-def _memory_blocks(agent: Any) -> tuple[str, str]:
-    memory_block = user_block = ""
+def _memory_blocks(agent: Any) -> tuple[str, ...]:
+    """Each built-in block as rendered (memory, user, goals), kept SEPARATE: they are not adjacent
+    in the prompt, so they are stripped one by one and only joined for the memory total."""
     store = getattr(agent, "_memory_store", None)
+    if store is None:
+        return ()
+    enabled = {"memory": getattr(agent, "_memory_enabled", True), "user": getattr(agent, "_user_profile_enabled", True)}
+    enabled["goals"] = enabled["memory"]  # GOALS.md shares memory's switch
     try:
-        if store is not None and getattr(agent, "_memory_enabled", True):
-            # GOALS.md shares memory's switch and is counted with it.
-            memory_block = "\n\n".join(
-                b for b in (store.format_for_system_prompt(k) for k in ("memory", "goals")) if b)
-        if store is not None and getattr(agent, "_user_profile_enabled", True):
-            user_block = store.format_for_system_prompt("user") or ""
+        return tuple(b for k in ("memory", "user", "goals") if enabled[k] and (b := store.format_for_system_prompt(k)))
     except Exception:
-        pass
-    return memory_block, user_block
-
+        return ()
 
 def _strip_blocks(text: str, *blocks: str) -> str:
     for block in blocks:
@@ -184,12 +182,12 @@ def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]]
     parts = build_system_prompt_parts(agent)
     stable = parts.get("stable", "") or ""
     skills_index = _skills_block(stable)
-    memory_block, user_block = _memory_blocks(agent)
+    memory_blocks = _memory_blocks(agent)
     system_prompt_text = _join(
-        _strip_blocks(stable, skills_index), _strip_blocks(parts.get("volatile", "") or "", memory_block, user_block)
+        _strip_blocks(stable, skills_index), _strip_blocks(parts.get("volatile", "") or "", *memory_blocks)
     )
     breakdown = _categories(system_prompt_text, skills_index, list(getattr(agent, "tools", None) or []), messages,
-                            rules=parts.get("context", "") or "", memory=_join(memory_block, user_block))
+                            rules=parts.get("context", "") or "", memory=_join(*memory_blocks))
     estimated_total = breakdown["estimated_total"]
 
     comp = getattr(agent, "context_compressor", None)

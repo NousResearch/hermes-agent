@@ -14,7 +14,9 @@ from typing import Dict, Any, List, Optional, Tuple
 
 from utils import is_truthy_value
 from tools.registry import no_cache_check_fn
-from tools.skill_provenance import is_unattended_review
+from tools.skill_provenance import is_background_review
+from approval.context import _is_cron_approval_context, _is_unattended_platform_approval_context
+from approval.write_approval import _slash_review_surface
 
 # fcntl is Unix-only; Windows uses msvcrt. MemoryStore reads both lazily from
 # this module (tests patch ``memory_tool.fcntl``).
@@ -48,22 +50,38 @@ from tools.memory_tool_store import (
 _TARGET_LABELS = {"memory": "memory", "user": "user profile", "goals": "user goals"}
 
 
+_CHAR_LIMIT_DEFAULTS = {"memory_char_limit": 2200, "user_char_limit": 1375, "goals_char_limit": 800}
+
+
+def builtin_memory_char_limits(mem_cfg: Optional[dict[str, Any]]) -> dict[str, int]:
+    """MemoryStore limit kwargs, each parsed on its own: a null, non-numeric or negative value
+    falls back to that limit's default without touching the others or the enabled flags."""
+    limits = {}
+    for key, default in _CHAR_LIMIT_DEFAULTS.items():
+        try:
+            value = int((mem_cfg or {}).get(key, default))
+        except (TypeError, ValueError):
+            value = default
+        limits[key] = value if value >= 0 else default
+    return limits
+
+
 def load_on_disk_store() -> MemoryStore:
     """Fresh on-disk MemoryStore with configured limits/flags for contexts with no live
     agent (gateway, Desktop, ``/memory``) so approvals enforce the SAME caps as
-    ``agent_init``. Falls back to defaults if config can't load; never raises."""
+    ``agent_init``. A bad limit falls back per key; the store flags never default to on."""
+    config: dict[str, Any] = {}
     try:
         from hermes_cli.config import load_config
         config = load_config() or {}
-        mem_cfg = get_builtin_memory_config(config)
-        memory_enabled, user_profile_enabled = get_builtin_memory_store_flags(config)
-        store = MemoryStore(int(mem_cfg.get("memory_char_limit", 2200)), int(mem_cfg.get("user_char_limit", 1375)),
-                            memory_enabled=memory_enabled, user_profile_enabled=user_profile_enabled,
-                            goals_char_limit=int(mem_cfg.get("goals_char_limit", 800)))
     except Exception:
-        store = MemoryStore()  # config optional — fall back to defaults rather than break /memory
+        logger.debug("Could not load config for the on-disk memory store", exc_info=True)
+    memory_enabled, user_profile_enabled = get_builtin_memory_store_flags(config)
+    store = MemoryStore(**builtin_memory_char_limits(get_builtin_memory_config(config)),
+                        memory_enabled=memory_enabled, user_profile_enabled=user_profile_enabled)
     store.load_from_disk()
     return store
+
 
 
 def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optional[str]:
@@ -93,7 +111,9 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
         from approval import write_approval as wa
     except Exception:
         return None
-    decision = wa.evaluate_gate(wa.MEMORY, inline_summary=summary, inline_detail=detail)
+    # Goal changes always ask the user (inline prompt, else staged for /memory pending), gate on or off.
+    decision = wa.evaluate_gate(wa.MEMORY, inline_summary=summary, inline_detail=detail,
+                                require=payload.get("target") == "goals")
     if decision.allow:
         return None
     if decision.blocked:
@@ -326,6 +346,14 @@ def check_memory_requirements() -> bool:
     return flags[0] or flags[1]
 
 
+def _no_user_to_authorize_goals(store: MemoryStore) -> bool:
+    """True where no human can approve a goal change: any background review fork (an attended
+    ``/refine`` included: it was not asked to set goals), cron, kanban workers and programmatic
+    platforms. Their goal writes are refused outright rather than staged for later."""
+    return (store.no_user or is_background_review() or _is_cron_approval_context()
+            or _is_unattended_platform_approval_context() or not _slash_review_surface())
+
+
 def _memory_target_error(
     store: MemoryStore, target: str | None, operations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
@@ -341,11 +369,12 @@ def _memory_target_error(
         FAILURE_CLASS.set("invalid_args")
         return {"success": False,
                 "error": _bound_error_text(f"Invalid memory target '{target}'. Use 'memory', 'user' or 'goals'.")}
-    if target == "goals" and is_unattended_review():
-        # Goals are only what the user asked for; an unattended review fork never infers one.
+    if target == "goals" and _no_user_to_authorize_goals(store):
+        # Goals are only what the user asked for: with nobody to approve the change, refuse it.
         FAILURE_CLASS.set("gate_refused")
         return {"success": False, "target": target, "error": (
-            "Goals are written only when the user explicitly asks; background review may not change them.")}
+            "Goals change only with the user's approval, and no user can approve here (background "
+            "review, cron, a worker or a programmatic platform). Nothing was written or staged.")}
     if isinstance(operations, list):
         for index, op in enumerate(operations, 1):
             # A nested target equal to the call's (or null) is redundant, not wrong; only a
@@ -385,7 +414,7 @@ def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[st
 
 _GOALS_SCHEMA_TEXT = (
     "GOALS: 'goals' = outcomes the user EXPLICITLY asked you to keep in mind, plus what to watch "
-    "for; never infer one. Context, never permission to act.\n\n")
+    "for; never infer one. The user approves each change. Context, never permission to act.\n\n")
 
 MEMORY_SCHEMA: dict[str, Any] = {
     "name": "memory",
@@ -456,9 +485,9 @@ MEMORY_SCHEMA: dict[str, Any] = {
 
 # Schema text when only one built-in store is enabled: (target description, TARGETS replacement).
 _SINGLE_TARGET_TEXT = {
-    ("memory",): ("The enabled built-in store: 'memory' for personal notes.",
-                  "TARGET: only 'memory' is enabled for personal notes (environment, conventions, "
-                  "tool quirks, lessons)."),
+    ("memory", "goals"): ("The enabled built-in stores: 'memory' for personal notes, 'goals' for user goals.",
+                          "TARGETS: 'memory' = your notes (environment, conventions, tool quirks, "
+                          "lessons). The user profile store is disabled."),
     ("user",): ("The enabled built-in store: 'user' for user profile.",
                 "TARGET: only 'user' is enabled for user profile facts (name, role, preferences, style).")}
 
@@ -467,11 +496,11 @@ def _build_memory_schema_overrides() -> dict[str, Any]:
     """Narrow the advertised target surface using the availability snapshot."""
     flags = _memory_surface_flags.get() or get_builtin_memory_store_flags()
     _memory_surface_flags.set(None)
-    targets = [t for t, on in zip(("memory", "user"), flags) if on]
+    # ONE enabled-target list drives the enum and the text. GOALS.md shares MEMORY.md's switch.
+    targets = [t for t, on in zip(("memory", "user", "goals"), (*flags, flags[0])) if on]
     parameters = copy.deepcopy(MEMORY_SCHEMA["parameters"])
     target_schema, description = parameters["properties"]["target"], MEMORY_SCHEMA["description"]
-    # GOALS.md shares MEMORY.md's switch: memory off removes the goals target and its sentence.
-    target_schema["enum"] = targets + (["goals"] if flags[0] else [])
+    target_schema["enum"] = targets
     if not flags[0]:
         description = description.replace(_GOALS_SCHEMA_TEXT, "")
     if narrowed := _SINGLE_TARGET_TEXT.get(tuple(targets)):

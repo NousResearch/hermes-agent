@@ -199,6 +199,7 @@ class MemoryStore:
         self.memory_char_limit, self.user_char_limit = memory_char_limit, user_char_limit
         self.goals_char_limit = goals_char_limit
         self.memory_enabled, self.user_profile_enabled = memory_enabled, user_profile_enabled
+        self.no_user = False  # set for an agent with nobody to approve goal changes (cron)
         self._system_prompt_snapshot: dict[str, str] = dict.fromkeys(MEMORY_FILES, "")
         self._consolidation_failures = 0  # per turn; reset by reset_consolidation_failures()
 

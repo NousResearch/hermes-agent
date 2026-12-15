@@ -63,6 +63,7 @@ from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
 from agent.turn_tool_round import run_tool_round
 from hermes_logging import set_session_context
+from tools.memory_tool_store import MEMORY_BLOCK_HEADERS
 from tools.skill_provenance import set_current_write_origin
 from utils import base_url_host_matches
 from session_rules.turns import (
@@ -1002,6 +1003,10 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
         return False
     from agent.user_device_prompt import stored_prompt_matches_device
     if not stored_prompt_matches_device(agent, prompt):  # the user's computer was turned on/off or changed
+        return False
+    # Goals opted out since this prompt was stored: replaying it would keep showing the old goals.
+    goals_on = getattr(agent, "_memory_store", None) is not None and getattr(agent, "_memory_enabled", False)
+    if not goals_on and MEMORY_BLOCK_HEADERS["goals"] in prompt:
         return False
     # Platform is deliberately NOT an identity field: a surface switch does not invalidate the
     # stored bytes, it only makes their interface section out of date, and that is corrected by

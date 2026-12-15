@@ -290,3 +290,26 @@ def test_http_rejection_recorder_masks_bearer_token_in_body() -> None:
     assert sink["status"] == 401
     assert "secret-token-123" not in sink["body"]
     assert "[REDACTED]" in sink["body"]
+
+
+def test_http_rejection_recorder_masks_secret_straddling_body_cut() -> None:
+    import asyncio
+
+    from tools.mcp.errors import _make_http_rejection_recorder
+
+    # The token starts before the 300-char body cut and ends after it:
+    # truncating before redacting would leave its head unmasked because
+    # the JSON field pattern needs the closing quote.
+    token = "0123456789abcdef" * 20
+    content = ('{"error": "' + "x" * 200 + '", "access_token": "' + token + '"}').encode()
+    request = httpx.Request(
+        "POST",
+        "https://mcp.example.com/mcp",
+        json={"jsonrpc": "2.0", "id": 8, "method": "tools/call"},
+    )
+    response = httpx.Response(429, request=request, content=content)
+    sink: dict = {}
+    asyncio.run(_make_http_rejection_recorder(sink)(response))
+    assert sink["status"] == 429
+    assert len(sink["body"]) <= 300
+    assert token[40:80] not in sink["body"]

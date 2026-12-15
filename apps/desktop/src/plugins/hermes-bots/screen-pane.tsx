@@ -189,6 +189,24 @@ function ScreenHolderBadge({
   )
 }
 
+/** Blank stage while another viewer holds control: the bridge streamed nothing, so nothing is shown. */
+function WithheldStage({ conn, text }: { conn: ConnState; text: string }) {
+  if (conn !== 'withheld') {
+    return null
+  }
+
+  return (
+    <div
+      className="absolute inset-0 grid place-items-center p-6 text-center text-xs text-white/70"
+      data-slot="bot-screen-withheld"
+    >
+      <span className="flex max-w-sm items-center gap-2">
+        <Codicon name="eye-closed" /> {text}
+      </span>
+    </div>
+  )
+}
+
 export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const t = useBots()
   const screen = useValue($screenState)
@@ -701,16 +719,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         ) : null}
         {/* These banners sit on the always-black remote screen, not on a themed surface, so they keep
             fixed dark tints rather than the light/dark ds- status roles. */}
-        {conn === 'withheld' ? (
-          <div
-            className="absolute inset-0 grid place-items-center p-6 text-center text-xs text-white/70"
-            data-slot="bot-screen-withheld"
-          >
-            <span className="flex max-w-sm items-center gap-2">
-              <Codicon name="eye-closed" /> {t.screen.withheld}
-            </span>
-          </div>
-        ) : null}
+        <WithheldStage conn={conn} text={t.screen.withheld} />
         {evicted ? (
           <div
             className="pointer-events-none absolute inset-x-0 top-0 bg-amber-950/80 px-3 py-1.5 text-center text-xs text-amber-100"

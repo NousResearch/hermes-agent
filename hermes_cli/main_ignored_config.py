@@ -32,6 +32,9 @@ def run_command(args: Any) -> Any:
     try:
         if user_config_ignored() and not _runs_ignoring_config(args):
             raise ConfigIgnoredError()
+        if owner := getattr(args, "_plugin_activity_owner", None):
+            from hermes_cli.plugin_activity import record_command
+            record_command(*owner)
         return args.func(args)
     except ConfigIgnoredError as exc:
         print(f"Error: {exc}", file=sys.stderr)

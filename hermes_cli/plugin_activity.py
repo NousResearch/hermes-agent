@@ -56,7 +56,10 @@ def _stamp(value: Any) -> Optional[float]:
     """A finite numeric timestamp, else None (bools and strings are malformed, not times)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) else None
+    try:
+        return float(value) if math.isfinite(value) else None
+    except OverflowError:
+        return None
 
 
 def _empty_row() -> dict[str, Any]:
@@ -133,7 +136,7 @@ def record_hook(plugin_key: Optional[str], hook_name: str, *, now: Optional[floa
 
 
 def record_command(plugin_key: Optional[str], command: str, *, now: Optional[float] = None) -> None:
-    """A slash command owned by *plugin_key* was invoked (never a mere lookup)."""
+    """A CLI or slash command owned by *plugin_key* was invoked (never a mere lookup)."""
     _safe_record(plugin_key, "command", command, now)
 
 

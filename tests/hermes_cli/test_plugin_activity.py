@@ -146,6 +146,28 @@ def test_command_lookup_is_not_use_but_invocation_is_under_the_owner_key(tmp_pat
     assert _components(owner) == {"command:ping-me"}
 
 
+def test_cli_activity_is_recorded_only_at_dispatch(tmp_path, monkeypatch):
+    import argparse
+
+    from hermes_cli.main import _attach_plugin_cli_command
+    from hermes_cli.main_ignored_config import run_command
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _write_plugin(tmp_path, "cliowner", """
+        def register(ctx):
+            ctx.register_cli_command("example", "demo", lambda parser: None, lambda args: 42)
+    """)
+    (tmp_path / "config.yaml").write_text("plugins: {enabled: [cliowner]}", encoding="utf-8")
+    manager = PluginManager()
+    manager.discover_and_load()
+    parser = argparse.ArgumentParser()
+    _attach_plugin_cli_command(parser.add_subparsers(dest="command"), manager._cli_commands["example"])
+    args = parser.parse_args(["example"])
+    assert not _components("cliowner")
+    assert run_command(args) == 42
+    assert _components("cliowner") == {"command:example"}
+
+
 def test_only_plugin_owned_tools_are_recorded(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
@@ -180,7 +202,8 @@ def test_storage_tolerates_bom_and_malformed_parts(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     path = tmp_path / plugin_activity.FILE_NAME
     good = {"observed_since": 1.0, "components": {"hook:x": 5.0, "tool:bad": "yesterday", "tool:flag": True}}
-    payload = {"plugins": {"ok": good, "junk": [1, 2], "": good, "nan": {"observed_since": "x", "components": 3}}}
+    good["components"]["hook:overflow"] = 10**400
+    payload = {"plugins": {"ok": good, "junk": [1, 2], "": good, "nan": {"observed_since": 10**400, "components": 3}}}
     path.write_bytes(b"\xef\xbb\xbf" + json.dumps(payload).encode("utf-8"))
 
     data = plugin_activity.load()

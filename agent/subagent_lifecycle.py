@@ -397,8 +397,9 @@ class SubagentLifecycleService:
         not-ready result with ``error_classification='RESUME_REFUSED'`` and the reason, so the caller can
         reassign the work. The launch's own terminal result is left unchanged."""
         record = self._record(handle)
-        if record is None:
-            return SubagentResult(handle, SubagentState.UNKNOWN, False, error_classification="UNKNOWN_HANDLE")
+        if record is None:  # same unknown-handle echo as result() (a mapping handle is returned as given)
+            return SubagentResult(handle, SubagentState.UNKNOWN, False,  # ty: ignore[invalid-argument-type]
+                                  error_classification="UNKNOWN_HANDLE")
         with _REGISTRY.lock:
             if record.result is None:
                 return SubagentResult(record.handle, record.state, False, error_classification="NOT_READY")

@@ -140,7 +140,7 @@ function DraftList({ entry, watchKey }: { entry: PrWatchEntry; watchKey: string 
           key={draft.reviewId}
         >
           <Codicon name="comment-discussion" size={ICON} />
-          <span className="min-w-0 flex-1 truncate">
+          <span className="min-w-0 flex-1 leading-4 break-words">
             {p.draftFrom(draft.author)}
             <span className="text-(--ui-text-tertiary)">
               {' · '}
@@ -186,6 +186,16 @@ function MergeRow() {
   const busy = useStore($prMergeBusy)
   const [confirming, setConfirming] = useState(false)
   const [method, setMethod] = useState<HermesPrMergeMethod | null>(null)
+  const autoOn = Boolean(policy.pr?.autoMerge)
+
+  // Once GitHub reports auto-merge on, the confirm step is over: the dialog
+  // unmounts with the button, and must not reopen when auto-merge is later
+  // cancelled.
+  useEffect(() => {
+    if (autoOn) {
+      setConfirming(false)
+    }
+  }, [autoOn])
 
   if (!policy.ghReady || !policy.pr || !policy.repo) {
     return null

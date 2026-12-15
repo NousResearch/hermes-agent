@@ -171,8 +171,8 @@ it('a tab loaded on ?profile=<name> asks its socket for that profile, by name', 
   void requestGatewayForAgent('local', 'research', 'session.active_list', {}).catch(() => undefined)
   await flush()
   expect(frames.find(frame => frame.method === 'session.active_list')?.params).toEqual({ profile: 'research' })
-  // ...and the gateway's own profile is the one a request without `profile` reaches.
-  expect(await sentFor('default', 'session.active_list')).toEqual({})
+  // ...including the gateway's own profile: the caller's owner always rides along.
+  expect(await sentFor('default', 'session.active_list')).toEqual({ profile: 'default' })
 
   // One socket, minted for the gateway's own profile: the mint names no other.
   expect(FakeWebSocket.instances).toHaveLength(1)
@@ -185,7 +185,7 @@ it('a bare tab on a gateway launched as a named profile names default when it as
   await bootWebappTab('/#/', 'research')
 
   expect($activeGatewayProfile.get()).toBe('research')
-  expect(await sentFor('research', 'session.active_list')).toEqual({})
+  expect(await sentFor('research', 'session.active_list')).toEqual({ profile: 'research' })
   expect(await sentFor('default', 'session.active_list')).toEqual({ profile: 'default' })
 })
 
@@ -208,7 +208,7 @@ it("a tab loaded on a profile the gateway no longer has stays on the gateway's o
   await bootWebappTab('/?profile=gone#/')
 
   expect($activeGatewayProfile.get()).toBe('default')
-  expect(await sentFor('default', 'session.active_list')).toEqual({})
+  expect(await sentFor('default', 'session.active_list')).toEqual({ profile: 'default' })
   // A reload lands on the profile the tab is really on, not on the stale link's.
   expect(new URLSearchParams(window.location.search).get('profile')).toBe('default')
 })

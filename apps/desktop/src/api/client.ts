@@ -149,6 +149,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // A stored ID can exist in several profile islands (for example after import).
   private readonly deliveredPrompts = new Map<string, { sessionId: string; profile: string }>()
   private readonly sessionProfiles = new Map<string, Set<string>>()
+  // In-flight routes are useful for early frames, but only snapshots confirm ownership.
+  private readonly pendingSessionProfiles = new Map<string, Set<{ profile: unknown }>>()
   private readonly profileAliases = new Map<string, string>()
   private readonly replayProfiles = new Map<string, { sessionId: string; profile: string }>()
   private readonly displayProfiles = new Map<string, string>()
@@ -275,6 +277,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.connectionGeneration++
     this.deliveredPrompts.clear()
     this.sessionProfiles.clear()
+    this.pendingSessionProfiles.clear()
     this.profileAliases.clear()
     this.retainReplayOwners()
     this.displayProfiles.clear()
@@ -334,6 +337,20 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.sessionProfiles.set(sessionId, profiles)
   }
 
+  private sessionRouteProfiles(sessionId: string): Set<string> | undefined {
+    const confirmed = this.sessionProfiles.get(sessionId)
+    const pending = this.pendingSessionProfiles.get(sessionId)
+
+    if (!pending?.size) {
+      return confirmed
+    }
+
+    return new Set([
+      ...(confirmed ?? []),
+      ...Array.from(pending, route => this.resolveSessionProfile(sessionId, route.profile))
+    ])
+  }
+
   private resolveSessionProfile(sessionId: string, profile: unknown): string {
     return this.profileAliases.get(canonicalSessionKey(sessionId, profile)) ?? canonicalProfile(profile)
   }
@@ -373,7 +390,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     const owner = event.replay_epoch ? this.replayProfiles.get(event.replay_epoch) : undefined
-    const profiles = this.sessionProfiles.get(event.session_id)
+    const profiles = this.sessionRouteProfiles(event.session_id)
 
     let profile =
       owner?.sessionId === event.session_id
@@ -410,7 +427,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     // A new/unknown replay epoch cannot choose between equal stored IDs. One
     // authoritative snapshot per known owner recovers cards and establishes routes.
-    const probes = [...(this.sessionProfiles.get(sessionId) ?? [])].map(profile =>
+    const probes = [...(this.sessionRouteProfiles(sessionId) ?? [])].map(profile =>
       this.request('session.resume', { session_id: sessionId, profile })
     )
 
@@ -487,6 +504,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.resumedAs.clear()
     this.deliveredPrompts.clear()
     this.sessionProfiles.clear()
+    this.pendingSessionProfiles.clear()
     this.profileAliases.clear()
     this.retainReplayOwners()
     this.displayProfiles.clear()
@@ -572,7 +590,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       params = { ...params, profile: this.resolveSessionProfile(sid, params.profile) }
     }
 
-    const profiles = this.sessionProfiles.get(String(sid ?? ''))
+    const profiles = this.sessionRouteProfiles(String(sid ?? ''))
 
     if (params.profile === undefined && profiles?.size) {
       if (profiles.size !== 1) {
@@ -594,12 +612,6 @@ export class HermesGateway extends JsonRpcGatewayClient {
       if (scope) {
         params = { ...params, profile: scope }
       }
-    }
-
-    if (typeof sid === 'string' && ['session.resume', 'session.activate'].includes(method)) {
-      // Live frames may precede the attachment ACK. Register its explicit route
-      // before the await; concurrent equal-ID mounts are reconciled above.
-      this.rememberSessionProfile(sid, params.profile)
     }
 
     return params
@@ -661,6 +673,17 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     let prepared = this.protocol.prepare(method, params)
     const wireMethod = this.protocol.wire(method, prepared)
+    const pendingSession =
+      ['session.resume', 'session.activate'].includes(method) && typeof params.session_id === 'string'
+        ? params.session_id
+        : null
+    const pendingRoute = { profile: params.profile }
+
+    if (pendingSession !== null) {
+      const routes = this.pendingSessionProfiles.get(pendingSession) ?? new Set()
+      routes.add(pendingRoute)
+      this.pendingSessionProfiles.set(pendingSession, routes)
+    }
 
     try {
       let result: T
@@ -716,6 +739,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
     } catch (error) {
       this.protocol.failure(prepared, error)
       throw error
+    } finally {
+      if (pendingSession !== null) {
+        // Retire this attempt only: another resume may have succeeded, or a redial
+        // may already have installed new pending routes for the same stored ID.
+        const routes = this.pendingSessionProfiles.get(pendingSession)
+        if (routes?.delete(pendingRoute) && routes.size === 0) {
+          this.pendingSessionProfiles.delete(pendingSession)
+        }
+      }
     }
   }
 

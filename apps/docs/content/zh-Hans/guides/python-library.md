@@ -150,6 +150,7 @@ python durable_session.py start --cwd ~/src/myapp "Read the README and summarise
 # session local-4f1c… cwd=/home/you/src/myapp prior_messages=0
 python durable_session.py resume local-4f1c… "Now add a test for the parser"
 python durable_session.py resume local-4f1c… "Refactor the CLI" --cancel-after 5   # 以 [interrupted] 结束
+python durable_session.py show local-4f1c…   # 只读：打印最后保存的回复，不发送任何内容
 ```
 
 ```python title="durable_session.py"
@@ -158,6 +159,7 @@ python durable_session.py resume local-4f1c… "Refactor the CLI" --cancel-after
     python durable_session.py start --cwd ~/src/myapp "Read the README and summarise it"
     python durable_session.py resume <session_id> "Now add a test for the parser" --ask
     python durable_session.py resume <session_id> "Refactor the CLI" --cancel-after 5
+    python durable_session.py show <session_id>      # read-only: sends nothing
 
 The gateway owns the session: it stores every turn, so a later process (or another
 surface, such as `hermes --resume <id>`) continues the same task. Nothing here replays
@@ -168,7 +170,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
+import threading
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -187,14 +191,15 @@ class SessionNotFoundError(LookupError):
 
 
 class TurnUnsettledError(RuntimeError):
-    """The reply stream ended before the turn did. The prompt was NOT resent: resume the session to
-    read the result instead of sending it again."""
+    """The reply stream ended before the turn did. The prompt was NOT resent: read the result
+    with ``show`` instead of sending it again."""
 
 
 @dataclass
 class TurnResult:
     text: str
     status: str  # "complete", "interrupted", ...
+    recovered: bool = False  # True: the live stream fell behind; ``text`` is the saved reply
 
 
 async def refuse(kind: str, payload: dict) -> str:
@@ -213,6 +218,7 @@ class CodingSession:
         self.stored_session_id: str = snapshot["stored_session_id"]
         self.cwd: str | None = (snapshot.get("info") or {}).get("cwd")
         self.history: list[dict] = snapshot.get("messages", [])
+        self.running: bool = bool(snapshot.get("running"))
         self.generation = snapshot.get("execution_generation")
 
     @classmethod
@@ -231,60 +237,92 @@ class CodingSession:
             raise
         return cls(client, snapshot)
 
+    def last_reply(self) -> str | None:
+        """The newest saved assistant reply in the snapshot (read-only)."""
+        for message in reversed(self.history):
+            if message.get("role") == "assistant" and isinstance(message.get("content"), str) and message["content"]:
+                return message["content"]
+        return None
+
     async def send(self, text: str, on_delta: Callable[[str], None] | None = None, *,
                    ask: Ask = refuse, idle_timeout: float = 300.0) -> TurnResult:
         """Submit one prompt and stream its reply until the turn settles (completed or cancelled).
 
-        ``ask`` answers the turn's approval and clarify questions (default: refuse them). Raises
-        ``TurnUnsettledError`` when the stream is lost or silent for ``idle_timeout`` seconds."""
+        ``ask`` answers the turn's approval and clarify questions (default: refuse them). It runs beside
+        the event loop, so a cancel, a dropped connection or the question expiring still ends the wait.
+        Raises ``TurnUnsettledError`` when the stream is lost or silent for ``idle_timeout`` seconds."""
         receipt = await self.client.rpc("prompt.submit", session_id=self.session_id,
                                         input_id=uuid.uuid4().hex, text=text)
         admission = receipt.get("admission_id")
-        while True:
-            try:
-                event = await asyncio.wait_for(self.client.events.get(), idle_timeout)
-            except TimeoutError:
-                raise TurnUnsettledError(f"no event for {idle_timeout:g}s; the turn may still be running") from None
-            if isinstance(event, Exception):  # the connection dropped; the turn runs on in the gateway
-                raise TurnUnsettledError(f"connection lost: {event}") from event
-            if "id" in event:  # a request this client cannot answer (sudo, secret): refuse it at once
-                await self.client.websocket.send(json.dumps({"jsonrpc": "2.0", "id": event["id"], "error": {
-                    "code": -32000, "message": "prompt not answered"}}))
-                continue
-            params = event.get("params", {})
-            if params.get("session_id") != self.session_id:
-                continue
-            self.generation = params.get("execution_generation", self.generation)
-            kind, payload = params.get("type"), params.get("payload", {})
-            if kind == "session.replay_gap":  # this reader fell behind: the gateway dropped its subscription
-                return await self._settled(admission)
-            if kind in ("approval.request", "clarify.request"):
-                await self._answer(kind.split(".")[0], payload, ask)
-                continue
-            if (params.get("admission_id") or payload.get("admission_id")) != admission:
-                continue
-            if kind == "message.delta" and on_delta:
-                on_delta(payload.get("text") or "")
-            elif kind == "message.complete":
-                return TurnResult(payload.get("text") or "", payload.get("status") or "complete")
+        questions: dict[str, asyncio.Task[None]] = {}  # prompt_id -> answer being collected
+        gap = False  # live text stops at a replay gap; the full reply comes with the completion
+        try:
+            while True:
+                try:  # while a question is open, the gateway's own question timeout bounds the wait
+                    event = await asyncio.wait_for(self.client.events.get(), None if questions else idle_timeout)
+                except TimeoutError:
+                    raise TurnUnsettledError(f"no event for {idle_timeout:g}s; the turn may still be running") from None
+                if isinstance(event, Exception):  # the connection dropped; the turn runs on in the gateway
+                    raise TurnUnsettledError(f"connection lost: {event}") from event
+                if "id" in event:  # a request this client cannot answer (sudo, secret): refuse it at once
+                    await self.client.websocket.send(json.dumps({"jsonrpc": "2.0", "id": event["id"], "error": {
+                        "code": -32000, "message": "prompt not answered"}}))
+                    continue
+                params = event.get("params", {})
+                if params.get("session_id") != self.session_id:
+                    continue
+                self.generation = params.get("execution_generation", self.generation)
+                kind, payload = params.get("type"), params.get("payload", {})
+                if kind == "session.replay_gap":  # this reader fell behind: the gateway dropped its subscription
+                    if (saved := await self._reattach(admission)) is not None:
+                        return saved
+                    gap = True  # still running: its completion arrives on the new subscription
+                    continue
+                if kind in ("approval.request", "clarify.request"):
+                    prompt_id = payload["prompt_id"]
+                    questions[prompt_id] = asyncio.create_task(self._answer(kind.split(".")[0], payload, ask))
+                    questions[prompt_id].add_done_callback(lambda _, key=prompt_id: questions.pop(key, None))
+                    continue
+                if kind in ("approval.settled", "clarify.settled"):  # answered elsewhere, or expired
+                    if (task := questions.get(payload.get("prompt_id"))) is not None:
+                        task.cancel()
+                    continue
+                if (params.get("admission_id") or payload.get("admission_id")) != admission:
+                    continue
+                if kind == "message.delta" and on_delta and not gap:
+                    on_delta(payload.get("text") or "")
+                elif kind == "message.complete":
+                    return TurnResult(payload.get("text") or "", payload.get("status") or "complete", recovered=gap)
+        finally:  # the turn ended (or this wait did): stop asking questions nobody will read
+            for task in list(questions.values()):
+                task.cancel()
 
     async def _answer(self, kind: str, payload: dict, ask: Ask) -> None:
         answer = await ask(kind, payload)
         fence = {"session_id": self.session_id, "prompt_id": payload["prompt_id"],
                  "execution_generation": payload.get("execution_generation", self.generation)}
-        if kind == "approval":  # anything but an offered choice is a denial
-            await self.client.rpc("approval.respond", **fence,
-                                  choice=answer if answer in payload.get("choices", ()) else "deny")
-        else:
-            await self.client.rpc("clarify.respond", **fence, answer=answer)
+        try:
+            if kind == "approval":  # anything but an offered choice is a denial
+                await self.client.rpc("approval.respond", **fence,
+                                      choice=answer if answer in payload.get("choices", ()) else "deny")
+            else:
+                await self.client.rpc("clarify.respond", **fence, answer=answer)
+        except GatewayClientError as exc:  # the question expired or was answered elsewhere first
+            print(f"\n[{kind} answer not taken: {exc}]", file=sys.stderr)
 
-    async def _settled(self, admission: str) -> TurnResult:
-        """After a replay gap: read the turn's saved receipt once. Never resubmit."""
+    async def _reattach(self, admission: str) -> TurnResult | None:
+        """After a replay gap: subscribe again, then read the turn's saved receipt once. Returns the saved
+        result of a turn that ended in the gap, or None when it still runs. Never resubmits."""
+        await self.client.rpc("session.resume", session_id=self.stored_session_id)
         receipt = await self.client.rpc("prompt.receipt", session_id=self.session_id,
                                         admission_id=admission, include_result=True)
+        if receipt.get("status") in ("queued", "started"):
+            return None
         result = receipt.get("result") if isinstance(receipt.get("result"), dict) else {}
-        if receipt.get("status") == "terminal" and result.get("text") is not None:
-            return TurnResult(result["text"], receipt.get("outcome") or "complete")
+        outcome = receipt.get("outcome") or "complete"
+        if receipt.get("status") == "terminal" and (
+                isinstance(result.get("final_response"), str) or outcome in ("cancelled", "interrupted", "failed")):
+            return TurnResult(result.get("final_response") or "", outcome, recovered=True)
         raise TurnUnsettledError(f"event stream fell behind (turn {receipt.get('status')})")
 
     async def cancel(self) -> None:
@@ -293,15 +331,54 @@ class CodingSession:
                               execution_generation=self.generation)
 
 
+_stdin_lines: asyncio.Queue[str | None] | None = None
+
+
+def _stdin_queue() -> asyncio.Queue[str | None]:
+    """Lines typed on stdin. One daemon thread reads the raw descriptor, so an unanswered question is
+    cancelled without a stuck read: nothing joins the thread and it never holds ``sys.stdin``'s lock."""
+    global _stdin_lines
+    if _stdin_lines is None:
+        loop, lines = asyncio.get_running_loop(), asyncio.Queue()
+
+        def pump() -> None:
+            pending = b""
+            try:
+                while chunk := os.read(sys.stdin.fileno(), 4096):
+                    *complete, pending = (pending + chunk).split(b"\n")
+                    for line in complete:
+                        loop.call_soon_threadsafe(lines.put_nowait, line.decode(errors="replace"))
+                for item in (pending.decode(errors="replace"), None):  # EOF: last partial line, then None
+                    loop.call_soon_threadsafe(lines.put_nowait, item)
+            except RuntimeError:  # the event loop already closed: nobody is waiting for an answer
+                pass
+
+        threading.Thread(target=pump, name="stdin-answers", daemon=True).start()
+        _stdin_lines = lines
+    return _stdin_lines
+
+
 async def ask_terminal(kind: str, payload: dict) -> str:
-    """--ask: show the question and read the answer from stdin (EOF is a refusal)."""
+    """--ask: show the question and wait for one line on stdin (EOF is a refusal). Cancellable."""
     if kind == "approval":
         prompt = f"\napprove `{payload.get('command')}`? {'/'.join(payload.get('choices', []))}: "
     else:
         prompt = f"\n{payload.get('question')} {payload.get('choices') or ''}: "
     print(prompt, end="", file=sys.stderr, flush=True)
-    line = await asyncio.to_thread(sys.stdin.readline)
-    return line.strip() or ("deny" if kind == "approval" else "")
+    lines = _stdin_queue()
+    line = await lines.get()
+    if line is None:
+        lines.put_nowait(None)  # stdin stays closed for later questions too
+    return (line or "").strip() or ("deny" if kind == "approval" else "")
+
+
+def owed(shown: str, final: str) -> str:
+    """What is still owed of a recovered reply after ``shown`` of it streamed live, so it prints once."""
+    head = shown.removeprefix("\n\n")
+    for prefix in (head, head.rstrip()):
+        if final.startswith(prefix):
+            return final[len(prefix):]
+    return f"\n[saved reply]\n{final}"
 
 
 async def main(argv: list[str]) -> int:
@@ -314,6 +391,8 @@ async def main(argv: list[str]) -> int:
     resume.add_argument("session_id")
     resume.add_argument("prompt")
     resume.add_argument("--cancel-after", type=float, default=None)
+    show = sub.add_parser("show", help="read-only: print the last saved reply; submits nothing")
+    show.add_argument("session_id")
     for command in (start, resume):
         command.add_argument("--ask", action="store_true", help="answer approvals and questions on stdin")
         command.add_argument("--idle-timeout", type=float, default=300.0)
@@ -329,16 +408,28 @@ async def main(argv: list[str]) -> int:
             print(f"refused: {exc}", file=sys.stderr)
             return 2
         print(f"session {session.stored_session_id} cwd={session.cwd} prior_messages={len(session.history)}")
+        if args.command == "show":
+            print(f"running={session.running}")
+            print(session.last_reply() or "(no saved reply yet)")
+            return 0
         if getattr(args, "cancel_after", None):
             asyncio.get_running_loop().call_later(args.cancel_after, lambda: asyncio.ensure_future(session.cancel()))
+        shown: list[str] = []
+
+        def on_delta(text: str) -> None:
+            shown.append(text)
+            print(text, end="", flush=True)
+
         try:
-            result = await session.send(args.prompt, on_delta=lambda text: print(text, end="", flush=True),
+            result = await session.send(args.prompt, on_delta=on_delta,
                                         ask=ask_terminal if args.ask else refuse, idle_timeout=args.idle_timeout)
         except TurnUnsettledError as exc:
-            print(f"\nunsettled: {exc}. Not resent; run `resume {session.stored_session_id}` to continue.",
-                  file=sys.stderr)
+            print(f"\nunsettled: {exc}. Not resent; `show {session.stored_session_id}` reads the saved reply "
+                  f"once the turn ends (read-only).", file=sys.stderr)
             return 3
-        print(f"\n[{result.status}]")
+        if result.recovered:  # the stream fell behind: print what it missed, never the reply twice
+            print(owed("".join(shown), result.text), end="")
+        print(f"\n[{result.status}{', recovered from the saved receipt' if result.recovered else ''}]")
     return 0
 
 
@@ -348,8 +439,9 @@ if __name__ == "__main__":
 
 在上文“安装”一节所述已激活的检出目录中运行 `python durable_session.py ...`。如果当前配置文件的 gateway 尚未运行，第一次连接会启动它；设置 `HERMES_HOME` 可指向其他配置文件。
 
-- **提问。** 审批（approval）和澄清（clarify）请求交给 `ask` 处理。默认会立即拒绝（拒绝命令、跳过问题），因此无人值守运行既不会卡在提示上，也不会批准任何操作；加上 `--ask` 则从标准输入读取每个回答。
-- **有界等待。** 连接断开、事件流落后（`session.replay_gap`）或 `idle_timeout` 秒内没有任何事件时，`send` 会抛出 `TurnUnsettledError`。提示绝不会被重发：恢复该会话即可查看这一轮的结果。
+- **提问。** 审批（approval）和澄清（clarify）请求交给 `ask` 处理。默认会立即拒绝（拒绝命令、跳过问题），因此无人值守运行既不会卡在提示上，也不会批准任何操作；加上 `--ask` 则从标准输入读取每个回答。`ask` 与事件循环并行运行：取消、连接断开、本轮结束或 gateway 让问题过期（`approval.settled` / `clarify.settled`）都会取消待回答的问题；标准输入由守护线程读取，因此未回答的问题不会让进程无法退出。
+- **有界等待。** 连接断开或 `idle_timeout` 秒内没有任何事件时（有问题待回答期间不计时，问题由 gateway 自行超时），`send` 会抛出 `TurnUnsettledError`。提示绝不会被重发：`show <id>` 只读地打印最后保存的回复，不提交任何内容（也可以用 `hermes --resume <id>` 打开）。
+- **事件流落后。** 如果读取端落后，gateway 会撤销其订阅并发送 `session.replay_gap`。此时 `send` 会重新订阅（`session.resume`），并只读取一次该轮的回执（`prompt.receipt`，回复位于 `result.final_response`）：在中断期间已结束的一轮返回其保存的回复，仍在运行的一轮则从其 `message.complete` 取得完整回复。实时文本在中断处停止，只打印漏掉的部分，因此回复只出现一次，且不会重新提交任何内容。
 - **仅限精确 ID。** `resume` 不会回退到标题匹配，也不会新建会话。当前配置文件没有的 ID（不存在，或属于其他配置文件）会抛出 `SessionNotFoundError`，且不会创建任何会话。
 - **工作目录。** `cwd` 在创建会话时固定；每次恢复都在该目录中运行工具。恢复时不接受路由或目录覆盖。
 - **取消。** `session.interrupt` 会停止正在运行的轮次。该提示仍保留在会话历史中，下一次 `send` 会在其基础上继续。

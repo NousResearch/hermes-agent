@@ -285,11 +285,9 @@ def _clears_loop_var(node: ast.AST, loop_var: str) -> bool:
 def retired_env_vars(source: Path | None = None) -> frozenset[str]:
     """Provider vars the tree's own migrations clear to empty.
 
-    Matches the loop form the 12 -> 13 migration uses
-    (``for dead in ("X", "Y"): save_env_value(dead, "")``) -- the only shape
-    that both names the keys and acts on them. A migration written another way
-    is simply not derived, which fails a leg loudly instead of silently
-    tolerating a real loss.
+    Matches both ``ClearEnv(names=(...))`` (#151791 Step 8) and the legacy loop form
+    (``for dead in ("X", "Y"): save_env_value(dead, "")``). Any other shape is not derived,
+    failing a leg loudly instead of silently tolerating a real loss.
     """
     path = MIGRATION_SOURCE if source is None else source
     try:
@@ -298,6 +296,13 @@ def retired_env_vars(source: Path | None = None) -> frozenset[str]:
         return frozenset()
     retired: set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "ClearEnv":
+            names_arg = next((kw.value for kw in node.keywords if kw.arg == "names"),
+                             node.args[0] if node.args else None)
+            if names_arg is not None:
+                retired.update(
+                    el.value for el in ast.walk(names_arg)
+                    if isinstance(el, ast.Constant) and isinstance(el.value, str))
         if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
             continue
         if not any(_clears_loop_var(call, node.target.id) for call in ast.walk(node)):
@@ -341,12 +346,16 @@ def config_backup_keep(source: Path | None = None) -> int | None:
     Unreadable or unparseable source returns ``None``, keeping every deleted
     config backup fatal.
     """
+    return _config_backups_constant("DEFAULT_KEEP", source)
+
+
+def _config_backups_constant(name: str, source: Path | None = None) -> int | None:
     path = CONFIG_BACKUPS_SOURCE if source is None else source
     try:
         tree = ast.parse(path.read_text(encoding="utf-8-sig"))
     except (OSError, SyntaxError, UnicodeError):
         return None
-    keep: int | None = None
+    value: int | None = None
     for node in tree.body:
         if isinstance(node, ast.Assign):
             targets = node.targets
@@ -354,9 +363,24 @@ def config_backup_keep(source: Path | None = None) -> int | None:
             targets = [node.target]
         else:
             continue
-        if any(isinstance(t, ast.Name) and t.id == "DEFAULT_KEEP" for t in targets):
-            keep = _const_positive_int(node.value)
-    return keep
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            value = _const_positive_int(node.value)
+    return value
+
+
+def _spared_good_backup(copies: list[tuple[str, str]], entries: dict[str, dict], cap: int,
+                        large_min: int) -> str | None:
+    """The copy ``_prune_backups`` keeps past the cap in *copies*: the largest stale one at least
+    twice the largest kept copy (and ``_LARGE_BACKUP_MIN_BYTES``), so a shrink clobber never
+    rotates the last full-size config out."""
+    ranked = sorted(copies, key=lambda copy: copy[1], reverse=True)
+    kept, stale = ranked[:cap], ranked[cap:]
+    if not kept or not stale:
+        return None
+    size = {rel: entries[rel].get("size", 0) for rel, _ in ranked}
+    threshold = max(large_min, 2 * max(size[rel] for rel, _ in kept))
+    qualifying = [(size[rel], rel) for rel, _ in stale if size[rel] >= threshold]
+    return max(qualifying)[1] if qualifying else None
 
 
 def _good_config_backup(rel: str) -> tuple[str, str] | None:
@@ -392,6 +416,7 @@ def _rotated_config_backups(
     cap = config_backup_keep() if keep is None else keep
     if cap is None or cap < 1:
         return set()
+    large_min = _config_backups_constant("_LARGE_BACKUP_MIN_BYTES")
     added_set = set(added)
     before_by_dir = _good_backups_by_dir(before)
     after_by_dir = _good_backups_by_dir(after)
@@ -410,9 +435,14 @@ def _rotated_config_backups(
             continue
         # Proof the prune was the product's: a newer copy was written in the window, OR the
         # snapshot already held ``cap`` newer copies, so this one was past the cap and owed.
-        # The latter is the snapshot walking between backup_config's publish and its prune.
-        newer_at_snapshot = sum(1 for _, s in before_by_dir.get(backup_dir, ()) if s > stamp)
-        if newer_at_snapshot >= cap or any(after_rel in added_set for after_rel, _ in surviving):
+        # The latter is the snapshot walking between backup_config's publish and its prune,
+        # and holds only for a copy that prune would drop: an older large copy it spares sits
+        # past the cap at rest, so losing it with nothing written is a real loss.
+        at_snapshot = before_by_dir.get(backup_dir, [])
+        newer_at_snapshot = sum(1 for _, s in at_snapshot if s > stamp)
+        owed = (newer_at_snapshot >= cap and large_min is not None
+                and _spared_good_backup(at_snapshot, before, cap, large_min) != rel)
+        if owed or any(after_rel in added_set for after_rel, _ in surviving):
             rotated.add(rel)
     return rotated
 

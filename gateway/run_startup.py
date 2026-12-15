@@ -98,6 +98,8 @@ def _own_policy_envs(platform) -> Optional[tuple]:
 class GatewayStartupMixin:
     """Startup sequence, resume/restore and handoff methods for GatewayRunner."""
 
+    _sdk_warmup_task: Optional[asyncio.Future] = None  # best-effort SDK warm-up, retained; the gate never awaits it
+
     if TYPE_CHECKING:
         session_store: SessionStore
 
@@ -243,6 +245,10 @@ class GatewayStartupMixin:
                 "Turn machinery warmed in %.1fs (%d tool schema(s) materialized)",
                 time.monotonic() - t0, tool_count,
             )
+        # Best effort, after the required probes and outside the inbound gate (nothing awaits it): the
+        # OpenAI SDK import + platform headers the first chat's request would otherwise pay (~2 s cold).
+        from agent.process_bootstrap import warm_openai_sdk
+        self._sdk_warmup_task = asyncio.get_running_loop().run_in_executor(None, warm_openai_sdk)
 
     async def _await_startup_warmup(self) -> None:
         """Bounded wait for the boot warm-up. On timeout the gate opens anyway (availability outranks
@@ -1631,6 +1637,12 @@ class GatewayStartupMixin:
         self._spawn_supervised(lambda: runtime_downgrade_watcher(self), "runtime_downgrade_watcher")
         from gateway.dependency_generation_exit import arm_dependency_generation_watcher
         arm_dependency_generation_watcher(self)  # s6 slots: restart when idle off a superseded dependency generation
+        from hermes_cli.pool_claim import is_pool_unclaimed
+        if not is_pool_unclaimed():
+            self._start_owner_watchers()
+        self._spawn_supervised(self._drain_control_watcher, "drain_control_watcher")
+
+    def _start_owner_watchers(self: Any) -> None:
         # Scale-to-zero watcher ONLY when opted in, messaging is relay-only/absent, and a wakeUrl exists.
         try:
             if self._scale_to_zero_should_arm():
@@ -1645,9 +1657,6 @@ class GatewayStartupMixin:
         except Exception:
             logger.debug("scale-to-zero: arm check failed at startup", exc_info=True)
         self._start_status_report_watcher()
-        # Drain-control watcher: reconciles new-turn acceptance with the dashboard's ``.drain_request.json``
-        # marker (prior-instantiation markers are ignored via epoch).
-        self._spawn_supervised(self._drain_control_watcher, "drain_control_watcher")
 
     def _start_status_report_watcher(self) -> None:
         """Only when the launch environment carries the stamp; ``reporter`` is imported only then."""

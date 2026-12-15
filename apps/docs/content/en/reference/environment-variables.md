@@ -808,7 +808,7 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `HERMES_CRON_TIMEOUT` | Inactivity timeout for cron job agent runs in seconds (default: `600`). The agent can run indefinitely while actively calling tools or receiving stream tokens — this only triggers when idle. Set to `0` for unlimited. |
 | `HERMES_CRON_SCRIPT_TIMEOUT` | Timeout for pre-run scripts attached to cron jobs in seconds (default: `3600`). Bounds the script only — skill/agent jobs use the separate `HERMES_CRON_TIMEOUT` inactivity budget. Also configurable via `cron.script_timeout_seconds` in `config.yaml`. |
 | `HERMES_CRON_MEDIA_SEND_TIMEOUT` | Timeout for each media attachment send during cron delivery via a live gateway adapter, in seconds (default: `300`). Raise it if large attachments (long TTS audio, big exports) time out during upload. Also configurable via `cron.media_send_timeout_seconds` in `config.yaml`. |
-| `HERMES_CRON_MAX_PARALLEL` | Max cron jobs run in parallel per tick (default: `4`). |
+| `HERMES_CRON_MAX_PARALLEL` | Override `cron.max_parallel_jobs` for the scheduler pool. Use `1` for serial execution. With neither override, Python chooses the pool size. |
 
 ## NeMo Relay
 
@@ -860,7 +860,7 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `HERMES_REDACT_SECRETS` | `true`/`false` — control secret redaction in tool output, logs, and chat responses (default: `true`). |
 | `HERMES_WRITE_SAFE_ROOT` | Optional directory prefix that **hard-blocks** `write_file`/`patch` writes outside the listed roots (no approval prompt). Supports multiple directories separated by `os.pathsep` (`:` on Unix, `;` on Windows). See [HERMES_WRITE_SAFE_ROOT](#hermes_write_safe_root) below. |
 | `HERMES_DISABLE_LAZY_INSTALLS` | Internal PM policy used by tests and install probes. Truthy values refuse on-demand installation. It overrides the user-facing `security.allow_lazy_installs` setting. Do not put it in `.env`. |
-| `HERMES_INSTALL_STATE_DIR` | Set by a launcher that starts Hermes on an interpreter it prepared, for that process and its children: the absolute path of a folder that stands in for `installs/<key>` in the Hermes data folder. Later locks and markers go there. Hermes reads nothing from it at start: the process is not restarted, repairs nothing and selects no recorded dependency environment (a sealed install still uses the environment it ships). `hermes pm install --extra`, `hermes pm repair` and every other command that would build a dependency environment are refused in such a process. The launcher keeps the interpreter's environment in place while the process runs: a Hermes process that runs on one of the install's environments holds its lease, and a launcher that is not one uses an interpreter it controls. Launch-only: a value in `.env` or from a secret source is ignored. A sandbox launcher uses it where the install's own state can be seen but neither read nor locked. |
+| `HERMES_INSTALL_STATE_DIR` | Set by a launcher that starts Hermes on an interpreter it prepared, for that process and its children: the absolute path of a folder that stands in for `installs/<key>` in the Hermes data folder. Later locks and markers go there. Hermes reads nothing from it at start: the process is not restarted, repairs nothing and selects no recorded dependency environment (a sealed install still uses the environment it ships). `hermes pm install --extra`, `hermes pm repair` and every other command that would build a dependency environment are refused in such a process, before the PM runtime is prepared, and so is `hermes update`. The launcher keeps the interpreter's environment in place while the process runs: a Hermes process that runs on one of the install's environments holds its lease, and a launcher that is not one uses an interpreter it controls. Launch-only: a value in `.env` or from a secret source is ignored. A sandbox launcher uses it where the install's own state can be seen but neither read nor locked. |
 | `HERMES_DISABLE_FILE_STATE_GUARD` | Set to `1` to turn off the "file changed since you read it" guard on `patch`/`write_file`. |
 | `HERMES_BUNDLED_SKILLS` | Comma-separated override for the list of bundled skills loaded at startup. |
 | `HERMES_OPTIONAL_SKILLS` | Comma-separated list of optional-skill names to auto-install on first run. |
@@ -981,3 +981,37 @@ These go in `~/.hermes/config.yaml` under the `provider_routing` section:
 :::tip
 Use `hermes config set` to set environment variables — every `UPPER_SNAKE` name on this page (and any other environment-shaped name) is saved to `.env`, the same file the setup flows write and the one the runtime reads; it is never written into `config.yaml`. Names on the env writer's denylist (`HERMES_HOME`, `HERMES_YOLO_MODE`, `PATH`, …) are refused. Dotted `config.yaml` settings go to `config.yaml`.
 :::
+
+## Platform and service overrides
+
+These entries depend on the installed plugin or service. For ordinary setup, use its setup flow. Keep credentials in the agent's secret store or `.env`, not in a prompt. Do not point credentialed requests at an untrusted endpoint.
+
+| Variable | Purpose |
+|---|---|
+| `A2A_AGENT_NAME` | Agent Card display name. Defaults to a name derived from the host. |
+| `A2A_HOST`, `A2A_PORT` | Inbound A2A listener. Default `127.0.0.1:9900`; keep it local unless you have configured authentication and network access controls. |
+| `A2A_BEARER_TOKEN`, `A2A_PEER_TOKENS` | Shared inbound credential or per-peer credentials. Prefer separate tokens when you need to identify individual peers. |
+| `A2A_ALLOW_ALL_USERS` | Allow all authenticated peers. For development only. |
+| `A2A_PUSH_SECRET` | Signing secret for push notifications; defaults to the shared bearer token. |
+| `A2A_HOME_CHANNEL` | Task or context ID for A2A notifications and scheduled delivery. |
+| `BLUEBUBBLES_HOME_CHANNEL_NAME` | Display label for the home channel. |
+| `BLUEBUBBLES_REQUIRE_MENTION`, `BLUEBUBBLES_MENTION_PATTERNS` | Require a wake word in groups (off by default) and customize the matching patterns. |
+| `BLUEBUBBLES_SEND_READ_RECEIPTS` | Mark inbound messages read by default; requires the Private API helper. |
+| `BLUEBUBBLES_WEBHOOK_PATH` | Listener path, normally `/bluebubbles-webhook`. |
+| `BUZZ_REPLY_IN_THREAD` | Reply in the triggering thread by default; `false` posts to the channel timeline. |
+| `PHOTON_NODE_BIN` | Override the Node executable for the Photon sidecar. |
+| `PHOTON_SIDECAR_TOKEN` | Local sidecar credential. Normally generated afresh at startup. |
+| `QQBOT_HOME_CHANNEL_THREAD_ID` | Thread ID when the QQ delivery target is a thread. |
+| `QQ_MARKDOWN_SUPPORT` | Enable Markdown for bots with permission to send it. |
+| `SIGNAL_HOME_CHANNEL` | Default notification recipient: a number or `group:<id>`. |
+| `SIGNAL_REQUIRE_MENTION` | Require a group mention to reply (off by default). |
+| `TEAMS_REQUIRE_MENTION` | Require a mention or reply to the bot in channels and group chats. |
+| `WEIXIN_SPLIT_MULTILINE_MESSAGES` | Send each line separately instead of one multi-line reply. |
+| `COMMANDCODE_API_KEY` | CommandCode provider credential. |
+| `COMMANDCODE_BASE_URL`, `COMMANDCODE_ANTHROPIC_BASE_URL` | Override the provider endpoint for the standard or Anthropic-compatible API, respectively. |
+| `META_API_KEY`, `META_MODEL_API_KEY`, `MODEL_API_KEY` | Alternative credential names for the Meta Model API. Use one, not three. |
+| `META_BASE_URL` | Override the Meta Model API endpoint. |
+| `KEENABLE_API_KEY` | Optional credential for Keenable web search and page retrieval. |
+| `CONNECTOR_GATEWAY_URL`, `TOOL_GATEWAY_URL` | Override the trusted origins for hosted connectors and the shared tool gateway, respectively. Leave unset for normal installations. |
+| `HERMES_ANON_API_SECRET` | Deployment-only credential for gated free-tier registration. Not needed for ordinary sign-in. |
+| `HERMES_MOBILE_PUSH_INSTALL_KEY`, `HERMES_MOBILE_PUSH_RELAY_URL` | Mobile connector pairing credential and push relay address. Normally supplied by the app; do not share the key. |

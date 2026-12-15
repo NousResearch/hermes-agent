@@ -25,6 +25,10 @@ __all__ = [
     "IMPORT_MAX_TOTAL_MESSAGES",
     "ORPHAN_REAP_END_REASON",
     "PRUNE_FILTER_NAMES",
+    "SESSIONS_LIST_REVISION_KEY",
+    "SESSIONS_LIST_REVISION_TRIGGERS",
+    "SESSION_CHANGE_JOURNAL",
+    "SESSION_CHANGE_JOURNAL_ROWS",
     "SESSION_PROJECTION_FIELDS",
     "ExportedMessage",
     "ForeignImportResult",
@@ -87,6 +91,17 @@ SESSION_PROJECTION_FIELDS: tuple[str, ...] = (
     "tool_call_count", "cwd", "git_branch", "git_repo_root", "title", "title_source", "profile_name", "archived", "pinned", "hidden",
     "last_read_at", "handoff_state", "project_id",
 )
+
+#: ``state_meta`` key of the session-list revision: one bump per committed change to a projection field.
+SESSIONS_LIST_REVISION_KEY = "sessions_list_revision"
+#: The ``sessions`` triggers that bump it; a store missing any of them keeps no trustworthy revision.
+SESSIONS_LIST_REVISION_TRIGGERS: tuple[str, ...] = (
+    "sessions_list_revision_insert", "sessions_list_revision_delete", "sessions_list_revision_update",
+)
+#: ``(revision INTEGER PRIMARY KEY, session_id)``: the row each revision bump touched, written by the same trigger
+#: and capped to the newest ``SESSION_CHANGE_JOURNAL_ROWS``, so a reader names every row a revision span changed.
+SESSION_CHANGE_JOURNAL = "sessions_change_journal"
+SESSION_CHANGE_JOURNAL_ROWS = 4096
 
 #: One exported transcript row: the stored row ``MessageRepository.read_transcript`` serves; ``as_wire_row()`` is its exported wire dict.
 ExportedMessage = TranscriptRow

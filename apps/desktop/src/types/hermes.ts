@@ -1521,7 +1521,6 @@ export interface PlatformStatus {
 }
 
 export interface StatusResponse {
-  shared_profile_warning?: boolean
   active_sessions: number
   /** False on a config backend with no config.yaml (Remote Config): backup and restore copy that
    *  file and the backend refuses them. Signed-in callers only; absent on an older backend. */

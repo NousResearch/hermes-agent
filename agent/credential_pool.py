@@ -6,7 +6,8 @@ from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
 from agent.credential_pool_errors import (
     COOLDOWN_KIND_TRANSIENT, _normalize_error_context, bench_fields, redact_error_text, transient_bench_seconds)
-from agent.credential_pool_selection import CredentialPoolSelectionMixin, _endpoint_scope, _serving, borrowed_pool_root, persisted_row, seen_in_store
+from agent.credential_pool_selection import (
+    CredentialPoolSelectionMixin, _endpoint_scope, _serving, active_exhaustion, borrowed_pool_root, persisted_row, seen_in_store, sole_credential)
 from agent.credential_pool_timestamps import _parse_absolute_timestamp, singleton_predates_entry
 from agent.custom_entry_pool import bare_custom_owns_keyed_pool
 from agent.credential_sources import adopt_claude_code_login_enabled, claude_code_row_off
@@ -1033,8 +1034,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return list(self._entries)
 
     def _is_sole_credential(self) -> bool:
-        """DEAD entries never re-enter rotation, so <=1 non-DEAD entry means nothing to rotate to."""
-        return sum(1 for e in self._entries if e.last_status != STATUS_DEAD) <= 1
+        return sole_credential(self._entries)
 
     def _find(self, predicate: Callable[[PooledCredential], bool]) -> Optional[PooledCredential]:
         return next((e for e in self._entries if predicate(e)), None)
@@ -1984,8 +1984,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if model_cooldown_until(entry, model) is not None:
                 continue
             if entry.last_status == STATUS_EXHAUSTED:
-                exhausted_until = _exhausted_until(entry, sole_credential=sole_credential)
-                if exhausted_until is not None and now < exhausted_until:
+                if active_exhaustion(entry, now=now, sole=sole_credential):
                     # Codex quota windows can reopen EARLY; a throttled live probe lifts a stale cooldown (#43747).
                     # An expired token is rotated outside the lock first, and the caller's re-select probes with it.
                     if clear_expired and self._codex_probe_needs_grant(entry):
@@ -2775,6 +2774,26 @@ def _seed_custom_pool(pool_key: str, entries: list[PooledCredential]) -> tuple[b
     return seed.result
 
 
+def hydrate_pool_rows(provider: str, entries: list[PooledCredential], disk_ids: set[str]) -> tuple[bool, Optional[bool]]:
+    """Prepare runtime rows in memory. Only load_pool heals grants or persists the changes."""
+    if provider.startswith(CUSTOM_POOL_PREFIX):
+        changed, sources = _seed_custom_pool(provider, entries)
+        return changed | _prune_stale_seeded_entries(entries, sources), None
+
+    changed, sources = _seed_from_singletons(provider, entries)
+    env_changed, env_sources = _seed_from_env(provider, entries)
+    changed |= env_changed
+    owns_provider = _profile_owns_pool_provider(provider) if uses_single_use_refresh_grants(provider) and disk_ids else None
+    # Root rows belong to the root's singleton files, invisible here. Only the
+    # owner may prune those rows. Env references survive missing env vars (#9331).
+    candidates = entries if owns_provider is not False else [e for e in entries if e.id not in disk_ids]
+    changed |= _prune_stale_seeded_entries(candidates, sources | env_sources, prune_env_sources=False)
+    if owns_provider is False:
+        entries[:] = [e for e in entries if e.id in disk_ids] + candidates
+    changed |= _normalize_pool_priorities(provider, entries)
+    return changed, owns_provider
+
+
 def load_pool(provider: str) -> CredentialPool:
     provider = (provider or "").strip().lower()
     if uses_single_use_refresh_grants(provider):
@@ -2783,8 +2802,6 @@ def load_pool(provider: str) -> CredentialPool:
         auth_mod.heal_forked_single_use_oauth_grants(provider)
     raw_entries = read_credential_pool(provider)
     disk_ids = {e.get("id") for e in raw_entries if isinstance(e, dict) and e.get("id")}
-    # Ownership (auth.json read) after the heal above; re-read at the tail only if _persist() ran.
-    owns_provider: Optional[bool] = None
     changed = any(
         isinstance(payload, dict) and sanitize_borrowed_credential_payload(payload, provider) != payload
         for payload in raw_entries
@@ -2806,34 +2823,8 @@ def load_pool(provider: str) -> CredentialPool:
         active_entries = active_pool.get(provider) if isinstance(active_pool, dict) else None
         changed |= bool(active_entries)
 
-    if provider.startswith(CUSTOM_POOL_PREFIX):
-        custom_changed, custom_sources = _seed_custom_pool(provider, entries)
-        changed |= custom_changed
-        changed |= _prune_stale_seeded_entries(entries, custom_sources)
-    else:
-        singleton_changed, singleton_sources = _seed_from_singletons(provider, entries)
-        env_changed, env_sources = _seed_from_env(provider, entries)
-        changed |= singleton_changed or env_changed
-        # ``load_pool()`` is a non-destructive read for env-seeded entries
-        # (#9331); file-backed singletons still prune when their file is gone.
-        if uses_single_use_refresh_grants(provider) and disk_ids:
-            owns_provider = _profile_owns_pool_provider(provider)
-        if owns_provider is False:
-            # Rows read through the global-root fallback are seeded from the
-            # ROOT's singleton files, which this profile cannot see; pruning
-            # them would hide (and, via write-through, delete) the shared
-            # grant. The root's own load_pool() prunes.
-            borrowed = [e for e in entries if e.id in disk_ids]
-            others = [e for e in entries if e.id not in disk_ids]
-            changed |= _prune_stale_seeded_entries(
-                others, singleton_sources | env_sources, prune_env_sources=False,
-            )
-            entries[:] = borrowed + others
-        else:
-            changed |= _prune_stale_seeded_entries(
-                entries, singleton_sources | env_sources, prune_env_sources=False,
-            )
-    changed |= _normalize_pool_priorities(provider, entries)
+    seeded, owns_provider = hydrate_pool_rows(provider, entries, disk_ids)
+    changed |= seeded
 
     pool = CredentialPool(provider, entries)
     pool._persisted_token_pairs = auth_mod._token_pairs_by_id(raw_entries)

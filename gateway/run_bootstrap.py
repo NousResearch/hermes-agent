@@ -1,6 +1,7 @@
 """Process startup phases; diagnostics remain in the gateway facade."""
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
 import os
@@ -436,11 +437,6 @@ async def _start_gateway_start_control_socket(runner):
                 result = {"pending": True, "served_profiles": runner.served_profile_names()}
             return {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **result}
 
-        from hermes_cli.pool_claim import is_pool_unclaimed
-        pool_verbs = {}
-        if is_pool_unclaimed():  # a warm-pool slot only: what its claim route asks of this gateway
-            from gateway.pool_claim import apply_claim_verb
-            pool_verbs["apply-claim"] = apply_claim_verb(runner, _main_loop)
         _control_server = GatewayControlServer(
             verb_handlers={"pause-for-update": _pause_for_update_handler,
                            "cancel-update-pause": _cancel_update_pause_handler,
@@ -465,7 +461,7 @@ async def _start_gateway_start_control_socket(runner):
                            # scheduled jobs never depend on the API server channel.
                            FIRE_VERB: cron_fire_verb(runner, _main_loop),
                            # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
-                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop), **pool_verbs})
+                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
         _control_server.ticket_store = runner.session_ticket_store
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
@@ -495,9 +491,8 @@ def _start_gateway_start_cron_and_housekeeping(runner):
     # The event loop is passed so cron delivery can use live adapters (E2EE support).
     from cron.scheduler_provider import disarm_external_schedules, effective_cron_scheduler, resolve_cron_scheduler
     cron_stop = threading.Event()
-    # An unclaimed warm-pool slot's ticker has its own stop: the claim swaps the scheduler under housekeeping.
-    from hermes_cli.pool_claim import is_pool_unclaimed
-    runner._cron_ticker_stop = ticker_stop = threading.Event() if is_pool_unclaimed() else cron_stop
+    # Both a warm claim and a profile rescan can retire the scheduler without stopping housekeeping.
+    runner._cron_ticker_stop = ticker_stop = threading.Event()
     # ONE gateway process per host multiplexes every profile, so its cron ticker owns EVERY
     # profile's store — `gateway.multiplex_profiles` gates adapters, not cron. Gating the tick set
     # on that flag left every non-launch profile's jobs in a store no ticker visited: they
@@ -574,6 +569,39 @@ def _start_cron_ticker(runner, cron_provider, cron_stop: threading.Event, cron_p
     from gateway.runtime_ownership import process_ownership
     process_ownership.start_writer(cron_thread)
     return cron_thread
+
+
+async def fall_back_to_builtin_cron(runner) -> None:
+    """A gateway that booted an external provider on a one-profile host starts the built-in ticker
+    once the host has a second profile, whether or not it then multiplexes (a standalone sibling, the
+    migration opt-out): from then on no process arms the external registry
+    (``effective_cron_scheduler``), and that provider's ``start()`` already returned, so new and
+    edited jobs had no trigger until a restart. Cancels the triggers it armed before, as boot does on
+    a multi-profile host. One way until restart: deleting the second profile later leaves the
+    built-in ticker running. Runs on every profile rescan; a no-op once on the built-in ticker.
+    Profile listing stats every profile's files, so it runs off the loop (#165417)."""
+    from cron.scheduler_provider import InProcessCronScheduler, disarm_external_schedules, effective_cron_scheduler
+    from gateway.run import _cron_tick_profile_homes
+    current = getattr(runner, "_cron_provider", None)
+    if current is None or isinstance(current, InProcessCronScheduler) or getattr(runner, "_cron_thread", None) is None:
+        return  # no external provider, or a sessions-only gateway that never ticks
+    homes = await asyncio.to_thread(_cron_tick_profile_homes, runner.config)
+    provider = await asyncio.to_thread(effective_cron_scheduler, current, ticked=homes)
+    if provider is current or runner._cron_provider is not current:
+        return  # still one profile, or another rescan swapped it while this one listed profiles
+    if not runner._running or getattr(runner, "_draining", False):
+        return  # never start a ticker under shutdown
+    ticker_stop = threading.Event()
+    ticker = _start_cron_ticker(runner, provider, ticker_stop, homes)
+    # Chronos may already be polling locally after an identity rejection.
+    runner._cron_ticker_stop.set()
+    runner._cron_ticker_stop = ticker_stop
+    # Published together once the ticker runs: a failed start keeps the external provider, so the
+    # next rescan retries instead of seeing a built-in provider with no ticker behind it.
+    runner._cron_provider, runner._cron_thread = provider, ticker
+    logger.warning("cron.provider '%s' does not support multiplex_profiles; using built-in ticker", current.name)
+    from agent.memory_provider import spawn_context_thread
+    spawn_context_thread(disarm_external_schedules, name="cron-disarm-external", args=(current, homes)).start()
 
 
 async def _start_gateway_shutdown_tail(
@@ -929,8 +957,28 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
     """Run the gateway without ever turning an inherited daemon TTY (tmux respawn loop, hidden
     Windows console) into a lazy-install ``input()`` prompt that blocks the event loop (#125607)."""
     from pm.extras import suppress_interactive_install_prompts
+    from hermes_cli.pool_claim import claim_started, is_pool_unclaimed
+    if is_pool_unclaimed() and claim_started().exists():
+        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+        logger.error("Incomplete pool claim; retire this slot")
+        raise SystemExit(GATEWAY_FATAL_CONFIG_EXIT_CODE)
     with suppress_interactive_install_prompts():
         return await _start_gateway_runtime(config, replace, verbosity, force, idle_exit, sessions_only)
+
+
+async def _boot_platform_baseline(config: Optional[GatewayConfig]):
+    """The launch home's platform files just before the start reads its config (none for a caller-supplied
+    config, which the platform watcher never reconciles): the runner's watcher compares against these,
+    so an edit landing during the boot that follows (MCP discovery can take minutes) is applied once it
+    runs. A failed read leaves it to the runner's own, at its start."""
+    if config is not None:
+        return None
+    from gateway.run_platform_reconcile import boot_platform_baseline
+    from gateway.run_shutdown import _log_suppressed
+    from hermes_constants import get_process_hermes_home
+    with _log_suppressed(logging.DEBUG, "boot platform baseline failed", exc_info=True):
+        return await asyncio.to_thread(boot_platform_baseline, get_process_hermes_home())
+    return None
 
 
 async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace: bool = False,
@@ -971,6 +1019,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
 
     # Config verdicts come before the duplicate-instance guard: `--replace` must not stop a healthy
     # gateway for a launch that cannot start.
+    boot_baseline = await _boot_platform_baseline(config)  # the files as the read below sees them
     resolved_config = config if config is not None else load_gateway_config_for_runner()
     exit_on_invalid_api_port()
     # The first turn's prompt needs the host toolchain probe (five subprocess calls); start it now
@@ -1042,6 +1091,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         # ``--replace`` is explicit startup authority, not a durable reconnect policy: GatewayRunner scopes
         # it to cold adapter connects and clears it before the background reconnect watcher starts.
         runner._platform_lock_takeover_on_start = bool(replace)
+        runner._boot_platform_baseline = boot_baseline
 
         # Unexpected signals exit non-zero so service managers revive us; planned stops write a marker first.
         _signal_initiated_shutdown = [False]

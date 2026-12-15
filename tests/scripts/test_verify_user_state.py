@@ -826,6 +826,84 @@ def test_over_cap_snapshot_deleting_oldest_without_new_backup_is_owed_rotation(t
         "profiles/work/backups/config/config.yaml.good.20261207-211201"]
 
 
+def _spared_large_good_backup(home, monkeypatch, stamp_prefix):
+    """A real shrink clobber: one large copy, then DEFAULT_KEEP small ones. _prune_backups spares
+    the large copy past the cap, so the dir holds DEFAULT_KEEP + 1 copies at rest."""
+    from hermes_cli.config_backups import DEFAULT_KEEP, backup_config
+
+    cfg = home / "profiles" / "work" / "config.yaml"
+    stamps = iter(f"{stamp_prefix}{i:02d}" for i in range(10, 99))
+    monkeypatch.setattr("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps))
+    cfg.write_text("model: a\n" + "# pad\n" * 600, encoding="utf-8")
+    large = backup_config(cfg, "good")
+    for step in range(DEFAULT_KEEP):
+        cfg.write_text(f"step: {step}\n", encoding="utf-8")
+        assert backup_config(cfg, "good") is not None
+    assert large is not None and large.exists()
+    assert len(list(large.parent.iterdir())) == DEFAULT_KEEP + 1
+    return cfg, large
+
+
+def test_deleting_the_spared_large_good_backup_without_new_backup_fails(tmp_path, monkeypatch):
+    """Over the cap at rest is not an unfinished prune: the product keeps that older large copy
+    on purpose (the last full-size config), so its loss must fail."""
+    home = _home(tmp_path)
+    _cfg, large = _spared_large_good_backup(home, monkeypatch, "20261213-1500")
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(large)
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == [f"profiles/work/backups/config/{large.name}"]
+    assert report["rotated_config_backups"] == []
+
+
+def test_snapshot_mid_backup_tolerates_the_spared_copy_the_prune_then_drops(tmp_path, monkeypatch):
+    """A new large copy lifts the spare threshold, so the real prune drops the spared copy too;
+    a snapshot taken between its publish and prune sees both deletions as owed."""
+    import hermes_cli.config as hcfg
+    from hermes_cli.config_backups import backup_config
+
+    home = _home(tmp_path)
+    cfg, large = _spared_large_good_backup(home, monkeypatch, "20261213-1510")
+    oldest_small = min(p for p in large.parent.iterdir() if p != large)
+    taken: dict = {}
+    real_secure = hcfg._secure_file
+
+    def snapshot_mid_call(path):  # runs after copy2 published the copy, before _prune_backups
+        real_secure(path)
+        taken.setdefault("snap", vus.snapshot_home(str(home)))
+
+    monkeypatch.setattr(hcfg, "_secure_file", snapshot_mid_call)
+    cfg.write_text("model: b\n" + "# pad\n" * 600, encoding="utf-8")
+    assert backup_config(cfg, "good") is not None
+    assert not large.exists() and not oldest_small.exists()
+
+    report = vus.verify_home(str(home), taken["snap"])
+    assert report["ok"] is True, vus._render(report)
+    assert sorted(report["rotated_config_backups"]) == sorted(
+        f"profiles/work/backups/config/{p.name}" for p in (large, oldest_small))
+
+
+def test_over_cap_snapshot_owes_a_bigger_copy_below_the_large_backup_floor(tmp_path):
+    """The prune spares only copies of at least _LARGE_BACKUP_MIN_BYTES; a merely bigger one
+    past the cap is still rotated out."""
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    oldest = _write_good_backup(str(profile), "20261207-211201", "v: 1\n" + "#" * 100 + "\n")
+    for i in range(2, 7):
+        _write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n")
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(oldest)
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is True, vus._render(report)
+    assert report["rotated_config_backups"] == [
+        "profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
 def test_deleting_newer_good_backup_out_of_order_fails(tmp_path):
     home = _home(tmp_path)
     profile = home / "profiles" / "work"

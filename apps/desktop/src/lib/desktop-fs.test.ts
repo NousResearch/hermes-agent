@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { setApiRequestConnection } from '@/api/client'
+import { setApiRequestConnection, setSessionOwnerResolver } from '@/api/client'
 import { $connection } from '@/store/session'
 
 import {
@@ -12,6 +12,7 @@ import {
   desktopFileDiff,
   DesktopFileMissingError,
   desktopFsCacheKey,
+  desktopFsRequestRouteKey,
   desktopGitRoot,
   readDesktopDir,
   readDesktopFileDataUrl,
@@ -21,16 +22,19 @@ import {
   selectDesktopPaths,
   setDesktopFsRemotePicker,
   shouldOfferLocalReveal,
-  watchCurrentRemoteFsRenameSupport
+  watchCurrentRemoteFsRenameSupport,
+  writeDesktopFileText
 } from './desktop-fs'
 import { isBrowserHostedDesktop } from './platform'
 import { markRemoteFsRenameSupport, resetRemoteFsRenameSupport } from './remote-fs-rename'
+import { exportReport, preflightReportExport } from './report-export'
 
 const readDir = vi.fn(async () => ({ entries: [{ name: 'local', path: '/local', isDirectory: true }] }))
 const readFileText = vi.fn(async (): Promise<unknown> => ({ path: '/local/file.txt', text: 'local', byteSize: 5 }))
 const readFileDataUrl = vi.fn(async (): Promise<unknown> => 'data:text/plain;base64,bG9jYWw=')
 const gitRoot = vi.fn(async () => '/local')
 const selectPaths = vi.fn(async () => ['/local'])
+const writeTextFile = vi.fn(async (path: string) => ({ path }))
 
 const api = vi.fn(async ({ path }: { path: string }): Promise<unknown> => {
   if (path.startsWith('/api/fs/list?')) {
@@ -72,7 +76,8 @@ function stubBridge() {
       readDir,
       readFileDataUrl,
       readFileText,
-      selectPaths
+      selectPaths,
+      writeTextFile
     }
   })
 }
@@ -93,6 +98,25 @@ describe('desktop filesystem facade', () => {
     delete document.documentElement.dataset.hermesDesktopHost
     setDesktopFsRemotePicker(null)
     resetRemoteFsRenameSupport()
+  })
+
+  it('budgets both export helper calls plus transport time without changing other file deadlines', async () => {
+    const scope = { owner: { connectionId: 'gateway-a', profile: 'work' }, sessionId: 'session-1' }
+    api.mockResolvedValueOnce({ formats: {} }).mockResolvedValueOnce({ ok: true })
+    await preflightReportExport('/report.md', scope)
+    await exportReport('/report.md', 'Approved', ['pdf'], scope)
+    await createRemoteDir('/work/new')
+
+    expect(api).toHaveBeenCalledTimes(3)
+    expect(api.mock.calls[0][0]).not.toHaveProperty('timeoutMs')
+    expect(api.mock.calls[1][0]).toMatchObject({
+      ...scope.owner,
+      body: { content: 'Approved', formats: ['pdf'], path: '/report.md', session_id: 'session-1' },
+      method: 'POST',
+      path: '/api/fs/export-report',
+      timeoutMs: 660_000
+    })
+    expect(api.mock.calls[2][0]).not.toHaveProperty('timeoutMs')
   })
 
   it('uses local Electron filesystem methods in local mode', async () => {
@@ -213,6 +237,59 @@ describe('desktop filesystem facade', () => {
       path: '/api/fs/read-data-url?path=%2Fsrv%2Fproject%2Fimage.png',
       profile: 'default'
     })
+  })
+
+  it('reads a file owned by another connection through that connection from a local-primary window', async () => {
+    // HADESK-780: retrying a turn whose image was staged on connection B must read B's copy,
+    // never this machine's disk (a missing path fails; a matching one uploads unrelated bytes).
+    $connection.set({ mode: 'local', profile: 'default' } as never)
+    setApiRequestConnection('local')
+    setSessionOwnerResolver(id => (id === 'remote-chat' ? { connectionId: 'box-b', profile: 'ops' } : null))
+
+    try {
+      await expect(
+        readDesktopFileDataUrl('/srv/cache/img.png', { owner: { connectionId: 'box-b', profile: 'ops' } })
+      ).resolves.toBe('data:text/plain;base64,cmVtb3Rl')
+      await expect(readDesktopFileDataUrl('/srv/cache/img.png', { sessionId: 'remote-chat' })).resolves.toBe(
+        'data:text/plain;base64,cmVtb3Rl'
+      )
+      await expect(readDesktopFileText('/srv/cache/notes.md', { sessionId: 'remote-chat' })).resolves.toMatchObject({
+        text: 'remote'
+      })
+      expect(readFileDataUrl).not.toHaveBeenCalled()
+      expect(readFileText).not.toHaveBeenCalled()
+      expect(api).toHaveBeenCalledWith({
+        connectionId: 'box-b',
+        path: '/api/fs/read-data-url?path=%2Fsrv%2Fcache%2Fimg.png&session_id=remote-chat',
+        profile: 'ops'
+      })
+
+      // Editing that chat's file saves back to B, under B's save-lock key, never this disk.
+      api.mockResolvedValueOnce({ ok: true, path: '/srv/cache/notes.md' })
+      await expect(writeDesktopFileText('/srv/cache/notes.md', 'edited', { sessionId: 'remote-chat' })).resolves.toEqual({
+        path: '/srv/cache/notes.md'
+      })
+      expect(writeTextFile).not.toHaveBeenCalled()
+      expect(api).toHaveBeenCalledWith({
+        body: { content: 'edited', path: '/srv/cache/notes.md', session_id: 'remote-chat' },
+        connectionId: 'box-b',
+        method: 'POST',
+        path: '/api/fs/write-text',
+        profile: 'ops'
+      })
+      expect(desktopFsRequestRouteKey({ sessionScope: { sessionId: 'remote-chat' } })).toBe('connection:box-b:ops')
+      expect(desktopFsRequestRouteKey({ sessionScope: { sessionId: 'local-chat' } })).toBe('local')
+
+      // The owner is this machine: the local disk is still the source.
+      api.mockClear()
+      await expect(
+        readDesktopFileDataUrl('/work/img.png', { owner: { connectionId: 'local', profile: 'default' } })
+      ).resolves.toBe('data:text/plain;base64,bG9jYWw=')
+      expect(readFileDataUrl).toHaveBeenCalledWith('/work/img.png')
+      expect(api).not.toHaveBeenCalled()
+    } finally {
+      setSessionOwnerResolver(null)
+    }
   })
 
   it('pins remote filesystem requests to the active registry connection', async () => {
@@ -356,6 +433,35 @@ describe('desktop filesystem facade', () => {
 
     expect(selectPaths).toHaveBeenCalledWith({ directories: false, multiple: false, profile: 'team-remote' })
     expect(remoteSelect).not.toHaveBeenCalled()
+  })
+
+  it("browses another machine's folders as that machine, even from a local window (HADESK-814)", async () => {
+    const remoteSelect = vi.fn(async () => ['/opt/data/workspace/repo'])
+    const scope = { owner: { connectionId: 'box-b', profile: 'work' } }
+    $connection.set({ mode: 'local', profile: 'default' } as never)
+    setDesktopFsRemotePicker({ selectPaths: remoteSelect })
+
+    await expect(desktopDefaultCwd(scope)).resolves.toEqual({ cwd: '/backend/project', branch: 'main' })
+    await expect(selectDesktopPaths({ directories: true }, scope)).resolves.toEqual(['/opt/data/workspace/repo'])
+    await readDesktopDir('/opt/data/workspace', scope)
+    await createRemoteDir('/opt/data/workspace/new', scope)
+
+    expect(remoteSelect).toHaveBeenCalledWith({ directories: true, multiple: false }, scope)
+    expect(api).toHaveBeenCalledWith({ connectionId: 'box-b', path: '/api/fs/default-cwd', profile: 'work' })
+    expect(api).toHaveBeenCalledWith({
+      connectionId: 'box-b',
+      path: '/api/fs/list?path=%2Fopt%2Fdata%2Fworkspace',
+      profile: 'work'
+    })
+    expect(api).toHaveBeenCalledWith({
+      body: { path: '/opt/data/workspace/new' },
+      connectionId: 'box-b',
+      method: 'POST',
+      path: '/api/files/mkdir',
+      profile: 'work'
+    })
+    expect(selectPaths).not.toHaveBeenCalled()
+    expect(readDir).not.toHaveBeenCalled()
   })
 
   it('limits the remote picker to single-directory selection', async () => {

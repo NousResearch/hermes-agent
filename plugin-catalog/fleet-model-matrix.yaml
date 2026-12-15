@@ -2,16 +2,7 @@ name: fleet-model-matrix
 title: "Fleet Model Matrix"
 repo: https://github.com/cygnostik/hermes-FMM
 sha: "7e0a5b82d43eb84ad33a26b602842372b66f9c35"
-description: >-
-  Compare model settings across Hermes agents. Preview changes, apply them
-  to selected agents and restore from backups. Save presets for auxiliary
-  tasks, delegation and Mixture of Agents. Disclosure — reads routing settings
-  from connected profiles and writes selected sections through Hermes config
-  and gateway APIs. Main model, fallbacks and provider endpoints are optional.
-  Presets and backups are stored in plugin data with recognized credential
-  values filtered out. With explicit consent, Hermes can enable plugins or
-  download them from the catalog on destination agents. Compatible older
-  gateways may use profile-scoped Hermes CLI commands.
+description: "Compare model settings across Hermes agents. Preview changes, apply them to selected agents and restore from backups. Save presets for auxiliary tasks, delegation and Mixture of Agents. Disclosure — reads and writes the auxiliary, delegation and moa sections (plus main model, fallback providers and provider endpoints only when turned on) in selected profiles' config.yaml through Hermes config and gateway APIs on machines connected to Hermes Desktop, falling back to profile-scoped `hermes config` commands on older gateways; when you opt in on a push, it installs or enables required catalog plugins on destination agents, and they stay installed after a restore; presets and pre-change backups are kept in plugin data with credential values removed; no third-party network calls, background daemons, or reads of .env or auth.json."
 maintainer: "cygnostik"
 tier: community
 category: models

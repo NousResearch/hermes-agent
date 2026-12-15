@@ -277,6 +277,10 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
     add("--format", choices=["text", "stream-json"], default="text", dest="output_format", help=(
         "Output format for single-query mode (-q). 'text' prints the final response as plain text (default). "
         "'stream-json' emits newline-delimited JSON events (JSONL), implies --quiet, and cannot be combined with --tui."))
+    add("--input-format", choices=["text", "stream-json"], default="text", dest="input_format", help=(
+        "'stream-json' reads JSONL commands from stdin on one session: {\"type\":\"user\",\"id\":...,\"text\":...}, "
+        "{\"type\":\"cancel\",\"id\":...}, {\"type\":\"approval\",\"prompt_id\":...,\"choice\":...}. "
+        "Implies --format stream-json; replaces -q/--query-file. Default 'text' never parses stdin as commands."))
     add("--resume", "-r", metavar="SESSION_ID", default=SUPPRESS, help=(
         "Resume a previous session by ID (shown on exit), or 'latest' "
         "for the most recent session"))

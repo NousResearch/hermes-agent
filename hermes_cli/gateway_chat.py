@@ -254,6 +254,9 @@ async def run_gateway_chat(args, emitter=None):
             await asyncio.to_thread(write_breadcrumb, snapshot["stored_session_id"])
         if emitter is not None:
             emitter.bind_session(snapshot["stored_session_id"])
+        if getattr(args, "input_format", "text") == "stream-json":
+            from hermes_cli.stream_json_input import run_duplex
+            return await run_duplex(client, snapshot, emitter)
         from hermes_cli.program_resume import bypass_flags
         view = GatewayChatView(client, snapshot, quiet=quiet, emitter=emitter,
                                usage_file=getattr(args, "usage_file", None),
@@ -408,7 +411,9 @@ def launch_from_args(args) -> int:
                 return failed(f"cannot read --query-file {query_file}: {exc}", 2)
             if not args.query.strip():
                 return failed(f"--query-file {query_file} is empty", 2)
-        if not (getattr(args, "query", None) or getattr(args, "q", None) or getattr(args, "oneshot", None) or sys.stdin.isatty()):
+        duplex = getattr(args, "input_format", "text") == "stream-json"
+        if not (duplex or getattr(args, "query", None) or getattr(args, "q", None) or getattr(args, "oneshot", None)
+                or sys.stdin.isatty()):
             raise GatewayClientError("Noninteractive chat requires --query or --oneshot")
         return asyncio.run(run_gateway_chat(args, emitter=emitter))
     except (GatewayClientError, OSError, TimeoutError, WebSocketException) as exc:

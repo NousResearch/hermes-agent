@@ -18,9 +18,15 @@ _TOOL_OUTPUT_CAP = 5000
 def stream_json_requested(args) -> bool:
     """True when ``--format stream-json`` was passed; exits 2 on the combinations the protocol forbids
     (no query to answer, or the interactive TUI transport) and forces quiet mode on ``args``."""
+    duplex = getattr(args, "input_format", "text") == "stream-json"
+    if duplex:
+        if getattr(args, "query", None) or getattr(args, "query_file", None):
+            print("Error: --input-format stream-json reads prompts from stdin; drop -q/--query-file.", file=sys.stderr)
+            raise SystemExit(2)
+        args.output_format = "stream-json"
     if getattr(args, "output_format", "text") != "stream-json":
         return False
-    if not (getattr(args, "query", None) or getattr(args, "query_file", None)):
+    if not (duplex or getattr(args, "query", None) or getattr(args, "query_file", None)):
         print("Error: --format stream-json requires -q/--query.", file=sys.stderr)
         raise SystemExit(2)
     if getattr(args, "tui", False):
@@ -102,6 +108,10 @@ class StreamJsonEmitter:
         self._emit(payload)
         print(f"\nsession_id: {session_id or self._session_id}", file=sys.stderr)  # same stderr contract as -Q
         return exit_code
+
+    def emit(self, obj: dict) -> None:
+        """Write one protocol record (the duplex client's per-prompt records go through here)."""
+        self._emit(obj)
 
     def _emit(self, obj: dict) -> None:
         try:

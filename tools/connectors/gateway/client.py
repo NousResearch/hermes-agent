@@ -29,7 +29,7 @@ from tools.connectors.gateway.errors import (
     parse_gateway_error,
 )
 
-from tools.connectors.gateway.merge import PlannedCall
+from tools.connectors.gateway.merge import NOT_SENT, UNKNOWN, PlannedCall, raised_outcome
 from tools.managed_gateway_identity import CallRef, connector_headers, log_connector_outcome, response_request_id
 
 logger = logging.getLogger(__name__)
@@ -309,7 +309,17 @@ class ConnectorClient:
             return self._execute_legacy(planned, return_to=return_to, op=op)
         results: list[dict[str, Any]] = []
         for index, plan in enumerate(planned):
-            result = self._execute_one(plan, return_to=return_to, op=op)
+            try:
+                result = self._execute_one(plan, return_to=return_to, op=op)
+            except ToolGatewayError as exc:
+                if not results:
+                    raise
+                # The calls before this one ran; the ones after it were never sent.
+                failed = {"code": exc.code, "message": str(exc), "outcome": raised_outcome(exc)}
+                unsent = {"code": exc.code, "message": "Not sent: an earlier call in this batch failed.",
+                          "outcome": NOT_SENT}
+                return results + [{"data": None, "error": failed}] + [
+                    {"data": None, "error": dict(unsent)} for _ in planned[index + 1:]]
             if result is None:
                 if origin:
                     _LEGACY_EXECUTE_ORIGINS.add(origin)
@@ -328,10 +338,14 @@ class ConnectorClient:
         ).model_dump(by_alias=True, exclude_none=True)
         url = self._url(wire.CONNECTOR_EXECUTE_PATH)
         idempotency_key = str(uuid.uuid4())
+        # A lost reply or a gateway 5xx may follow a call the app already ran; a refusal of the retry
+        # (an expired sign-in, say) then proves nothing about the first attempt.
+        may_have_run = False
         for attempt in range(1 + _MAX_RETRIES):
             response = self._send("POST", url, body, timeout=EXECUTE_TIMEOUT_SECONDS, idempotency_key=idempotency_key,
                                   retry_transport=attempt < _MAX_RETRIES)
             if response is None:
+                may_have_run = True
                 continue
             status = int(getattr(response, "status_code", 0))
             payload = _safe_json(response)
@@ -345,17 +359,24 @@ class ConnectorClient:
             code = failure.code if failure else parse_gateway_error(status, payload, headers).code
             log_connector_outcome(_EXECUTE_ROUTE, status, code=code,
                                   request_id=(failure.request_id if failure else None) or request_id, call=self._call)
-            if status == 400 and _rejects_single_call_form(payload):
+            # After an unanswered attempt the array form would send the call again under a new key.
+            if status == 400 and _rejects_single_call_form(payload) and not may_have_run:
                 return None
             wait = _retry_wait(status, headers) if attempt < _MAX_RETRIES else None
             if wait is not None:
                 logger.debug("Connector execute attempt %d got %d; retrying with same key", attempt + 1, status)
+                may_have_run = may_have_run or status in _RETRY_ONCE_STATUSES
                 if wait:
                     self._sleep(wait)
                 continue
             if failure is None:
-                raise parse_gateway_error(status, payload, headers)
-            return {"data": None, "error": _error_dict(failure, status=status, request_id=request_id)}
+                error = parse_gateway_error(status, payload, headers)
+                error.outcome = UNKNOWN if may_have_run else None
+                raise error
+            entry = _error_dict(failure, status=status, request_id=request_id)
+            if may_have_run:
+                entry["outcome"] = UNKNOWN
+            return {"data": None, "error": entry}
         raise ToolGatewayError("connector execute retries exhausted", code="TRANSPORT_ERROR", retryable=True)
 
     def _execute_legacy(

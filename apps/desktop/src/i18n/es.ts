@@ -5678,6 +5678,14 @@ export const esOverrides = {
       statusDone: 'Listo',
       resultUnavailable: 'Resultado no disponible',
       resultInterrupted: 'Interrumpido',
+      connectorOutcome: {
+        notSent: 'No enviado',
+        unknown: 'Resultado desconocido',
+        confirmed: 'Ejecutado, salida no guardada',
+        notSentDetail: 'No se cambió nada en la app.',
+        unknownDetail: 'No llegó ninguna respuesta, así que puede que esto ya haya ocurrido en la app. Si cambia algo allí, compruébalo antes de volver a intentarlo.',
+        confirmedDetail: 'La app ya lo hizo; solo falló guardar su salida en este equipo.'
+      },
       memoryWriteNoted: 'Escritura de memoria anotada',
       previewSummary: size => `Mostrando vista previa (${size} en total)`,
       previewSummaryUnknown: 'Mostrando vista previa',

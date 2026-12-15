@@ -1,6 +1,7 @@
 """Pure partitioning, result splicing, and rendering for mixed tool-call batches.
 
 Correlate all remote results by original call position, never wire ``index``.
+Every error entry says where the call stopped (``outcome``), so a refusal is never read as a lost reply.
 """
 
 from __future__ import annotations
@@ -8,22 +9,80 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
-from tools.connectors.gateway.errors import render_connection_required
+from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, render_connection_required
 from tools.connectors.gateway.names import parse_connector_name
+from tools.connectors.gateway.wire import execute_error_family
 from tools.connectors.turn import connection_surface
 
 __all__ = [
+    "CONFIRMED",
+    "FAILED",
+    "NOT_SENT",
+    "UNKNOWN",
     "Partition",
     "PlannedCall",
     "assemble_results",
     "fill_remote_failure",
     "partition_calls",
+    "raised_outcome",
     "render_remote_entry",
     "splice_remote_results",
 ]
 
 # Codes the user resolves by connecting the app; both carry the card or link.
 _CONNECTION_CODES = frozenset({"CONNECTION_REQUIRED", "CONNECTION_EXPIRED"})
+
+# Where a failed call stopped. NOT_SENT: refused before the app was asked, nothing changed.
+# FAILED: the app answered with an error. UNKNOWN: no answer, the app may have done it.
+# CONFIRMED: the app did it and only a local step after it (saving a download) failed.
+NOT_SENT = "not_sent"
+FAILED = "failed"
+UNKNOWN = "unknown"
+CONFIRMED = "confirmed"
+
+# Gateway codes the family alone would misplace; any other product code is NOT_SENT, any other backend code
+# UNKNOWN. A failure Hermes raises itself is stamped where it happens: one file code can come before or after
+# the app ran (``files.execute_with_files``).
+_OUTCOME_BY_CODE = {
+    "PROVIDER_ERROR": FAILED,
+    "PROVIDER_RATE_LIMITED": NOT_SENT,
+    "POLICY_UNAVAILABLE": NOT_SENT,
+}
+
+_GUIDANCE = {
+    UNKNOWN: ("No answer came back, so this call may already have run. If it changes data, do not repeat it: "
+              "read the target back first to see whether it took effect."),
+    CONFIRMED: "The call already ran in the app; only saving its output here failed. Do not repeat the call.",
+}
+
+
+def call_outcome(code: str, family: Optional[str] = None) -> str:
+    """Where a call that ended in ``code`` stopped."""
+    known = _OUTCOME_BY_CODE.get(code)
+    if known:
+        return known
+    return NOT_SENT if execute_error_family(code, family) == "product" else UNKNOWN
+
+
+def raised_outcome(exc: Exception) -> str:
+    """Where a call stopped when its request raised. A request the gateway refused (or that never left)
+    changed nothing; one with no answer may have. A refusal that followed an unanswered attempt keeps
+    that attempt's uncertainty."""
+    if outcome := getattr(exc, "outcome", None):
+        return outcome
+    if isinstance(exc, (GatewayAuthError, GatewayUnavailable)):
+        return NOT_SENT
+    status = getattr(exc, "status", None)
+    return NOT_SENT if isinstance(status, int) and 400 <= status < 500 else UNKNOWN
+
+
+def _with_outcome(payload: dict[str, Any], outcome: str) -> dict[str, Any]:
+    """Beside the gateway's own ``hint``, which says how to fix the call, never in place of it."""
+    payload["outcome"] = outcome
+    guidance = _GUIDANCE.get(outcome)
+    if guidance:
+        payload["next_step"] = guidance
+    return payload
 
 
 @dataclass(frozen=True)
@@ -75,6 +134,7 @@ def partition_calls(calls: Sequence[Any]) -> Partition:
                         "Malformed connector tool name; expected "
                         "connectors__<connector>__{tool}."
                     ),
+                    outcome=NOT_SENT,
                 )
             )
             continue
@@ -85,8 +145,9 @@ def partition_calls(calls: Sequence[Any]) -> Partition:
 def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict[str, Any]:
     """Use the shared connection shape so links render consistently.
 
-    The model sees code, message, connector, hint, structured details, and ``family`` when the
-    gateway classified the failure. Transport details (status, request id) stay in the logs."""
+    The model sees code, message, connector, hint, structured details, ``family`` when the gateway
+    classified the failure, and the ``outcome``: one Hermes stamped itself, else the one its code implies.
+    Transport details (status, request id) stay in the logs."""
     error = remote.get("error") if isinstance(remote, Mapping) else None
     account = _opt_str(remote.get("account")) if isinstance(remote, Mapping) else None
     if not isinstance(error, Mapping):
@@ -126,6 +187,7 @@ def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict
     family = _opt_str(error.get("family"))
     if family:
         payload["family"] = family
+    _with_outcome(payload, _opt_str(error.get("outcome")) or call_outcome(code, family))
     return _with_account({"index": planned.position, "name": planned.name, "error": payload}, account)
 
 
@@ -152,6 +214,7 @@ def splice_remote_results(
                     plan.name,
                     code="PROVIDER_ERROR",
                     message="The gateway returned no result for this call.",
+                    outcome=UNKNOWN,
                 )
             )
     return entries
@@ -161,10 +224,11 @@ def fill_remote_failure(
     planned: Sequence[PlannedCall],
     message: str,
     *,
+    outcome: str,
     code: str = "PROVIDER_ERROR",
 ) -> list[dict[str, Any]]:
     return [
-        _error_entry(plan.position, plan.name, code=code, message=message)
+        _error_entry(plan.position, plan.name, code=code, message=message, outcome=outcome)
         for plan in planned
     ]
 
@@ -194,6 +258,7 @@ def assemble_results(
                 "",
                 code="PROVIDER_ERROR",
                 message="No result was produced for this call.",
+                outcome=UNKNOWN,
             )
         merged.append(entry)
     error_count = sum(1 for entry in merged if "error" in entry)
@@ -205,11 +270,11 @@ def assemble_results(
     }
 
 
-def _error_entry(position: int, name: str, *, code: str, message: str) -> dict[str, Any]:
+def _error_entry(position: int, name: str, *, code: str, message: str, outcome: str) -> dict[str, Any]:
     return {
         "index": position,
         "name": name,
-        "error": {"code": code, "message": message},
+        "error": _with_outcome({"code": code, "message": message}, outcome),
     }
 
 

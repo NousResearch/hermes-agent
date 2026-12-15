@@ -20,7 +20,7 @@ from tools.connectors.gateway.errors import ToolGatewayError
 from tools.connectors.gateway.file_paths import Location, location, require_target
 from tools.connectors.gateway.file_schema import FileInput, model_schema, walk_file_inputs
 from tools.connectors.gateway.file_storage import entries, scan, stage, upload_files
-from tools.connectors.gateway.merge import PlannedCall
+from tools.connectors.gateway.merge import CONFIRMED, NOT_SENT, PlannedCall
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.connectors.gateway.wire import CONNECTOR_FILE_MAX_BYTES
 from tools.user_device.routes import DeviceRequestError
@@ -200,14 +200,14 @@ def prepare(client, plan: PlannedCall, task: str, stack: ExitStack) -> PreparedC
     return PreparedCall(replace(plan, arguments=args), target, device, tuple(p for s in sources for p in s.skipped))
 
 
-def _failure(exc: Exception, default: str) -> dict:
+def _failure(exc: Exception, default: str, outcome: str) -> dict:
     if isinstance(exc, DeviceRequestError):
         code, message = getattr(exc, "reason", default), exc.message
     elif isinstance(exc, (OutboundFileError, ToolGatewayError)):
         code, message = exc.code, str(exc)
     else:
         code, message = default, "Cannot transfer files for this call. Check the paths and tool schema."
-    error = {"code": code, "message": message, "family": wire.execute_error_family(code) or "backend"}
+    error = {"code": code, "message": message, "family": wire.execute_error_family(code) or "backend", "outcome": outcome}
     if code == "FILE_NOT_ALLOWED":
         error["hint"] = "Pass a permitted local file path."
     if paths := getattr(exc, "paths", ()):
@@ -228,7 +228,7 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None) 
             try:
                 runnable.append((slot, prepare(client, plan, task, stack)))
             except _FAILURES as exc:
-                results[slot] = _failure(exc, "FILE_UPLOAD_FAILED")
+                results[slot] = _failure(exc, "FILE_UPLOAD_FAILED", NOT_SENT)
         if not runnable:
             return results
         remote = client.execute([call.plan for _, call in runnable], **return_to_args())
@@ -239,5 +239,6 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None) 
                     saved["data"] = {**saved["data"], "skipped": list(call.skipped[:50])}
                 results[slot] = saved
             except _FAILURES as exc:
-                results[slot] = _failure(exc, "DOWNLOAD_FAILED")
+                # The app already ran the call; only bringing its output here failed.
+                results[slot] = _failure(exc, "DOWNLOAD_FAILED", CONFIRMED)
     return results

@@ -660,6 +660,8 @@ def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any]
         result = agent._guardrail_block_result(guardrail_decision)
         error_type = "guardrail_block"
         error_message = getattr(guardrail_decision, "message", None) or "Tool blocked by guardrail policy"
+    from tools.connectors import refuse_connector_call  # health: allow PLC0415 -- connector package stays lazy on the tool path
+    result = refuse_connector_call(ref.name, result)  # a blocked app call changed nothing in the app
     ref.emit_post(agent, result, status="blocked", error_type=error_type, error_message=error_message)
     return result
 
@@ -671,11 +673,7 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
         block_msg, modified_args = _dispatch_pre_tool_call_hooks(
-            ref.name,
-            ref.args,
-            **tool_hook_ids(agent, ref.task_id, ref.call_id),
-            middleware_trace=list(ref.trace),
-        )
+            ref.name, ref.args, **tool_hook_ids(agent, ref.task_id, ref.call_id), middleware_trace=list(ref.trace))
         return block_msg, (ref.args if modified_args is None else modified_args)
     except Exception:
         return None, ref.args
@@ -847,6 +845,10 @@ def _run_agent_tool_execution_middleware(
             "tool_call_id": tool_call_id or "",
         },
     )
+    if not state.dispatched:
+        # Relay or an execution policy answered in the call's place, so an app call never left.
+        from tools.connectors import refuse_connector_call  # health: allow PLC0415 -- connector package stays lazy on the tool path
+        state.result = refuse_connector_call(function_name, state.result)
     return state
 
 

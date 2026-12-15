@@ -536,6 +536,23 @@ class TestConcurrentToolExecution:
 
 
     @pytest.mark.parametrize("concurrent", [False, True])
+    def test_a_blocked_app_call_says_it_was_not_sent(self, agent, monkeypatch, concurrent):
+        """A pre_tool_call block in the agent loop never reaches the gateway, and the row says so."""
+        calls = [_mock_tool_call(name="connectors__notion__UPDATE_PAGE", arguments='{"page":"p1"}', call_id="n1"),
+                 _mock_tool_call(name="write_file", arguments='{"path":"a.txt","content":"x"}', call_id="w1")]
+        messages = []
+        monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks",
+                            lambda *args, **kwargs: ("Blocked by policy", None))
+
+        with patch("tools.calls.handle_function_call", side_effect=AssertionError("should not run")):
+            run = agent._execute_tool_calls_concurrent if concurrent else agent._execute_tool_calls_sequential
+            run(_mock_assistant_msg(content="", tool_calls=calls), messages, "task-1")
+
+        results = {m["tool_call_id"]: json.loads(m["content"]) for m in messages}
+        assert results["n1"]["error"] == {"code": "BLOCKED", "message": "Blocked by policy", "outcome": "not_sent"}
+        assert results["w1"] == {"error": "Blocked by policy"}  # other tools keep their error shape
+
+    @pytest.mark.parametrize("concurrent", [False, True])
     def test_tool_execution_middleware_replacement_emits_one_terminal_hook(
         self,
         agent,

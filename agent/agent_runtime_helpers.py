@@ -2008,10 +2008,10 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     block_message: Optional[str] = None
     if not pre_tool_block_checked:
         block_message, function_args = _pre_tool_block_message(
-            agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace
-        )
+            agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace)
     if block_message is not None:
-        result = json.dumps({"error": block_message}, ensure_ascii=False)
+        from tools.connectors import refuse_connector_call  # health: allow PLC0415 -- connector package stays lazy on the tool path
+        result = refuse_connector_call(function_name, json.dumps({"error": block_message}, ensure_ascii=False))
         emit_terminal_post_tool_call(
             agent, function_name=function_name, function_args=function_args, result=result,
             effective_task_id=effective_task_id, tool_call_id=tool_call_id, status="blocked",

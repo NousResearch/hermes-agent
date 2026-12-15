@@ -24,6 +24,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "guest_identity_pending": "tools.connectors.gateway.config",
     "is_connector_name": "tools.connectors.gateway.names",
     "manage_connections": "tools.connectors.tool",
+    "refuse_connector_call": "tools.connectors.dispatch",
 }
 
 __all__ = sorted(_LAZY_EXPORTS)

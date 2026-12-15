@@ -5695,6 +5695,14 @@ export const deOverrides = {
       statusDone: 'Fertig',
       resultUnavailable: 'Ergebnis nicht verfügbar',
       resultInterrupted: 'Unterbrochen',
+      connectorOutcome: {
+        notSent: 'Nicht gesendet',
+        unknown: 'Ergebnis unbekannt',
+        confirmed: 'Ausgeführt, Ausgabe nicht gespeichert',
+        notSentDetail: 'In der App wurde nichts geändert.',
+        unknownDetail: 'Es kam keine Antwort, daher ist dies in der App möglicherweise schon passiert. Falls es dort etwas ändert, prüfe es, bevor du es erneut versuchst.',
+        confirmedDetail: 'Die App hat dies bereits ausgeführt; nur das Speichern der Ausgabe auf diesem Computer ist fehlgeschlagen.'
+      },
       memoryWriteNoted: 'Speicher-Schreiben notiert',
       previewSummary: size => `Vorschau (${size} gesamt)`,
       previewSummaryUnknown: 'Vorschau wird angezeigt',

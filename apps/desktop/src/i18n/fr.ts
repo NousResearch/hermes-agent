@@ -4350,6 +4350,12 @@ export const frOverrides = {
     workerReadFailed: 'Impossible de lire la progression enregistrée.',
     restoreImageDraft: "Restaurer le brouillon d'image",
     queueCancelFailed: "Impossible de retirer le tour en file d'attente",
+    steerAnsweredTitle: 'La correction a atteint l\'agent',
+    steerAnsweredBody: 'La connexion a été coupée, mais Hermes indique que l\'agent a reçu votre correction et a répondu ensuite avant la fin du tour. Elle n\'a pas été renvoyée — vérifiez dans la réponse si elle a eu un effet.',
+    steerUnansweredTitle: 'Correction envoyée, sans réponse',
+    steerUnansweredBody: 'Votre correction a été envoyée, mais le tour s\'est terminé avant que l\'agent n\'y réponde. Elle n\'a pas été renvoyée — vérifiez si elle a eu un effet avant de la répéter.',
+    steerUnknownTitle: 'Correction non confirmée',
+    steerUnknownBody: 'La connexion a été coupée avant que Hermes ne confirme votre correction, et sa livraison ne peut pas être vérifiée. Elle n\'a pas été renvoyée — consultez la conversation avant de la répéter.',
     queueLostDiscard: 'Ignorer',
     queueLostDiscardTip:
       "La passerelle a redémarré en plein tour et ne peut pas le terminer. Ignorez-le pour que les tours en file d'attente derrière lui s'exécutent.",

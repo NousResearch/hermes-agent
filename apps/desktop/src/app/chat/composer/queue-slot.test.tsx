@@ -5,11 +5,13 @@ import type { HermesGateway } from '@/hermes'
 import { I18nProvider } from '@/i18n/context'
 import { en } from '@/i18n/en'
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { reconcilePendingSubmissions } from '@/store/pending-submissions'
+import { $sessions } from '@/store/session'
 
 import { renderComposerQueueSlot } from './queue-slot'
 
-afterEach(() => { cleanup(); $queuedPromptsBySession.set({}); localStorage.clear() })
+afterEach(() => { cleanup(); $queuedPromptsBySession.set({}); $sessions.set([]); clearNotifications(); localStorage.clear() })
 
 function makeInputs(
   request = vi.fn(async () => ({})),
@@ -294,4 +296,57 @@ it('Edit on a server-queued card opens it in the composer', async () => {
   fireEvent.click(rowButtons('later please').getByRole('button', { name: en.composer.queueEdit }))
 
   expect(inputs.beginQueuedEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 'adm-1', serverStatus: 'queued' }))
+})
+
+// EDGE-031: the steer's acknowledgement is lost (socket dropped) and its turn then ended. The owner's
+// receipt says what the correction reached; the card is never re-sent and nothing claims it applied.
+async function steerWithLostAck(receipt: (params: Record<string, unknown>) => unknown) {
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'adm-1', status: 'queued', user: 'later please', controls: ['steer', 'replace'] }
+  ])
+  const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+    if (method === 'prompt.steer_queued') {
+      throw new Error('gateway connection closed')
+    }
+
+    return receipt(params)
+  })
+  renderSlot(request as never)
+  await expand()
+  fireEvent.click(rowButtons('later please').getByRole('button', { name: en.composer.queueSteer }))
+  await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+
+  // One steer, one read: never a second steer or a resubmit.
+  expect(request.mock.calls.map(([method]) => method)).toEqual(['prompt.steer_queued', 'prompt.receipt'])
+
+  return $notifications.get()[0]
+}
+
+it.each([
+  ['consumed', en.composer.steerAnsweredTitle],
+  ['needs_confirmation', en.composer.steerUnansweredTitle],
+  ['unknown', en.composer.steerUnknownTitle],
+  [undefined, en.composer.steerUnknownTitle]
+])('a lost steer acknowledgement with %s evidence is reported from the receipt, never resent', async (evidence, title) => {
+  const notice = await steerWithLostAck(params => ({
+    admission_id: params.admission_id, status: 'terminal', outcome: 'interrupted', steer_evidence: evidence
+  }))
+
+  expect(notice).toMatchObject({ kind: 'warning', title })
+})
+
+it('a lost steer acknowledgement whose chat changed owner meanwhile is unknown, not the old owner\'s evidence', async () => {
+  const notice = await steerWithLostAck(params => {
+    $sessions.set([{ id: 'stored', connection_id: 'elsewhere', profile: 'other' }] as never)
+
+    return { admission_id: params.admission_id, status: 'terminal', outcome: 'interrupted', steer_evidence: 'consumed' }
+  })
+
+  expect(notice).toMatchObject({ kind: 'warning', title: en.composer.steerUnknownTitle })
+})
+
+it('a refused steer whose receipt shows the card still queued keeps the plain failure', async () => {
+  const notice = await steerWithLostAck(params => ({ admission_id: params.admission_id, status: 'queued' }))
+
+  expect(notice).toMatchObject({ kind: 'error', title: en.composer.queueStuckTitle })
 })

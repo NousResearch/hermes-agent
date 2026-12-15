@@ -260,6 +260,12 @@ export const zhHantOverrides = {
     workerReadFailed: '無法讀取已儲存的進度。',
     restoreImageDraft: '還原圖片草稿',
     queueCancelFailed: '無法移除排隊的回合',
+    steerAnsweredTitle: '更正已送達代理',
+    steerAnsweredBody: '連線中斷了，但 Hermes 顯示代理已收到你的更正，並在本輪結束前於其後作出回覆。未重新傳送——請查看回覆確認是否生效。',
+    steerUnansweredTitle: '更正已傳送，但未獲回覆',
+    steerUnansweredBody: '你的更正已傳送，但本輪在代理回覆前結束。未重新傳送——重複之前請先確認是否生效。',
+    steerUnknownTitle: '無法確認更正',
+    steerUnknownBody: 'Hermes 確認你的更正之前連線已中斷，無法核實是否送達。未重新傳送——重複之前請先查看對話。',
     queueLostDiscard: '捨棄',
     queueLostDiscardTip: '閘道在該回合進行中重新啟動，無法完成。捨棄後其後的排隊回合將繼續執行。'
   },

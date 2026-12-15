@@ -29,6 +29,7 @@ from gateway.session import (
     build_session_context,
 )
 from gateway.session_detached import detached_route_of
+from gateway.session_split import is_compression_continuation
 from gateway.session_transcript import TranscriptReadError
 from gateway.turn_context import TurnContext
 from gateway.warning_notifications import diagnostic_wake_muted
@@ -188,14 +189,38 @@ class GatewayTurnPersistenceMixin:
         # The agent thread already updated the contextvar; propagate to SessionEntry + _save() only
         # if the binding still points at the session this run was launched against.
         if agent_result.get("session_id") and agent_result["session_id"] != session_entry.session_id:
-            if session_entry.session_id == _run_start_session_id:
-                session_entry.session_id = agent_result["session_id"]
+            new_session_id = agent_result["session_id"]
+            if session_entry.session_id == _run_start_session_id and not await asyncio.to_thread(
+                    is_compression_continuation, self.session_store, session_key,  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    _run_start_session_id, new_session_id):
+                # Another conversation's session (#154994), not this one's compression child.
+                logger.warning(
+                    "Skipping agent-result session split sync for %s: %s is not a compression "
+                    "continuation of %s", session_key or "?", new_session_id, _run_start_session_id,
+                )
+            elif session_entry.session_id == _run_start_session_id:
+                session_entry.session_id = new_session_id
                 # The held turn lease follows the rotation (persistence writes to the NEW id).
                 self._rebind_turn_lease(_quick_key, run_generation, session_entry.session_id)
-                await self.async_session_store._save()
-                await self.async_session_store._record_gateway_session_peer(
-                    session_entry.session_id, session_key, source,
-                )
+                try:
+                    await self.async_session_store._save()
+                    await self.async_session_store._record_gateway_session_peer(
+                        session_entry.session_id, session_key, source,
+                    )
+                except Exception:
+                    # Same rule as _sync_session_after_run: a failed publication leaves the route as it was.
+                    self._rebind_turn_lease(_quick_key, run_generation, _run_start_session_id)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    try:
+                        await self.async_session_store.adopt_compression_child(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                            session_key, new_session_id, _run_start_session_id)
+                    except Exception:  # the publication's error is the one the turn reports
+                        logger.warning("Could not roll %s back to %s after a failed split",
+                                       session_key, _run_start_session_id, exc_info=True)
+                    # A detached or since-replaced entry is outside the index the CAS reads; the
+                    # turn's error reply must not land on the id it just refused.
+                    if session_entry.session_id == new_session_id:
+                        session_entry.session_id = _run_start_session_id
+                    raise
                 await asyncio.to_thread(
                     self._sync_telegram_topic_binding, source, session_entry, reason="agent-result-compression",
                 )

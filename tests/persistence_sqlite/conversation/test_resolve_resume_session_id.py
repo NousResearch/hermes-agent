@@ -81,3 +81,30 @@ def test_prefers_most_recent_child_when_fork_exists(holder):
     ])
     append_message(holder, "newer_fork", role="user", content="x")
     assert resolve_resume_session_id(holder, "parent") == "newer_fork"
+
+
+def test_a_chat_never_resumes_into_its_markerless_subagent_child(holder):
+    # #154994: an async batch child stored without ``_delegate_from``. A gateway turn waiting on the
+    # chat's lease reloads through this walk; it moved the turn onto the newest child with messages,
+    # the subagent, and the route followed it.
+    _make_chain(holder, [("chat", None)])
+    append_message(holder, "chat", role="user", content="hi")
+    create_session(holder, "async-child", source="subagent", parent_session_id="chat")
+    append_message(holder, "async-child", role="assistant", content="subagent report")
+    assert resolve_resume_session_id(holder, "chat") == "chat"
+
+
+def test_a_workers_own_continuation_still_resumes(holder):
+    create_session(holder, "worker", source="subagent")
+    create_session(holder, "worker-next", source="subagent", parent_session_id="worker")
+    append_message(holder, "worker-next", role="assistant", content="later turn")
+    assert resolve_resume_session_id(holder, "worker") == "worker-next"
+
+
+def test_a_store_without_created_source_still_walks(holder):
+    # A reader never migrates: the subagent clause drops out instead of failing the walk.
+    _make_chain(holder, [("root", None), ("child", "root")])
+    append_message(holder, "child", role="user", content="x")
+    holder._write_sql("DROP INDEX IF EXISTS idx_sessions_local_created_started")
+    holder._write_sql("ALTER TABLE sessions DROP COLUMN created_source")
+    assert resolve_resume_session_id(holder, "root") == "child"

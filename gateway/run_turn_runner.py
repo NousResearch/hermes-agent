@@ -28,6 +28,7 @@ from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import ea_default_reason_text
+from gateway.session_split import is_compression_continuation
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
@@ -1309,10 +1310,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         except Exception:
             logger.debug("Failed to restore thread_id from binding after session split", exc_info=True)
 
-    def _sync_session_after_run(self, agent_history):
+    def _sync_session_after_run(self, agent_history, result):
         """Sync session_id right after run_conversation(): compression can rotate before a follow-up
         model call fails, and the failure return must still point at the compressed child.
-        Returns (compacted_in_place, effective_session_id, effective_history_offset)."""
+        Returns (compacted_in_place, effective_session_id, effective_history_offset, split_rejected);
+        a rejected split rewrites *result* to the route's view (``_report_turn_on_route``)."""
         ctx = self._ctx
         runner = self._runner
         agent = ctx.agent_holder[0]
@@ -1321,8 +1323,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         compacted_in_place = bool(getattr(agent, "_last_compaction_in_place", False)) if agent else False
         agent_session_id = getattr(agent, 'session_id', ctx.session_id) if agent else ctx.session_id
         session_was_split = bool(agent and ctx.session_key and agent_session_id != ctx.session_id)
+        split_rejected = False
         if session_was_split:
-            logger.info("Session split detected: %s → %s (compression)", ctx.session_id, agent_session_id)
+            logger.info("Session split detected: %s → %s", ctx.session_id, agent_session_id)
             entry = runner.session_store._entries.get(ctx.session_key)
             persisted = False
             if entry:
@@ -1342,13 +1345,41 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         "compression finished",
                         ctx.session_key or "?", ctx.session_id, entry_session_id,
                     )
+                elif agent_session_id is not None and not is_compression_continuation(
+                        runner.session_store, ctx.session_key, ctx.session_id, agent_session_id):
+                    split_rejected = True
                 elif agent_session_id is not None:
                     if runner.session_store.adopt_compression_child(ctx.session_key, ctx.session_id, agent_session_id):
-                        runner.session_store._record_gateway_session_peer(agent_session_id, ctx.session_key, ctx.source)
+                        try:
+                            runner.session_store._record_gateway_session_peer(agent_session_id, ctx.session_key, ctx.source)
+                        except Exception:
+                            # A half-published split must not outlive the failure: the route would name a
+                            # session the rest of the store never adopted. The same CAS, run backwards.
+                            self._evict_foreign_session_agent()
+                            try:
+                                runner.session_store.adopt_compression_child(ctx.session_key, agent_session_id, ctx.session_id)  # ty: ignore[invalid-argument-type]  # the route held it
+                            except Exception:  # the publication's error is the one the turn reports
+                                logger.warning("Could not roll %s back to %s after a failed split",
+                                               ctx.session_key, ctx.session_id, exc_info=True)
+                            raise
                         persisted = True
                     else:  # a /resume or /new took the key after the check above
                         logger.info("Skipping session split sync for %s: the route moved off %s",
                                     ctx.session_key or "?", ctx.session_id)
+            elif agent_session_id is not None and ctx._run_still_current() and not is_compression_continuation(
+                    runner.session_store, ctx.session_key, ctx.session_id, agent_session_id):
+                split_rejected = True  # a detached route is never in _entries; it keeps its session too
+            if split_rejected:
+                # The agent came back on another conversation's session (#154994: an async subagent's).
+                # The route keeps its session, the result reports it (or the agent-result sync after the
+                # turn would move the route anyway), and the cached agent goes: it would carry the other
+                # session into every later turn of this route.
+                logger.warning(
+                    "Skipping session split sync for %s: %s is not a compression "
+                    "continuation of %s; the route keeps its session",
+                    ctx.session_key or "?", agent_session_id, ctx.session_id,
+                )
+                self._evict_foreign_session_agent()
             # Only after this run published its split — a stale /stop→/new predecessor must not
             # mutate routing state.
             if persisted:
@@ -1360,7 +1391,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     self._restore_telegram_thread_id_after_split(agent_session_id)
                 runner._sync_telegram_topic_binding(src, entry, reason="agent-run-compression")
         from gateway.session_cli_turn import cli_turn
-        if not cli_turn(ctx.inbound_message_id).get("model_override"):
+        if not split_rejected and not cli_turn(ctx.inbound_message_id).get("model_override"):
             # A `/model --once` / `/moa` turn ran another route for this admission only: the row keeps
             # the session's model, or a /resume would come back on the one-turn model.
             runner._sync_session_model_from_agent(agent_session_id, agent)
@@ -1368,7 +1399,33 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # (split OR in-place compaction): the returned `messages` is the compacted set, persist all
         # of it; slicing past the pre-compaction length would drop everything.
         offset = 0 if (session_was_split or compacted_in_place) else len(agent_history)
-        return compacted_in_place, agent_session_id, offset
+        if split_rejected:
+            self._report_turn_on_route(agent_history, result)
+            return False, ctx.session_id, len(agent_history), True
+        return compacted_in_place, agent_session_id, offset, False
+
+    @staticmethod
+    def _report_turn_on_route(agent_history, result) -> None:
+        """After a rejected split the agent's earlier messages, its own flush and any in-place compaction
+        belong to the other session. The result (also ``result_holder[0]``, which a queued follow-up takes
+        its history from) reports the route's own history plus this turn's rows (from the loop's proven
+        ``current_turn_user_idx``) and no agent write, so the gateway records the turn on the route.
+        Without a proven boundary no row is kept, and the gateway writes the user row and reply."""
+        messages = result.get("messages") or []
+        start = result.get("current_turn_user_idx")
+        turn_rows = list(messages[start:]) if isinstance(start, int) and 0 <= start < len(messages) else []
+        result["messages"] = [*agent_history, *turn_rows]
+        result["agent_persisted"] = False
+        if turn_rows:
+            result["current_turn_user_idx"] = len(agent_history)
+        else:
+            result.pop("current_turn_user_idx", None)
+
+    def _evict_foreign_session_agent(self) -> None:
+        """Drop this route's cached agent after it ran on a session the route does not hold, so the
+        next turn builds one on the route's session (released once this turn's slot clears)."""
+        if session_key := self._ctx.session_key:  # a split needs a route key
+            self._runner._evict_cached_agent(session_key, release_after_turn=True)
 
     def _combined_ephemeral_prompt(self) -> str:
         """Platform context + YAML channel_prompts hint + channel_overrides system_prompt (or global
@@ -1666,7 +1723,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # what the in-process one-shot took straight from `run_conversation`.
             **{key: result.get(key) for key in _LEDGER_PASSTHROUGH_KEYS if key in result},
         }
-        compacted_in_place, effective_session_id, history_offset = self._sync_session_after_run(agent_history)
+        compacted_in_place, effective_session_id, history_offset, split_rejected = self._sync_session_after_run(
+            agent_history, result)
+        if split_rejected:
+            persisted_turn = None  # it names the other session's row
         # failure_reason must survive the empty-response path too (TUI billing, transient-failure
         # persistence). compression_deferred (soft lock-contention defer) is distinct from
         # compression_exhausted so the gateway never auto-resets a session a concurrent compressor is

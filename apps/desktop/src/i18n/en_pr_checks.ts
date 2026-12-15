@@ -6,7 +6,7 @@ export const enPrChecks: PrChecksCopy = {
   failing: (failed, total) => `${failed} of ${total} checks failed`,
   pending: (pending, total) => `${pending} of ${total} checks running`,
   none: 'No checks reported',
-  unknown: "Checks unknown — GitHub CLI (gh) isn't answering or isn't signed in",
+  unknown: "Checks unknown: GitHub CLI (gh) isn't answering or isn't signed in",
   outdated: sha => `Checks are for ${sha}; push to check your latest commit`,
   refresh: 'Refresh checks',
   openLog: name => `Open the ${name} log`,

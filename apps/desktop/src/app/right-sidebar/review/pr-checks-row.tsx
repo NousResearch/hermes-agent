@@ -63,7 +63,12 @@ export function PrChecksRow() {
     >
       <div className="flex min-w-0 items-center gap-1.5">
         <Codicon className={cn('shrink-0', look.tone)} name={look.icon} size={ICON} spinning={look.spinning} />
-        <span className="min-w-0 flex-1 truncate text-(--ui-text-secondary)" data-slot="review-pr-checks-summary">
+        {/* Wraps rather than truncates: the unknown / outdated sentences are the whole point
+            of those states, and the pane is narrow. */}
+        <span
+          className="min-w-0 flex-1 leading-snug [overflow-wrap:anywhere] text-(--ui-text-secondary)"
+          data-slot="review-pr-checks-summary"
+        >
           {look.text(c, summary)}
         </span>
         <button

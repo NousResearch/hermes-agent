@@ -1,10 +1,12 @@
 import { atom, type WritableAtom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { dispatchNativeNotification, displayed, notify, requestGatewayForAgent } = vi.hoisted(() => ({
+const { dispatchNativeNotification, displayed, notify, reopened, requestGatewayForAgent } = vi.hoisted(() => ({
   dispatchNativeNotification: vi.fn(),
   // session id -> the callbacks waiting for that chat's transcript to be on screen
   displayed: new Map<string, () => void>(),
+  // session id -> what a later selection of that chat (after its receipt fired) runs
+  reopened: new Map<string, () => void>(),
   notify: vi.fn(),
   requestGatewayForAgent: vi.fn()
 }))
@@ -17,8 +19,12 @@ vi.mock('@/store/session', () => ({ $gatewayState: atom('open') }))
 vi.mock('@/store/native-notifications', () => ({ dispatchNativeNotification }))
 vi.mock('@/store/notifications', () => ({ notify }))
 vi.mock('@/store/session-display', () => ({
-  whenSessionDisplayed: (id: string, then: () => void) => {
+  whenSessionDisplayed: (id: string, then: () => void, options?: { onReopen?: () => void }) => {
     displayed.set(id, then)
+
+    if (options?.onReopen) {
+      reopened.set(id, options.onReopen)
+    }
 
     return () => displayed.delete(id)
   }
@@ -76,6 +82,7 @@ beforeEach(() => {
   notify.mockReset()
   requestGatewayForAgent.mockReset()
   displayed.clear()
+  reopened.clear()
 })
 
 describe('inbox store', () => {
@@ -282,6 +289,29 @@ describe('inbox store', () => {
     serveList([item('a', { read_revision: 6 })])
     await refreshInbox()
     expect($inboxItems.get()[0].unread).toBe(true) // no pending write left to paint read over it
+  })
+
+  it('retries a failed receipt when the chat is opened again, at the revision then current', async () => {
+    serveList([item('a', { read_revision: 2 })])
+    await refreshInbox()
+    const onError = vi.fn()
+    markInboxItemReadOnceDisplayed('a', onError)
+
+    requestGatewayForAgent.mockRejectedValueOnce(new Error('socket hang up'))
+    displayed.get('a')?.()
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1))
+    expect($inboxItems.get()[0].unread).toBe(true)
+
+    displayed.delete('a')
+    reopened.get('a')?.() // selected again from the sidebar
+    requestGatewayForAgent.mockResolvedValueOnce({ applied: true, read_revision: 3, session_id: 'a', unread: false })
+    displayed.get('a')?.()
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.read', {
+      read: true,
+      read_revision: 2,
+      session_id: 'a'
+    })
+    await vi.waitFor(() => expect($inboxItems.get()[0].unread).toBe(false))
   })
 
   it('pages older results under the loaded ones and keeps them through a refresh', async () => {

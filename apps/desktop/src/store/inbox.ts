@@ -509,7 +509,8 @@ export async function reviewInboxItem(sessionId: string, reviewed: boolean): Pro
 
 /** The Inbox's read receipt: written once the run's transcript is on screen as this connection's and
  *  profile's session, never at the click, and only in the scope it was opened from (a switch meanwhile
- *  drops it). It is the chat's only receipt: the sidebar's unversioned clear stands down for it. */
+ *  drops it). It is the chat's only receipt: the sidebar's unversioned clear stands down for it, and
+ *  selecting the chat again after it fired arms a fresh one. */
 export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (error: unknown) => void): void {
   const { connectionId, profile, scope: opened } = currentScope()
   // The read state the user opened, not the one current when the transcript finally shows.
@@ -522,7 +523,20 @@ export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (erro
         markInboxItemRead(sessionId, true, seen).catch(onError)
       }
     },
-    { owner: { connectionId, profile }, purpose: 'inbox', versioned: true }
+    {
+      // Selected again after this receipt fired: a new open, so a result still unread (the receipt
+      // failed or was refused for a newer mark-unread) takes a fresh receipt at its current revision.
+      onReopen: () => {
+        const row = $inboxItems.get().find(entry => entry.session_id === sessionId)
+
+        if (currentScope().scope === opened && row?.unread && !state.pendingWrites.has(sessionId)) {
+          markInboxItemReadOnceDisplayed(sessionId, onError)
+        }
+      },
+      owner: { connectionId, profile },
+      purpose: 'inbox',
+      versioned: true
+    }
   )
 }
 

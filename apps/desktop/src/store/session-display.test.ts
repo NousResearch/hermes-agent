@@ -214,4 +214,28 @@ describe('whenSessionDisplayed: owner, cover and the versioned receipt (PR #1703
     stop()
     setSelectedStoredSessionId(null)
   })
+  it('asks for a fresh versioned receipt when the chat is selected again after its receipt fired', async () => {
+    remote.setUnread.mockClear()
+    $sessions.set([{ id: 'a', unread: true } as never])
+    const stop = watchOpenedSessionReads()
+    const reopen = vi.fn()
+    whenSessionDisplayed('a', vi.fn(), { onReopen: reopen, purpose: 'inbox', versioned: true })
+    setSelectedStoredSessionId('a') // the original open: its own selection is not a reopen
+    expect(reopen).not.toHaveBeenCalled()
+    focused().set('a')
+    showInMain('a', 'rt-a')
+    await flush()
+    await flush()
+
+    setSelectedStoredSessionId('a') // the user clicks the same chat again (the receipt failed)
+    await flush()
+    expect(reopen).toHaveBeenCalledTimes(1)
+    expect(remote.setUnread).not.toHaveBeenCalled() // never the unversioned clear
+
+    focused().set('previous') // leaving the chat ends that open
+    setSelectedStoredSessionId('a')
+    expect(reopen).toHaveBeenCalledTimes(1)
+    stop()
+    setSelectedStoredSessionId(null)
+  })
 })

@@ -66,6 +66,20 @@ function hasVersionedReceipt(storedId: string): boolean {
   return lineageAliases(storedId, $sessions.get()).some(alias => versionedReceipts.has(alias))
 }
 
+// Stored ids whose versioned receipt already fired and is held only while the chat stays focused: a
+// later explicit selection of the same chat is a new open, so it asks the receipt's owner for a fresh
+// versioned receipt (a failed or refused one is retried) instead of the sidebar's unversioned clear.
+const reopeners = new Map<string, () => void>()
+
+function reopenVersionedReceipt(storedId: string): boolean {
+  const alias = lineageAliases(storedId, $sessions.get()).find(id => reopeners.has(id))
+  const reopen = alias === undefined ? undefined : reopeners.get(alias)
+
+  reopen?.()
+
+  return reopen !== undefined
+}
+
 function ownerProfile(owner: SessionOwnerScope): null | string {
   if (!owner) {
     return null
@@ -133,7 +147,12 @@ function shownAsOwner(boundOwner: SessionOwnerScope, tile: null | SessionTile | 
 export function whenSessionDisplayed(
   storedId: string,
   then: () => void,
-  { owner, purpose = 'open', versioned = false }: { owner?: DisplayOwner; purpose?: string; versioned?: boolean } = {}
+  {
+    onReopen,
+    owner,
+    purpose = 'open',
+    versioned = false
+  }: { onReopen?: () => void; owner?: DisplayOwner; purpose?: string; versioned?: boolean } = {}
 ): () => void {
   const key = `${purpose}\u0000${storedId}`
   displayWaiters.get(key)?.()
@@ -186,11 +205,17 @@ export function whenSessionDisplayed(
 
     if (release && fired) {
       const aliases = lineageAliases(storedId, $sessions.get())
+      const reopen = () => onReopen?.()
+      reopeners.set(storedId, reopen)
 
       const stop = $focusedStoredSessionId.listen(id => {
         if (!id || !aliases.includes(id)) {
           stop()
           release()
+
+          if (reopeners.get(storedId) === reopen) {
+            reopeners.delete(storedId)
+          }
         }
       })
     } else if (release) {
@@ -207,13 +232,16 @@ export function whenSessionDisplayed(
 
 /** Clear a selected session's persisted unread flag once it is on screen, as the connection and
  *  profile it was selected in: a switch meanwhile (whose list may hold a same-id row) drops it. A chat
- *  with a versioned receipt (an Inbox result) is left to that receipt. Call once at boot. */
+ *  with a versioned receipt (an Inbox result) is left to that receipt; once that receipt has fired, a
+ *  new selection asks its owner for a fresh one. Call once at boot. */
 export function watchOpenedSessionReads(): () => void {
   return onStoredSessionSelected(id => {
     const profile = $activeGatewayProfile.get()
     const connectionId = $activeConnectionId.get() ?? null
 
     if (hasVersionedReceipt(id)) {
+      reopenVersionedReceipt(id)
+
       return
     }
 

@@ -33,8 +33,36 @@ _MAX_ANCESTOR_WALK = 5  # ancestor levels walked per path — bounds deep-path s
 _EXCLUDED_DIR_NAMES = SEARCH_PRUNE_DIR_NAMES
 
 
+_HINT_MARKER = "[Subdirectory context discovered: "
+
+
 def _digest(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _rendered_hint(content: str, filename: str, rel_path: str) -> str:
+    """The text a hint file puts in a tool result after its marker: scanned, then head+tail capped."""
+    return _truncate_content(_scan_context_content(content, filename), filename, max_chars=_MAX_HINT_CHARS,
+                             read_path=rel_path, queue_warning=False)
+
+
+def _tool_texts(content: Any) -> list[str]:
+    """A tool row's text: the string itself, or the text parts of a multimodal list."""
+    if isinstance(content, str):
+        return [content]
+    if isinstance(content, list):
+        return [p["text"] for p in content if isinstance(p, dict) and isinstance(p.get("text"), str)]
+    return []
+
+
+def _hint_blocks(text: str) -> list[tuple[str, str]]:
+    """``(rel_path, rendered text)`` of each hint block appended to a tool result (``check_tool_call`` output)."""
+    blocks = []
+    for chunk in text.split("\n\n" + _HINT_MARKER)[1:]:
+        rel_path, sep, body = chunk.partition("]\n")
+        if sep and rel_path and "\n" not in rel_path:
+            blocks.append((rel_path, body))
+    return blocks
 
 
 def _containment_root(anchor: Path, directory: Path) -> Path:
@@ -189,12 +217,54 @@ class SubdirectoryHintTracker:
             self._loaded_digests.add(_digest(found[1]))
 
     def reset_session(self) -> None:
-        """A new chat on the same agent (``/new``, ``/resume``, ``/branch``): its transcript holds none of the
-        hints the old one was given, so they re-arm and /context stops listing them."""
+        """A new chat on the same agent (``/new``, ``/resume``, ``/branch``): the old chat's hints re-arm and
+        /context stops listing them; any its transcript still carries are adopted at its first turn
+        (``adopt_transcript``)."""
         from tools.context import host_feature_enabled
         self.loaded_sources = []
         if host_feature_enabled("subdirectory_hints"):
             self._seed()
+
+    def adopt_transcript(self, messages: Any) -> None:
+        """A transcript this agent did not build (a fresh agent for a resumed or branched session) can already
+        carry nested hints in its tool rows: mark each as loaded so it is not injected twice and /context lists it.
+        A block is adopted only when the file on disk still renders to exactly that text, so a hint marker quoted
+        by some other tool output, or a file edited since, never suppresses a load."""
+        if not self.enabled or self._home_is_working_dir:
+            return
+        known = {src["path"] for src in self.loaded_sources}
+        rows = (m.get("content") for m in messages or () if isinstance(m, dict) and m.get("role") == "tool")
+        for rel_path, text in (b for row in rows for t in _tool_texts(row) for b in _hint_blocks(t)):
+            hint_path = self.working_dir / rel_path
+            if str(hint_path) in known or (adopted := self._adopt_block(hint_path, rel_path, text)) is None:
+                continue
+            known.add(str(hint_path))
+            self.loaded_sources.append(adopted)
+
+    def _adopt_block(self, hint_path: Path, rel_path: str, text: str) -> Optional[dict[str, Any]]:
+        """The /context entry for a carried block whose file still renders to *text*, else None."""
+        directory = hint_path.parent
+        if not self._within_working_dir(directory):
+            return None
+        target = _resolved_hint_target(hint_path, _containment_root(self.working_dir, directory))
+        try:
+            content = (_read_text_with_timeout(target) or "").strip() if target is not None else ""
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+        if not content or _rendered_hint(content, hint_path.name, rel_path) != text:
+            return None
+        self._loaded_dirs.add(directory)
+        self._loaded_digests.add(_digest(content))
+        status = ("blocked" if text.startswith("[BLOCKED:")
+                  else "truncated" if len(content) > _MAX_HINT_CHARS else "loaded")
+        from agent.context_file_sources import content_digest
+        from agent.model_metadata import estimate_tokens_rough
+        return {
+            "label": rel_path, "path": str(hint_path), "chars": len(content),
+            "est_tokens": estimate_tokens_rough(content), "loaded": status != "blocked", "status": status,
+            "digest": content_digest(content), "scope": "subdirectory",
+            "reason": f"carried in this chat's transcript from {self._display_path(directory)}/",
+        }
 
     def rebind_working_dir(self, working_dir: str) -> None:
         """Re-anchor hint discovery to *working_dir* (a session workspace adoption)."""
@@ -352,13 +422,10 @@ class SubdirectoryHintTracker:
                 status = ("blocked" if scanned != content.removeprefix("\ufeff")
                           else "truncated" if len(content) > _MAX_HINT_CHARS else "loaded")
                 self._record(hint_path, content, status, trigger)
-                content = scanned
                 rel_path = self._display_path(hint_path)
-                content = _truncate_content(
-                    content, filename, max_chars=_MAX_HINT_CHARS, read_path=rel_path, queue_warning=False,
-                )
+                content = _rendered_hint(content, filename, rel_path)
                 logger.debug("Loaded subdirectory hints from %s: %s", directory, [rel_path])
-                return f"[Subdirectory context discovered: {rel_path}]\n{content}"  # first match wins per directory
+                return f"{_HINT_MARKER}{rel_path}]\n{content}"  # first match wins per directory
             except Exception as exc:
                 logger.debug("Could not read %s: %s", hint_path, exc)
         return None

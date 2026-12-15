@@ -260,3 +260,35 @@ def test_drift_checks_each_recorded_path_and_one_bad_file_spares_the_rest(projec
     assert all(entries[k]["loaded"] for k in ("AGENTS.md", "svc/AGENTS.md", "lib/AGENTS.md"))
     lines = "\n".join(render_context_file_lines(list(entries.values())))
     assert "deleted" not in lines and "empty on disk" in lines and "can't be read" in lines
+
+
+def test_a_carried_transcript_keeps_its_nested_rules_and_only_real_blocks_count(project, tmp_path_factory):
+    """A fresh agent handed a transcript (CLI /branch, /resume) whose tool rows already carry svc/AGENTS.md lists
+    it and does not inject it again; a quoted marker whose text the file does not render to, and a branch that
+    copied only visible text, still get the rule injected."""
+    from agent.context_file_sources import context_file_sources_for_agent
+
+    for name in ("svc", "lib"):
+        (project / name).mkdir()
+        (project / name / "AGENTS.md").write_text(f"{name} rules")
+    with pytest.MonkeyPatch.context() as mp:
+        first = _hinted_agent(project, tmp_path_factory.mktemp("home"), mp)
+        svc_hint = first._subdirectory_hints.check_tool_call("read_file", {"path": str(project / "svc" / "x.py")})
+        carried = [
+            {"role": "user", "content": "read svc/x.py"},
+            {"role": "tool", "content": "x = 1" + svc_hint},
+            {"role": "tool", "content": [{"type": "text", "text": "cat\n\n[Subdirectory context discovered: "
+                                                                  "lib/AGENTS.md]\nnot what lib says"}]},
+        ]
+        branch = _hinted_agent(project, tmp_path_factory.mktemp("home2"), mp)
+        branch._subdirectory_hints.adopt_transcript(carried)
+        entries = _by_label(context_file_sources_for_agent(branch))
+        hints = branch._subdirectory_hints
+        again = {n: hints.check_tool_call("read_file", {"path": str(project / n / "x.py")}) for n in ("svc", "lib")}
+        visible_only = _hinted_agent(project, tmp_path_factory.mktemp("home3"), mp)
+        visible_only._subdirectory_hints.adopt_transcript([m for m in carried if m["role"] == "user"])
+        visible = visible_only._subdirectory_hints.check_tool_call("read_file", {"path": str(project / "svc" / "x.py")})
+
+    assert entries["svc/AGENTS.md"]["status"] == "loaded" and "transcript" in entries["svc/AGENTS.md"]["reason"]
+    assert "lib/AGENTS.md" not in entries
+    assert again["svc"] is None and "lib rules" in again["lib"] and "svc rules" in visible

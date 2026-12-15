@@ -183,8 +183,11 @@ triggered them. The list is checked against disk every time you run `/context`:
 
 Limitations: the record lives in memory and only covers the current process, so a resumed prompt is
 reported as unknown rather than reconstructed. `/new`, `/resume` and `/branch` on the same agent start a
-fresh record. Token counts are estimates. When a file shows `◑`, the session keeps working from the copy
-it loaded, so start a new session to pick up the edit.
+fresh record. Nested files are different: when a resumed or branched chat's earlier tool results already
+contain a nested file, and the file on disk still matches that text, it's listed as `carried in this chat's
+transcript` and isn't sent again. A branch that copied only the visible messages gets nested files again
+when it next touches their directory. Token counts are estimates. When a file shows `◑`, the session
+keeps working from the copy it loaded, so start a new session to pick up the edit.
 
 ## Security: Prompt Injection Protection
 

@@ -184,6 +184,14 @@ def forget_loaded_context_sources(agent: Any) -> None:
         tracker.reset_session()
 
 
+def adopt_carried_context(agent: Any, history: Any) -> None:
+    """An agent taking over a transcript it did not build (fresh agent, resumed or branched chat): nested rules
+    its tool rows already carry are listed and count as loaded, so they are not injected a second time."""
+    tracker = getattr(agent, "_subdirectory_hints", None)
+    if hasattr(tracker, "adopt_transcript"):
+        tracker.adopt_transcript(history)
+
+
 def _digest_now(path: Path) -> str:
     """What *path* holds now, read like its loader read it (stripped text): its digest, or ``missing`` /
     ``empty`` / ``unreadable`` (permissions, undecodable bytes, a read timeout)."""

@@ -189,15 +189,16 @@ class DiffBrowser:
 
     # ---- draft -----------------------------------------------------------------------------
     def compose_draft(self) -> str:
-        """One message quoting every saved range in file order, a blank line under each for the
-        user's comment. Empty when nothing is saved."""
+        """One message quoting every saved range in file order, ending on a blank line so what the
+        user types next starts a paragraph of its own instead of continuing the last quote.
+        Empty when nothing is saved."""
         blocks = []
         for picked in sorted(self.saved, key=lambda r: (r.file_index, r.start)):
             diff_file = self.files[picked.file_index]
             lines = [ln for ln in diff_file.lines[picked.start:picked.end + 1] if ln.kind in _SELECTABLE]
             quoted = "\n".join(f"> {_MARK[ln.kind]}{ln.text}" for ln in lines)
             blocks.append(f"{range_location(diff_file.path, lines)}\n{quoted}\n")
-        return "\n".join(blocks)
+        return "\n".join(blocks) + "\n" if blocks else ""
 
     # ---- render ----------------------------------------------------------------------------
     def _file_rows(self, inner: int) -> list[tuple[str, str]]:

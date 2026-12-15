@@ -84,7 +84,7 @@ def test_keyboard_picks_lines_into_one_unsent_draft_or_cancels(cli, finish, draf
         await async_wait_until(lambda: cli._diff_browser is None, timeout=3.0, interval=0.01)
         if drafted:
             # In full and editable, never collapsed into a [Pasted text] placeholder.
-            assert editor.text == "calc.txt:1\n>  one\n\ncalc.txt:2 (removed)\n> -two\n\ncalc.txt:2\n> +TWO\n"
+            assert editor.text == "calc.txt:1\n>  one\n\ncalc.txt:2 (removed)\n> -two\n\ncalc.txt:2\n> +TWO\n\n"
         else:
             assert editor.text == ""
         assert cli._pending_input.empty()  # nothing was submitted either way

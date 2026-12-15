@@ -422,6 +422,7 @@ export function MeetDialog({ open, onOpenChange }: { open: boolean; onOpenChange
   const recording = useStore($meetRecording)
   const notice = useStore($meetNotice)
   const recorderWired = useStore($meetRecorderFactory) !== null
+  const showMeeting = open && !foreignAgent
   const ownNotes = notes !== null && sameMeetOwner(notes.owner, owner)
   // Notes stay; a failed or discarded take can be tried again with fresh consent.
   const canRetryRecording = ownNotes && recorderWired && (!recording || recording.snapshot.state === 'failed')
@@ -455,13 +456,13 @@ export function MeetDialog({ open, onOpenChange }: { open: boolean; onOpenChange
             {m.routeMismatch(foreignAgent)}
           </p>
         ) : null}
-        {open && !foreignAgent && recording ? <MeetRecordingCard m={m} owner={owner} /> : null}
+        {showMeeting && recording ? <MeetRecordingCard m={m} owner={owner} /> : null}
         {/* Remounts per open, so consent and setting are always fresh. */}
         {/* Keyed by owner: a profile or gateway switch remounts, dropping consent, setting and readiness. */}
-        {open && !foreignAgent && !notes ? <MeetSetup key={meetOwnerKey(owner)} m={m} owner={owner} /> : null}
-        {open && !foreignAgent && notes ? <NotesView m={m} owner={owner} /> : null}
+        {showMeeting && !notes ? <MeetSetup key={meetOwnerKey(owner)} m={m} owner={owner} /> : null}
+        {showMeeting && notes ? <NotesView m={m} owner={owner} /> : null}
         {/* Keyed by the take: each failed attempt remounts, so every retry asks for consent again. */}
-        {open && !foreignAgent && canRetryRecording ? (
+        {showMeeting && canRetryRecording ? (
           <MeetSetup key={`${meetOwnerKey(owner)}|retry|${recording?.startedAt ?? 'none'}`} m={m} owner={owner} retry />
         ) : null}
       </DialogContent>

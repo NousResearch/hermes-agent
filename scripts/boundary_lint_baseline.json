@@ -752,7 +752,7 @@
   "test_double_guard": {
     "agent/client_lifecycle.py isinstance Mock": 2,
     "agent/client_lifecycle.py unittest.mock import": 2,
-    "agent/credential_pool.py PYTEST_CURRENT_TEST": 1,
+    "agent/credential_pool/pool.py PYTEST_CURRENT_TEST": 1,
     "agent/turn_api_call.py isinstance Mock": 1,
     "agent/turn_api_call.py unittest.mock import": 1,
     "gateway/run_shutdown.py PYTEST_CURRENT_TEST": 1,

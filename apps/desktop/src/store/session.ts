@@ -29,7 +29,7 @@ import type { SessionInfo, UsageStats } from '@/types/hermes'
 
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
-import { rowFitsWindowOwner } from './windows'
+import { rowFitsWindowOwner, sessionMatchesStoredId } from './windows'
 
 type Updater<T> = T | ((current: T) => T)
 export type ComposerModelSource = '' | 'default' | 'manual'
@@ -460,17 +460,7 @@ function updateAtom<T>(store: AppAtom<T>, next: Updater<T>) {
 export const sessionPinId = (session: Pick<SessionInfo, '_lineage_root_id' | 'id'>): string =>
   session._lineage_root_id ?? session.id
 
-/** True when a stored/lineage id resolves to this session — it matches either
- *  the live id or the stable lineage root (see sessionPinId). The one place the
- *  "same conversation across compression" test lives. */
-export const sessionMatchesStoredId = (
-  session: Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' | 'connection_id' | 'id' | 'profile'>,
-  storedSessionId: string
-): boolean =>
-  (session.id === storedSessionId ||
-    session._lineage_root_id === storedSessionId ||
-    Boolean(session._lineage_ids?.includes(storedSessionId))) &&
-  rowFitsWindowOwner(session)
+export { sessionMatchesStoredId }
 
 // Alias lookup, memoized per sessions-list reference. `lineageAliases` runs
 // per cached session state per status projection per message delta — an

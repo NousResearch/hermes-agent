@@ -148,6 +148,7 @@ def test_overlapping_failed_refreshes_keep_a_skipped_value_masked(tmp_path, monk
     env_loader._publish_live_source_values(home_key, home, {}, failed)
     a_done.set()
     b.join(10)
+    assert not b.is_alive(), "second refresh did not finish"
 
     with _profile(home):
         assert OPAQUE not in redact_sensitive_text(OPAQUE)

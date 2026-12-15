@@ -31,6 +31,7 @@ from __future__ import annotations
 import threading
 from typing import Any, Callable, Mapping, Optional
 
+from gateway.config import Platform
 from gateway.session_controls import _profile_label
 from gateway.session_server_requests import ask_transport
 from tools.user_device.descriptor import device_fingerprint
@@ -135,6 +136,14 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)
 
 
+def _messaging_conversation(authority, session_id) -> bool:
+    """*session_id* is a messaging platform's conversation (a channel, a group, someone's DM): a Desktop
+    opening it only reads it. Its turns come from that platform's senders, never from the person at
+    that computer, so it never becomes the conversation's device (nor reaches a child it delegates)."""
+    source = getattr(authority.sessions.get(session_id), "source", None)
+    return source is not None and source.platform != Platform.LOCAL
+
+
 def _is_off(device: Mapping[str, Any], authority) -> bool:
     """The declaration is Off for *authority*'s agent (``mode: "off"``, or its profile is in
     ``off_profiles``): it withdraws, never grants."""
@@ -146,7 +155,7 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
     session's sticky device; any other changes nothing. *route_type* is how its requests travel
     (the legacy sidecar's: ``tui_gateway/user_device_sidecar.py``)."""
     device = getattr(transport, "user_device", None)
-    if not isinstance(device, Mapping):
+    if not isinstance(device, Mapping) or _messaging_conversation(authority, session_id):
         return
     key = _key(authority, session_id)
     with _lock:

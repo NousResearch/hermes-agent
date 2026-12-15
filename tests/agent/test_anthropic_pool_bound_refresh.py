@@ -22,6 +22,7 @@ import pytest
 from agent import anthropic_adapter, anthropic_credentials
 from agent.credential_pool import CredentialPool, PooledCredential, load_pool
 from agent.credential_pool_bound_refresh import refresh_bound_entry
+from agent.runtime_scope import bind_profile_scope
 from hermes_cli.auth import _auth_store_lock, read_credential_pool, write_credential_pool
 from run_agent import AIAgent
 
@@ -434,3 +435,65 @@ def test_bound_renewal_observes_peer_commit_while_waiting(tmp_path, monkeypatch,
             assert not live.entries()
         else:
             assert read_credential_pool("anthropic")[0]["last_status"] == "exhausted"
+
+
+@pytest.mark.parametrize("borrowed", [False, True], ids=["owner", "borrower"])
+@pytest.mark.parametrize("due", [False, True], ids=["fresh", "due"])
+@pytest.mark.parametrize("remove", [True, False], ids=["removed", "retained"])
+def test_bound_login_save_respects_concurrent_removal(tmp_path, monkeypatch, borrowed, due, remove):
+    root = Path(os.environ["HERMES_HOME"])
+    config = "model:\n  provider: anthropic\n"
+    (root / "config.yaml").write_text(config, encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    fresh = int((time.time() + 3600) * 1000)
+
+    def login(token, grant, expiry):
+        (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+            "accessToken": token, "refreshToken": grant, "expiresAt": expiry,
+        }}), encoding="utf-8")
+
+    login(CLI, "fake-first", fresh)
+    peer = load_pool("anthropic")
+    home = root / "profiles" / "child" if borrowed else root
+    if borrowed:
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text(config, encoding="utf-8")
+    with bind_profile_scope(home):
+        live = load_pool("anthropic")
+    row, = live.entries()
+    assert row.access_token == CLI and row.id == peer.entries()[0].id
+    assert (row.id in live._borrowed_root_ids) == borrowed
+    login(OTHER, "fake-second", 1 if due else fresh)
+    post = Mock(return_value={"access_token": RENEWED, "refresh_token": "fake-next", "expires_at_ms": fresh})
+    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
+    saving = Event()
+    persist = live._persist
+
+    def signal_then_save(**kwargs):
+        saving.set()
+        return persist(**kwargs)
+
+    def renew():
+        with bind_profile_scope(home):
+            return refresh_bound_entry(live, row.id)
+
+    monkeypatch.setattr(live, "_persist", signal_then_save)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with _auth_store_lock():
+            pending = worker.submit(renew)
+            assert saving.wait(5)
+            if remove:
+                assert peer.remove_index(1).id == row.id
+        result = pending.result(timeout=10)
+
+    if remove:
+        post.assert_not_called()
+        assert result is None
+        assert not live.entries()
+        assert not read_credential_pool("anthropic")
+    elif due:
+        post.assert_called_once_with("fake-second", use_json=False)
+        assert result.access_token == RENEWED
+    else:
+        post.assert_not_called()
+        assert result.access_token == OTHER

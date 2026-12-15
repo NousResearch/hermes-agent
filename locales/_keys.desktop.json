@@ -2266,6 +2266,7 @@
     "meet.refusal.notInRoom",
     "meet.refusal.ownerChanged",
     "meet.refusal.providerChanged",
+    "meet.routeMismatch",
     "meet.settingHeading",
     "meet.settingInRoom",
     "meet.settingRemote",

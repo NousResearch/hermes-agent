@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -20,7 +19,7 @@ import { cn } from '@/lib/utils'
 import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
 import { ACTIVE_ICON_BTN, GHOST_ICON_BTN } from './control-classes'
-import { MeetDialog } from './meet-dialog'
+import { useMeetDialogLauncher } from './meet-dialog-host'
 import type { ChatBarState, VoiceStatus } from './types'
 import { VoiceEngineRows } from './voice-engine-rows'
 import { useWakeNotice } from './wake-unheard'
@@ -107,7 +106,7 @@ export function VoiceMenu({
   const c = t.composer
   const wake = useStore($wakeWord)
   const wakeNotice = useWakeNotice(wake.notice)
-  const [meetOpen, setMeetOpen] = useState(false)
+  const meet = useMeetDialogLauncher()
 
   const phrase = wake.phrase || 'hey hermes'
   const dictating = state.voice.active || voiceStatus !== 'idle'
@@ -212,7 +211,7 @@ export function VoiceMenu({
             disabled={disabled}
             onSelect={() => {
               triggerHaptic('open')
-              setMeetOpen(true)
+              meet.open()
             }}
           >
             <Users className={iconSize.sm} />
@@ -220,7 +219,7 @@ export function VoiceMenu({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <MeetDialog onOpenChange={setMeetOpen} open={meetOpen} />
+      {meet.dialog}
     </>
   )
 }

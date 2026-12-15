@@ -1,8 +1,10 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import type { MeetingAudioReadiness } from '@/app/meet/audio-readiness'
 import { MeetingAudioReadinessPanel } from '@/app/meet/audio-readiness-panel'
+import { useActiveRouteConnectionId } from '@/app/shell/approval-owner'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -39,6 +41,7 @@ import {
   cleanupMeetOnDismiss,
   currentMeetOwner,
   discardMeetNotes,
+  discardMeetRecording,
   loadMeetInventory,
   meetGatewayIdentity,
   type MeetOwner,
@@ -52,6 +55,7 @@ import { $activeProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 
 import { MeetRecordingCard } from './meet-recording-card'
+import { useComposerScope } from './scope'
 
 const MODE_KEY: Record<MeetModeId, keyof MeetCopy['modes']> = {
   'typed-notes': 'typedNotes',
@@ -286,14 +290,15 @@ function MicTest({
  * Typed notes never wait on audio readiness; any audio capture needs the
  * readiness card's `canStart` on top of consent.
  */
-function MeetSetup({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
+function MeetSetup({ m, owner, retry = false }: { m: MeetCopy; owner: MeetOwner; retry?: boolean }) {
   const inventory = useStore($meetInventory)
   // The mic row is an in-memory recording, independent of STT: on only when
   // a recorder is wired, never because transcription happens to be local.
   const recorderWired = useStore($meetRecorderFactory) !== null
-  const rows = buildMeetModes(inventory, recorderWired)
+  // A retry runs beside notes already taken: only the recording row is offered.
+  const rows = buildMeetModes(inventory, recorderWired).filter(r => !retry || r.id === 'local-mic')
   const ownerKey = meetOwnerKey(owner)
-  const [mode, setMode] = useState<MeetModeId>('typed-notes')
+  const [mode, setMode] = useState<MeetModeId>(retry ? 'local-mic' : 'typed-notes')
   const [setting, setSetting] = useState<MeetSetting | null>(null)
   const [consent, setConsent] = useState<MeetConsentSnapshot | null>(null)
   const [readiness, setReadiness] = useState<MeetingAudioReadiness | null>(null)
@@ -361,6 +366,11 @@ function MeetSetup({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
             }
 
             if (mode === 'local-mic' && readiness) {
+              // A failed take holds no audio; drop it so the fresh attempt can start.
+              if ($meetRecording.get()?.snapshot.state === 'failed') {
+                discardMeetRecording()
+              }
+
               void startMeetRecording(liveOwner, readiness)
             }
 
@@ -375,21 +385,52 @@ function MeetSetup({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
   )
 }
 
+/**
+ * The agent the composer's chat belongs to, when it is NOT the window's live
+ * owner (a Bot chat or session tile on another profile or connection). The
+ * Meet store only knows the window's owner, so such a composer fails closed.
+ */
+function useForeignComposerAgent(profile: string): null | string {
+  const scope = useComposerScope()
+  const activeConnectionId = useActiveRouteConnectionId()
+  const connection = useStore($connection)
+  const scopeProfile = scope.profile?.trim()
+
+  if (!scopeProfile) {
+    return null
+  }
+
+  const scopeConnection = scope.connectionId?.trim() || null
+  const activeConnection = activeConnectionId?.trim() || null
+
+  const sameConnection =
+    scopeConnection === null ||
+    scopeConnection === activeConnection ||
+    (scopeConnection === LOCAL_CONNECTION_ID && activeConnection === null && connection?.mode === 'local')
+
+  return scopeProfile === profile && sameConnection ? null : scopeProfile
+}
+
 export function MeetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useI18n()
   const m = t.meet
   const profile = useStore($activeProfile)
   const gateway = meetGatewayIdentity(useStore($connection))
   const owner: MeetOwner = { profile, gateway }
+  const foreignAgent = useForeignComposerAgent(profile)
   const notes = useStore($meetNotes)
   const recording = useStore($meetRecording)
   const notice = useStore($meetNotice)
+  const recorderWired = useStore($meetRecorderFactory) !== null
+  const ownNotes = notes !== null && sameMeetOwner(notes.owner, owner)
+  // Notes stay; a failed or discarded take can be tried again with fresh consent.
+  const canRetryRecording = ownNotes && recorderWired && (!recording || recording.snapshot.state === 'failed')
 
   useEffect(() => {
-    if (open) {
+    if (open && !foreignAgent) {
       void loadMeetInventory(profile)
     }
-  }, [open, profile])
+  }, [foreignAgent, open, profile])
 
   // Any way the dialog goes away (close button, Escape, outside click, or the
   // host unmounting it) discards the in-memory recording.
@@ -409,11 +450,20 @@ export function MeetDialog({ open, onOpenChange }: { open: boolean; onOpenChange
             {m.recording.discardedNotice}
           </p>
         ) : null}
-        {open && recording ? <MeetRecordingCard m={m} owner={owner} /> : null}
+        {open && foreignAgent ? (
+          <p className="text-sm" data-meet-route-mismatch role="status">
+            {m.routeMismatch(foreignAgent)}
+          </p>
+        ) : null}
+        {open && !foreignAgent && recording ? <MeetRecordingCard m={m} owner={owner} /> : null}
         {/* Remounts per open, so consent and setting are always fresh. */}
         {/* Keyed by owner: a profile or gateway switch remounts, dropping consent, setting and readiness. */}
-        {open && !notes ? <MeetSetup key={meetOwnerKey(owner)} m={m} owner={owner} /> : null}
-        {open && notes ? <NotesView m={m} owner={owner} /> : null}
+        {open && !foreignAgent && !notes ? <MeetSetup key={meetOwnerKey(owner)} m={m} owner={owner} /> : null}
+        {open && !foreignAgent && notes ? <NotesView m={m} owner={owner} /> : null}
+        {/* Keyed by the take: each failed attempt remounts, so every retry asks for consent again. */}
+        {open && !foreignAgent && canRetryRecording ? (
+          <MeetSetup key={`${meetOwnerKey(owner)}|retry|${recording?.startedAt ?? 'none'}`} m={m} owner={owner} retry />
+        ) : null}
       </DialogContent>
     </Dialog>
   )

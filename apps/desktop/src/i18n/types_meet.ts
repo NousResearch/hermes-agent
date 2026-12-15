@@ -54,6 +54,8 @@ export interface MeetCopy {
   copyNotes: string
   discardNotes: string
   ownerLocked: (owner: string) => string
+  /** The composer's chat belongs to another agent/connection than the window's: fail closed. */
+  routeMismatch: (agent: string) => string
   /** Start label when the in-memory mic recording starts alongside notes. */
   startRecording: string
   /** In-memory mic recording card (never transcribed, never uploaded). */

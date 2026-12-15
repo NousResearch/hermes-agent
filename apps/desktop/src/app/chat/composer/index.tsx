@@ -97,6 +97,7 @@ import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
+import { MeetDialogHost } from './meet-dialog-host'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
 import { enterLocked, pausedReplyControls } from './paused-reply'
@@ -1577,7 +1578,8 @@ export function ChatBar({
   )
 
   return (
-    <>
+    // One Meeting notes dialog per composer, above the width-folded controls.
+    <MeetDialogHost>
       <ComposerDockGlow dockProximity={dockProximity} dragging={dragging} poppedOut={poppedOut} />
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         {/* Dock column: owns the composer's POSITION and stacks, bottom-up,
@@ -1890,7 +1892,7 @@ export function ChatBar({
         open={urlOpen}
         value={urlValue}
       />
-    </>
+    </MeetDialogHost>
   )
 }
 

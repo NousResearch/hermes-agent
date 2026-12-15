@@ -56,6 +56,8 @@ export const deMeet = {
   copyNotes: 'Notizen kopieren',
   discardNotes: 'Notizen verwerfen',
   ownerLocked: (owner: string) => `Diese Notizen gehören zum Profil ${owner}. Wechsle zurück, um sie zu sehen.`,
+  routeMismatch: (agent: string) =>
+    `Dieser Chat gehört zum Profil ${agent}, nicht zum aktiven Profil dieses Fensters. Besprechungsnotizen bleiben hier aus: Öffne sie in einem Chat des aktiven Profils oder wechsle zuerst zu ${agent}.`,
   startRecording: 'Aufnahme und Notizen starten',
   recording: {
     heading: 'Mikrofonaufnahme',

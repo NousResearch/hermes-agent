@@ -56,6 +56,8 @@ export const frMeet = {
   copyNotes: 'Copier les notes',
   discardNotes: 'Supprimer les notes',
   ownerLocked: (owner: string) => `Ces notes appartiennent au profil ${owner}. Revenez-y pour les voir.`,
+  routeMismatch: (agent: string) =>
+    `Cette discussion appartient au profil ${agent}, qui n’est pas le profil actif de cette fenêtre. Les notes de réunion restent désactivées ici : ouvrez-les depuis une discussion du profil actif, ou passez d’abord à ${agent}.`,
   startRecording: 'Commencer l’enregistrement et les notes',
   recording: {
     heading: 'Enregistrement du micro',

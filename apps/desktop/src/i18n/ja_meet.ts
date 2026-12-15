@@ -56,6 +56,8 @@ export const jaMeet = {
   copyNotes: 'メモをコピー',
   discardNotes: 'メモを破棄',
   ownerLocked: (owner: string) => `このメモはプロファイル ${owner} のものです。表示するには切り替えてください。`,
+  routeMismatch: (agent: string) =>
+    `このチャットはプロファイル ${agent} のもので、このウィンドウのアクティブなプロファイルではありません。ここでは会議メモは使えません。アクティブなプロファイルのチャットから開くか、先に ${agent} に切り替えてください。`,
   startRecording: '録音とメモを開始',
   recording: {
     heading: 'マイク録音',

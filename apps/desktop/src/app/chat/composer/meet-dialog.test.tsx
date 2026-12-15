@@ -16,6 +16,7 @@ import {
 import { $activeProfile } from '@/store/profile'
 
 import { MeetDialog } from './meet-dialog'
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from './scope'
 
 // Exercise the actual panel, mode change and mic-only confirmation. Only
 // the physical level check is synthetic.
@@ -28,8 +29,8 @@ vi.mock('@/app/meet/audio-readiness', async importOriginal => ({
   }
 }))
 
-/** Synthetic in-memory recorder: no device, no network. */
-function syntheticRecorder() {
+/** Synthetic in-memory recorder: no device, no network. `failStarts` refuses that many starts. */
+function syntheticRecorder(failStarts = 0) {
   const calls: string[] = []
   let snapshot: MeetRecorderSnapshot = {
     state: 'starting',
@@ -48,6 +49,14 @@ function syntheticRecorder() {
   const controller: MeetRecorderController = {
     start: async () => {
       calls.push('start')
+
+      if (failStarts > 0) {
+        failStarts -= 1
+        emit({ state: 'failed', error: 'NotAllowedError' })
+
+        return false
+      }
+
       emit({ state: 'recording', mimeType: 'audio/webm' })
 
       return true
@@ -80,10 +89,12 @@ function syntheticRecorder() {
   return { calls, controller }
 }
 
-function renderDialog() {
+function renderDialog(scope = MAIN_COMPOSER_SCOPE) {
   const ui = (isOpen: boolean) => (
     <I18nProvider configClient={null} initialLocale="en">
-      <MeetDialog onOpenChange={() => undefined} open={isOpen} />
+      <ComposerScopeProvider value={scope}>
+        <MeetDialog onOpenChange={() => undefined} open={isOpen} />
+      </ComposerScopeProvider>
     </I18nProvider>
   )
   const view = render(ui(true))
@@ -250,5 +261,77 @@ describe('MeetDialog', () => {
     expect($meetRecording.get()).toBeNull()
     act(() => view.setOpen(true))
     expect(q('[data-meet-notice="recording-discarded"]')?.textContent).toMatch(/discarded.*Nothing was saved or sent/)
+  })
+
+  it("fails closed when the composer's chat belongs to another agent or connection than the window's", async () => {
+    $meetNotes.set({ owner: { profile: 'work', gateway: '' }, text: 'window agent notes' })
+
+    for (const scope of [
+      { ...MAIN_COMPOSER_SCOPE, profile: 'bot' },
+      { ...MAIN_COMPOSER_SCOPE, connectionId: 'pandora', profile: 'work' }
+    ]) {
+      const view = renderDialog(scope)
+      const q = (selector: string) => view.baseElement.querySelector(selector)
+
+      expect(q('[data-meet-route-mismatch]')?.textContent).toContain(`the ${scope.profile} agent`)
+      // Neither the window agent's notes nor a way to start anything for the wrong owner.
+      expect(screen.queryByRole('textbox', { name: 'Notes' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Start notes' })).toBeNull()
+      expect(screen.queryByRole('checkbox')).toBeNull()
+      cleanup()
+    }
+
+    // The composer on the window's own agent and connection is the owner.
+    renderDialog({ ...MAIN_COMPOSER_SCOPE, profile: 'work' })
+    expect((screen.getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement).value).toBe('window agent notes')
+  })
+
+  it('keeps notes and offers a fresh, consent-checked recording retry after a failed or discarded take', async () => {
+    const rig = syntheticRecorder(1)
+
+    registerMeetRecorder(() => rig.controller)
+    const view = renderDialog()
+    await settleInventory()
+    const q = (selector: string) => view.baseElement.querySelector(selector)
+
+    const passChecks = () => {
+      fireEvent.click(screen.getByLabelText('Everyone is here in the room'))
+      fireEvent.click(button('Test microphone'))
+      fireEvent.click(button('Test microphone'))
+      fireEvent.click(screen.getByText(/Capture from my microphone only/))
+      fireEvent.click(screen.getByText(/Everyone present has agreed to audio recording/))
+    }
+
+    fireEvent.click(radio('local-mic'))
+    passChecks()
+    await act(async () => {
+      fireEvent.click(button('Start recording and notes'))
+    })
+    expect(rig.calls).toEqual(['start'])
+    expect(q('[data-meet-recording="failed"]')).not.toBeNull()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Notes' }), { target: { value: 'kept' } })
+
+    // The retry starts from scratch: no consent, no setting, nothing auto-starts.
+    expect((screen.getByRole('checkbox') as HTMLButtonElement).getAttribute('data-state')).toBe('unchecked')
+    expect(button('Start recording and notes').disabled).toBe(true)
+    passChecks()
+    await act(async () => {
+      fireEvent.click(button('Start recording and notes'))
+    })
+    expect(rig.calls).toEqual(['start', 'discard', 'start'])
+    expect(q('[data-meet-recording="recording"]')).not.toBeNull()
+    expect($meetNotes.get()?.text).toBe('kept')
+    // While a take is live there is no second start.
+    expect(screen.queryByRole('button', { name: 'Start recording and notes' })).toBeNull()
+
+    // Stopping and discarding the take offers another fresh attempt; the notes stay.
+    await act(async () => {
+      button('Stop').click()
+    })
+    act(() => button('Discard recording').click())
+    expect($meetRecording.get()).toBeNull()
+    expect((screen.getByRole('checkbox') as HTMLButtonElement).getAttribute('data-state')).toBe('unchecked')
+    expect(button('Start recording and notes').disabled).toBe(true)
+    expect((screen.getByRole('textbox', { name: 'Notes' }) as HTMLTextAreaElement).value).toBe('kept')
   })
 })

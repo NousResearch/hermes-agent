@@ -55,6 +55,8 @@ export const zhHantMeet = {
   copyNotes: '複製筆記',
   discardNotes: '捨棄筆記',
   ownerLocked: (owner: string) => `這些筆記屬於設定檔 ${owner}。切換回去即可檢視。`,
+  routeMismatch: (agent: string) =>
+    `此對話屬於設定檔 ${agent}，而不是此視窗的作用中設定檔。會議筆記在此保持關閉：請從作用中設定檔的對話開啟，或先切換到 ${agent}。`,
   startRecording: '開始錄音和筆記',
   recording: {
     heading: '麥克風錄音',

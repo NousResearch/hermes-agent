@@ -56,6 +56,8 @@ export const esMeet = {
   copyNotes: 'Copiar notas',
   discardNotes: 'Descartar notas',
   ownerLocked: (owner: string) => `Estas notas pertenecen al perfil ${owner}. Vuelve a él para verlas.`,
+  routeMismatch: (agent: string) =>
+    `Este chat pertenece al perfil ${agent}, que no es el perfil activo de esta ventana. Las notas de reunión están desactivadas aquí: ábrelas desde un chat del perfil activo o cambia antes a ${agent}.`,
   startRecording: 'Empezar grabación y notas',
   recording: {
     heading: 'Grabación del micrófono',

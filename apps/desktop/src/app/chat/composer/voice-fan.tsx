@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { FanMenu, type FanMenuItem } from '@/components/ui/fan-menu'
@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
 import { ACTIVE_ICON_BTN, GHOST_ICON_BTN } from './control-classes'
-import { MeetDialog } from './meet-dialog'
+import { useMeetDialogLauncher } from './meet-dialog-host'
 import type { ChatBarState, VoiceStatus } from './types'
 
 export interface VoiceFanProps {
@@ -36,7 +36,7 @@ export interface VoiceFanProps {
 export function VoiceFan({ autoSpeak, disabled, state, voiceStatus, onDictate, onToggleAutoSpeak }: VoiceFanProps) {
   const { t } = useI18n()
   const c = t.composer
-  const [meetOpen, setMeetOpen] = useState(false)
+  const meet = useMeetDialogLauncher()
   const wake = useStore($wakeWord)
 
   const phrase = wake.phrase || 'hey hermes'
@@ -109,16 +109,16 @@ export function VoiceFan({ autoSpeak, disabled, state, voiceStatus, onDictate, o
         disabled,
         icon: <NotebookTabs className={iconSize.sm} />,
         label: t.meet.menuItem,
-        onSelect: () => setMeetOpen(true)
+        onSelect: meet.open
       }
     ],
-    [autoSpeak, c, disabled, onToggleAutoSpeak, phrase, t.meet.menuItem, wakeListening, wakePending]
+    [autoSpeak, c, disabled, meet.open, onToggleAutoSpeak, phrase, t.meet.menuItem, wakeListening, wakePending]
   )
 
   return (
     <>
       <FanMenu direction="vertical" hub={hub} items={items} label={c.voiceControls} />
-      {meetOpen && <MeetDialog onOpenChange={setMeetOpen} open />}
+      {meet.dialog}
     </>
   )
 }

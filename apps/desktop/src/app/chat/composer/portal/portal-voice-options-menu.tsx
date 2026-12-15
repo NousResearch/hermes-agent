@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { agentSettingsFullHref } from '@/app/agent-settings/settings-routes'
@@ -26,7 +25,7 @@ import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
-import { MeetDialog } from '../meet-dialog'
+import { useMeetDialogLauncher } from '../meet-dialog-host'
 import { titleCasePhrase, useWakeUnheardNotice } from '../wake-unheard'
 
 import { PORTAL_TIP_DELAY } from './tip'
@@ -46,7 +45,7 @@ interface PortalVoiceOptionsMenuProps {
 export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak, profile }: PortalVoiceOptionsMenuProps) {
   const { t } = useI18n()
   const c = t.composer
-  const [meetOpen, setMeetOpen] = useState(false)
+  const meet = useMeetDialogLauncher()
   const navigate = useNavigate()
   const wake = useStore($wakeWord)
   const activeProfile = useStore($activeGatewayProfile)
@@ -147,7 +146,7 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
           <span aria-hidden className="sw portal-composer-switch" />
           <span className="min-w-0 flex-1">{c.speakReplies}</span>
         </DropdownMenuItem>
-        <DropdownMenuItem className={dropdownMenuRow} onSelect={() => setMeetOpen(true)}>
+        <DropdownMenuItem className={dropdownMenuRow} onSelect={meet.open}>
           {t.meet.menuItem}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
@@ -172,7 +171,7 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
   return (
     <>
       {menu}
-      {meetOpen && <MeetDialog onOpenChange={setMeetOpen} open />}
+      {meet.dialog}
     </>
   )
 }

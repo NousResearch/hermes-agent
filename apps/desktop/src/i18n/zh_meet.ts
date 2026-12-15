@@ -55,6 +55,8 @@ export const zhMeet = {
   copyNotes: '复制笔记',
   discardNotes: '丢弃笔记',
   ownerLocked: (owner: string) => `这些笔记属于配置文件 ${owner}。切换回去即可查看。`,
+  routeMismatch: (agent: string) =>
+    `此对话属于配置文件 ${agent}，而不是此窗口的活动配置文件。会议笔记在此处保持关闭：请从活动配置文件的对话中打开，或先切换到 ${agent}。`,
   startRecording: '开始录音和笔记',
   recording: {
     heading: '麦克风录音',

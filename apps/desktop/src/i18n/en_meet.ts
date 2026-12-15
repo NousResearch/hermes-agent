@@ -56,6 +56,8 @@ export const enMeet: MeetCopy = {
   copyNotes: 'Copy notes',
   discardNotes: 'Discard notes',
   ownerLocked: owner => `These notes belong to the ${owner} agent. Switch back to it to see them.`,
+  routeMismatch: agent =>
+    `This chat belongs to the ${agent} agent, which is not this window's active agent. Meeting notes stay off here: open them from a chat with the active agent, or switch to ${agent} first.`,
   startRecording: 'Start recording and notes',
   recording: {
     heading: 'Microphone recording',

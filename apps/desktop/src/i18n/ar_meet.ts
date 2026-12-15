@@ -56,6 +56,8 @@ export const arMeet = {
   copyNotes: 'نسخ الملاحظات',
   discardNotes: 'تجاهل الملاحظات',
   ownerLocked: (owner: string) => `هذه الملاحظات تخص الملف الشخصي ${owner}. عُد إليه لرؤيتها.`,
+  routeMismatch: (agent: string) =>
+    `هذه المحادثة تخص الملف الشخصي ${agent}، وهو ليس الملف النشط في هذه النافذة. تبقى ملاحظات الاجتماع معطلة هنا: افتحها من محادثة للملف النشط، أو بدّل إلى ${agent} أولًا.`,
   startRecording: 'بدء التسجيل والملاحظات',
   recording: {
     heading: 'تسجيل الميكروفون',

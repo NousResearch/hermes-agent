@@ -33,8 +33,9 @@ def auto_continue_settings(profile_dir) -> tuple[bool, float, int]:
     from utils import is_truthy_value
     try:
         loaded = load_user_config_effective(profile_dir / 'config.yaml')
-    except Exception:
-        logger.warning('Unreadable config.yaml in %s: lost turns are not resumed this boot', profile_dir)
+    except Exception:  # health: allow BLE001 -- one profile's bad config must not abort boot recovery
+        logger.warning('Unreadable config.yaml in %s: lost turns are not resumed this boot', profile_dir,
+                       exc_info=True)
         return False, 0.0, 0
     desktop = loaded.get('desktop') if isinstance(loaded, dict) else None
     cfg = desktop.get('auto_continue') if isinstance(desktop, dict) else None

@@ -226,6 +226,38 @@ class TestLockContended413Defer:
 
 
 class TestPreApiLockDeferDoesNotBurnBudget:
+    @pytest.mark.parametrize(("pressure", "window", "defer"), [
+        (264_936, 262_144, True),  # #170623
+        (262_144, 262_144, False),
+        (200_000, 262_144, False),
+        (264_936, 0, False),  # unknown window
+    ])
+    def test_lock_skip_defers_only_above_a_known_window(self, agent, pressure, window, defer):
+        agent.context_compressor.context_length = window
+        agent.context_compressor.threshold_tokens = 196_608
+        send = agent.client.chat.completions.create
+        send.return_value = _mock_response()
+
+        with (
+            patch("agent.turn_request_assembly.anchored_context_tokens", return_value=pressure),
+            patch.object(agent, "_compress_context", side_effect=_lock_skipping_compress(agent)) as compress,
+            patch.object(agent, "_persist_session"),
+        ):
+            result = agent.run_conversation("hello", conversation_history=list(_PREFILL))
+
+        assert compress.call_args.kwargs["trigger"] == "pre_api"
+        if defer:
+            send.assert_not_called()
+            assert result["messages"][-1]["content"] == "hello"
+            assert result["compression_deferred"] is True
+            assert not result.get("compression_exhausted")
+            assert result["failed"] is False
+            assert result["api_calls"] == agent.iteration_budget.used == 0
+        else:
+            send.assert_called_once()
+            assert result["completed"] is True
+            assert result["api_calls"] == agent.iteration_budget.used == 1
+
     def test_lock_loser_turn_recovers_after_lock_release(self, agent):
         """End-to-end shape of the live bug at cap=1:
 

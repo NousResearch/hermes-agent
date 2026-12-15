@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import type { PortalMembershipUndoTarget } from '@/store/portal-projects-sync'
 
 import {
@@ -12,8 +13,8 @@ import {
   undoSearchMove
 } from './search-move'
 
-const hermes = { connectionId: null, profile: 'default' }
-const team = { connectionId: 'team-box', profile: 'default' }
+const hermes: AgentSidebarOwner = { connectionId: null, profile: 'default' }
+const team: AgentSidebarOwner = { connectionId: 'team-box', profile: 'default' }
 
 const hit = (sessionId: string, owner = hermes): SearchMoveHit => ({
   owner,

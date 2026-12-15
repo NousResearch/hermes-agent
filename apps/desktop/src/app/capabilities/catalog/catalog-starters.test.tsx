@@ -27,11 +27,11 @@ it.each([
   ['off', 'meshy is turned off for this agent.']
 ] as const)('a %s plugin still offers its starters, says why it would not work yet, and only stages the draft', (readiness, note) => {
   const onChoose = vi.fn()
-  renderDetail({ readiness, onChoose })
+  const { container } = renderDetail({ readiness, onChoose })
 
   expect(screen.getByText(/Try asking/)).toBeTruthy()
-  expect(document.querySelector('[data-starter-readiness]')?.textContent).toContain(note)
-  const prompts = [...document.querySelectorAll('[data-starter-prompt]')].map(node => node.textContent)
+  expect(container.querySelector('[data-starter-readiness]')?.textContent).toContain(note)
+  const prompts = [...container.querySelectorAll('[data-starter-prompt]')].map(node => node.textContent)
   expect(prompts).toEqual(['Make a low-poly ceramic teapot', 'Rig it', 'Animate it'])
 
   fireEvent.click(screen.getByText('Make a low-poly ceramic teapot'))
@@ -41,11 +41,12 @@ it.each([
 })
 
 it('shows no starters where the surface cannot open a chat, or for an entry without any', () => {
-  renderDetail()
-  expect(document.querySelector('[data-catalog-starters]')).toBeNull()
+  expect(renderDetail().container.querySelector('[data-catalog-starters]')).toBeNull()
   cleanup()
 
   const [plain] = parseCatalog('plugins', [{ ...feedRow, starterPrompts: undefined }])
-  render(<CatalogDetail dialog={false} entry={plain} kind="plugins" related={[]} starters={{ readiness: 'ready', onChoose: vi.fn() }} />)
-  expect(document.querySelector('[data-catalog-starters]')).toBeNull()
+  const { container } = render(
+    <CatalogDetail dialog={false} entry={plain} kind="plugins" related={[]} starters={{ readiness: 'ready', onChoose: vi.fn() }} />
+  )
+  expect(container.querySelector('[data-catalog-starters]')).toBeNull()
 })

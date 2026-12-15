@@ -493,7 +493,8 @@ def _dispatch_followup_turn(rid, sid: str, session: dict, prompt: Any, what: str
     claim = session.get("_notif_turn_claim")
     try:
         _emit("message.start", sid)
-        _run_prompt_submit(rid, sid, session, prompt)
+        from agent.turn_author import session_wakeup_author
+        _run_prompt_submit(rid, sid, session, prompt, turn_author=session_wakeup_author())
         if on_done is not None:
             on_done()
     except Exception as exc:

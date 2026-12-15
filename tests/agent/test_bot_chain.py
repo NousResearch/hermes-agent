@@ -163,3 +163,26 @@ def test_a_disabled_guard_turns_the_bot_mode_rules_off(bot_chain, monkeypatch):
               message=f"{NO_REPLY_MARKER} hi")
         refusal, envelope, notify_only = _send(bot_chain, beta, "bot:alpha", "same")
         assert (refusal, envelope, notify_only) == (None, {}, False)
+
+
+def test_session_wakeups_do_not_spend_bot_chain_hops(bot_chain):
+    """Hermes-generated session wakeups carry ``is_bot: True`` for memory attribution, not as a
+    peer bot in a bot-to-bot exchange: wakeups neither pre-spend the hop cap before any send nor
+    block repeated untyped (/loop, goal, heartbeat) wakeups."""
+    from agent.turn_author import session_wakeup_author
+
+    alpha = _agent("alpha-chat")
+    # 4+ machinery wakeups before any send must not burn max_hops (4).
+    for _ in range(5):
+        _turn(bot_chain, alpha, session_wakeup_author(), kind="internal_notification")
+    refusal, envelope, notify_only = _send(bot_chain, alpha, "bot:beta", "first ask")
+    assert (refusal, envelope, notify_only) == (None, {}, False)
+
+    # A machinery wake after a send still advances the hop count like base (1 -> 2, next send is hop 3).
+    _turn(bot_chain, alpha, session_wakeup_author(), kind="internal_notification")
+    assert _send(bot_chain, alpha, "bot:beta", "follow up") == (None, {"hops": 3}, False)
+
+    # Untyped wakeups (/loop, goal, heartbeat) reset the chain like base: repeated sends and identical asks stay allowed.
+    for _ in range(6):
+        _turn(bot_chain, alpha, session_wakeup_author())
+        assert _send(bot_chain, alpha, "bot:beta", "check build") == (None, {}, False)

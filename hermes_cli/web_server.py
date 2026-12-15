@@ -320,6 +320,41 @@ def _has_valid_session_token(request: Request) -> bool:
     return auth.startswith("Bearer ") and matches_loopback_session_token(auth[7:], _SESSION_TOKEN, state)
 
 
+# Optional agent password for non-loopback (remote) clients. When set, a remote
+# caller must present it (X-Agent-Password, the session header/Bearer, or
+# ?password= on the WS) instead of the session token; loopback keeps the token
+# flow and also accepts the password. On a gated (OAuth) bind the OAuth gate is
+# authoritative — this applies to non-gated binds (loopback or --insecure), same
+# rule as the legacy session token. Compared in constant time; never logged.
+_AGENT_PASSWORD = os.environ.get("HERMES_AGENT_PASSWORD", "").strip()
+
+
+def _agent_password_matches(provided: str) -> bool:
+    if not _AGENT_PASSWORD:
+        return False
+    return hmac.compare_digest(provided.encode(), _AGENT_PASSWORD.encode())
+
+
+def _request_agent_password(request: Request) -> str:
+    explicit = request.headers.get("X-Agent-Password")
+    if explicit:
+        return explicit
+    session_header = request.headers.get(_SESSION_HEADER_NAME)
+    if session_header:
+        return session_header
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return ""
+
+
+def _client_is_loopback(request: Request) -> bool:
+    from hermes_cli.web_server_boundary import _LOOPBACK_HOSTS
+    client = getattr(request, "client", None)
+    host = getattr(client, "host", "") if client else ""
+    return host in _LOOPBACK_HOSTS
+
+
 # Routes that may also authenticate via ``?token=`` for Electron's remote
 # "open externally" download link. Browser pages use path-bound file tickets
 # instead (``web_server_file_tickets``), so the session token never lands in
@@ -486,10 +521,23 @@ async def auth_middleware(request: Request, call_next):
         and path.startswith("/api/")
         and path not in _PUBLIC_API_PATHS
         and not path.startswith("/api/mcp/oauth/callback/")
-        and not _has_valid_session_token(request)
-        and not _has_valid_query_token(request, path)
     ):
-        return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        if _AGENT_PASSWORD:
+            # Password mode: the password is the credential for remote callers
+            # (the session token is deliberately not accepted); loopback keeps
+            # the legacy session token and also accepts the password.
+            if _client_is_loopback(request):
+                creds_ok = (
+                    _has_valid_session_token(request)
+                    or _has_valid_query_token(request, path)
+                    or _agent_password_matches(_request_agent_password(request))
+                )
+            else:
+                creds_ok = _agent_password_matches(_request_agent_password(request))
+        else:
+            creds_ok = _has_valid_session_token(request) or _has_valid_query_token(request, path)
+        if not creds_ok:
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
     return await call_next(request)
 
 

@@ -622,7 +622,7 @@ def _find_corrupt_members(zf: zipfile.ZipFile, members: list[str]) -> list[str]:
 
 def _import_skipped(rel: str) -> bool:
     """True for a HERMES_HOME-relative member the import deliberately does not restore: runtime
-    state (``_IMPORT_SKIP_NAMES``, the proxy token and its staging file), the host's own root trees (``HOST_MANAGED_ROOT_DIRS``), PM-local
+    state (``_IMPORT_SKIP_NAMES``, the proxy token and its staging file, a home's import record), the host's own root trees (``HOST_MANAGED_ROOT_DIRS``), PM-local
     interpreter/dependency roots, or an archived SQLite WAL/SHM/journal. A ``.db`` member is
     page-restored into the live file, and a sidecar from a different image would replay a foreign
     WAL on next open (older archives may ship these)."""
@@ -632,7 +632,7 @@ def _import_skipped(rel: str) -> bool:
         return False  # A rejected traversal is still reported by the import itself.
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
             profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or is_proxy_token_path(parts) or
-            rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts))
+            rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts) or parts[-2:] == ("backups", "imports.json"))
 
 
 def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:

@@ -1,0 +1,158 @@
+"""Each home's record of its own imports, ``<home>/backups/imports.json``.
+
+``hermes import`` is its only writer: an entry when an import starts, the undo point once a
+``--keep-host`` import has taken it, and the exit code when the import ends. ``backups/`` is never
+backed up, and an import skips any ``backups/imports.json`` an archive carries
+(``backup._import_skipped``), so no import replaces the record of the home it runs in.
+
+The dashboard reads it to answer what one process's memory cannot (``web_routers/ops.py``,
+``web_routers/actions.py``): whether an import is still running after the dashboard restarted, how
+a given import ended, and whether an undo point is still the one to go back to. An import that
+dies without finishing leaves an entry that is neither live nor finished: interrupted.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Any, Optional
+
+from gateway.status import get_process_start_time
+from hermes_cli._subprocess_compat import pid_exists_stdlib
+from hermes_constants import get_hermes_home
+from utils.files import atomic_json_write
+
+RECORD_NAME = "imports.json"
+_KEPT = 20
+
+
+@dataclass(frozen=True)
+class ImportEntry:
+    action_id: Optional[str]
+    pid: int
+    start_time: Optional[int]
+    keep_host: bool
+    undo_archive: Optional[str] = None
+    exit_code: Optional[int] = None
+
+    @classmethod
+    def parse(cls, raw: Any) -> Optional[ImportEntry]:
+        if not isinstance(raw, dict) or not isinstance(raw.get("pid"), int):
+            return None
+        optional = {"action_id": str, "start_time": int, "undo_archive": str, "exit_code": int}
+        if any(raw.get(key) is not None and not isinstance(raw[key], kind) for key, kind in optional.items()):
+            return None
+        return cls(raw.get("action_id"), raw["pid"], raw.get("start_time"), bool(raw.get("keep_host")),
+                   raw.get("undo_archive"), raw.get("exit_code"))
+
+    @property
+    def finished(self) -> bool:
+        return self.exit_code is not None
+
+    def live(self) -> bool:
+        """Still running: not finished, and its process is the one that wrote the entry."""
+        if self.finished:
+            return False
+        if self.start_time is None:
+            return pid_exists_stdlib(self.pid)
+        return get_process_start_time(self.pid) == self.start_time
+
+    def status(self) -> dict[str, Any]:
+        """The action-status fields this entry answers on its own."""
+        live = self.live()
+        return {"action_id": self.action_id, "running": live, "exit_code": self.exit_code,
+                "interrupted": not live and not self.finished, "undo_archive": self.undo_archive}
+
+
+def record_path(home: Path) -> Path:
+    return home / "backups" / RECORD_NAME
+
+
+def read_record(home: Path) -> tuple[ImportEntry, ...]:
+    """The home's entries, oldest first; a missing or unreadable record has none."""
+    try:
+        raw = json.loads(record_path(home).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ()
+    entries = (ImportEntry.parse(item) for item in raw) if isinstance(raw, list) else ()
+    return tuple(entry for entry in entries if entry is not None)
+
+
+def find(home: Path, action_id: str) -> Optional[ImportEntry]:
+    return next((entry for entry in reversed(read_record(home)) if entry.action_id == action_id), None)
+
+
+def running(home: Path) -> Optional[ImportEntry]:
+    return next((entry for entry in reversed(read_record(home)) if entry.live()), None)
+
+
+def _same_archive(left: Optional[str], right: str) -> bool:
+    return left is not None and os.path.realpath(left) == os.path.realpath(right)
+
+
+def undo_superseded(home: Path, archive: str) -> bool:
+    """True when *archive* is an undo point this home took and a later import replaced what it
+    undoes. A ``--keep-host`` import that ended without an undo point refused before changing
+    anything, so it replaces nothing; any other later import does."""
+    entries = read_record(home)
+    if not any(_same_archive(entry.undo_archive, archive) for entry in entries):
+        return False
+    latest = next((entry for entry in reversed(entries)
+                   if not (entry.keep_host and entry.undo_archive is None and not entry.live())), None)
+    return latest is not None and not _same_archive(latest.undo_archive, archive)
+
+
+def _write(home: Path, entries: list[ImportEntry]) -> None:
+    atomic_json_write(record_path(home), [asdict(entry) for entry in entries[-_KEPT:]])
+
+
+def _update_own(change: dict[str, Any]) -> None:
+    """Apply *change* to this process's unfinished entry in the current home's record."""
+    home = get_hermes_home()
+    entries = list(read_record(home))
+    for index in range(len(entries) - 1, -1, -1):
+        if entries[index].pid == os.getpid() and not entries[index].finished:
+            entries[index] = replace(entries[index], **change)
+            _write(home, entries)
+            return
+
+
+def _warn(exc: OSError) -> None:
+    print(f"  Could not update this agent's import record ({record_path(get_hermes_home())}): {exc}",
+          file=sys.stderr)
+
+
+def record_undo_point(archive: Path) -> None:
+    """Called by the ``--keep-host`` import once it has its undo point."""
+    try:
+        _update_own({"undo_archive": str(archive)})
+    except OSError as exc:
+        _warn(exc)
+
+
+def run_recorded_import(args) -> Optional[int]:
+    """``hermes import`` (``backup.run_import``), with its start and end in the home's record."""
+    from hermes_cli.backup import run_import  # backup imports this module (through backup_keep_host)
+    home = get_hermes_home()
+    entry = ImportEntry(os.environ.get("HERMES_ACTION_ID") or None, os.getpid(),
+                        get_process_start_time(os.getpid()), bool(getattr(args, "keep_host", False)))
+    try:
+        _write(home, [*read_record(home), entry])
+    except OSError as exc:
+        _warn(exc)
+    code = 1
+    try:
+        result = run_import(args)
+        code = int(result or 0)
+        return result
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+        raise
+    finally:
+        try:
+            _update_own({"exit_code": code})
+        except OSError as exc:
+            _warn(exc)

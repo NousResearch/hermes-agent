@@ -111,6 +111,7 @@ from hermes_cli.backup_restore import (
 )
 from hermes_cli.config import _env_write_lock, atomic_config_replace
 from hermes_cli.home_data_layout import HOME_ENV_FILES
+from hermes_cli.import_record import record_undo_point
 from hermes_cli.profiles import ProfileIdentitySettlementPending, get_profile_dir
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry
 from hermes_cli.service_manager import (
@@ -420,6 +421,7 @@ class KeepHostImport:
         if reused:
             print("  An earlier transfer into this agent did not finish; its undo point still applies.")
         print(f"{UNDO_POINT_LINE}{self.undo}\n  To put this agent back: hermes import {self.undo} --force --keep-host")
+        record_undo_point(self.undo)
 
         # Import explicitly recreates these profiles, even after Undo retired them, but only from a
         # finished delete: one that started after the check above (during the undo point) refuses.

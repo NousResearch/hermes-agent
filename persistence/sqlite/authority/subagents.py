@@ -37,7 +37,7 @@ __all__ = ["KEEP_WAITING_UNITS_SQL", "SubagentLedgerVerbs", "recover_subagents"]
 T = TypeVar("T")
 
 # The log records keep main's logger name: the delegation tool's.
-logger = logging.getLogger("tools.delegate_tool")
+logger = logging.getLogger("agent.subagents.spawn")
 
 _COLUMNS = ("subagent_id, state, pinned, stop_cause, owner_pid, owner_started_at, record_json, created_at, updated_at, "
             "expires_at")

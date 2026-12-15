@@ -145,6 +145,9 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
             from gateway.run_heartbeat_acceptance import heartbeat_owner_is_current
             if not heartbeat_owner_is_current(runner, event, session_key):
                 return (source, session_entry, session_key, prepared, env_tokens, None, None), None
+            from gateway.run_loop_acceptance import loop_tick_is_current
+            if not await loop_tick_is_current(runner, event, session_entry.session_id):
+                return (source, session_entry, session_key, prepared, env_tokens, None, None), None
             channel = runner._pinned_channel_inputs(  # internal/synthetic reuse pins
                 session_key, event.channel_prompt, source,
                 internal=event.internal or getattr(event, "inherit_channel_pin", False))

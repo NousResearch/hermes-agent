@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from gateway.whatsapp_identity import expand_whatsapp_aliases, normalize_whatsapp_identifier
-from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home
+from hermes_constants import get_hermes_dir, get_hermes_home
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -345,8 +345,9 @@ class PairingStore:
     def __init__(self, profile: Optional[str] = None):
         profile_home = None
         if profile:
-            root = get_default_hermes_root()
-            profile_home = root if profile == "default" else root / "profiles" / profile
+            # The name becomes a path component: resolve it through the validating helper.
+            from hermes_cli.profiles import get_profile_dir
+            profile_home = get_profile_dir(profile)
         self._dir = get_hermes_dir("platforms/pairing", "pairing", home=profile_home) if profile else _default_pairing_dir()
         self._dir.mkdir(parents=True, exist_ok=True)
         # Merge the alternate old/new layout so upgrades cannot split approvals.

@@ -9,7 +9,8 @@ import json
 import pytest
 
 from tests.tools.test_bot_mode_dm import _canonical_target, _capture_spawn, _FakeAgent, _managed_home
-from tools import bot_mode_dm, bot_mode_probe, bot_relay
+from bots import dm_delivery as bot_mode_dm, roster_probe as bot_mode_probe, relay as bot_relay
+from tools.message_agent_tool import message_agent_tool
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +29,7 @@ def test_local_hermes_dm_lands_once_in_the_profile_that_owns_the_handle(tmp_path
     owner = root / "profiles" / "hermes" if real_hermes else root
     authority = _canonical_target(monkeypatch, root, root / "profiles" / "hermes")
 
-    ack = json.loads(bot_mode_dm.message_agent_tool(
+    ack = json.loads(message_agent_tool(
         target="@hermes", message="ping", agent=_FakeAgent(root / "profiles" / "researcher")))
 
     assert ack["status"] == "queued" and ack["to"] == "@hermes"
@@ -65,7 +66,7 @@ def test_remote_default_is_never_offered_as_a_bare_form_a_local_profile_answers_
 
     remote = bot_mode_probe.get_bot_mode_protocol_section(sender).split("OTHER connected machines")[1]
     offered = next(line for line in remote.splitlines() if "Remote Main" in line).split("`")[1].removeprefix("@")
-    ack = json.loads(bot_mode_dm.message_agent_tool(target=offered, message="ping", agent=_FakeAgent(sender)))
+    ack = json.loads(message_agent_tool(target=offered, message="ping", agent=_FakeAgent(sender)))
 
     assert offered != "default" and ack["status"] == "queued", (offered, ack)
     assert authority.calls == []

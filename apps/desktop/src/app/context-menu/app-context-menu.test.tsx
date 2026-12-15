@@ -1,14 +1,22 @@
-import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { FileEntryContextMenu, InlineRenameInput } from '@/app/right-sidebar/file-actions'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
-import { DirectiveContent } from '@/components/assistant-ui/directive-text'
+import { $workspaceIsPage } from '@/app/routes'
+import { DirectiveContent } from '@/components/assistant-ui/directive-content'
+import { $layoutEditMode } from '@/components/pane-shell/edit-mode'
+import { group, type GroupNode } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $hiddenTreePanes, $hoveredTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import { ContextMenu, ContextMenuTrigger, HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { registry } from '@/contrib/registry'
+import { setInterfaceMode } from '@/store/interface-mode'
+import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $previewTabs, closeRightRail } from '@/store/preview'
 import { $connection } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { AppContextMenu } from './app-context-menu'
 import {
@@ -30,9 +38,9 @@ function installBridge(partial: Partial<Window['hermesDesktop']> = {}) {
   } as unknown as Window['hermesDesktop']
 }
 
-function mountMenu() {
+function mountMenu(initialEntries: string[] = ['/']) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={initialEntries}>
       <AppContextMenu />
     </MemoryRouter>
   )
@@ -50,11 +58,16 @@ function attach(html: string): HTMLElement {
 afterEach(() => {
   $contextMenu.set(null)
   $connection.set(null)
+  $shellChoice.set(null)
+  $workspaceIsPage.set(false)
+  $layoutTree.set(null)
+  $activeTreeGroup.set(null)
+  $hoveredTreeGroup.set(null)
   closeRightRail()
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
-  document.body.innerHTML = ''
+  window.document.body.innerHTML = ''
   delete window.document.documentElement.dataset.hermesDesktopHost
   delete desktopWindow.hermesDesktop
 })
@@ -317,6 +330,152 @@ describe('AppContextMenu', () => {
 
     expect(await screen.findByText('Settings')).toBeTruthy()
     expect(electronEvent.defaultPrevented).toBe(false)
+  })
+
+  // The profile rail is the classic sidebar's: the redesign lists agents in its sidebar and has none to toggle.
+  it('offers the agent rail toggle on bare chrome in classic only', async () => {
+    installBridge()
+    $shellChoice.set(false)
+    mountMenu()
+    const host = attach('<p>plain chrome</p>')
+
+    fireEvent.contextMenu(host.querySelector('p')!)
+    expect(await screen.findByText('Toggle profile rail')).toBeTruthy()
+
+    act(() => {
+      $contextMenu.set(null)
+      $shellChoice.set(true)
+    })
+    fireEvent.contextMenu(host.querySelector('p')!)
+    expect(await screen.findByText('Settings')).toBeTruthy()
+    expect(screen.queryByText(/rail/i)).toBeNull()
+  })
+
+  // HADESK-331 / #163615: Full pages in the redesign have no tab strip to toggle,
+  // so the window-wide fallback menu must omit "Toggle tabs" there while keeping
+  // it in Classic and whenever a redesign zone actually honors tabStrip mode.
+  it.each(['/agents', '/settings', '/cron', '/connections', '/capabilities', '/artifacts'])(
+    'omits Toggle tabs on bare chrome for Portal full page %s while keeping it in Classic',
+    async route => {
+      installBridge()
+      $shellChoice.set(true)
+      mountMenu([route])
+      const host = attach('<p>page body</p>')
+
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      act(() => {
+        $contextMenu.set(null)
+        $shellChoice.set(false)
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Toggle tabs')).toBeTruthy()
+    }
+  )
+
+  it('offers Toggle tabs in Portal only when the target zone honors tabStrip mode and is not covered by an overlay', async () => {
+    installBridge()
+    $shellChoice.set(true)
+
+    const disposers = [
+      registry.register({ area: 'panes', data: { placement: 'main', uncloseable: true }, id: 'workspace', render: () => null, title: 'Chat' }),
+      registry.register({ area: 'panes', data: { uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' }),
+      registry.register({ area: 'panes', data: { placement: 'main' }, id: 'plugin-a', render: () => null, title: 'Plugin A' }),
+      registry.register({ area: 'panes', data: { placement: 'main' }, id: 'plugin-b', render: () => null, title: 'Plugin B' })
+    ]
+
+    try {
+      // Standard Portal stripless zones (chat column, overview side panel) never show a dead Toggle tabs row.
+      $layoutTree.set(group(['workspace'], { active: 'workspace', id: 'main' }))
+      const chatView = mountMenu(['/'])
+      const host = attach('<p>shell frame</p>')
+
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      act(() => {
+        $contextMenu.set(null)
+        $layoutTree.set(group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'side' }))
+        $activeTreeGroup.set('side')
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      // Two docked plugin panes DO honor tabStrip mode: Toggle tabs stays available and restores a hidden strip.
+      act(() => {
+        $contextMenu.set(null)
+        $layoutTree.set(group(['plugin-a', 'plugin-b'], { active: 'plugin-a', id: 'dock', tabStrip: 'never' }))
+        $activeTreeGroup.set('dock')
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      fireEvent.click(await screen.findByText('Toggle tabs'))
+      expect(($layoutTree.get() as GroupNode).tabStrip).toBe('always')
+
+      // Even with those docked panes mounted underneath, a full-page overlay (Agents) omits Toggle tabs.
+      chatView.unmount()
+      const agentsView = mountMenu(['/agents'])
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      // A workspace full page (Connections) also omits Toggle tabs even if a docked plugin zone is active.
+      act(() => $contextMenu.set(null))
+      agentsView.unmount()
+      const connView = mountMenu(['/connections'])
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      // When a group's stored active pane is no longer shown (unregistered plugin) and TreeGroup falls
+      // back to the visible `workspace` conversation pane, the shell menu classifies the fallback too.
+      act(() => {
+        $contextMenu.set(null)
+        $layoutTree.set(group(['workspace', 'removed-plugin'], { active: 'removed-plugin', id: 'main' }))
+        $activeTreeGroup.set('main')
+      })
+      connView.unmount()
+      mountMenu(['/'])
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      // Toggle-hidden active pane alongside `workspace`: outside edit mode TreeGroup falls back to the
+      // stripless conversation (hiding Toggle tabs); in Advanced edit mode TreeGroup reveals it (showing Toggle tabs).
+      act(() => {
+        $contextMenu.set(null)
+        setInterfaceMode('advanced')
+        $layoutEditMode.set(false)
+        $hiddenTreePanes.set(new Set(['plugin-a']))
+        $layoutTree.set(group(['workspace', 'plugin-a'], { active: 'plugin-a', id: 'main' }))
+        $activeTreeGroup.set('main')
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      act(() => {
+        $contextMenu.set(null)
+        $layoutEditMode.set(true)
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      fireEvent.click(await screen.findByText('Toggle tabs'))
+      expect(($layoutTree.get() as GroupNode).tabStrip).toBe('never')
+
+      // Second click in edit mode restores the strip rather than writing `never` again.
+      fireEvent.contextMenu(host.querySelector('p')!)
+      fireEvent.click(await screen.findByText('Toggle tabs'))
+      expect(($layoutTree.get() as GroupNode).tabStrip).toBe('always')
+    } finally {
+      act(() => {
+        $layoutEditMode.set(false)
+        $hiddenTreePanes.set(new Set())
+        disposers.forEach(dispose => dispose())
+      })
+    }
   })
 
   it('opens the link menu on a chat link right-click', async () => {

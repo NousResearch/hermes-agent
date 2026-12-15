@@ -1,6 +1,6 @@
 name: hermes-plugin-chrome-profiles
 repo: https://github.com/anpicasso/hermes-plugin-chrome-profiles
-sha: a9a3d50fb7fe2b54c205206d175bc7a7eebb87a4
+sha: 2ab69cabab6352e2ecda689adfa4a4d6fdfc3c78
 description: >-
   Switch every Hermes browser surface — browser_exec, the built-in browser_*
   tools, and browser_vault_* — to a named Chromium-family profile (Chrome,
@@ -14,9 +14,9 @@ maintainer: anpicasso
 tier: community
 category: web
 docs_url: https://github.com/anpicasso/hermes-plugin-chrome-profiles
-version: "2.0.1"
-requires_hermes: ">=0.23.1"
-image: https://raw.githubusercontent.com/anpicasso/hermes-plugin-chrome-profiles/a9a3d50fb7fe2b54c205206d175bc7a7eebb87a4/docs/banner.png
+version: "2.0.2"
+requires_hermes: ">=0.23.1,<0.27.0"
+image: https://raw.githubusercontent.com/anpicasso/hermes-plugin-chrome-profiles/2ab69cabab6352e2ecda689adfa4a4d6fdfc3c78/docs/banner.png
 platforms: []
 capabilities:
   provides_tools:

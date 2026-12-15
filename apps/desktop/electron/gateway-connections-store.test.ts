@@ -372,3 +372,60 @@ test('another writer’s save replays as the same per-connection pushes a local 
   ])
   assert.deepEqual(registryChanges(after, { ...after, primary: 'd' }), [{ connectionId: 'd', reason: 'saved' }])
 })
+
+test('concurrent Electron remove preserves disconnectedCloudMachines alongside another writer’s synced machine', async () => {
+  const { dir, root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const initial = store.read()
+  store.write({
+    ...initial,
+    connections: [
+      ...initial.connections,
+      {
+        id: 'alpha',
+        kind: 'cloud',
+        label: 'Alpha',
+        url: 'https://alpha.example',
+        authMode: 'oauth',
+        cloudAccountId: 'u1:o1',
+        cloudMachineId: 'm1',
+        autoDiscovered: true
+      }
+    ]
+  })
+
+  // Cache is now at rev 2; simulate the gateway adding beta on disk while Electron holds rev 2.
+  const seen = store.read()
+  const diskDoc = readJson(path.join(root, GATEWAY_CONNECTIONS_FILE))
+  diskDoc.revision += 1
+  diskDoc.connections.push({
+    id: 'beta',
+    kind: 'cloud',
+    label: 'Beta',
+    url: 'https://beta.example',
+    authMode: 'oauth',
+    cloudAccountId: 'u1:o1',
+    cloudMachineId: 'm2',
+    autoDiscovered: true
+  })
+  writeJson(path.join(root, GATEWAY_CONNECTIONS_FILE), diskDoc)
+
+  const { removeConnection } = await import('./connection-registry')
+  store.write(removeConnection(seen, 'alpha'))
+
+  const merged = readJson(path.join(root, GATEWAY_CONNECTIONS_FILE))
+  assert.deepEqual(
+    merged.connections.map((c: any) => c.id),
+    ['local', 'beta']
+  )
+  assert.deepEqual(merged.disconnectedCloudMachines, [{ accountId: 'u1:o1', machineId: 'm1' }])
+
+  const env = { HERMES_HOME: root, HOME: dir, PATH: process.env.PATH, PYTHONPATH: repo }
+  const script = [
+    'import json',
+    'from hermes_cli import gateway_connections as g',
+    'print(json.dumps(g.read_registry().get("disconnectedCloudMachines")))'
+  ].join('\n')
+  const { stdout } = await promisify(execFile)(python, ['-c', script], { env })
+  assert.deepEqual(JSON.parse(stdout.trim()), [{ accountId: 'u1:o1', machineId: 'm1' }])
+})

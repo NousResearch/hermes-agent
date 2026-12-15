@@ -57,7 +57,7 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "agent.browser_provider:BrowserProvider", "browser provider",
      "Register an :class:`agent.browser_provider.BrowserProvider`; "
      "``provider.name`` is matched by ``browser.cloud_provider`` (consulted by "
-     "``tools.browser_session_cloud.get_cloud_provider``).", {}),
+     "``browser.session_cloud.get_cloud_provider``).", {}),
     ("register_terminal_environment_provider", "terminal_environment_provider",
      "agent.terminal_env_registry", "agent.terminal_env_provider:TerminalEnvironmentProvider",
      "terminal environment provider",
@@ -110,7 +110,7 @@ def _register_with_row(ctx, provider, kind, registry_mod, base_ref, label, optio
     register_name = options.get("register")
     admit, identity = options.get("admit"), options.get("identity")
     if admit:
-        with _plugin_home_scope(ctx._manager.home_path):
+        with _plugin_home_scope(ctx._manager.owner_home):
             refusal = _resolve(admit)(ctx.manifest)
         if refusal:
             logger.warning(options["reject_message"], ctx.manifest.name, refusal)

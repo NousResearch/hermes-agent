@@ -1684,7 +1684,7 @@ describe('createBackendSessionForSend profile routing', () => {
     expect(createParams).not.toHaveProperty('service_tier')
   })
 
-  it('falls back to the entered project cwd when the current cwd is blank', async () => {
+  it('starts detached in Home when the current cwd is blank even if a project scope is persisted', async () => {
     const params = await createWith(() => {
       $projectTree.set([
         {
@@ -1699,7 +1699,7 @@ describe('createBackendSessionForSend profile routing', () => {
       $currentCwd.set('')
     })
 
-    expect(params).toMatchObject({ cwd: '/repo/app' })
+    expect(params).not.toHaveProperty('cwd')
   })
 })
 
@@ -4071,7 +4071,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
         />
       )
       const pending = resume(rowA.id, true, owner)
-      await waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledWith(rowA.id, owner))
+      await waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledWith(rowA.id, owner, { handoff: 'consume' }))
       await resume(rowB.id, true, owner)
       const foreground = $messages.get()
 
@@ -4165,10 +4165,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
         expect($messages.get()).toEqual(cachedMessages)
         gatewayReady.resolve()
         await waitFor(() =>
-          expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-first-paint', {
-            connectionId: 'remote-linux',
-            profile: 'work'
-          })
+          expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-first-paint', { connectionId: 'remote-linux', profile: 'work' }, { handoff: 'consume' })
         )
         const provisional = $messages.get()
         expect(provisional).toEqual(cachedMessages)
@@ -4259,8 +4256,8 @@ describe('resumeSession warm-cache mapping integrity', () => {
 
     const sessionStateByRuntimeIdRef: MutableRefObject<Map<string, ClientSessionState>> = {
       current: new Map([
-        ['runtime-warm', clientState('stored-warm')],
-        ['runtime-legacy', clientState('stored-legacy')]
+        ['runtime-warm', { ...clientState('stored-warm'), owner: ownerRoute }],
+        ['runtime-legacy', { ...clientState('stored-legacy'), owner: ownerRoute }]
       ])
     }
 
@@ -4336,15 +4333,16 @@ describe('resumeSession warm-cache mapping integrity', () => {
     expect(getSession).toHaveBeenCalledWith('stored-warm', restScope)
     expect(getSession).toHaveBeenCalledWith('stored-cold', restScope)
     expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-warm', restScope)
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-cold', restScope)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-cold', restScope, { handoff: 'consume' })
     expect(getSession).toHaveBeenCalledWith('stored-cold', {
       connectionId: 'source-b',
       profile: 'backend-b'
     })
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-cold', {
-      connectionId: 'source-b',
-      profile: 'backend-b'
-    })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(
+      'stored-cold',
+      { connectionId: 'source-b', profile: 'backend-b' },
+      { handoff: 'consume' }
+    )
     expect(requestGatewayForAgent).toHaveBeenCalledWith(
       'source-a',
       'default',
@@ -4396,7 +4394,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
     await resume!('stored-registry', true)
 
     const restScope = { connectionId: 'test-amnezia', profile: 'default' }
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-registry', restScope)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-registry', restScope, { handoff: 'consume' })
     expect(requestGatewayForAgent).toHaveBeenCalledWith(
       'test-amnezia',
       'default',
@@ -4449,7 +4447,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
       defer_history: true,
       session_id: 'stored-A'
     })
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined, { handoff: 'consume' })
 
     // The corrupt mapping was purged so it can't mis-resolve again.
     expect(runtimeIdByStoredSessionIdRef.current.has('stored-A')).toBe(false)
@@ -4490,7 +4488,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
     const resumePromise = resume!('stored-A', true)
 
     await waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledTimes(1))
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined, { handoff: 'consume' })
     await waitFor(() => expect($messages.get()).toHaveLength(500))
     const paintedTranscript = $messages.get()
     expect(requestGatewayMock).toHaveBeenCalledWith(

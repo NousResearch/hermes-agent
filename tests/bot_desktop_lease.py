@@ -2,7 +2,7 @@
 current HERMES_HOME."""
 import contextlib
 
-from tools.bot_desktop import lease
+from bots.desktop import lease
 
 
 def reset_lease() -> None:

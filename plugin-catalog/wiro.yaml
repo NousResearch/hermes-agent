@@ -1,7 +1,7 @@
 name: wiro
 title: Wiro AI
 repo: https://github.com/wiroai/Wiro-Hermes
-sha: ac9cd5f347edfb106c0370921322d9c4df6bd101
+sha: f7033a3f86536399e40102620c4826342113520b
 subdir: wiro
 description: >-
   Wiro AI as a Hermes model provider (`--provider wiro`, or Wiro AI in `hermes model`): one
@@ -19,7 +19,7 @@ tier: community
 category: models
 requires_hermes: ">=0.22.6"
 docs_url: https://github.com/wiroai/Wiro-Hermes#readme
-version: "1.0.0"
+version: "2.0.2"
 capabilities:
   provides_tools: []
   provides_hooks: []

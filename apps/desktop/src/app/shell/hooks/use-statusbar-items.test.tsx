@@ -1,18 +1,26 @@
-import { act, renderHook } from '@testing-library/react'
+import type { ModelOptionsResult, PlanUsage } from '@hermes/shared'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import type { WritableAtom } from 'nanostores'
 import { isValidElement, type ReactNode } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+import { StatusbarControls } from '@/app/shell/statusbar-controls'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type * as DesktopFs from '@/lib/desktop-fs'
+import { modelOptionsQueryKey } from '@/lib/model-options'
+import { queryClient } from '@/lib/query-client'
 import { usageContextLabel } from '@/lib/statusbar'
+import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
 import { $freeTierStatus } from '@/store/free-tier'
 import { INTERFACE_MODES, setInterfaceMode } from '@/store/interface-mode'
 import { markOnboardingDecided, setOnboardingSurfaceActive } from '@/store/onboarding-presence'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $projectTree } from '@/store/projects'
 import {
   $connection,
   $currentCwd,
@@ -25,9 +33,19 @@ import {
 } from '@/store/session'
 import { $focusedTreePaneId as $focusedTreePaneIdMock } from '@/store/session-focus'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
-import { $statusbarVisible, setStatusbarItemVisible } from '@/store/statusbar-prefs'
-import { $desktopVersion, $updateStatus } from '@/store/updates'
-import type { ContextBreakdown, FreeTierStatus, UsageStats } from '@/types/hermes'
+import {
+  $statusbarHiddenIds,
+  $statusbarVisible,
+  setStatusbarItemVisible
+} from '@/store/statusbar-prefs'
+import {
+  $backendUpdateApply,
+  $backendUpdateStatus,
+  $desktopVersion,
+  $updateStatus,
+  resetUpdateApplyState
+} from '@/store/updates'
+import type { ContextBreakdown, FreeTierStatus, StatusResponse, UsageStats } from '@/types/hermes'
 
 import { useStatusbarItems } from './use-statusbar-items'
 
@@ -90,7 +108,10 @@ function focusPane(storedId: null | string): void {
 
 const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter>{children}</MemoryRouter>
 
-function renderStatusbarItems(changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> = async () => {}) {
+function renderStatusbarItems(
+  changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> = async () => {},
+  statusSnapshot: StatusResponse | null = null
+) {
   const { result } = renderHook(
     () =>
       useStatusbarItems({
@@ -106,7 +127,7 @@ function renderStatusbarItems(changeSessionCwd: (cwd: string, sessionId?: string
         openAgents: () => {},
         openCommandCenterSection: () => {},
         requestGateway: async () => undefined as never,
-        statusSnapshot: null,
+        statusSnapshot,
         toggleCommandCenter: () => {}
       }),
     { wrapper }
@@ -126,6 +147,9 @@ function workspaceMenuIds(): string[] {
 }
 
 afterEach(() => {
+  cleanup()
+  setApiRequestConnection(null)
+  setApiRequestProfile(null)
   $connection.set(null)
   $currentCwd.set('')
   $sessionTiles.set([])
@@ -136,6 +160,9 @@ afterEach(() => {
   $tileSessionFocusStartedAt.set(null)
   $desktopVersion.set(null)
   $updateStatus.set(null)
+  $backendUpdateStatus.set(null)
+  resetUpdateApplyState()
+  resetBackendUpdateWait()
 })
 
 describe('statusbar update channel vocabulary', () => {
@@ -260,6 +287,63 @@ describe('statusbar workspace menu — change working directory', () => {
     await vi.waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/srv/bot', 'tile-rt'))
 
     $sessions.set([{ connection_id: 'conn-remote', cwd: '/opt/data', id: 'tile' }] as never)
+    expect(workspaceMenuIds()).not.toContain('change-workspace-path')
+  })
+})
+
+// A Webapp tab names the gateway serving it `local` and tags every listed row
+// with it, so an existing chat's row is the front gateway's own.
+describe('statusbar workspace menu — rows on the gateway in front', () => {
+  const projectIds = () => workspaceMenuIds().filter(id => id.startsWith('workspace-project:'))
+
+  beforeEach(() => {
+    $projectTree.set([{ id: 'proj-1', label: 'Atlas', path: '/srv/atlas', repos: [], sessionCount: 1 }])
+    $selectedStoredSessionId.set('existing')
+  })
+
+  afterEach(() => {
+    $projectTree.set([])
+    delete window.document.documentElement.dataset.hermesDesktopHost
+  })
+
+  it('offers projects and Change working directory for a row tagged with the gateway in front', () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $connection.set({ connectionId: 'local', mode: 'remote' } as never)
+    $sessions.set([{ connection_id: 'local', cwd: '/srv/atlas', id: 'existing' }] as never)
+
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toContain('change-workspace-path')
+
+    // A saved gateway's chat, relayed through the tab, still runs elsewhere.
+    $sessions.set([{ connection_id: 'gw-mini', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual([])
+    expect(workspaceMenuIds()).not.toContain('change-workspace-path')
+
+    // Electron: This device foregrounded beside a remote primary tags its rows `local`.
+    delete window.document.documentElement.dataset.hermesDesktopHost
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    $sessions.set([{ connection_id: 'local', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toContain('change-workspace-path')
+
+    // A remote primary's REST rows carry its own registry id.
+    $connection.set({ connectionId: 'gw-mini', mode: 'remote' } as never)
+    $sessions.set([{ connection_id: 'gw-mini', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toContain('change-workspace-path')
+  })
+
+  it('keeps Electron unchanged for untagged local rows and for another gateway\'s rows', () => {
+    $connection.set({ mode: 'local' } as never)
+    $sessions.set([{ cwd: '/srv/atlas', id: 'existing' }] as never)
+
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toEqual(expect.arrayContaining(['change-workspace-path', 'reveal-workspace-finder']))
+
+    // This device's row while a remote gateway is in front is browsed on the wrong machine.
+    $connection.set({ connectionId: 'gw-mini', mode: 'remote' } as never)
+    $sessions.set([{ connection_id: 'local', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual([])
     expect(workspaceMenuIds()).not.toContain('change-workspace-path')
   })
 })
@@ -542,3 +626,255 @@ describe('context meter beside an agentless breakdown', () => {
     expect(item?.label).not.toBe(usageContextLabel(measured))
   })
 })
+
+describe('backend statusbar pill when /api/status reports an unknown version', () => {
+  const unknownStatus = { version: 'unknown' } as StatusResponse
+
+  const setWaiting = () => {
+    $connection.set({ mode: 'remote' } as never)
+    $backendUpdateApply.set({
+      applying: true,
+      command: null,
+      error: null,
+      log: [],
+      message: 'Waiting for active work',
+      percent: null,
+      stage: 'pull'
+    })
+    $backendUpdateWait.set({
+      ...$backendUpdateWait.get(),
+      activeWork: [{ elapsed_s: 120, kind: 'chat', profile: 'default', session_id: 's1', title: 'Release run' }],
+      canCancel: true,
+      waitingForIdle: true
+    })
+  }
+
+  it('falls back to backendUpdateStatus.currentVersion on shallow/tagless checkouts', () => {
+    act(() => {
+      setWaiting()
+      $backendUpdateStatus.set({
+        behind: 3,
+        currentVersion: '0.23.6+10',
+        supported: true,
+        updateAvailable: true
+      })
+    })
+
+    const item = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(item?.hidden).toBe(false)
+    expect(item?.label).toBe('backend v0.23.6+10 · waiting · 1')
+  })
+
+  it('falls back to desktopVersion.backendVersion when update check has no version', () => {
+    act(() => {
+      setWaiting()
+      $desktopVersion.set({
+        appVersion: '0.23.6',
+        backendVersion: 'git.f035e45',
+        electronVersion: '40',
+        hermesRoot: '/h',
+        nodeVersion: '26',
+        platform: 'linux'
+      })
+    })
+
+    const item = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(item?.hidden).toBe(false)
+    expect(item?.label).toBe('backend vgit.f035e45 · waiting · 1')
+  })
+
+  it('keeps the waiting pill visible without a version string when every version source is unknown', () => {
+    act(() => {
+      setWaiting()
+    })
+
+    const item = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(item?.hidden).toBe(false)
+    expect(item?.label).toBe('Backend · waiting · 1')
+  })
+
+  it('keeps an idle unknown-version backend pill hidden when no update is available or running', () => {
+    act(() => {
+      $connection.set({ mode: 'remote' } as never)
+    })
+
+    const item = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(item?.hidden).toBe(true)
+  })
+
+  it('ignores cached versions from a previous remote gateway while replacement reads are pending', () => {
+    act(() => {
+      $connection.set({ baseUrl: 'http://gw-a:9119', connectionId: 'gw-a', mode: 'remote' } as never)
+      setApiRequestConnection('gw-a')
+      $backendUpdateStatus.set({
+        behind: 2,
+        currentVersion: '0.23.6+10',
+        supported: true,
+        updateAvailable: true
+      })
+      $desktopVersion.set({
+        appVersion: '0.23.6',
+        backendVersion: '0.23.6+10',
+        electronVersion: '40',
+        hermesRoot: '/h',
+        nodeVersion: '26',
+        platform: 'linux'
+      })
+      $backendUpdateApply.set({
+        applying: true,
+        command: null,
+        error: null,
+        log: [],
+        message: 'Waiting for active work',
+        percent: null,
+        stage: 'pull'
+      })
+      $backendUpdateWait.set({
+        ...$backendUpdateWait.get(),
+        activeWork: [{ elapsed_s: 120, kind: 'chat', profile: 'default', session_id: 's1', title: 'Release run' }],
+        canCancel: true,
+        waitingForIdle: true
+      })
+    })
+
+    // Switch to gateway B before its checkBackendUpdates / refreshDesktopVersion resolve.
+    act(() => {
+      $connection.set({ baseUrl: 'http://gw-b:9119', connectionId: 'gw-b', mode: 'remote' } as never)
+      setApiRequestConnection('gw-b')
+    })
+
+    const whilePending = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(whilePending?.hidden).toBe(false)
+    expect(whilePending?.label).toBe('Backend · waiting · 1')
+    expect(whilePending?.label).not.toContain('0.23.6+10')
+
+    // Once gateway B's own check resolves, its version populates the fallback.
+    act(() => {
+      $backendUpdateStatus.set({
+        behind: 1,
+        currentVersion: '0.24.0+2',
+        supported: true,
+        updateAvailable: true
+      })
+    })
+
+    const afterRefresh = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(afterRefresh?.hidden).toBe(false)
+    expect(afterRefresh?.label).toBe('backend v0.24.0+2 · waiting · 1')
+  })
+})
+
+const EMPTY_USAGE = { calls: 0, input: 0, output: 0, total: 0 }
+const SESSION_GAUGE = { id: 'day', label: 'today', resets_at_ms: null, used_bp: 1_000 }
+const WINDOW_PLAN: PlanUsage = {
+  gauges: [{ label: 'day', left_fraction: 0.58, resets_at_ms: 4_000_000_000_000, scope: 'all', style: 'green', title: 'today' }],
+  kind: 'usage_window'
+}
+
+function cachedNousModels(planUsage: null | PlanUsage): ModelOptionsResult {
+  return { providers: [{ name: 'Nous', plan_usage: planUsage, slug: 'nous' }] } as unknown as ModelOptionsResult
+}
+
+function planItem() {
+  return renderStatusbarItems().statusbarItems.find(item => item.id === 'plan-usage')
+}
+
+function LocationProbe() {
+  const location = useLocation()
+
+  return <output data-testid="location">{location.pathname + location.search}</output>
+}
+
+describe('plan usage chip', () => {
+  const cacheKey = () => modelOptionsQueryKey($activeGatewayProfile.get(), null)
+
+  beforeEach(() => {
+    $statusbarHiddenIds.set([])
+    setActiveSessionId(null)
+    $currentUsage.set(EMPTY_USAGE)
+    queryClient.clear()
+  })
+
+  afterEach(() => {
+    cleanup()
+    queryClient.clear()
+  })
+
+  it('navigates to Settings Billing when clicked', () => {
+    $currentUsage.set({ ...EMPTY_USAGE, plan_gauge: SESSION_GAUGE })
+    const item = planItem()!
+
+    expect(item.variant).toBe('action')
+    expect(item.to).toBe('/settings?tab=billing')
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <StatusbarControls items={[item]} />
+        <LocationProbe />
+      </MemoryRouter>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Today 10%/ }))
+
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=billing')
+  })
+
+  it('falls back to the cached account gauge on a resumed session with no plan_gauge', () => {
+    queryClient.setQueryData(cacheKey(), cachedNousModels(WINDOW_PLAN))
+
+    const item = planItem()
+
+    expect(item?.hidden).toBe(false)
+    expect(item?.label).toBe('Today 42%')
+    expect(item?.toggleLabel).toBe(en.shell.statusbar.togglePlanUsage)
+    expect(item?.to).toBe('/settings?tab=billing')
+  })
+
+  it("prefers the session's own gauge over the cached account one", () => {
+    $currentUsage.set({ ...EMPTY_USAGE, plan_gauge: SESSION_GAUGE })
+    queryClient.setQueryData(cacheKey(), cachedNousModels(WINDOW_PLAN))
+
+    expect(planItem()?.label).toBe('Today 10%')
+  })
+
+  it('keeps the chip and its menu row off when no gauge is known', () => {
+    const item = planItem()
+
+    expect(item?.hidden).toBe(true)
+    expect(item?.toggleLabel).toBeUndefined()
+  })
+
+  it('drops a fallback gauge whose reset has passed', () => {
+    queryClient.setQueryData(
+      cacheKey(),
+      cachedNousModels({
+        ...WINDOW_PLAN,
+        gauges: [{ label: 'day', left_fraction: 0.58, resets_at_ms: Date.now() - 1_000, scope: 'all', style: 'green' }]
+      })
+    )
+
+    const item = planItem()
+
+    expect(item?.hidden).toBe(true)
+    expect(item?.toggleLabel).toBeUndefined()
+  })
+})
+

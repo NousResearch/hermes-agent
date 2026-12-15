@@ -61,6 +61,15 @@ function renderDialog(setServerTools: McpServersController['setServerTools']) {
   )
 }
 
+// The expanded/summary choice is remembered per list, so a later test may find it already open.
+function showAllTools() {
+  const expand = screen.queryByRole('button', { name: 'Show all 3 tools' })
+
+  if (expand) {
+    fireEvent.click(expand)
+  }
+}
+
 describe('LocalConnectorDialog for a plugin MCP server', () => {
   beforeEach(() => stubMenuDomApis())
   afterEach(() => cleanup())
@@ -69,7 +78,7 @@ describe('LocalConnectorDialog for a plugin MCP server', () => {
     const setServerTools = vi.fn(async () => true)
     renderDialog(setServerTools)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show all 3 tools' }))
+    showAllTools()
     expect(screen.queryByRole('switch', { name: /Delete model/ })).toBeNull()
     fireEvent.click(screen.getByRole('switch', { name: 'Turn Create model off' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }))
@@ -84,16 +93,22 @@ describe('LocalConnectorDialog for a plugin MCP server', () => {
     )
   })
 
-  it('switches the saved set to an allowlist so tools the server adds later stay off', async () => {
+  it('rewrites the set just saved as an allowlist, so tools the server adds later stay off', async () => {
     const setServerTools = vi.fn(async () => true)
     renderDialog(setServerTools)
 
-    fireEvent.click(screen.getByRole('switch', { name: 'Turn on new tools automatically' }))
+    // The rows still come from the filter read before this save (no refetch in between).
+    showAllTools()
+    fireEvent.click(screen.getByRole('switch', { name: 'Turn Create model off' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(setServerTools).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'Turn on new tools automatically' }))
 
     await waitFor(() =>
-      expect(setServerTools).toHaveBeenCalledWith(
+      expect(setServerTools).toHaveBeenLastCalledWith(
         'meshy',
-        [],
+        ['create_model'],
         ['list_models', 'create_model', 'delete_model'],
         undefined,
         'include'

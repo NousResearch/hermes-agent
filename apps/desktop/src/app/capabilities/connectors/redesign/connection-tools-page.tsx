@@ -224,7 +224,14 @@ export function ConnectionToolsPage({
               onClearFilter={() => setFilter(EMPTY_CONNECTION_TOOLS_FILTER)}
               rows={rows}
             />
-            {localMode ? <NewToolsPolicy disabled={!canEdit} tools={localTools} /> : null}
+            {localMode ? (
+              <NewToolsPolicy
+                disabled={!canEdit || editor.pending}
+                isOn={editor.isOn}
+                rows={rows}
+                tools={localTools}
+              />
+            ) : null}
           </>
         )
       ) : (

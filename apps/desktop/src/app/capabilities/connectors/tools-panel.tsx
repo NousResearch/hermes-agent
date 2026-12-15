@@ -156,7 +156,9 @@ export function LocalToolsPanel({ card, controller, onOpenPlugins, onRemove, rea
         tools={tools}
       />
 
-      {ready ? <NewToolsPolicy disabled={readOnly} tools={local} /> : null}
+      {ready ? (
+        <NewToolsPolicy disabled={readOnly || editor.dirty} isOn={editor.isOn} rows={tools} tools={local} />
+      ) : null}
     </div>
   )
 }

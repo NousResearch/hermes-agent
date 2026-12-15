@@ -12,7 +12,7 @@ import {
 import { batch } from 'nanostores'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
-import { type GatewayDialTarget, setConnectionAnswering } from '@/api/client'
+import { type GatewayDialTarget, setConnectionAnswering, withExplicitOwner } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
@@ -979,7 +979,11 @@ export async function requestGatewayForProfile<T>(
       throw new Error(`Hermes gateway unavailable for profile "${route.key}"`)
     }
 
-    const routedParams = route.scopeProfile ? { ...params, profile: route.key } : params
+    // An unscoped route still names its owner to the socket, so a session id another profile's
+    // tile attached on this socket cannot re-stamp the request to that profile.
+    const routedParams = route.scopeProfile
+      ? { ...params, profile: route.key }
+      : withExplicitOwner(params, route.key)
 
     // Same arity contract as the ambient path in session-request-router: only
     // pass the deadline args through when the caller set them, so a plain

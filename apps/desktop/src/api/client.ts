@@ -110,6 +110,18 @@ const LEGACY_STRIP: Record<string, string[]> = {
   'session.interrupt': ['hold_queue']
 }
 
+/** The profile a caller routed this request to by name (`requestGatewayForProfile`). The socket reads
+ *  this non-enumerable key before spreading params; JSON never puts it on the wire. A session id's learned
+ *  owner only fills `profile` when it agrees with this one, so a default-owned Inbox read of an id
+ *  that another profile's open tile also holds reaches default, not that tile's profile. */
+const EXPLICIT_OWNER_PROFILE: unique symbol = Symbol('hermes.explicitOwnerProfile')
+
+/** A copy of `params` that names `profile` as its owner to the socket. Non-enumerable: read by
+ *  the socket before its first spread, invisible to serialization and to params equality. */
+export function withExplicitOwner(params: Record<string, unknown>, profile: string): Record<string, unknown> {
+  return Object.defineProperty({ ...params }, EXPLICIT_OWNER_PROFILE, { value: profile })
+}
+
 function legacyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
   const strip = LEGACY_STRIP[method]
 
@@ -573,6 +585,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     const profiles = this.sessionProfiles.get(String(sid ?? ''))
+    const owner = (params as Record<PropertyKey, unknown>)[EXPLICIT_OWNER_PROFILE]
+
+    if (params.profile === undefined && typeof owner === 'string' && profiles?.size) {
+      const named = canonicalProfile(owner)
+
+      if (profiles.size !== 1 || !profiles.has(named)) {
+        params = { ...params, profile: named }
+      }
+    }
 
     if (params.profile === undefined && profiles?.size) {
       if (profiles.size !== 1) {

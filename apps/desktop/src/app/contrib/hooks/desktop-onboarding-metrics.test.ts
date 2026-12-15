@@ -6,10 +6,12 @@ import { immediateMetricsLocks, setMetricsGate } from '@/store/desktop-metrics-t
 import type { FreeTierSignInState } from '@/store/free-tier-sign-in'
 import type { DesktopOnboardingState, OnboardingFlow } from '@/store/onboarding'
 import { $desktopOnboarding } from '@/store/onboarding'
+import { $onboardingRerun } from '@/store/onboarding-phase'
 import { $setupGuideRerun } from '@/store/setup-guide'
 import type { SharedMetricsRequester } from '@/store/shared-metrics'
 
 import {
+  guidePhaseTransition,
   noteFirstReply,
   noteFirstUseChoice,
   onboardingTransition,
@@ -86,6 +88,9 @@ const OFFER: FreeTierSignInState = { kind: 'trial', status: 'offer' }
 const SETTING_UP: FreeTierSignInState = { minting: false, status: 'setting_up' }
 
 beforeEach(() => {
+  $desktopOnboarding.set(BOOT)
+  $setupGuideRerun.set(false)
+  $onboardingRerun.set(false)
   immediateMetricsLocks()
   window.localStorage.clear()
   resetDesktopMetricsForTests()
@@ -267,5 +272,193 @@ describe('first-use funnel entry points', () => {
     await flush()
 
     expect(funnel(sent)).toEqual(['first_exposure:reached'])
+  })
+})
+
+describe('first-use review regressions (negative)', () => {
+  const OTHER_PROFILE = { connectionId: null, profile: 'b' }
+
+  it('setup before opting in is never replayed as first-use on opt-in (legacy steps still are)', async () => {
+    const sent: string[] = []
+
+    const request: SharedMetricsRequester = async (_method, params) => {
+      sent.push(`${params?.step}:${params?.event}`)
+
+      return undefined as never
+    }
+
+    bindDesktopMetrics(request)
+    onboardingWalk(
+      { configured: false },
+      { flow: { provider: NOUS, status: 'starting' } },
+      { flow: { provider: NOUS, status: 'success' } },
+      { configured: true, flow: { status: 'idle' } }
+    )
+    noteFirstReply()
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    await flush()
+
+    expect(funnel(sent)).toEqual([])
+    expect(sent).toContain('provider_setup:reached')
+  })
+
+  it("a Settings flow for another agent is not credited to the focused agent's funnel", async () => {
+    const sent = await record(() => {
+      setupGuideTransition('idle', 'shown')
+      onboardingWalk(
+        { manual: true, targetScope: OTHER_PROFILE },
+        { flow: { provider: NOUS, status: 'starting' } },
+        { flow: { provider: NOUS, status: 'success' } },
+        // Completion clears the target: the previous owner still applies.
+        { configured: true, flow: { status: 'idle' }, manual: false, targetScope: undefined }
+      )
+    })
+
+    expect(funnel(sent)).toEqual(['first_exposure:reached'])
+  })
+
+  it('two connections that both have a default profile are different agents', async () => {
+    const sent = await record(() => {
+      setupGuideTransition('idle', 'shown')
+      onboardingWalk(
+        { manual: true, targetScope: { connectionId: 'athena', profile: 'default' } },
+        { flow: { provider: NOUS, status: 'starting' } }
+      )
+    })
+
+    expect(funnel(sent)).toEqual(['first_exposure:reached'])
+  })
+
+  it('an explicit pick for another agent is dropped, the same pick for the bound agent counts', async () => {
+    const other = await record(() => {
+      setupGuideTransition('idle', 'shown')
+      noteFirstUseChoice('local', OTHER_PROFILE)
+      noteFirstUseChoice('other', null)
+    })
+
+    expect(funnel(other)).toEqual(['first_exposure:reached'])
+    resetDesktopMetricsForTests()
+    window.localStorage.clear()
+
+    const mine = await record(() => {
+      setupGuideTransition('idle', 'shown')
+      noteFirstUseChoice('local', { connectionId: null, profile: null })
+    })
+
+    expect(funnel(mine)).toEqual(['first_exposure:reached', 'choice_local:reached'])
+  })
+
+  it('a step queued behind a held RPC is not delivered after withdrawal and re-opt-in', async () => {
+    const sent: string[] = []
+    let release = () => {}
+
+    const request: SharedMetricsRequester = async (_method, params) => {
+      sent.push(`${params?.step}:${params?.event}`)
+
+      if (params?.step === 'first_exposure') {
+        await new Promise<void>(resolve => {
+          release = resolve
+        })
+      }
+
+      return undefined as never
+    }
+
+    bindDesktopMetrics(request)
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    $desktopOnboarding.set({ ...BOOT, configured: true })
+    setupGuideTransition('idle', 'shown')
+    await flush()
+    expect(funnel(sent)).toEqual(['first_exposure:reached'])
+
+    await setMetricsGate(captureDesktopMetricsGate, 'off')
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    release()
+    await flush()
+
+    expect(funnel(sent)).toEqual(['first_exposure:reached'])
+  })
+
+  it('a failed parent drops the children queued behind it, and later steps still go out', async () => {
+    const sent: string[] = []
+    let fail = true
+
+    const request: SharedMetricsRequester = async (_method, params) => {
+      if (fail && params?.step === 'first_exposure') {
+        await Promise.resolve()
+
+        throw new Error('gateway down')
+      }
+
+      sent.push(`${params?.step}:${params?.event}`)
+
+      return undefined as never
+    }
+
+    bindDesktopMetrics(request)
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    onboardingWalk({ configured: false }, { flow: { provider: NOUS, status: 'starting' } })
+    await flush()
+    expect(funnel(sent)).toEqual([])
+
+    fail = false
+    onboardingWalk({ configured: false })
+    await flush()
+    expect(funnel(sent)).toEqual(['first_exposure:reached'])
+  })
+
+  it('an automatic fall-back to the key form is not a choice; an explicit key pick is', async () => {
+    const auto = await record(() => onboardingWalk({ configured: false }, { mode: 'apikey', providers: [] }))
+
+    expect(funnel(auto)).toEqual(['first_exposure:reached'])
+    resetDesktopMetricsForTests()
+    window.localStorage.clear()
+
+    const explicit = await record(() => {
+      onboardingWalk({ configured: false })
+      noteFirstUseChoice('other')
+    })
+
+    expect(funnel(explicit)).toEqual(['first_exposure:reached', 'choice_other:reached'])
+  })
+
+  it('cancelling a guide-opened manual sign-in records the cancel as the first outcome', async () => {
+    const sent = await record(() => {
+      setupGuideTransition('idle', 'shown')
+      onboardingWalk(
+        { configured: false, manual: true, targetScope: { connectionId: null, profile: null } },
+        { flow: { provider: NOUS, status: 'starting' } },
+        { flow: { status: 'idle' } },
+        { flow: { provider: NOUS, status: 'starting' } },
+        { flow: { provider: NOUS, status: 'success' } }
+      )
+    })
+
+    expect(funnel(sent)).toEqual([
+      'first_exposure:reached',
+      'choice_hosted:reached',
+      'auth_start:reached',
+      'auth_cancel:reached'
+    ])
+  })
+
+  it('a configured install that becomes unconfigured is not a first exposure', async () => {
+    const sent = await record(() => onboardingTransition({ ...BOOT, configured: true }, { ...BOOT, configured: false }))
+
+    expect(funnel(sent)).toEqual([])
+    expect(sent).toContain('provider_setup:reached')
+  })
+
+  it('"Run onboarding again" (classic) is not a first exposure; a first run is', async () => {
+    $onboardingRerun.set(true)
+    const rerun = await record(() => guidePhaseTransition('idle', 'shown'))
+
+    expect(funnel(rerun)).toEqual([])
+    expect(rerun).toContain('guide:reached')
+    resetDesktopMetricsForTests()
+    window.localStorage.clear()
+
+    $onboardingRerun.set(false)
+    expect(funnel(await record(() => guidePhaseTransition('idle', 'shown')))).toEqual(['first_exposure:reached'])
   })
 })

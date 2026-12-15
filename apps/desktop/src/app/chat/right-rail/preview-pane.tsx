@@ -3,7 +3,7 @@
 import './preview-mind'
 
 import { useStore } from '@nanostores/react'
-import type { ComponentProps, PointerEvent as ReactPointerEvent } from 'react'
+import type { ComponentProps, PointerEvent as ReactPointerEvent, RefObject } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { requestComposerAttachImages, requestComposerFocus, requestComposerInsert } from '@/app/chat/composer/focus'
@@ -114,6 +114,47 @@ type PreviewWebview = HTMLElement &
     sendInputEvent?: (event: PreviewInputEvent) => void
     getZoomFactor?: () => number
   }
+
+/** Publish the PAGE reader for this tab (the read_preview tool): extract the
+ *  rendered page's title + visible text from the webview. innerText (not
+ *  textContent) so hidden nodes and script/style bodies stay out, matching
+ *  what the user actually sees. */
+function usePreviewPageReader(
+  webviewRef: RefObject<PreviewWebview | null>,
+  tabId: string | undefined,
+  usesWebview: boolean
+): void {
+  useEffect(() => {
+    if (!usesWebview || !tabId) {
+      return
+    }
+
+    const lifetime = new AbortController()
+
+    const unregister = registerPreviewPageReader(tabId, async () => {
+      const webview = webviewRef.current
+
+      if (!webview?.executeJavaScript) {
+        throw new Error('preview webview is not ready')
+      }
+
+      const text = await withPreviewDeadline(
+        signal => runPreviewGuestScript(webview, 'document.body ? document.body.innerText : ""', signal),
+        lifetime.signal
+      )
+
+      return {
+        text: typeof text === 'string' ? text : '',
+        ...guestPage(webview)
+      }
+    })
+
+    return () => {
+      lifetime.abort()
+      unregister()
+    }
+  }, [tabId, usesWebview, webviewRef])
+}
 
 /** Electron throws if getURL/getTitle run before attach + dom-ready, or after
  *  the guest has been removed. Optional chaining does not help — the method
@@ -937,40 +978,7 @@ export function PreviewPane({
     return registerPreviewNav(tabId, { back: goBack, forward: goForward, reload: reloadPreview })
   }, [goBack, goForward, reloadPreview, tabId, usesWebview])
 
-  // Publish the PAGE reader for this tab (the read_preview tool): extract the
-  // rendered page's title + visible text from the webview. innerText (not
-  // textContent) so hidden nodes and script/style bodies stay out, matching
-  // what the user actually sees.
-  useEffect(() => {
-    if (!usesWebview || !tabId) {
-      return
-    }
-
-    const lifetime = new AbortController()
-
-    const unregister = registerPreviewPageReader(tabId, async () => {
-      const webview = webviewRef.current
-
-      if (!webview?.executeJavaScript) {
-        throw new Error('preview webview is not ready')
-      }
-
-      const text = await withPreviewDeadline(
-        signal => runPreviewGuestScript(webview, 'document.body ? document.body.innerText : ""', signal),
-        lifetime.signal
-      )
-
-      return {
-        text: typeof text === 'string' ? text : '',
-        ...guestPage(webview)
-      }
-    })
-
-    return () => {
-      lifetime.abort()
-      unregister()
-    }
-  }, [tabId, usesWebview])
+  usePreviewPageReader(webviewRef, tabId, usesWebview)
 
   usePreviewDriveChannels(webviewRef, tabId, usesWebview)
   usePreviewViewportFrame(tabId, previewContentRef, hostRef, webviewRef)

@@ -113,7 +113,7 @@ def test_existing_directory_at_destination_is_left_alone(skills_tree):
 
 
 def test_parent_components_are_refused(skills_tree, tmp_path):
-    skills, outside, mapping = skills_tree
+    _skills, outside, mapping = skills_tree
     staged = tmp_path / "staged.txt"
     staged.write_bytes(b"remote")
     mgr = _manager(mapping)

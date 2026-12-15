@@ -24,6 +24,7 @@ MAX_TITLE_CHARS = 160
 MAX_PROJECT_ID_CHARS = 128
 MAX_EVIDENCE_CHECKS = 20
 MAX_EVIDENCE_PAYLOAD_BYTES = 64 * 1024
+MAX_PR_URL_CHARS = 512
 MAX_TASK_ID_CHARS = 128
 _FEED_SCHEMA_VERSION = 1
 _PR_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*\Z")
@@ -82,7 +83,7 @@ def _safe_text(value: Any, limit: int) -> str:
 
 
 def _valid_pr_url(value: Any) -> str | None:
-    if not isinstance(value, str) or not _PR_URL.fullmatch(value):
+    if not isinstance(value, str) or len(value) > MAX_PR_URL_CHARS or not _PR_URL.fullmatch(value):
         return None
     parts = urlsplit(value)
     if parts.scheme != "https" or parts.netloc != "github.com" or parts.query or parts.fragment:

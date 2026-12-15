@@ -200,6 +200,11 @@ def test_evidence_with_oversized_payload_is_not_exposed():
     assert _safe_evidence(payload, 1234) is None
 
 
+def test_evidence_rejects_oversized_pr_url():
+    evidence = _safe_evidence('{"pr_url":"https://github.com/' + ("a" * 600) + '/r/pull/1"}', 1234)
+    assert evidence is None
+
+
 def test_snapshot_normalizes_malformed_priority_and_task_timestamps(tmp_path):
     conn = _db(tmp_path / "kanban.db", count=1)
     conn.execute("UPDATE tasks SET priority='urgent', created_at=999999999999999999999")

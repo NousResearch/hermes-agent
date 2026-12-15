@@ -90,27 +90,34 @@ function boundTileRuntimeId(
   )
 }
 
+/** What a tile resume saw when it began: the runtime bound to the stored id and whether a tile asked. */
+interface TileResumeStart {
+  runtimeId?: string
+  tiled: boolean
+}
+
 /**
  * The runtime a tile resume begun under *owner* hands back instead of publishing, or null when it may
  * publish. Two machines can carry the same stored and runtime ids, so comparing bindings alone lets a
- * late answer from the machine a tile left overwrite the transcript it now shows: the tile's owner
- * route is part of its generation.
+ * late answer from the machine a tile left land in the chat now shown under those ids: a resume a
+ * tile asked for publishes only while that tile is still open under the same owner.
  */
 function supersededTileResume(
   runtimeIdByStoredSessionIdRef: SessionStateCache['runtimeIdByStoredSessionIdRef'],
   storedSessionId: string,
   owner: SessionOwnerScope,
-  started: string | undefined,
+  start: TileResumeStart,
   runtimeId: string
 ): string | null {
-  const route = sessionTileOwnerRoute(storedSessionId)
+  const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
   const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
+  const moved = Boolean(tile?.ownerRoute && owner && !sameSessionOwner(tile.ownerRoute, owner))
 
-  if (route && owner && !sameSessionOwner(route, owner)) {
+  if ((start.tiled && !tile) || moved) {
     return currentBinding ?? runtimeId
   }
 
-  return currentBinding && currentBinding !== started && currentBinding !== runtimeId ? currentBinding : null
+  return currentBinding && currentBinding !== start.runtimeId && currentBinding !== runtimeId ? currentBinding : null
 }
 
 /** REST read scope for a tile's resolved owner (connection-scoped owners read their target profile). */
@@ -570,6 +577,10 @@ export function useSessionTileDelegate({
         // A retained tile can still own its runtime after the primary view drops
         // its reverse lookup. Reconnect invalidates both bindings.
         const existing = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
+        const start: TileResumeStart = {
+          runtimeId: existing,
+          tiled: $sessionTiles.get().some(tile => tile.storedSessionId === storedSessionId)
+        }
 
         const cached = existing ? sessionStateByRuntimeIdRef.current.get(existing) : undefined
         const resumeRequestBaselineMessages = cached?.messages ?? []
@@ -617,10 +628,10 @@ export function useSessionTileDelegate({
             olderPageReader(storedSessionId, restScope, prefetch)
           )
 
-          // The overlap reads await; drop the page if the tile was rebound or moved to another owner.
+          // The overlap reads await; drop the page if the tile was rebound, closed or moved to another owner.
           if (
             sessionStateByRuntimeIdRef.current.get(existing)?.storedSessionId !== storedSessionId ||
-            supersededTileResume(runtimeIdByStoredSessionIdRef, storedSessionId, owner, existing, existing)
+            supersededTileResume(runtimeIdByStoredSessionIdRef, storedSessionId, owner, start, existing)
           ) {
             return existing
           }
@@ -719,9 +730,9 @@ export function useSessionTileDelegate({
           restScope
         )
 
-        // Another resume/rebind won while this request was in flight, or the tile now shows the same
-        // ids from another owner. Do not publish the older response into what the tile now owns.
-        const superseded = supersededTileResume(runtimeIdByStoredSessionIdRef, storedSessionId, owner, existing, runtimeId)
+        // Another resume/rebind won while this request was in flight, or the tile that asked was closed
+        // or now shows the same ids from another owner. Do not publish the older response.
+        const superseded = supersededTileResume(runtimeIdByStoredSessionIdRef, storedSessionId, owner, start, runtimeId)
 
         if (superseded) {
           return superseded

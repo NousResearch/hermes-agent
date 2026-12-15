@@ -290,12 +290,18 @@ describe('useSessionTileDelegate resumeTile', () => {
     $sessionTiles.set([])
   })
 
-  it("never lets a late snapshot from the machine a tile left overwrite or mark the matching-id chat it now shows", async () => {
+  it("never lets a late snapshot from the machine a tile left overwrite or mark the matching-id chat shown next", async () => {
     const machineA = { connectionId: 'machine-a', profile: 'default', targetProfile: 'default' }
     const machineB = { connectionId: 'machine-b', profile: 'default', targetProfile: 'default' }
     const transcriptB = [{ id: 'b-1', parts: [{ text: 'answer on machine B', type: 'text' }], role: 'assistant' }]
 
-    for (const settle of ['success', 'failure'] as const) {
+    // The tab moves to machine B, or (the app refuses a second chat with the same id while the tab is
+    // open) the user closes it and opens machine B's chat in the main view under the same ids.
+    for (const [settle, next] of [
+      ['success', 'moved'],
+      ['failure', 'moved'],
+      ['success', 'closed']
+    ] as const) {
       let answerA!: (value: unknown) => void
       let failA!: (error: Error) => void
 
@@ -332,8 +338,9 @@ describe('useSessionTileDelegate resumeTile', () => {
       await vi.waitFor(() => expect(requestGatewayForAgent).toHaveBeenCalledTimes(1))
       expect(vi.mocked(requestGatewayForAgent).mock.calls[0]?.[0]).toBe('machine-a')
 
-      // The user switches the tile to machine B, which carries the same stored and runtime ids.
-      $sessionTiles.set([{ ownerRoute: machineB, runtimeId: 'runtime-x', storedSessionId: 'stored-x' }] as never)
+      $sessionTiles.set(
+        next === 'moved' ? ([{ ownerRoute: machineB, runtimeId: 'runtime-x', storedSessionId: 'stored-x' }] as never) : []
+      )
       states.current.set('runtime-x', { busy: false, messages: transcriptB, storedSessionId: 'stored-x' })
 
       if (settle === 'success') {

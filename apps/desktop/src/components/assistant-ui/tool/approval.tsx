@@ -614,7 +614,15 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
       )}
       {request.why && (
         <p className="m-0 px-2.5 pb-1 text-xs leading-relaxed text-(--ui-text-secondary)" data-slot="tool-approval-why">
-          {request.why}{' '}
+          {request.why.split('`').map((part, index) =>
+            index % 2 ? (
+              <code className="font-mono text-[0.95em] text-(--ui-text-primary)" key={index}>
+                {part}
+              </code>
+            ) : (
+              part
+            )
+          )}{' '}
           <Button onClick={() => requestRoute(SAFETY_SETTINGS_ROUTE)} size="inline" variant="link">
             {copy.openSafetySettings}
           </Button>

@@ -120,12 +120,15 @@ describe('PendingApprovalStack', () => {
   })
 
   it('says which policy asked and links to where saved approvals are managed', () => {
-    const why = 'Asked because approvals are set to Manual and no saved approval for this chat or profile covers this.'
+    const asked = 'Asked because approvals are set to Manual and no saved approval for this chat or profile covers this.'
+    const why = `${asked} This profile's saved rule \`rm -rf dist*\` does not match this exact command.`
     setApprovalRequest({ command: 'rm -rf build', description: 'recursive delete', sessionId: 'sess-1', why })
     $activeSessionId.set('sess-1')
     render(<PendingApprovalStack />)
 
-    expect(screen.getByText(why, { exact: false })).toBeTruthy()
+    expect(screen.getByText(asked, { exact: false })).toBeTruthy()
+    // The saved rule reads as code, not as text wrapped in backticks.
+    expect(screen.getByText('rm -rf dist*').tagName).toBe('CODE')
     fireEvent.click(screen.getByRole('button', { name: 'Open Safety settings' }))
     expect($routeRequest.get()?.path).toBe(SAFETY_SETTINGS_ROUTE)
   })

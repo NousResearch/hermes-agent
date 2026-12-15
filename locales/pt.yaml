@@ -477,6 +477,7 @@ gateway:
     cache_learned: "Aprendido: {rule}."
     cache_miss_last: "Última falha de cache às {at}: {cause} ({confidence})."
     cache_miss_counts: "Falhas: {expected} esperadas, {surprises} inesperadas ({written} tokens gravados, conforme informado; ~{recached} recacheados, estimativa)."
+    cache_miss_counts_writes_unknown: "Falhas: {expected} esperadas, {surprises} inesperadas ({written} tokens gravados, conforme informado; {unknown} delas não informaram gravações; ~{recached} recacheados, estimativa)."
     cache_miss_children: "Falhas de subagentes: {expected} esperadas, {surprises} inesperadas."
     cache_miss_none: "Ainda sem falhas de cache."
     cache_miss_unreported: "Falhas de cache: desconhecido (este provedor não informa leituras de cache)."

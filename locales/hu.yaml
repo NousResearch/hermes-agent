@@ -480,6 +480,7 @@ gateway:
     cache_learned: "Tanult: {rule}."
     cache_miss_last: "Utolsó gyorsítótár-tévesztés {at}: {cause} ({confidence})."
     cache_miss_counts: "Kihagyások: {expected} várt, {surprises} váratlan ({written} token írva a szolgáltató szerint; ~{recached} becsülten újra gyorsítótárazva)."
+    cache_miss_counts_writes_unknown: "Kihagyások: {expected} várt, {surprises} váratlan ({written} token írva a szolgáltató szerint; {unknown} esetben nem jelentett írást; ~{recached} becsülten újra gyorsítótárazva)."
     cache_miss_children: "Alügynökök kihagyásai: {expected} várt, {surprises} váratlan."
     cache_miss_none: "Még nem volt gyorsítótár-tévesztés."
     cache_miss_unreported: "Gyorsítótár-tévesztések: ismeretlen (ez a szolgáltató nem jelenti a gyorsítótár-olvasásokat)."

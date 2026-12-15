@@ -219,8 +219,8 @@ def build_api_request(
     # The request about to go out keeps its own prefix warm while its reply generates.
     start_in_flight_prompt_cache_warming(agent, built.api_kwargs)
     api_kwargs, api_messages, _moa_prepared_request = built.api_kwargs, built.api_messages, built._moa_prepared_request
-    observe_request_prefix(agent, api_kwargs)
-    observe_cache_miss_request(agent, api_kwargs)
+    # The prompt is hashed once: the local miss explanation always observes it, telemetry reuses its pieces.
+    observe_request_prefix(agent, api_kwargs, pieces=observe_cache_miss_request(agent, api_kwargs))
     _fire_pre_api_request_hook(
         agent, api_kwargs, api_messages, built._llm_middleware_trace, messages=messages,
         original_user_message=original_user_message, approx_tokens=approx_tokens,

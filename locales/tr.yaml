@@ -477,6 +477,7 @@ gateway:
     cache_learned: "Öğrenildi: {rule}."
     cache_miss_last: "Son önbellek ıskası {at}: {cause} ({confidence})."
     cache_miss_counts: "Iskalamalar: {expected} beklenen, {surprises} beklenmeyen (bildirildiği üzere {written} token yazıldı; tahmini ~{recached} yeniden önbelleğe alındı)."
+    cache_miss_counts_writes_unknown: "Iskalamalar: {expected} beklenen, {surprises} beklenmeyen (bildirildiği üzere {written} token yazıldı; {unknown} tanesi yazmayı bildirmedi; tahmini ~{recached} yeniden önbelleğe alındı)."
     cache_miss_children: "Alt ajan ıskalamaları: {expected} beklenen, {surprises} beklenmeyen."
     cache_miss_none: "Henüz önbellek ıskası yok."
     cache_miss_unreported: "Önbellek ıskaları: bilinmiyor (bu sağlayıcı önbellek okumalarını bildirmiyor)."

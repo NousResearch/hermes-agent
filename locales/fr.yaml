@@ -517,6 +517,7 @@ gateway:
     cache_learned: "Appris : {rule}."
     cache_miss_last: "Dernier échec de cache à {at} : {cause} ({confidence})."
     cache_miss_counts: "Échecs : {expected} attendus, {surprises} inattendus ({written} jetons écrits selon le fournisseur ; ~{recached} remis en cache, estimation)."
+    cache_miss_counts_writes_unknown: "Échecs : {expected} attendus, {surprises} inattendus ({written} jetons écrits selon le fournisseur ; {unknown} sans écriture signalée ; ~{recached} remis en cache, estimation)."
     cache_miss_children: "Échecs des sous-agents : {expected} attendus, {surprises} inattendus."
     cache_miss_none: "Aucun échec de cache pour l'instant."
     cache_miss_unreported: "Échecs de cache : inconnu (ce fournisseur ne signale pas les lectures de cache)."

@@ -477,6 +477,7 @@ gateway:
     cache_learned: "مُتعلَّم: {rule}."
     cache_miss_last: "آخر إخفاق في ذاكرة التخزين المؤقت عند {at}: {cause} ({confidence})."
     cache_miss_counts: "الإخفاقات: {expected} متوقعة، {surprises} غير متوقعة ({written} رمزًا مكتوبًا كما أُبلغ؛ ~{recached} أُعيد تخزينها تقديرًا)."
+    cache_miss_counts_writes_unknown: "الإخفاقات: {expected} متوقعة، {surprises} غير متوقعة ({written} رمزًا مكتوبًا كما أُبلغ؛ {unknown} منها لم تُبلغ عن الكتابة؛ ~{recached} أُعيد تخزينها تقديرًا)."
     cache_miss_children: "إخفاقات الوكلاء الفرعيين: {expected} متوقعة، {surprises} غير متوقعة."
     cache_miss_none: "لا يوجد إخفاق في ذاكرة التخزين المؤقت بعد."
     cache_miss_unreported: "إخفاقات ذاكرة التخزين المؤقت: غير معروفة (هذا المزوّد لا يبلّغ عن قراءات الذاكرة المؤقتة)."

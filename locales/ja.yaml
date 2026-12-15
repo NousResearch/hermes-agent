@@ -477,6 +477,7 @@ gateway:
     cache_learned: "学習済み: {rule}。"
     cache_miss_last: "直近のキャッシュミス（{at}）：{cause}（{confidence}）。"
     cache_miss_counts: "ミス：想定内 {expected} 回、想定外 {surprises} 回（報告された書き込み {written} トークン、推定再キャッシュ約 {recached} トークン）。"
+    cache_miss_counts_writes_unknown: "ミス：想定内 {expected} 回、想定外 {surprises} 回（報告された書き込み {written} トークン、うち {unknown} 回は書き込み未報告、推定再キャッシュ約 {recached} トークン）。"
     cache_miss_children: "サブエージェントのミス：想定内 {expected} 回、想定外 {surprises} 回。"
     cache_miss_none: "キャッシュミスはまだありません。"
     cache_miss_unreported: "キャッシュミス：不明（このプロバイダーはキャッシュ読み取りを報告しません）。"

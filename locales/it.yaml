@@ -477,6 +477,7 @@ gateway:
     cache_learned: "Appreso: {rule}."
     cache_miss_last: "Ultimo miss della cache alle {at}: {cause} ({confidence})."
     cache_miss_counts: "Mancati: {expected} previsti, {surprises} imprevisti ({written} token scritti secondo il provider; ~{recached} rimessi in cache, stima)."
+    cache_miss_counts_writes_unknown: "Mancati: {expected} previsti, {surprises} imprevisti ({written} token scritti secondo il provider; {unknown} senza scritture riportate; ~{recached} rimessi in cache, stima)."
     cache_miss_children: "Mancati dei subagenti: {expected} previsti, {surprises} imprevisti."
     cache_miss_none: "Ancora nessun miss della cache."
     cache_miss_unreported: "Miss della cache: sconosciuto (questo provider non segnala le letture della cache)."

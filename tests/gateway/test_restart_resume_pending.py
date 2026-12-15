@@ -319,10 +319,11 @@ class TestResumePendingSystemNote:
         assert "submit_order" in seen and '"sku": "SKU-7"' in seen and "call_order_1" in seen
         assert "outcome UNKNOWN" in seen
 
-    @pytest.mark.parametrize(('answers', 'text', 'cached'), [
-        (0, '', False), (1, '', False), (1, 'continue', False), (2, '', False), (1, '', True),
+    @pytest.mark.parametrize(('answers', 'text', 'case'), [
+        (0, '', 'plain'), (1, '', 'plain'), (1, 'continue', 'plain'), (2, '', 'plain'), (1, '', 'cached'),
+        (1, '', 'merged'), (1, '', 'observed'), (1, '', 'addressed'), (1, '', 'mismatched'),
     ])
-    def test_reopened_transcript_names_only_missing_results(self, tmp_path, answers, text, cached):
+    def test_reopened_transcript_names_only_missing_results(self, tmp_path, answers, text, case):
         from gateway.run_turn_runner import TurnRunner
         from gateway.turn_context import TurnContext
 
@@ -330,6 +331,8 @@ class TestResumePendingSystemNote:
         store = _make_store(tmp_path)
         entry = store.get_or_create_session(source)
         sid = entry.session_id
+        if case == 'merged':
+            store.append_to_transcript(sid, {'role': 'user', 'content': 'first instruction'})
         store.append_to_transcript(sid, {'role': 'user', 'content': 'read then write'})
         store.append_to_transcript(sid, {'role': 'assistant', 'content': '', 'tool_calls': [
             {'id': 'call_read', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{}'}},
@@ -339,6 +342,8 @@ class TestResumePendingSystemNote:
         results = [('call_read', 'read data'), ('call_write', 'saved')][:answers]
         for call_id, result in results:
             store.append_to_transcript(sid, {'role': 'tool', 'tool_call_id': call_id, 'content': result})
+        if case in ('observed', 'addressed'):
+            store.append_to_transcript(sid, {'role': 'user', 'content': 'later message', 'observed': case == 'observed'})
         assert store.mark_resume_pending(entry.session_key)
         store.close_all_db_handles()
 
@@ -347,8 +352,12 @@ class TestResumePendingSystemNote:
         try:
             assert reopened.get_or_create_session(source).session_id == sid
             ctx = TurnContext(source=source, session_id=sid, session_key=entry.session_key, message=text,
-                              history=reopened.load_transcript(sid), user_config={})
+                              history=reopened.load_transcript(sid), user_config={},
+                              channel_prompt='observed Telegram group context' if case in ('observed', 'addressed') else None)
+            if case == 'mismatched':
+                ctx.history[0]['message_uid'] = 'different-user'
             turn = TurnRunner(runner, ctx)
+            cached = case == 'cached'
             agent = None
             if cached:
                 live = reopened.load_transcript(sid, repair_alternation=False)
@@ -358,7 +367,7 @@ class TestResumePendingSystemNote:
             history, _, _ = turn._load_turn_history(agent, cached)
             persist, _ = turn._prepare_turn_message(history)
             assert ctx.message is not None
-            missing_write = len(results) < 2
+            missing_write = len(results) < 2 and case not in ('addressed', 'mismatched')
             assert ('call id call_read)' in ctx.message) == (answers == 0)
             assert ('call id call_write)' in ctx.message) == missing_write
             assert ('write_file' in ctx.message and 'target.txt' in ctx.message) == missing_write

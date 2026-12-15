@@ -4,10 +4,10 @@ import type { Translations } from './types'
 export const frPreviewTable: Translations['preview']['table'] = {
   summary: (rows, columns) =>
     `${rows <= 1 ? `${rows} ligne` : `${rows.toLocaleString('fr')} lignes`} · ${columns <= 1 ? `${columns} colonne` : `${columns.toLocaleString('fr')} colonnes`}`,
-  clipped: (shownRows, totalRows, shownColumns, totalColumns) =>
-    shownColumns < totalColumns
-      ? `${shownRows.toLocaleString('fr')} lignes sur ${totalRows.toLocaleString('fr')} et ${shownColumns} colonnes sur ${totalColumns} affichées`
-      : `${shownRows.toLocaleString('fr')} lignes affichées sur ${totalRows.toLocaleString('fr')}`,
+  range: (first, last, total) =>
+    `Lignes ${first.toLocaleString('fr')}–${last.toLocaleString('fr')} sur ${total.toLocaleString('fr')}`,
+  columnsClipped: (shown, total) =>
+    `${shown.toLocaleString('fr')} colonnes affichées sur ${total.toLocaleString('fr')}`,
   partialFile: 'Les totaux ne couvrent que la partie chargée du fichier.',
   viewOnly: 'Le tri ne change que cet affichage ; le fichier reste inchangé.',
   empty: 'Le fichier est vide.',

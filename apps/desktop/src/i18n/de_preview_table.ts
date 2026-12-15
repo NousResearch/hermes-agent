@@ -4,10 +4,9 @@ import type { Translations } from './types'
 export const dePreviewTable: Translations['preview']['table'] = {
   summary: (rows, columns) =>
     `${rows === 1 ? '1 Zeile' : `${rows.toLocaleString('de')} Zeilen`} · ${columns === 1 ? '1 Spalte' : `${columns.toLocaleString('de')} Spalten`}`,
-  clipped: (shownRows, totalRows, shownColumns, totalColumns) =>
-    shownColumns < totalColumns
-      ? `${shownRows.toLocaleString('de')} von ${totalRows.toLocaleString('de')} Zeilen, ${shownColumns} von ${totalColumns} Spalten angezeigt`
-      : `${shownRows.toLocaleString('de')} von ${totalRows.toLocaleString('de')} Zeilen angezeigt`,
+  range: (first, last, total) =>
+    `Zeilen ${first.toLocaleString('de')}–${last.toLocaleString('de')} von ${total.toLocaleString('de')}`,
+  columnsClipped: (shown, total) => `${shown.toLocaleString('de')} von ${total.toLocaleString('de')} Spalten angezeigt`,
   partialFile: 'Die Zählung umfasst nur den geladenen Teil der Datei.',
   viewOnly: 'Sortieren ändert nur diese Ansicht, nicht die Datei.',
   empty: 'Die Datei ist leer.',

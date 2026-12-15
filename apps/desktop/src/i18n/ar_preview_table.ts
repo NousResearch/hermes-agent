@@ -3,10 +3,9 @@ import type { Translations } from './types'
 // The CSV/TSV table view in the file preview (`preview.table`).
 export const arPreviewTable: Translations['preview']['table'] = {
   summary: (rows, columns) => `${rows.toLocaleString('ar')} صف · ${columns.toLocaleString('ar')} عمود`,
-  clipped: (shownRows, totalRows, shownColumns, totalColumns) =>
-    shownColumns < totalColumns
-      ? `عرض ${shownRows.toLocaleString('ar')} من ${totalRows.toLocaleString('ar')} صف، و${shownColumns} من ${totalColumns} عمود`
-      : `عرض ${shownRows.toLocaleString('ar')} من ${totalRows.toLocaleString('ar')} صف`,
+  range: (first, last, total) =>
+    `الصفوف ${first.toLocaleString('ar')}–${last.toLocaleString('ar')} من ${total.toLocaleString('ar')}`,
+  columnsClipped: (shown, total) => `عرض ${shown.toLocaleString('ar')} من ${total.toLocaleString('ar')} عمود`,
   partialFile: 'تشمل الأعداد الجزء المحمَّل من الملف فقط.',
   viewOnly: 'الفرز يغيّر هذا العرض فقط؛ الملف لا يتغيّر.',
   empty: 'الملف فارغ.',

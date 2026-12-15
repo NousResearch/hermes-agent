@@ -1,8 +1,11 @@
 """brief-edition helper: compose a capped, source-linked brief from chosen sources only."""
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 SCRIPT = (Path(__file__).resolve().parents[2]
           / "optional-skills/productivity/brief-edition/scripts/edition.py")
@@ -28,11 +31,11 @@ print("account: ana@example.com")
 """
 
 
-def _run(home, *args, cwd=None):
+def _run(home, *args, cwd=None, env=None):
     proc = subprocess.run([sys.executable, str(SCRIPT), *map(str, args), "--now", NOW],
                           capture_output=True, text=True, encoding="utf-8", check=False, cwd=cwd,
                           env={"HERMES_HOME": str(home), "HOME": str(home.parent),
-                               "PATH": "", "SYSTEMROOT": ""})
+                               "PATH": "", "SYSTEMROOT": "", **(env or {})})
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -382,65 +385,103 @@ def test_shipped_gmail_source_checks_gmail_access_not_calendar(tmp_path):
     assert not (fx.home / "briefs" / "mail" / "snapshot.json").exists()
 
 
-# Scope-level stand-in: Gmail answers per OAuth scope the way Google does. labels.list
-# accepts gmail.labels, while getProfile and messages.list need a scope that reads mail.
-# ~/account names the signed-in Google account.
-FAKE_GOOGLE_SCOPES = """
-import json, sys, pathlib
-service, action = sys.argv[1:3]
-home = pathlib.Path.home()
-scopes = set(home.joinpath("scopes").read_text().split())
-account = home.joinpath("account").read_text().strip()
-with home.joinpath("google-calls.log").open("a") as fh:
-    fh.write(action + "\\n")
-needs = {"labels": {"gmail.labels", "gmail.readonly"}, "search": {"gmail.readonly"},
-         "access": {"gmail.readonly"}}[action]
+# Staged `gws` for the real google_api.py (HERMES_GWS_BIN): each call answers per OAuth scope
+# the way Google documents it, from ~/g/{scopes,account}. Calls are logged to ~/g/calls.log.
+STAGED_GWS = """#!{python}
+import json, pathlib, sys
+g = pathlib.Path.home() / "g"
+args = sys.argv[1:]
+params = json.loads(args[args.index("--params") + 1]) if "--params" in args else {}
+call = " ".join(a for a in args[:4] if not a.startswith("--"))
+with (g / "calls.log").open("a") as fh:
+    fh.write(call.replace(" ", ".") + ("+" + params["fields"] if "fields" in params else "") + "\\n")
+scopes = set((g / "scopes").read_text().split())
+account = (g / "account").read_text().strip()
+read = {"gmail.readonly", "gmail.modify"}
+cal = {"calendar", "calendar.readonly", "calendar.events", "calendar.events.readonly"}
+needs = {"gmail users labels list": read | {"gmail.labels", "gmail.metadata"},
+         "gmail users getProfile": read | {"gmail.metadata"},
+         # gmail.metadata lists and gets headers, but refuses a search query (q)
+         "gmail users messages list": read | ({"gmail.metadata"} if "q" not in params else set()),
+         "gmail users messages get": read | {"gmail.metadata"},
+         "calendar events list": cal}[call]
 if not scopes & needs:
     sys.stderr.write("HttpError 403: Request had insufficient authentication scopes.\\n")
     sys.exit(1)
-out = {"labels": [{"id": "INBOX", "name": "INBOX", "type": "system"}],
-       "search": [{"id": "m1", "threadId": "t1", "from": "Ana <ana@example.com>",
-                   "subject": "Approve the venue deposit", "labels": ["IMPORTANT"]}],
-       "access": {"account": account, "can_read_mail": True}}
-print(json.dumps(out[action]))
+mail = {"id": "m1", "threadId": "t1", "labelIds": ["IMPORTANT"], "snippet": "",
+        "payload": {"headers": [{"name": "From", "value": "Ana <ana@example.com>"},
+                                {"name": "Subject", "value": "Approve the venue deposit"}]}}
+event = {"id": "e1", "summary": "Dentist " + account, "start": {"dateTime": "2026-12-14T09:00:00Z"},
+         "end": {"dateTime": "2026-12-14T10:00:00Z"}}
+out = {"gmail users labels list": {"labels": [{"id": "INBOX", "name": "INBOX"}]},
+       "gmail users getProfile": {"emailAddress": account, "messagesTotal": 1},
+       "gmail users messages list": {"messages": [{"id": "m1"}], "resultSizeEstimate": 1},
+       "gmail users messages get": mail,
+       "calendar events list": {"summary": account, "updated": "changes-every-call",
+                                "items": [event]}}[call]
+if params.get("fields"):
+    out = {k: out[k] for k in params["fields"].split(",") if k in out}
+print(json.dumps(out))
+"""
+# Before this check existed, Calendar was checked with setup.py --check-live: a calendarList
+# call that needs a calendar list scope and prints the same line for every account.
+STAGED_SETUP = """
+import pathlib, sys
+if not {"calendar", "calendar.readonly"} & set((pathlib.Path.home() / "g/scopes").read_text().split()):
+    sys.exit(1)
+print("LIVE_CHECK_OK: Real API call succeeded.")
 """
 
 
-def test_mail_replay_needs_the_same_account_and_a_mail_read_grant(tmp_path):
+@pytest.mark.skipif(sys.platform == "win32", reason="staged gws is a #! script")
+def test_google_replay_needs_the_same_account_and_the_grant_the_brief_reads_with(tmp_path):
     fx = Fixture(tmp_path)
     gw = tmp_path / ".hermes/skills/productivity/google-workspace/scripts"
-    gw.mkdir(parents=True)
-    (gw / "google_api.py").write_text(FAKE_GOOGLE_SCOPES, encoding="utf-8")
+    shutil.copytree(SCRIPT.parents[2] / "google-workspace/scripts", gw)
+    (gw / "setup.py").write_text(STAGED_SETUP, encoding="utf-8")
+    g = tmp_path / "g"
+    g.mkdir()
+    gws = g / "gws"
+    gws.write_text(STAGED_GWS.replace("{python}", sys.executable), encoding="utf-8")
+    gws.chmod(0o755)
+    (fx.home / "google_token.json").write_text("{}", encoding="utf-8")
+    env = {"HERMES_GWS_BIN": str(gws)}
     example = json.loads((SCRIPT.parents[1] / "templates/edition.example.json").read_text())
-    mail = next(s for s in example["sources"] if s["kind"] == "gmail")
-    for argv in (mail["run"], mail["check"]):
-        argv[0] = sys.executable                                     # the test env has no PATH
-    edition = fx.edition(mail, name="mail")
-    snap = fx.home / "briefs" / "mail" / "snapshot.json"
-    tpl = fx.template("t", {"decide": [{"labels": ["IMPORTANT"]}]})
-    replays = (("preview", "--edition", edition, "--from-snapshot"),
-               ("rehearse", "--edition", edition, "--template", tpl, "--template", tpl))
+    tpl = fx.template("t", {"decide": [{"kinds": ["gmail", "calendar"]}]})
 
-    def take(scopes="gmail.readonly", account="ana@example.com"):
-        (tmp_path / "scopes").write_text(scopes, encoding="utf-8")
-        (tmp_path / "account").write_text(account, encoding="utf-8")
-        assert _run(fx.home, "snapshot", "--edition", edition)[0] == 0
-        assert snap.is_file()
+    def grant(scopes, account="ana@example.com"):
+        (g / "scopes").write_text(scopes, encoding="utf-8")
+        (g / "account").write_text(account, encoding="utf-8")
 
-    for replay in replays:
-        take()
-        rc, out, err = _run(fx.home, *replay)
-        assert rc == 0 and "Approve the venue deposit" in out, err   # same account, same grant
-        # The grant shrinks to labels only: labels.list still answers, mail must not replay.
-        (tmp_path / "scopes").write_text("gmail.labels", encoding="utf-8")
-        rc, out, err = _run(fx.home, *replay)
-        assert rc == 2 and "'mail'" in err and "venue" not in out, (replay[0], out)
-        assert not snap.exists()
-        # Another account signs in with full mail access: the snapshot is not theirs.
-        take()
-        (tmp_path / "account").write_text("bo@example.org", encoding="utf-8")
-        rc, out, err = _run(fx.home, *replay)
-        assert rc == 2 and "'mail'" in err and "venue" not in out, (replay[0], out)
-        assert not snap.exists()
-    calls = (tmp_path / "google-calls.log").read_text().split()
-    assert calls.count("search") == 4                                 # one fetch per snapshot only
+    for kind, shown, scopes, narrower in (
+            ("gmail", "Approve the venue deposit", "gmail.readonly", ("gmail.labels", "gmail.metadata")),
+            ("calendar", "Dentist ana@example.com", "calendar.events.readonly", ("gmail.readonly",))):
+        src = next(s for s in example["sources"] if s["kind"] == kind)
+        for argv in (src["run"], src["check"]):
+            argv[0] = sys.executable                                 # the test env has no PATH
+        edition = fx.edition(src, name=kind)
+        snap = fx.home / "briefs" / kind / "snapshot.json"
+        for replay in (("preview", "--edition", edition, "--from-snapshot"),
+                       ("rehearse", "--edition", edition, "--template", tpl, "--template", tpl)):
+            grant(scopes)                                              # least-privilege grant
+            rc, _, err = _run(fx.home, "snapshot", "--edition", edition, env=env)
+            assert rc == 0 and snap.is_file(), (kind, err)
+            rc, out, err = _run(fx.home, *replay, env=env)
+            assert rc == 0 and shown in out, (kind, err)              # same account: replays
+            for narrow in narrower:                                    # grant no longer reads it
+                grant(scopes)
+                _run(fx.home, "snapshot", "--edition", edition, env=env)
+                grant(narrow)
+                rc, out, err = _run(fx.home, *replay, env=env)
+                assert rc == 2 and f"'{src['name']}'" in err and shown not in out, (kind, narrow, out)
+                assert not snap.exists()
+            grant(scopes)                                              # another account signs in
+            _run(fx.home, "snapshot", "--edition", edition, env=env)
+            grant(scopes, "bo@example.org")
+            rc, out, err = _run(fx.home, *replay, env=env)
+            assert rc == 2 and f"'{src['name']}'" in err and "ana@" not in out, (kind, out)
+            assert not snap.exists()
+    calls = (g / "calls.log").read_text().split()
+    assert calls.count("gmail.users.messages.get") == 8             # mail fetched by snapshots only
+    assert {c for c in calls if "+" in c} == {"gmail.users.messages.list+resultSizeEstimate",
+                                              "calendar.events.list+summary"}  # checks: no content

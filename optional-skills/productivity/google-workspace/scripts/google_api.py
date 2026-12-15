@@ -499,11 +499,12 @@ def gmail_labels(args):
 def gmail_access(args):
     """Prove the signed-in account can still read mail, without fetching any.
 
-    users.getProfile names the account; users.messages.list asked for only its
-    size estimate needs the same read grant the brief's search needs (a
-    labels-only grant is refused) and returns no message ids or content.
+    users.getProfile names the account; users.messages.list with a search query,
+    asked for only its size estimate, needs the same grant `gmail search` needs
+    (gmail.labels is refused, and gmail.metadata refuses a query) and returns no
+    message ids or content.
     """
-    probe = {"userId": "me", "maxResults": 1, "fields": "resultSizeEstimate"}
+    probe = {"userId": "me", "q": "in:inbox", "maxResults": 1, "fields": "resultSizeEstimate"}
     if _gws_binary():
         profile = _run_gws(["gmail", "users", "getProfile"], params={"userId": "me"})
         _run_gws(["gmail", "users", "messages", "list"], params=probe)
@@ -516,6 +517,26 @@ def gmail_access(args):
         print("ERROR: Gmail did not name the signed-in account", file=sys.stderr)
         sys.exit(1)
     print(json.dumps({"account": account, "can_read_mail": True}))
+
+
+def calendar_access(args):
+    """Name the calendar's owner and prove events can still be read, without reading any.
+
+    events.list is the call `calendar list` makes, so it accepts the same grants
+    (calendar.events.readonly included). Asked only for the calendar's summary,
+    which for a primary calendar is the account address, it returns no events
+    and nothing that changes as events change.
+    """
+    probe = {"calendarId": args.calendar, "maxResults": 1, "fields": "summary"}
+    if _gws_binary():
+        result = _run_gws(["calendar", "events", "list"], params=probe)
+    else:
+        result = build_service("calendar", "v3").events().list(**probe).execute()
+    account = result.get("summary")
+    if not account:
+        print("ERROR: Calendar did not name the calendar's account", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({"calendar": args.calendar, "account": account, "can_read_events": True}))
 
 
 
@@ -1222,6 +1243,10 @@ def main():
     p.add_argument("--max", type=int, default=25)
     p.add_argument("--calendar", default="primary")
     p.set_defaults(func=calendar_list)
+
+    p = cal_sub.add_parser("access", help="Name the calendar's account and prove events are readable (reads none)")
+    p.add_argument("--calendar", default="primary")
+    p.set_defaults(func=calendar_access)
 
     p = cal_sub.add_parser("create")
     p.add_argument("--summary", required=True)

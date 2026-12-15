@@ -202,7 +202,7 @@ $GAPI gmail reply MESSAGE_ID --from '"Support Bot" <user@example.com>' --body "T
 
 # Labels
 $GAPI gmail labels
-$GAPI gmail access   # account + proof the grant still reads mail; fetches none
+$GAPI gmail access   # account + proof the grant can still search mail; fetches none
 $GAPI gmail modify MESSAGE_ID --add-labels LABEL_ID
 $GAPI gmail modify MESSAGE_ID --remove-labels UNREAD
 ```
@@ -213,6 +213,7 @@ $GAPI gmail modify MESSAGE_ID --remove-labels UNREAD
 # List events (defaults to next 7 days)
 $GAPI calendar list
 $GAPI calendar list --start 2026-03-01T00:00:00Z --end 2026-03-07T23:59:59Z
+$GAPI calendar access   # calendar's account + proof events are readable; reads none
 
 # Create event (ISO 8601 with timezone required)
 $GAPI calendar create --summary "Team Standup" --start 2026-03-01T10:00:00-06:00 --end 2026-03-01T10:30:00-06:00

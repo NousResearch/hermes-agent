@@ -28,8 +28,8 @@ output contract live in code, not in the model's judgement:
   ``--now``) so ``rehearse`` can compare two templates on identical input
   without fetching again. Gmail and Calendar sources need a ``check`` command
   that calls the remote service without fetching the brief; it runs before the
-  fetch and the digest of what it prints (for Gmail: the signed-in account and
-  proof that the grant still reads mail) is stored with the snapshot. A
+  fetch and the digest of what it prints (the signed-in account and proof that
+  the grant still reads what the brief reads) is stored with the snapshot. A
   snapshot is deleted before use when it expired, a source changed or left the
   edition, a file source is gone, or a ``check`` fails, is missing, times out
   or prints something else (another account, a narrower grant).
@@ -61,7 +61,7 @@ ROLES = ("inbox", "schedule", "commitments", "interests")
 # (google-workspace scripts) without fetching the brief again. Its output must
 # name the account so a replay can tell the same grant from a replaced one.
 PROTECTED_KINDS = {"gmail": "google_api.py gmail access",
-                   "calendar": "setup.py --check-live (it calls Calendar)"}
+                   "calendar": "google_api.py calendar access"}
 DEFAULT_TEMPLATE = {
     "max_items": 5,
     "max_watch": 3,

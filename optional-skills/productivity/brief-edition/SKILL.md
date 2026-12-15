@@ -72,11 +72,14 @@ list, never a shell line; an argument starting with `~/` is expanded to the home
 Relative paths in `file`, `run` and `check` resolve from the edition file's directory (commands
 run there), whatever the shell's directory; moving or copying the edition needs a new approval.
 `check` is an access probe that must ask the same service without fetching the brief: Gmail
-and Calendar sources need one before a snapshot. Gmail: `google_api.py gmail access` (prints the
-signed-in account and fails unless the grant can still list mail; it fetches none, and
-`gmail labels` is no proof because a labels-only grant answers it);
-Calendar: `setup.py --check-live` (it calls Calendar only, so it is no proof of Gmail access;
-plain `--check` only reads the local token and misses a revoked grant). A rule value has a fixed type: lists of
+and Calendar sources need one before a snapshot; each prints the account and fails unless
+the grant can still read what the brief reads, and fetches nothing. Gmail: `google_api.py gmail
+access` (a search-count call, so `gmail.labels` and `gmail.metadata` grants fail it; `gmail labels`
+is no proof). Calendar: `google_api.py calendar access [--calendar ID]` (the brief's own
+events call asked only for the calendar's name, so `calendar.events.readonly` works and no
+event is read; use the same `--calendar` as the source; `setup.py --check-live` names no
+account and needs a calendar-list grant). A snapshot replays only while each check prints
+what it printed when the snapshot was taken. A rule value has a fixed type: lists of
 strings for `sources`/`roles`/`kinds`/`labels`/`keywords`/`from_contains`, a number for
 `due_within_hours`, a whole number for `min_priority`, `true`/`false` for `urgent`; anything
 else is refused and an already adopted template stays in place.

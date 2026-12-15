@@ -17,6 +17,11 @@ Citations ``[n]`` become superscript links to the matching Sources entry,
 each Sources entry and every inline ``[text](url)`` stays a clickable
 external hyperlink, tables stay tables. A citation with no Sources entry
 stops the export (exit 2) because the snapshot is not self-consistent.
+Images ``![alt](path)`` are embedded in Word and PDF and copied beside the
+Markdown copy when they are PNG/JPEG/GIF/BMP files in the report's folder
+(``--base-dir``); a URL, ``../`` path, other type or missing file stops the
+export (exit 2) before anything is written. ``--plan`` lists every file an
+export would write (manifest and PDF's Word input included) without writing.
 
 After writing, each output is reopened and its link targets compared with
 the report's sources and links (``verified`` per format). Output is JSON;
@@ -41,6 +46,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from report_md import missing_sources, parse_inline, parse_report
 
 FORMATS = ("md", "docx", "pdf")
+#: Images Word embeds as they are; anything else is refused before writing.
+IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
+_MAX_IMAGE_WIDTH_EMU = 5486400  # 6 in: the body width of a default Word page
 
 
 def _has_module(name):
@@ -111,9 +119,16 @@ def _bookmark(paragraph, name, bid):
     paragraph._p.append(end)
 
 
-def _write_runs(paragraph, runs):
+def _write_runs(paragraph, runs, base_dir=None):
     for run in runs:
-        if run.cite is not None:
+        if run.image:
+            shape = paragraph.add_run().add_picture(os.path.join(base_dir, run.image))
+            if shape.width > _MAX_IMAGE_WIDTH_EMU:
+                shape.height = int(shape.height * _MAX_IMAGE_WIDTH_EMU / shape.width)
+                shape.width = _MAX_IMAGE_WIDTH_EMU
+            if run.text:
+                shape._inline.docPr.set("descr", run.text)
+        elif run.cite is not None:
             _hyperlink(paragraph, run.text, {"w:anchor": f"source_{run.cite}"}, superscript=True)
         elif run.link:
             _external_link(paragraph, run.text, run.link)
@@ -123,14 +138,14 @@ def _write_runs(paragraph, runs):
             out.italic = run.italic or None
 
 
-def _write_table(doc, rows):
+def _write_table(doc, rows, base_dir):
     width = max(len(r) for r in rows)
     table = doc.add_table(rows=len(rows), cols=width)
     table.style = "Table Grid"
     for r, row in enumerate(rows):
         for c in range(width):
             para = table.cell(r, c).paragraphs[0]
-            _write_runs(para, row[c] if c < len(row) else [])
+            _write_runs(para, row[c] if c < len(row) else [], base_dir)
             if r == 0:
                 for run in para.runs:
                     run.bold = True
@@ -139,16 +154,16 @@ def _write_table(doc, rows):
 _STYLES = {"bullet": "List Bullet", "numbered": "List Number"}
 
 
-def write_docx(report, path):
+def write_docx(report, path, base_dir=None):
     from docx import Document
     doc = Document()
     for block in report.blocks:
         if block.kind == "heading":
-            _write_runs(doc.add_heading("", level=min(block.level, 9)), block.runs)
+            _write_runs(doc.add_heading("", level=min(block.level, 9)), block.runs, base_dir)
         elif block.kind == "table":
-            _write_table(doc, block.rows)
+            _write_table(doc, block.rows, base_dir)
         else:
-            _write_runs(doc.add_paragraph(style=_STYLES.get(block.kind)), block.runs)
+            _write_runs(doc.add_paragraph(style=_STYLES.get(block.kind)), block.runs, base_dir)
     if report.sources:
         doc.add_heading("Sources", level=2)
     for n, (sid, src) in enumerate(sorted(report.sources.items()), start=1):
@@ -178,8 +193,9 @@ def read_docx_links(path):
     for mark in body.iter(qn("w:bookmarkStart")):
         bookmarks.add(mark.get(qn("w:name")))
     text = "\n".join("".join(t.text or "" for t in p.iter(qn("w:t"))) for p in body.iter(qn("w:p")))
+    images = sum(1 for _ in body.iter("{http://schemas.openxmlformats.org/drawingml/2006/picture}pic"))
     return {"external": external, "anchors": anchors, "bookmarks": bookmarks,
-            "tables": len(doc.tables), "text": text}
+            "tables": len(doc.tables), "text": text, "images": images}
 
 
 # ── PDF ──────────────────────────────────────────────────────────────────────
@@ -202,8 +218,9 @@ def read_pdf_links(path):
     if not _has_module("pypdf"):
         return None
     from pypdf import PdfReader
-    uris, internal = set(), 0
+    uris, internal, images = set(), 0, 0
     for page in PdfReader(path).pages:
+        images += len(page.images)
         for annot in page.get("/Annots") or []:
             obj = annot.get_object()
             action = obj.get("/A")
@@ -211,7 +228,7 @@ def read_pdf_links(path):
                 uris.add(str(action.get_object()["/URI"]))
             elif obj.get("/Dest") is not None or action is not None:
                 internal += 1
-    return uris, internal
+    return uris, internal, images
 
 
 # ── verification ─────────────────────────────────────────────────────────────
@@ -244,8 +261,10 @@ def verify_docx(report, path, raw_text):
     unlinked = [c for c in cited if f"source_{c}" not in links["anchors"]]
     quotes = [q for s in report.sources.values() for q in s.get("quotes", [])]
     lost_quotes = [q for q in quotes if _displayed(q) not in links["text"]]
-    ok = not (missing_urls or dangling or unlinked or lost_quotes)
+    want_images = len(report.images())
+    ok = not (missing_urls or dangling or unlinked or lost_quotes) and links["images"] == want_images
     return {"verified": ok, "link_targets": sorted(links["external"]),
+            "images": links["images"], "images_in_report": want_images,
             "missing_link_targets": missing_urls, "dangling_citation_links": dangling,
             "citations_without_link": unlinked, "tables": links["tables"],
             "supporting_quotes": len(quotes), "missing_quotes": lost_quotes}
@@ -255,30 +274,67 @@ def verify_pdf(report, path, raw_text):
     links = read_pdf_links(path)
     if links is None:
         return {"verified": False, "note": "pypdf is not importable; PDF links not checked"}
-    uris, internal = links
+    uris, internal, images = links
     _, urls = _expected(report, raw_text)
     missing = sorted(urls - uris)
     expected_internal = report.citation_count()
-    return {"verified": not missing and internal >= expected_internal,
+    # LibreOffice stores a repeated picture once per page, so count distinct images.
+    want_images = len(set(report.images()))
+    return {"verified": not missing and internal >= expected_internal and images >= want_images,
+            "images": images, "distinct_images_in_report": want_images,
             "link_targets": sorted(uris), "missing_link_targets": missing,
             "citation_links": internal, "citations_in_text": expected_internal}
 
 
 # ── driver ───────────────────────────────────────────────────────────────────
 
-def _build(report, raw, source, out_dir, stem, ready, soffice):
+def image_problems(report, base_dir):
+    """Why each image cannot be carried into every format; checked before anything is written."""
+    problems = []
+    for target in dict.fromkeys(report.images()):
+        rel = target.replace("\\", "/")
+        parts = rel.split("/")
+        if re.match(r"^[a-zA-Z][\w+.-]*:", rel) or rel.startswith("/") or ".." in parts:
+            problems.append(f"{target}: only images in the report's folder are exported (no URLs or ../)")
+        elif os.path.splitext(rel)[1].lower() not in IMAGE_TYPES:
+            problems.append(f"{target}: {os.path.splitext(rel)[1] or 'no extension'} is not one of {', '.join(IMAGE_TYPES)}")
+        elif not os.path.isfile(os.path.join(base_dir, rel)):
+            problems.append(f"{target}: file not found beside the report")
+    return problems
+
+
+def planned_files(report, stem, ready):
+    """Every file an export writes, relative to its folder (the manifest and PDF's Word input too)."""
+    files = [stem + ".md", stem + ".export.json"]
+    files += [stem + ".docx"] if "docx" in ready or "pdf" in ready else []
+    files += [stem + ".pdf"] if "pdf" in ready else []
+    return files + [i.replace("\\", "/") for i in dict.fromkeys(report.images())]
+
+
+def _copy_images(report, base_dir, out_dir):
+    """Put each image at the same relative path in the export folder, so the Markdown copy still shows it."""
+    for rel in dict.fromkeys(i.replace("\\", "/") for i in report.images()):
+        src, dst = os.path.join(base_dir, rel), os.path.join(out_dir, rel)
+        if not (os.path.exists(dst) and os.path.samefile(src, dst)):
+            os.makedirs(os.path.dirname(dst) or out_dir, exist_ok=True)
+            shutil.copyfile(src, dst)
+
+
+def _build(report, raw, source, out_dir, stem, ready, soffice, base_dir):
     """Write every ready format from the one snapshot ``raw`` (bytes)."""
     outputs, text = {}, raw.decode("utf-8")
+    _copy_images(report, base_dir, out_dir)
     md_path = os.path.join(out_dir, stem + ".md")
     if not os.path.exists(md_path) or not os.path.samefile(md_path, source):
         with open(md_path, "wb") as fh:  # the snapshot bytes, never a re-read of the source
             fh.write(raw)
     with open(md_path, "rb") as fh:
         same = hashlib.sha256(fh.read()).hexdigest() == hashlib.sha256(raw).hexdigest()
-    outputs["md"] = {"path": md_path, "verified": same}
+    images_ok = all(os.path.isfile(os.path.join(out_dir, i)) for i in report.images())
+    outputs["md"] = {"path": md_path, "verified": same and images_ok, "images": len(report.images())}
     if "docx" in ready or "pdf" in ready:
         docx_path = os.path.join(out_dir, stem + ".docx")
-        write_docx(report, docx_path)
+        write_docx(report, docx_path, base_dir)
         if "docx" in ready:
             outputs["docx"] = {"path": docx_path, **verify_docx(report, docx_path, text)}
     if "pdf" in ready:
@@ -287,15 +343,37 @@ def _build(report, raw, source, out_dir, stem, ready, soffice):
     return outputs
 
 
-def export(source, out_dir, formats, require_all=False):
+def _refusal(report, base_dir):
+    missing = missing_sources(report)
+    if missing:
+        return f"citations without a Sources entry: {missing}"
+    images = image_problems(report, base_dir)
+    return f"images that cannot be exported: {images}" if images else None
+
+
+def plan(source, formats, base_dir=None):
+    """What ``export`` would write and whether it would refuse, without writing anything."""
+    with open(source, "rb") as fh:
+        report = parse_report(fh.read().decode("utf-8"))
+    base_dir = base_dir or os.path.dirname(os.path.abspath(source))
+    codes, _ = preflight_codes(formats)
+    ready = [f for f in formats if f not in codes]
+    stem = os.path.splitext(os.path.basename(source))[0]
+    error = _refusal(report, base_dir)
+    return {"ok": error is None, **({"error": error} if error else {}),
+            "writes": [] if error else planned_files(report, stem, ready), "unavailable_codes": codes}
+
+
+def export(source, out_dir, formats, require_all=False, base_dir=None):
     with open(source, "rb") as fh:
         raw = fh.read()
     report = parse_report(raw.decode("utf-8"))
+    base_dir = base_dir or os.path.dirname(os.path.abspath(source))
     result = {"source": source, "snapshot_sha256": hashlib.sha256(raw).hexdigest(),
               "requested": list(formats)}
-    missing = missing_sources(report)
-    if missing:
-        result.update(ok=False, error=f"citations without a Sources entry: {missing}")
+    error = _refusal(report, base_dir)
+    if error:  # the snapshot cannot be carried into every format as it is: write nothing
+        result.update(ok=False, error=error)
         return result, 2
     codes, soffice = preflight_codes(formats)
     ready = [f for f in formats if f not in codes]
@@ -306,7 +384,7 @@ def export(source, out_dir, formats, require_all=False):
         return result, 3
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(source))[0]
-    result["outputs"] = _build(report, raw, source, out_dir, stem, ready, soffice)
+    result["outputs"] = _build(report, raw, source, out_dir, stem, ready, soffice, base_dir)
     result["ok"] = all(o.get("verified") for o in result["outputs"].values())
     # The record sits beside the files it describes, so it names them relative to
     # that folder: it stays true when the folder moves and shows no host paths.
@@ -328,6 +406,10 @@ def main(argv=None):
                     help="print which formats can be written here and why not, then exit")
     ap.add_argument("--formats", default="md,docx,pdf",
                     help="comma list from md,docx,pdf (md is always written)")
+    ap.add_argument("--base-dir", help="folder the report's relative image paths are read from "
+                                        "(default: the report's own folder)")
+    ap.add_argument("--plan", action="store_true",
+                    help="print every file the export would write (or why it would refuse), then exit")
     ap.add_argument("--require-all", action="store_true",
                     help="exit 3 without writing when any requested format is unavailable")
     args = ap.parse_args(argv)
@@ -341,9 +423,12 @@ def main(argv=None):
                           "unavailable": {f: _REASONS[c] for f, c in codes.items()},
                           "unavailable_codes": codes}, indent=2))
         return 0
+    if args.plan and args.report:
+        print(json.dumps(plan(args.report, formats, args.base_dir), indent=2, ensure_ascii=False))
+        return 0
     if not (args.report and args.out_dir):
         ap.error("report and --out-dir are required unless --preflight")
-    result, code = export(args.report, args.out_dir, formats, args.require_all)
+    result, code = export(args.report, args.out_dir, formats, args.require_all, args.base_dir)
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return code
 

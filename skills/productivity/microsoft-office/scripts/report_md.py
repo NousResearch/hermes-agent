@@ -4,7 +4,7 @@
 
 Understands the subset research reports use: ATX headings, paragraphs,
 bullet and numbered lists, pipe tables, **bold**, *italic*, [text](url)
-links, numeric citations ``[n]`` (or footnote references ``[^n]``), and the
+links, ![alt](path) images, numeric citations ``[n]`` (or footnote references ``[^n]``), and the
 Sources block the grounded-citations ledger renders (``[n] URL — title``)
 or footnote definitions (``[^n]: URL — title``), with the ``> "quote"``
 lines ``sources.py render --style evidence`` prints under a source kept as
@@ -13,7 +13,7 @@ that source's supporting quotes. Stdlib only.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _BULLET = re.compile(r"^\s*[-*+]\s+(.*)$")
@@ -23,7 +23,8 @@ _SOURCES_HEAD = re.compile(r"^(?:#{1,6}\s+)?(sources|references)\s*:?\s*$", re.I
 _SOURCE_LINE = re.compile(
     r"^\s*(?:\[\^?(\d+)\]:?|(\d+)[.)])\s+<?(https?://[^\s>]+)>?\s*(?:[—–-]\s*(.*))?$")
 _INLINE = re.compile(
-    r"\*\*(?P<bold>.+?)\*\*"
+    r"!\[(?P<ialt>[^\]]*)\]\((?P<iurl>[^()\s]+)(?:\s+\"[^\"]*\")?\)"
+    r"|\*\*(?P<bold>.+?)\*\*"
     r"|(?<![\w*])\*(?P<ital>[^*\s][^*]*?)\*(?![\w*])"
     r"|(?<![\w_])_(?P<ital2>[^_\s][^_]*?)_(?![\w_])"
     r"|\[(?P<ltext>[^\]]+)\]\((?P<lurl>(?:[^()\s]|\([^()\s]*\))+)\)"
@@ -37,6 +38,7 @@ class Run:
     italic: bool = False
     link: str | None = None
     cite: int | None = None
+    image: str | None = None  # ![alt](target): text is the alt text
 
 
 @dataclass
@@ -63,6 +65,10 @@ class Report:
     def citation_count(self) -> int:
         return sum(1 for b in self.blocks for r in _block_runs(b) if r.cite is not None)
 
+    def images(self) -> list:
+        """Image targets in reading order, repeats included."""
+        return [r.image for b in self.blocks for r in _block_runs(b) if r.image]
+
     def link_urls(self) -> list:
         urls = []
         for block in self.blocks:
@@ -82,11 +88,12 @@ def parse_inline(text: str) -> list:
     for m in _INLINE.finditer(text):
         if m.start() > pos:
             runs.append(Run(text[pos:m.start()]))
-        if m.group("bold") is not None:
-            runs += [Run(r.text, True, r.italic, r.link, r.cite) for r in parse_inline(m.group("bold"))]
+        if m.group("iurl") is not None:
+            runs.append(Run(m.group("ialt"), image=m.group("iurl")))
+        elif m.group("bold") is not None:
+            runs += [replace(r, bold=True) for r in parse_inline(m.group("bold"))]
         elif m.group("ital") is not None or m.group("ital2") is not None:
-            runs += [Run(r.text, r.bold, True, r.link, r.cite)
-                     for r in parse_inline(m.group("ital") or m.group("ital2"))]
+            runs += [replace(r, italic=True) for r in parse_inline(m.group("ital") or m.group("ital2"))]
         elif m.group("lurl") is not None:
             runs.append(Run(m.group("ltext"), link=m.group("lurl")))
         else:

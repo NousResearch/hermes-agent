@@ -67,7 +67,7 @@ def test_pdf_reopens_with_every_link_target(tmp_path):
     from report_export import read_pdf_links
     code, result = run(tmp_path, REPORT)
     assert code == 0, result
-    uris, internal = read_pdf_links(result["outputs"]["pdf"]["path"])
+    uris, internal, _ = read_pdf_links(result["outputs"]["pdf"]["path"])
     assert uris == SOURCES | {LINK}
     assert internal >= 5  # [1] twice, [2] twice, [1] in the table: each jumps to Sources
 
@@ -108,3 +108,39 @@ def test_citation_without_source_stops_before_writing(tmp_path):
     code, result = run(tmp_path, REPORT.replace("[1][2]", "[1][3]"))
     assert code == 2 and "[3]" in result["error"]
     assert not (tmp_path / "out").exists()
+
+
+def _png(path):
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    raw = b"".join(b"\x00" + b"\xff\x00\x00" * 4 for _ in range(4))  # 4x4 red
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def test_report_images_are_embedded_or_refused_before_writing(tmp_path):
+    from report_export import read_docx_links
+    _png(tmp_path / "charts" / "uptime.png")
+    text = REPORT.replace("## Sources", "![Uptime chart](charts/uptime.png)\n\nAgain: ![same](charts/uptime.png)\n\n## Sources")
+    formats = "md,docx,pdf" if shutil.which("soffice") else "md,docx"
+    code, result = run(tmp_path, text, "--formats", formats)
+    assert code == 0 and result["ok"], result
+    assert read_docx_links(result["outputs"]["docx"]["path"])["images"] == 2  # reopened, both kept
+    assert result["outputs"]["docx"]["images"] == 2 and result["outputs"]["md"]["images"] == 2
+    assert (tmp_path / "out" / "charts" / "uptime.png").read_bytes() == (tmp_path / "charts" / "uptime.png").read_bytes()
+    if "pdf" in formats:
+        assert result["outputs"]["pdf"]["images"] >= 1, result["outputs"]["pdf"]
+
+    shutil.rmtree(tmp_path / "out")
+    for bad in ("https://example.com/c.png", "../c.png", "charts/missing.png", "charts/c.svg"):
+        code, result = run(tmp_path, text.replace("charts/uptime.png", bad, 1), "--formats", "md,docx")
+        assert code == 2 and "images that cannot be exported" in result["error"] and bad in result["error"], result
+        assert not (tmp_path / "out").exists()  # nothing written
+    plan = subprocess.run([sys.executable, SCRIPT, str(tmp_path / "report.md"), "--plan", "--formats", "md,pdf"],
+                          capture_output=True, text=True, encoding="utf-8", check=False)
+    planned = json.loads(plan.stdout)
+    assert planned["ok"] is False and planned["writes"] == []

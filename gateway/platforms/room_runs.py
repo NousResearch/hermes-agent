@@ -47,7 +47,7 @@ async def with_room_followup_status(adapter, request, status):
     return status
 
 
-def _observe_room_run(adapter, run_id, attempt, field):
+def _observe_room_run(adapter, run_id, attempt):
     from gateway.room_delegations import child_activity
     parent = _room_run(adapter, run_id)
     if parent is None:
@@ -56,12 +56,15 @@ def _observe_room_run(adapter, run_id, attempt, field):
     if (dispatch.get("task_id"), dispatch["thread_id"], dispatch["turn_id"],
             str(dispatch.get("execution_generation"))) != attempt:
         return None
-    if field == "children":
-        return child_activity(store, session_id=row["target_session_id"], admission_id=row["admission_id"])
-    return _cohort(store, row)
+    cohort = _cohort(store, row)
+    return {
+        "run_id": run_id,
+        "children": child_activity(store, session_id=row["target_session_id"], admission_id=row["admission_id"]),
+        **({"room_followup": cohort} if cohort is not None else {}),
+    }
 
 
-async def observe_room_run(adapter, request, field, *, _openai_error):
+async def observe_room_run(adapter, request, *, _openai_error):
     """Project one exact attempt without hydrating run state or extending retention."""
     from aiohttp import web
     from gateway.platforms.api_server_authority_runs import store_error_response
@@ -77,17 +80,12 @@ async def observe_room_run(adapter, request, field, *, _openai_error):
     attempt = tuple(request.headers.get("X-Hermes-Room-" + key)
                     for key in ("Task", "Thread", "Turn", "Generation"))
     try:
-        value = await asyncio.to_thread(_observe_room_run, adapter, run_id, attempt, field)
+        value = await asyncio.to_thread(_observe_room_run, adapter, run_id, attempt)
     except (AuthorityRefusal, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
         return store_error_response(_openai_error, exc)
     if value is None:
         return _run_not_found(_openai_error, run_id)
-    return web.json_response({"run_id": run_id, field: value})
-
-
-async def handle_room_children(adapter, request):
-    from gateway.platforms.api_server import _openai_error
-    return await observe_room_run(adapter, request, "children", _openai_error=_openai_error)
+    return web.json_response(value)
 
 
 def followup_context(adapter, request, dispatch, *, session_id):

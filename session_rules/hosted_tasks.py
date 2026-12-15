@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from functools import partial
 from typing import Any
 
-from persistence.gateway.hosted_rooms import DriverValidationError
+from persistence.gateway.hosted_rooms import DriverValidationError, InvalidTaskTransitionError
 from session_rules.hosted_attachments import validate_task_manifest
 from session_rules.hosted_rooms import bounded_int, compact_json, identifier, text
 
@@ -119,10 +119,13 @@ def validate_host_assignment(value):
 
 
 def validate_handoff_input(value):
-    seqs = validate_task_input({"watermark": 0, "event_seqs": value["peer_handoff_seqs"]})["event_seqs"]
-    context = validate_task_input(value.get("input_context"))
+    try:
+        seqs = validate_task_input({"watermark": 0, "event_seqs": value["peer_handoff_seqs"]})["event_seqs"]
+        context = validate_task_input(value.get("input_context"))
+    except ValueError as exc:
+        raise DriverValidationError(str(exc)) from exc
     if not set(seqs) <= set(context["event_seqs"]) or any(k in value for k in (
-            "room_followup","parallel_members","host_assignment","lead_routing")):
+            "room_followup", "parallel_members", "host_assignment", "lead_routing")):
         raise DriverValidationError("handoff receipt must match a dedicated frozen public input")
     return seqs
 
@@ -181,3 +184,29 @@ def normalize_task_payload(value: Any) -> tuple[dict[str, Any], str, str]:
         normalized["lead_routing"] = True
     encoded = compact_json(normalized)
     return normalized, encoded, hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def validate_assignment_batch(tasks):
+    """A host's frozen assignments are admitted together for one room, source and complete roster."""
+    if not 1 <= len(tasks) <= MAX_PARALLEL_MEMBERS:
+        raise DriverValidationError("host assignment must contain a bounded batch of room tasks")
+    first, payload = tasks[0]
+    members = payload.get("parallel_members")
+    if (not isinstance(members, list) or [p.get("target_member_id") for _, p in tasks] != members
+            or any((identity.room_id, identity.thread_id) != (first.room_id, first.thread_id)
+                   or any(p.get(field) != payload.get(field)
+                          for field in ("host_assignment", "source_event_seq", "parallel_members"))
+                   for identity, p in tasks)):
+        raise DriverValidationError("host assignment tasks must match one room, source and complete roster")
+
+
+def check_parallel_start(row, ordered):
+    """Rows are the store's small (thread, source, ordered members, member, status) projections."""
+    target = row[3]
+    first = next((r for r in ordered if r[4] == "queued"), None)
+    if first is None or first[:3] != row[:3]:
+        raise InvalidTaskTransitionError("task is not next in the hosted room event order")
+    for other in ordered:
+        if other[4] in {"running", "indeterminate", "stopping"} and (
+                other[:3] != row[:3] or other[3] == target or other[4] == "stopping"):
+            raise InvalidTaskTransitionError("room recovery must resolve the prior task before starting new work")

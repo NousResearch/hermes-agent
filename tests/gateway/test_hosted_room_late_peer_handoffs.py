@@ -9,49 +9,34 @@ from gateway import hosted_rooms
 from gateway.hosted_room_handoffs import followup_plan
 from gateway.hosted_room_policy_checkpoint import HostedRoomPolicyCheckpoint
 from tests.gateway.test_hosted_room_discussion import (
-    GATEWAY_ID,
-    LOCAL_PROFILES,
-    ROOM_ID,
-    _append_activity,
-    _append_publication,
-    _append_user,
-    _events,
-    _next_task,
-    _settle_next,
-    room_db as _room_db,
-    store_fixture,
-)
+    GATEWAY_ID, LOCAL_PROFILES, ROOM_ID, _append_activity, _append_publication, _append_user,
+    _events, _next_task, _settle_next, room_db as _room_db, store_fixture)
 
 room_db = _room_db
 
 
 def _report(room, source, parent):
     return followup_plan(
-        room,
-        source,
-        {
-            "identity": parent.identity,
-            "payload": parent.payload,
-            "execution_generation": 1,
-            "result": {"room_followup": {"delegation_ids": ["child"]}},
-        },
-        local_profiles=LOCAL_PROFILES,
-    )
+        room, source,
+        {"identity": parent.identity, "payload": parent.payload, "execution_generation": 1,
+         "result": {"room_followup": {"delegation_ids": ["child"]}}},
+        local_profiles=LOCAL_PROFILES)
 
 
 def _pub(room, db, plan, text):
-    return policy.plan_publication(
-        room,
-        _events(db),
-        plan,
-        status="settled",
-        result={"text": text},
-        local_profiles=LOCAL_PROFILES,
-    )
+    return policy.plan_publication(room, _events(db), plan, status="settled", result={"text": text},
+                                   local_profiles=LOCAL_PROFILES)
 
 
 def _append(db, event):
     return hosted_rooms.append_event(db, placement="profile", **event.append_kwargs(ROOM_ID))
+
+
+def _append_control(db, kind, event_id, payload):
+    return hosted_rooms.append_event(
+        db, placement="profile", room_id=ROOM_ID, kind=kind, event_id=event_id,
+        actor={"kind": "gateway", "id": GATEWAY_ID}, authority_gateway_id=GATEWAY_ID,
+        authority_epoch=1, payload=payload)
 
 
 @pytest.mark.parametrize("mode", ["late", "legacy", "plain", "bounded", "stop", "superseded"])
@@ -61,12 +46,7 @@ def test_only_a_committed_unread_addressed_report_reopens_the_latest_ordinary_so
     first = _settle_next(room, db, text="Child dispatched.")
     second = _settle_next(room, db, text="My child is also running.")
     assert {first.member.profile, second.member.profile} == {"research", "build"}
-    _append_activity(
-        db,
-        event_id="original-settlement",
-        discussion_event_id="original",
-        thread_id="thread-1",
-    )
+    _append_activity(db, event_id="original-settlement", discussion_event_id="original", thread_id="thread-1")
     cache = HostedRoomPolicyCheckpoint(db, placement="profile")
 
     def snapshot():
@@ -75,17 +55,11 @@ def test_only_a_committed_unread_addressed_report_reopens_the_latest_ordinary_so
     assert not snapshot().events
 
     def decision():
-        evs = _events(db)
-        projected = snapshot()
+        evs, projected = _events(db), snapshot()
         return (
             policy.plan_next_task(room, evs, local_profiles=LOCAL_PROFILES),
-            policy.plan_next_task(
-                room,
-                projected.events,
-                local_profiles=LOCAL_PROFILES,
-                initial_watermarks=projected.watermarks,
-            ),
-        )
+            policy.plan_next_task(room, projected.events, local_profiles=LOCAL_PROFILES,
+                                  initial_watermarks=projected.watermarks))
 
     def respond(report, text):
         return _pub(room, db, _report(room, source, report), text)
@@ -93,34 +67,11 @@ def test_only_a_committed_unread_addressed_report_reopens_the_latest_ordinary_so
     text = "Done." if mode == "plain" else "@build: Please check the finished report."
     out = respond(first, text)
     if mode == "bounded":
-        hosted_rooms.append_event(
-            db,
-            placement="profile",
-            room_id=ROOM_ID,
-            kind="room.activity",
-            event_id="paused",
-            actor={"kind": "gateway", "id": GATEWAY_ID},
-            authority_gateway_id=GATEWAY_ID,
-            authority_epoch=1,
-            payload={
-                "status": "bounded",
-                "reason_code": "max_rounds",
-                "thread_id": "thread-1",
-                "discussion_event_id": "original",
-            },
-        )
+        _append_control(db, "room.activity", "paused", {
+            "status": "bounded", "reason_code": "max_rounds",
+            "thread_id": "thread-1", "discussion_event_id": "original"})
     elif mode == "stop":
-        hosted_rooms.append_event(
-            db,
-            placement="profile",
-            room_id=ROOM_ID,
-            kind="room.stop_requested",
-            event_id="stopped",
-            actor={"kind": "gateway", "id": GATEWAY_ID},
-            authority_gateway_id=GATEWAY_ID,
-            authority_epoch=1,
-            payload={"cancel_id": "stop"},
-        )
+        _append_control(db, "room.stop_requested", "stopped", {"cancel_id": "stop"})
     elif mode == "superseded":
         _append_user(db, event_id="new-user", text="@review New request")
     for e in out.events[:-1]:
@@ -138,11 +89,8 @@ def test_only_a_committed_unread_addressed_report_reopens_the_latest_ordinary_so
     assert full.reason == projected.reason == "peer_handoff"
     assert full.task.identity == projected.task.identity and full.task.member.profile == "build"
     restored = policy.reconstruct_task_plan(
-        room,
-        _events(db),
-        {"identity": full.task.identity, "payload": full.task.payload},
-        local_profiles=LOCAL_PROFILES,
-    )
+        room, _events(db), {"identity": full.task.identity, "payload": full.task.payload},
+        local_profiles=LOCAL_PROFILES)
     assert restored.identity == full.task.identity
     [tagged] = full.task.payload["peer_handoff_seqs"]
     assert tagged in full.task.payload["input_context"]["event_seqs"]
@@ -159,53 +107,35 @@ def test_exact_punctuated_handle_wins_over_sentence_punctuation(room_db):
     _, room = room_db
     parsed = policy.validate_room(room, local_profiles=LOCAL_PROFILES)
     specialized = replace(parsed.members[2], handle="build:")
-    assert policy.resolve_mentions(["@build:"], (*parsed.members[:2], specialized), default_all=False) == (
-        specialized,
-    )
+    assert policy.resolve_mentions(["@build:"], (*parsed.members[:2], specialized), default_all=False) == (specialized,)
     assert policy.resolve_mentions(["@build:"], parsed.members, default_all=False) == (parsed.members[1],)
 
 
-@pytest.mark.parametrize(
-    "text,expected",
-    [
-        ("@everyone: the new base landed", "review"),
-        ("@all status", "review"),
-        ("@build: use this base", "build"),
-    ],
-)
-def test_orchestrator_handles_broadcasts_but_named_peers_still_receive_active_and_late_handoffs(
-    room_db, text, expected
-):
+@pytest.mark.parametrize("text,expected", [
+    ("@everyone: the new base landed", "review"),
+    ("@all status", "review"),
+    ("@build: use this base", "build"),
+])
+def test_orchestrator_handles_broadcasts_but_named_peers_still_receive_active_and_late_handoffs(room_db, text, expected):
     db, room = room_db
     context = {"routing": "orchestrator", "lead_member_id": "member-review"}
     src = _append_user(db, event_id="source", text="@research Check this")
     initial = _next_task(room, db)
 
-    def plan():
-        return policy.plan_next_task(room, _events(db), local_profiles=LOCAL_PROFILES, room_context=context)
-
     before = _events(db)
     regular = _pub(room, db, initial, text)
-    active = before + [
-        dict(**e.append_kwargs(ROOM_ID), seq=before[-1]["seq"] + i) for i, e in enumerate(regular.events, 1)
-    ]
-    assert (
-        policy.plan_next_task(room, active, local_profiles=LOCAL_PROFILES, room_context=context).task.member.profile
-        == expected
-    )
+    active = before + [dict(**e.append_kwargs(ROOM_ID), seq=before[-1]["seq"] + i)
+                       for i, e in enumerate(regular.events, 1)]
+    assert policy.plan_next_task(room, active, local_profiles=LOCAL_PROFILES,
+                                 room_context=context).task.member.profile == expected
     _append_publication(db, _pub(room, db, initial, "Checking."))
     _append_activity(db, event_id="close", discussion_event_id="source", thread_id="thread-1")
     result = policy.plan_publication(
-        room,
-        _events(db),
-        _report(room, src, initial),
-        status="settled",
-        result={"text": text},
-        local_profiles=LOCAL_PROFILES,
-        room_context=context,
-    )
+        room, _events(db), _report(room, src, initial), status="settled",
+        result={"text": text}, local_profiles=LOCAL_PROFILES, room_context=context)
     _append_publication(db, result)
-    assert plan().task.member.profile == expected
+    assert policy.plan_next_task(room, _events(db), local_profiles=LOCAL_PROFILES,
+                                 room_context=context).task.member.profile == expected
 
 
 def test_member_broadcast_keeps_its_explicit_peer_address(room_db):
@@ -214,12 +144,10 @@ def test_member_broadcast_keeps_its_explicit_peer_address(room_db):
     source = _append_user(db, event_id="source", text="@research Check this")
     initial = _settle_next(room, db, text="Checking.")
     _append_activity(db, event_id="close", discussion_event_id="source", thread_id="thread-1")
-    events = _events(db)
     report = policy.plan_publication(
-        room, events, _report(room, source, initial), status="settled",
+        room, _events(db), _report(room, source, initial), status="settled",
         result={"text": "@everyone done. @build please double-check."},
-        local_profiles=LOCAL_PROFILES, room_context=context,
-    )
+        local_profiles=LOCAL_PROFILES, room_context=context)
     _append_publication(db, report)
     observed = set()
     for _ in ("build", "review"):
@@ -246,17 +174,7 @@ def test_late_mentions_coalesce_with_a_bounded_round_and_continue_without_replay
     assert decision().status == "bounded"
 
     def control(kind, event_id, **fields):
-        hosted_rooms.append_event(
-            db,
-            placement="profile",
-            room_id=ROOM_ID,
-            kind=kind,
-            event_id=event_id,
-            actor={"kind": "gateway", "id": GATEWAY_ID},
-            authority_gateway_id=GATEWAY_ID,
-            authority_epoch=1,
-            payload={"thread_id": "thread-1", "discussion_event_id": "source", **fields},
-        )
+        _append_control(db, kind, event_id, {"thread_id": "thread-1", "discussion_event_id": "source", **fields})
 
     control("room.activity", "bounded", status="bounded", reason_code="max_rounds")
     assert decision().status == "idle"

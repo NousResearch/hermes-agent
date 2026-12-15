@@ -17,8 +17,7 @@ import time
 
 from gateway.session_contract import SessionActor
 from gateway.session_authorities import owner_scope
-from gateway.session_hosted_delegations import followup_prompt
-from gateway.session_hosted_rpc import HOSTED_OBSERVATIONS, HostedRoomAuthorityRPC
+from gateway.session_hosted_rpc import HOSTED_OBSERVATIONS, HostedRoomAuthorityRPC, followup_prompt
 from gateway.owner_identity import same_owner
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from gateway.session_persistence import authority_persistence

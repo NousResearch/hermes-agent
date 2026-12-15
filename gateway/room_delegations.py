@@ -2,9 +2,12 @@
 
 from contextlib import contextmanager
 from functools import partial
+import hashlib
 import json
 import logging
+import math
 import os
+import re
 import time
 
 from agent.completion_notices.ownership import CompletionOwner, owner_scope
@@ -12,13 +15,15 @@ from agent.redact import redact_terminal_output
 from gateway.config import Platform
 from gateway.session_persistence import authority_persistence
 from gateway.status import get_process_start_time
-from persistence.authority.completion_ownership import AdmissionCompletion, bounded_result
+from persistence.authority.completion_ownership import AdmissionCompletion, MAX_ROOM_CHILDREN, PUBLIC_STATES, bounded_result
 from persistence.authority.coordination import OwnerStamp
 from persistence.core.errors import AuthorityRefusal, STORE_FAILURES
 from persistence_assembly import open_persistence
 
 logger = logging.getLogger(__name__)
 _COHORT_BYTES = 32768
+_CHILD_FIELDS = frozenset({'id', 'status', 'started_at', 'completed_at'})
+_CHILD_ID_RE = re.compile(r'child-[0-9a-f]{24}')
 
 
 def _admission_owner(authority, ref, row):
@@ -115,30 +120,26 @@ def completion_context(store, *, session_id, admission_id, delegation_ids):
 
 def child_activity(store, *, session_id, admission_id):
     """No model-controlled text or account/session identifiers leave the member."""
-    import hashlib
     rows = store.coordination.room_child_rows(session_id=session_id, admission_id=admission_id)
     return [{'id': 'child-' + hashlib.sha256(f'{unit}\0{idx}'.encode()).hexdigest()[:24],
              'status': state, **({'started_at': start} if start is not None else {}),
-             **({'completed_at': end} if end is not None else {})} for unit,idx,state,start,end in rows]
+             **({'completed_at': end} if end is not None else {})} for unit, idx, state, start, end in rows]
 
 
 def checked_children(value):
     """Accept only the fixed public projection. An incompatible peer returns unavailable."""
-    import math
-    import re
-    from persistence.authority.room_child_activity import MAX_ROOM_CHILDREN, PUBLIC_STATES
-    if not isinstance(value, list) or len(value)>MAX_ROOM_CHILDREN:
+    if not isinstance(value, list) or len(value) > MAX_ROOM_CHILDREN:
         return None
     seen, rows = set(), []
     for row in value:
-        if not isinstance(row,dict) or set(row)-{'id','status','started_at','completed_at'}:
+        if not isinstance(row, dict) or set(row) - _CHILD_FIELDS:
             return None
-        key,state = row.get('id'),row.get('status')
-        if (not isinstance(key,str) or not re.fullmatch(r'child-[0-9a-f]{24}',key)
-                or key in seen or not isinstance(state,str) or state not in PUBLIC_STATES):
+        key, state = row.get('id'), row.get('status')
+        if (not isinstance(key, str) or not _CHILD_ID_RE.fullmatch(key)
+                or key in seen or not isinstance(state, str) or state not in PUBLIC_STATES):
             return None
-        for attr in ('started_at','completed_at'):
-            if attr in row and (type(row[attr]) not in (int,float) or not 0 <= row[attr] < 2**53 or not math.isfinite(row[attr])):
+        for attr in ('started_at', 'completed_at'):
+            if attr in row and (type(row[attr]) not in (int, float) or not 0 <= row[attr] < 2**53 or not math.isfinite(row[attr])):
                 return None
         seen.add(key)
         rows.append(dict(row))

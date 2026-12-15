@@ -655,41 +655,24 @@ class PeerRunsHTTPClient:
             return None
         return record
 
-    def room_children(self, *, task_id, execution_generation, thread_id, turn_id, grant):
+    def room_observe(
+        self, *, task_id: str, execution_generation: int, thread_id: str, turn_id: str, grant: str,
+    ) -> dict[str, Any] | None:
         record = self._room_attempt_receipt(task_id, execution_generation)
         if record is None:
             return None
-        try:
-            response = self._request(_run_path(record, "room-children"), room_grant=self._require_room_grant(grant),
-                                     headers=_attempt_headers(task_id, execution_generation, thread_id, turn_id))
-        except PeerRunsHTTPError as exc:
-            if exc.status_code in (403, 404):
-                return None
-            raise
-        from gateway.room_delegations import checked_children
+        response = self._request(
+            _run_path(record), room_grant=self._require_room_grant(grant),
+            headers={**_attempt_headers(task_id, execution_generation, thread_id, turn_id),
+                     "X-Hermes-Room-Followup-Status": "exact"})
         if response.get("run_id") != record["run_id"]:
             return None
-        return checked_children(response.get("children"))
-
-    def room_followup_status(self, *, task_id: str, execution_generation: int,
-                             thread_id: str, turn_id: str,
-                             delegation_ids: list[str], grant: str) -> bool | None:
-        record = self._room_attempt_receipt(task_id, execution_generation)
-        if record is None:
-            return False
-        try:
-            status = self._request(
-                _run_path(record), room_grant=self._require_room_grant(grant),
-                headers={**_attempt_headers(task_id, execution_generation, thread_id, turn_id),
-                         "X-Hermes-Room-Followup-Status": "exact"})
-        except PeerRunsHTTPError as exc:
-            if exc.status_code == 404 and exc.error_code == "run_not_found":
-                return False
-            raise
-        cohort = followup_receipt(status.get("room_followup"))
-        if status.get("run_id") != record["run_id"] or cohort is None or cohort["delegation_ids"] != delegation_ids:
-            return False
-        return True if cohort["ready"] else None
+        from gateway.room_delegations import checked_children
+        cohort = followup_receipt(response.get("room_followup"))
+        return {
+            "children": checked_children(response.get("children")),
+            **({"room_followup": cohort} if cohort is not None else {}),
+        }
 
     def approve_receipt(
         self, *, task_id: str, execution_generation: int, request_id: str, choice: str, grant: str

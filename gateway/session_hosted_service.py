@@ -100,7 +100,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         if target_home is None or claimed != str(target_home):
             raise AuthorityRefusal('permission_denied')
         result = {'owner': owner, 'target_home': str(target_home)}
-        if operation in {'room_children', 'room_followup_status'}:
+        if operation == 'room_observe':
             if type(params.get('execution_generation')) is not int or not isinstance(params.get('task_id'), str):
                 raise AuthorityRefusal('permission_denied')
             try:
@@ -295,7 +295,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                         if t['identity'] == identity)
             rpc = self._resolve_member_transport(HostedRoomBinding(identity.room_id,
                 room['authority_gateway_id'], room['authority_epoch']), task)
-            from gateway.session_hosted_delegations import followup_prompt
+            from gateway.session_hosted_rpc import followup_prompt
             reference = task['payload'].get('room_followup')
             prompt = followup_prompt(self.store, ref.session_id, owner, identity, task['payload']['prompt'], reference)
             if (getattr(rpc, 'ref', None) != ref or row['payload'] != committed_submission_payload(

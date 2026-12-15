@@ -14,7 +14,8 @@ from typing import Any, Literal, Optional
 
 from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
 from persistence.authority.completion_ownership import (
-    AdmissionCompletion, MAX_OWNED_COMPLETIONS, OWNED_TASK_FIELD, completion_summary, task_with_owner,
+    AdmissionCompletion, MAX_OWNED_COMPLETIONS, MAX_ROOM_CHILDREN, OWNED_TASK_FIELD,
+    completion_summary, finish_rows, indexes, task_with_owner, terminal_status,
 )
 from persistence.authority.coordination import (
     COMPLETION_DELIVERIES,
@@ -37,9 +38,9 @@ from persistence.authority.coordination import (
     RecordedOwner,
     cancelled_delegation_payload,
 )
-from persistence.authority.room_child_activity import MAX_ROOM_CHILDREN, finish_rows, indexes, terminal_status
 from persistence.authority.subagents import SubagentLimits, SubagentRecovery
 
+from .._authority import authority_state
 from ..workers.delegations import _dispatch_row
 
 logger = logging.getLogger(__name__)
@@ -100,10 +101,15 @@ class DelegationLedger:
     def _ledger(self) -> dict[str, dict[str, Any]]:
         return self._table("async_delegations")
 
+    def _live_admission(self, admission_id: str) -> dict[str, Any] | None:
+        return authority_state(self._backend, self._backend.scope).snapshot["admissions"].get(admission_id)
+
     def _completion_owned(self, delegation_id):
+        receipt = self._table("room_delegation_results").get(delegation_id)
+        if receipt is not None and self._live_admission(receipt["parent"]) is not None:
+            return True
         task = self._ledger().get(str(delegation_id), {}).get("task")
-        return (delegation_id in self._table("room_delegation_results")
-                or isinstance(task, dict) and task.get(OWNED_TASK_FIELD) is True)
+        return isinstance(task, dict) and task.get(OWNED_TASK_FIELD) is True
 
     def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '', completion_owner: AdmissionCompletion | None = None) -> None:
         stored_task = _json_value(task_with_owner(task, completion_owner))
@@ -115,17 +121,16 @@ class DelegationLedger:
             raise AuthorityRefusal("admission_conflict", field="delegation_id")
         if completion_owner is not None:
             admission_id = completion_owner.admission_id
-            from .admissions import InMemoryAdmissionRepository
-            parent = InMemoryAdmissionRepository(self._backend).get(admission_id=admission_id)
-            if parent is None or (parent.target_session_id, parent.generation, parent.status) != (
+            parent = self._live_admission(admission_id)
+            if parent is None or (parent["target_session_id"], parent.get("generation"), parent["status"]) != (
                     completion_owner.session_id, completion_owner.generation, "started"):
                 raise AuthorityRefusal("stale_generation")
             if sum(ref["parent"] == admission_id for ref in receipts.values()) >= MAX_OWNED_COMPLETIONS:
                 raise AuthorityRefusal("queue_full", field="delegation_ids")
-            count = sum(len(r.get('children',{})) for r in receipts.values() if r['parent'] == admission_id)
+            count = sum(len(r["children"]) for r in receipts.values() if r["parent"] == admission_id)
             selected = () if isinstance(stored_task, dict) and stored_task.get("kind") == "process" else indexes(stored_task)
             receipts[delegation_id] = {"parent": admission_id, "result": None, "dispatched": dispatched_at,
-                                       "children": {i: ["queued",None,None] for i in selected[:max(0,MAX_ROOM_CHILDREN-count)]}}
+                                       "children": {i: ["queued", None, None] for i in selected[:max(0, MAX_ROOM_CHILDREN - count)]}}
         self._ledger()[str(delegation_id)] = row
 
     def _units_owed_a_resume(self) -> set[str]:
@@ -151,37 +156,39 @@ class DelegationLedger:
                 del ledger[row["delegation_id"]]
 
     def room_child_rows(self, *, session_id, admission_id):
-        from .admissions import InMemoryAdmissionRepository
-        parent = InMemoryAdmissionRepository(self._backend).get(admission_id=admission_id)
-        if not parent or parent.target_session_id != session_id:
+        parent = self._live_admission(admission_id)
+        if parent is None or parent["target_session_id"] != session_id:
             return ()
-        rows = [(r['dispatched'],unit,i,*v) for unit,r in self._table('room_delegation_results').items()
-                if r['parent']==admission_id for i,v in r['children'].items()]
+        rows = [(r["dispatched"], unit, i, *v) for unit, r in self._table("room_delegation_results").items()
+                if r["parent"] == admission_id for i, v in r["children"].items()]
         return tuple(row[1:] for row in sorted(rows)[:MAX_ROOM_CHILDREN])
 
+    def _room_child(self, did, idx):
+        return self._table("room_delegation_results").get(did, {}).get("children", {}).get(idx) if type(idx) is int else None
+
     def record_unit_child_started(self, *, delegation_id, task_index, at):
-        child = self._table('room_delegation_results').get(delegation_id,{}).get('children',{}).get(task_index)
-        if child and child[0]=='queued':
-            child[:2] = ['running',at]
+        child = self._room_child(delegation_id, task_index)
+        if child and child[0] == "queued":
+            child[:2] = ["running", at]
 
     def _room_child_finished(self, did, idx, state, at):
-        child = self._table('room_delegation_results').get(did,{}).get('children',{}).get(idx)
-        if child and child[0] in ('queued','running'):
-            child[0],child[2]=state,at
+        child = self._room_child(did, idx)
+        if child and child[0] in ("queued", "running"):
+            child[0], child[2] = state, at
 
     def room_delegations(self, *, session_id: str, admission_id: str, results: bool = False) -> tuple[tuple[str, bool, str | None], ...]:
-        from .admissions import InMemoryAdmissionRepository
-        parent = InMemoryAdmissionRepository(self._backend).get(admission_id=admission_id)
-        if parent is None or parent.target_session_id != session_id:
+        parent = self._live_admission(admission_id)
+        if parent is None or parent["target_session_id"] != session_id:
             return ()
         return tuple((str(key), row["result"] is not None, row["result"] if results else None)
                      for key, row in sorted(self._table("room_delegation_results").items()) if row["parent"] == admission_id)
 
     def _settle_owned_completion(self, delegation_id, completed_at, state, event, result):
         receipt = self._table("room_delegation_results").get(delegation_id)
-        if receipt is not None and receipt["result"] is None:
+        if receipt is not None and self._live_admission(receipt["parent"]) is not None and receipt["result"] is None:
             receipt["result"] = completion_summary(event if isinstance(event, dict) else {})
-            for idx, public in finish_rows(receipt["children"], result, state):
+            active = [idx for idx, child in receipt["children"].items() if child[0] in ("queued", "running")]
+            for idx, public in finish_rows(active, result, state):
                 self._room_child_finished(delegation_id, idx, public, completed_at)
         task = self._ledger().get(str(delegation_id), {}).get("task")
         if isinstance(task, dict) and task.get("kind") == "process":

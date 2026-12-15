@@ -33,7 +33,6 @@ from . import hosted_room_rules as rules
 from .hosted_room_driver_tasks import (
     DriverTaskMixin,
     Row,
-    followup_fenced,
     lease_row_matches,
     load_task,
     require_active_lease,
@@ -41,7 +40,7 @@ from .hosted_room_driver_tasks import (
     run_fence,
     tasks_in_order,
 )
-from .hosted_room_tables import event_from_row, read_tables, task_view, write_tables
+from .hosted_room_tables import read_tables, task_view, write_tables
 from .hosted_room_work import capture_transition_locked
 
 __all__ = ["InMemoryHostedRoomDriverRepository"]
@@ -176,36 +175,10 @@ class InMemoryHostedRoomDriverRepository(DriverTaskMixin):
         owed = tables["hosted_room_followups"].get(room_id, {})
         if not owed:
             return ()
-        room = tables["hosted_rooms"][room_id]
-        events = [event_from_row(row) for _, row in sorted(tables["hosted_room_events"][room_id].items())]
-        pending = []
-        rows = tables["hosted_room_driver_tasks"][room_id]
-        for row in tasks_in_order(tables, room_id):
-            if row["task_id"] not in owed:
-                continue
-            generation, epoch = owed[row["task_id"]]
-            if row["execution_generation"] != generation:
-                continue
-            parent = task_view(row)
-            source = next(e for e in events if e["seq"] == row["source_event_seq"] and e["kind"] == "message.user")
-            current = next((e for e in reversed(events) if e["seq"] > source["seq"] and e["kind"] == "message.user"
-                            and e["payload"]["thread_id"] == row["thread_id"]), source)
-            discussion = [e for e in events if e["payload"].get("discussion_event_id") == current["event_id"]]
-            latest = next((e for e in reversed(discussion) if e["kind"] in {"room.activity", "room.continued"}), None)
-            depth, link = 1, parent
-            while ref := link["payload"].get("room_followup"):
-                bound = rows.get(ref["task_id"])
-                if not bound or bound["execution_generation"] != ref["execution_generation"]:
-                    break
-                depth += 1
-                link = task_view(bound)
-            pending.append({"task": parent, "source": source, "discussion": current, "chain_depth": depth,
-                            "stopped": followup_fenced(tables, row, epoch, parent["payload"]["target_member_id"]),
-                            "cursor": room["next_seq"] - 1,
-                            "messages": sum(e["kind"] == "message.member" for e in discussion),
-                            "continues": sum(e["kind"] == "room.continued" for e in discussion),
-                            "discussion_status": latest["payload"].get("status") if latest else None})
-        return tuple(pending)
+        return tuple(
+            {"task": task_view(row), "authority_epoch": int(owed[row["task_id"]][1])}
+            for row in tasks_in_order(tables, room_id)
+            if row["task_id"] in owed and row["execution_generation"] == owed[row["task_id"]][0])
 
     def delegation_activity_attempts(self, *, placement, room_id, member_id):
         tables = read_tables(self._store, placement)

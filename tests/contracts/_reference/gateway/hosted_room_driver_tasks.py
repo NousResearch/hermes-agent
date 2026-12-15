@@ -24,8 +24,13 @@ from persistence.gateway.hosted_rooms import (
     TaskConflictError,
     TerminalStatus,
 )
-from session_rules.hosted_tasks import compact_json, followup_receipt, normalize_task_payload
-from session_rules.room_parallel_attempts import check_parallel_start, validate_assignment_batch
+from session_rules.hosted_tasks import (
+    check_parallel_start,
+    compact_json,
+    followup_receipt,
+    normalize_task_payload,
+    validate_assignment_batch,
+)
 
 from . import hosted_room_rules as rules
 from .hosted_room_tables import HostedTables, task_view, write_tables

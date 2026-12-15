@@ -747,7 +747,6 @@ def _assignment_turn(event: _ValidatedEvent) -> bool:
 def _pending_discussion(validated: Sequence[_ValidatedEvent]) -> _ValidatedEvent | None:
     """Oldest latest-per-thread user message not stopped and not yet completed. A ``room.continued``
     reopens a discussion its earlier activity completed (Continue at the cap)."""
-    from gateway.hosted_room_assignment_policy import reopens
     stopped_through_seq = max((event.seq for event in validated if event.kind == "room.stop_requested"), default=0)
     continued_at = router.continued_through(validated)
     completed_discussion_ids = {
@@ -759,7 +758,7 @@ def _pending_discussion(validated: Sequence[_ValidatedEvent]) -> _ValidatedEvent
     return next((
         event for event in sorted(latest_by_thread.values(), key=lambda item: item.seq)
         if event.seq > stopped_through_seq and (event.event_id not in completed_discussion_ids
-            or peer_handoffs.boundary(validated,event) is not None or reopens(validated,event))), None)
+            or peer_handoffs.boundary(validated, event) is not None or orchestrator.reopens(validated, event))), None)
 
 
 def _thread_messages(
@@ -884,8 +883,7 @@ def plan_next_task(
         DiscussionDecision, discussion_event_id=discussion.event_id, source_event_seq=discussion.seq,
         thread_id=thread_id, continues=continues)
     thread_messages, discussion_messages, member_messages = _thread_messages(validated, discussion)
-    from gateway.hosted_room_assignment_policy import plan_host_assignment
-    batch = plan_host_assignment(room, discussion, validated, context, max_rounds, max_messages, decide)
+    batch = orchestrator.plan_host_assignment(room, discussion, validated, context, max_rounds, max_messages, decide)
     if batch is not None and batch.reason != "host_assignments_complete":
         return batch
     assigned = set()

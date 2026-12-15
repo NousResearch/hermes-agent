@@ -325,7 +325,6 @@ def _http_routes(self) -> list[tuple[str, str, Any]]:
     return [
         ("POST", "/v1/runs", self._handle_runs), ("GET", "/v1/runs/{run_id}", self._handle_get_run),
         ("GET", "/v1/runs/{run_id}/events", self._handle_run_events),
-        ("GET", "/v1/runs/{run_id}/room-children", functools.partial(room_runs.handle_room_children, self)),
         ("POST", "/v1/runs/{run_id}/approval", self._handle_run_approval),
         ("POST", "/v1/runs/{run_id}/clarify", self._handle_run_clarify),
         ("POST", "/v1/runs/{run_id}/steer", self._handle_steer_run),
@@ -1295,7 +1294,7 @@ async def _handle_get_run(self, request: web.Request, *, _api_server) -> web.Res
     """GET /v1/runs/{run_id} — return pollable run status for external UIs."""
     if request.headers.get("X-Hermes-Room-Followup-Status") == "exact":
         return await room_runs.observe_room_run(
-            self, request, "room_followup", _openai_error=_api_server._openai_error)
+            self, request, _openai_error=_api_server._openai_error)
     _, status, _, _, err = _load_owned_run(
         self, request, _api_server=_api_server, permission="status", active_fallback=True)
     if err is None:

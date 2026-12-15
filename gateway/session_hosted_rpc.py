@@ -12,17 +12,54 @@ import hashlib
 import json
 
 from gateway.owner_identity import same_owner
-from gateway.room_delegations import child_activity, describe
+from gateway.room_delegations import child_activity, completion_context, describe
 from gateway.session_contract import SessionRef, Submission
-from gateway.session_hosted_delegations import completed_admission_id, followup_prompt, hosted_request_id, observation_task
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
-from persistence.gateway.hosted_rooms import HostedTaskIdentity
+from persistence.gateway.hosted_rooms import DriverValidationError, HostedTaskIdentity
+from session_rules.hosted_tasks import validate_room_followup
 
 _RESULTLESS_OUTCOMES = frozenset({'interrupted', 'cancelled'})
-HOSTED_OBSERVATIONS = frozenset({'room_children', 'room_followup_status'})
+HOSTED_OBSERVATIONS = frozenset({'room_observe'})
 # Encoded receipts per ``results`` read; under the 512 KiB private-socket response line.
 _RESULTS_BUDGET_BYTES = 384 * 1024
+
+
+def hosted_request_id(task, generation):
+    if type(generation) is not int or generation < 1:
+        raise AuthorityRefusal('invalid_params')
+    return 'hosted:' + json.dumps([asdict(task), generation], sort_keys=True, separators=(',', ':'))
+
+
+def observation_task(room_id, params):
+    try:
+        return HostedTaskIdentity(room_id, params.get('task_id'), params.get('thread_id'), params.get('turn_id'))
+    except DriverValidationError as exc:
+        raise AuthorityRefusal('invalid_params') from exc
+
+
+def completed_admission_id(row):
+    if row is None or row.status != 'terminal' or row.outcome != 'completed':
+        raise AuthorityRefusal('permission_denied')
+    return row.admission_id
+
+
+def followup_prompt(store, session_id, owner, task, prompt, reference):
+    """The signed/attested room task supplies a reference, never another session's transcript."""
+    if reference is None:
+        return prompt
+    try:
+        reference = validate_room_followup(reference)
+    except DriverValidationError as exc:
+        raise AuthorityRefusal('invalid_params') from exc
+    parent = observation_task(task.room_id, reference)
+    if parent.thread_id != task.thread_id:
+        raise AuthorityRefusal('permission_denied')
+    row = store.admissions.find(principal_id=owner, session_id=session_id,
+                               request_id=hosted_request_id(parent, reference['execution_generation']))
+    result = completion_context(store, session_id=session_id, admission_id=completed_admission_id(row),
+                                delegation_ids=reference['delegation_ids'])
+    return prompt + '\n\n' + result
 
 
 class HostedRoomAuthorityRPC:
@@ -190,15 +227,15 @@ class HostedRoomAuthorityRPC:
                                     request_id=request_id)
         return handler(store, row, params)
 
-    def _room_children(self, store, row, params):
-        return None if row is None else child_activity(
-            store, session_id=self.ref.session_id, admission_id=row.admission_id)
-
-    def _room_followup_status(self, store, row, params):
-        descriptor = describe(store, session_id=self.ref.session_id, admission_id=completed_admission_id(row))
-        if descriptor is None or descriptor['delegation_ids'] != params.get('delegation_ids'):
-            raise AuthorityRefusal('permission_denied')
-        return True if descriptor['ready'] else None
+    def _room_observe(self, store, row, params):
+        if row is None:
+            return None
+        cohort = (describe(store, session_id=self.ref.session_id, admission_id=row.admission_id)
+                  if row.status == 'terminal' and row.outcome == 'completed' else None)
+        return {
+            'children': child_activity(store, session_id=self.ref.session_id, admission_id=row.admission_id),
+            **({'room_followup': cohort} if cohort is not None else {}),
+        }
 
     async def _submit(self, params):
         task, generation = params['task'], params['execution_generation']
@@ -381,12 +418,9 @@ class HostedRoomAuthorityRPC:
                           prompt=prompt, task=task, execution_generation=execution_generation, on_terminal=on_terminal,
                           attachments=attachments, **({'room_followup': room_followup} if room_followup is not None else {}))
 
-    def room_children(self, *, task_id, execution_generation, thread_id, turn_id):
-        return self._call('room_children', task_id=task_id, execution_generation=execution_generation, thread_id=thread_id, turn_id=turn_id)
-
-    def room_followup_status(self, *, task_id, execution_generation, thread_id, turn_id, delegation_ids):
-        return self._call('room_followup_status', task_id=task_id, execution_generation=execution_generation,
-                          thread_id=thread_id, turn_id=turn_id, delegation_ids=delegation_ids)
+    def room_observe(self, *, task_id, execution_generation, thread_id, turn_id):
+        return self._call('room_observe', task_id=task_id, execution_generation=execution_generation,
+                          thread_id=thread_id, turn_id=turn_id)
 
     def history(self, *, profile, session_id, source):
         return self._call('history', profile=profile, session_id=session_id, source=source)

@@ -1032,7 +1032,7 @@ def test_room_delegation_pending_after_parent_reply_and_scope_bound_followup(mon
             assert headers["X-Hermes-Room-Generation"] == str(parent["execution_generation"])
             if headers["X-Hermes-Room-Turn"] != parent["turn_id"]:
                 raise PeerRunsHTTPError("run not found", status_code=404, error_code="run_not_found")
-            return {"run_id": "run-parent", "room_followup": copy.deepcopy(cohort)}
+            return {"run_id": "run-parent", "children": [], "room_followup": copy.deepcopy(cohort)}
         assert headers["X-Hermes-Room-Followup-Status"] == "1"
         return {"run_id": "run-parent", "status": "completed", "output": "Parent reply.",
                 "room_followup": copy.deepcopy(cohort)}
@@ -1045,15 +1045,18 @@ def test_room_delegation_pending_after_parent_reply_and_scope_bound_followup(mon
                               session_id=receipt["session_id"], task_id=parent["task_id"],
                               execution_generation=1, grant=grant)
     assert observed[0]["room_followup"] == cohort
-    ref = {"task_id": parent["task_id"], "execution_generation": 1, "thread_id": parent["thread_id"],
-           "turn_id": parent["turn_id"], "delegation_ids": cohort["delegation_ids"]}
-    assert client.room_followup_status(**ref, grant=grant) is None
+    obs_ref = {"task_id": parent["task_id"], "execution_generation": 1, "thread_id": parent["thread_id"],
+               "turn_id": parent["turn_id"]}
+    ref = {**obs_ref, "delegation_ids": cohort["delegation_ids"]}
+    assert client.room_observe(**obs_ref, grant=grant) == {"children": [], "room_followup": copy.deepcopy(cohort)}
     client.dispatch(dispatch=_dispatch(task_id="task-other", thread_id="other-thread", turn_id="other-turn"), grant=grant)
     now[0] = 60
     cohort["ready"] = True
-    assert client.room_followup_status(**ref, grant=grant) is True
-    assert client.room_followup_status(**{**ref, "delegation_ids": ["deleg-other"]}, grant=grant) is False
-    assert client.room_followup_status(**{**ref, "turn_id": "other-turn"}, grant=grant) is False
+    assert client.room_observe(**obs_ref, grant=grant) == {"children": [], "room_followup": copy.deepcopy(cohort)}
+    assert client.room_observe(**{**obs_ref, "execution_generation": 2}, grant=grant) is None
+    with pytest.raises(PeerRunsHTTPError) as caught:
+        client.room_observe(**{**obs_ref, "turn_id": "other-turn"}, grant=grant)
+    assert (caught.value.status_code, caught.value.error_code) == (404, "run_not_found")
     client.dispatch(dispatch=_dispatch(task_id="publish", thread_id="the-thread", turn_id="report-turn",
                                         room_followup=ref), grant=grant)
     body, headers = sent[-1]
@@ -1069,7 +1072,7 @@ def test_followup_observation_cannot_resolve_unknown_peer_execution(peer_server)
     receipt = client.dispatch(dispatch=parent, grant=grant)
     run = FakePeer.runs[receipt["run_id"]]
     run.update(status="unknown", admission_id="pending", execution_generation=3)
-    assert client.room_followup_status(task_id=parent["task_id"], execution_generation=1,
-                                       thread_id=parent["thread_id"], turn_id=parent["turn_id"],
-                                       delegation_ids=["deleg-a"], grant=grant) is False
+    observed = client.room_observe(task_id=parent["task_id"], execution_generation=1,
+                                   thread_id=parent["thread_id"], turn_id=parent["turn_id"], grant=grant)
+    assert observed == {"children": None}
     assert run["status"] == "unknown"

@@ -146,7 +146,6 @@ def test_settled_room_handoff_to_member_with_its_own_child_outstanding(gateways)
                        if e['kind'] == 'message.member')
             assert g.target_model.answered == 1
 
-
     with ExitStack() as stack:
         _, peer = stack.enter_context(daemon(g.root, g.target, g.target_env, barrier=False))
         _, home = stack.enter_context(daemon(g.root, g.home, g.home_env, barrier=False))

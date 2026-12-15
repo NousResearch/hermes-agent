@@ -884,8 +884,7 @@ class HostedRoomService:
             elif decision.status == "route":
                 self._start_router(binding, room, snapshot, decision)
         if decision.status in {"settled", "idle", "bounded"}:
-            from tui_gateway.hosted_room_followups import prepare_followups
-            prepare_followups(self, binding)
+            parallel_results.prepare_followups(self, binding)
 
     def profile_homes(self) -> Mapping[str, Path]:
         """Profile name -> home, for the router's member roles (``profile.yaml`` descriptions)."""
@@ -1318,11 +1317,17 @@ class HostedRoomService:
     def _observe_children(self, room_id, scope, task):
         binding = HostedRoomBinding(room_id, scope[0], scope[1])
         transport = self._resolve_member_transport(binding, task, observe_only=True)
-        observe = getattr(transport, "room_children", None)
+        observe = getattr(transport, "room_observe", None)
         if callable(observe):
             identity = task["identity"]
-            return observe(task_id=identity.task_id, execution_generation=task["execution_generation"],
-                           thread_id=identity.thread_id, turn_id=identity.turn_id)
+            try:
+                obs = observe(task_id=identity.task_id, execution_generation=task["execution_generation"],
+                              thread_id=identity.thread_id, turn_id=identity.turn_id)
+            except PeerRunsHTTPError as exc:
+                if exc.status_code in (403, 404):
+                    return None
+                raise
+            return obs.get("children") if isinstance(obs, Mapping) else None
         return None
 
     def live_status_sig(self) -> dict[str, tuple]:

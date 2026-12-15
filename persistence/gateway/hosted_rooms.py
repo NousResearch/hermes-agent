@@ -836,8 +836,8 @@ class HostedRoomDriverRepository(Protocol):
         """Delete published terminal tasks past the retention and count bounds; returns the deleted count."""
         ...
 
-    def pending_followups(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping, ...]:
-        """Settled parents still owed one reply with their source and discussion fences."""
+    def pending_followups(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping[str, Any], ...]:
+        """Settled parents still owed one reply as ``{task, authority_epoch}`` in task order."""
         ...
 
     def delegation_activity_attempts(self, *, placement: HostedPlacement, room_id: str, member_id: str) -> tuple[Mapping, ...]:

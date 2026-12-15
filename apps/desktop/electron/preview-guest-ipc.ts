@@ -35,13 +35,13 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
     )
   })
 
-  ipcMain.handle('hermes:preview-guest-viewport', (event, payload) => {
+  ipcMain.handle('hermes:preview-guest-viewport', (event, payload) =>
     setPreviewGuestViewport(
       event.sender,
       webContents.fromId(Number(payload?.webContentsId)) ?? undefined,
       parsePreviewGuestViewport(payload?.size)
     )
-  })
+  )
 
   ipcMain.handle('hermes:preview-guest-activity:end', (event, token: unknown) => {
     if (Number.isSafeInteger(token)) {

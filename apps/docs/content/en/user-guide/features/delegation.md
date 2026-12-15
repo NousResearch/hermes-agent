@@ -94,7 +94,7 @@ Keep schemas forgiving: require only the fields you will actually read. Tasks wi
 | `warnings`, `evidence` | The child's `warnings` and `evidence` strings (references such as `path::symbol` or URLs). |
 | `reason` | Why the verdict was downgraded to `needs_review`, when it was. |
 
-The child's report stays in `summary` untouched. A held review is marked ⚠ in the CLI progress line, its completion card reads "Changes Requested" or "Needs Review" instead of "Completed", and the parent's completion notice leads with `REVIEW VERDICT: …` plus a reminder not to act on or report the work as approved until someone explicitly accepts it.
+The child's report stays in `summary` untouched. A background review's completion card reads "Changes Requested", "Needs Review" or "Approved" instead of "Completed"; a held review joined inside the call is marked ⚠ with its verdict on the CLI progress line; and the parent's completion notice leads with `REVIEW VERDICT: …` plus a reminder not to act on or report the work as approved until someone explicitly accepts it.
 
 The standard envelope (`agent.subagents.review.REVIEW_ENVELOPE_SCHEMA`) is:
 

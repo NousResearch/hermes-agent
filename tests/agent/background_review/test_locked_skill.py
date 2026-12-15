@@ -163,6 +163,14 @@ def test_a_retried_refusal_is_reported_once(home):
     assert len(br.summarize_background_review_actions(messages, [])) == 1
 
 
+def test_a_different_lesson_refused_later_is_not_folded_into_the_first(home):
+    first, second = _patch("git-commit-style"), _patch("git-commit-style", _RULE + "\nSign every commit.")
+    messages = _review(first) + _review(_create(), "call_2") + _review(second, "call_3")
+    saved, _, unsaved = br.summarize_background_review_actions(messages, [])
+    assert "lesson saved in 'commit-ticket-conventions'" in saved
+    assert "change not applied" in unsaved and "Sign every commit." in unsaved
+
+
 def test_a_write_before_the_refusal_is_not_where_the_lesson_went(home):
     messages = _review(_create(), "call_0") + _review(_patch("git-commit-style"))
     created, lock_line = br.summarize_background_review_actions(messages, [])

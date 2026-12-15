@@ -897,6 +897,8 @@ def summarize_background_review_actions(
     actions: list[str] = []
     # A lock refusal's line says where the lesson went, which only later writes tell: keep a slot.
     refusals: list[tuple[int, tuple[str, dict, list[str]], list[str]]] = []
+    seen_lessons: set[tuple[str, str]] = set()  # (locked skill, proposal): only a retry is a repeat
+    resent: dict[str, set[str]] = {}  # locked skill -> other skills of every call it refused
     for msg in _tool_messages(review_messages):
         tcid = msg.get("tool_call_id")
         if tcid:
@@ -917,15 +919,16 @@ def summarize_background_review_actions(
             refusal = _lock_refusal(data, detail)
             if not refusal:
                 continue
-            if seen := next((r for _, r, _ in refusals if r[0] == refusal[0]), None):
-                seen[2].extend(n for n in refusal[2] if n not in seen[2])  # one line, every resend excluded
-            else:
+            name, op, others = refusal
+            resent.setdefault(name, set()).update(others)
+            if (lesson := (name, _proposed_change_preview(op))) not in seen_lessons:
+                seen_lessons.add(lesson)
                 refusals.append((len(actions), refusal, []))
                 actions.append("")
             continue
-        for _, (locked, _, others), written in refusals:
+        for _, (locked, _, _), written in refusals:
             written.extend(n for n in _written_skill_names(data, detail)
-                           if n not in written and n != locked and n not in others)
+                           if n not in written and n != locked and n not in resent[locked])
         actions.extend(_action_lines(data, detail, verbose))
     loaded = _loaded_skill_names(prior_snapshot) if refusals else set()
     for slot, refusal, written in refusals:

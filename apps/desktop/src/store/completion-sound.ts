@@ -8,7 +8,7 @@ const STORAGE_KEY = 'hermes.desktop.completionSoundVariantId'
 const VOLUME_STORAGE_KEY = 'hermes.desktop.completionSoundVolume'
 
 export const DEFAULT_COMPLETION_SOUND_VARIANT_ID = 1
-export const DEFAULT_COMPLETION_SOUND_VOLUME = 75
+export const DEFAULT_COMPLETION_SOUND_VOLUME = 50
 export const MIN_COMPLETION_SOUND_VOLUME = 0
 export const MAX_COMPLETION_SOUND_VOLUME = 100
 

@@ -164,9 +164,9 @@ it('previews the volume only for keys that actually moved the slider', () => {
   fireEvent.keyUp(slider, { key: 'Shift' })
   expect(audio).not.toHaveBeenCalled()
 
-  // Arrow right moves the volume 75% → 80%: one preview.
+  // Arrow right moves the volume 50% → 55%: one preview.
   fireEvent.keyDown(slider, { key: 'ArrowRight' })
-  fireEvent.change(slider, { target: { value: '80' } })
+  fireEvent.change(slider, { target: { value: '55' } })
   fireEvent.keyUp(slider, { key: 'ArrowRight' })
   expect(audio).toHaveBeenCalledTimes(1)
 

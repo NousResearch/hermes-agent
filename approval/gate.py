@@ -892,7 +892,7 @@ def _saved_choice_context(command: str, findings: list[tuple[str, str]], scopes:
     rule that did not match. *scopes* are the reads the approval check accepted."""
     with _lock:
         entries = tuple(_permanent_set())
-    return {"covered": [text for key, text in findings if scopes[key] is not None],
+    return {"covered": [(text, scopes[key]) for key, text in findings if scopes[key] is not None],
             "near_rule": nearest_saved_rule(command, entries),
             "chained": _has_allowlist_shell_operator(command)}
 

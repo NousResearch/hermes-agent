@@ -11,6 +11,9 @@ names another chat or profile. Provenance never decides anything: callers build 
 the approval check reached its verdict.
 """
 
+from difflib import SequenceMatcher
+from fnmatch import fnmatchcase
+
 from agent.i18n import t
 
 
@@ -69,28 +72,45 @@ def _program(command: str) -> str:
     return ""
 
 
+def _shared_lead(command: str, entry: str) -> int:
+    """How many leading words *entry* shares with *command* (a glob word matches as a glob)."""
+    shared = 0
+    for have, rule in zip(command.split(), entry.split()):
+        if not fnmatchcase(have, rule):
+            break
+        shared += 1
+    return shared
+
+
 def nearest_saved_rule(command: str, entries) -> str | None:
-    """The first saved command rule (exact text or glob) of the asking profile written for the
-    same program as *command*, or None. Only a rule that does not cover *command* reaches here:
-    a covering one would have approved it before any prompt."""
-    program = _program(command or "")
+    """The asking profile's saved command rule (exact text or glob) closest to *command*, or None.
+
+    Only rules written for the same program qualify. Closest = most leading words in common,
+    then the most similar text, then spelling for a stable tie. Only a rule that does not cover
+    *command* reaches here: a covering one would have approved it before any prompt."""
+    command = (command or "").strip()
+    program = _program(command)
     if not program:
         return None
-    for entry in sorted(e.strip() for e in entries if isinstance(e, str) and e.strip()):
-        if _program(entry) == program:
-            return entry
-    return None
+    rules = {e.strip() for e in entries if isinstance(e, str) and e.strip()}
+    same = [rule for rule in rules if _program(rule) == program]
+    if not same:
+        return None
+    return min(same, key=lambda rule: (-_shared_lead(command, rule),
+                                       -SequenceMatcher(None, command, rule).ratio(), rule))
 
 
-def prompt_reason(layer: str, *, pending: str, covered: list[str] | None = None,
+def prompt_reason(layer: str, *, pending: str, covered: list[tuple[str, str]] | None = None,
                   near_rule: str | None = None, chained: bool = False) -> str:
     """The approval prompt's "why am I being asked" line: the policy *layer* that asked, the
-    saved approval that already covers part of the command (*covered*, vs the *pending* rest),
-    and the nearest saved rule that did not match. Read-only: it changes no grant and offers
-    no broader one."""
+    saved approvals that already cover part of the command (*covered* ``[(description, scope)]``
+    with scope ``'session'`` = this chat only, ``'permanent'`` = this profile's Always, vs the
+    *pending* rest), and this profile's nearest saved rule that did not match. Read-only: it
+    changes no grant and offers no broader one."""
     parts = [t(f"approval.why.{layer}")]
     if covered:
-        parts.append(t("approval.why.partial", covered="; ".join(covered), pending=pending))
+        labelled = "; ".join(f"{text} ({t(f'approval.why.scope_{scope}')})" for text, scope in covered)
+        parts.append(t("approval.why.partial", covered=labelled, pending=pending))
     if near_rule:
         parts.append(t("approval.why.chained" if chained else "approval.why.near_rule", rule=near_rule))
     return " ".join(parts)

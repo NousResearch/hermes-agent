@@ -13,7 +13,7 @@ import hermes_yaml as yaml
 
 
 def _run(home, gemini):
-    from hermes_cli.config_migrations import run_migrations
+    from tests.migration_helpers import run_migrations
 
     home.mkdir()
     (home / "config.yaml").write_text(yaml.safe_dump(

@@ -93,7 +93,7 @@ class TestGenerateGeminiTts:
     @pytest.mark.parametrize("model", ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"])
     def test_38_wire_shape_and_wav(self, model, tmp_path, monkeypatch, fake_pcm_bytes):
         from tools.tts_tool import _generate_gemini_tts
-        from tools.tts_tool_delivery import _wrap_pcm_as_wav
+        from speech.synthesis.delivery import _wrap_pcm_as_wav
 
         monkeypatch.setenv("GEMINI_API_KEY", "test-key")
         persona = tmp_path / "persona.md"
@@ -122,7 +122,7 @@ class TestGenerateGeminiTts:
 
         monkeypatch.setenv("GEMINI_API_KEY", "test-key")
         config = {"gemini": {"model": "gemini-3.8-flash-tts", "audio_tags": True}}
-        with patch("tools.tts_tool_providers._rewrite_with_auxiliary_model",
+        with patch("speech.synthesis.providers._rewrite_with_auxiliary_model",
                    return_value="Hello <laugh> world") as rewrite, \
              patch("requests.post", return_value=mock_gemini_response) as post:
             _generate_gemini_tts("Hello  world", str(tmp_path / "out.wav"), config)
@@ -130,7 +130,7 @@ class TestGenerateGeminiTts:
         assert post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"] == "Hello <laugh> world"
 
         for unsafe in ("Hello [whispers] world", "Hello <whisper> world", "Different text"):
-            with patch("tools.tts_tool_providers._rewrite_with_auxiliary_model", return_value=unsafe), \
+            with patch("speech.synthesis.providers._rewrite_with_auxiliary_model", return_value=unsafe), \
                  patch("requests.post", return_value=mock_gemini_response) as post:
                 _generate_gemini_tts("Hello  world", str(tmp_path / "out.wav"), config)
             assert post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"] == "Hello  world"

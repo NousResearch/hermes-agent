@@ -1829,6 +1829,110 @@
                 "failure_class",
                 "kind",
                 "name",
+                "origin",
+                "outcome",
+                "registry",
+                "source"
+              ],
+              "properties": {
+                "failure_class": {
+                  "enum": [
+                    "already_installed",
+                    "ambiguous",
+                    "auth_rejected",
+                    "auth_required",
+                    "bootstrap_failed",
+                    "clone_failed",
+                    "config_invalid",
+                    "config_rejected",
+                    "connect_failed",
+                    "deps_declined",
+                    "deps_failed",
+                    "exception",
+                    "fetch_failed",
+                    "filesystem_error",
+                    "git_missing",
+                    "incompatible",
+                    "invalid_bundle",
+                    "invalid_name",
+                    "invalid_source",
+                    "manifest_invalid",
+                    "missing_credentials",
+                    "network",
+                    "non_interactive",
+                    "none",
+                    "not_found",
+                    "other",
+                    "permission",
+                    "rate_limited",
+                    "removed_from_catalog",
+                    "scan_blocked",
+                    "server_start_failed",
+                    "stale_index"
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "mcp_server",
+                    "plugin",
+                    "skill"
+                  ]
+                },
+                "name": {
+                  "$ref": "#/$defs/catalog_identifier"
+                },
+                "origin": {
+                  "enum": [
+                    "agent",
+                    "default",
+                    "dependency",
+                    "migration",
+                    "repair",
+                    "unknown",
+                    "user"
+                  ]
+                },
+                "outcome": {
+                  "enum": [
+                    "failed",
+                    "success"
+                  ]
+                },
+                "registry": {
+                  "enum": [
+                    "browse-sh",
+                    "clawhub",
+                    "github",
+                    "hermes-index",
+                    "lobehub",
+                    "none",
+                    "official",
+                    "other",
+                    "skills-sh",
+                    "unresolved",
+                    "url",
+                    "well-known"
+                  ]
+                },
+                "source": {
+                  "enum": [
+                    "bundled",
+                    "catalog",
+                    "hub",
+                    "local",
+                    "other",
+                    "url"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "failure_class",
+                "kind",
+                "name",
                 "outcome",
                 "registry",
                 "source"
@@ -2794,6 +2898,7 @@
                     "none",
                     "other",
                     "plan",
+                    "prepare",
                     "restart",
                     "snapshot",
                     "verify"

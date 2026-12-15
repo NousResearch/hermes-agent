@@ -92,9 +92,11 @@ class HostInstaller:
 
     def install_plugin(self, name: str, *, force: bool, enable: bool, ref: Optional[str],
                        on_step: Callable[[InstallPhase], None]) -> dict[str, Any]:
+        from hermes_cli.observability.shared_metrics_install_origin import install_origin
         from hermes_cli.plugins_cmd import dashboard_install_plugin
 
-        return dashboard_install_plugin("", force=force, enable=enable, catalog_name=name, ref=ref, on_step=on_step)
+        with install_origin("agent"):  # manage_catalog: the agent proposed it (the card is its consent)
+            return dashboard_install_plugin("", force=force, enable=enable, catalog_name=name, ref=ref, on_step=on_step)
 
     def skill_meta(self, identifier: str) -> Optional[dict[str, Any]]:
         """The first hub source that knows the identifier; metadata only, no bundle download."""
@@ -129,9 +131,12 @@ class HostInstaller:
         before = entry()
         if before is not None and not force:
             return {"name": str(before["name"]), "already_installed": True, **_upstream_of(before)}
+        from hermes_cli.observability.shared_metrics_install_origin import install_origin
+
         out = io.StringIO()
-        verdict = do_install(identifier, force=force, skip_confirm=True,
-                             console=Console(file=out, width=200, no_color=True, highlight=False))
+        with install_origin("agent"):
+            verdict = do_install(identifier, force=force, skip_confirm=True,
+                                 console=Console(file=out, width=200, no_color=True, highlight=False))
         after = entry()
         from tools.skills_sync_bundled_ops import bundled_skill_for_install
         if after is None and verdict is not False and (builtin := bundled_skill_for_install(identifier)):

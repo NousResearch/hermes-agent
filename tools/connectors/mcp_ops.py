@@ -175,7 +175,9 @@ def probe_and_commit_plain_install(server_name: str, cfg: dict[str, Any], submit
     commit_env_secrets(cleaned_env)
     with config_write_scope(None):
         if not _save_mcp_server(server_name, cfg):
-            raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
+            rejected = RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
+            rejected.failure_class = "config_rejected"  # read by the install row (mcp._record_agent_install)
+            raise rejected
     if not sync_live_mcp_runtime():
         return McpInstallOutcome(probed, False, "Live MCP reconciliation failed after saving configuration; retry enable to reload.")
     registered, reg_err = _live_server_registration_state(server_name, cfg)

@@ -319,7 +319,7 @@ UPDATE_RECEIPT: dict[str, Any] = {
 # update run (UPDATE_RECEIPT), identical in SQLite and in the export.
 FAILURE_EXPECTED_DIMENSIONS = {
     "hermes.extension.install.count": {
-        "failure_class": "clone_failed", "kind": "plugin", "name": "custom", "outcome": "failed",
+        "failure_class": "clone_failed", "kind": "plugin", "name": "custom", "origin": "unknown", "outcome": "failed",
         "registry": "none", "source": "local",
     },
     "hermes.update.run": {

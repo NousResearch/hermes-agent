@@ -266,6 +266,7 @@ CONTEXT_FILL_BUCKETS = frozenset({"lt_50", "50_to_75", "75_to_90", "90_to_100", 
 EXTENSION_KINDS = frozenset({"mcp_server", "plugin", "skill"})
 EXTENSION_SOURCES = frozenset({"bundled", "catalog", "hub", "local", "other", "url"})
 EXTENSION_OUTCOMES = frozenset({"failed", "success"})
+EXTENSION_INSTALL_ORIGINS = frozenset({"agent", "default", "dependency", "migration", "repair", "unknown", "user"})  # who asked
 # Every built-in backend in terminal_backends/config.py::_BUILTIN_BACKENDS.
 TERMINAL_BACKENDS = frozenset({
     "daytona", "docker", "local", "managed_modal", "modal", "other", "singularity", "ssh", "vercel_sandbox",
@@ -404,7 +405,7 @@ UPDATE_RUN_OUTCOMES = UPDATE_OUTCOMES | {"partial"}
 UPDATE_STAGE_ORDER = ("plan", "snapshot", "apply", "deps", "build", "restart", "verify")
 UPDATE_STAGES = frozenset(UPDATE_STAGE_ORDER)
 # Desktop's packaged updaters (electron-updater, App Installer, Store) fail at their own steps.
-DESKTOP_UPDATE_STAGES = frozenset({"apply", "download", "restart", "verify"})
+DESKTOP_UPDATE_STAGES = frozenset({"apply", "download", "prepare", "restart", "verify"})  # prepare: pre-apply check
 UPDATE_FAILED_STAGES = UPDATE_STAGES | DESKTOP_UPDATE_STAGES | {"none", "other"}
 UPDATE_STAGE_OUTCOMES = frozenset({"failed", "skipped", "success"})
 UPDATE_DURATION_BUCKETS = frozenset({"lt_30s", "30s_to_2m", "2m_to_5m", "5m_to_15m", "gte_15m"})
@@ -945,7 +946,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues |
     SLASH_COMMAND_METRIC: {"command": SLASH_COMMANDS, "execution_surface": EXECUTION_SURFACES},
     EXTENSION_INSTALL_METRIC: {
         "kind": EXTENSION_KINDS, "name": EXTENSION_NAMES, "outcome": EXTENSION_OUTCOMES,
-        "source": EXTENSION_SOURCES,
+        "source": EXTENSION_SOURCES, "origin": EXTENSION_INSTALL_ORIGINS,
         # ---- iuf c1 ----
         "failure_class": EXTENSION_FAILURE_CLASSES, "registry": EXTENSION_REGISTRIES,
         # ---- end iuf c1 ----
@@ -1184,9 +1185,9 @@ _LEGACY_METRIC_FIELDS[SESSION_METRIC] = (_METRIC_FIELDS[SESSION_METRIC] - set(SE
 # ---- end v5 engagement ----
 # ---- iuf c1 ----
 # Rows recorded before the failure_class / registry split drain as they were counted.
-_LEGACY_METRIC_FIELDS[EXTENSION_INSTALL_METRIC] = (
-    _METRIC_FIELDS[EXTENSION_INSTALL_METRIC] - {"failure_class", "registry"},
-)
+_LEGACY_METRIC_FIELDS[EXTENSION_INSTALL_METRIC] = (  # and rows recorded before ``origin``
+    _METRIC_FIELDS[EXTENSION_INSTALL_METRIC] - {"failure_class", "registry", "origin"},
+    _METRIC_FIELDS[EXTENSION_INSTALL_METRIC] - {"origin"})
 _LEGACY_METRIC_FIELDS[UPDATE_RUN_METRIC] = (_METRIC_FIELDS[UPDATE_RUN_METRIC] - {"failure_class"},)
 # ---- end iuf c1 ----
 _LEGACY_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] = (_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] - {BUSY_PEAK_FIELD},)  # busy-wait

@@ -1082,6 +1082,29 @@ together; the next consented session creates a new identity. Disabling shared
 metrics stops new collection but does not silently delete previously collected
 local state.
 
+### Install origin and Desktop pre-apply stage [#install-origin-and-prepare-stage]
+
+Added inside package schema v4, additive only.
+
+- `hermes.extension.install.count` gains `origin`: who asked for the install. `user` (a CLI
+  command, a slash command, a dashboard / Desktop / TUI click, the MCP add forms), `agent` (the
+  agent's `manage_catalog` / `manage_connections` tools), `default` (the default-plugins pass that
+  installs `default: true` catalog plugins into every home), `migration` (the left-core and
+  memory-provider migrations), `dependency`, `repair`, else `unknown`. The outermost caller names
+  it, so an agent tool driving the user-facing install path stays `agent`. Reliability is still
+  measured over every origin; deliberate adoption is the `user` + `agent` rows. MCP servers that
+  the connectors tool installs (plain and OAuth) and servers an OAuth sign-in adds from the
+  dashboard or Desktop are now counted once at their terminal outcome (`success` at the config
+  commit, `failed` with the probe's class); a sign-in for a server already configured is not an
+  install, and a cancel before the commit is neither. Server names still read `custom`.
+  Legacy shape: rows without `origin` (and the older rows without `failure_class` / `registry`)
+  still validate and drain.
+- `hermes.update.run` `failed_stage` gains `prepare` for Desktop packaged self-updates: the run
+  died in the checks the updater runs on the download BEFORE the installer starts. Earlier
+  Desktop builds reported that step as `verify`, so `verify` rows from older clients are
+  ambiguous between pre- and post-apply and are not relabelled. A Desktop failure still reads
+  `failure_class` `unknown`; `hermes update` keeps `interrupted` as its own failure class.
+
 ## Smoke Test
 
 Run a real Hermes CLI turn against the deterministic local model server:

@@ -194,6 +194,7 @@ def extension_install_fields(
     # ---- iuf c1 ----
     failure_class: Any = None, registry: Any = None, error: Any = None,
     # ---- end iuf c1 ----
+    origin: Any = None,
 ) -> dict[str, str] | None:
     kind_value = _norm(kind)
     if kind_value not in contract.EXTENSION_KINDS:
@@ -205,11 +206,22 @@ def extension_install_fields(
         "name": catalog.extension_metric_name(kind_value, name),
         "outcome": outcome_value,
         "source": source_value if source_value in contract.EXTENSION_SOURCES else "other",
+        "origin": extension_install_origin(origin),
         # ---- iuf c1 ----
         "failure_class": extension_failure_class(kind_value, outcome_value, failure_class, error),
         "registry": extension_registry(kind_value, registry),
         # ---- end iuf c1 ----
     }
+
+
+def extension_install_origin(origin: Any) -> str:
+    """Who asked for the install: the caller's *origin*, else the enclosing
+    ``shared_metrics_install_origin.install_origin`` block's, else ``unknown``."""
+    if origin is None:
+        from hermes_cli.observability.shared_metrics_install_origin import current_install_origin
+        origin = current_install_origin()
+    value = _norm(origin)
+    return value if value in contract.EXTENSION_INSTALL_ORIGINS else "unknown"
 
 
 # ---- iuf c1 ----

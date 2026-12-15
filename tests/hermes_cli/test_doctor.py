@@ -1421,7 +1421,7 @@ class TestDoctorXaiOAuthStatus:
             raise RuntimeError("simulated xAI status failure")
 
         out = self._run(monkeypatch, tmp_path, xai_auth_fn=_raise)
-        assert "Auth Providers" in out
+        assert "Hermes Doctor" in out  # exception swallowed; doctor still ran to completion
 
 
 # ---------------------------------------------------------------------------
@@ -1430,7 +1430,7 @@ class TestDoctorXaiOAuthStatus:
 
 
 class TestDoctorOAuthProviderRelevance:
-    def _home(self, tmp_path, monkeypatch, *, config_text="memory: {}\n", auth=None, env=None):
+    def _home(self, tmp_path, monkeypatch, *, config_text="memory: {}\n", auth=None, env=None, dotenv=None):
         home = tmp_path / ".hermes"
         home.mkdir(parents=True, exist_ok=True)
         (home / "config.yaml").write_text(config_text, encoding="utf-8")
@@ -1438,6 +1438,10 @@ class TestDoctorOAuthProviderRelevance:
             import json
 
             (home / "auth.json").write_text(json.dumps(auth), encoding="utf-8")
+        if dotenv:
+            (home / ".env").write_text(
+                "".join(f"{name}={value}\n" for name, value in dotenv.items()), encoding="utf-8"
+            )
         monkeypatch.setenv("HERMES_HOME", str(home))
         monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
         monkeypatch.setattr(doctor_mod, "_DHH", str(home))
@@ -1445,8 +1449,10 @@ class TestDoctorOAuthProviderRelevance:
             monkeypatch.setenv(name, value)
         return home
 
-    def _run_auth_check(self, monkeypatch, tmp_path, capsys, *, config_text="memory: {}\n", auth=None, env=None):
-        self._home(tmp_path, monkeypatch, config_text=config_text, auth=auth, env=env)
+    def _run_auth_check(
+        self, monkeypatch, tmp_path, capsys, *, config_text="memory: {}\n", auth=None, env=None, dotenv=None
+    ):
+        self._home(tmp_path, monkeypatch, config_text=config_text, auth=auth, env=env, dotenv=dotenv)
         monkeypatch.setattr(
             doctor_mod, "_safe_which", lambda cmd: "/usr/bin/codex" if cmd == "codex" else None
         )
@@ -1480,7 +1486,7 @@ class TestDoctorOAuthProviderRelevance:
         )
         assert home.is_dir()
         monkeypatch.setattr(
-            doctor_mod, "DOCTOR_CHECKS", (("Auth Providers", doctor_mod._check_auth_providers),)
+            doctor_mod, "DOCTOR_CHECKS", ((None, doctor_mod._check_auth_providers),)
         )
         monkeypatch.setattr(
             doctor_mod, "_safe_which", lambda cmd: "/usr/bin/codex" if cmd == "codex" else None
@@ -1514,9 +1520,28 @@ class TestDoctorOAuthProviderRelevance:
                 },
             },
         )
-        assert "Auth Providers" not in out  # direct check prints rows only
+        assert "Auth Providers" not in out  # section collapses with its rows
         assert "Nous Portal auth" not in out
         assert "⚠" not in out
+
+    def test_run_doctor_omits_auth_section_header_when_all_rows_hidden(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        self._home(tmp_path, monkeypatch, config_text="model:\n  provider: gemini\n")
+        monkeypatch.setattr(
+            doctor_mod, "DOCTOR_CHECKS", ((None, doctor_mod._check_auth_providers),)
+        )
+        monkeypatch.setattr(
+            doctor_mod, "_safe_which", lambda cmd: "/usr/bin/codex" if cmd == "codex" else None
+        )
+
+        rc = doctor_mod.run_doctor(Namespace(fix=False, ack=None, live=False))
+        out = capsys.readouterr().out
+
+        assert rc == 0
+        assert "All checks passed!" in out
+        assert "◆ Auth Providers" not in out
+        assert "not logged in" not in out
 
     def test_minimax_api_key_provider_does_not_warn_about_minimax_oauth(self, monkeypatch, tmp_path, capsys):
         out = self._run_auth_check(
@@ -1548,9 +1573,18 @@ class TestDoctorOAuthProviderRelevance:
         ("config_text", "expected_label"),
         [
             ("model:\n  provider: xai-oauth\n", "xAI OAuth"),
+            ("model:\n  provider: grok-oauth\n", "xAI OAuth"),
+            ("model:\n  provider: codex\n", "OpenAI Codex auth"),
+            ("model:\n  provider: openai_codex\n", "OpenAI Codex auth"),
             ("fallback_providers:\n  - provider: minimax-oauth\n    model: MiniMax-M2\n", "MiniMax OAuth"),
             ("auxiliary:\n  vision:\n    provider: openai-codex\n", "OpenAI Codex auth"),
+            (
+                "auxiliary:\n  compression:\n    provider: auto\n    fallback_chain:\n"
+                "      - provider: xai-oauth\n        model: grok-4\n",
+                "xAI OAuth",
+            ),
             ("delegation:\n  provider: nous\n", "Nous Portal auth"),
+            ("delegation:\n  provider: codex\n", "OpenAI Codex auth"),
             ("delegation:\n  fallback_providers:\n    - provider: xai-oauth\n      model: grok-4\n", "xAI OAuth"),
             (
                 "delegation:\n"
@@ -1563,8 +1597,25 @@ class TestDoctorOAuthProviderRelevance:
                 "          model: MiniMax-M2\n",
                 "MiniMax OAuth",
             ),
+            ("cron:\n  model_provider: minimax-oauth\n", "MiniMax OAuth"),
+            (
+                "moa:\n"
+                "  presets:\n"
+                "    mine:\n"
+                "      reference_models:\n"
+                "        - provider: xai-oauth\n"
+                "          model: grok-4\n"
+                "      aggregator:\n"
+                "        provider: openrouter\n"
+                "        model: test/model\n",
+                "xAI OAuth",
+            ),
         ],
-        ids=["model", "fallback", "auxiliary", "delegation", "delegation-fallback", "delegation-backend"],
+        ids=[
+            "model", "model-grok-alias", "model-codex-alias", "model-openai-codex-alias", "fallback",
+            "auxiliary", "auxiliary-fallback-chain", "delegation", "delegation-alias",
+            "delegation-fallback", "delegation-backend", "cron", "moa",
+        ],
     )
     def test_routing_selected_oauth_provider_shows_not_logged_in_row(
         self, monkeypatch, tmp_path, capsys, config_text, expected_label
@@ -1573,19 +1624,49 @@ class TestDoctorOAuthProviderRelevance:
         line = next(line for line in out.splitlines() if expected_label in line)
         assert "⚠" in line and "(not logged in)" in line
 
-    def test_routing_aliases_map_to_canonical_oauth_providers(self):
+    @pytest.mark.parametrize(
+        ("env", "dotenv", "expected_label"),
+        [
+            ({"HERMES_INFERENCE_PROVIDER": "xai-oauth"}, None, "xAI OAuth"),
+            ({}, {"HERMES_INFERENCE_PROVIDER": "minimax-oauth"}, "MiniMax OAuth"),
+        ],
+        ids=["process-env", "dotenv"],
+    )
+    def test_env_selected_oauth_provider_shows_not_logged_in_row(
+        self, monkeypatch, tmp_path, capsys, env, dotenv, expected_label
+    ):
+        monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
+        out = self._run_auth_check(
+            monkeypatch, tmp_path, capsys, config_text="model:\n  provider: gemini\n",
+            env=env, dotenv=dotenv,
+        )
+        line = next(line for line in out.splitlines() if expected_label in line)
+        assert "⚠" in line and "(not logged in)" in line
+
+    def test_routing_aliases_map_to_canonical_oauth_providers(self, tmp_path, monkeypatch):
         from hermes_cli.doctor_auth import configured_oauth_providers
 
-        assert configured_oauth_providers({"model": {"provider": "chatgpt"}}) == {"openai-codex"}
-        assert configured_oauth_providers({"model": {"provider": "minimax-portal"}}) == {"minimax-oauth"}
-        assert configured_oauth_providers({"model": {"provider": "grok-oauth"}}) == {"xai-oauth"}
+        monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
+
+        def configured(name: str, config_text: str) -> set[str]:
+            home = tmp_path / name
+            home.mkdir()
+            (home / "config.yaml").write_text(config_text, encoding="utf-8")
+            return configured_oauth_providers(home)
+
+        # The synthesized default MoA preset (reference_models: openai-codex) is not a user route.
+        assert configured("no_moa", "model:\n  provider: gemini\n") == set()
+        assert configured("chatgpt", "model:\n  provider: chatgpt\n") == {"openai-codex"}
+        assert configured("codex", "model:\n  provider: codex\n") == {"openai-codex"}
+        assert configured("openai_codex", "model:\n  provider: openai_codex\n") == {"openai-codex"}
+        assert configured("minimax", "model:\n  provider: minimax-portal\n") == {"minimax-oauth"}
+        assert configured("xai", "model:\n  provider: grok-oauth\n") == {"xai-oauth"}
         # API-key siblings are distinct providers, never their OAuth counterparts.
-        assert configured_oauth_providers(
-            {
-                "model": {"provider": "minimax"},
-                "auxiliary": {"vision": {"provider": "xai"}},
-                "delegation": {"provider": "openai"},
-            }
+        assert configured(
+            "siblings",
+            "model:\n  provider: minimax\n"
+            "auxiliary:\n  vision:\n    provider: xai\n"
+            "delegation:\n  provider: openai\n",
         ) == set()
 
     def test_stored_expired_oauth_credential_shows_not_logged_in_row(self, monkeypatch, tmp_path, capsys):

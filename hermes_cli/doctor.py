@@ -72,25 +72,38 @@ from hermes_cli.doctor_state import (
 def _check_auth_providers(should_fix: bool, f: Finding) -> None:
     """Refresh-free OAuth status snapshot (doctor must never trigger a token refresh)."""
     configured_oauth = configured_oauth_providers()
+    nous_status = codex_status = minimax_status = None
     with warn_on_error("Auth provider status", "(could not check: {e})"):
         from hermes_cli.auth import get_nous_auth_status_local, get_codex_auth_status, get_minimax_oauth_auth_status
         nous_status = get_nous_auth_status_local()
-        if oauth_provider_should_show("nous", nous_status, configured=configured_oauth):
-            _login_row("Nous Portal auth", nous_status)
-        # Native OAuth is Hermes' own device-code flow; the Codex CLI only imports existing ~/.codex/auth.json
-        # tokens, so the hint sits under the Codex row (not as another provider's remedy).
         codex_status = get_codex_auth_status()
-        if oauth_provider_should_show("openai-codex", codex_status, configured=configured_oauth):
-            if not _login_row("OpenAI Codex auth", codex_status, show_error=True) and not _safe_which("codex"):
-                check_info("codex CLI not installed (optional — only required to import tokens from an existing Codex CLI login)")
         minimax_status = get_minimax_oauth_auth_status()
-        if oauth_provider_should_show("minimax-oauth", minimax_status, configured=configured_oauth):
-            _login_row("MiniMax OAuth", minimax_status, f"(logged in, region={minimax_status.get('region', 'global')})")
-    with warn_on_error(""):  # xAI OAuth separately, so an import failure cannot disrupt the rows already printed
+    xai_status = None
+    with warn_on_error(""):  # xAI OAuth separately, so an import failure cannot disrupt the other rows
         from hermes_cli.auth import get_xai_oauth_auth_status
         xai_status = get_xai_oauth_auth_status() or {}
-        if oauth_provider_should_show("xai-oauth", xai_status, configured=configured_oauth):
-            _login_row("xAI OAuth", xai_status, show_error=True)
+
+    nous_show = nous_status is not None and oauth_provider_should_show("nous", nous_status, configured=configured_oauth)
+    codex_show = codex_status is not None and oauth_provider_should_show(
+        "openai-codex", codex_status, configured=configured_oauth)
+    minimax_show = minimax_status is not None and oauth_provider_should_show(
+        "minimax-oauth", minimax_status, configured=configured_oauth)
+    xai_show = xai_status is not None and oauth_provider_should_show(
+        "xai-oauth", xai_status, configured=configured_oauth)
+    if not (nous_show or codex_show or minimax_show or xai_show):
+        return  # collapse the section with its rows
+    _section("Auth Providers")
+    if nous_show:
+        _login_row("Nous Portal auth", nous_status)
+    # Native OAuth is Hermes' own device-code flow; the Codex CLI only imports existing ~/.codex/auth.json
+    # tokens, so the hint sits under the Codex row (not as another provider's remedy).
+    if codex_show:
+        if not _login_row("OpenAI Codex auth", codex_status, show_error=True) and not _safe_which("codex"):
+            check_info("codex CLI not installed (optional — only required to import tokens from an existing Codex CLI login)")
+    if minimax_show:
+        _login_row("MiniMax OAuth", minimax_status, f"(logged in, region={minimax_status.get('region', 'global')})")
+    if xai_show:
+        _login_row("xAI OAuth", xai_status, show_error=True)
 
 
 def _login_row(label: str, status: dict, ok_detail: str = "(logged in)", show_error: bool = False) -> bool:
@@ -128,7 +141,8 @@ DOCTOR_CHECKS = (
     ('Retired Model', _check_retired_primary_model),
     ('xAI Model Retirement (May 15, 2026)', _check_xai_retirement),
     ('Session Reset (timers removed Sep 7, 2026)', _check_retired_session_reset),
-    ('Auth Providers', _check_auth_providers), ('Dashboard Sign-in', _check_dashboard_sign_in),
+    (None, _check_auth_providers),  # prints its own header only when at least one row is relevant
+    ('Dashboard Sign-in', _check_dashboard_sign_in),
     ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_cron_store),
     (None, _check_checkpoint_store),
     (None, _check_gateway_supervision), ('Web Surface & Sessions', _check_web_surface),

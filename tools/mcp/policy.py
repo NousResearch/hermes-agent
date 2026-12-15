@@ -20,7 +20,7 @@ from approval.gate import is_approval_bypass_active, is_approved
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp.errors import _is_auth_error
-from tools.mcp.models import _AdmissionLapsed, _key_scope, _resolve_server_key, _server_key
+from tools.mcp.models import _AdmissionLapsed, _key_name, _key_scope, _resolve_server_key, _server_key
 from tools.registry import tool_error
 
 logger = logging.getLogger("tools.mcp.client")
@@ -507,10 +507,22 @@ def pending_charge(policy_key: Any, server_name: str, tool_name: str, session_ke
     policy = _store.cost_policies.get(policy_key)
     if policy is None:
         return None
+    # An editor session overlay borrows the profile's connection: route its charges and
+    # budget-prompt locks through the profile's existing ledger key so attach/detach does not
+    # split the chat's spend total or give it a fresh limit.
+    ledger_key = policy_key
+    from tools.registry import current_session_tool_scope, registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    session_scope = current_session_tool_scope()
+    if session_scope is not None and _key_scope(policy_key) == session_scope:
+        profile = registry.current_scope_key()
+        owner_key = _server_key(_key_name(policy_key), profile, current=False)
+        if owner_key in _store.cost_policies:
+            ledger_key = owner_key
     cost = policy.costs.get(tool_name)
     if cost is None or cost.high <= 0:
         return None
-    return Charge((policy_key, _run_key.get() or session_key), server_name, tool_name, cost, policy)
+    return Charge((ledger_key, _run_key.get() or session_key), server_name, tool_name, cost, policy)
 
 
 def unknown_cost_keys(policy: Optional[CostPolicy], tool_names: list[str]) -> list[str]:

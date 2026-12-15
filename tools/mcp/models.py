@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional
 
+from tools.registry import current_session_tool_scope, registry
+
 if TYPE_CHECKING:
     from tools.mcp.connection import MCPServerTask
     from tools.mcp.policy import CostPolicy
@@ -317,7 +319,9 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
     if scope is None or own in _store.servers or own in _store.lazy_configs:
         return own
     for key, scopes in _store.tool_scopes.items():
-        if scope in scopes and _key_name(key) == name and key in _store.servers:
+        if scope in scopes and _key_name(key) == name and (
+            key in _store.servers or key in _store.lazy_configs
+        ):
             return key
     return own
 
@@ -326,11 +330,21 @@ def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None
     scope = _mcp_registry_scope()
     if scope is None:
         return None
+    session_scope = current_session_tool_scope()
+    profile = registry.current_scope_key() if session_scope is not None else None
     with _store.lock:
         key = next((k for k, live in _store.servers.items() if live is server), None)
         if key is None:
             key = _resolve_server_key(name, scope, current=False)
-        if _key_scope(key) == scope or _store.scope_keys.get(key) == scope:
+        owner = _store.scope_keys.get(key)
+        if _key_scope(key) == scope or owner == scope:
+            return None
+        # An editor session overlay belongs to its owning profile: connections that profile
+        # itself owns (unscoped in single-profile mode, or owned by *profile*) are not foreign.
+        if session_scope is not None and (
+            (_key_scope(key) is None and owner in (None, profile))
+            or owner == profile
+        ):
             return None
         return key, _store.adopted_identities.get(key, {}).get(scope)
 

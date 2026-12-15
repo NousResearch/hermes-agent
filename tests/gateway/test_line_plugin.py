@@ -563,6 +563,38 @@ class TestDualStackBind:
             await ad._runner.cleanup()
 
 
+class TestGatewayOutboundMediaContract:
+    """Gateway outbound media calls must match the BasePlatformAdapter signature."""
+
+    @pytest.mark.parametrize("extension, kind", [("jpg", "image"), ("mp4", "video")])
+    def test_media_reaches_line_push_with_caption(self, monkeypatch, tmp_path, extension, kind):
+        from gateway.config import PlatformConfig
+        from gateway.outbound.send import _send_live_adapter_media
+
+        monkeypatch.delenv("LINE_HOST", raising=False)
+        monkeypatch.delenv("LINE_PUBLIC_URL", raising=False)
+        ad = LineAdapter(PlatformConfig(enabled=True, extra={
+            "channel_access_token": "tok", "channel_secret": "sec",
+            "public_url": "https://example.com",
+        }))
+        ad._client = MagicMock(push=AsyncMock())
+        media = tmp_path / f"greeting.{extension}"
+        media.write_bytes(b"media fixture")
+        # The gateway passes reply_to=thread_id; LINE must accept and ignore it.
+        result = asyncio.run(_send_live_adapter_media(
+            ad, "Uchat", "Good morning", [(str(media), False)], thread_id="thread-1",
+        ))
+
+        assert result.get("media_delivered") is True, result
+        ad._client.push.assert_awaited_once()
+        chat_id, messages = ad._client.push.await_args.args
+        assert chat_id == "Uchat"
+        assert messages[0]["type"] == kind
+        assert messages[0]["originalContentUrl"].startswith("https://example.com/line/media/")
+        assert messages[0]["originalContentUrl"].endswith(media.name)
+        assert messages[1] == {"type": "text", "text": "Good morning"}
+
+
 class TestMediaPublicUrlGuard:
     """Outbound media requires LINE_PUBLIC_URL whenever the bind host is not
     a publicly fetchable address — including the new dual-stack ``None``
@@ -575,9 +607,6 @@ class TestMediaPublicUrlGuard:
         base = {"channel_access_token": "tok", "channel_secret": "sec"}
         base.update(extra)
         return LineAdapter(PlatformConfig(enabled=True, extra=base))
-
-
-
 
     def test_send_image_blocked_without_public_url(self, monkeypatch, tmp_path):
         ad = self._adapter(monkeypatch)

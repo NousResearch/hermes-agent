@@ -821,8 +821,10 @@ class LineAdapter(BasePlatformAdapter):
         return web.FileResponse(path, headers={"Content-Type": content_type})
 
     async def send_image_file(
-        self, chat_id: str, image_path: str, caption: Optional[str] = None, metadata: Optional[dict[str, Any]] = None
+        self, chat_id: str, image_path: str, caption: Optional[str] = None,
+        reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, **kwargs: Any,
     ) -> SendResult:
+        # The gateway's reply_to is not a LINE webhook reply token.
         path, err = self._check_media_file("image", image_path)
         if err:
             return err
@@ -843,8 +845,10 @@ class LineAdapter(BasePlatformAdapter):
         return await self._send_messages(chat_id, [msg])
 
     async def send_video(
-        self, chat_id: str, video_path: str, preview_path: Optional[str] = None,
-        metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        self, chat_id: str, video_path: str, caption: Optional[str] = None,
+        reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
+        *, preview_path: Optional[str] = None, **kwargs: Any,
+    ) -> SendResult:
         path, err = self._check_media_file("video", video_path)
         if err:
             return err
@@ -863,7 +867,7 @@ class LineAdapter(BasePlatformAdapter):
                 _unlink_quietly(tmp.name)
                 raise
         msg = {"type": "video", "originalContentUrl": self._serve_file(path), "previewImageUrl": preview_url}
-        return await self._send_messages(chat_id, [msg])
+        return await self._send_messages(chat_id, [msg] + ([_text_message(caption)] if caption else []))
 
     async def _send_messages(
         self, chat_id: str, messages: list[dict[str, Any]], *, force_push: bool = False, text: bool = False

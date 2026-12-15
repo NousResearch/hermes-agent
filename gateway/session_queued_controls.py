@@ -139,7 +139,11 @@ def steer_transfers(authority, session_id, generation):
         reached = evidence(admission_id) if delivered and callable(evidence) else None
         if delivered and callable(withdraw) and withdraw(admission_id):
             entry[1][admission_id] = False
-        transfers[admission_id] = (reached or True) if entry[1][admission_id] else False
+        elif reached:
+            # The withdrawal dropped the agent's copy: a retried or fenced settlement after a rolled-back
+            # write reads this one, never a bare True (``unknown``). ``publish_transfers`` drops the entry.
+            entry[1][admission_id] = reached
+        transfers[admission_id] = entry[1][admission_id] or False
     return transfers
 
 

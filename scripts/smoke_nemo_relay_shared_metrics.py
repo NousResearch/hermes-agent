@@ -481,6 +481,27 @@ def _wait_for_gateway_turn_rows(database_path: Path, timeout: float = 30.0) -> b
         time.sleep(0.25)
 
 
+def _validate_model_rows(by_name: dict[str, list[dict[str, Any]]]) -> None:
+    # Two primary calls; each lands in whatever TTFT bucket the host's load put it in.
+    models = by_name["hermes.model_route.count"]
+    expected_model = {
+        "call_role": "primary", "error_class": "none", "model": "custom", "outcome": "success",
+        "provider": "custom", "route_class": "other",
+    }
+    [attempt] = by_name["hermes.model_attempt.count"]
+    if (attempt["dimensions"] != {**expected_model, "provider_kind": "local"}
+            or attempt["value"] != 2 or attempt["packaged_value"] != 2):
+        raise AssertionError(f"Unexpected model attempts: {attempt}")
+    if (
+        any({k: v for k, v in m["dimensions"].items() if k != "ttft_bucket"} != expected_model for m in models)
+        or sum(m["value"] for m in models) != 2
+        or sum(m["packaged_value"] for m in models) != 2
+    ):
+        raise AssertionError(
+            f"Unexpected model counter: {by_name['hermes.model_route.count']}"
+        )
+
+
 def _validate_store(database_path: Path) -> list[dict[str, Any]]:
     if not database_path.is_file():
         raise AssertionError(f"Metrics database was not created: {database_path}")
@@ -501,24 +522,8 @@ def _validate_store(database_path: Path) -> list[dict[str, Any]]:
         raise AssertionError(
             f"Unexpected client-active counter: {by_name['hermes.client.active']}"
         )
-    # Two primary calls; each lands in whatever TTFT bucket the host's load put it in.
-    models = by_name["hermes.model_route.count"]
-    expected_model = {
-        "call_role": "primary", "error_class": "none", "model": "custom", "outcome": "success",
-        "provider": "custom", "route_class": "other",
-    }
-    [attempt] = by_name["hermes.model_attempt.count"]
-    if (attempt["dimensions"] != {**expected_model, "provider_kind": "local"}
-            or attempt["value"] != 2 or attempt["packaged_value"] != 2):
-        raise AssertionError(f"Unexpected model attempts: {attempt}")
-    if (
-        any({k: v for k, v in m["dimensions"].items() if k != "ttft_bucket"} != expected_model for m in models)
-        or sum(m["value"] for m in models) != 2
-        or sum(m["packaged_value"] for m in models) != 2
-    ):
-        raise AssertionError(
-            f"Unexpected model counter: {by_name['hermes.model_route.count']}"
-        )
+    _validate_model_rows(by_name)
+
     expected_start = {
         "name": "hermes.task_run.started",
         "dimensions": {

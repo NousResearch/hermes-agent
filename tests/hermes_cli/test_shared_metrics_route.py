@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from hermes_cli import lifecycle
 from hermes_cli.observability import relay_shared_metrics
 from tests.hermes_cli.test_relay_shared_metrics_runtime import direct_runtime
@@ -29,7 +31,8 @@ def _rows(home, name):
     return [dims for metric, dims in _all_rows(home) if metric == name]
 
 
-def test_welcome_named_welcome_rows_follow_the_endpoint_not_the_model(direct_runtime, tmp_path):
+@pytest.mark.usefixtures("direct_runtime")
+def test_welcome_named_welcome_rows_follow_the_endpoint_not_the_model(tmp_path):
     """Same provider and model string on both hosts: only the route class tells guest from Portal."""
     for i, url in enumerate((WELCOME, PORTAL, WELCOME)):
         lifecycle.invoke_hook("pre_llm_call", session_id="s1", task_id=f"t{i}", platform="cli")
@@ -47,7 +50,8 @@ def test_welcome_named_welcome_rows_follow_the_endpoint_not_the_model(direct_run
     assert "nousresearch.com" not in dumped and "http" not in dumped
 
 
-def test_fallback_scores_each_attempt_on_its_own_route(direct_runtime, tmp_path):
+@pytest.mark.usefixtures("direct_runtime")
+def test_fallback_scores_each_attempt_on_its_own_route(tmp_path):
     """3 OpenRouter 429s then an Anthropic success = one logical success, four attempt rows."""
     lifecycle.invoke_hook("pre_llm_call", session_id="s1", task_id="t1", platform="cli")
     for _ in range(3):

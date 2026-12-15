@@ -449,16 +449,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "dimensions": {},
         "value": 1,
     }
-    assert metrics["hermes.model_route.count"]["dimensions"] == {
-        "call_role": "primary",
-        # The call recovered from an unclassified provider error before succeeding.
-        "error_class": "unknown",
-        "model": "claude-sonnet",
-        "outcome": "success",
-        "provider": "anthropic",
-        "route_class": "other",
-        "ttft_bucket": "unknown",
-    }
+    assert metrics["hermes.model_route.count"]["dimensions"] == ends[0][2]
     assert metrics["hermes.model_route.count"]["value"] == 1
     assert metrics["hermes.tool_call.count"] == {
         "name": "hermes.tool_call.count",

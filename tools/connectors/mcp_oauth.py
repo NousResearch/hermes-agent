@@ -193,7 +193,7 @@ def _adds_server(server_name: str, flow) -> bool:
     if not getattr(flow, "persist_config", True):
         return False
     try:
-        from hermes_cli.mcp_config import _get_mcp_servers
+        from hermes_cli.mcp_config import _get_mcp_servers  # health: allow PLC0415 -- load config only in the bound OAuth worker
         return server_name not in _get_mcp_servers()
     except Exception:  # health: allow BLE001 -- an unreadable config only loses the metric row
         return False
@@ -201,7 +201,7 @@ def _adds_server(server_name: str, flow) -> bool:
 
 def _record_install(cfg: dict, error: Optional[BaseException], origin: str) -> None:
     """The OAuth add's one install row, recorded under the worker's bound profile (``custom`` name)."""
-    from hermes_cli.mcp_config import probe_failure_class, record_mcp_install
+    from hermes_cli.mcp_config import probe_failure_class, record_mcp_install  # health: allow PLC0415 -- keep CLI config off connector discovery
     record_mcp_install("url" if isinstance(cfg, dict) and cfg.get("url") else "local", None,
                        "failed" if error else "success",
                        failure_class=probe_failure_class(error) if error else None, origin=origin)

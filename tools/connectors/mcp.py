@@ -412,7 +412,7 @@ def _start_oauth(runner: _Runner, operation: ConnectionOperation, target: Target
 def _record_agent_install(cfg: dict[str, Any], error: Optional[BaseException]) -> None:
     """One extension install row for a plain MCP add the agent's connectors tool ran (OAuth adds are
     counted at their commit, ``mcp_oauth.run_worker``); the server's name never leaves (``custom``)."""
-    from hermes_cli.mcp_config import probe_failure_class, record_mcp_install
+    from hermes_cli.mcp_config import probe_failure_class, record_mcp_install  # health: allow PLC0415 -- keep CLI config off connector discovery
 
     record_mcp_install("url" if cfg.get("url") else "local", None, "failed" if error else "success",
                        failure_class=probe_failure_class(error) if error else None, origin="agent")

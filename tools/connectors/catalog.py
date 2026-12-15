@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from hermes_cli.observability.shared_metrics_install_origin import install_origin
 from hermes_cli.plugin_install_phase import InstallPhase
 from hermes_constants import get_hermes_home, profile_name_for_home
 from tools.connectors.contract import Actor, SettleReason, TargetState
@@ -92,7 +93,6 @@ class HostInstaller:
 
     def install_plugin(self, name: str, *, force: bool, enable: bool, ref: Optional[str],
                        on_step: Callable[[InstallPhase], None]) -> dict[str, Any]:
-        from hermes_cli.observability.shared_metrics_install_origin import install_origin
         from hermes_cli.plugins_cmd import dashboard_install_plugin
 
         with install_origin("agent"):  # manage_catalog: the agent proposed it (the card is its consent)
@@ -131,7 +131,6 @@ class HostInstaller:
         before = entry()
         if before is not None and not force:
             return {"name": str(before["name"]), "already_installed": True, **_upstream_of(before)}
-        from hermes_cli.observability.shared_metrics_install_origin import install_origin
 
         out = io.StringIO()
         with install_origin("agent"):

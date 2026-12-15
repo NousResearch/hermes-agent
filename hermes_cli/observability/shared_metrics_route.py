@@ -46,8 +46,8 @@ def _portal_hosts() -> frozenset[str]:
         from hermes_cli.auth_constants import DEFAULT_NOUS_INFERENCE_URL
 
         hosts.add(_host(DEFAULT_NOUS_INFERENCE_URL))
-    except Exception:
-        pass
+    except ImportError:
+        return frozenset(hosts)
     return frozenset(h for h in hosts if h)
 
 
@@ -61,7 +61,7 @@ def route_class(base_url: Any) -> str:
 
         if host in welcome_hosts():
             return "welcome"
-    except Exception:
+    except (ImportError, OSError, ValueError):
         return "unknown"
     return "portal" if host in _portal_hosts() else "other"
 
@@ -81,8 +81,8 @@ def provider_kind(raw_provider: Any, base_url: Any, exported_provider: str) -> s
 
         if raw in custom_provider_aliases() or raw in user_named_model_providers():
             return "local" if raw != "custom" and not raw.startswith("custom:") else "custom"
-    except Exception:
-        pass
+    except (ImportError, OSError, ValueError):
+        return "custom"
     return "custom"
 
 

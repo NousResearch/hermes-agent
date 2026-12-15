@@ -1083,8 +1083,6 @@ def dashboard_install_plugin(
     entry, identifier, warnings, error = _resolve_source(identifier, catalog_name)
     if error is not None:
         return error
-    from contextlib import nullcontext
-
     from hermes_cli.observability.shared_metrics_install_origin import install_origin
 
     # A click (dashboard, Desktop, TUI) is a user's install; an unattended one is named by its caller.

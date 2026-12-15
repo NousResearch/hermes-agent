@@ -45,8 +45,6 @@ LIST_TIMEOUT_S = 30
 _LATE_REPLY_POLL_S = 15
 _LATE_REPLY_ROWS = 200
 _LATE_REPLY_CLOCK_SKEW_S = 180
-# The sent text's start (whitespace-collapsed) that finds our message among the peer's user rows.
-_LATE_REPLY_MATCH_CHARS = 160
 
 
 def _peer_key_env(name: str) -> str:
@@ -442,9 +440,10 @@ def _collapse(text: object) -> str:
 def _late_turn_reply(rows: list[dict], message: str, not_before: float) -> str | None:
     """The answer of the turn ``message`` started, from a page of the peer's transcript; None while
     that turn is not there yet or still running. The turn starts at the first user row stamped at or
-    after ``not_before`` that holds the sent text, runs through its tool rounds, and ends at the first
-    assistant row without tool calls. A user row before that ends it without an answer: ``""``."""
-    needle = _collapse(message)[:_LATE_REPLY_MATCH_CHARS]
+    after ``not_before`` that holds the whole sent text (DMs often share an opening), runs through its
+    tool rounds, and ends at the first assistant row without tool calls. Past another user row an
+    answer can no longer be attributed to this message: None."""
+    needle = _collapse(message)
     shown = sorted((row for row in rows if row.get("display_kind") != "hidden"),
                    key=lambda row: (float(row.get("timestamp") or 0), int(row.get("id") or 0)))
     start = next((i for i, row in enumerate(shown) if row.get("role") == "user"
@@ -453,7 +452,7 @@ def _late_turn_reply(rows: list[dict], message: str, not_before: float) -> str |
         return None
     for row in shown[start + 1:]:
         if row.get("role") == "user":
-            return ""
+            return None
         if row.get("role") == "assistant" and not row.get("tool_calls"):
             return str(row.get("content") or "")
     return None

@@ -25,7 +25,7 @@ import shutil
 import time
 import uuid
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 from hermes_constants import get_hermes_home
 from utils.files import atomic_json_write, atomic_write_text, read_json_or_empty
@@ -107,7 +107,7 @@ def keep_app(*, title: str, html: str, upkeep: str, network: bool, source: str |
     path = _find_by_source(source or "")
     if path is None:
         path = apps_root() / _slug(title)
-        meta = {"id": path.name, "created_at": now, "revision": 0}
+        meta: dict[str, Any] = {"id": path.name, "created_at": now, "revision": 0}
     else:
         meta = read_json_or_empty(path / "app.json")
     meta.update(title=title, upkeep=upkeep, network=bool(network), source=source or None,
@@ -122,7 +122,7 @@ def keep_app(*, title: str, html: str, upkeep: str, network: bool, source: str |
 def get_app(app_id: str) -> dict:
     """One kept app with its current source and saved entries."""
     path = _app_dir(app_id)
-    return {"app": _meta(path), "html": (path / "index.html").read_text(encoding="utf-8"),
+    return {"app": _meta(path), "html": (path / "index.html").read_text(encoding="utf-8-sig"),
             "data": read_data(app_id)}
 
 

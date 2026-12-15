@@ -102,7 +102,7 @@ def app_files(leg) -> list[Path]:
 def saved(leg) -> dict:
     files = app_files(leg)
     data = files[-1].parent / "data.json" if files else None
-    return json.loads(data.read_text()) if data and data.exists() else {}
+    return json.loads(data.read_text(encoding="utf-8-sig")) if data and data.exists() else {}
 
 
 def open_from_library(leg) -> None:
@@ -125,8 +125,8 @@ def open_from_library(leg) -> None:
 
 def restart_gateway(leg) -> None:
     pid_file = leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes" / "gateway.pid"
-    pid = json.loads(pid_file.read_text())["pid"]
-    os.kill(pid, signal.SIGKILL)
+    pid = json.loads(pid_file.read_text(encoding="utf-8-sig"))["pid"]
+    os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
     leg.record("gateway_killed", pid)
 
 
@@ -219,6 +219,6 @@ def _drive(leg) -> None:
     leg.wait_text("App kept", 30)
     open_from_library(leg)
     leg.shot("updated-app")
-    meta = json.loads(app_files(leg)[-1].read_text())
+    meta = json.loads(app_files(leg)[-1].read_text(encoding="utf-8-sig"))
     leg.record("revision", meta["revision"])
     leg.record("books_after_update", json.loads(saved(leg).get("books", "[]")))

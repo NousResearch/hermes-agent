@@ -42,6 +42,30 @@ const TABLE_KINDS = ['file', 'link'] as const
 type LibraryTab = 'apps' | ArtifactFilter
 const LIBRARY_TABS: readonly LibraryTab[] = [...ARTIFACT_FILTERS, 'apps']
 
+function libraryTabLabel(tab: LibraryTab, tabs: Record<ArtifactFilter, string>, appsLabel: string): string {
+  return tab === 'apps' ? appsLabel : tabs[tab]
+}
+
+function countLibraryTab(tab: LibraryTab, items: readonly ArtifactRecord[], apps: number): number {
+  if (tab === 'apps') {
+    return apps
+  }
+
+  return tab === 'all' ? items.length : items.filter(item => item.kind === tab).length
+}
+
+/** The open app as last listed (a new revision replaces it in the list), else as it was opened. */
+function currentKeptApp(apps: readonly KeptApp[], open: KeptApp): KeptApp {
+  return apps.find(app => app.id === open.id) ?? open
+}
+
+/** A tab's count, or null while the list it counts is still loading. */
+function libraryTabMeta(tab: LibraryTab, count: number, itemsLoading: boolean, appsLoaded: boolean): null | number {
+  const loaded = tab === 'apps' ? appsLoaded : !itemsLoading
+
+  return loaded ? count : null
+}
+
 // Filter tabs now render horizontally via Foundations 03.1 PageTabs (HADESK-265 §6).
 
 function matches(item: ArtifactRecord, chat: IndexedChat | undefined, query: string): boolean {
@@ -246,7 +270,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const [openApp, setOpenApp] = useState<KeptApp | null>(null)
   const keptApps = useStore($keptApps)
   const appsCopy = t.artifactPreview.keepApp
-  const tabLabel = tab === 'apps' ? appsCopy.tab : copy.tabs[tab]
+  const tabLabel = libraryTabLabel(tab, copy.tabs, appsCopy.tab)
+  const searchLabel = libraryTabLabel(tab, copy.search, appsCopy.search)
   const [lightbox, setLightbox] = useState(false)
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
   const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
@@ -271,14 +296,9 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   }, [chats, items, query, tab])
 
   const counts = useMemo(() => {
-    const count = (kind: LibraryTab) =>
-      kind === 'apps'
-        ? keptApps.apps.length
-        : kind === 'all'
-          ? items.length
-          : items.filter(item => item.kind === kind).length
-
-    return Object.fromEntries(LIBRARY_TABS.map(kind => [kind, count(kind)])) as Record<LibraryTab, number>
+    return Object.fromEntries(
+      LIBRARY_TABS.map(kind => [kind, countLibraryTab(kind, items, keptApps.apps.length)])
+    ) as Record<LibraryTab, number>
   }, [items, keptApps.apps.length])
 
   const pageCount = Math.max(
@@ -372,7 +392,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const search = (
     <SearchField
-      aria-label={tab === 'apps' ? appsCopy.search : copy.search[tab]}
+      aria-label={searchLabel}
       containerClassName="library-search"
       escapeClears
       inputRef={searchRef}
@@ -380,26 +400,38 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         setQueries(current => ({ ...current, [tab]: value }))
         setPages(current => ({ ...current, [tab]: 1 }))
       }}
-      placeholder={tab === 'apps' ? appsCopy.search : copy.search[tab]}
+      placeholder={searchLabel}
       value={queries[tab]}
       variant="box"
     />
   )
 
-  const body = tab !== 'apps' && (
-    <LibraryBody
-      chats={chats}
-      images={images}
-      onOpenChat={openChat}
-      onOpenImage={openPreview}
-      onOpenItem={openItem}
-      onPage={next => setPages(current => ({ ...current, [tab]: next }))}
-      onTab={selectTab}
-      page={page}
-      rows={rows}
-      tab={tab}
-    />
-  )
+  const body =
+    tab === 'apps' ? (
+      <KeptAppsList onOpen={app => setOpenApp(app)} query={query} />
+    ) : (
+      <LibraryState
+        body={
+          <LibraryBody
+            chats={chats}
+            images={images}
+            onOpenChat={openChat}
+            onOpenImage={openPreview}
+            onOpenItem={openItem}
+            onPage={next => setPages(current => ({ ...current, [tab]: next }))}
+            onTab={selectTab}
+            page={page}
+            rows={rows}
+            tab={tab}
+          />
+        }
+        error={index.error}
+        loading={loading}
+        noMatches={query ? queries[tab] : ''}
+        onRetry={() => void index.refresh()}
+        shown={images.length + rows.length}
+      />
+    )
 
   const viewImage =
     previewIndex >= 0 ? { chats, index: previewIndex, items: images, onDownload: download, onOpenChat: openChat } : null
@@ -408,8 +440,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     () =>
       LIBRARY_TABS.map(kind => ({
         id: kind,
-        label: kind === 'apps' ? appsCopy.tab : copy.tabs[kind],
-        meta: kind === 'apps' ? (keptApps.loaded ? counts.apps : null) : loading ? null : counts[kind]
+        label: libraryTabLabel(kind, copy.tabs, appsCopy.tab),
+        meta: libraryTabMeta(kind, counts[kind], loading, keptApps.loaded)
       })),
     [appsCopy.tab, copy.tabs, counts, keptApps.loaded, loading]
   )
@@ -419,7 +451,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
         {openApp ? (
           <KeptAppView
-            app={keptApps.apps.find(app => app.id === openApp.id) ?? openApp}
+            app={currentKeptApp(keptApps.apps, openApp)}
             backLabel={appsCopy.tab}
             key={openApp.id}
             onBack={closePreview}
@@ -463,18 +495,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               {search}
               {refresh}
             </PageStickyBar>
-            {tab === 'apps' ? (
-              <KeptAppsList onOpen={app => setOpenApp(app)} query={query} />
-            ) : (
-              <LibraryState
-                body={body}
-                error={index.error}
-                loading={loading}
-                noMatches={query ? queries[tab] : ''}
-                onRetry={() => void index.refresh()}
-                shown={images.length + rows.length}
-              />
-            )}
+            {body}
           </>
         )}
       </div>

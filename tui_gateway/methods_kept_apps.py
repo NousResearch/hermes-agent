@@ -20,14 +20,15 @@ def _apps_method(name: str):
         @_registry.profile_scoped
         def handler(rid, params: dict) -> dict:
             from hermes_cli import kept_apps
+            # _ok/_err are server.py globals: bind_module rebinds this body onto them at install.
             try:
-                return _ok(rid, fn(params, kept_apps))
+                return _ok(rid, fn(params, kept_apps))  # ty: ignore[unresolved-reference]
             except kept_apps.AppNotFound:
-                return _err(rid, _E_NO_APP, "no such app")
+                return _err(rid, _E_NO_APP, "no such app")  # ty: ignore[unresolved-reference]
             except ValueError as e:
-                return _err(rid, _E_APP_ARG, str(e))
+                return _err(rid, _E_APP_ARG, str(e))  # ty: ignore[unresolved-reference]
             except OSError as e:
-                return _err(rid, _E_APPS, str(e))
+                return _err(rid, _E_APPS, str(e))  # ty: ignore[unresolved-reference]
         return handler
     return decorator
 

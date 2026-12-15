@@ -37,7 +37,7 @@ class Handler(BaseHTTPRequestHandler):
                                   "last_role": msgs[-1].get("role")}) + "\n")
         usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
         try:
-            text = open("reply.txt", encoding="utf-8").read()
+            text = open("reply.txt", encoding="utf-8-sig").read()
         except FileNotFoundError:
             text = "done"
         if req.get("stream"):

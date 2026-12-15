@@ -450,6 +450,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return target && reachesOtherMachine(target) ? deviceDeclaration(target.connectionId ?? null) : null
   }
 
+  /** Opaque identity of this open dial. Each connect gets its own readiness promise,
+   * even when a client, registry id or tunnel URL is reused for another backend. */
+  get socketIdentity(): object | null {
+    return this.connectionState === 'open' ? this.readiness.promise : null
+  }
+
   /** The session wire this connection negotiated; null until its readiness settles. */
   get sessionWire(): GatewaySessionWire | null {
     return this.readiness.ready ? (this.canonical ? 'canonical' : 'legacy') : null

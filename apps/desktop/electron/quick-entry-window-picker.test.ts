@@ -29,22 +29,42 @@ const source = (id: string) => ({ id, thumbnail: { isEmpty: () => false, toPNG: 
 
 function setup(sources = [source('window:11:0'), source('window:12:0'), source('window:13:0')]) {
   let clock = 1_000
+  const windows = screenWindows.map(w => ({ ...w }))
   const getSources = vi.fn(async () => sources)
   const save = vi.fn(async () => '/composer-images/window.png')
 
   const picker = createQuickEntryWindowPicker({
     capture: createScreenshotCapture({ getSources, hasScreenPermission: () => true }),
-    enumerate: async () => screenWindows,
+    enumerate: async () => windows.map(w => ({ ...w })),
     now: () => clock,
     preview: () => 'data:image/png;base64,AA==',
     save,
     selfPid: SELF
   })
 
-  return { advance: (ms: number) => (clock += ms), getSources, picker, save }
+  return { advance: (ms: number) => (clock += ms), getSources, picker, save, windows }
 }
 
 describe('Quick Entry window picker', () => {
+  it.each(['before', 'during'])('refuses a window replaced %s capture', async timing => {
+    const { getSources, picker, save, windows } = setup()
+    const listed = await picker.list(7)
+    if (!listed.ok) {
+      throw Error('list failed')
+    }
+    if (timing === 'before') {
+      windows[2].pid = 999
+    } else {
+      getSources.mockImplementationOnce(async () => {
+        windows[2].title = 'Private Journal'
+        return [source('window:12:0')]
+      })
+    }
+    expect(await picker.capture(7, listed.windows[1].id)).toMatchObject({ ok: false })
+    expect(getSources).toHaveBeenCalledTimes(timing === 'before' ? 0 : 1)
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it('names each window by app, binds a pick to its renderer and window, and hands the image to one submit', async () => {
     const { advance, getSources, picker } = setup()
     const listed = await picker.list(7)
@@ -67,7 +87,10 @@ describe('Quick Entry window picker', () => {
 
     const attachmentId = shot.ok ? shot.attachmentId : ''
     expect(picker.claim(8, attachmentId)).toBeNull()
-    expect(picker.claim(7, attachmentId)).toEqual({ label: 'Mail \u2014 Invoice 2041.pdf', path: '/composer-images/window.png' })
+    expect(picker.claim(7, attachmentId)).toEqual({
+      label: 'Mail \u2014 Invoice 2041.pdf',
+      path: '/composer-images/window.png'
+    })
     expect(picker.claim(7, attachmentId)).toBeNull()
 
     advance(61_000)

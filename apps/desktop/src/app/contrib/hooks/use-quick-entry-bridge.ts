@@ -69,7 +69,7 @@ export function quickEntryWindowAttachment(image: QuickEntryWindowImage): Compos
     detail: image.path,
     id: attachmentId('image', image.path),
     kind: 'image',
-    label: image.label,
+    label: 'window.png',
     occurrenceId: createComposerAttachmentOccurrenceId(),
     path: image.path
   }
@@ -212,7 +212,8 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
 
       try {
         const submitted = await submitTextRef.current(text, {
-          ...(image ? { attachments: [quickEntryWindowAttachment(image)] } : {}),
+          // Omission would inherit the primary composer’s staged files.
+          attachments: image ? [quickEntryWindowAttachment(image)] : [],
           onAccepted: identity => {
             acceptedIdentity = identity
           }

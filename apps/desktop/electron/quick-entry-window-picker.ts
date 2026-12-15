@@ -38,9 +38,7 @@ interface LabelledWindow {
  * distinguishable; the same title in two apps is already told apart by app.
  */
 export function labelPickableWindows(windows: EnumeratedWindow[], selfPid: number): LabelledWindow[] {
-  const pickable = windows.filter(
-    w => w.pid !== selfPid && w.bounds.width > 0 && w.bounds.height > 0 && w.title.trim()
-  )
+  const pickable = windows.filter(w => w.pid !== selfPid && w.bounds.width > 0 && w.bounds.height > 0 && w.title.trim())
 
   const base = (w: EnumeratedWindow) => `${w.app.trim() || '?'} \u2014 ${w.title.trim()}`
   const totals = new Map<string, number>()
@@ -81,6 +79,27 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
   const choices = new Map<string, { expires: number; label: string; owner: number; window: EnumeratedWindow }>()
   const attachments = new Map<string, { expires: number; label: string; owner: number; path: string }>()
 
+  // OS window IDs can be recycled between listing and capture (even on X11).
+  // Re-check both sides of the asynchronous thumbnail read, before exposing pixels.
+  const validate = async (expected: EnumeratedWindow): Promise<'screen-permission' | 'unavailable' | null> => {
+    const windows = await deps.enumerate()
+
+    if (!Array.isArray(windows)) {
+      return windows.reason === 'screen-permission' ? windows.reason : 'unavailable'
+    }
+
+    const current = windows.find(w => w.id === expected.id)
+
+    return current &&
+      current.pid === expected.pid &&
+      current.app === expected.app &&
+      current.title === expected.title &&
+      current.bounds.width > 0 &&
+      current.bounds.height > 0
+      ? null
+      : 'unavailable'
+  }
+
   const dropOwner = <T extends { owner: number }>(map: Map<string, T>, owner: number) => {
     for (const [id, entry] of map) {
       if (entry.owner === owner) {
@@ -105,7 +124,7 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
         ok: true,
         windows: labelPickableWindows(windows, deps.selfPid).map(({ label, window }) => {
           const id = randomUUID()
-          choices.set(id, { expires, label, owner, window })
+          choices.set(id, { expires, label, owner, window: { ...window } })
 
           return { app: window.app, id, label, title: window.title }
         })
@@ -120,6 +139,12 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
       }
 
       choices.delete(choiceId as string)
+      const before = await validate(choice.window)
+
+      if (before) {
+        return { ok: false, reason: before }
+      }
+
       const { bounds, id: windowId } = choice.window
       const request = deps.capture.request(owner, { windowId, width: bounds.width, height: bounds.height })
 
@@ -131,6 +156,12 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
 
       if (!shot.ok) {
         return shot
+      }
+
+      const after = await validate(choice.window)
+
+      if (after) {
+        return { ok: false, reason: after }
       }
 
       const path = await deps.save(shot.png)

@@ -128,6 +128,7 @@ export function planWorktreeIncludes(
   const plan: WorktreeIncludeItem[] = []
   const seen = new Set<string>()
   const real = new Map<WorktreeIncludeItem, string>()
+  const folders = new Set<WorktreeIncludeItem>()
 
   for (const raw of includeLines(root)) {
     const optional = raw.startsWith('?')
@@ -185,6 +186,10 @@ export function planWorktreeIncludes(
       if (stat?.isFile() || stat?.isDirectory()) {
         item.action = stat.isFile() ? 'copy' : 'link'
 
+        if (stat.isDirectory()) {
+          folders.add(item)
+        }
+
         if (item.sensitive && !approved.has(entry)) {
           item.action = 'review'
           item.reason = 'needs-approval'
@@ -200,9 +205,26 @@ export function planWorktreeIncludes(
     }
   }
 
-  holdBackExposingEntries(plan, real, walkLimit)
+  holdBackExposingEntries(plan, real, folders, walkLimit)
+  skipEntriesInsideLinks(plan)
 
   return plan
+}
+
+// An entry under a folder that is itself linked (`config` + `config/app.json`)
+// already arrives through that link; placing it again would fail or write
+// through the link into the main checkout. Mirrors
+// hermes_cli/worktree_ops.py::_skip_entries_inside_links.
+function skipEntriesInsideLinks(plan: WorktreeIncludeItem[]) {
+  const linked = plan.filter(item => item.action === 'link').map(item => path.normalize(item.path))
+
+  for (const item of plan) {
+    const key = path.normalize(item.path)
+
+    if ((item.action === 'copy' || item.action === 'link') && linked.some(dir => dir !== key && within(key, dir))) {
+      Object.assign(item, { action: 'skip', reason: 'inside-linked' })
+    }
+  }
 }
 
 // Real paths a linked folder reaches: itself plus every symlink target inside
@@ -281,27 +303,39 @@ function reachableFrom(start: string, limit: number): string[] | null {
 // folder (`assets/x -> ../config`). Such an entry waits (`review` /
 // `exposes-unapproved`) naming what it would expose; approving those releases
 // it. A folder too large to check is held the same way while anything stays
-// unapproved. Mirrors hermes_cli/worktree_ops.py::_hold_back_exposing_entries.
+// unapproved. A credential-like folder still awaiting its own approval (`.aws`
+// over a listed `.aws/credentials`) keeps its box and names the same
+// dependency up front, so checking it alone never looks like enough.
+// Mirrors hermes_cli/worktree_ops.py::_hold_back_exposing_entries.
 function holdBackExposingEntries(
   plan: WorktreeIncludeItem[],
   real: Map<WorktreeIncludeItem, string>,
+  folders: ReadonlySet<WorktreeIncludeItem>,
   limit: number
 ) {
   const held = plan.filter(item => item.reason === 'needs-approval').map(item => [real.get(item)!, item.path] as const)
 
   for (const item of plan) {
-    if (!held.length || (item.action !== 'copy' && item.action !== 'link')) {
+    const pending = item.reason === 'needs-approval'
+
+    if (!held.length || (!pending && item.action !== 'copy' && item.action !== 'link')) {
       continue
     }
 
     const start = real.get(item)!
-    const reach = item.action === 'link' ? reachableFrom(start, limit) : [start]
+    const reach = (pending ? folders.has(item) : item.action === 'link') ? reachableFrom(start, limit) : [start]
 
     const exposes = held
-      .filter(([target]) => reach === null || reach.some(r => within(target, r)))
+      .filter(([target, entry]) => entry !== item.path && (reach === null || reach.some(r => within(target, r))))
       .map(([, entry]) => entry)
 
-    if (exposes.length) {
+    if (!exposes.length) {
+      continue
+    }
+
+    if (pending) {
+      item.exposes = exposes
+    } else {
       Object.assign(item, { action: 'review', exposes, reason: 'exposes-unapproved' })
     }
   }

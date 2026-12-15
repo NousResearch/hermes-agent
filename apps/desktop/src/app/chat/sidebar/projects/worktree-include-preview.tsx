@@ -49,8 +49,11 @@ export function WorktreeIncludePreview({ approved, disabled, items, onToggle }: 
         {review.map(item => {
           // A folder or alias that would reach an unchecked credential-like
           // path waits for that path; it has no box of its own unless it is
-          // credential-like itself.
+          // credential-like itself. A checked credential-like folder (`.aws`)
+          // still waits on each listed secret inside it (`.aws/credentials`),
+          // whose own row and box sit in this list: say so, never approve it.
           const waitingOn = (item.exposes ?? []).filter(path => !approved.has(path))
+          const holds = waitingOn.length > 0 && (!item.sensitive || approved.has(item.path))
 
           return (
             <li data-include-action="review" key={item.path}>
@@ -72,7 +75,7 @@ export function WorktreeIncludePreview({ approved, disabled, items, onToggle }: 
                 )}
                 <span className="truncate font-mono">{item.path}</span>
                 <span className="ml-auto shrink-0 text-warning" data-include-exposes={waitingOn.join(',') || undefined}>
-                  {waitingOn.length ? p.worktreeInputExposes(waitingOn.join(', ')) : item.sensitive ? p.worktreeInputSensitive : p.worktreeInputLink}
+                  {holds ? p.worktreeInputExposes(waitingOn.join(', ')) : item.sensitive ? p.worktreeInputSensitive : p.worktreeInputLink}
                 </span>
               </label>
             </li>

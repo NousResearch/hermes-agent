@@ -380,7 +380,19 @@ def plan_worktree_includes(repo_root: str, wt_path: Path, approve_sensitive=None
         else:
             item["action"], item["reason"] = "missing", "absent-in-main-checkout"
     _hold_back_exposing_entries(plan, real)
+    _skip_entries_inside_links(plan)
     return plan
+
+
+def _skip_entries_inside_links(plan: list) -> None:
+    """An entry under a folder that is itself linked (``config`` + ``config/app.json``) already
+    arrives through that link; placing it again would fail or write through the link into the
+    main checkout. Desktop's planner mirrors this."""
+    linked = [Path(os.path.normpath(i["path"])) for i in plan if i["action"] == "link"]
+    for item in plan:
+        key = Path(os.path.normpath(item["path"]))
+        if item["action"] in ("copy", "link") and any(d != key and d in key.parents for d in linked):
+            item["action"], item["reason"] = "skip", "inside-linked"
 
 
 # Directory entries (lstat only, contents never read) one folder check may visit before it gives up.
@@ -425,17 +437,23 @@ def _hold_back_exposing_entries(plan: list, real: dict) -> None:
     and a symlink nested anywhere inside a linked folder (``assets/x -> ../config``) do too.
     Such an entry waits (``review`` / ``exposes-unapproved``) and names the paths it would
     expose in ``exposes``; approving those paths releases it. A folder too large to check is
-    held the same way while anything stays unapproved. Desktop's planner mirrors this.
+    held the same way while anything stays unapproved. A credential-like folder still awaiting
+    its own approval (``.aws`` over a listed ``.aws/credentials``) keeps ``needs-approval`` and
+    names the same dependency up front. Desktop's planner mirrors this.
     """
     held = [(real[id(i)], i["path"]) for i in plan if i["reason"] == "needs-approval"]
     for item in plan:
-        if item["action"] not in ("copy", "link") or not held:
+        pending = item["reason"] == "needs-approval"
+        if not held or (not pending and item["action"] not in ("copy", "link")):
             continue
         start = real[id(item)]
-        reach = _reachable_from(start) if item["action"] == "link" else [start]
-        exposes = [p for target, p in held
-                   if reach is None or any(_path_is_within_root(target, r) for r in reach)]
-        if exposes:
+        folder = start.is_dir() if pending else item["action"] == "link"
+        reach = _reachable_from(start) if folder else [start]
+        exposes = [p for target, p in held if p != item["path"]
+                   and (reach is None or any(_path_is_within_root(target, r) for r in reach))]
+        if exposes and pending:
+            item["exposes"] = exposes
+        elif exposes:
             item["action"], item["reason"], item["exposes"] = "review", "exposes-unapproved", exposes
 
 

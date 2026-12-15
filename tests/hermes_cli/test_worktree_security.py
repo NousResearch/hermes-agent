@@ -194,6 +194,7 @@ class TestWorktreeIncludePlan:
         assert [c for c in cases["not_sensitive"] if worktree_include_is_sensitive(c)] == []
 
 
+    @pytest.mark.require_symlinks
     def test_folders_and_aliases_never_expose_unapproved_secrets(self, git_repo, tmp_path):
         """A linked folder or an in-repo alias must not reach a credential-like file left unchecked."""
         from hermes_cli.worktree_ops import plan_worktree_includes
@@ -222,6 +223,7 @@ class TestWorktreeIncludePlan:
         cli = {i["path"]: i for i in plan_worktree_includes(str(git_repo), wt)}  # CLI: listing is consent
         assert cli["local.cfg"]["action"] == "copy" and cli["local.cfg"]["sensitive"]
 
+    @pytest.mark.require_symlinks
     def test_links_nested_in_folders_never_expose_unapproved_secrets(self, git_repo, tmp_path, monkeypatch):
         """A symlink anywhere inside a linked folder (or chained through another folder) counts."""
         from hermes_cli import worktree_ops
@@ -256,6 +258,31 @@ class TestWorktreeIncludePlan:
         monkeypatch.setattr(worktree_ops, "_INCLUDE_WALK_LIMIT", 1)
         assert plan([])["vendor"]["action"] == "review"
         assert plan(["config/.env"])["vendor"]["action"] == "link"
+
+    def test_secret_folder_names_nested_secret_and_overlaps_never_fail(self, git_repo, tmp_path):
+        """A checked secret folder waits on the nested secret it reaches; a file under a linked folder rides the link."""
+        from hermes_cli.worktree_ops import _copy_worktree_includes, plan_worktree_includes
+
+        (git_repo / ".aws").mkdir()
+        (git_repo / ".aws" / "credentials").write_text("synthetic\n")
+        (git_repo / "config").mkdir()
+        (git_repo / "config" / "app.json").write_text("{}\n")
+        (git_repo / ".worktreeinclude").write_text(".aws/credentials\n.aws\nconfig\nconfig/app.json\n")
+
+        def plan(approve, wt):
+            return {i["path"]: i for i in plan_worktree_includes(str(git_repo), wt, approve)}
+
+        preview = plan([], tmp_path / "none")
+        assert (preview[".aws"]["reason"], preview[".aws"].get("exposes")) == ("needs-approval", [".aws/credentials"])
+        assert "exposes" not in preview[".aws/credentials"]
+        assert plan([".aws"], tmp_path / "none")[".aws"]["reason"] == "exposes-unapproved"  # consent stays per file
+        for approve in ([".aws", ".aws/credentials"], None):  # Desktop with both checked; CLI listing
+            wt = tmp_path / f"wt-{approve is None}"
+            wt.mkdir()
+            done = {i["path"]: i for i in _copy_worktree_includes(str(git_repo), wt, approve)}
+            assert [p for p, i in done.items() if i["reason"] == "failed"] == []
+            assert done[".aws/credentials"]["reason"] == done["config/app.json"]["reason"] == "inside-linked"
+            assert (wt / ".aws" / "credentials").read_text() == "synthetic\n"
 
     def test_desktop_remote_route_holds_back_unapproved_secrets(self, git_repo):
         from hermes_cli import web_git

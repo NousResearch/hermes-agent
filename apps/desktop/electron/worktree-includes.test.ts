@@ -221,3 +221,49 @@ test('preview never holds a folder back on a tracked secret it shows no checkbox
   assert.deepEqual([untracked.big.action, untracked.big.exposes], ['review', ['.env.local']])
   fs.rmSync(base, { force: true, recursive: true })
 })
+
+test('a checked secret folder shows the nested secret it still waits on; overlapping entries never report a failed copy', async () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-folder-hold-')))
+  const repo = path.join(base, 'repo')
+  fs.mkdirSync(path.join(repo, '.aws'), { recursive: true })
+  fs.mkdirSync(path.join(repo, 'config'))
+  git(repo, 'init', '-q', '-b', 'main')
+  fs.writeFileSync(path.join(repo, '.gitignore'), '.aws/\nconfig/\n')
+  git(repo, 'add', '.gitignore')
+  git(repo, 'commit', '-q', '-m', 'init')
+  fs.writeFileSync(path.join(repo, '.aws', 'credentials'), 'synthetic\n')
+  fs.writeFileSync(path.join(repo, '.aws', 'config'), 'region=x\n')
+  fs.writeFileSync(path.join(repo, 'config', 'app.json'), '{}\n')
+  fs.writeFileSync(path.join(repo, '.worktreeinclude'), '.aws/credentials\n.aws\nconfig\nconfig/app.json\n')
+
+  // The preview names the dependency on the folder's own (still checkable) row.
+  const preview = Object.fromEntries((await previewWorktreeIncludes(repo, 'git', 'main')).map(i => [i.path, i]))
+  assert.deepEqual([preview['.aws'].action, preview['.aws'].reason], ['review', 'needs-approval'])
+  assert.deepEqual(preview['.aws'].exposes, ['.aws/credentials'])
+  assert.equal(preview['.aws/credentials'].exposes, undefined)
+  assert.deepEqual([preview.config.action, preview['config/app.json'].reason], ['link', 'inside-linked'])
+
+  const create = async (name: string, approve: string[]) => {
+    const made = await addWorktree(repo, { approveSensitive: approve, name }, 'git', 0)
+    const plan = Object.fromEntries((made.includes ?? []).map((i: { path: string }) => [i.path, i]))
+
+    return { dir: made.path, plan }
+  }
+
+  // Checking only the folder never places the nested secret it reaches.
+  const folderOnly = await create('folder-only', ['.aws'])
+  assert.deepEqual(
+    [folderOnly.plan['.aws'].action, folderOnly.plan['.aws'].reason, folderOnly.plan['.aws'].exposes],
+    ['review', 'exposes-unapproved', ['.aws/credentials']]
+  )
+  assert.equal(fs.existsSync(path.join(folderOnly.dir, '.aws')), false)
+
+  // Both checked: the folder link carries the file; nothing reports a failed copy.
+  const both = await create('both', ['.aws', '.aws/credentials'])
+  assert.equal(both.plan['.aws'].action, 'link')
+  assert.deepEqual([both.plan['.aws/credentials'].action, both.plan['.aws/credentials'].reason], ['skip', 'inside-linked'])
+  assert.deepEqual(Object.values(both.plan).filter(i => i.reason === 'failed'), [])
+  assert.equal(fs.readFileSync(path.join(both.dir, '.aws', 'credentials'), 'utf8'), 'synthetic\n')
+  assert.equal(fs.readFileSync(path.join(both.dir, 'config', 'app.json'), 'utf8'), '{}\n')
+  fs.rmSync(base, { force: true, recursive: true })
+})

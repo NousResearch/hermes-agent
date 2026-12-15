@@ -587,12 +587,13 @@ class TestTaskStore:
     def test_push_config_lifecycle(self):
         store = protocol.TaskStore()
         store.create("t1", "c1", "p")
-        cfg = store.set_push_config("t1", "https://example.com/hook")
+        scope = protocol.TaskScope("", "", "")
+        cfg = store.set_push_config("t1", "https://example.com/hook", scope)
         assert cfg["configId"].startswith("cfg-")
         assert cfg["createdAt"]
         assert store.pop_push_url("t1") == "https://example.com/hook"
         assert store.pop_push_url("t1") == ""  # consumed
-        assert store.set_push_config("ghost", "https://x/") is None
+        assert store.set_push_config("ghost", "https://x/", scope) is None
 
 
 # ═════════════════════════════════════════════════════════════════════════════

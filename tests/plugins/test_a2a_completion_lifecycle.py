@@ -266,7 +266,7 @@ def test_slow_failing_push_does_not_block_completion_or_gateway(adapter, monkeyp
     monkeypatch.setattr(module.security, "post_callback", slow_post)
     monkeypatch.setattr(module.security, "is_safe_callback_url", lambda *args, **kwargs: True)
     adapter.tasks.create("t", "c", "peer")
-    adapter.tasks.set_push_config("t", "http://127.0.0.1/callback")
+    adapter.tasks.set_push_config("t", "http://127.0.0.1/callback", protocol.TaskScope("", "", ""))
     adapter._add_pending("t", "c")
 
     async def run():
@@ -274,7 +274,7 @@ def test_slow_failing_push_does_not_block_completion_or_gateway(adapter, monkeyp
         try:
             await adapter.send("c", "ready now", metadata={"notify": True})
             assert await asyncio.to_thread(entered.wait, 5)
-            assert adapter._rpc_tasks_get(1, {"id": "t"})["result"]["status"]["state"] == protocol.STATE_COMPLETED
+            assert adapter._rpc_tasks_get(1, {"id": "t"}, peer="peer")["result"]["status"]["state"] == protocol.STATE_COMPLETED
             tick = asyncio.Event()
             asyncio.get_running_loop().call_soon(tick.set)
             await asyncio.wait_for(tick.wait(), 2)
@@ -301,7 +301,7 @@ def test_cancel_reply_and_shutdown_have_one_winner(adapter, monkeypatch):
 
     def cancel():
         barrier.wait(timeout=5)
-        adapter._rpc_tasks_cancel(1, {"id": "t"})
+        adapter._rpc_tasks_cancel(1, {"id": "t"}, peer="peer")
 
     def shutdown():
         barrier.wait(timeout=5)
@@ -324,8 +324,8 @@ def test_cancel_response_matches_committed_snapshot(adapter, monkeypatch):
     adapter.tasks.create("t", "c", "peer")
     clock[0] = "settled"
     try:
-        canceled = adapter._rpc_tasks_cancel(1, {"id": "t"})["result"]
-        fetched = adapter._rpc_tasks_get(1, {"id": "t"})["result"]
+        canceled = adapter._rpc_tasks_cancel(1, {"id": "t"}, peer="peer")["result"]
+        fetched = adapter._rpc_tasks_get(1, {"id": "t"}, peer="peer")["result"]
         assert canceled == fetched
         assert canceled["status"]["timestamp"] == "settled"
     finally:
@@ -337,7 +337,7 @@ def test_cancelled_turn_cannot_deliver_to_next_task(adapter):
         adapter.tasks.create(tid, "c", "peer")
     adapter._add_pending("first", "c")
     second = adapter._add_pending("second", "c")
-    adapter._rpc_tasks_cancel(1, {"id": "first"})
+    adapter._rpc_tasks_cancel(1, {"id": "first"}, peer="peer")
 
     async def run():
         await adapter.send("c", "late first", reply_to="first", metadata={"notify": True})
@@ -393,10 +393,11 @@ def test_forwarded_nonblocking_uses_owner_admission(adapter, monkeypatch: pytest
             task = result["result"]
             assert task["status"]["state"] in (protocol.STATE_SUBMITTED, protocol.STATE_WORKING)
             await async_wait_until(lambda: bool(entered), timeout=5)
-            stored = adapter._rpc_tasks_get(1, {"id": task["id"]}, agent)["result"]
+            stored = adapter._rpc_tasks_get(1, {"id": task["id"]}, agent, peer="peer")["result"]
             assert stored["status"]["state"] == protocol.STATE_WORKING
             release.set()
-            await async_wait_until(lambda: adapter.tasks.get(task["id"], "dev", "dev")["reply"] == "owner result", timeout=5)
+            await async_wait_until(lambda: adapter.tasks.get_scoped(
+                task["id"], protocol.TaskScope("dev", "dev", ""))["reply"] == "owner result", timeout=5)
             assert entered[0].startswith("a2a-msg:")
         finally:
             release.set()
@@ -433,7 +434,7 @@ def test_unexpected_forward_failure_settles_and_releases_observer(adapter, monke
             if connected:
                 assert await asyncio.to_thread(finished.wait, 5)
             task_id = result["result"]["id"]
-            stored = adapter._rpc_tasks_get(1, {"id": task_id}, agent)["result"]
+            stored = adapter._rpc_tasks_get(1, {"id": task_id}, agent, peer="peer")["result"]
             assert stored["status"]["state"] == protocol.STATE_FAILED
             assert task_id not in adapter._owned_tasks and task_id not in adapter._pending
             assert not adapter._completion_io._reserved
@@ -462,7 +463,7 @@ def test_completion_io_saturation_preserves_results_and_bounds_workers(adapter, 
         for i in range(140):
             tid = f"t-{i}"
             adapter.tasks.create(tid, tid, "peer")
-            adapter.tasks.set_push_config(tid, "http://127.0.0.1/hook")
+            adapter.tasks.set_push_config(tid, "http://127.0.0.1/hook", protocol.TaskScope("", "", ""))
             assert adapter._resolve_task(tid, protocol.STATE_COMPLETED, tid)
         assert entered.wait(timeout=5)
         assert len(set(threading.enumerate()) - baseline) <= 3
@@ -559,12 +560,12 @@ def test_interrupted_task_can_cancel_but_late_success_cannot_replace_question(ad
         await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
         assert adapter.tasks.get("t")["state"] == state
         assert adapter.tasks.get("t")["reply"] == "Which input?"
-        result = adapter._rpc_tasks_cancel(1, {"id": "t"})
+        result = adapter._rpc_tasks_cancel(1, {"id": "t"}, peer="peer")
         assert result["result"]["status"]["state"] == protocol.STATE_CANCELED
         assert adapter.tasks.watch("t").result(timeout=0) == (protocol.STATE_CANCELED, "")
         await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
         assert adapter.tasks.get("t")["state"] == protocol.STATE_CANCELED
-        assert "error" in adapter._rpc_tasks_cancel(1, {"id": "t"})
+        assert "error" in adapter._rpc_tasks_cancel(1, {"id": "t"}, peer="peer")
         await adapter.disconnect()
 
     asyncio.run(run())

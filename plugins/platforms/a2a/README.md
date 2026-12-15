@@ -103,7 +103,7 @@ curl http://localhost:9900/ -H 'Content-Type: application/json' -d '{
 - `extra.input_wait_timeout_seconds` cancels unanswered input/auth waits (default
   24 hours). Polling does not extend this deadline.
 - `extra.task_retention_seconds` removes terminal results after 24 hours by default;
-  the 500-terminal-task cap may remove them sooner. Task IDs do not survive a Hermes restart.
+  retention quotas may remove them sooner. Task IDs do not survive a Hermes restart.
   Neither setting limits healthy running work.
 
 For authenticated servers, add `-H 'Authorization: Bearer <token>'` to each request.
@@ -128,6 +128,18 @@ Forwarding to another Hermes profile has additional recovery limits; see
   Conversations logged before this ownership existed, or while no named
   peers were configured, have no owner: once named tokens are configured,
   the first caller to send to one claims it, a shared-token caller included.
+- **Peer quotas per adapter:** each named peer can have 32 unfinished tasks
+  (including tasks waiting for input), 100 retained terminal results, and 16
+  open `SubscribeToTask` streams. Continuing an interrupted task reuses its
+  task slot. A new send requires capacity even when the destination profile
+  recognizes it as a retry of an earlier admission. The adapter caps all
+  callers combined, including the shared pool, at 512 unfinished tasks, 500
+  terminal results, and 128 open subscriptions. At the retention caps, the
+  oldest results of the over-cap peer are removed first; at the total cap,
+  eviction takes the oldest result from the owner with the most results.
+  Task admission and subscriptions at capacity return `ERR_RATE_LIMITED`.
+  Another peer's task still looks like a missing task. These quotas do not isolate shared HTTP threads,
+  sends, completion recording, or push queues.
 - Inbound text — including `/`-prefixed text — is run through
   prompt-injection filters and framed as untrusted peer input; remote peers
   cannot invoke operator slash commands.

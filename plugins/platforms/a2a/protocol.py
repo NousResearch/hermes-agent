@@ -12,12 +12,13 @@ import os
 import threading
 import time
 import uuid
-from collections import OrderedDict, defaultdict, deque
-from collections.abc import Callable
+from collections import Counter, OrderedDict, defaultdict, deque
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
+from contextlib import contextmanager
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from gateway.platforms._shared import coerce_port as _coerce_int
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
@@ -345,12 +346,27 @@ class AttemptWatcher(Future[AttemptOutcome]):
         self.outcome: AttemptOutcome | None = None
 
 
+class TaskScope(NamedTuple):
+    agent_slug: str
+    tenant: str
+    owner: str
+
+
+class UnfinishedQuotaExceeded(Exception):
+    pass
+
+
 class TaskStore:
     """In-memory A2A tasks, kept after completion for tasks/get. Records carry agent slug, tenant
     and owner (the creating client, ``A2ASecurityContext.owner_key``); readers pass a scope and get
     not-found outside it (spec 3.3.2/13.1: never reveal another client's task)."""
 
     _MAX_TERMINAL = 500
+    _MAX_OWNER_TERMINAL = 100
+    _MAX_UNFINISHED = 512
+    _MAX_OWNER_UNFINISHED = 32
+    _MAX_SUBSCRIPTIONS = 128
+    _MAX_OWNER_SUBSCRIPTIONS = 16
     input_wait_timeout_seconds: float
     task_retention_seconds: float
 
@@ -367,26 +383,29 @@ class TaskStore:
         self._tasks: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._watchers: dict[str, list[AttemptWatcher]] = {}
         self._continuations: dict[str, dict[str, tuple[dict[str, Any], AttemptWatcher]]] = {}
+        self._admitting: dict[str, str] = {}
+        self._subscriptions: Counter[str] = Counter()
         self._lock = threading.Lock()
 
     @staticmethod
-    def _in_scope(rec: dict, agent_slug=None, tenant=None, owner=None) -> bool:
-        return ((agent_slug is None or rec.get("agent_slug", "") == agent_slug)
-                and (tenant is None or rec.get("tenant", "") == tenant)
-                and (owner is None or rec.get("owner", "") == owner))
+    def _in_scope(rec: dict, scope: TaskScope) -> bool:
+        return (rec["agent_slug"], rec["tenant"], rec["owner"]) == scope
 
-    def _scoped(self, task_id: str, agent_slug=None, tenant=None, owner=None) -> Optional[dict]:
+    def _scoped(self, task_id: str, scope: TaskScope) -> Optional[dict]:
         """Live record if visible in scope. Caller holds the lock."""
+        rec = self._lookup_locked(task_id)
+        return rec if rec and self._in_scope(rec, scope) else None
+
+    def _lookup_locked(self, task_id: str) -> Optional[dict]:
         rec = self._tasks.get(task_id)
         if rec and rec["state"] in TERMINAL_STATES and time.time() - rec["completed_at"] >= self.task_retention_seconds:
-            self._tasks.pop(task_id)
-            self._continuations.pop(task_id, None)
+            self._evict_locked(task_id)
             return None
-        return rec if rec and self._in_scope(rec, agent_slug, tenant, owner) else None
+        return rec
 
-    def _push_rec(self, task_id: str, config_id: str = "", agent_slug=None, tenant=None, owner=None) -> Optional[dict]:
+    def _push_rec(self, task_id: str, config_id: str, scope: TaskScope) -> Optional[dict]:
         """Scoped record that has a push config (matching ``config_id`` if given). Caller holds the lock."""
-        rec = self._scoped(task_id, agent_slug, tenant, owner)
+        rec = self._scoped(task_id, scope)
         if rec and rec.get("push_url") and (not config_id or rec.get("push_config_id") == config_id):
             return rec
         return None
@@ -396,16 +415,45 @@ class TaskStore:
         return {"configId": rec.get("push_config_id") or "", "taskId": rec["task_id"],
                 "createdAt": rec.get("created_iso", ""), "pushNotificationConfig": {"url": rec.get("push_url") or ""}}
 
+    def _has_unfinished_room_locked(self, owner: str) -> bool:
+        owners = Counter(self._admitting.values())
+        owners.update(rec["owner"] for rec in self._tasks.values() if rec["state"] not in TERMINAL_STATES)
+        return (sum(owners.values()) < self._MAX_UNFINISHED
+                and (not owner or owners[owner] < self._MAX_OWNER_UNFINISHED))
+
+    @contextmanager
+    def reserve_initial(self, task_id: str, owner: str) -> Iterator[bool]:
+        """Hold capacity without exposing a task before its context ownership is checked."""
+        with self._lock:
+            allowed = self._has_unfinished_room_locked(owner)
+            if allowed:
+                self._admitting[task_id] = owner
+        try:
+            yield allowed
+        finally:
+            if allowed:
+                with self._lock:
+                    self._admitting.pop(task_id, None)
+
+
     def create(self, task_id: str, context_id: str, peer: str, agent_slug: str = "", tenant: str = "",
-               input_id: str = "", *, owner: str = "", observer: AttemptWatcher | None = None) -> dict:
+               input_id: str = "", *, owner: str = "", observer: AttemptWatcher | None = None,
+               rejected: bool = False) -> dict:
         """``input_id``: the owner admission a forwarded task was sent as (empty for local tasks)."""
         rec = {"task_id": task_id, "context_id": context_id, "peer": peer, "agent_slug": agent_slug or "", "tenant": tenant or "",
                "owner": owner or "",
                "input_id": input_id, "attempt_id": task_id, "state": STATE_SUBMITTED, "reply": "", "created_at": time.time(), "created_iso": now_iso(), "status_iso": now_iso(), "push_url": "", "push_config_id": ""}
         with self._lock:
-            if observer is not None:
+            if rejected:
+                rec.update(state=STATE_REJECTED, completed_at=time.time())
+            elif self._admitting.get(task_id) != rec["owner"] and not self._has_unfinished_room_locked(rec["owner"]):
+                raise UnfinishedQuotaExceeded
+            self._admitting.pop(task_id, None)
+            if observer is not None and not rejected:
                 self._watchers.setdefault(task_id, []).append(observer)
             self._tasks[task_id] = rec
+            if rejected:
+                self._trim_locked()
         return dict(rec)
 
     def set_state(self, task_id: str, state: str) -> None:
@@ -414,10 +462,10 @@ class TaskStore:
                 rec["state"] = state
                 rec["status_iso"] = now_iso()
 
-    def resume(self, task_id: str, context_id: str | None, agent_slug: str, tenant: str, owner: str,
+    def resume(self, task_id: str, context_id: str | None, scope: TaskScope,
                reserve: Callable[[str, str], int | None], message_id: str = "", *, forwarded: bool = False):
         with self._lock:
-            rec = self._scoped(task_id, agent_slug, tenant, owner)
+            rec = self._scoped(task_id, scope)
             if rec is None:
                 return None, None, ERR_TASK_NOT_FOUND, False
             if context_id is not None and context_id != rec["context_id"]:
@@ -451,25 +499,25 @@ class TaskStore:
                     if rec["state"] in INTERRUPTED_STATES
                     and now - rec["interrupted_at"] >= self.input_wait_timeout_seconds]
 
-    def set_push_config(self, task_id: str, url: str, agent_slug=None, tenant=None, owner=None) -> Optional[dict]:
+    def set_push_config(self, task_id: str, url: str, scope: TaskScope) -> Optional[dict]:
         """Attach a push notification config; returns the stored config or None."""
         with self._lock:
-            if not (rec := self._scoped(task_id, agent_slug, tenant, owner)):
+            if not (rec := self._scoped(task_id, scope)):
                 return None
             rec["push_url"], rec["push_config_id"] = url, "cfg-" + uuid.uuid4().hex[:12]
             return self._push_config_view(rec)
 
-    def get_push_config(self, task_id: str, config_id: str = "", agent_slug=None, tenant=None, owner=None) -> Optional[dict]:
+    def get_push_config(self, task_id: str, config_id: str, scope: TaskScope) -> Optional[dict]:
         with self._lock:
-            return self._push_config_view(rec) if (rec := self._push_rec(task_id, config_id, agent_slug, tenant, owner)) else None
+            return self._push_config_view(rec) if (rec := self._push_rec(task_id, config_id, scope)) else None
 
-    def list_push_configs(self, task_id: str, agent_slug=None, tenant=None, owner=None) -> list[dict]:  # ty: ignore[invalid-type-form]
-        cfg = self.get_push_config(task_id, "", agent_slug, tenant, owner)
+    def list_push_configs(self, task_id: str, scope: TaskScope) -> list[dict]:  # ty: ignore[invalid-type-form]
+        cfg = self.get_push_config(task_id, "", scope)
         return [cfg] if cfg else []
 
-    def delete_push_config(self, task_id: str, config_id: str = "", agent_slug=None, tenant=None, owner=None) -> bool:
+    def delete_push_config(self, task_id: str, config_id: str, scope: TaskScope) -> bool:
         with self._lock:
-            rec = self._push_rec(task_id, config_id, agent_slug, tenant, owner)
+            rec = self._push_rec(task_id, config_id, scope)
             if rec:
                 rec["push_url"] = rec["push_config_id"] = ""
             return rec is not None
@@ -481,9 +529,14 @@ class TaskStore:
                 url, rec["push_url"] = rec["push_url"], ""
             return url if rec else ""
 
-    def get(self, task_id: str, agent_slug=None, tenant=None, owner=None) -> Optional[dict]:
+    def get(self, task_id: str) -> Optional[dict]:
+        """Internal lookup by task ID; request handlers use get_scoped."""
         with self._lock:
-            return dict(rec) if (rec := self._scoped(task_id, agent_slug, tenant, owner)) else None
+            return dict(rec) if (rec := self._lookup_locked(task_id)) else None
+
+    def get_scoped(self, task_id: str, scope: TaskScope) -> Optional[dict]:
+        with self._lock:
+            return dict(rec) if (rec := self._scoped(task_id, scope)) else None
 
     def handoff_forward(self, task_id: str, attempt_id: str) -> bool:
         with self._lock:
@@ -494,10 +547,10 @@ class TaskStore:
             return True
 
     def complete(self, task_id: str, state: str, reply: str = "", *, consume_push: bool = False,
-                 record_outcome=None, attempt_id=None, expired_only=False) -> Optional[dict]:
+                 record_outcome=None, attempt_id=None, expired_only=False, scope: TaskScope | None = None) -> Optional[dict]:
         """Store a terminal/interrupted outcome once; cancellation can end an interrupted task."""
         with self._lock:
-            rec = self._tasks.get(task_id)
+            rec = self._tasks.get(task_id) if scope is None else self._scoped(task_id, scope)
             if not rec or rec["state"] in TERMINAL_STATES:
                 return None
             if attempt_id is not None and rec["attempt_id"] != attempt_id:
@@ -529,8 +582,8 @@ class TaskStore:
                 fut.set_result(outcome)
         return out
 
-    def watch(self, task_id: str, agent_slug=None, tenant=None, owner=None) -> AttemptWatcher | None:
-        observation = self.watch_snapshot(task_id, agent_slug, tenant, owner)
+    def watch(self, task_id: str) -> AttemptWatcher | None:
+        observation = self.watch_snapshot(task_id)
         return observation[1] if observation else None
 
     def admit_initial(self, task_id: str, admit, observer: AttemptWatcher | None = None) -> AttemptWatcher | dict | None:
@@ -549,18 +602,50 @@ class TaskStore:
                 self._watchers.setdefault(task_id, []).append(future)
             return future
 
-    def watch_snapshot(self, task_id: str, agent_slug=None, tenant=None, owner=None) -> tuple[dict, AttemptWatcher] | None:
-        with self._lock:
-            if not (rec := self._scoped(task_id, agent_slug, tenant, owner)):
-                return None
-            fut = AttemptWatcher()
-            snapshot = dict(rec)
-            if rec["state"] not in OBSERVABLE_OUTCOMES:
-                self._watchers.setdefault(task_id, []).append(fut)
-                return snapshot, fut
-            outcome = fut.outcome = AttemptOutcome(snapshot)
-        fut.set_result(outcome)
+    def _observe_locked(self, rec: dict, fut: AttemptWatcher) -> tuple[dict, AttemptWatcher]:
+        snapshot = dict(rec)
+        if rec["state"] in OBSERVABLE_OUTCOMES:
+            fut.outcome = AttemptOutcome(snapshot)
+            fut.set_result(fut.outcome)
+        else:
+            self._watchers.setdefault(rec["task_id"], []).append(fut)
         return snapshot, fut
+
+    def watch_snapshot(self, task_id: str) -> tuple[dict, AttemptWatcher] | None:
+        with self._lock:
+            rec = self._lookup_locked(task_id)
+            return self._observe_locked(rec, AttemptWatcher()) if rec else None
+
+    @contextmanager
+    def subscribe(self, task_id: str, scope: TaskScope) -> Iterator[tuple[tuple[dict, AttemptWatcher] | None, int | None]]:
+        """Authorize and register before headers; charge until the response exits."""
+        owner = scope.owner
+        observation = None
+        error = None
+        charged = False
+        try:
+            with self._lock:
+                rec = self._scoped(task_id, scope)
+                if rec and rec["state"] in TERMINAL_STATES:
+                    observation = self._observe_locked(rec, AttemptWatcher())
+                elif rec and (sum(self._subscriptions.values()) < self._MAX_SUBSCRIPTIONS
+                              and (not owner or self._subscriptions[owner] < self._MAX_OWNER_SUBSCRIPTIONS)):
+                    self._subscriptions[owner] += 1
+                    charged = True
+                    observation = self._observe_locked(rec, AttemptWatcher())
+                elif rec:
+                    error = ERR_RATE_LIMITED
+            yield observation, error
+        finally:
+            if charged:
+                try:
+                    if observation is not None:
+                        self.unwatch(task_id, observation[1])
+                finally:
+                    with self._lock:
+                        self._subscriptions[owner] -= 1
+                        if not self._subscriptions[owner]:
+                            del self._subscriptions[owner]
 
     def unwatch(self, task_id: str, future: AttemptWatcher) -> None:
         with self._lock:
@@ -570,15 +655,22 @@ class TaskStore:
             if not watchers:
                 self._watchers.pop(task_id, None)
 
-    def list(self, context_id: str = "", state: str = "", page_size: int = 50, offset: int = 0,
-             agent_slug=None, tenant=None, with_total: bool = False, owner=None):
+    def list_scoped(self, scope: TaskScope, **filters):
+        return self._list(lambda rec: self._in_scope(rec, scope), **filters)
+
+    def list(self, **filters):
+        """Internal enumeration. Request handlers use list_scoped."""
+        return self._list(lambda rec: True, **filters)
+
+    def _list(self, visible: Callable[[dict], bool], context_id: str = "", state: str = "", page_size: int = 50,
+              offset: int = 0, with_total: bool = False):
         """Filtered task page (newest first) as ``(records, next_offset)``, or
         ``(records, next_offset, total)`` with ``with_total`` (v1.0 ListTasks totalSize)."""
         page_size = max(1, min(int(page_size or 50), 100))
         with self._lock:
             self._trim_locked()
             recs = [dict(r) for r in reversed(self._tasks.values())
-                    if self._in_scope(r, agent_slug, tenant, owner)
+                    if visible(r)
                     and (not context_id or r["context_id"] == context_id) and (not state or r["state"] == state)]
         total = len(recs)
         page = recs[offset:offset + page_size]
@@ -598,15 +690,25 @@ class TaskStore:
         return stale
 
     def _trim_locked(self) -> None:
+        now = time.time()
         for tid, rec in list(self._tasks.items()):
-            if rec["state"] in TERMINAL_STATES and time.time() - rec["completed_at"] >= self.task_retention_seconds:
-                self._tasks.pop(tid)
-                self._continuations.pop(tid, None)
+            if rec["state"] in TERMINAL_STATES and now - rec["completed_at"] >= self.task_retention_seconds:
+                self._evict_locked(tid)
         terminal = sorted((tid for tid, rec in self._tasks.items() if rec["state"] in TERMINAL_STATES),
                           key=lambda tid: self._tasks[tid]["completed_at"])
-        for tid in terminal[:max(0, len(terminal) - self._MAX_TERMINAL)]:
-            self._tasks.pop(tid, None)
-            self._continuations.pop(tid, None)
+        by_owner: dict[str, deque[str]] = defaultdict(deque)
+        for tid in terminal:
+            by_owner[self._tasks[tid]["owner"]].append(tid)
+        for owner, results in by_owner.items():
+            while owner and len(results) > self._MAX_OWNER_TERMINAL:
+                self._evict_locked(results.popleft())
+        for _ in range(sum(map(len, by_owner.values())) - self._MAX_TERMINAL):
+            owner = min(by_owner, key=lambda key: (-len(by_owner[key]), key))
+            self._evict_locked(by_owner[owner].popleft())
+
+    def _evict_locked(self, task_id: str) -> None:
+        self._tasks.pop(task_id, None)
+        self._continuations.pop(task_id, None)
 
     @staticmethod
     def to_task(rec: dict, include_artifacts: bool = True) -> dict:

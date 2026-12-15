@@ -35,7 +35,7 @@ def test_interrupted_clock_is_transition_not_creation_or_polling(adapter, monkey
     clock[0] = 1000
     assert adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
     clock[0] = 1009
-    assert adapter._rpc_tasks_get(1, {"id": "t"})["result"]["status"]["state"] == protocol.STATE_INPUT_REQUIRED
+    assert adapter._rpc_tasks_get(1, {"id": "t"}, peer="peer")["result"]["status"]["state"] == protocol.STATE_INPUT_REQUIRED
     adapter._fail_orphans_once()
     assert adapter.tasks.get("t")["state"] == protocol.STATE_INPUT_REQUIRED
     clock[0] = 1010
@@ -75,7 +75,7 @@ def test_delayed_question_record_cannot_release_resumed_execution_reservation(ad
     try:
         assert adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
         assert entered.wait(5)
-        rec, future, error, retry = _admit(adapter, "t", None, ("", "", ""), adapter._generation, "answer")
+        rec, future, error, retry = _admit(adapter, "t", None, protocol.TaskScope("", "", ""), adapter._generation, "answer")
         assert error is None and not retry
         release.set()
         assert wait_until(lambda: len(protocol.load_conversation("c")) == 1, timeout=5)
@@ -134,11 +134,11 @@ def test_cancel_resume_expiry_arbitrate_without_resurrection(adapter, expire):
 
     def resume():
         barrier.wait(5)
-        return _admit(adapter, "t", None, ("", "", ""), adapter._generation, "answer")
+        return _admit(adapter, "t", None, protocol.TaskScope("", "", ""), adapter._generation, "answer")
 
     def cancel():
         barrier.wait(5)
-        return adapter._rpc_tasks_cancel(1, {"id": "t"})
+        return adapter._rpc_tasks_cancel(1, {"id": "t"}, peer="peer")
 
     def expiry():
         barrier.wait(5)
@@ -187,12 +187,12 @@ def test_cancellation_capacity_refusal_is_retryable_and_eventually_recorded(adap
     try:
         assert adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
         assert entered.wait(5)
-        refused = adapter._rpc_tasks_cancel(1, {"id": "t"})
+        refused = adapter._rpc_tasks_cancel(1, {"id": "t"}, peer="peer")
         assert refused["error"]["code"] == protocol.ERR_RATE_LIMITED
         assert adapter.tasks.get("t")["state"] == protocol.STATE_INPUT_REQUIRED
         release.set()
         assert wait_until(lambda: adapter._completion_io._record_slots._value == 1, timeout=5)
-        assert "result" in adapter._rpc_tasks_cancel(2, {"id": "t"})
+        assert "result" in adapter._rpc_tasks_cancel(2, {"id": "t"}, peer="peer")
     finally:
         release.set()
         asyncio.run(adapter.disconnect())
@@ -202,17 +202,17 @@ def test_cancellation_capacity_refusal_is_retryable_and_eventually_recorded(adap
 def test_hundreds_of_recorded_interruptions_do_not_consume_execution_slots(adapter):
     adapter._completion_io._record_slots = threading.BoundedSemaphore(1)
     try:
-        for i in range(520):
+        for i in range(512):
             tid = str(i)
             adapter.tasks.create(tid, "questions", "peer")
             assert adapter._add_pending(tid, "questions") is not None
             assert adapter._resolve_task(tid, protocol.STATE_INPUT_REQUIRED, "Which?")
             assert wait_until(lambda: adapter._completion_io._record_slots._value == 1, timeout=5)
         assert not adapter._completion_io._reserved
-        assert adapter.tasks.list(with_total=True)[2] == 520
+        assert adapter.tasks.list(with_total=True)[2] == 512
     finally:
         asyncio.run(adapter.disconnect())
-    assert len(protocol.load_conversation("questions", limit=0)) == 520
+    assert len(protocol.load_conversation("questions", limit=0)) == 512
 
 
 def test_yaml_lifecycle_settings_reach_adapter_without_environment_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -244,15 +244,15 @@ def test_purged_task_cannot_resume_and_polling_preserves_status_timestamp(adapte
     adapter.tasks.task_retention_seconds = 10
     adapter.tasks.create("t", "c", "peer")
     adapter._resolve_task("t", protocol.STATE_COMPLETED, "done")
-    timestamp = adapter._rpc_tasks_get(1, {"id": "t"})["result"]["status"]["timestamp"]
+    timestamp = adapter._rpc_tasks_get(1, {"id": "t"}, peer="peer")["result"]["status"]["timestamp"]
     clock[0] = 109
-    assert adapter._rpc_tasks_get(2, {"id": "t"})["result"]["status"]["timestamp"] == timestamp
+    assert adapter._rpc_tasks_get(2, {"id": "t"}, peer="peer")["result"]["status"]["timestamp"] == timestamp
     clock[0] = 110
     arguments = lifecycle.params("answer")
     arguments["message"]["taskId"] = "t"
     try:
         assert adapter._rpc_message_send(3, arguments, "peer")["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
-        assert adapter._rpc_tasks_get(4, {"id": "t"})["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
+        assert adapter._rpc_tasks_get(4, {"id": "t"}, peer="peer")["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
     finally:
         asyncio.run(adapter.disconnect())
 
@@ -266,7 +266,7 @@ def test_stale_orphan_sweep_cannot_fail_newly_resumed_attempt(adapter, monkeypat
 
     def race(task_id, state, text, **kwargs):
         assert original(task_id, protocol.STATE_INPUT_REQUIRED, "Which?")
-        _, future, error, _ = _admit(adapter, task_id, None, ("", "", ""), adapter._generation, "answer")
+        _, future, error, _ = _admit(adapter, task_id, None, protocol.TaskScope("", "", ""), adapter._generation, "answer")
         assert error is None and not future.done()
         return original(task_id, state, text, **kwargs)
 

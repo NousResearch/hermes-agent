@@ -3,6 +3,7 @@ import asyncio
 import threading
 import json
 import io
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -38,7 +39,7 @@ def test_cancel_before_initial_admission_does_not_reserve_or_dispatch(adapter, m
     def cancel_before_admission(task_id, *args, **kwargs):
         register(task_id, *args, **kwargs)
         clock[0] = "settled"
-        canceled = adapter._rpc_tasks_cancel(1, {"id": task_id}, agent)["result"]
+        canceled = adapter._rpc_tasks_cancel(1, {"id": task_id}, agent, peer="peer")["result"]
         assert canceled["status"] == {"state": protocol.STATE_CANCELED, "timestamp": "settled"}
         outcomes.append(canceled)
         clock[0] = "rendered"
@@ -92,7 +93,7 @@ def test_canceled_initial_send_uses_committed_outcome_after_retention(adapter, m
     def cancel_after_admission(task_id, *args, **kwargs):
         future = add_pending(task_id, *args, **kwargs)
         clock[0] = "settled"
-        adapter._rpc_tasks_cancel(1, {"id": task_id}, agent)
+        adapter._rpc_tasks_cancel(1, {"id": task_id}, agent, peer="peer")
         clock[0] = "rendered"
         evict_outcome(adapter.tasks)
         assert adapter.tasks.get(task_id) is None
@@ -126,7 +127,7 @@ def test_cancel_after_admission_refusal_keeps_outcome_even_if_evicted(adapter, m
         result = add_pending(task_id, *args, **kwargs)
         assert result is None
         slots.release()
-        cancellations.append(adapter._rpc_tasks_cancel(1, {"id": task_id}, agent)["result"])
+        cancellations.append(adapter._rpc_tasks_cancel(1, {"id": task_id}, agent, peer="peer")["result"])
         evict_outcome(adapter.tasks)
         assert adapter.tasks.get(task_id) is None
         return result
@@ -162,7 +163,7 @@ def test_admission_refusal_uses_committed_failure_timestamp(adapter, monkeypatch
     monkeypatch.setattr(adapter.tasks, "complete", commit)
     try:
         sent = adapter._rpc_message_send(1, params(), "peer")["result"]
-        stored = adapter._rpc_tasks_get(1, {"id": sent["id"]})["result"]
+        stored = adapter._rpc_tasks_get(1, {"id": sent["id"]}, peer="peer")["result"]
         assert sent["status"]["state"] == stored["status"]["state"] == protocol.STATE_FAILED
         assert sent["status"]["timestamp"] == stored["status"]["timestamp"] == "failed"
         assert "capacity exhausted" in protocol.extract_text(sent["status"]["message"])
@@ -180,7 +181,7 @@ def test_cancel_resumed_sync_forward_before_dispatch(adapter, monkeypatch):
 
     def cancel(task_id, *args, **kwargs):
         register(task_id, *args, **kwargs)
-        canceled = adapter._rpc_tasks_cancel(1, {"id": task_id}, agent)["result"]
+        canceled = adapter._rpc_tasks_cancel(1, {"id": task_id}, agent, peer="peer")["result"]
         assert canceled["status"]["state"] == protocol.STATE_CANCELED
 
     def forward(*args, **kwargs):
@@ -222,14 +223,14 @@ def test_queued_forward_observation_matches_get_task(adapter, monkeypatch, strea
 
     async def forward(*args, **kwargs):
         task_id = next(iter(adapter._owned_tasks))
-        forwarded.append(adapter._rpc_tasks_get(1, {"id": task_id}, agent)["result"]["status"]["state"])
+        forwarded.append(adapter._rpc_tasks_get(1, {"id": task_id}, agent, peer="peer")["result"]["status"]["state"])
         return "exact result", protocol.STATE_COMPLETED
 
     def release(pending, keepalive=None):
         frames = [json.loads(line[6:])["result"] for line in output.getvalue().decode().splitlines()
                   if line.startswith("data: ")]
         task = frames[0]["task"]
-        observations.append((task, adapter._rpc_tasks_get(1, {"id": task["id"]}, agent)["result"], frames))
+        observations.append((task, adapter._rpc_tasks_get(1, {"id": task["id"]}, agent, peer="peer")["result"], frames))
         asyncio.run(queued.pop())
         return pending["future"].result(timeout=0)
 
@@ -241,15 +242,15 @@ def test_queued_forward_observation_matches_get_task(adapter, monkeypatch, strea
         if stream:
             adapter._rpc_message_stream(handler, 1, request, "peer", agent)
             task, stored, frames = observations[0]
-            final = adapter._rpc_tasks_get(1, {"id": task["id"]}, agent)["result"]
+            final = adapter._rpc_tasks_get(1, {"id": task["id"]}, agent, peer="peer")["result"]
             assert final["status"]["state"] == protocol.STATE_COMPLETED
             assert protocol.extract_text(final["artifacts"][0]) == "exact result"
             assert forwarded == [protocol.STATE_WORKING]
         else:
             task = adapter._rpc_message_send(1, request, "peer", agent)["result"]
-            stored = adapter._rpc_tasks_get(1, {"id": task["id"]}, agent)["result"]
+            stored = adapter._rpc_tasks_get(1, {"id": task["id"]}, agent, peer="peer")["result"]
             frames = []
-            canceled = adapter._rpc_tasks_cancel(1, {"id": task["id"]}, agent)["result"]
+            canceled = adapter._rpc_tasks_cancel(1, {"id": task["id"]}, agent, peer="peer")["result"]
             asyncio.run(queued.pop())
             assert canceled["status"]["state"] == protocol.STATE_CANCELED
             assert not forwarded
@@ -284,7 +285,7 @@ def test_immediate_send_reads_commit_without_waiting_for_notification(adapter, m
         clock[0] = "settled"
         assert adapter._resolve_task("t", protocol.STATE_COMPLETED, "committed result")
         assert queued and not future.done()
-        stored = adapter._rpc_tasks_get(1, {"id": "t"})["result"]
+        stored = adapter._rpc_tasks_get(1, {"id": "t"}, peer="peer")["result"]
         clock[0] = "rendered"
         if evict:
             evict_outcome(adapter.tasks)
@@ -317,7 +318,7 @@ def test_immediate_sync_send_does_not_wait_when_cancel_wins_handoff(adapter, mon
         notify = future.set_result
         monkeypatch.setattr(future, "set_result", lambda outcome: deferred.append((notify, outcome)))
         monkeypatch.setattr(future, "result", reject_wait)
-        cancellations.append(adapter._rpc_tasks_cancel(1, {"id": task_id}, agent)["result"])
+        cancellations.append(adapter._rpc_tasks_cancel(1, {"id": task_id}, agent, peer="peer")["result"])
         return handoff(task_id, attempt_id)
 
     monkeypatch.setattr(adapter.tasks, "handoff_forward", cancel_before_handoff)
@@ -341,8 +342,8 @@ def test_cancel_after_forward_handoff_preserves_local_outcome(adapter, monkeypat
 
     def forward(*args, **kwargs):
         task_id = next(iter(adapter._owned_tasks))
-        at_handoff.append(adapter._rpc_tasks_get(1, {"id": task_id}, agent)["result"]["status"]["state"])
-        canceled.append(adapter._rpc_tasks_cancel(1, {"id": task_id}, agent)["result"])
+        at_handoff.append(adapter._rpc_tasks_get(1, {"id": task_id}, agent, peer="peer")["result"]["status"]["state"])
+        canceled.append(adapter._rpc_tasks_cancel(1, {"id": task_id}, agent, peer="peer")["result"])
         return "late destination result", protocol.STATE_COMPLETED
 
     async def forward_async(*args, **kwargs):
@@ -358,7 +359,7 @@ def test_cancel_after_forward_handoff_preserves_local_outcome(adapter, monkeypat
             result = await asyncio.to_thread(adapter._rpc_message_send, 1, params(), "peer", agent)
             assert at_handoff == [protocol.STATE_WORKING]
             assert canceled and result["result"] == canceled[0]
-            assert adapter._rpc_tasks_get(1, {"id": canceled[0]["id"]}, agent)["result"] == canceled[0]
+            assert adapter._rpc_tasks_get(1, {"id": canceled[0]["id"]}, agent, peer="peer")["result"] == canceled[0]
             assert await asyncio.to_thread(wait_until, lambda: not adapter._pending and not adapter._owned_tasks, timeout=5)
         finally:
             await adapter.disconnect()
@@ -389,7 +390,7 @@ def test_blocking_response_owns_result_after_retention_churn(adapter, monkeypatc
     def observe(*args):
         clock[0] = "settled"
         adapter._resolve_task("t", protocol.STATE_COMPLETED, "owned result")
-        committed = adapter._rpc_tasks_get(1, {"id": "t"})["result"]
+        committed = adapter._rpc_tasks_get(1, {"id": "t"}, peer="peer")["result"]
         clock[0] = "rendered"
         evict_outcome(adapter.tasks)
         assert adapter.tasks.get("t") is None
@@ -474,7 +475,7 @@ def test_three_same_context_requests_execute_individually(adapter, cancel_index)
             assert all(future is not None for future in watchers.values())
             outcomes = {tid: asyncio.wrap_future(future) for tid, future in watchers.items()}
             if cancel_index is not None:
-                adapter._rpc_tasks_cancel(1, {"id": ids[cancel_index]})
+                adapter._rpc_tasks_cancel(1, {"id": ids[cancel_index]}, peer="peer")
             release.set()
             _, pending = await asyncio.wait(outcomes.values(), timeout=10)
             if pending:
@@ -519,7 +520,7 @@ def test_slow_push_does_not_drop_local_records_on_shutdown(adapter, monkeypatch)
         for i in range(140):
             tid = str(i)
             adapter.tasks.create(tid, "records", "peer")
-            adapter.tasks.set_push_config(tid, "http://localhost/hook")
+            adapter.tasks.set_push_config(tid, "http://localhost/hook", protocol.TaskScope("", "", ""))
             adapter._resolve_task(tid, protocol.STATE_COMPLETED, tid)
         assert entered.wait(5)
         assert wait_until(lambda: len(protocol.load_conversation("records", limit=0)) == 140, timeout=5)
@@ -536,22 +537,24 @@ def test_slow_push_does_not_drop_local_records_on_shutdown(adapter, monkeypatch)
 def test_subscription_uses_atomic_snapshot_during_cancel_and_eviction(adapter, monkeypatch):
     adapter.tasks.create("t", "c", "peer")
     adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Question?")
-    original = adapter.tasks.watch_snapshot
+    original = adapter.tasks.subscribe
 
+    @contextmanager
     def churn(*args):
-        observation = original(*args)
-        adapter._rpc_tasks_cancel(1, {"id": "t"})
-        for i in range(501):
-            adapter.tasks.create(str(i), "c", "peer")
-            adapter.tasks.complete(str(i), protocol.STATE_COMPLETED, str(i))
-        return observation
+        with original(*args) as observation:
+            adapter._rpc_tasks_cancel(1, {"id": "t"}, peer="peer")
+            for i in range(501):
+                adapter.tasks.create(str(i), "c", "peer")
+                adapter.tasks.complete(str(i), protocol.STATE_COMPLETED, str(i))
+            yield observation
 
-    monkeypatch.setattr(adapter.tasks, "watch_snapshot", churn)
+    monkeypatch.setattr(adapter.tasks, "subscribe", churn)
     output = io.BytesIO()
     handler = SimpleNamespace(wfile=output, send_response=lambda *a: None,
-                              send_header=lambda *a: None, end_headers=lambda: None)
+                              send_header=lambda *a: None, end_headers=lambda: None,
+                              connection=SimpleNamespace(settimeout=lambda _: None))
     try:
-        adapter._rpc_tasks_subscribe(handler, 1, {"id": "t"})
+        adapter._rpc_tasks_subscribe(handler, 1, {"id": "t"}, peer="peer")
         frames = [json.loads(line[6:])["result"] for line in output.getvalue().decode().splitlines()
                   if line.startswith("data: ")]
         assert frames[0]["task"]["status"]["state"] == protocol.STATE_INPUT_REQUIRED
@@ -569,7 +572,8 @@ def test_recording_capacity_refuses_execution_and_shutdown_drains_accepted_recor
         adapter.set_message_handler(handle)
         assert await adapter.connect()
         try:
-            for i in range(512):
+            adapter._completion_io._record_slots = threading.BoundedSemaphore(2)
+            for i in range(2):
                 tid = str(i)
                 adapter.tasks.create(tid, "capacity", "peer")
                 assert adapter._add_pending(tid, "capacity") is not None
@@ -580,7 +584,6 @@ def test_recording_capacity_refuses_execution_and_shutdown_drains_accepted_recor
         finally:
             await adapter.disconnect()
         records = protocol.load_conversation("capacity", limit=0)
-        assert len(records) == 512
-        assert {r["task_id"] for r in records} == {str(i) for i in range(512)}
+        assert {r["task_id"] for r in records} == {"0", "1"}
 
     asyncio.run(run())

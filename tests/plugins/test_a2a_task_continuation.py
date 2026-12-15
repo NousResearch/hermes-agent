@@ -104,7 +104,7 @@ def test_unanchored_legacy_send_cannot_complete_resumed_attempt(adapter):
     adapter.tasks.create("t", "c", "peer")
     adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
     try:
-        rec, future, error, retry = _admit(adapter, "t", None, ("", "", ""), adapter._generation, "answer")
+        rec, future, error, retry = _admit(adapter, "t", None, protocol.TaskScope("", "", ""), adapter._generation, "answer")
         assert error is None and not retry
         asyncio.run(adapter.send("c", "unbound stale answer", metadata={"notify": True}))
         assert not future.done()
@@ -172,11 +172,12 @@ def test_push_configuration_survives_interruption_and_notifies_resumed_outcome(a
 
     monkeypatch.setattr(adapter, "_send_push_notification", push)
     adapter.tasks.create("t", "c", "peer")
-    adapter.tasks.set_push_config("t", "http://localhost/hook")
+    scope = protocol.TaskScope("", "", "")
+    adapter.tasks.set_push_config("t", "http://localhost/hook", scope)
     try:
         adapter._resolve_task("t", state, "Which?")
-        assert adapter.tasks.get_push_config("t")["pushNotificationConfig"]["url"] == "http://localhost/hook"
-        rec, future, error, retry = _admit(adapter, "t", None, ("", "", ""), adapter._generation, "answer")
+        assert adapter.tasks.get_push_config("t", "", scope)["pushNotificationConfig"]["url"] == "http://localhost/hook"
+        rec, future, error, retry = _admit(adapter, "t", None, scope, adapter._generation, "answer")
         assert error is None and not retry
         adapter._resolve_delivery(rec["attempt_id"], protocol.STATE_COMPLETED, "done")
         assert future.result(0) == (protocol.STATE_COMPLETED, "done")
@@ -234,16 +235,17 @@ def test_shutdown_between_resume_admission_and_dispatch_releases_attempt(adapter
 
 def test_root_scope_does_not_read_list_cancel_or_mutate_foreign_tasks(adapter):
     adapter.tasks.create("foreign", "c", "peer", "other", "tenant")
-    adapter.tasks.set_push_config("foreign", "http://localhost/hook")
+    scope = protocol.TaskScope("other", "tenant", "")
+    adapter.tasks.set_push_config("foreign", "http://localhost/hook", scope)
     try:
-        assert adapter._rpc_tasks_get(1, {"id": "foreign"})["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
-        assert adapter._rpc_tasks_list(2, {})["result"]["tasks"] == []
-        assert adapter._rpc_tasks_cancel(3, {"id": "foreign"})["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
-        assert adapter._rpc_push_config_get(4, {"taskId": "foreign"})["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
+        assert adapter._rpc_tasks_get(1, {"id": "foreign"}, peer="peer")["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
+        assert adapter._rpc_tasks_list(2, {}, peer="peer")["result"]["tasks"] == []
+        assert adapter._rpc_tasks_cancel(3, {"id": "foreign"}, peer="peer")["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
+        assert adapter._rpc_push_config_get(4, {"taskId": "foreign"}, peer="peer")["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
         assert adapter._rpc_push_config_create(5, {"taskId": "foreign", "pushNotificationConfig": {
-            "url": "http://localhost/other"}})["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
+            "url": "http://localhost/other"}}, peer="peer")["error"]["code"] == protocol.ERR_TASK_NOT_FOUND
         assert adapter.tasks.get("foreign")["state"] == protocol.STATE_SUBMITTED
-        assert adapter.tasks.get_push_config("foreign")["pushNotificationConfig"]["url"] == "http://localhost/hook"
+        assert adapter.tasks.get_push_config("foreign", "", scope)["pushNotificationConfig"]["url"] == "http://localhost/hook"
     finally:
         asyncio.run(adapter.disconnect())
 
@@ -289,7 +291,7 @@ def test_sync_forwarding_observer_keeps_cancel_outcome_after_retention_purge(ada
 
     def owner(*args, **kwargs):
         tid = next(iter(adapter._pending))
-        assert "result" in adapter._rpc_tasks_cancel(1, {"id": tid}, agent)
+        assert "result" in adapter._rpc_tasks_cancel(1, {"id": tid}, agent, peer="peer")
         for i in range(501):
             adapter.tasks.create(str(i), "other", "peer")
             adapter.tasks.complete(str(i), protocol.STATE_COMPLETED, "churn")

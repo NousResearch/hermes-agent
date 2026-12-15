@@ -27,7 +27,7 @@ def prepare_continuation(adapter, params: dict[str, object], peer: str,
     task_id = cast(str, message["taskId"])
     scope = adapter._task_scope(agent, peer)
     adapter._expire_waits()
-    rec = adapter.tasks.get(task_id, *scope)
+    rec = adapter.tasks.get_scoped(task_id, scope)
     if rec is None:
         return _error(protocol.ERR_TASK_NOT_FOUND, "task not found")
     context_id = cast(str | None, message.get("contextId", params.get("contextId")))
@@ -55,13 +55,13 @@ def prepare_continuation(adapter, params: dict[str, object], peer: str,
 
 
 def _admit(adapter, task_id: str, context_id: str | None,
-           scope: tuple[str, str, str], generation: int, message_id: str, *, forwarded: bool = False
+           scope: protocol.TaskScope, generation: int, message_id: str, *, forwarded: bool = False
            ) -> tuple[dict[str, Any] | None, protocol.AttemptWatcher | None, int | None, bool]:
     with adapter._pending_lock:
         if adapter._admission_closed or adapter._generation != generation:
             return None, None, protocol.ERR_UNSUPPORTED_OPERATION, False
         rec, future, error, retry = adapter.tasks.resume(
-            task_id, context_id, *scope, partial(_reserve_attempt, adapter), message_id, forwarded=forwarded)
+            task_id, context_id, scope, partial(_reserve_attempt, adapter), message_id, forwarded=forwarded)
         if error or retry:
             return rec, future, error, retry
         rec = cast(dict[str, Any], rec)

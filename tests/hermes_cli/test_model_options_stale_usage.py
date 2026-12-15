@@ -244,6 +244,7 @@ def test_hermes_oauth_file_replacement_invalidates_usage_without_loading_a_pool(
     for key in ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
+    (tmp_path / "config.yaml").write_text("model:\n  provider: anthropic\n")
     path = tmp_path / ".anthropic_oauth.json"
     path.write_text(json.dumps({"accessToken": "sk-ant-oat01-fake-A"}))
     cache.remember_account_usage("anthropic", dataclasses.replace(_good(92), provider="anthropic"))
@@ -295,7 +296,11 @@ def test_borrowed_hermes_login_uses_root_pool_identity_without_copying_grant(mon
 
     (profile / ".anthropic_oauth.json").write_text(json.dumps({"accessToken": "local"}))
     assert cache.cached_account_usage("anthropic") is None
-    assert cache._login_id("anthropic") == cache._token_identity("anthropic", "local")
+    # A second file alongside a root grant triggers runtime ownership reconciliation.
+    # Never speculate about the winner or perform that write on the catalog path.
+    assert cache._login_id("anthropic") == cache._AMBIGUOUS
+    assert (profile / ".anthropic_oauth.json").exists() and (root / "auth.json").read_text() == store
+    (profile / ".anthropic_oauth.json").unlink()
     monkeypatch.setenv("ANTHROPIC_API_KEY", "override")
     assert cache._login_id("anthropic") == cache._token_identity("anthropic", "override")
 
@@ -343,3 +348,121 @@ def test_borrowed_cooldown_without_reset_uses_the_effective_pool_size(monkeypatc
     # Without an alternative the short sole-credential bench has elapsed.
     monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
     assert cache._login_id("anthropic") == cache._token_identity("anthropic", token)
+
+
+@pytest.mark.parametrize("borrowed", [True, False])
+@pytest.mark.parametrize("credential", ["api_key", "hermes_pkce"])
+@pytest.mark.parametrize("status", ["ok", "dead", "exhausted", "reopened"])
+def test_anthropic_catalog_only_polls_the_runtime_login(monkeypatch, tmp_path, borrowed, credential, status):
+    from agent import anthropic_credentials, credential_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    root = tmp_path / "fleet"
+    profile = root / "profiles" / "child"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    for key in ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    other = "sk-ant-oat01-test-C"
+    primary = "sk-ant-api03-test-K" if credential == "api_key" else "sk-ant-oat01-test-R"
+    monkeypatch.setattr(anthropic_credentials, "read_claude_code_credentials", lambda: {"accessToken": other})
+    monkeypatch.setattr(anthropic_credentials, "_post_oauth_token", lambda *a, **kw: pytest.fail("unexpected refresh"))
+    entry = {"id": "route", "label": "manual", "priority": 0, "source": f"manual:{credential}",
+             "auth_type": "api_key" if credential == "api_key" else "oauth", "access_token": primary,
+             "last_status": "exhausted" if status == "reopened" else status, "last_error_code": 429,
+             "last_error_reset_at": datetime.now(UTC).timestamp() + (-60 if status == "reopened" else 600)}
+    store = (root if borrowed else profile) / "auth.json"
+    store.write_text(json.dumps({"version": 1, "credential_pool": {"anthropic": [entry]}}))
+    before = store.read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(credential_pool, "load_pool", lambda *_: pytest.fail("identity loaded a pool"))
+        identity = cache._login_id("anthropic")
+    assert store.read_bytes() == before
+    active = resolve_runtime_provider(requested="anthropic", target_model="claude-sonnet-4-5")["api_key"]
+    assert active == (other if status in {"dead", "exhausted"} else primary)
+    calls = []
+
+    def usage(token):
+        calls.append(token[-1])
+        return {"five_hour": {"utilization": 0.23 if token == other else 0.92}}
+
+    monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload", usage)
+    for _ in range(2):
+        row: dict = {"slug": "anthropic", "name": "Anthropic", "authenticated": True, "models": ["claude-sonnet-4-5"]}
+        _apply_usage([row])
+        _join_workers()
+    expected = [] if active.startswith("sk-ant-api") else [active[-1]]
+    assert calls == expected
+    assert identity == cache._token_identity("anthropic", active)
+    if not expected:
+        assert not row.get("usage", {}).get("windows")
+    elif borrowed:
+        assert row["usage"]["windows"][0]["used_percent"] == (23 if active == other else 92)
+    assert "sk-ant-" not in repr(row) + repr(cache._snapshots)
+
+
+@pytest.mark.parametrize("kind", ["setup", "api", "file", "random", "round_robin", "least_used", "model_cooldown"])
+def test_anthropic_mixed_sources_do_not_guess_a_rotating_or_model_specific_login(monkeypatch, tmp_path, kind):
+    from agent import anthropic_credentials
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    home = tmp_path / "profile"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for key in ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    code = {"accessToken": "sk-ant-oat01-code", "refreshToken": "dummy"}
+    monkeypatch.setattr(anthropic_credentials, "read_claude_code_credentials", lambda: code)
+    monkeypatch.setattr(anthropic_credentials, "_post_oauth_token", lambda *a, **kw: pytest.fail("unexpected refresh"))
+    model = "claude-sonnet-4-5"
+    config = {"model": {"provider": "anthropic"}}
+    if kind == "setup":
+        monkeypatch.setenv("ANTHROPIC_TOKEN", "sk-ant-oat01-setup")
+    elif kind == "api":
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-test")
+    elif kind == "model_cooldown":
+        entry = {"source": "manual:hermes_pkce", "id": "manual", "priority": 0, "auth_type": "oauth",
+                 "access_token": "sk-ant-oat01-other", "model_cooldowns": {model: datetime.now(UTC).timestamp() + 600}}
+        (home / "auth.json").write_text(json.dumps({"credential_pool": {"anthropic": [entry]}}))
+    else:
+        (home / ".anthropic_oauth.json").write_text(json.dumps({"accessToken": "sk-ant-oat01-file"}))
+        if kind != "file":
+            config["credential_pool_strategies"] = {"anthropic": kind}
+    (home / "config.yaml").write_text(json.dumps(config))
+
+    def auth_files():
+        return {p: p.read_bytes() for p in home.glob("*.json*") if p.is_file()}
+
+    before = auth_files()
+    login = cache._login_id("anthropic")
+    assert before == auth_files()
+    runtime = resolve_runtime_provider(requested="anthropic", target_model=model)
+    if kind in {"setup", "api", "file"}:
+        assert login == cache._token_identity("anthropic", runtime["api_key"])
+        return
+    assert login == cache._AMBIGUOUS
+    monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload", lambda *_: pytest.fail("unproven login"))
+    assert account_usage.fetch_account_usage("anthropic") is None
+    assert cache.cached_account_usage("anthropic") is None
+
+
+def test_unreadable_auth_never_triggers_store_recovery_from_login_lookup(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "auth.json").write_text("{")
+    assert cache._login_id("anthropic") == cache._AMBIGUOUS
+    assert list(tmp_path.glob("auth.json*")) == [tmp_path / "auth.json"]
+
+
+def test_anthropic_live_endpoint_override_never_reads_native_usage(monkeypatch):
+    from hermes_cli.inventory import ConfigContext
+
+    monkeypatch.setenv("ANTHROPIC_TOKEN", "sk-ant-oat01-test-native")
+    monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload", lambda *_: pytest.fail("wrong host"))
+    cache.remember_account_usage("anthropic", dataclasses.replace(_good(92), provider="anthropic"))
+    context = ConfigContext("anthropic", "claude", "https://other.invalid", {}, [])
+    row = {"slug": "anthropic", "authenticated": True}
+    _apply_usage([row], context=context)
+    _join_workers()
+    assert "usage" not in row

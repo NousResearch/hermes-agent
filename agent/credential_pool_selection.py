@@ -93,6 +93,15 @@ def eligible_pool_entries(entries: list[PooledCredential], *, model: Optional[st
     return [e for e in entries if (ids is None or e.id in ids) and fit(e)]
 
 
+def pick_pool_entry(available: list[PooledCredential], strategy: str) -> PooledCredential:
+    from agent.credential_pool import STRATEGY_LEAST_USED, STRATEGY_RANDOM
+    if strategy == STRATEGY_RANDOM:
+        return random.choice(available)
+    if strategy == STRATEGY_LEAST_USED and len(available) > 1:
+        return min(available, key=lambda e: e.request_count)
+    return available[0]
+
+
 def borrowed_pool_root(provider: str) -> Optional[Path]:
     """Root auth.json that owns *provider*'s rows when this profile borrows a single-use pool, else None (active store)."""
     from agent.credential_pool import _borrowed_single_use_pool_root, _profile_owns_pool_provider
@@ -518,12 +527,7 @@ class CredentialPoolSelectionMixin:
         return frozenset(), None
 
     def _strategy_pick(self, available: list[PooledCredential]) -> PooledCredential:
-        from agent.credential_pool import STRATEGY_LEAST_USED, STRATEGY_RANDOM
-        if self._strategy == STRATEGY_RANDOM:
-            return random.choice(available)
-        if self._strategy == STRATEGY_LEAST_USED and len(available) > 1:
-            return min(available, key=lambda e: e.request_count)
-        return available[0]
+        return pick_pool_entry(available, self._strategy)
 
     def _record_pick(self, entry: PooledCredential, available: list[PooledCredential], *, count: bool = True) -> PooledCredential:
         from agent.credential_pool import STRATEGY_ROUND_ROBIN

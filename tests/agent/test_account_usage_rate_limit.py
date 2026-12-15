@@ -68,6 +68,7 @@ def test_anthropic_429_reports_rate_limit_and_holds_refresh_until_retry_after(
 ):
     """The 429 becomes an honest unavailable snapshot; the picker does not re-poll
     inside the retry-after window, and the last good snapshot stays cached."""
+    monkeypatch.setenv("ANTHROPIC_TOKEN", _FAKE_OAUTH)
     good = AccountUsageSnapshot(
         provider="anthropic",
         source="oauth_usage_api",

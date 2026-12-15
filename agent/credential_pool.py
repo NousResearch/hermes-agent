@@ -2774,6 +2774,26 @@ def _seed_custom_pool(pool_key: str, entries: list[PooledCredential]) -> tuple[b
     return seed.result
 
 
+def hydrate_pool_rows(provider: str, entries: list[PooledCredential], disk_ids: set[str]) -> tuple[bool, Optional[bool]]:
+    """Prepare runtime rows in memory. Only load_pool heals grants or persists the changes."""
+    if provider.startswith(CUSTOM_POOL_PREFIX):
+        changed, sources = _seed_custom_pool(provider, entries)
+        return changed | _prune_stale_seeded_entries(entries, sources), None
+
+    changed, sources = _seed_from_singletons(provider, entries)
+    env_changed, env_sources = _seed_from_env(provider, entries)
+    changed |= env_changed
+    owns_provider = _profile_owns_pool_provider(provider) if uses_single_use_refresh_grants(provider) and disk_ids else None
+    # Root rows belong to the root's singleton files, invisible here. Only the
+    # owner may prune those rows. Env references survive missing env vars (#9331).
+    candidates = entries if owns_provider is not False else [e for e in entries if e.id not in disk_ids]
+    changed |= _prune_stale_seeded_entries(candidates, sources | env_sources, prune_env_sources=False)
+    if owns_provider is False:
+        entries[:] = [e for e in entries if e.id in disk_ids] + candidates
+    changed |= _normalize_pool_priorities(provider, entries)
+    return changed, owns_provider
+
+
 def load_pool(provider: str) -> CredentialPool:
     provider = (provider or "").strip().lower()
     if uses_single_use_refresh_grants(provider):
@@ -2782,8 +2802,6 @@ def load_pool(provider: str) -> CredentialPool:
         auth_mod.heal_forked_single_use_oauth_grants(provider)
     raw_entries = read_credential_pool(provider)
     disk_ids = {e.get("id") for e in raw_entries if isinstance(e, dict) and e.get("id")}
-    # Ownership (auth.json read) after the heal above; re-read at the tail only if _persist() ran.
-    owns_provider: Optional[bool] = None
     changed = any(
         isinstance(payload, dict) and sanitize_borrowed_credential_payload(payload, provider) != payload
         for payload in raw_entries
@@ -2805,34 +2823,8 @@ def load_pool(provider: str) -> CredentialPool:
         active_entries = active_pool.get(provider) if isinstance(active_pool, dict) else None
         changed |= bool(active_entries)
 
-    if provider.startswith(CUSTOM_POOL_PREFIX):
-        custom_changed, custom_sources = _seed_custom_pool(provider, entries)
-        changed |= custom_changed
-        changed |= _prune_stale_seeded_entries(entries, custom_sources)
-    else:
-        singleton_changed, singleton_sources = _seed_from_singletons(provider, entries)
-        env_changed, env_sources = _seed_from_env(provider, entries)
-        changed |= singleton_changed or env_changed
-        # ``load_pool()`` is a non-destructive read for env-seeded entries
-        # (#9331); file-backed singletons still prune when their file is gone.
-        if uses_single_use_refresh_grants(provider) and disk_ids:
-            owns_provider = _profile_owns_pool_provider(provider)
-        if owns_provider is False:
-            # Rows read through the global-root fallback are seeded from the
-            # ROOT's singleton files, which this profile cannot see; pruning
-            # them would hide (and, via write-through, delete) the shared
-            # grant. The root's own load_pool() prunes.
-            borrowed = [e for e in entries if e.id in disk_ids]
-            others = [e for e in entries if e.id not in disk_ids]
-            changed |= _prune_stale_seeded_entries(
-                others, singleton_sources | env_sources, prune_env_sources=False,
-            )
-            entries[:] = borrowed + others
-        else:
-            changed |= _prune_stale_seeded_entries(
-                entries, singleton_sources | env_sources, prune_env_sources=False,
-            )
-    changed |= _normalize_pool_priorities(provider, entries)
+    seeded, owns_provider = hydrate_pool_rows(provider, entries, disk_ids)
+    changed |= seeded
 
     pool = CredentialPool(provider, entries)
     pool._persisted_token_pairs = auth_mod._token_pairs_by_id(raw_entries)

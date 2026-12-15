@@ -239,7 +239,7 @@ def build_model_options_payload(
         non_blocking_catalogs=not refresh,
     )
     _apply_limits(payload["providers"])
-    _apply_usage(payload["providers"])
+    _apply_usage(payload["providers"], context=ctx)
     if not refresh:
         _prewarm_pricing_async(payload["providers"], current_provider=ctx.current_provider,
                                current_base_url=ctx.current_base_url)
@@ -279,7 +279,7 @@ def _apply_limits(rows: list[dict]) -> None:
             row["limit"] = {"scope": "models", "models": {m: iso(at) for m, at in state["models"].items()}}
 
 
-def _apply_usage(rows: list[dict]) -> None:
+def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -> None:
     """Attach ``usage`` (subscription windows: % spent + reset) to signed-in rows that can report it,
     from the cache only, and ask for a background refresh, so the picker never waits on a usage API
     and a chip can warn before the wall instead of at it.
@@ -327,6 +327,10 @@ def _apply_usage(rows: list[dict]) -> None:
         slug = str(row.get("slug") or "")
         if not slug or row.get("is_user_defined") or row.get("authenticated") is False:
             continue
+        if slug == "anthropic" and context and context.current_provider == slug:
+            from agent.anthropic_credentials import is_native_anthropic_host
+            if not is_native_anthropic_host(context.current_base_url):
+                continue
         supports_usage = has_account_usage(slug)
         policy = declared_account_usage_policy(slug) if supports_usage else None
         if policy and policy["fetch_mode"] == "on_demand":
@@ -389,7 +393,7 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
                          entry_requests: list[dict]) -> Optional[list[dict]]:
     """Per-account usage rows for one pooled provider, or None when the pool cannot be read.
 
-    Read-only: entries are inspected via ``load_pool(slug)`` properties (no select/rotate/refresh).
+    Anthropic previews detached runtime rows. Other pools expose load_pool properties (no select/rotate/refresh).
     Dedupe is scoped to provider+host+trusted decoded account id where supported (several
     credentials of one Codex account are ONE account), else per-credential token identity — never
     a provider-wide singleton. Providers without a usage fetcher still get one metadata row per
@@ -403,8 +407,13 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
     from agent.credential_pool import STATUS_DEAD, _exhausted_until, load_pool
 
     try:
-        pool = load_pool(slug)
-        entries = list(pool.entries())
+        if slug == "anthropic":
+            from agent.anthropic_selection import anthropic_usage_rows, anthropic_usage_token
+            entries = anthropic_usage_rows()
+            active_token = anthropic_usage_token(entries)
+        else:
+            entries = list(load_pool(slug).entries())
+            active_token = None
     except Exception:  # an unreadable pool must not fail the whole catalog
         logging.getLogger(__name__).debug("Pool usage read failed for %s", slug, exc_info=True)
         return None
@@ -421,8 +430,10 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
         host = _pool_entry_host(slug, entry)
         dedupe_key = (slug, host, identity_id)
         is_dead = entry.last_status == STATUS_DEAD
-        snapshot = (cached_account_usage(slug, identity_id=identity_id)
-                    if supports_usage and not is_dead else None)
+        # Never turn a metadata-only sibling into an unrelated OAuth poll or a live reading.
+        can_poll = supports_usage and not is_dead and (
+            slug != "anthropic" or (bool(active_token) and entry.runtime_api_key == active_token))
+        snapshot = cached_account_usage(slug, identity_id=identity_id) if can_poll else None
         stale = snapshot_is_stale(snapshot)
         windows = wire_windows(snapshot) if not stale else []
         # 'limited' only when a live credential-wide cooldown benches this account or its
@@ -457,7 +468,7 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
             continue
         seen[dedupe_key] = account_row
         accounts.append(account_row)
-        if supports_usage and not is_dead:
+        if can_poll:
             entry_requests.append({
                 "provider": slug, "identity_id": identity_id,
                 "base_url": _pool_entry_route_base_url(slug, entry), "api_key": entry.runtime_api_key,

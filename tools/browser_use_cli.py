@@ -928,7 +928,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         try:
             if sensitive_pages.shield_enabled():
                 return sensitive_pages.guard_exec(
-                    env, route_key, started, lambda: {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)},
+                    env, task_id or "default", started, lambda: {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)},
                     discard_roots=[workspace or ""], image_roots=[env.get("BH_TMP_DIR", "")])
             return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
         except subprocess.TimeoutExpired:

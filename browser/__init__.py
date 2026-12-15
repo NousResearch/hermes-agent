@@ -12,6 +12,8 @@
 - ``supervisor``: the persistent CDP supervisor (dialogs and frames); ``supervisor_dialogs`` and
   ``supervisor_frames`` are its two halves.
 - ``supervisor_capture``: the captured CDP handle for trusted in-process plugins.
+- ``sensitive_pages``: the opt-in shield that withholds sign-in, payment and one-time-code pages from the
+  browser tools until the user hands the page back.
 - ``real_profile_logins``: reads the real-profile browser's saved logins for the vault's ``browser:`` backend.
 - ``desktop_profile``: the Bot Desktop's Chromium: its executable, persistent user-data-dir and dock launch line.
 """

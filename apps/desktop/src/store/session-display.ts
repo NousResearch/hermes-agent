@@ -63,6 +63,28 @@ function holdVersionedReceipt(storedId: string): () => void {
   }
 }
 
+/** Arms the versioned receipt for a selected chat its owner knows (the Inbox, for a result it lists):
+ *  given the chat's compression aliases and whether the person deliberately opened it, returns true
+ *  when the chat is that owner's, so the sidebar's unversioned clear stands down whatever the open path
+ *  (Inbox row, sidebar, route, ⌘K). Registered by the owner at boot: importing it here would cycle. */
+export type VersionedReceiptSource = (aliases: string[], explicit: boolean) => boolean
+
+let versionedReceiptSource: null | VersionedReceiptSource = null
+
+export function registerVersionedReceiptSource(source: VersionedReceiptSource): () => void {
+  versionedReceiptSource = source
+
+  return () => {
+    if (versionedReceiptSource === source) {
+      versionedReceiptSource = null
+    }
+  }
+}
+
+function takenByVersionedSource(storedId: string, explicit: boolean): boolean {
+  return versionedReceiptSource?.(lineageAliases(storedId, $sessions.get()), explicit) ?? false
+}
+
 function hasVersionedReceipt(storedId: string): boolean {
   return lineageAliases(storedId, $sessions.get()).some(alias => versionedReceipts.has(alias))
 }
@@ -266,7 +288,8 @@ export function whenSessionDisplayed(
 
 /** Clear a selected session's persisted unread flag once it is on screen, as the connection and
  *  profile it was selected in: a switch meanwhile (whose list may hold a same-id row) drops it. A chat
- *  with a versioned receipt (an Inbox result) is left to that receipt; once that receipt has fired,
+ *  with a versioned receipt (an Inbox result, however it was opened: `registerVersionedReceiptSource`)
+ *  is left to that receipt; once that receipt has fired,
  *  only a deliberate open (`onUserSessionOpen`) asks its owner for a fresh one. A selection a
  *  reconnect or recovery announces on its own is not an open: refreshing the receipt's revision then
  *  would clear another client's newer mark-unread the first receipt was refused for. Call once at boot. */
@@ -274,6 +297,8 @@ export function watchOpenedSessionReads(): () => void {
   const stopOpens = onUserSessionOpen(id => {
     if (hasVersionedReceipt(id)) {
       reopenVersionedReceipt(id)
+    } else {
+      takenByVersionedSource(id, true)
     }
   })
 
@@ -281,7 +306,8 @@ export function watchOpenedSessionReads(): () => void {
     const profile = $activeGatewayProfile.get()
     const connectionId = $activeConnectionId.get() ?? null
 
-    if (hasVersionedReceipt(id)) {
+    // A selection with no open behind it (a route, a reconnect) arms an owner's receipt only once.
+    if (hasVersionedReceipt(id) || takenByVersionedSource(id, false)) {
       return
     }
 

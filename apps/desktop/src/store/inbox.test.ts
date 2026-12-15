@@ -19,6 +19,7 @@ vi.mock('@/store/session', () => ({ $gatewayState: atom('open') }))
 vi.mock('@/store/native-notifications', () => ({ dispatchNativeNotification }))
 vi.mock('@/store/notifications', () => ({ notify }))
 vi.mock('@/store/session-display', () => ({
+  registerVersionedReceiptSource: () => () => {},
   whenSessionDisplayed: (id: string, then: () => void, options?: { onReopen?: () => void }) => {
     displayed.set(id, then)
 

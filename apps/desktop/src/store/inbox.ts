@@ -29,10 +29,10 @@ import {
   sessionsNoticeMatchesOwner
 } from '@/store/live-sync'
 import { dispatchNativeNotification } from '@/store/native-notifications'
-import { notify } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
-import { whenSessionDisplayed } from '@/store/session-display'
+import { registerVersionedReceiptSource, whenSessionDisplayed } from '@/store/session-display'
 
 export interface InboxItem {
   session_id: string
@@ -111,6 +111,9 @@ interface ScopeState {
   pendingWrites: Map<string, { revision?: number; unread: boolean }>
   /** session_id -> the review the backend answered and no list page has shown yet. */
   pendingReviews: Map<string, Pick<InboxItem, 'needs_review' | 'review_revision' | 'reviewed'>>
+  /** session_ids whose read receipt this window armed: a later selection with no open behind it (a
+   *  reconnect re-binding the chat) never arms another at a newer revision. */
+  receiptsArmed: Set<string>
   /** Where Older continues: the `next_cursor` after the last loaded row (null = nothing older). */
   cursor: null | string
   /** Bumped by every older page appended: a refresh read with fewer loaded rows is rerun, not committed. */
@@ -122,6 +125,7 @@ const emptyState = (scope: string): ScopeState => ({
   settled: null,
   pendingWrites: new Map(),
   pendingReviews: new Map(),
+  receiptsArmed: new Set(),
   cursor: null,
   pages: 0
 })
@@ -515,6 +519,7 @@ export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (erro
   const { connectionId, profile, scope: opened } = currentScope()
   // The read state the user opened, not the one current when the transcript finally shows.
   const seen = $inboxItems.get().find(row => row.session_id === sessionId)?.read_revision
+  state.receiptsArmed.add(sessionId)
 
   whenSessionDisplayed(
     sessionId,
@@ -538,6 +543,26 @@ export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (erro
       versioned: true
     }
   )
+}
+
+/** A listed result selected by any door (sidebar, route, ⌘K, a reconnect) takes the Inbox's versioned
+ *  receipt at the revision current at selection, never the sidebar's unversioned clear. Only the first
+ *  selection, or a deliberate open, arms one: a reconnect after a refused receipt must not re-arm it at
+ *  the newer revision another client's mark-unread wrote. */
+function armReceiptOnSelection(aliases: string[], explicit: boolean): boolean {
+  const row = $inboxItems.get().find(entry => aliases.includes(entry.session_id))
+
+  if (!row) {
+    return false
+  }
+
+  const id = row.session_id
+
+  if (row.unread && !state.pendingWrites.has(id) && (explicit || !state.receiptsArmed.has(id))) {
+    markInboxItemReadOnceDisplayed(id, error => notifyError(error, translateNow('inbox.markReadFailed')))
+  }
+
+  return true
 }
 
 /** Keep the inbox live for the window's life: refetch on gateway open and on
@@ -597,7 +622,8 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     $activeGatewayProfile.listen(onScopeOrState),
     $activeConnectionId.listen(onScopeOrState),
     $changeEventsAvailable.listen(syncPoll),
-    $sessionsChangeTick.listen(onTick)
+    $sessionsChangeTick.listen(onTick),
+    registerVersionedReceiptSource(armReceiptOnSelection)
   ]
 
   onScopeOrState()

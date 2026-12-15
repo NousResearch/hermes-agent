@@ -351,6 +351,16 @@ function previewProfileForTab(sessionId: null | string | undefined, tabId?: null
   return knownSessionProfile(ownerLookupSessionRows(), currentSessionId(sessionId)) ?? previewTabOwnerProfile(tabId)
 }
 
+/** A Browser tab's jar owner, for the bar's Site data; file and HTML previews have no site jar. */
+function browserTabProfile(target: PreviewTarget, sessionId: null | string | undefined, tabId?: string): string | undefined {
+  return target.kind === 'url' ? previewProfileForTab(sessionId, tabId) : undefined
+}
+
+/** Pop out applies to a Browser tab in the main window that can open a browser window. */
+function browserTabPopOut(target: PreviewTarget, tabId?: string): (() => void) | undefined {
+  return target.kind !== 'url' || isBrowserWindow() || !tabId || !canOpenBrowserWindow() ? undefined : () => popOutBrowserTab(tabId)
+}
+
 /** Figma L4's floating comment pill: over the page (not in the bar), so the
  *  address row stays a browser row. Add sends the pins to the chat; Stop
  *  leaves comment mode without sending; the numbered pins stay put. */
@@ -1491,16 +1501,12 @@ export function PreviewPane({
             onNavigate={navigateTo}
             onOpenExternal={externalOpenerFor(currentUrl)}
             onPopIn={isBrowserWindow() ? () => window.close() : undefined}
-            onPopOut={
-              target.kind !== 'url' || isBrowserWindow() || !tabId || !canOpenBrowserWindow()
-                ? undefined
-                : () => popOutBrowserTab(tabId)
-            }
+            onPopOut={browserTabPopOut(target, tabId)}
             onReload={reloadPreview}
             onToggleAnnotate={toggleAnnotate}
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
-            profile={target.kind === 'url' ? previewProfileForTab(ownerSessionIdRef.current, tabId) : undefined}
+            profile={browserTabProfile(target, ownerSessionIdRef.current, tabId)}
             tabId={tabId}
             url={currentUrl}
           />

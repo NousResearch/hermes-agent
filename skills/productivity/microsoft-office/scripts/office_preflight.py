@@ -11,9 +11,11 @@ reads it back, deletes it, and reports separately:
               pages to images (LibreOffice + poppler)? With --probe, the
               recalculation is exercised on the fixture, not just looked up.
   * destination - is the output folder writable?
-  * model_route - is the model endpoint on this device? Only a loopback
-              base URL counts; a remote gateway is never on-device just
-              because the app showing the chat is local.
+  * model_route - a non-loopback base URL is reported as not on-device.
+              A loopback URL is flagged but left unverified (it can be a
+              tunnel or proxy); a remote gateway is never on-device just
+              because the app showing the chat is local. Credentials in
+              the URL are never echoed.
 
 It never installs anything, never downloads, never changes the model, and
 reads no user files. Always exits 0 with JSON so callers branch on fields.
@@ -37,6 +39,9 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
+from pptx_render import find_tools  # sibling helper; stdlib-only at import
+
+HERE = Path(__file__).resolve().parent
 MODULES = {"docx": "docx", "pptx": "pptx", "xlsx": "openpyxl"}
 
 
@@ -74,54 +79,64 @@ def check_create(fmt, workdir):
         return {"ok": False, "missing": [module]}
     try:
         ok = FIXTURES[fmt](workdir / f"fixture.{fmt}")
-    except (ImportError, OSError, ValueError, KeyError, AttributeError) as exc:
+    except ImportError:
+        return {"ok": False, "missing": [module]}
+    except (OSError, ValueError, KeyError, AttributeError) as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     return {"ok": bool(ok)}
 
 
-def probe_recalc(soffice, workdir, timeout):
-    """Recalculate the xlsx fixture; True when A2 gets its cached value 2."""
-    import openpyxl
-    src, out = workdir / "fixture.xlsx", workdir / "recalc"
-    if not src.exists():
-        return False
+def probe_recalc(workdir, timeout):
+    """Run the shipped xlsx_recalc.py on the fixture, exactly as a job would."""
+    src, out = workdir / "fixture.xlsx", workdir / "recalc.xlsx"
     try:
-        subprocess.run(
-            [soffice, "--headless", "--norestore",
-             f"-env:UserInstallation=file://{workdir / 'lo-profile'}",
-             "--convert-to", "xlsx", "--outdir", str(out), str(src)],
-            capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout, check=False)
-        result = out / "fixture.xlsx"
-        return result.exists() and openpyxl.load_workbook(
-            result, data_only=True).active["A2"].value == 2
-    except (OSError, subprocess.TimeoutExpired):
+        proc = subprocess.run(
+            [sys.executable, str(HERE / "xlsx_recalc.py"), str(src),
+             "--out", str(out), "--timeout", str(timeout)],
+            capture_output=True, text=True, encoding="utf-8",
+            stdin=subprocess.DEVNULL, timeout=timeout + 30, check=False)
+        result = json.loads(proc.stdout or proc.stderr or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
+    return bool(result.get("recalculated")) and result.get("with_cached_values", 0) > 0
 
 
-def check_verify(workdir, probe, timeout):
-    soffice = shutil.which("soffice") or shutil.which("libreoffice")
-    splitter = shutil.which("pdftoppm") or shutil.which("pdftocairo")
-    recalc = {"available": bool(soffice), "missing": [] if soffice else ["soffice"]}
-    if soffice and probe:
-        recalc["probed"] = probe_recalc(soffice, workdir, timeout)
+def check_verify(workdir, probe, timeout, create):
+    # Same discovery as the helpers that do the work (pptx_render.py and
+    # xlsx_recalc.py look up `soffice` only), so a step reported available
+    # here is one those helpers will actually run.
+    soffice, _splitter, render_missing = find_tools()
+    office = [] if soffice else ["soffice"]
+    recalc_missing = office + list(create["xlsx"].get("missing", []))
+    recalc = {"available": not recalc_missing, "missing": recalc_missing}
+    if probe and not recalc_missing:
+        if create["xlsx"]["ok"]:
+            recalc["probed"] = probe_recalc(workdir, timeout)
+        else:
+            recalc.update(probed=False, error="xlsx fixture could not be created")
         recalc["available"] = recalc["probed"]
-    missing = ([] if soffice else ["soffice"]) + ([] if splitter else ["pdftoppm"])
     return {"xlsx_recalc": recalc,
-            "render": {"available": not missing, "missing": missing},
-            "pdf_export": {"available": bool(soffice),
-                           "missing": [] if soffice else ["soffice"]}}
+            "render": {"available": not render_missing, "missing": render_missing},
+            "pdf_export": {"available": not office, "missing": office}}
 
 
 def classify_route(base_url):
     if not base_url:
         return {"base_url": None, "on_device": None,
                 "note": "model endpoint not given; do not call the job on-device"}
-    host = (urlparse(base_url).hostname or "").lower()
+    parsed = urlparse(base_url)
+    host = (parsed.hostname or "").lower()
+    # Never echo credentials: drop user:password, query and fragment.
+    shown = f"{parsed.scheme}://{host}" + (f":{parsed.port}" if parsed.port else "") + parsed.path
     try:
         loopback = ipaddress.ip_address(host).is_loopback
     except ValueError:
         loopback = host == "localhost"
-    return {"base_url": base_url, "host": host, "on_device": loopback}
+    if not loopback:
+        return {"base_url": shown, "host": host, "loopback": False, "on_device": False}
+    return {"base_url": shown, "host": host, "loopback": True, "on_device": None,
+            "note": "loopback endpoint, but it may be a tunnel or proxy to a "
+                    "remote service; local inference is not verified"}
 
 
 def summarize(report):
@@ -137,7 +152,7 @@ def summarize(report):
     route = report["model_route"]["on_device"]
     lines.append({True: "model endpoint is on this device",
                   False: "model endpoint is remote, not on-device",
-                  None: "model endpoint unknown"}[route])
+                  None: "model endpoint not verified as on-device"}[route])
     return lines
 
 
@@ -164,7 +179,8 @@ def main(argv=None):
     try:
         for fmt in FIXTURES:
             report["create"][fmt] = check_create(fmt, workdir)
-        report["verify"] = check_verify(workdir, args.probe, args.timeout)
+        report["verify"] = check_verify(workdir, args.probe, args.timeout,
+                                        report["create"])
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     report["model_route"] = classify_route(args.model_base_url)

@@ -1190,7 +1190,10 @@ def create_task(
         ).fetchone()
         if row:
             return row["id"]
-
+    # Board create policy: decided before any write, so a veto leaves no row or event.
+    policy_rev = check_create_policy(board if board else get_current_board(), {
+        "title": title, "assignee": assignee, "body": (body or "").strip(), "skills": skills_list,
+        "tenant": tenant, "max_runtime_seconds": max_runtime_seconds})
     now = int(time.time())
 
     # Only persistent kinds inherit the board ``default_workdir``: a scratch
@@ -1258,7 +1261,7 @@ def create_task(
                         "goal_mode": bool(goal_mode) or None,
                         "model_override": model_override,
                         "provider_override": provider_override,
-                    },
+                    } | ({"create_policy": policy_rev} if policy_rev else {}),
                 )
                 if task_status == "blocked":
                     _append_event(
@@ -4116,13 +4119,17 @@ def current_run_started_ats(conn: sqlite3.Connection, task_ids: Iterable[str]) -
 
 # --- Split modules (imported at the tail: they import this module as ``_kb``) ---
 from hermes_cli.kanban_db_boards import (
+    CreationRefusedError,
     _default_board_display_name,
     _dir_holds_board,
     board_metadata_path,
+    check_create_policy,
     create_board,
+    create_policy_revision,
     list_boards,
     read_board_metadata,
     remove_board,
+    set_create_policy,
     write_board_metadata,
 )
 from hermes_cli.kanban_db_connect import (

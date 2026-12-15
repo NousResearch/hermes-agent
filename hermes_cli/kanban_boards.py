@@ -160,6 +160,32 @@ def _cmd_boards_set_default_workdir(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_boards_policy(args: argparse.Namespace) -> int:
+    normed = kb.get_current_board()
+    if args.slug:
+        normed, rc = _board_slug_arg(args, "policy", must_exist=True)
+        if rc:
+            return rc
+    if args.clear or args.require or args.assignee:
+        try:
+            kb.set_create_policy(normed, require=args.require, assignees=args.assignee, clear=args.clear)
+        except ValueError as exc:
+            return _err(f"kanban boards policy: {exc}", 2)
+    policy = kb.read_board_metadata(normed).get("create_policy")
+    revision = kb.create_policy_revision(policy) if policy is not None else None
+    if _json_out(args, {"board": normed, "create_policy": policy, "revision": revision}):
+        return 0
+    if policy is None:
+        print(f"Board {normed!r} has no create policy: any card may be created.")
+        return 0
+    print(f"Board {normed!r} create policy ({revision}):")
+    if policy.get("require"):
+        print("  Every new card needs: " + ", ".join(policy["require"]))
+    if policy.get("assignees") is not None:
+        print("  Allowed assignees:    " + (", ".join(policy["assignees"]) or "(none)"))
+    return 0
+
+
 def _cmd_boards_export(args: argparse.Namespace) -> int:
     from hermes_cli import kanban_transfer
     from hermes_cli.sizefmt import format_bytes
@@ -216,4 +242,5 @@ _BOARD_HANDLERS = {
     "set-default-workdir": _cmd_boards_set_default_workdir,
     "export": _cmd_boards_export,
     "import": _cmd_boards_import,
+    "policy": _cmd_boards_policy,
 }

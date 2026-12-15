@@ -9,6 +9,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from typing import Any
@@ -73,11 +74,12 @@ def write_board_metadata(
     board: Optional[str], *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, archived: Optional[bool] = None,
     default_workdir: Optional[str] = None, project_id: Optional[str] = None,
-    project_profile: Optional[str] = None,
+    project_profile: Optional[str] = None, create_policy: Optional[dict] = None,
 ) -> dict:
     """Create/update ``board.json``; unmentioned fields are preserved, ``created_at``
     set on first write. ``project_id``/``project_profile``/``default_workdir``: ``None`` =
-    unchanged, "" = clear (not validated here). Setting ``project_id`` without an owner drops it."""
+    unchanged, "" = clear (not validated here). Setting ``project_id`` without an owner drops it.
+    ``create_policy``: ``None`` = unchanged, ``{}`` = remove."""
     _kb._assert_not_delegated_child_mutation()
     slug = _kb._slug_or_default(board)
     meta = read_board_metadata(slug)
@@ -96,6 +98,10 @@ def write_board_metadata(
                        ("project_profile", project_profile)):
         if value is not None:
             meta[key] = str(value) if value else None
+    if create_policy is not None:
+        meta["create_policy"] = dict(create_policy) or None
+        if meta["create_policy"] is None:
+            meta.pop("create_policy")
     if not meta.get("created_at"):
         meta["created_at"] = int(time.time())
     path = board_metadata_path(slug)
@@ -105,6 +111,91 @@ def write_board_metadata(
     )
     meta["db_path"] = str(_kb.kanban_db_path(slug))
     return meta
+
+
+# Card fields a create policy may require: plain values the caller supplied,
+# never derived state (status, workspace paths) or free-form callbacks.
+CREATE_POLICY_FIELDS = ("assignee", "body", "skills", "tenant", "max_runtime_seconds")
+
+
+class CreationRefusedError(ValueError):
+    """A board's ``create_policy`` vetoed a card before anything was written."""
+
+    def __init__(self, board: str, revision: str, title: str, reasons: list[str]):
+        self.board, self.revision, self.reasons = board, revision, reasons
+        super().__init__(
+            f"board {board!r} refused card {title!r}: {'; '.join(reasons)} "
+            f"(create policy {revision}; see `hermes kanban boards policy {board}`)"
+        )
+
+
+def create_policy_revision(policy: Any) -> str:
+    """Content digest of a policy, so a veto and an admitted card name the exact rules."""
+    canon = json.dumps(policy, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return "rev-" + hashlib.sha256(canon.encode("utf-8")).hexdigest()[:10]
+
+
+def _create_policy_shape_error(policy: Any) -> Optional[str]:
+    """A malformed policy refuses every card (fail closed) instead of silently allowing all."""
+    if not isinstance(policy, dict):
+        return "the board's create_policy is not an object (fix board.json)"
+    required, allowed = policy.get("require") or [], policy.get("assignees")
+    if not isinstance(required, list) or any(f not in CREATE_POLICY_FIELDS for f in required):
+        return (f"the board's create_policy require={required!r} names a field outside "
+                f"{', '.join(CREATE_POLICY_FIELDS)}")
+    if allowed is not None and not isinstance(allowed, list):
+        return "the board's create_policy assignees must be a list of profile names"
+    return None
+
+
+def _create_policy_violations(policy: Any, card: dict) -> list[str]:
+    shape_error = _create_policy_shape_error(policy)
+    if shape_error:
+        return [shape_error]
+    reasons = [f"it needs {f}" for f in policy.get("require") or [] if not card.get(f)]
+    allowed, assignee = policy.get("assignees"), card.get("assignee")
+    # An allowlist implies an assignee: an unassigned card would later pick up
+    # kanban.default_assignee at dispatch, outside the class this board admits.
+    if allowed is not None and assignee not in allowed:
+        who = f"assignee {assignee!r}" if assignee else "an unassigned card"
+        reasons.append(f"{who} is not one of {', '.join(map(str, allowed)) or '(nobody)'}")
+    return reasons
+
+
+def check_create_policy(board: Optional[str], card: dict) -> Optional[str]:
+    """Raise :class:`CreationRefusedError` when ``board``'s policy rejects ``card``.
+
+    Pure: reads ``board.json`` and compares fields, so it is safe inside a caller's
+    write transaction (a swarm builds every node under one) and a refusal there
+    rolls the whole graph back. Returns the admitting policy revision, or None
+    when the board has no policy."""
+    meta = read_board_metadata(board)
+    policy = meta.get("create_policy")
+    if policy is None:
+        return None
+    revision = create_policy_revision(policy)
+    reasons = _create_policy_violations(policy, card)
+    if reasons:
+        raise CreationRefusedError(meta["slug"], revision, str(card.get("title") or ""), reasons)
+    return revision
+
+
+def set_create_policy(
+    board: Optional[str], *, require: Optional[list[str]] = None,
+    assignees: Optional[list[str]] = None, clear: bool = False,
+) -> Optional[dict]:
+    """Merge ``require``/``assignees`` into the board's policy (or drop it with ``clear``)."""
+    policy = None if clear else dict(read_board_metadata(board).get("create_policy") or {})
+    if policy is not None:
+        if require:
+            policy["require"] = sorted(set(policy.get("require") or []) | set(require))
+        if assignees:
+            policy["assignees"] = sorted(set(policy.get("assignees") or []) | set(assignees))
+        shape_error = _create_policy_shape_error(policy)
+        if shape_error:
+            raise ValueError(shape_error)
+    write_board_metadata(board, create_policy=policy or {})
+    return policy or None
 
 
 def retarget_project_owner(old: str, new: str) -> list[str]:

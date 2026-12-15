@@ -511,13 +511,18 @@ function firstTitlePreview(attachments: ComposerAttachment[]): string | undefine
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
 
-function routeNeedsResume(
-  route: null | string,
-  selected: null | string,
+function captureForegroundRoute(
   active: null | string,
-  getRuntimeIdForStoredSession: SubmitPromptDeps['getRuntimeIdForStoredSession']
-): boolean {
-  return Boolean(route && (route !== selected || !active || active !== getRuntimeIdForStoredSession(route)))
+  selected: null | string,
+  route: null | string,
+  resolveRuntime: SubmitPromptDeps['getRuntimeIdForStoredSession']
+) {
+  return {
+    startingActiveSessionId: active,
+    selectedStoredSessionId: selected,
+    routedStoredSessionId: route,
+    routedSessionNeedsResume: Boolean(route && (route !== selected || !active || active !== resolveRuntime(route)))
+  }
 }
 
 function pinnedTargetChanged(options: SubmitTextOptions | undefined, target: null | string): boolean {
@@ -764,16 +769,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // can redirect the user's text into a different chat (#54527). Mutable —
       // not const — because a new-chat submit legitimately re-homes to the
       // session it creates (see the re-pin after createBackendSessionForSend).
-      const startingActiveSessionId = activeSessionIdRef.current
-      const selectedStoredSessionId = selectedStoredSessionIdRef.current
-      const routedStoredSessionId = getRoutedStoredSessionId()
-
-      const routedSessionNeedsResume = routeNeedsResume(
-        routedStoredSessionId,
-        selectedStoredSessionId,
-        startingActiveSessionId,
-        getRuntimeIdForStoredSession
-      )
+      const { startingActiveSessionId, selectedStoredSessionId, routedStoredSessionId, routedSessionNeedsResume } =
+        captureForegroundRoute(
+          activeSessionIdRef.current, selectedStoredSessionIdRef.current, getRoutedStoredSessionId(), getRuntimeIdForStoredSession
+        )
 
       // For an ordinary foreground submit, the durable route is the authority
       // when renderer selection publication is stale after reconnect. Pin the

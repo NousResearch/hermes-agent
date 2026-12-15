@@ -42,16 +42,15 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import sys
 import threading
 import urllib.error
 import urllib.request
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
-from urllib.parse import quote
-
-import httpx
 from typing import Any, Optional
+from urllib.parse import quote
 
 from agent.codex_headers import codex_cloudflare_headers
 from agent.voice_turn_route import voice_instructions
@@ -129,11 +128,21 @@ _opened: OrderedDict[str, tuple[str, LiveCredential]] = OrderedDict()
 _opened_lock = threading.Lock()
 
 
+def _chatgpt_sign_in_errors() -> tuple[type[BaseException], ...]:
+    # ``httpx`` is only loaded if ``auth_codex`` performs a token refresh; avoid importing it at
+    # module load time solely to name ``httpx.HTTPError`` in the except clause.
+    httpx_mod = sys.modules.get("httpx")
+    httpx_error = getattr(httpx_mod, "HTTPError", None)
+    if isinstance(httpx_error, type) and issubclass(httpx_error, BaseException):
+        return (AuthError, OSError, httpx_error)
+    return (AuthError, OSError)
+
+
 def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
     """The profile's ``openai-codex`` sign-in (bearer + Codex base URL), or None."""
     try:
         creds = auth_codex.resolve_codex_runtime_credentials(read_only=read_only)
-    except (AuthError, httpx.HTTPError, OSError) as exc:
+    except _chatgpt_sign_in_errors() as exc:
         # A refresh the login server cannot answer must not block a working API key (auto).
         # The Desktop polls the live-status endpoint every few seconds and a profile with no
         # ChatGPT sign-in is an expected state there — the status payload already reports it —

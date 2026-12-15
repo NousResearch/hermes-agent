@@ -75,7 +75,9 @@ function announce(
   const summary = summarizeReportExport(requested, result, offered)
   const written = [...summary.written, ...summary.unverified]
   const files = written.map(format => basename(result.outputs?.[format]?.path || '')).join(', ')
-  const lines = [copy.doneMessage(files, basename(result.out_dir))]
+  // Word has no built-in preview; give its exact location even on a remote gateway.
+  const opened = result.outputs?.pdf?.path || result.outputs?.md?.path
+  const lines = [copy.doneMessage(files, opened ? basename(result.out_dir) : result.out_dir)]
 
   if (summary.skipped.length) {
     lines.push(copy.skipped(summary.skipped.map(s => `${copy.formats[s.format]} (${reasonText(copy, s.reason)})`).join('; ')))
@@ -84,8 +86,6 @@ function announce(
   if (summary.unverified.length) {
     lines.push(copy.unverified(summary.unverified.map(format => copy.formats[format]).join(', ')))
   }
-
-  const opened = result.outputs?.pdf?.path || result.outputs?.md?.path
 
   notify({
     kind: summary.skipped.length || summary.unverified.length ? 'warning' : 'success',
@@ -110,15 +110,15 @@ export function ReportExportMenu({ filePath, sessionId, text }: { filePath: stri
   const [chosen, setChosen] = useState<ReportFormat[]>([])
   const [busy, setBusy] = useState(false)
   // The approved snapshot is what the user was looking at when they opened the menu.
-  const snapshot = useRef(text)
+  const snapshot = useRef<{ owner: ExportOwner; path: string; text: string } | null>(null)
   const generation = useRef(0)
-  const scope = sessionId ? { sessionId } : undefined
 
   const load = () => {
     const request = ++generation.current
-    snapshot.current = text
+    const owner = captureExportOwner(sessionId)
+    snapshot.current = { owner, path: filePath, text }
     setPreflight({ kind: 'loading' })
-    preflightReportExport(filePath, scope).then(
+    preflightReportExport(filePath, owner.scope).then(
       formats => {
         if (request === generation.current) {
           setPreflight({ kind: 'ready', formats })
@@ -137,14 +137,18 @@ export function ReportExportMenu({ filePath, sessionId, text }: { filePath: stri
 
   const run = async () => {
     const formats = [...chosen]
-    // Bind the export, and every later action on its notification, to this session's host now.
-    const owner = captureExportOwner(sessionId)
+    const approved = snapshot.current
+    if (!approved) {
+      return
+    }
+
+    const { owner } = approved
     setBusy(true)
 
     try {
       const offered = preflight.kind === 'ready' ? preflight.formats : undefined
 
-      announce(copy, formats, await exportReport(filePath, snapshot.current, formats, owner.scope), owner, offered)
+      announce(copy, formats, await exportReport(approved.path, approved.text, formats, owner.scope), owner, offered)
     } catch (error) {
       notifyError(error, copy.failedTitle)
     } finally {

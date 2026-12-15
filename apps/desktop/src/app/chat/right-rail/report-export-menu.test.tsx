@@ -62,7 +62,7 @@ describe('ReportExportMenu', () => {
     expect(await screen.findByText('LibreOffice is not installed')).toBeTruthy()
     expect(screen.getByText('PDF (.pdf)').closest('[role="menuitemcheckbox"]')?.getAttribute('aria-disabled')).toBe('true')
 
-    view.rerender(<ReportExportMenu filePath="/r/report.md" text="edited after opening" />)
+    view.rerender(<ReportExportMenu filePath="/other/file.md" text="edited after opening" />)
     await act(async () => {
       fireEvent.click(screen.getByText('Export 2 formats'))
     })
@@ -120,14 +120,15 @@ describe('ReportExportMenu', () => {
 
     open()
     await screen.findByText('Export 1 format')
+    api.owner = { connectionId: 'gateway-b', profile: 'default' }
     await act(async () => {
       fireEvent.click(screen.getByText('Export 1 format'))
     })
     await waitFor(() => expect(api.notify).toHaveBeenCalled())
     const bound = { owner: { connectionId: 'gateway-a', profile: 'work' }, sessionId: 'session-1' }
+    expect(api.preflightReportExport).toHaveBeenCalledWith('/r/report.md', bound)
     expect(api.exportReport).toHaveBeenCalledWith('/r/report.md', 'approved text', ['md'], bound)
 
-    api.owner = { connectionId: 'gateway-b', profile: 'default' } // the user moved to another gateway
     const toast = api.notify.mock.calls[0][0]
     expect(toast.secondaryAction).toBeUndefined() // gateway-a's folder is not on this machine
     await act(async () => {
@@ -136,6 +137,24 @@ describe('ReportExportMenu', () => {
     expect(api.normalize).toHaveBeenCalledWith('/r/report-export/report.md', null, bound)
     expect(api.openPreview).toHaveBeenCalledWith(target, 'session-1', undefined, 'work', 'gateway-a')
     api.owner = { connectionId: undefined, profile: 'default' }
+  })
+
+  it('reports the full location of a Word-only result without offering a text preview', async () => {
+    api.preflightReportExport.mockResolvedValue({ docx: { available: true }, md: { available: true }, pdf: { available: false } })
+    api.exportReport.mockResolvedValue({
+      formats: { docx: { available: true } },
+      out_dir: '/work/report-export',
+      outputs: { docx: { path: '/work/report-export/report.docx', verified: true } }
+    })
+    render(<ReportExportMenu filePath="/work/report.md" text="approved" />)
+
+    open()
+    fireEvent.click(await screen.findByText('Markdown (.md)'))
+    fireEvent.click(await screen.findByText('Export 1 format'))
+    await waitFor(() => expect(api.notify).toHaveBeenCalled())
+    const toast = api.notify.mock.calls[0][0]
+    expect(toast.message).toContain('/work/report-export')
+    expect(toast.action).toBeUndefined()
   })
 
   it('tells an older backend apart from a failed check', async () => {

@@ -4620,11 +4620,11 @@ export const zhOverrides = {
         toggle: '失败的请求',
         startHint: '监视此标签页的失败请求 5 分钟。仅保留方法、不含查询的地址、状态和发起方；从不读取请求头、Cookie 和正文。',
         stopHint: '停止监视此标签页的失败请求',
-        watching: minutes => `监视中 · 剩余 ${minutes} 分钟`,
+        watching: minutes => `剩余 ${minutes} 分钟`,
         title: count => `失败的请求（${count}）`,
         privacy: '不含查询、请求头或正文',
         empty: '暂无失败的请求。重新加载页面即可捕获其首批加载。',
-        unavailable: '无法监视此标签页。请关闭其开发者工具或重新加载页面后重试。',
+        unavailable: '无法监视此标签页。请重新加载页面后重试。',
         promptHeader: '预览中失败的请求（已省略查询字符串、请求头和正文）：',
         sentMessage: count => `已将 ${count} 个失败的请求添加到输入框`
       }

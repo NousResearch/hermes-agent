@@ -4744,11 +4744,11 @@ export const en: Translations = {
         toggle: 'Failed requests',
         startHint: 'Watch this tab for failed requests for 5 minutes. Only the method, address without its query, status and initiator are kept; headers, cookies and bodies are never read.',
         stopHint: 'Stop watching this tab for failed requests',
-        watching: minutes => `Watching · ${minutes} min left`,
+        watching: minutes => `${minutes} min left`,
         title: count => `Failed requests (${count})`,
         privacy: 'no queries, headers or bodies',
         empty: 'No failed requests yet. Reload the page to catch what it loads first.',
-        unavailable: 'This tab could not be watched. Close its DevTools or reload the page, then try again.',
+        unavailable: 'This tab could not be watched. Reload the page, then try again.',
         promptHeader: 'Failed requests in the preview (query strings, headers and bodies omitted):',
         sentMessage: count => `${count} failed request${count === 1 ? '' : 's'} added to composer`
       }

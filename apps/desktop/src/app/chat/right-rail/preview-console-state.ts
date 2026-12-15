@@ -34,6 +34,8 @@ export const PREVIEW_FAILED_REQUESTS_MAX = 100
 /** One failed request as main reports it: already stripped of credentials,
  *  query, fragment, headers and body (electron/preview-network-watch.ts). */
 export interface FailedRequest {
+  /** How many times this same request failed the same way (repeats collapse into one row). */
+  count: number
   error?: string
   id: number
   initiator?: string
@@ -43,7 +45,10 @@ export interface FailedRequest {
   url: string
 }
 
-export type FailedRequestInput = Omit<FailedRequest, 'id'>
+export type FailedRequestInput = Omit<FailedRequest, 'count' | 'id'>
+
+const sameFailure = (a: FailedRequestInput, b: FailedRequestInput) =>
+  a.method === b.method && a.url === b.url && a.status === b.status && a.error === b.error
 
 /** The tab's opt-in watch: off, starting, or on until `expiresAt`. */
 export type NetworkWatchState =
@@ -119,7 +124,12 @@ export function createPreviewConsoleState() {
     $requests,
     $selectedLogIds,
     appendRequest(request: FailedRequestInput) {
-      $requests.set([...$requests.get(), { ...request, id: ++nextRequestId }].slice(-PREVIEW_FAILED_REQUESTS_MAX))
+      const current = $requests.get()
+      const repeat = current.find(existing => sameFailure(existing, request))
+      const rest = repeat ? current.filter(existing => existing !== repeat) : current
+      const entry = { ...request, count: (repeat?.count ?? 0) + 1, id: repeat?.id ?? ++nextRequestId }
+
+      $requests.set([...rest, entry].slice(-PREVIEW_FAILED_REQUESTS_MAX))
     },
     clearRequests() {
       $requests.set([])

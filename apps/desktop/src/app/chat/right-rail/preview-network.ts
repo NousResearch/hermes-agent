@@ -149,10 +149,14 @@ export function togglePreviewNetworkWatch(
   }
 }
 
+/** The strip's short form. Not `compactUrl`: re-parsing would percent-encode the `?…` mark. */
+export const withoutScheme = (url: string): string => url.replace(/^https?:\/\//i, '')
+
 /** One line for the strip's copy and the chat draft: no query, headers or body ever reach it. */
-export function formatFailedRequest(request: Pick<FailedRequest, 'error' | 'initiator' | 'method' | 'status' | 'type' | 'url'>) {
+export function formatFailedRequest(request: FailedRequest) {
   const outcome = request.status ? String(request.status) : request.error || 'failed'
   const context = [request.type, request.initiator && `from ${request.initiator}`].filter(Boolean).join(', ')
+  const repeats = request.count > 1 ? ` ×${request.count}` : ''
 
-  return `${request.method} ${request.url} → ${outcome}${context ? ` (${context})` : ''}`
+  return `${request.method} ${request.url} → ${outcome}${repeats}${context ? ` (${context})` : ''}`
 }

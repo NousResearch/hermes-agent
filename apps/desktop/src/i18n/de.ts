@@ -5220,11 +5220,11 @@ export const deOverrides = {
         toggle: 'Fehlgeschlagene Anfragen',
         startHint: 'Diesen Tab 5 Minuten lang auf fehlgeschlagene Anfragen überwachen. Gespeichert werden nur Methode, Adresse ohne Query, Status und Auslöser; Header, Cookies und Inhalte werden nie gelesen.',
         stopHint: 'Überwachung fehlgeschlagener Anfragen beenden',
-        watching: minutes => `Überwachung · noch ${minutes} Min.`,
+        watching: minutes => `noch ${minutes} Min.`,
         title: count => `Fehlgeschlagene Anfragen (${count})`,
         privacy: 'ohne Query, Header oder Inhalte',
         empty: 'Noch keine fehlgeschlagenen Anfragen. Seite neu laden, um die ersten Ladevorgänge zu erfassen.',
-        unavailable: 'Dieser Tab konnte nicht überwacht werden. DevTools schließen oder die Seite neu laden und erneut versuchen.',
+        unavailable: 'Dieser Tab konnte nicht überwacht werden. Seite neu laden und erneut versuchen.',
         promptHeader: 'Fehlgeschlagene Anfragen in der Vorschau (ohne Query-Strings, Header und Inhalte):',
         sentMessage: count => `${count} fehlgeschlagene Anfrage${count === 1 ? '' : 'n'} zum Composer hinzugefügt`
       }

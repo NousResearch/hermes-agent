@@ -11,7 +11,7 @@ import { cn } from '@/lib/utils'
 import { notify } from '@/store/notifications'
 
 import type { ConsoleEntry, NetworkWatchState, PreviewConsoleState } from './preview-console-state'
-import { formatFailedRequest } from './preview-network'
+import { formatFailedRequest, withoutScheme } from './preview-network'
 
 /**
  * Subscribe the console panel to at most one value per animation frame.
@@ -191,7 +191,10 @@ function ConsoleRow({ copyText, log, onSend, onToggleSelect, selected }: Console
 }
 
 const STRIP_BUTTON =
-  'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40'
+  'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40'
+
+const STRIP_ICON_BUTTON =
+  'inline-flex shrink-0 items-center rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40'
 
 function useMinutesLeft(watch: NetworkWatchState): number {
   const [now, setNow] = useState(() => Date.now())
@@ -261,42 +264,45 @@ function FailedRequestStrip({ consoleState }: { consoleState: PreviewConsoleStat
       className="flex max-h-[45%] shrink-0 flex-col border-b border-border/50 bg-destructive/3"
       data-slot="preview-failed-requests"
     >
-      <div className="flex h-7 shrink-0 items-center justify-between px-2">
-        <span className="text-[0.625rem] font-medium text-muted-foreground">
+      <div className="flex h-7 shrink-0 items-center justify-between gap-2 px-2">
+        <span className="min-w-0 truncate text-[0.625rem] font-medium text-muted-foreground">
           {copy.title(requests.length)}
           <span className="ml-2 font-normal text-muted-foreground/60">{copy.privacy}</span>
         </span>
-        <span className="flex items-center gap-1">
-          <button
-            className={STRIP_BUTTON}
-            data-testid="preview-network-send"
-            disabled={requests.length === 0}
-            onClick={send}
-            type="button"
-          >
-            <Send className="size-3" />
-            {t.preview.console.sendToChat}
-          </button>
+        <span className="flex shrink-0 items-center">
+          <Tip label={t.preview.console.sendToChat}>
+            <button
+              aria-label={t.preview.console.sendToChat}
+              className={STRIP_ICON_BUTTON}
+              data-testid="preview-network-send"
+              disabled={requests.length === 0}
+              onClick={send}
+              type="button"
+            >
+              <Send className="size-3" />
+            </button>
+          </Tip>
           <CopyButton
             appearance="inline"
-            className={STRIP_BUTTON}
+            className={STRIP_ICON_BUTTON}
             disabled={requests.length === 0}
             errorMessage={t.preview.console.copyFailed}
             iconClassName="size-3"
             label={t.preview.console.copyAll}
+            showLabel={false}
             text={() => requests.map(formatFailedRequest).join('\n')}
-          >
-            {t.preview.console.copy}
-          </CopyButton>
-          <button
-            className={STRIP_BUTTON}
-            disabled={requests.length === 0}
-            onClick={consoleState.clearRequests}
-            type="button"
-          >
-            <Trash2 className="size-3" />
-            {t.preview.console.clear}
-          </button>
+          />
+          <Tip label={t.preview.console.clear}>
+            <button
+              aria-label={t.preview.console.clear}
+              className={STRIP_ICON_BUTTON}
+              disabled={requests.length === 0}
+              onClick={consoleState.clearRequests}
+              type="button"
+            >
+              <Trash2 className="size-3" />
+            </button>
+          </Tip>
         </span>
       </div>
       <div className="min-h-0 overflow-y-auto px-2 pb-1 font-mono text-[0.6875rem] leading-relaxed">
@@ -314,14 +320,17 @@ function FailedRequestStrip({ consoleState }: { consoleState: PreviewConsoleStat
             >
               <span className="text-muted-foreground">{request.method}</span>
               <span className="min-w-0">
-                <span className="block truncate text-foreground">{compactUrl(request.url)}</span>
+                <span className="block truncate text-foreground">{withoutScheme(request.url)}</span>
                 {(request.type || request.initiator) && (
                   <span className="block truncate text-muted-foreground/60">
                     {[request.type, request.initiator].filter(Boolean).join(' · ')}
                   </span>
                 )}
               </span>
-              <span className="text-destructive">{request.status ?? request.error ?? 'failed'}</span>
+              <span className="text-destructive">
+                {request.status ?? request.error ?? 'failed'}
+                {request.count > 1 && <span className="ml-1 text-muted-foreground">×{request.count}</span>}
+              </span>
             </div>
           ))
         )}
@@ -394,17 +403,17 @@ export function PreviewConsolePanel({
       >
         <span className="absolute left-1/2 top-1/2 h-0.75 w-23 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground/80 opacity-0 transition-opacity duration-100 group-hover:opacity-[0.5]" />
       </div>
-      <div className="flex h-8 shrink-0 items-center justify-between border-b border-border/50 px-2">
-        <div className="flex items-center gap-2 text-[0.6875rem] font-medium text-muted-foreground">
-          <PanelBottom className="size-3.5" />
-          {copy.title}
+      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border/50 px-2">
+        <div className="flex min-w-0 items-center gap-2 text-[0.6875rem] font-medium text-muted-foreground">
+          <PanelBottom className="size-3.5 shrink-0" />
+          <span className="truncate">{copy.title}</span>
           {selectedLogIds.size > 0 && (
             <span className="rounded-full bg-muted px-1.5 py-px text-[0.5625rem] text-muted-foreground">
               {copy.selected(selectedLogIds.size)}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
           {onToggleNetworkWatch && <NetworkWatchToggle consoleState={consoleState} onToggle={onToggleNetworkWatch} />}
           <button
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"

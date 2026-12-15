@@ -42,7 +42,9 @@ describe('preview failed-request watch routing', () => {
     emit({ event: { kind: 'request', request: { status: 404 } }, webContentsId: 11 })
     emit({ webContentsId: 'nope' })
 
-    expect(tabOne.$requests.get().map(request => request.url)).toEqual(['http://a.test/one.png'])
+    // A reload that fails the same way again collapses into one row with a count.
+    emit({ event: { kind: 'request', request: { method: 'GET', status: 404, url: 'http://a.test/one.png' } }, webContentsId: 11 })
+    expect(tabOne.$requests.get().map(request => [request.url, request.count])).toEqual([['http://a.test/one.png', 2]])
     expect(tabTwo.$requests.get().map(request => request.url)).toEqual(['http://a.test/two.png'])
 
     emit({ event: { kind: 'ended', reason: 'expired' }, webContentsId: 11 })

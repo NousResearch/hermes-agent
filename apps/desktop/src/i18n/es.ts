@@ -5204,11 +5204,11 @@ export const esOverrides = {
         toggle: 'Solicitudes fallidas',
         startHint: 'Vigila esta pestaña durante 5 minutos en busca de solicitudes fallidas. Solo se guardan el método, la dirección sin su consulta, el estado y el iniciador; nunca se leen cabeceras, cookies ni cuerpos.',
         stopHint: 'Dejar de vigilar las solicitudes fallidas de esta pestaña',
-        watching: minutes => `Vigilando · quedan ${minutes} min`,
+        watching: minutes => `quedan ${minutes} min`,
         title: count => `Solicitudes fallidas (${count})`,
         privacy: 'sin consultas, cabeceras ni cuerpos',
         empty: 'Aún no hay solicitudes fallidas. Recarga la página para captar lo que carga primero.',
-        unavailable: 'No se pudo vigilar esta pestaña. Cierra sus DevTools o recarga la página e inténtalo de nuevo.',
+        unavailable: 'No se pudo vigilar esta pestaña. Recarga la página e inténtalo de nuevo.',
         promptHeader: 'Solicitudes fallidas en la vista previa (sin consultas, cabeceras ni cuerpos):',
         sentMessage: count => `${count} ${count === 1 ? 'solicitud fallida añadida' : 'solicitudes fallidas añadidas'} al compositor`
       }

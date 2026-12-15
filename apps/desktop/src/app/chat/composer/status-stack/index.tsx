@@ -269,18 +269,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
     })
   }
 
-  if (storedSessionId) {
-    for (const goal of goalsWithOtherChats(related.goals)) {
-      sections.push({
-        key: `related-chats:${goal.id}`,
-        node: <RelatedChatsSection goal={goal} storedSessionId={storedSessionId} />
-      })
-    }
-
-    if (related.error) {
-      sections.push({ key: 'related-chats-error', node: <RelatedChatsLoadFailed /> })
-    }
-  }
+  sections.push(...relatedChatSections(storedSessionId, related))
 
   for (const group of groups) {
     if (group.type === 'subagent') {
@@ -423,6 +412,25 @@ function useInstantExitEpoch(present: boolean, animate: boolean): number {
  * present in, so dismissing the last output folds it. Keyed by session: a chat switch is
  * navigation, which never animates, so the tray of the chat you land on is simply there.
  */
+function relatedChatSections(storedSessionId: null | string, related: ReturnType<typeof useRelatedGoals>) {
+  const sections: { key: string; node: ReactNode }[] = []
+
+  if (storedSessionId) {
+    for (const goal of goalsWithOtherChats(related.goals)) {
+      sections.push({
+        key: `related-chats:${goal.id}`,
+        node: <RelatedChatsSection goal={goal} storedSessionId={storedSessionId} />
+      })
+    }
+
+    if (related.error) {
+      sections.push({ key: 'related-chats-error', node: <RelatedChatsLoadFailed /> })
+    }
+  }
+
+  return sections
+}
+
 function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProps) {
   const portal = usePortalShell()
   const motionOff = useAnimationsDisabled()

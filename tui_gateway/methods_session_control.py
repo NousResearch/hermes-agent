@@ -14,8 +14,14 @@ import json
 import logging
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # HandlerRegistry.install binds the handlers to server globals at registration.
+    def _err(rid, code: int, msg: str, data=None) -> dict: ...
+    def _ok(rid, result: dict) -> dict: ...
 
 _registry = HandlerRegistry()
 method = _registry.method

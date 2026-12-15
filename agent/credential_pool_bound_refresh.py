@@ -42,6 +42,9 @@ def _find(pool: Any, credential_id: str) -> Optional[PooledCredential]:
 def _saved_login(pool: Any, synced: PooledCredential) -> Optional[PooledCredential]:
     """A peer can bench the new login while it is saved; a borrowed row's write keeps that only on disk."""
     saved = persisted_row(read_credential_pool(pool.provider), synced.id)
+    if not saved:  # removed after the save went through
+        _forget_removed_row(pool, synced)
+        return None
     fingerprint = saved.get("secret_fingerprint")
     if fingerprint and fingerprint == fingerprint_secret_value(synced.access_token) \
             and _is_benched(pool, PooledCredential.from_dict(pool.provider, saved)):

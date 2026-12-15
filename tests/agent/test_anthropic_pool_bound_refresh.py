@@ -457,7 +457,8 @@ def test_bound_renewal_observes_peer_commit_while_waiting(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("borrowed", [False, True], ids=["owner", "borrower"])
 @pytest.mark.parametrize("due", [False, True], ids=["fresh", "due"])
-@pytest.mark.parametrize("change", ["removed", "retained", "benched", "dead", "benched_previous", "benched_other"])
+@pytest.mark.parametrize("change", [
+    "removed", "removed_after", "retained", "benched", "dead", "benched_previous", "benched_other"])
 def test_bound_login_save_respects_concurrent_removal(tmp_path, monkeypatch, borrowed, due, change):
     root = Path(os.environ["HERMES_HOME"])
     config = "model:\n  provider: anthropic\n"
@@ -491,6 +492,10 @@ def test_bound_login_save_respects_concurrent_removal(tmp_path, monkeypatch, bor
     def signal_then_save(**kwargs):
         saving.set()
         saved = persist(**kwargs)
+        if change == "removed_after" and not saved_other.is_set():  # the save went through, then a removal
+            saved_other.set()
+            with bind_profile_scope(root):
+                assert peer.remove_index(1).id == row.id
         if change == "benched_other" and not saved_other.is_set():  # a later login, benched before the re-read
             saved_other.set()
             login(THIRD, "fake-third", fresh)
@@ -512,7 +517,7 @@ def test_bound_login_save_respects_concurrent_removal(tmp_path, monkeypatch, bor
                 assert peer.remove_index(1).id == row.id
             elif change == "benched_previous":  # a different login's cooldown is not the new login's
                 peer._mark_exhausted(peer.entries()[0], 429, {"reset_at": time.time() + 7200})
-            elif change != "retained":  # the owner adopts the new login, then benches it
+            elif change in ("benched", "dead"):  # the owner adopts the new login, then benches it
                 adopted = peer._sync_anthropic_entry_from_credentials_file(peer.entries()[0])
                 if change == "benched":
                     peer._mark_exhausted(adopted, 429, {"reset_at": time.time() + 7200})
@@ -520,7 +525,7 @@ def test_bound_login_save_respects_concurrent_removal(tmp_path, monkeypatch, bor
                     peer._adopt(adopted, last_status=STATUS_DEAD, last_status_at=time.time())
         result = pending.result(timeout=10)
 
-    if change == "removed":
+    if change in ("removed", "removed_after"):
         post.assert_not_called()
         assert result is None
         assert not live.entries()

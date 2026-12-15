@@ -89,6 +89,8 @@ _RELEASED_BRIDGE_CLAIMS_BY_HOME: dict[str, dict[str, tuple[str, str]]] = {}
 # re-parse + ASCII sweep re-run each time (Bitwarden's own cache only saves the network call).
 _APPLIED_HOMES: set[str] = set()
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
+# Leaf lock (nothing is taken under it): each pass replaces a home's values and restore records as one pair.
+_SECRET_SOURCE_RECORD_LOCK = threading.Lock()
 
 # What THIS process has published from dotenv files, per variable: (value before our first publish, or
 # None if absent; last value we published; load pass that published it). Reloads run per gateway turn and
@@ -240,12 +242,15 @@ def get_secret_source_values(hermes_home: str | os.PathLike) -> dict[str, str]:
     return dict(_SECRET_SOURCE_VALUES_BY_HOME.get(hermes_home_key(hermes_home), {}))
 
 
-def get_secret_source_overrides(hermes_home: str | Path, values: dict[str, str]) -> frozenset[str]:
-    """The names in *values* (``get_secret_source_values``) a source applied over the home's ``.env``
-    (``AppliedVar.authoritative``). Only where both records hold the same value: a read racing a refresh, which
-    replaces one record and then the other, never lends an old value the new record's authority."""
-    restore = _SECRET_SOURCE_RESTORE_BY_HOME.get(hermes_home_key(hermes_home), {})
-    return frozenset(n for n, v in restore.items() if values.get(n) == v)
+def get_secret_source_record(hermes_home: str | Path) -> tuple[dict[str, str], frozenset[str]]:
+    """The home's source values (``get_secret_source_values``) and the names among them a source applied over the
+    ``.env`` (``AppliedVar.authoritative``), read as one pair: a pass replaces both under the same lock. Only
+    where both records hold the same value, as a pass that recorded no values leaves the old ones."""
+    home_key = hermes_home_key(hermes_home)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        values = dict(_SECRET_SOURCE_VALUES_BY_HOME.get(home_key, {}))
+        restore = _SECRET_SOURCE_RESTORE_BY_HOME.get(home_key, {})
+    return values, frozenset(n for n, v in restore.items() if values.get(n) == v)
 
 
 def _applied_over_dotenv(report, values: dict[str, str]) -> dict[str, str]:
@@ -340,8 +345,9 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
             continue
         _SECRET_SOURCES[name] = applied.source
         values[name] = value
-    _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
-    _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
+        _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
     from agent.redact_secret_sources import publish_secret_source_values
 
     publish_secret_source_values(home, values)
@@ -1385,9 +1391,12 @@ def _apply_external_secret_sources(home_path: Path) -> None:
             _release_bridge_claim(name)  # a value a source supplies is the operator's, even one it skipped
     _record_secret_source_writes(home_key, report, supplied, environ_before, staged, launch_env_captured)
     if values:
-        _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
+        with _SECRET_SOURCE_RECORD_LOCK:
+            _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
+            _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
+    else:
+        _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = {}
     _publish_live_source_values(home_key, home_path, values, report.sources)
-    _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
 
     for src in report.sources:
         if src.applied:

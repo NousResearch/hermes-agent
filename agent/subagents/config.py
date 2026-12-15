@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 from utils import base_url_hostname, is_truthy_value
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.fallback_config import scoped_fallback_chain
+from hermes_constants import parse_reasoning_effort
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -579,7 +580,6 @@ def child_reasoning_and_source(parent_agent, delegation_cfg: dict, route_effort:
     ``route`` (the task route's effort), ``delegation`` (``delegation.reasoning_effort``) or ``parent``."""
     if isinstance(route_effort, ResolvedReasoning):
         return route_effort.config, "profile"
-    from hermes_constants import parse_reasoning_effort
     for source, effort in (("route", route_effort), ("delegation", (delegation_cfg or {}).get("reasoning_effort"))):
         if not (effort or effort is False):
             continue

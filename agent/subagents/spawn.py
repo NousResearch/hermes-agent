@@ -38,6 +38,7 @@ from agent.subagents.config import (
     _subagent_auto_approve, _subagent_auto_deny,
 )
 from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
+from agent.subagents.live_log import record_task_routes, wrap_progress_callback
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
@@ -509,7 +510,6 @@ def _build_children(
     """Build every child on the main thread (construction is not thread-safe), each on its task's route;
     ``(children, None)`` or ``([], error)`` on an explicit-pin preflight failure. ``rebuild`` (action='continue')
     gives per-task builder kwargs (toolsets, model, subagent_id, session_id) that replace the spawn defaults."""
-    from agent.subagents.live_log import record_task_routes, wrap_progress_callback
     from agent.subagents.output_schema import append_output_contract
     children = []
     for i, t in enumerate(task_list):

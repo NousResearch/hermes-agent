@@ -30,7 +30,7 @@ CITE_RE = re.compile(r"\[(\d{1,4})\](?![(:])")
 _SOURCES_HEADER_RE = re.compile(r"^\s*(?:#{1,6}\s*)?(?:\*\*)?sources:?(?:\*\*)?\s*$", re.IGNORECASE)
 _SOURCE_LINE_RE = re.compile(r"^\s*\[(\d{1,4})\]\s*[-–:]?\s*(\S+)")
 _URL_IN_TEXT_RE = re.compile(r"https?://[^\s\"'<>)\]}]+")
-_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 # Explicit declaration that a claim comes from model knowledge, not a source.
 _UNVERIFIED_RE = re.compile(r"\[unverified\]", re.IGNORECASE)
 
@@ -266,21 +266,26 @@ def render_sources(
 
 def _sources_header_index(lines: list[str]) -> int:
     header_idx = -1
-    for i, line in enumerate(lines):
-        if _SOURCES_HEADER_RE.match(line):
+    for i, (line, visible) in enumerate(draft_lines(lines)):
+        if visible and _SOURCES_HEADER_RE.match(line):
             header_idx = i
     return header_idx
 
 
 def draft_lines(lines: Iterable[str]) -> Iterable[tuple[str, bool]]:
     """Pair each line with whether it can contain citations, preserving line endings."""
-    in_fence = False
+    fence = ""
     for line in lines:
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
+        marker = _FENCE_RE.match(line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not line[marker.end():].strip(" \t\r\n"):
+                fence = ""
+            yield line, False
+        elif marker and (marker[1][0] == "~" or "`" not in line[marker.end():]):
+            fence = marker[1]
             yield line, False
         else:
-            yield line, not in_fence
+            yield line, True
 
 
 def split_draft(text: str) -> tuple[str, dict[int, str]]:

@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
+from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from tools.code_execution_rpc import dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
 from tools.terminal_tool_result import _cwd_fallback_note
@@ -603,7 +604,8 @@ def _resolve_owner(task_id: str) -> str:
 
     Delegated children INHERIT the parent's approval session key — without the ``::child::``
     qualifier a child's execute_code would attach to the parent's kernel and read its state
-    (verified live, both directions). Children get their own kernels keyed by delegation session id.
+    (verified live, both directions). Children get their own kernels keyed by delegation id, which
+    stays fixed when compression rotates the child's session id mid-run.
     """
     try:
         from approval.context import get_current_session_key
@@ -616,10 +618,9 @@ def _resolve_owner(task_id: str) -> str:
         # Session keys are not unique across hosted agents; a kernel belongs to one agent's sandbox.
         owner = f"{sandbox}:{owner}"
     try:
-        from agent.delegation_context import is_delegated_child_context
         if is_delegated_child_context():
             from gateway.session_context import get_session_env
-            child_id = get_session_env("HERMES_SESSION_ID", "") or (task_id or "")
+            child_id = current_delegation_id() or get_session_env("HERMES_SESSION_ID", "") or (task_id or "")
             owner = f"{owner}{_CHILD_OWNER_QUALIFIER}{child_id}"
     except Exception:
         pass
@@ -1186,7 +1187,6 @@ def execute_in_session_kernel(
         child_python = os.path.join(child_cwd or os.getcwd(), child_python)
     key = (_resolve_owner(task_id) or "", mode, child_python, tuple(sorted(sandbox_tools)))
     exec_start = time.monotonic()
-    from agent.delegation_context import is_delegated_child_context
     kernel, state_reset = _acquire_kernel(key, reset, pinned=is_delegated_child_context())
     try:
         return _run_cell(kernel, key, code, task_id=task_id, child_python=child_python, child_cwd=child_cwd,

@@ -15,7 +15,7 @@ PLAN fields:
                       optional: timezone, duration_min, end, ticket_url,
                       availability (available | sold_out; anything else = not stated),
                       travel_min (minutes from the preceding eligible venue in time order, e.g. from
-                      maps_client.py distance)
+                      maps_client.py distance), travel_from (explicit origin event id)
 
 Rules: an event without a source_url is listed but never scheduled. An unknown
 runtime stays unknown (no guessed end). A provider that omits availability is
@@ -30,8 +30,8 @@ import json
 import math
 import sys
 from datetime import UTC, datetime, timedelta
-from itertools import pairwise
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 AVAILABILITY = {
@@ -78,6 +78,21 @@ def _fmt(moment: datetime, anchor: datetime) -> str:
     return f"{moment:%a %Y-%m-%d %H:%M %Z}{suffix}"
 
 
+def _source(value) -> str | None:
+    url = str(value or "").strip()
+    try:
+        parts = urlsplit(url)
+        if parts.scheme in ("https", "http") and parts.hostname and not any(c.isspace() for c in url):
+            return url
+    except ValueError:
+        pass
+    return None
+
+
+def _gap(moment: datetime) -> bool:
+    return moment.astimezone(UTC).astimezone(moment.tzinfo).replace(tzinfo=None) != moment.replace(tzinfo=None)
+
+
 def _event(raw: dict, plan_zone: ZoneInfo, index: int) -> dict:
     eid = str(raw.get("id") or f"event-{index + 1}")
     zone = _zone(raw["timezone"], eid) if raw.get("timezone") else plan_zone
@@ -85,20 +100,25 @@ def _event(raw: dict, plan_zone: ZoneInfo, index: int) -> dict:
         raise PlanError(f"{eid}: start is required")
     start, flags = _local(raw["start"], zone, eid)
     end = None
-    if raw.get("duration_min") not in (None, ""):
+    if _gap(start):
+        flags.append("not scheduled: confirm a valid local time")
+    elif raw.get("duration_min") not in (None, ""):
         minutes = float(raw["duration_min"])
-        if minutes <= 0:
+        if not math.isfinite(minutes) or minutes <= 0:
             raise PlanError(f"{eid}: duration_min must be positive")
         end = (start.astimezone(UTC) + timedelta(minutes=minutes)).astimezone(zone)
     elif raw.get("end"):
         end, end_flags = _local(raw["end"], zone, eid)
         flags += end_flags
-        if end.astimezone(UTC) <= start.astimezone(UTC):
+        if _gap(end):
+            end = None
+        elif end.astimezone(UTC) <= start.astimezone(UTC):
             raise PlanError(f"{eid}: end is not after start")
     if end is None:
         flags.append("runtime unknown: end time not given by source")
     availability = AVAILABILITY.get(str(raw.get("availability") or "").strip().lower(), NOT_STATED)
-    sourced = bool(str(raw.get("source_url") or "").strip())
+    source = _source(raw.get("source_url"))
+    sourced = bool(source)
     if not sourced:
         flags.append("no source_url: listed only, never scheduled")
     travel = raw.get("travel_min")
@@ -111,43 +131,58 @@ def _event(raw: dict, plan_zone: ZoneInfo, index: int) -> dict:
         "end": end,
         "availability": availability,
         "sold_out": availability == AVAILABILITY["sold_out"],
-        "source_url": str(raw.get("source_url") or "") or None,
-        "ticket_url": str(raw.get("ticket_url") or "") or None,
+        "source_url": source,
+        "travel_from": raw.get("travel_from"),
+        "ticket_url": _source(raw.get("ticket_url")),
         "travel_min": None if travel in (None, "") else float(travel),
         "sourced": sourced,
         "flags": flags,
     }
 
 
+def _hop(previous, event, buffer_min):
+    travel = event["travel_min"] if event["travel_from"] == previous["id"] else None
+    basis = (f"{travel:g} min travel + {buffer_min:g} min buffer" if travel is not None
+             else f"{buffer_min:g} min buffer, travel time unknown")
+    earliest = (previous["end"] or previous["start"]).astimezone(UTC)
+    slack = (event["start"].astimezone(UTC) - earliest).total_seconds() / 60 - buffer_min - (travel or 0)
+    if slack < 0:
+        qualifier = "at least " if previous["end"] is None or travel is None else ""
+        return f"CONFLICT: starts {qualifier}{-slack:g} min before you can arrive from {previous['id']} ({basis})"
+    if previous["end"] is None:
+        return f"CONFLICT UNKNOWN: {previous['id']} has no runtime, so the gap to this one cannot be checked"
+    if travel is None:
+        return f"CONFLICT UNKNOWN: travel time unknown from {previous['id']} ({buffer_min:g} min buffer)"
+    return f"fits after {previous['id']} with {slack:g} min spare ({basis})"
+
+
 def _schedule(picked: list[dict], buffer_min: float, window: tuple[datetime, datetime]) -> list[dict]:
-    """Order picked events and check each one against the previous and the window."""
-    steps, previous = [], None
+    steps = []
     win_start, win_end = window
-    for event in sorted(picked, key=lambda e: e["start"].astimezone(UTC)):
+    longest = None
+    for i, event in enumerate(picked):
         notes = []
-        if event["start"].astimezone(UTC) < win_start.astimezone(UTC):
+        start = event["start"].astimezone(UTC)
+        if start < win_start.astimezone(UTC):
             notes.append("starts before the available window")
-        if event["end"] is None:
+        if start > win_end.astimezone(UTC):
+            notes.append("CONFLICT: starts after the window closes")
+        elif event["end"] is None:
             notes.append("cannot confirm it ends inside the window (runtime unknown)")
         elif event["end"].astimezone(UTC) > win_end.astimezone(UTC):
             notes.append(f"ends after the window closes ({_fmt(win_end, win_start)})")
-        if previous is not None:
-            travel = event["travel_min"]
-            gap_min = buffer_min + (travel or 0)
-            basis = f"{travel:g} min travel + {buffer_min:g} min buffer" if travel is not None else f"{buffer_min:g} min buffer, travel time unknown"
-            if previous["end"] is None:
-                notes.append(f"CONFLICT UNKNOWN: {previous['id']} has no runtime, so the gap to this one cannot be checked")
+        if i:
+            previous = picked[i - 1]
+            hop = _hop(previous, event, buffer_min)
+            if longest and longest is not previous and longest["end"].astimezone(UTC) > start:
+                notes.append(f"CONFLICT: overlaps {longest['id']}")
+                if not hop.startswith("fits"):
+                    notes.append(hop)
             else:
-                ready = previous["end"].astimezone(UTC) + timedelta(minutes=gap_min)
-                slack = (event["start"].astimezone(UTC) - ready).total_seconds() / 60
-                if slack < 0:
-                    notes.append(f"CONFLICT: starts {-slack:g} min before you can arrive from {previous['id']} ({basis})")
-                elif travel is None:
-                    notes.append(f"CONFLICT UNKNOWN: travel time unknown from {previous['id']} ({buffer_min:g} min buffer)")
-                else:
-                    notes.append(f"fits after {previous['id']} with {slack:g} min spare ({basis})")
+                notes.append(hop)
+        if event["end"] and (not longest or event["end"].astimezone(UTC) > longest["end"].astimezone(UTC)):
+            longest = event
         steps.append({"event": event, "notes": notes})
-        previous = event
     return steps
 
 
@@ -158,6 +193,8 @@ def build(plan: dict, pick: list[str] | None = None) -> dict:
         raise PlanError("plan: window.start and window.end are required")
     win_start, w1 = _local(window_raw["start"], plan_zone, "window.start")
     win_end, w2 = _local(window_raw["end"], plan_zone, "window.end")
+    if _gap(win_start) or _gap(win_end):
+        raise PlanError("window boundary does not exist in this timezone")
     if win_end.astimezone(UTC) <= win_start.astimezone(UTC):
         raise PlanError("plan: window.end is not after window.start")
     events = [_event(raw, plan_zone, i) for i, raw in enumerate(plan.get("events") or [])]
@@ -174,12 +211,13 @@ def build(plan: dict, pick: list[str] | None = None) -> dict:
     else:
         chosen = [e for e in events if not e["sold_out"]]
     skipped = [e for e in chosen if not e["sourced"]]
-    picked = [e for e in chosen if e["sourced"]]
-    # Travel belongs to a specific hop. A different predecessor needs a new estimate.
     eligible = sorted((e for e in events if e["sourced"] and not e["sold_out"]), key=lambda e: e["start"].astimezone(UTC))
-    for prior, current in pairwise(eligible):
-        if prior not in picked:
-            current["travel_min"] = None
+    picked = []
+    for index, event in enumerate(eligible):
+        if event["travel_from"] is None and index:
+            event["travel_from"] = eligible[index - 1]["id"]
+        if (not pick or event["id"] in pick) and not _gap(event["start"]):
+            picked.append(event)
     buffer_min = float(plan.get("default_buffer_min", 15))
     times = [buffer_min, *(e["travel_min"] for e in picked if e["travel_min"] is not None)]
     if any(not math.isfinite(n) or n < 0 for n in times):

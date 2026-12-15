@@ -38,7 +38,9 @@ functionality is covered by the `nearby` command below, with the same
 
 ## Prerequisites
 
-Python 3.8+ (stdlib only — no pip installs needed).
+The maps client uses Python 3.8+ and the standard library. The outing planner
+requires Python 3.11+ with IANA timezone data. On Windows or another system
+without a zone database, install `tzdata` in the interpreter running the planner.
 
 Script path: `~/.hermes/skills/maps/scripts/maps_client.py`
 
@@ -179,9 +181,13 @@ current.
 1. Find events with `web_search` / venue pages; keep each result's URL.
 2. Verify the venue's IANA timezone (a UTC offset alone is insufficient). Use
    `distance A --to B` for travel minutes from each preceding eligible event in
-   time order. Recheck travel whenever the preceding venue changes.
+   time order. If you drop a stop, set `travel_from` to the new preceding
+   event ID alongside the recalculated `travel_min` (for example, on `film`,
+   `"travel_from": "jazz", "travel_min": 130`). Without a matching estimate
+   the new leg stays unknown. Supply HTTP(S) sources. A time skipped by a
+   clock change stays off the schedule until you correct it.
 3. Write a plan JSON (shape: `templates/outing-example.json`, a synthetic sample)
-   and run `python ~/.hermes/skills/maps/scripts/outing_plan.py plan.json`
+   and run `python "${HERMES_SKILL_DIR}/scripts/outing_plan.py" plan.json`
    (`--pick jazz,film` to try a combination, `--format json` for data).
 4. Relay the card as-is: unknown runtimes, "availability not stated by source"
    (never "sold out"), DST/after-midnight dates and conflicts stay visible.

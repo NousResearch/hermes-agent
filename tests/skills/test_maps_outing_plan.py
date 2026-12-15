@@ -42,6 +42,8 @@ def test_late_screening_and_unknown_runtime_are_flagged_not_guessed(tmp_path):
     subset = _run(tmp_path, plan, "--pick", "jazz,film")
     assert "travel time unknown" in subset.stdout and "fits after jazz" not in subset.stdout
     assert _run(tmp_path, plan, "--pick", "concert").returncode == 2
+    plan["events"][2].update(travel_from="jazz", travel_min=130)
+    assert "CONFLICT: starts 10 min before" in _run(tmp_path, plan, "--pick", "jazz,film").stdout
 
     md = _run(tmp_path, plan, "--pick", "jazz,film").stdout
     assert "DRAFT schedule: not sent, nothing booked" in md
@@ -72,5 +74,22 @@ def test_dst_gap_repeat_and_travel_conflict(tmp_path):
     notes = {s["id"]: s["notes"] for s in card["schedule"]}
     assert any(n.startswith("CONFLICT: starts 15 min before") for n in notes["b"])
 
+    assert events["c"]["end"] is None and "c" not in notes
+
     bad = _run(tmp_path, {**plan, "timezone": "Mars/Base"})
     assert bad.returncode == 2 and "IANA zone" in bad.stderr
+
+
+def test_earlier_overlap_and_provable_conflicts_with_unknown_runtime(tmp_path):
+    events = [{"id": key, "start": f"2027-01-07T{time}", "duration_min": duration,
+               "travel_min": 10, "source_url": "https://example.org/" + key}
+              for key, time, duration in [("a", "18:00", 240), ("b", "19:00", 15), ("c", "20:00", None),
+                                          ("d", "20:05", 5), ("e", "23:00", None), ("f", "23:05", 5)]]
+    events[-1]["source_url"] = "N/A"
+    plan = {"timezone": "UTC", "events": events,
+            "window": {"start": "2027-01-07T17:00", "end": "2027-01-07T22:00"}}
+    card = json.loads(_run(tmp_path, plan, "--format", "json").stdout)
+    notes = {s["id"]: " ".join(s["notes"]) for s in card["schedule"]}
+    assert "overlaps a" in notes["c"] and "fits" not in notes["c"]
+    assert "20 min before" in notes["d"]
+    assert "starts after" in notes["e"] and "f" not in notes

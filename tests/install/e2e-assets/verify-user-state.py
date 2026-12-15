@@ -40,9 +40,9 @@ Two things are deliberately NOT failed on:
   ``DEFAULT_KEEP`` copies per reason (plus one older large copy it spares after a
   shrink clobber), so legitimate config saves and migrations during an upgrade
   prune older ``.good.*`` copies. The verifier replays ``_prune_backups`` over the
-  snapshot's non-empty regular copies: once for the prune a snapshot taken between
-  ``backup_config``'s publish and its prune still owes (the snapshot then holds
-  keep+1 copies and nothing is added), then once per copy added since. A
+  snapshot's non-empty regular copies. It first accounts for any prune still
+  pending when the snapshot was taken, then replays one prune per copy added
+  since the snapshot, oldest first. A
   directory's deletions are tolerated only when those prunes drop every one of
   them. Losing all backups, pruning below the cap, deleting a kept or the spared
   copy, modifying a backup, or deleting any other file under ``backups/`` still

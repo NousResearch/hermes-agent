@@ -7,10 +7,10 @@ motion spends from the same counter:
 
 * delegated children run in a copied context, so they read the same ContextVar object;
 * automatic turns of the root agent (a background delegation result, a finished process: the
-  "machinery" display kinds) keep the allowance the originating message opened;
+  "machinery" display kinds) keep the allowance the session's last user message opened;
 * a stopped child that ``delegation.auto_resume`` continues later has no copied context; its turn
   binds the allowance registered for its parent session. When that allowance is gone (the process
-  restarted, the parent was evicted) it gets an empty one, so it can never run uncapped.
+  restarted, the session aged out of the registry) it gets an empty one, so it never runs uncapped.
 
 A slot is reserved at the paid dispatch point only (``tools.web_tools._memoized_search``, inside the
 memo's single-flight lock), so memo hits and coalesced identical requests never spend it; they are
@@ -27,9 +27,11 @@ that only exists as a server-side built-in.
 from __future__ import annotations
 
 import threading
-import weakref
+from collections import OrderedDict
 from contextvars import ContextVar
 from typing import Optional
+
+from hermes_cli.config import load_config
 
 # Display kinds of turns no user message started (agent/turn_empty_response.py keeps the same set).
 AUTOMATIC_TURN_KINDS = frozenset({"internal_notification", "process_complete", "async_delegation_complete"})
@@ -69,9 +71,10 @@ class SearchAllowance:
 
 
 _CURRENT: ContextVar[Optional[SearchAllowance]] = ContextVar("hermes_web_search_allowance", default=None)
-# Session id -> the allowance its latest user message opened; weak, so an entry lives exactly as
-# long as the root agent holding it.
-_BY_SESSION: weakref.WeakValueDictionary[str, SearchAllowance] = weakref.WeakValueDictionary()
+# Session id -> the allowance its latest user message opened, newest last; the oldest sessions drop
+# out past the cap (their late automatic turns then get an empty allowance, never a fresh one).
+_BY_SESSION: OrderedDict[str, SearchAllowance] = OrderedDict()
+_BY_SESSION_CAP = 512
 _BY_SESSION_LOCK = threading.Lock()
 
 
@@ -81,8 +84,6 @@ def configured_limit() -> int:
     Reads config directly: importing ``tools.web_tools`` here would load the web provider plugins
     at every turn start, including in a safe-mode worker that must load no plugin.
     """
-    from hermes_cli.config import load_config
-
     web = load_config().get("web")
     raw = web.get("search_allowance") if isinstance(web, dict) else None
     try:
@@ -107,6 +108,9 @@ def _register(session_id: Optional[str], allowance: SearchAllowance) -> None:
     if session_id:
         with _BY_SESSION_LOCK:
             _BY_SESSION[session_id] = allowance
+            _BY_SESSION.move_to_end(session_id)
+            while len(_BY_SESSION) > _BY_SESSION_CAP:
+                _BY_SESSION.popitem(last=False)
 
 
 def _for_session(session_id: Optional[str]) -> Optional[SearchAllowance]:
@@ -115,10 +119,10 @@ def _for_session(session_id: Optional[str]) -> Optional[SearchAllowance]:
 
 
 def open_turn(*, depth: int, display_kind: Optional[str], session_id: Optional[str],
-              parent_session_id: Optional[str], previous: Optional[SearchAllowance]) -> Optional[SearchAllowance]:
-    """Bind the allowance one turn spends from and return it (the agent keeps it for its next turn).
+              parent_session_id: Optional[str]) -> Optional[SearchAllowance]:
+    """Bind the allowance one turn spends from (None when the setting is off) and return it.
 
-    Root agent: a user message opens a fresh allowance; an automatic turn keeps ``previous``.
+    Root agent: a user message opens a fresh allowance; an automatic turn keeps its session's.
     Child: the allowance already in its copied context, else its parent session's (auto-resume).
     """
     limit = configured_limit()
@@ -128,7 +132,7 @@ def open_turn(*, depth: int, display_kind: Optional[str], session_id: Optional[s
     if depth:
         allowance = _CURRENT.get() or _for_session(parent_session_id) or SearchAllowance(limit, lost=True)
     elif display_kind in AUTOMATIC_TURN_KINDS:
-        allowance = previous or _for_session(session_id) or SearchAllowance(limit, lost=True)
+        allowance = _for_session(session_id) or SearchAllowance(limit, lost=True)
     else:
         allowance = SearchAllowance(limit)
     _CURRENT.set(allowance)

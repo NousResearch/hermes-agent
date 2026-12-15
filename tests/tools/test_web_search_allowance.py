@@ -93,17 +93,17 @@ def test_config_allowance_spans_automatic_turns_and_resumed_children():
     provider = _CountingProvider()
     turn = dict(depth=0, session_id="root-sid", parent_session_id=None)
 
-    first = wsa.open_turn(display_kind=None, previous=None, **turn)
+    first = wsa.open_turn(display_kind=None, **turn)
     assert first is not None and first.limit == 1
     assert _memoized_search(provider, "alpha", 5)["success"]
 
     # A background delegation result wakes the root agent: same allowance, no refill.
-    woke = wsa.open_turn(display_kind="async_delegation_complete", previous=first, **turn)
+    woke = wsa.open_turn(display_kind="async_delegation_complete", **turn)
     assert woke is first and _memoized_search(provider, "beta", 5)["allowance_exhausted"]
 
     # An auto-resumed child runs from the watcher's empty context and finds its parent's allowance.
     def resumed(parent_sid):
-        wsa.open_turn(depth=1, display_kind=None, session_id="child", parent_session_id=parent_sid, previous=None)
+        wsa.open_turn(depth=1, display_kind=None, session_id="child", parent_session_id=parent_sid)
         return _memoized_search(provider, "gamma", 5)
 
     assert contextvars.Context().run(resumed, "root-sid")["allowance_exhausted"]
@@ -112,7 +112,7 @@ def test_config_allowance_spans_automatic_turns_and_resumed_children():
     assert provider.calls == ["alpha"]
 
     # The user's next message opens a fresh allowance.
-    wsa.open_turn(display_kind=None, previous=woke, **turn)
+    wsa.open_turn(display_kind=None, **turn)
     assert _memoized_search(provider, "beta", 5)["success"] and provider.calls == ["alpha", "beta"]
 
 

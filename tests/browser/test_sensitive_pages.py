@@ -9,6 +9,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 
@@ -63,17 +64,26 @@ def _exec(tmp_path, verdicts, stdout="SECRET-ON-PAGE", *, ws=WS, raises=None):
     shots.mkdir(exist_ok=True)
     workspace.mkdir(exist_ok=True)
 
+    log = tmp_path / "shots.log"
+
     def run():
         ran.append(True)
-        (shots / "shot.png").write_bytes(b"png")
+        _shoot(log, shots / "shot.png")
         (workspace / "page.txt").write_text(stdout)
         if raises is not None:
             raise raises
-        return {"proc": subprocess.CompletedProcess([], 0, f"{stdout}\n{shots / 'shot.png'}\n", "")}
+        return {"proc": subprocess.CompletedProcess([], 0, stdout, "")}
 
     result = sp.guard_exec({"BU_CDP_URL": ws}, "t", time.time(), run,
-                           discard_roots=[str(workspace)], image_roots=[str(shots)])
+                           discard_roots=[str(workspace)], shots_log=str(log))
     return result, ran, shots, workspace
+
+
+def _shoot(log, path):
+    """What the call's own capture_screenshot does: log the path, then write it."""
+    with open(log, "a") as f:
+        f.write(f"{path}\n")
+    path.write_bytes(b"png")
 
 
 def test_withheld_view_leaves_nothing_and_handback_unlocks_only_that_page(tmp_path, shield):
@@ -112,7 +122,7 @@ def test_unapproved_or_unverifiable_page_is_never_driven(tmp_path, shield, befor
 
 def test_withheld_call_spares_files_it_did_not_write(tmp_path, shield):
     """Only what this call wrote goes: earlier files stay byte-identical, an appended batch file keeps its
-    earlier content, even when those files were written a moment before the call."""
+    earlier content, and a screenshot another call saves into the shared temp dir meanwhile survives."""
     shots, workspace = tmp_path / "shots", tmp_path / "ws"
     shots.mkdir()
     workspace.mkdir()
@@ -123,20 +133,41 @@ def test_withheld_call_spares_files_it_did_not_write(tmp_path, shield):
     _Watch.verdicts = [sp.ShieldVerdict(), sp.ShieldVerdict(sensitive=[LOGIN])]
     shield.append("decline")
 
+    log = tmp_path / "shots.log"
+
     def run():
-        (shots / "shot.png").write_bytes(b"png")
+        _shoot(log, shots / "shot.png")
+        _shoot(tmp_path / "other-call.log", shots / "concurrent-other-task.png")  # another call, same dir
         with open(workspace / "batches.json", "a") as f:
             f.write("SECRET-ON-PAGE")
         return {"proc": subprocess.CompletedProcess([], 0, "SECRET-ON-PAGE", "")}
 
     result = sp.guard_exec({"BU_CDP_URL": WS}, "t", time.time(), run,
-                           discard_roots=[str(workspace)], image_roots=[str(shots)])
+                           discard_roots=[str(workspace)], shots_log=str(log))
     assert result["code"] == "sensitive_page_withheld"
     assert (workspace / "notes.txt").read_text() == "earlier notes"
     assert (workspace / "batches.json").read_text() == '[{"batch": 1}]'
     assert (shots / "other-task.png").read_bytes() == b"earlier screenshot"
     assert (shots / "daemon.pid").read_text() == "123"
+    assert (shots / "concurrent-other-task.png").read_bytes() == b"png"
     assert not (shots / "shot.png").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX")
+def test_workspace_named_pipe_never_stalls_a_call(tmp_path):
+    """A named pipe (or a link to one) in the workspace is skipped, never opened: opening it would block
+    before the call even starts, beyond the reach of its timeout."""
+    (tmp_path / "notes.txt").write_text("notes")
+    os.mkfifo(tmp_path / "pipe")
+    os.symlink(tmp_path / "pipe", tmp_path / "pipe-link")
+    code = ("import sys; from browser.sensitive_pages import snapshot_outputs, _discard_outputs;"
+            "s = snapshot_outputs([sys.argv[1]]); print(sorted(s));"
+            "print(_discard_outputs('', 0.0, {}, [sys.argv[1]], []))")
+    proc = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, check=False,
+                          encoding="utf-8", timeout=30, cwd=os.path.dirname(os.path.dirname(sp.__file__)))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines()[0] == repr([str(tmp_path / "notes.txt")])
+    assert (tmp_path / "pipe").exists() and os.path.islink(tmp_path / "pipe-link")
 
 
 def test_timed_out_call_on_protected_page_leaves_nothing(tmp_path, shield):
@@ -199,32 +230,36 @@ def _chrome() -> str:
 
 
 @pytest.mark.skipif(not _chrome(), reason="needs a local Chromium")
-def test_watcher_sees_a_form_that_flashes_inside_a_shadow_root(tmp_path):
-    """Real Chromium: a password field added to an existing shadow root and removed before the final check
-    is still reported."""
+@pytest.mark.parametrize("root", [
+    "document.getElementById('host').shadowRoot",  # a shadow root the page already had
+    "document.getElementById('late').attachShadow({mode: 'open'})",  # attached now to an existing element
+])
+def test_watcher_sees_a_form_that_flashes_inside_a_shadow_root(tmp_path, root):
+    """Real Chromium: a password field shown in a shadow root and removed well inside one poll interval,
+    before the final check, is still reported."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    page = ("data:text/html,<body><div id=host></div><script>"
+    page = ("data:text/html,<body><div id=host></div><div id=late></div><script>"
             "document.getElementById('host').attachShadow({mode:'open'}).innerHTML='<p>hi</p>'</script></body>")
     proc = subprocess.Popen([_chrome(), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
                              f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run", page],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def browser_ws() -> str:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
+                return json.load(r)["webSocketDebuggerUrl"]
+        except OSError:
+            return ""
+
     try:
-        for _ in range(100):
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
-                    browser_ws = json.load(r)["webSocketDebuggerUrl"]
-                break
-            except OSError:
-                time.sleep(0.1)
         def page_ws() -> str:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as r:
                 return next((t["webSocketDebuggerUrl"] for t in json.load(r)
                              if t["type"] == "page" and t["url"].startswith("data:")), "")
 
+        watch = sp.ShieldWatch(wait_until(browser_ws, timeout=10))
         wait_until(page_ws, timeout=10)
-        watch = sp.ShieldWatch(browser_ws)
         watch.start()
         try:
             from websockets.sync.client import connect
@@ -232,9 +267,9 @@ def test_watcher_sees_a_form_that_flashes_inside_a_shadow_root(tmp_path):
                 # Resolves once the field is gone again, so the final check sees an ordinary page.
                 ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"awaitPromise": True,
                     "expression": (
-                        "new Promise((done) => { const r = document.getElementById('host').shadowRoot;"
+                        f"new Promise((done) => {{ const r = {root};"
                         " const i = document.createElement('input'); i.type = 'password'; r.appendChild(i);"
-                        " requestAnimationFrame(() => setTimeout(() => { i.remove(); done(1); }, 30)); })")}}))
+                        " requestAnimationFrame(() => setTimeout(() => { i.remove(); done(1); }, 10)); })")}}))
                 ws.recv(timeout=5)
             verdict = watch.check()
         finally:

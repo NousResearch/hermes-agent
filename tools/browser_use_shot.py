@@ -57,6 +57,19 @@ def _write_shot(data: bytes, path: str, fmt: str) -> None:
         f.write(data)
 
 
+def _log_shot(path: str) -> None:
+    """Record a screenshot path for this call before writing it (the sensitive-page shield discards exactly
+    these when it withholds the call, never another call's screenshot in the shared temp dir)."""
+    log_path = os.environ.get(SHOTS_LOG_ENV, "")
+    if not log_path:
+        return
+    try:
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(os.path.abspath(path) + "\n")
+    except OSError:
+        pass
+
+
 def make_capture_screenshot(cdp: Callable[..., Any], current_tab: Callable[[], dict],
                             activate_hidden: Callable[[], bool] = lambda: False) -> Callable[..., str]:
     """``activate_hidden()`` is true only on a browser no human watches (cloud): on the user's own or
@@ -66,6 +79,7 @@ def make_capture_screenshot(cdp: Callable[..., Any], current_tab: Callable[[], d
         """Save a PNG of the current viewport. Set max_dim=1800 on a 2x display to keep the file under
         the 2000px-per-side limit some image-aware LLMs enforce."""
         path = os.fspath(path or _default_shot_path())  # a pathlib.Path works too
+        _log_shot(path)
         if activate_hidden():
             _bring_to_front_if_hidden(cdp, current_tab)
         fmt = "png"
@@ -134,6 +148,7 @@ def _activation_check(mode: str) -> Callable[[], bool]:
 
 
 CREATED_TARGETS_ENV = "HERMES_BROWSER_CREATED_TARGETS_FILE"
+SHOTS_LOG_ENV = "HERMES_BROWSER_SHOTS_LOG_FILE"
 
 
 def make_cdp(cdp: Callable[..., Any], log_path: str) -> Callable[..., Any]:

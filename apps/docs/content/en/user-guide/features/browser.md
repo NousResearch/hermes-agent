@@ -632,12 +632,15 @@ every open tab, popup and frame, cross-site payment iframes included:
 - **Before the call.** If a sensitive page is open that you have not handed back, the
   call does not run, so nothing is typed into it.
 - **During the call.** A watcher in each frame notices a sensitive field the moment it
-  appears, so a sign-in page the agent passes through and leaves still counts.
+  appears, so a sign-in page the agent passes through and leaves still counts, inside
+  open shadow roots too (a form in a closed shadow root is not seen).
 - **After the call.** If anything sensitive was seen, or a frame could not be checked,
   the whole result is withheld: its text output and stderr are dropped, and the
   screenshots and workspace files the call wrote are deleted. Only that call's own
-  writes go: files that existed before it stay untouched, and a file it appended to is
-  cut back to its earlier content. A call that times out is judged the same way. The
+  writes go: files that existed before it stay untouched, a file it appended to is
+  cut back to its earlier content, and a screenshot another call saves at the same time
+  stays. Named pipes, links and other special files in the workspace are skipped, never
+  opened. A call that times out is judged the same way. The
   agent is told which page is protected (origin and path only), never what it showed.
 
 Each time the shield stops a call, Hermes asks you to **hand the browser back**. Finish

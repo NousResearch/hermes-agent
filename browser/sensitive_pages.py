@@ -20,8 +20,10 @@ and any teardown of the task's browser session ends it. The browser is checked a
 user answers, so a call never runs on a page the answer did not cover. Any other sensitive page
 stays withheld. Output captured before the handback is never released.
 
-A withheld call removes only what it wrote: files new since the call started, and the appended part
-of a file it grew. Earlier files, other tasks' screenshots and the harness's socket and pid stay.
+A withheld call removes only what it wrote: workspace files new since the call started, the appended
+part of a workspace file it grew, and the screenshots its own process saved (each logged per call).
+Earlier files, screenshots any other call saves meanwhile, and the harness's socket and pid stay.
+Links, named pipes and other special entries are never opened or removed.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ import json
 import logging
 import os
 import re
+import stat
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,8 +53,8 @@ _WORLD = "hermes-sensitive-shield"
 _BINDING = "__hermesSensitivePage"
 _CDP_TIMEOUT_S = 5.0
 _HANDBACK_ROUNDS = 3  # the user moved on to yet another protected page this many times: stop asking
-_SHADOW_POLL_MS = 250  # catches a shadow root attached to an element that was already in the page
-_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+_SHADOW_POLL_MS = 250  # backstop if the page replaced the attachShadow hook below
+_SHADOW_EVENT = "__hermes-shadow-attached"
 _IMAGE_PATH_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
 
 # Rendered fields only: a login form hidden in a closed menu shows the user nothing and holds nothing.
@@ -96,6 +99,9 @@ WATCH_SOURCE = "(() => {" + _CHECK_FN + f"""
     }}
   }};
   const observer = new MutationObserver(() => {{ report(); observeRoots(document); }});
+  // SHADOW_HOOK_SOURCE announces each new shadow root the moment the page attaches it, so a field put in
+  // one and removed again within a poll interval is still seen.
+  document.addEventListener({_SHADOW_EVENT!r}, () => {{ observeRoots(document); report(); }}, true);
   const start = () => {{
     observer.observe(document, opts);
     observeRoots(document);
@@ -116,6 +122,21 @@ def page_key(url: str) -> str:
     """The identity a handback approves: origin + path, never the query (tokens, card ids live there)."""
     parts = urlsplit(url or "")
     return f"{parts.scheme}://{parts.netloc}{parts.path or '/'}" if parts.scheme else (url or "")
+
+
+# Main world (isolated worlds have their own prototypes): every attachShadow call fires a DOM event the
+# isolated watcher listens for. It only signals; the check itself stays out of the page's reach.
+SHADOW_HOOK_SOURCE = f"""(() => {{
+  const proto = Element.prototype, attach = proto.attachShadow;
+  if (!attach || attach.__hermesShadowHook) return;
+  const hooked = function (init) {{
+    const root = attach.call(this, init);
+    try {{ this.dispatchEvent(new Event({_SHADOW_EVENT!r}, {{bubbles: true, composed: true}})); }} catch (e) {{}}
+    return root;
+  }};
+  Object.defineProperty(hooked, '__hermesShadowHook', {{value: true}});
+  proto.attachShadow = hooked;
+}})()"""
 
 
 @dataclass(frozen=True)
@@ -277,6 +298,8 @@ class ShieldWatch:
             await self._cdp("Runtime.addBinding", {"name": _BINDING, "executionContextName": _WORLD}, sid)
             await self._cdp("Page.addScriptToEvaluateOnNewDocument",
                             {"source": WATCH_SOURCE, "worldName": _WORLD, "runImmediately": True}, sid)
+            await self._cdp("Page.addScriptToEvaluateOnNewDocument",
+                            {"source": SHADOW_HOOK_SOURCE, "runImmediately": True}, sid)
             await self._cdp("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False,
                                                      "flatten": True}, sid)
         except Exception as exc:  # health: allow BLE001 -- recorded: check() reports this call unverifiable
@@ -356,45 +379,69 @@ def _ask_handback(frames: list[SensitiveFrame]) -> bool:
         surface="browser-sensitive-page", title=t("approval.browser_handback_title")) == "accept"
 
 
+def _regular(path: str) -> Optional[os.stat_result]:
+    """``path``'s own stat when it is a regular file; links, pipes, sockets and devices are never a call's
+    output to judge, and opening a named pipe would block until a writer shows up."""
+    with contextlib.suppress(OSError):
+        st = os.lstat(path)
+        if stat.S_ISREG(st.st_mode):
+            return st
+    return None
+
+
 def _walk(root: str) -> list[str]:
-    return [os.path.join(d, name) for d, _dirs, files in os.walk(root) for name in files]
+    return [p for d, _dirs, files in os.walk(root) for name in files if _regular(p := os.path.join(d, name))]
 
 
 def _digest(path: str, size: int) -> str:
-    """sha256 of the first ``size`` bytes of ``path``."""
+    """sha256 of the first ``size`` bytes of ``path``; refuses (OSError) anything swapped for a link or a
+    special file since it was listed, without blocking on it."""
     h = hashlib.sha256()
-    with open(path, "rb") as f:
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                 | getattr(os, "O_BINARY", 0))
+    with open(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
         while size > 0 and (chunk := f.read(min(1 << 20, size))):
             h.update(chunk)
             size -= len(chunk)
     return h.hexdigest()
 
 
-# path -> (size, mtime_ns, sha256 or "" for images, which are never appended to)
+# path -> (size, mtime_ns, sha256)
 Snapshot = dict[str, tuple[int, int, str]]
 
 
-def snapshot_outputs(roots: list[str], image_roots: list[str]) -> Snapshot:
-    """What already exists where a call can write: taken right before the call runs."""
+def snapshot_outputs(roots: list[str]) -> Snapshot:
+    """What already exists in the call's workspace: taken right before the call runs."""
     out: Snapshot = {}
-    for path, digest in _candidates(roots, image_roots):
+    for path in _candidates(roots):
         with contextlib.suppress(OSError):
-            st = os.stat(path)
-            out[path] = (st.st_size, st.st_mtime_ns, _digest(path, st.st_size) if digest else "")
+            if st := _regular(path):
+                out[path] = (st.st_size, st.st_mtime_ns, _digest(path, st.st_size))
     return out
 
 
-def _candidates(roots: list[str], image_roots: list[str]) -> list[tuple[str, bool]]:
-    files = [(p, True) for root in filter(None, roots) for p in _walk(root)]
-    # The harness's temp dir also holds its socket, pid and logs: only images are ever a call's output there.
-    images = [(p, False) for root in filter(None, image_roots) for p in _walk(root) if p.lower().endswith(_IMAGE_SUFFIXES)]
-    return files + images
+def _candidates(roots: list[str]) -> list[str]:
+    return [p for root in filter(None, roots) for p in _walk(root)]
+
+
+def read_shots_log(log_path: Optional[str]) -> list[str]:
+    """Screenshots this call's own process saved (``tools/browser_use_shot.py`` logs each path before
+    writing it), so a withheld call never touches another call's screenshots in the shared temp dir."""
+    if not log_path:
+        return []
+    with contextlib.suppress(OSError):
+        return [line for line in Path(log_path).read_text(encoding="utf-8-sig", errors="replace").splitlines() if line]
+    return []
 
 
 def _undo_write(path: str, prior: Optional[tuple[int, int, str]]) -> Optional[str]:
     """Remove what the call wrote to ``path``: a new file goes; a file it appended to is cut back to its
     earlier content; a file it rewrote goes. Untouched files stay. Returns the name when something went."""
-    st = os.stat(path)
+    st = _regular(path)
+    if st is None:
+        return None
     if prior is not None and (st.st_size, st.st_mtime_ns) == prior[:2]:
         return None
     if prior is not None and prior[2] and st.st_size >= prior[0] and _digest(path, prior[0]) == prior[2]:
@@ -406,17 +453,18 @@ def _undo_write(path: str, prior: Optional[tuple[int, int, str]]) -> Optional[st
 
 
 def _discard_outputs(stdout: str, started: float, before: Snapshot, roots: list[str],
-                     image_roots: list[str]) -> list[str]:
+                     shots: list[str]) -> list[str]:
     """Delete what the withheld call wrote (see the module doc). Returns the names, never their contents."""
     removed = []
-    for path, _digested in _candidates(roots, image_roots):
+    for path in _candidates(roots):
         with contextlib.suppress(OSError):
             if name := _undo_write(path, before.get(path)):
                 removed.append(name)
-    # A screenshot the call printed outside those dirs: only when written during the call.
-    for path in dict.fromkeys(_IMAGE_PATH_RE.findall(stdout or "")):
+    # Screenshots the call's process logged, and any image path it printed that was written during the call.
+    printed = [p for p in _IMAGE_PATH_RE.findall(stdout or "") if p not in before]
+    for path in dict.fromkeys(shots + printed):
         with contextlib.suppress(OSError):
-            if path not in before and os.path.isfile(path) and os.path.getmtime(path) >= started:
+            if (st := _regular(path)) and (path in shots or st.st_mtime >= started):
                 os.unlink(path)
                 removed.append(Path(path).name)
     return removed
@@ -500,18 +548,19 @@ def shielded(cdp_url: str, task_key: str, run: Callable[[], Any],
 
 
 def guard_exec(env: dict, task_key: str, started: float, run: Callable[[], dict[str, Any]],
-               *, discard_roots: list[str], image_roots: list[str]) -> dict[str, Any]:
+               *, discard_roots: list[str], shots_log: Optional[str]) -> dict[str, Any]:
     """browser_exec under the shield: ``run`` returns ``{"proc": CompletedProcess}``; a withheld call returns
-    the refusal dict instead, after deleting the screenshots and workspace files it wrote."""
+    the refusal dict instead, after deleting the screenshots (listed in ``shots_log``) and workspace files
+    it wrote."""
     before: Snapshot = {}
 
     def run_owned() -> dict[str, Any]:
-        before.update(snapshot_outputs(discard_roots, image_roots))
+        before.update(snapshot_outputs(discard_roots))
         return run()
 
     def discard(outcome: Optional[dict[str, Any]]) -> list[str]:
         stdout = getattr((outcome or {}).get("proc"), "stdout", "") or ""
-        return _discard_outputs(stdout, started, before, discard_roots, image_roots)
+        return _discard_outputs(stdout, started, before, discard_roots, read_shots_log(shots_log))
 
     _shown, result = shielded(env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "", task_key, run_owned, discard)
     return result

@@ -154,7 +154,20 @@ _WORKER_PARENT_SQL = ("((COALESCE(parent.created_source, '') = 'subagent' OR COA
     f" AND {_sql_json_extract('parent.model_config', '$._chat_adopted')} IS NULL)")
 # A chat's continuation is never a row its subagent created; a worker's own segments continue each other
 # (compression copies ``created_source`` from the parent, so a subagent parent's continuation is one too).
-_SUBAGENT_CHILD_CLAUSE = f"AND NOT (NOT {_WORKER_PARENT_SQL} AND {_DELEGATE_CHILD_SQL.format(a='child')})"
+_CHAT_WORKER_EDGE_SQL = f"(NOT {_WORKER_PARENT_SQL} AND {_DELEGATE_CHILD_SQL.format(a='child')})"
+_SUBAGENT_CHILD_CLAUSE = f"AND NOT {_CHAT_WORKER_EDGE_SQL}"
+
+# Reopening must also protect ended continuations carrying inherited markers. The parent-relative
+# filter rules out direct forks first; any remaining branch or delegate marker names an earlier row.
+_PUBLISHED_CONTINUATION_SQL = f"""
+    SELECT 1 FROM sessions parent JOIN sessions child ON child.parent_session_id = parent.id
+    WHERE parent.id = ?
+      {_non_continuation_child_sql('child.', 'parent.id')}
+      AND (NOT {_CHAT_WORKER_EDGE_SQL}
+           OR COALESCE({_sql_json_extract('child.model_config', '$._delegate_from')}, '') <> ''
+           OR COALESCE({_sql_json_extract('child.model_config', '$._branched_from')}, '') <> '')
+    LIMIT 1"""
+
 # The resume walk (``resolve_resume_session_id``) joins no parent and has no compression gate, so the same rule reads
 # the parent in a subquery: a subagent-created row continues only a worker segment that ended by compression.
 _RESUME_SUBAGENT_CHILD_CLAUSE = (f"AND NOT ({_DELEGATE_CHILD_SQL.format(a='child')} AND NOT EXISTS ("

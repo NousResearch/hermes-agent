@@ -12,7 +12,8 @@ from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_c
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.messages import _carry_parent_timestamps, _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
 from persistence.sqlite.conversation._store.sql_common import (
-    _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _SUBAGENT_CHILD_CLAUSE, _sql_session_last_active,
+    _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
+    _SUBAGENT_CHILD_CLAUSE, _sql_session_last_active,
 )
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 
@@ -246,25 +247,12 @@ def reopen_orphaned_compression_session(holder: StoreHolder, session_id: str) ->
     """Reopen a compression parent only when no continuation was published (older
     builds could leave a closed parent after an interrupted handoff). Conservative:
     an active lease or any canonical child means another path owns the lineage."""
-    from persistence.sqlite.conversation._store.sessions import _NON_CONTINUATION_CHILD_FILTER_SQL
     if not session_id:
         return False
     def _do(conn):
         if not _ended_by_compression(conn.execute(_ENDED_ROW_SQL, (session_id,)).fetchone()):
             return False
-        # Any non-branch/non-delegate/non-reset/non-tool child is a continuation, ended or not.
-        child = conn.execute(
-            """
-                SELECT 1
-                FROM sessions
-                WHERE parent_session_id = ?
-                """
-            + _NON_CONTINUATION_CHILD_FILTER_SQL.format(alias="")
-            + """
-                LIMIT 1
-                """,
-            (session_id,) * 4,
-        ).fetchone()
+        child = conn.execute(_PUBLISHED_CONTINUATION_SQL, (session_id,)).fetchone()
         if child is not None:
             return False
         # refresh_compression_lock() lets an owner revive its own expired row, so reclaim

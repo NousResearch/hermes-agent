@@ -4057,5 +4057,5 @@ approvals_history:
     none: "dada (fiafróidh arís)"
   revoke_hint: "Chun cead buan a chúlghairm: hermes approvals revoke \"<iontráil>\""
   retention: "Léite ó bhunachar sonraí na seisiún; tá na horduithe ceilte agus téann na taifid in éag lena seisiúin."
-  revoked: "Baineadh \"{entry}\" de command_allowlist. Fiafróidh orduithe comhoiriúnacha arís; níl na taifid roimhe athraithe."
+  revoked: "Baineadh \"{entry}\" de command_allowlist. Fiafróidh seisiúin nua arís; coinníonn seisiún a cheadaigh é cheana an cead sin go dtí go gcríochnaíonn sé. Níl na taifid roimhe athraithe."
   revoke_missing: "Níl \"{entry}\" in command_allowlist."

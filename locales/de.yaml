@@ -4057,5 +4057,5 @@ approvals_history:
     none: "keine (fragt erneut)"
   revoke_hint: "Dauerhafte Freigabe widerrufen: hermes approvals revoke \"<Eintrag>\""
   retention: "Aus der Sitzungsdatenbank gelesen; Befehle sind geschwärzt und Einträge verfallen mit ihren Sitzungen."
-  revoked: "\"{entry}\" aus command_allowlist entfernt. Passende Befehle fragen wieder; frühere Einträge bleiben unverändert."
+  revoked: "\"{entry}\" aus command_allowlist entfernt. Neue Sitzungen fragen wieder; eine Sitzung, die es schon freigegeben hat, behält diese Freigabe bis zu ihrem Ende. Frühere Einträge bleiben unverändert."
   revoke_missing: "\"{entry}\" steht nicht in command_allowlist."

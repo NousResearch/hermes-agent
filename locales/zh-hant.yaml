@@ -4057,5 +4057,5 @@ approvals_history:
     none: "無（會再次詢問）"
   revoke_hint: "撤銷永久授權：hermes approvals revoke \"<項目>\""
   retention: "讀取自工作階段資料庫；指令已遮蔽，紀錄隨工作階段一同過期。"
-  revoked: "已從 command_allowlist 移除 \"{entry}\"。符合的指令將再次詢問；過去的紀錄不變。"
+  revoked: "已從 command_allowlist 移除 \"{entry}\"。新的工作階段將再次詢問；已經核准過的工作階段在結束前保留該核准。過去的紀錄不變。"
   revoke_missing: "\"{entry}\" 不在 command_allowlist 中。"

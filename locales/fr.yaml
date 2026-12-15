@@ -4370,5 +4370,5 @@ approvals_history:
     none: "aucune (redemandera)"
   revoke_hint: "Pour révoquer une autorisation permanente : hermes approvals revoke \"<entrée>\""
   retention: "Lu depuis la base de données des sessions ; les commandes sont masquées et les entrées expirent avec leurs sessions."
-  revoked: "\"{entry}\" retiré de command_allowlist. Les commandes correspondantes redemanderont ; l'historique reste inchangé."
+  revoked: "\"{entry}\" retiré de command_allowlist. Les nouvelles sessions redemanderont ; une session qui l'a déjà approuvé garde cette approbation jusqu'à sa fin. L'historique reste inchangé."
   revoke_missing: "\"{entry}\" ne figure pas dans command_allowlist."

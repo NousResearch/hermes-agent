@@ -86,8 +86,9 @@ def build_approvals_parser(subparsers, *, cmd_approvals: Callable) -> None:
     revoke_parser = approvals_subparsers.add_parser(
         "revoke", help="Remove a standing grant from command_allowlist",
         description="Remove one entry (an 'always' answer or a hand-added pattern) from "
-            "command_allowlist in config.yaml, so matching commands ask again. Running sessions "
-            "pick the removal up on their next check. Past approval records are not changed.")
+            "command_allowlist in config.yaml, so matching commands ask again in new sessions. A "
+            "session that already approved the command keeps that approval until it ends. Past "
+            "approval records are not changed.")
     revoke_parser.add_argument("entry", help="The command_allowlist entry, as `hermes approvals history` shows it")
     revoke_parser.set_defaults(func=cmd_approvals)
 

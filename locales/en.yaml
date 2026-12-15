@@ -4169,5 +4169,5 @@ approvals_history:
     none: "none (asks again)"
   revoke_hint: "To revoke a standing grant: hermes approvals revoke \"<entry>\""
   retention: "Read from the session database; commands are redacted and records age out with their sessions."
-  revoked: "Removed \"{entry}\" from command_allowlist. Matching commands will ask again; past records are unchanged."
+  revoked: "Removed \"{entry}\" from command_allowlist. New sessions will ask again; a session that already approved it keeps that approval until it ends. Past records are unchanged."
   revoke_missing: "\"{entry}\" is not in command_allowlist."

@@ -4057,5 +4057,5 @@ approvals_history:
     none: "ninguno (volverá a preguntar)"
   revoke_hint: "Para revocar un permiso permanente: hermes approvals revoke \"<entrada>\""
   retention: "Leído de la base de datos de sesiones; los comandos se ocultan y los registros caducan con sus sesiones."
-  revoked: "Se quitó \"{entry}\" de command_allowlist. Los comandos que coincidan volverán a preguntar; los registros anteriores no cambian."
+  revoked: "Se quitó \"{entry}\" de command_allowlist. Las sesiones nuevas volverán a preguntar; una sesión que ya lo aprobó conserva esa aprobación hasta que termine. Los registros anteriores no cambian."
   revoke_missing: "\"{entry}\" no está en command_allowlist."

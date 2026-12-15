@@ -4057,5 +4057,5 @@ approvals_history:
     none: "なし（再度確認）"
   revoke_hint: "常時許可を取り消すには: hermes approvals revoke \"<エントリ>\""
   retention: "セッションデータベースから読み取り。コマンドは伏せ字にされ、記録はセッションとともに期限切れになります。"
-  revoked: "command_allowlist から \"{entry}\" を削除しました。該当するコマンドは再度確認します。過去の記録は変わりません。"
+  revoked: "command_allowlist から \"{entry}\" を削除しました。新しいセッションでは再度確認します。すでに承認したセッションは終了するまでその承認を保持します。過去の記録は変わりません。"
   revoke_missing: "\"{entry}\" は command_allowlist にありません。"

@@ -4057,5 +4057,5 @@ approvals_history:
     none: "无（会再次询问）"
   revoke_hint: "撤销永久授权：hermes approvals revoke \"<条目>\""
   retention: "读取自会话数据库；命令已脱敏，记录随会话一同过期。"
-  revoked: "已从 command_allowlist 移除 \"{entry}\"。匹配的命令将再次询问；过去的记录保持不变。"
+  revoked: "已从 command_allowlist 移除 \"{entry}\"。新会话将再次询问；已经批准过的会话在结束前保留该批准。过去的记录保持不变。"
   revoke_missing: "\"{entry}\" 不在 command_allowlist 中。"

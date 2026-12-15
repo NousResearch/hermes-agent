@@ -4074,5 +4074,5 @@ approvals_history:
     none: "nincs (újra kérdez)"
   revoke_hint: "Állandó engedély visszavonása: hermes approvals revoke \"<bejegyzés>\""
   retention: "A munkamenet-adatbázisból olvasva; a parancsok kitakarva, a bejegyzések a munkamenetekkel együtt járnak le."
-  revoked: "\"{entry}\" eltávolítva a command_allowlist-ből. Az egyező parancsok újra kérdeznek; a korábbi bejegyzések nem változnak."
+  revoked: "\"{entry}\" eltávolítva a command_allowlist-ből. Az új munkamenetek újra kérdeznek; egy munkamenet, amely már jóváhagyta, a végéig megtartja a jóváhagyást. A korábbi bejegyzések nem változnak."
   revoke_missing: "\"{entry}\" nincs a command_allowlist-ben."

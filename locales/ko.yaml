@@ -4057,5 +4057,5 @@ approvals_history:
     none: "없음 (다시 물어봄)"
   revoke_hint: "영구 허용을 취소하려면: hermes approvals revoke \"<항목>\""
   retention: "세션 데이터베이스에서 읽음. 명령은 가려지며 기록은 세션과 함께 만료됩니다."
-  revoked: "command_allowlist에서 \"{entry}\"을(를) 제거했습니다. 일치하는 명령은 다시 묻습니다. 과거 기록은 그대로입니다."
+  revoked: "command_allowlist에서 \"{entry}\"을(를) 제거했습니다. 새 세션은 다시 묻습니다. 이미 승인한 세션은 끝날 때까지 그 승인을 유지합니다. 과거 기록은 그대로입니다."
   revoke_missing: "\"{entry}\"은(는) command_allowlist에 없습니다."

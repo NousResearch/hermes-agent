@@ -610,7 +610,8 @@ def revoke_permanent_allowlist_entry(entry: str) -> bool:
     """Remove *entry* from ``command_allowlist`` in config.yaml; False when it was not there.
 
     The same removal an operator makes by hand: :func:`_sync_permanent_from_disk` drops it from
-    every running process's governing set on its next check, so the next matching command asks.
+    every running process's governing set on its next check. A session whose 'always' answer
+    also session-approved the key keeps that session grant until it ends.
     """
     from hermes_cli.config import load_config, save_config
     config = load_config()

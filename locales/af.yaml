@@ -4057,5 +4057,5 @@ approvals_history:
     none: "geen (vra weer)"
   revoke_hint: "Om 'n permanente toestemming te herroep: hermes approvals revoke \"<inskrywing>\""
   retention: "Gelees uit die sessiedatabasis; opdragte is geredigeer en rekords verval saam met hul sessies."
-  revoked: "\"{entry}\" uit command_allowlist verwyder. Ooreenstemmende opdragte sal weer vra; vorige rekords bly onveranderd."
+  revoked: "\"{entry}\" uit command_allowlist verwyder. Nuwe sessies sal weer vra; 'n sessie wat dit reeds goedgekeur het, behou daardie goedkeuring tot dit eindig. Vorige rekords bly onveranderd."
   revoke_missing: "\"{entry}\" is nie in command_allowlist nie."

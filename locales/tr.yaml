@@ -4057,5 +4057,5 @@ approvals_history:
     none: "yok (yeniden sorar)"
   revoke_hint: "Kalıcı bir izni geri almak için: hermes approvals revoke \"<girdi>\""
   retention: "Oturum veritabanından okundu; komutlar maskelenir ve kayıtlar oturumlarıyla birlikte silinir."
-  revoked: "\"{entry}\" command_allowlist'ten kaldırıldı. Eşleşen komutlar yeniden soracak; geçmiş kayıtlar değişmedi."
+  revoked: "\"{entry}\" command_allowlist'ten kaldırıldı. Yeni oturumlar yeniden soracak; onu zaten onaylamış bir oturum bu onayı bitene kadar korur. Geçmiş kayıtlar değişmedi."
   revoke_missing: "\"{entry}\" command_allowlist içinde yok."

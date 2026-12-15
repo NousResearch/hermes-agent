@@ -896,7 +896,7 @@ class GatewayPlatformReconcileMixin:
         owned = (getattr(self, "_profile_bot_platforms", None) or {}).get(profile_name) or set()
         for platform in owned - wanted.keys() - running:
             if (profile_name, platform) in held:
-                self._disown_on_release.add((profile_name, platform))  # ty: ignore[missing-attribute]
+                self._rescan_on_release.add((profile_name, platform))  # ty: ignore[missing-attribute]
             else:
                 self._disown_secondary_platform(profile_name, platform)  # ty: ignore[missing-attribute]
 
@@ -907,11 +907,17 @@ class GatewayPlatformReconcileMixin:
             task.cancel()  # awaited: its claim hold must be gone before the rebuild below
             _done, unsettled = await asyncio.wait([task], timeout=self._adapter_disconnect_timeout_secs())
             if unsettled:
-                # Still releasing (its hold blocks the rebuild below): rebuild once it settles.
+                # Still releasing (its hold blocks the rebuild below): rebuild once it settles. When the
+                # task holds the claim its release is that moment, and it already brings a rescan.
                 logger.info("Platform reconcile: %s reconnect still settling; rebuilding when it does "
                             "(profile: %s)", platform.value, profile_name)
-                task.add_done_callback(
-                    lambda _t: self._schedule_platform_reconcile(profile_name, "reconnect-settled"))
+                key = (profile_name, platform)
+                hold = (getattr(self, "_secondary_held_claims", None) or {}).get(key)
+                if hold is not None and hold[0] is task:
+                    self._rescan_on_release.add(key)  # ty: ignore[missing-attribute]
+                else:
+                    task.add_done_callback(
+                        lambda _t: self._schedule_platform_reconcile(profile_name, "reconnect-settled"))
         profile_map = self._profile_adapters.get(profile_name) or {}
         adapter = profile_map.get(platform)
         if adapter is None:

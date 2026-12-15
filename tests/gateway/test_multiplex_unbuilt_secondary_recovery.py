@@ -481,6 +481,47 @@ class TestSecondaryAdapterUnavailableRecovery:
         assert irc not in runner._profile_bot_platforms["reviewer"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", ["removed", "settings"])
+    async def test_a_reconnect_slow_to_cancel_brings_back_one_rescan(self, monkeypatch, change):
+        """A queued reconnect that outlasts the disconnect timeout on cancel still holds its claim: the
+        rescan rebuilds (or disowns) once it settles. Its release and its settling are one event, one
+        rescan of the profile."""
+        import hermes_cli.gateway as gateway_cli
+        monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.0)
+        runner, _create = _shared_token_runner(monkeypatch)
+        runner._adapter_disconnect_timeout_secs = lambda: 0  # the cancel never settles within it
+        irc, home = Platform("irc"), Path("/profiles/reviewer")
+        boot = PlatformConfig(enabled=True, token="plugin-token")
+        runner._profile_build_prints = {"reviewer": {irc: runner._secondary_build_print(home, irc, boot).built()}}
+        runner._profile_bot_platforms = {"reviewer": {irc}}
+        runner._profile_adapters = {"reviewer": {}}
+        settle = asyncio.Event()
+
+        async def reconnect():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await settle.wait()  # still releasing past the disconnect timeout
+                raise
+
+        task = asyncio.ensure_future(reconnect())
+        await asyncio.sleep(0)  # running, so the cancel lands in its except
+        runner._profile_failed_platforms = {"reviewer": {irc: task}}
+        runner._hold_secondary_claims("reviewer", irc, task, (("irc", "bot"), None))
+        rescans = []
+        monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: rescans.append(a), raising=False)
+        now = {} if change == "removed" else {
+            irc: PlatformConfig(enabled=True, token="plugin-token", extra={"channel": "#new"})}
+
+        await runner._retire_stale_profile_platforms(
+            "reviewer", home, GatewayConfig(multiplex_profiles=True, platforms=now), {})
+        assert not task.done() and rescans == []
+        settle.set()
+        await asyncio.wait([task])  # its done callbacks ran before this waiter's
+
+        assert [name for name, _reason in rescans] == ["reviewer"]
+
+    @pytest.mark.asyncio
     async def test_concurrent_heals_and_retry_ticks_share_one_bot(self, monkeypatch):
         """A healing attempt holds its bot from the ownership check across the connect await: a second
         never-built profile with the same token is refused meanwhile, while the same task's next tick is not

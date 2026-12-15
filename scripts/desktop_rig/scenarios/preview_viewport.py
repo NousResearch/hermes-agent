@@ -27,7 +27,8 @@ from pathlib import Path
 EDITOR = '[data-slot="composer-rich-input"]'
 VISIBLE = f"[...document.querySelectorAll('{EDITOR}')].find(e => e.getBoundingClientRect().width > 0)"
 PILL = "[data-preview-viewport]"
-GUEST = "document.querySelector('webview')"
+# The visible preview page (a re-shoot leaves the previous run's tab mounted, hidden).
+GUEST = "[...document.querySelectorAll('webview')].find(w => w.getBoundingClientRect().width > 0)"
 
 PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Acme Console</title>
@@ -52,7 +53,8 @@ main{flex:1;padding:20px}
 <main><div class=promo>Upgrade banner: this box is a fixed 520px wide.</div>
 <div class=cards><div class=card>Orders today<br><b>128</b></div><div class=card>Revenue<br><b>$4,210</b></div>
 <div class=card>Returns<br><b>3</b></div></div></main></div>
-<script>const s=()=>{size.textContent=innerWidth+'\\u00d7'+innerHeight+' @'+devicePixelRatio+'x'};s();addEventListener('resize',s)</script>
+<script>const m=a=>{let l=0,h=20000;while(h-l>1){const x=(l+h)>>1;matchMedia('(min-'+a+': '+x+'px)').matches?l=x:h=x}return l}
+const s=()=>{size.textContent=m('width')+'\\u00d7'+m('height')+' @'+devicePixelRatio+'x'};s();addEventListener('resize',s)</script>
 """
 
 
@@ -173,6 +175,12 @@ def run(leg):
     frames_for = os.environ.get("RIG_VIEWPORT_FRAMES_LEG", "")
     frames = os.environ.get("RIG_VIEWPORT_FRAMES") if leg.name == frames_for else None
     try:
+        # The rig's page-wide metrics override (1440x900 @1x) also reaches the preview's
+        # guest page and would pin it, so this scenario drives the window at its real size
+        # and pixel ratio instead.
+        leg.cdp("Emulation.clearDeviceMetricsOverride")
+        time.sleep(1.0)
+        leg.record("window", leg.eval("innerWidth + 'x' + innerHeight + '@' + devicePixelRatio"))
         _key(leg, "Escape", "Escape", 27)
         leg.goto("/")
         deadline = time.monotonic() + 60

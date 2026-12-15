@@ -230,11 +230,14 @@ def _start_leg(run: Run, leg: dict, node_env: dict) -> None:
                                              str(leg["vite_port"]), "--strictPort", "--clearScreen", "false"],
                      env={**node_env, "CHOKIDAR_USEPOLLING": "1"}, cwd=desktop)
     _wait_listening(leg["vite_port"], vite, 60)
-    width, height = WINDOW
+    # The screen is given in device pixels: scale it so a --scale 2 rig still has a
+    # 1440x900 (CSS px) screen to fit the window in, instead of 720x450.
+    scale = run.state.get("scale", 1.0)
+    width, height = (round(side * scale) for side in WINDOW)
     electron = run.spawn(f"{leg['name']}-electron", [
         leg["electron"], ".", "--no-sandbox", f"--user-data-dir={run.dir / 'legs' / leg['name'] / 'ud'}",
         "--ozone-platform=headless", f"--ozone-override-screen-size={width},{height}", "--disable-gpu",
-        f"--force-device-scale-factor={run.state.get('scale', 1.0)}",
+        f"--force-device-scale-factor={scale}",
     ], env=_electron_env(run, leg, node_env), cwd=desktop)
     leg["page_ws"] = _wait_page(leg["cdp_port"], leg["dev_server"], electron)
 

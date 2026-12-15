@@ -10,9 +10,11 @@ class FakeWebSocket extends EventTarget {
 
   readyState = 0
   sent: string[] = []
+  readonly url: string
 
-  constructor(readonly url: string) {
+  constructor(url: string) {
     super()
+    this.url = url
     FakeWebSocket.instances.push(this)
   }
 

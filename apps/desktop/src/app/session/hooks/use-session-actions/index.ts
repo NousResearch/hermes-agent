@@ -2987,12 +2987,12 @@ export function useSessionActions({
           // gone (#75587). Mark the runtime interrupted first so a
           // blocking-input request already queued on the transport is dropped
           // instead of parking its overlay, then interrupt, then close.
-          let previousInterruptState: Pick<ClientSessionState, 'interrupted' | 'needsInput'> | null = null
+          let previousInterruptState: Pick<ClientSessionState, 'closing' | 'interrupted' | 'needsInput'> | null = null
 
           updateSessionState(closingRuntimeId, state => {
-            previousInterruptState = { interrupted: state.interrupted, needsInput: state.needsInput }
+            previousInterruptState = { closing: state.closing, interrupted: state.interrupted, needsInput: state.needsInput }
 
-            return { ...state, interrupted: true, needsInput: false }
+            return { ...state, closing: true, interrupted: true, needsInput: false }
           })
 
           try {

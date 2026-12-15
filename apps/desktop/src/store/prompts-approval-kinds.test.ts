@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { clearStoppedTurnPanels } from '@/app/session/hooks/use-prompt-actions/stop-turn'
+
 import {
   approvalKindFields,
   approvalNamesNothing,
@@ -175,6 +177,15 @@ describe('turn-end prompt clear', () => {
     clearAllPrompts('s1', 'turn-end')
     expect(sessionApprovalRequests('s1').get().map(p => p.requestId)).toEqual(['child', 'folder', 'site'])
     expect(sessionCommandApprovalPending('s1').get()).toBe(false)
+  })
+
+  it('keeps only dispatch cards when Stop interrupts the foreground, then drops them on teardown', () => {
+    parkMixedQueue()
+    setApprovalRequest({ command: 'pwd', description: '', requestId: 'child', sessionId: 's1', lifetime: 'dispatch' })
+    clearStoppedTurnPanels('s1')
+    expect(sessionApprovalRequests('s1').get().map(p => p.requestId)).toEqual(['child'])
+    clearAllPrompts('s1')
+    expect(sessionApprovalRequests('s1').get()).toEqual([])
   })
 
   it('removes a command-only queue entirely', () => {

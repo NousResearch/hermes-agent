@@ -155,7 +155,7 @@ export function clearStoppedTurnPanels(sessionId: string): void {
   // A hung auto-compaction emits no settle event, so Stop must dismiss its "Summarizing" panel.
   setSessionCompacting(sessionId, false)
   // The gateway no longer waits on any prompt the turn raised: drop its cards and "needs input" dot.
-  clearAllPrompts(sessionId)
+  clearAllPrompts(sessionId, 'turn-stop')
   clearClarifyRequest(undefined, sessionId)
 }
 

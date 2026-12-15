@@ -79,26 +79,42 @@ export const $projectCommandResults = atom<Record<string, ProjectCommandResult>>
   readRecord<ProjectCommandResult>(RESULTS_KEY)
 )
 
+// Retry only unsaved exits. Replaying the entire atom could resurrect another window's deleted rows.
+const pending = new Map<string, ProjectCommandResult>()
+
+function mergedResults() {
+  const rows = readRecord<ProjectCommandResult>(RESULTS_KEY)
+  for (const [key, result] of pending) {
+    if (rows[key]?.at > result.at) {
+      pending.delete(key)
+    } else {
+      rows[key] = result
+    }
+  }
+
+  const sorted = Object.entries(rows).sort(([, a], [, b]) => b.at - a.at)
+  for (const [key] of sorted.slice(MAX_RESULTS)) {
+    pending.delete(key)
+  }
+
+  return Object.fromEntries(sorted.slice(0, MAX_RESULTS))
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', event => {
     if (event.key === RESULTS_KEY || event.key === null) {
-      $projectCommandResults.set(readRecord<ProjectCommandResult>(RESULTS_KEY))
+      $projectCommandResults.set(mergedResults())
     }
   })
 }
 
 export function recordProjectCommandResult(key: string, exit: HermesTerminalExit, at = Date.now()): void {
-  const next = { ...readRecord<ProjectCommandResult>(RESULTS_KEY), [key]: { at, code: exit.code, signal: exit.signal } }
-
-  const newest = Object.fromEntries(
-    Object.entries(next)
-      .sort(([, a], [, b]) => b.at - a.at)
-      .slice(0, MAX_RESULTS)
-  )
-
-  writeKey(RESULTS_KEY, JSON.stringify(newest))
-  // Mirror storage; when it refused the write, this window still shows its own run.
-  $projectCommandResults.set({ ...readRecord<ProjectCommandResult>(RESULTS_KEY), [key]: next[key] })
+  pending.set(key, { at, code: exit.code, signal: exit.signal })
+  const newest = mergedResults()
+  if (writeKey(RESULTS_KEY, JSON.stringify(newest))) {
+    pending.clear()
+  }
+  $projectCommandResults.set(newest)
 }
 
 /** The worktree's commands for this platform, or null when there is no file (or no local git). */

@@ -68,7 +68,7 @@ describe('one-shot runs', () => {
     )
   })
 
-  it('runs a reviewed command in its own worktree through a real shell, with every env entry', async () => {
+  it.skipIf(process.platform === 'win32')('runs a reviewed command in its own worktree through sh with every env entry', async () => {
     const repo = path.join(scratch, 'run-repo')
     fs.mkdirSync(repo, { recursive: true })
     git(repo, 'init', '-q')

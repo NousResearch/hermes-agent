@@ -64,6 +64,27 @@ describe('project commands', () => {
     expect(runTabs()).toHaveLength(2)
   })
 
+  it('retains results while storage is unavailable and saves them when it returns', () => {
+    const key = 'hermes.desktop.projectCommands.results.v1'
+    const exit = { code: 3, signal: null }
+    const original = Object.getOwnPropertyDescriptor(window, 'localStorage')!
+    try {
+      Object.defineProperty(window, 'localStorage', { configurable: true, value: undefined })
+      recordProjectCommandResult('first', exit, 1)
+      recordProjectCommandResult('second', exit, 2)
+      expect($projectCommandResults.get().first?.code).toBe(3)
+    } finally {
+      Object.defineProperty(window, 'localStorage', original)
+    }
+    localStorage.setItem(key, JSON.stringify({ second: { ...exit, at: 3, code: 0 } }))
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+    expect($projectCommandResults.get().first?.code).toBe(3)
+    recordProjectCommandResult('third', exit, 4)
+    expect(JSON.parse(localStorage.getItem(key) || '{}')).toMatchObject({
+      first: { code: 3 }, second: { code: 0 }, third: { code: 3 }
+    })
+  })
+
   it('keeps one exit status per worktree for the same command', () => {
     const a = projectCommandResultKey('/repo/.worktrees/a', 'test')
     const b = projectCommandResultKey('/repo/.worktrees/b', 'test')

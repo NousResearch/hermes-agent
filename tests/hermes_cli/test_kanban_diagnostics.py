@@ -223,7 +223,7 @@ def test_severity_at_or_above_uses_threshold_semantics():
     assert kd.severity_at_or_above("warning", None) is True
 
 
-@pytest.mark.parametrize("status", ["done", "archived"])
+@pytest.mark.parametrize("status", ["done", "archived", "running"])
 def test_prose_phantom_refs_are_historical_on_terminal_tasks(status):
     events = [
         {

@@ -346,11 +346,13 @@ def _rule_prose_phantom_refs(task, events, runs, now, cfg) -> list[Diagnostic]:
     ids that don't resolve. Non-blocking; surfaced as a warning only.
 
     Auto-clears when a fresh clean completion arrives AFTER the
-    suspected event. Terminal tasks are also exempt: their immutable
-    completion scan is historical audit metadata, not a current operational
-    condition that can be repaired by reassigning the finished task.
+    suspected event. Terminal and actively running tasks are also exempt,
+    matching sibling rules ``_rule_repeated_failures`` and
+    ``_rule_repeated_crashes``: a terminal card's completion scan is
+    historical audit metadata, and a running retry has nothing repairable
+    to act on until the active run finishes.
     """
-    if _task_field(task, "status") in {"done", "archived"}:
+    if _task_field(task, "status") in {"done", "archived", "running"}:
         return []
     hits = _active_hallucination_events(events, "suspected_hallucinated_references")
     if not hits:

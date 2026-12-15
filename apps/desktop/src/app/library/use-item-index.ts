@@ -1,13 +1,22 @@
 import { useStore } from '@nanostores/react'
+import { computed } from 'nanostores'
 import { useCallback, useEffect, useMemo } from 'react'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
 import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { $activeConnectionId } from '@/store/connections'
 import { $itemIndex, ownerIndex, ownerItems, ownerKeyOf, peekOwnerIndex, refreshItemIndex } from '@/store/item-index'
+import { $activeGatewayProfile } from '@/store/profile'
 
 /** An index older than this is checked again when its page opens or the window regains focus. */
 const STALE_AFTER_MS = 30_000
+
+/** The machine and profile the window is looking at. A change means another owner's list, so a page
+ *  narrowing that list (facets, searches) starts over instead of filtering the new one by old picks. */
+export const $itemIndexScope = computed(
+  [$activeConnectionId, $activeGatewayProfile],
+  (connectionId, profile) => `${ownerKeyOf(connectionId)}::${profile}`
+)
 
 export interface ItemIndexView {
   /** Every indexed item, newest first. */

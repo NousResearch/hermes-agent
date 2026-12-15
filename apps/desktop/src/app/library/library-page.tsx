@@ -1,7 +1,16 @@
 import './library.css'
 
-import { type ComponentProps, type ReactNode, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
+import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -35,7 +44,7 @@ import { ImageGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { ImageLightbox, ImagePreview } from './library-image-view'
 import { MarkdownPreviewView } from './library-markdown-view'
-import { useItemIndex } from './use-item-index'
+import { $itemIndexScope, useItemIndex } from './use-item-index'
 
 const IMAGE_PAGE = 24
 const TABLE_PAGE = 100
@@ -252,6 +261,29 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const [origin, setOrigin] = useRouteEnumParam('origin', ARTIFACT_ORIGIN_FILTERS, 'generated')
   const [format, setFormat] = useRouteEnumParam('format', ARTIFACT_FORMAT_FILTERS, 'any')
   const { chats } = index
+  const { hash, pathname, search: routeSearch } = useLocation()
+
+  // Another machine or profile is another list: its facets, searches, pages and preview start over
+  // instead of narrowing the new list by what was picked on the old one.
+  useEffect(
+    () =>
+      $itemIndexScope.listen(() => {
+        const params = new URLSearchParams(routeSearch)
+
+        if (params.has('origin') || params.has('format')) {
+          params.delete('origin')
+          params.delete('format')
+          const qs = params.toString()
+          void navigate({ hash, pathname, search: qs ? `?${qs}` : '' }, { replace: true })
+        }
+
+        setQueries({ all: '', image: '', file: '', link: '' })
+        setPages({ all: 1, image: 1, file: 1, link: 1 })
+        setPreview(null)
+        setLightbox(false)
+      }),
+    [hash, navigate, pathname, routeSearch]
+  )
 
   const items = useMemo(
     () => index.items.filter(item => matchesArtifactFacets(item, origin, format)),

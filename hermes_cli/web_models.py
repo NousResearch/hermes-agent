@@ -489,6 +489,19 @@ class MemoryProviderSelect(BaseModel):
 class MemoryReset(BaseModel):
     target: str = "all"  # "all" | "memory" | "user"
 
+class PreferenceImportPreview(BaseModel):
+    """Another assistant's answer to the export prompt; the target profile is required."""
+    profile: str = Field(min_length=1)
+    text: str = Field(max_length=100_000)
+
+class PreferenceImportPick(BaseModel):
+    text: str = Field(min_length=1, max_length=2_000)
+    resolution: Literal["add", "replace"] = "add"
+
+class PreferenceImportApply(BaseModel):
+    profile: str = Field(min_length=1)
+    facts: list[PreferenceImportPick] = Field(max_length=200)
+
 class BackupRequest(BaseModel):
     output: Optional[str] = None  # defaults to a timestamped zip in the home dir
     # `hermes backup --routines-paused`: the archive's jobs arrive paused on any receiver (a transfer).

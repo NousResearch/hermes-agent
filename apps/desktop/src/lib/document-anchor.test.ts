@@ -121,6 +121,9 @@ describe('document selection anchors on real files', () => {
     const anchor = anchorFromDocumentRange(range)!
 
     expect(anchor.location).toEqual({ anchorId: 'sheet1', kind: 'range', range: 'B2:C3', sheetName: 'Forecast' })
+    // Only the rectangle's cells, kept apart: not the row number or A3 the drag's text
+    // order passes through, and not the cells glued into one token ("10123APAC89").
+    expect(anchor.excerpt).toBe('10 12 8 9')
     expect(resolveDocumentAnchor(root, anchor)?.getAttribute('data-anchor')).toBe('sheet1')
     expect(anchorFromDocumentElement(from)?.location).toMatchObject({ kind: 'range', range: 'B2' })
   })

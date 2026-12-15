@@ -390,7 +390,45 @@ export function anchorFromDocumentRange(range: Range, options: CaptureOptions = 
   const occurrence = countOccurrences(root.textContent ?? '', text, globalStart)
   const location = locationOfRange(range, text, startElement, endElement)
 
+  if (location?.kind === 'range') {
+    // A drag across rows runs through the row numbers and the cells left of the range in
+    // text order; the excerpt is the rectangle itself.
+    const sheet = startElement.closest('[data-anchor^="sheet"]')
+
+    return finish(source, location, (sheet && sheetRangeText(sheet, location.range)) ?? text, occurrence, options)
+  }
+
   return location ? finish(source, location, text, occurrence, options) : null
+}
+
+/** The cells of an A1 range as rows of tab-separated values, one row per line. */
+function sheetRangeText(sheet: Element, cellRange: string): string | null {
+  const [first, last = first] = cellRange.split(':')
+  const a = cellPosition(first)
+  const b = cellPosition(last)
+
+  if (!a || !b) {
+    return null
+  }
+
+  const rows: string[] = []
+  let length = 0
+
+  // The chip keeps only a bounded excerpt, so a whole-sheet drag stops reading past it.
+  for (let row = a.row; row <= b.row && length <= DOCUMENT_EXCERPT_MAX_CHARS; row++) {
+    const cells: string[] = []
+
+    for (let column = a.column; column <= b.column && length <= DOCUMENT_EXCERPT_MAX_CHARS; column++) {
+      const value = sheet.querySelector(`[data-cell="${columnName(column)}${row}"]`)?.textContent ?? ''
+
+      cells.push(value)
+      length += value.length + 1
+    }
+
+    rows.push(cells.join('\t'))
+  }
+
+  return rows.join('\n')
 }
 
 /**

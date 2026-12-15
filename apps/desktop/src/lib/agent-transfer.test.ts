@@ -250,6 +250,63 @@ it.each([
   }
 })
 
+it.each(['no archive', 'lost polls', 'failed backup', 'rejected restore'])(
+  'retires earlier recovery at restore acceptance: %s', async scenario => {
+    savedGateway()
+    const work = { ...SOURCE, profile: 'work' }
+    const third = { ...SOURCE, profile: 'third' }
+    const first = fakeBackends(new Uint8Array(2), { undoArchive: '/before-1.zip' })
+    vi.useFakeTimers()
+    try {
+      vi.mocked(transferRequest).mockImplementation(first.request)
+      startTransfer(SOURCE, agent)
+      await vi.runAllTimersAsync()
+      const previous = $agentTransfers.get()[transferKey(SOURCE)]
+      expect(previous.points.get(agent.id)?.archive).toBe('/before-1.zip')
+      const second = fakeBackends(new Uint8Array(2), {
+        flaky: scenario === 'lost polls' ? 11 : 0,
+        undoArchive: scenario === 'no archive' ? null : '/before-2.zip'
+      })
+      vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
+        if (scenario === 'failed backup' && req.path === '/api/ops/backup') {
+          throw new Error('backup failed')
+        }
+        if (scenario === 'rejected restore' && req.path === '/api/ops/transfer/restore') {
+          throw new Error('400: invalid archive')
+        }
+        return second.request(owner, req)
+      })
+      startTransfer(work, agent)
+      if (scenario === 'lost polls') {
+        await vi.advanceTimersByTimeAsync(13_000)
+        expect(second.calls.filter(({ req }) => req.path.startsWith('/api/actions/import/status'))).toHaveLength(11)
+        expect($agentTransfers.get()[transferKey(SOURCE)]).toBeUndefined()
+        startTransfer(third, agent)
+        expect($agentTransfers.get()[transferKey(third)]).toBeUndefined()
+      }
+      await vi.runAllTimersAsync()
+      if (scenario === 'failed backup' || scenario === 'rejected restore') {
+        expect($agentTransfers.get()[transferKey(SOURCE)]).toBe(previous)
+        const undo = undoAgentTransfer(previous)
+        await vi.runAllTimersAsync()
+        await undo
+        expect(second.calls.some(({ req }) => req.path === '/api/ops/import')).toBe(true)
+      } else {
+        expect($agentTransfers.get()[transferKey(SOURCE)]).toBeUndefined()
+        expect($agentTransfers.get()[transferKey(work)].status.kind).toBe(scenario === 'lost polls' ? 'done' : 'failed')
+        startTransfer(third, agent)
+        expect($agentTransfers.get()[transferKey(third)]).toBeDefined()
+        await vi.runAllTimersAsync()
+      }
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+      $agentTransfers.set({})
+      vi.mocked(transferRequest).mockReset()
+    }
+  }
+)
+
 it.each(['Retry', 'Undo', 'mid-upload', 'label'])('checks the saved destination on %s', async action => {
   const row = savedGateway()
   const backend = fakeBackends(new Uint8Array(2), { importFails: action === 'Retry' })

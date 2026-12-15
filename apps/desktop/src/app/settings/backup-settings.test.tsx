@@ -452,7 +452,10 @@ describe('Transfer to Hermes Cloud', () => {
     const result = { gatewayDown: false, messagingOff: [], routinesPaused: 0 }
     mocks.transferAgent
       .mockResolvedValueOnce({ ...result, undoArchive: '/before-1.zip' })
-      .mockResolvedValueOnce({ ...result, undoArchive: '/before-2.zip' })
+      .mockImplementationOnce(async (_request, _source, _target, _progress, options) => {
+        options.onRestoreAccepted()
+        return { ...result, undoArchive: '/before-2.zip' }
+      })
     const page = renderPage()
     await startTransfer()
     await screen.findByRole('button', { name: 'Undo' })

@@ -165,15 +165,16 @@ async function run(flow: Flow, previous?: TransferStatus) {
       return
     }
     publish(operation, operation.status)
+    const active = () => !controller.signal.aborted && currentAttempt(controller)?.[1].status.kind === 'working'
     const record = (archive: string) => {
-      if (
-        points.get(agent.id) ||
-        controller.signal.aborted ||
-        currentAttempt(controller)?.[1].status.kind !== 'working'
-      ) {
+      if (!points.get(agent.id) && active()) {
+        points.record(agent.id, { archive, target })
+      }
+    }
+    const onRestoreAccepted = () => {
+      if (!active()) {
         return
       }
-      points.record(agent.id, { archive, target })
       // Older snapshots would also roll back this replacement. A backup alone doesn't supersede them.
       for (const [key, other] of Object.entries($agentTransfers.get())) {
         if (
@@ -190,7 +191,7 @@ async function run(flow: Flow, previous?: TransferStatus) {
       source,
       target,
       progress => publish(operation, { kind: 'working', progress }),
-      { onUndoArchive: record, signal: controller.signal }
+      { onRestoreAccepted, onUndoArchive: record, reconcile: active, signal: controller.signal }
     )
     record(result.undoArchive)
     publish(operation, { kind: 'done', result, target })

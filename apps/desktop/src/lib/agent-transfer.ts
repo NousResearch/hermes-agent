@@ -119,6 +119,7 @@ async function retry<T>(work: () => Promise<T>, timing: TransferTiming, signal?:
 }
 
 export interface WaitOptions {
+  reconcile?: () => boolean
   /** Called once, by the first status poll that carries an undo point. */
   onUndoArchive?: (archive: string) => void
   signal?: AbortSignal
@@ -133,7 +134,7 @@ export async function waitForAction(
   owner: TransferEndpoint,
   name: string,
   onLine: (line: string) => void,
-  { onUndoArchive, signal, timing = realTiming, tolerateFailures = 0 }: WaitOptions = {}
+  { onUndoArchive, reconcile, signal, timing = realTiming, tolerateFailures = 0 }: WaitOptions = {}
 ): Promise<ActionStatus> {
   let failures = 0
   let undoReported = false
@@ -153,7 +154,11 @@ export async function waitForAction(
       failures += 1
 
       if (error instanceof TransferTargetChanged || failures > tolerateFailures) {
-        throw error
+        if (!reconcile?.()) {
+          throw error
+        }
+        // A lost status read isn't an import outcome. Keep the reservation and probe less often.
+        await timing.sleep(15_000)
       }
 
       continue
@@ -404,6 +409,8 @@ export async function undoTransfer(
 }
 
 export interface TransferOptions {
+  onRestoreAccepted?: () => void
+  reconcile?: () => boolean
   /** The cloud agent's undo point, the moment its restore reports it (also when it later fails). */
   onUndoArchive?: (archive: string) => void
   /** Honoured until the restore is requested: a restore cannot be canceled. */
@@ -418,7 +425,7 @@ export async function transferAgent(
   source: TransferEndpoint,
   target: TransferEndpoint,
   onProgress: (progress: TransferProgress) => void,
-  { onUndoArchive, signal, timing = realTiming }: TransferOptions = {}
+  { onRestoreAccepted, onUndoArchive, reconcile, signal, timing = realTiming }: TransferOptions = {}
 ): Promise<TransferResult> {
   signal?.throwIfAborted()
   const status = await request<null | { config_file_tooling?: boolean; import_keep_host?: number }>(target, {
@@ -462,6 +469,7 @@ export async function transferAgent(
     path: '/api/ops/transfer/restore',
     timeoutMs: 300_000
   })
+  onRestoreAccepted?.()
 
   let undoArchive: null | string = null
   let finished: ActionStatus
@@ -477,6 +485,7 @@ export async function transferAgent(
           undoArchive = archivePath
           onUndoArchive?.(archivePath)
         },
+        reconcile,
         timing,
         tolerateFailures: POLL_FAILURES
       }

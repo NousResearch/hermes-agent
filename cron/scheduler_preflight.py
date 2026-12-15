@@ -515,9 +515,13 @@ def _preflight_check_delivery(job: dict) -> Optional[str]:
     surface when a failure occurs (NS-788) — but a failure-only destination the resolver cannot reach
     (its ``origin`` or a moved platform without the plugin) never blocks the run: the failure delivery
     attempt reports it."""
-    deliver_value = _delivery._normalize_deliver_value(job.get("deliver", "local"))
+    # A destination the routine's ``silent`` notice mutes is never sent a result, so it needs no
+    # credentials for one; the failure lane below still checks it when failures route there.
+    deliver_value = ",".join(
+        part for part in _delivery._normalize_deliver_value(job.get("deliver", "local")).split(",")
+        if not _delivery._muted_result_token(job, part)) or "local"
     failure_deliver_value = _delivery._normalize_deliver_value(
-        _delivery._delivery_lane_value(job, for_failure=True))
+        _delivery._delivery_lane_value(job, for_failure=True))  # unmuted: alerts are never silenced
     lane_values = [(deliver_value, False)]
     if failure_deliver_value != deliver_value:
         lane_values.append((failure_deliver_value, True))

@@ -4,6 +4,8 @@ import json
 import uuid
 from types import SimpleNamespace
 
+import pytest
+
 import hermes_yaml as yaml
 
 from agent.tool_dispatch_helpers import _plan_tool_batch_segments
@@ -21,16 +23,17 @@ def register(ctx):
 '''
 
 
-def _tc(name):
+def _tc(name, **args):
     return SimpleNamespace(id=f"call_{uuid.uuid4().hex[:8]}", type="function",
-                           function=SimpleNamespace(name=name, arguments=json.dumps({})))
+                           function=SimpleNamespace(name=name, arguments=json.dumps(args)))
 
 
 def _kinds(segments):
     return [kind for kind, _ in segments]
 
 
-def test_parallel_safe_plugin_tool_runs_in_a_parallel_batch(tmp_path, monkeypatch):
+@pytest.fixture
+def registered_plugin(tmp_path, monkeypatch):
     home = tmp_path / "home"
     plugin_dir = home / "plugins" / "par_stub"
     plugin_dir.mkdir(parents=True)
@@ -40,6 +43,8 @@ def test_parallel_safe_plugin_tool_runs_in_a_parallel_batch(tmp_path, monkeypatc
     monkeypatch.setenv("HERMES_HOME", str(home))
     discover_plugins()
 
+
+def test_parallel_safe_plugin_tool_runs_in_a_parallel_batch(registered_plugin):
     from tools.registry import registry
     assert registry.get_entry("par_stub_read").parallel_safe is True
     assert registry.get_entry("par_stub_write").parallel_safe is False  # default off
@@ -56,3 +61,9 @@ def test_parallel_safe_plugin_tool_runs_in_a_parallel_batch(tmp_path, monkeypatc
 
     # Without the option both writes run one after another.
     assert _kinds(_plan_tool_batch_segments([_tc("par_stub_write"), _tc("par_stub_write")])) == ["sequential"]
+
+
+def test_parallel_safe_plugin_read_can_overlap_same_path_write(registered_plugin, tmp_path):
+    path = str(tmp_path / "notes.txt")
+    calls = [_tc("par_stub_read", path=path), _tc("write_file", path=path, content="new")]
+    assert _plan_tool_batch_segments(calls) == [("parallel", calls)]

@@ -310,9 +310,11 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         (empty: every platform, which keeps the whole toolset on everywhere — a toolset is scoped only when
         every tool in it names platforms, to their union); a tool that only works on one platform should not
         ride along elsewhere.
-        ``parallel_safe=True`` lets the batch planner run the tool concurrently with other parallel-safe
-        calls in the same model reply (as an MCP server does with ``supports_parallel_tool_calls``); set it
-        only for a read-only tool with no shared session state. Default off: the tool runs alone, in order.
+        By default the tool runs alone, in order. Set ``parallel_safe=True`` only for a read-only
+        tool with no shared session state that can tolerate concurrent changes to its inputs.
+        The planner cannot check for conflicts with files, databases or other resources the plugin
+        accesses. Even a read listed first may see changes from a later ``write_file`` or ``patch``
+        on the same path in the same reply.
         ``override=True``
         replaces a same-named built-in (without it a name claimed by another toolset is rejected) and
         needs operator opt-in via ``plugins.entries.<plugin_id>.allow_tool_override: true`` — otherwise

@@ -1135,7 +1135,12 @@ def register(ctx):
 
 **What `register()` does:**
 - Called exactly once at startup
-- `ctx.register_tool()` puts your tool in the registry — the model sees it immediately. A plugin toolset is on for every platform until the user saves a choice in `hermes tools`; pass `default_platforms=("feishu",)` for a tool that only works on some platforms, so its toolset defaults on there and off elsewhere (a user who enables it elsewhere keeps it). The default is per toolset: it is scoped only when every tool in it sets `default_platforms` (to their union); one tool without it keeps the toolset on everywhere. When the model asks for several tools in one reply, a plugin tool runs alone, in order; pass `parallel_safe=True` for a read-only tool with no shared session state so it can run concurrently with other parallel-safe calls
+- `ctx.register_tool()` puts your tool in the registry — the model sees it immediately. A plugin toolset is on for every platform until the user saves a choice in `hermes tools`; pass `default_platforms=("feishu",)` for a tool that only works on some platforms, so its toolset defaults on there and off elsewhere (a user who enables it elsewhere keeps it). The default is per toolset: it is scoped only when every tool in it sets `default_platforms` (to their union); one tool without it keeps the toolset on everywhere.
+
+  By default, a plugin tool runs alone, in order. Set `parallel_safe=True` only for a read-only tool with no shared session state that can safely run alongside other calls in the same reply.
+
+  **The planner cannot check for conflicts involving your plugin's resources.** It does not know which files, databases, or external services your tool accesses, even if it accepts a `path` argument. With this option enabled, a plugin read can overlap with `write_file` or `patch` on the same path. Even if the model lists the read first, it may see the later call's changes. Leave the option off if order matters.
+
 - `ctx.register_hook()` subscribes to lifecycle events
 - `ctx.register_cli_command()` registers a CLI subcommand (e.g. `hermes my-plugin <subcommand>`)
 - `ctx.register_command()` registers an in-session slash command (e.g. `/myplugin <args>` inside CLI / gateway chat) — see [Register slash commands](#register-slash-commands) below

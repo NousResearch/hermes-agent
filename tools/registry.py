@@ -181,7 +181,7 @@ class ToolEntry:
     # restore path brings it back with the handler it was registered with.
     default_platforms: frozenset = frozenset()
     # The batch planner may run this tool concurrently with other parallel-safe calls in one
-    # model reply. Only for tools that are read-only and share no session state.
+    # model reply. Plugin resources are unscoped, so even same-path writes may overlap.
     parallel_safe: bool = False
 
 

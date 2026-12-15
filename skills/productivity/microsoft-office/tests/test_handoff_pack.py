@@ -223,13 +223,13 @@ def test_slide_wide_production_title_and_chart_labels_are_checked(tmp_path):
 def test_deck_chart_plots_the_fact_table_value(tmp_path):
     from pptx import Presentation
     from pptx.chart.data import CategoryChartData
-    chart_slide = {"layout": "title_only", "title": "Fleet uptime", "charts": [
-        {"title": "Fleet", "categories": ["Fleet"], "series": {"Uptime {{fact:uptime}}": [99.2]}}]}
+    spec: dict[str, Any] = {"title": "Fleet", "categories": ["Fleet"], "series": {"Uptime {{fact:uptime}}": [99.2]}}
+    chart_slide: dict[str, Any] = {"layout": "title_only", "title": "Fleet uptime", "charts": [spec]}
     write_pack(tmp_path, deck={"slides": [chart_slide]})
     code, result = build(tmp_path)
     assert code == 2 and "not bound to a fact" in result["error"], result  # a literal would go stale
 
-    chart_slide["charts"][0]["series"] = {"Uptime {{fact:uptime}}": ["{{fact:uptime}}"]}
+    spec["series"] = {"Uptime {{fact:uptime}}": ["{{fact:uptime}}"]}
     pack = copy.deepcopy(PACK)
     pack["facts"][1].update(value=98.7, as_of="2026-12-12")
     write_pack(tmp_path, pack=pack, deck={"slides": [chart_slide]})

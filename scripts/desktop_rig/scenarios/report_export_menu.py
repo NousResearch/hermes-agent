@@ -127,7 +127,7 @@ def _drive(leg, report: Path) -> None:
     check = out / f"{report.stem}.export.json"
     if check.exists():
         leg.record("verified", ",".join(f"{k}={v.get('verified')}" for k, v in
-                                        json.loads(check.read_text(encoding="utf-8"))["outputs"].items()))
+                                        json.loads(check.read_text(encoding="utf-8-sig"))["outputs"].items()))
         open_in_preview(leg, check)
         leg.wait_for(f"""document.body.innerText.includes({json.dumps('link_targets')})""", 60, "the export check")
         leg.hold(3.0)

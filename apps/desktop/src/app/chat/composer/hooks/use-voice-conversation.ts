@@ -225,7 +225,7 @@ function whenCallCannotSpeak(call: { current: Conversation | null }): void {
     .then(config => {
       if (call.current === conversation && config?.tts.available === false) {
         conversation.speaks = false
-        reportVoiceSpeechUnavailable()
+        reportVoiceSpeechUnavailable(conversation.owner)
       }
     })
     .catch(() => undefined)
@@ -757,6 +757,8 @@ export function useVoiceConversation({
           onFatalError?.()
         },
         onMeterFailure: () => void handleTurn(),
+        // The OS ended the capture: close the turn with what was heard; the next listen opens a fresh stream.
+        onCaptureEnded: () => void handleTurn(),
         onSilence: () => void handleTurn()
       })
 

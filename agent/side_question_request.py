@@ -152,8 +152,8 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit) -
     messages = trim_snapshot_for_fork(capture.messages) + [{"role": "user", "content": prompt}]
     assembled = assemble_api_request(
         fork, messages=messages, current_turn_user_idx=len(messages) - 1, _ext_prefetch_cache=None,
-        _plugin_user_context=None, moa_config=None, active_system_prompt=fork._cached_system_prompt,
-        original_user_message=prompt, pending_moa_prepared_request=None, request_logger=logger,
+        _plugin_user_context=None, active_system_prompt=fork._cached_system_prompt,
+        pending_moa_prepared_request=None, request_logger=logger,
     )
     built = build_request_payload(
         fork, api_messages=assembled.api_messages, _moa_prepared_request=None,

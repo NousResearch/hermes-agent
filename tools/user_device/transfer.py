@@ -134,7 +134,10 @@ def decode_transfer_answer(output: str) -> Optional[dict]:
                 continue
             inflater = zlib.decompressobj(wbits=31)
             raw = inflater.decompress(base64.b64decode(packed, validate=True), _ANSWER_MAX_DECODED)
-            body = json.loads(raw) if not inflater.unconsumed_tail else None
+            # JSON can already be complete before gzip has checked the CRC and size.
+            if not inflater.eof or inflater.unconsumed_tail or inflater.unused_data:
+                return None
+            body = json.loads(raw)
         except (ValueError, zlib.error):
             return None
         return body if isinstance(body, dict) else None

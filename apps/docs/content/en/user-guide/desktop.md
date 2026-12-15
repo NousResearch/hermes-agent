@@ -64,6 +64,11 @@ Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
 live in Pinned and are not duplicated under their agents; pinned rows show the agent name, while
 rows under an agent show age.
+Drag the line under Pinned (or focus it and use the arrow keys, Home and End) to give Pinned more or
+less of the column; double-click it or press Delete to return to the default split. Agents always keeps
+room for its caption.
+The eye on the Pinned caption hides each pinned row's agent and machine, leaving the title and age;
+click it again to bring them back.
 Agents are grouped by machine; clicking an agent's name or avatar opens its Bot Chat.
 Use its separate settings action to configure it. New session lets you choose
 an agent when there is more than one; Start blank uses the current machine's default agent.

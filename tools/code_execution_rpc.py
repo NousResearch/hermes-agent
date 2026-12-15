@@ -276,6 +276,10 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 )
                 # Atomic (tmp + rename) and owner-only; results carry tool output
                 # on a shared-host backend.
+                # Lone surrogates (surrogateescaped text) become JSON \\uXXXX
+                # escapes; a strict encode would leave the request in place and
+                # replay the tool call every poll cycle.
+                tool_result = tool_result.encode("utf-8", "backslashreplace").decode("utf-8")
                 _remote_write(env, f"{rpc_dir}/res_{seq:06d}", tool_result,
                               atomic=True, timeout=60)
                 env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)

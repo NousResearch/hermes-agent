@@ -59,6 +59,8 @@ export interface RevalidateRemoteConnectionOptions<TConnection extends RemoteCon
   /** With `force`: false when the cached primary belongs to a different machine than the one being recovered. */
   matchesForcedTarget?: (connection: TConnection) => boolean
   log: (message: string) => void
+  /** The liveness verdict and the descriptor it judged, so a caller can watch a failing peer's recovery. */
+  onProbe?: (outcome: 'failed' | 'ok' | 'skipped', connection?: TConnection) => void
   probe: (connection: TConnection, path: string, options: { timeoutMs: number }) => Promise<unknown>
   resetConnection: () => void
   tracker: RemoteLivenessTracker
@@ -668,54 +670,61 @@ export async function revalidateRemoteConnection<TConnection extends RemoteConne
   force = false,
   matchesForcedTarget,
   log,
+  onProbe,
   probe,
   resetConnection,
   tracker
 }: RevalidateRemoteConnectionOptions<TConnection>): Promise<RemoteRevalidationResult> {
   let connection: TConnection
 
+  const finish = (outcome: 'failed' | 'ok' | 'skipped', rebuilt = false, judged?: TConnection): RemoteRevalidationResult => {
+    onProbe?.(outcome, judged)
+
+    return { ok: true, rebuilt }
+  }
+
   try {
     connection = await connectionPromise
   } catch {
     // The cached boot already rejected; its own recovery path will clear it.
-    return { ok: true, rebuilt: false }
+    return finish('skipped')
   }
 
   if (currentConnectionPromise() !== connectionPromise) {
-    return { ok: true, rebuilt: false }
+    return finish('skipped')
   }
 
   if (connection.mode !== 'remote' || !connection.baseUrl) {
-    return { ok: true, rebuilt: false }
+    return finish('skipped')
   }
 
   const baseUrl = connection.baseUrl.replace(/\/+$/, '')
 
   if (force) {
     if (matchesForcedTarget && !matchesForcedTarget(connection)) {
-      return { ok: true, rebuilt: false }
+      return finish('skipped')
     }
 
     log('Forced remote Hermes backend revalidation; dropping cached connection.')
     tracker.recordSuccess(baseUrl)
     resetConnection()
 
-    return { ok: true, rebuilt: true }
+    return finish('ok', true, connection)
   }
 
   try {
     await probe(connection, '/api/status', { timeoutMs: REMOTE_LIVENESS_TIMEOUT_MS })
 
     if (currentConnectionPromise() !== connectionPromise) {
-      return { ok: true, rebuilt: false }
+      return finish('skipped')
     }
 
     tracker.recordSuccess(baseUrl)
 
-    return { ok: true, rebuilt: false }
+    return finish('ok', false, connection)
   } catch {
     if (currentConnectionPromise() !== connectionPromise) {
-      return { ok: true, rebuilt: false }
+      return finish('skipped')
     }
 
     const failure = tracker.recordFailure(baseUrl)
@@ -725,12 +734,12 @@ export async function revalidateRemoteConnection<TConnection extends RemoteConne
         `Cached remote Hermes backend failed liveness probe (${failure.failures}/${REMOTE_LIVENESS_FAILURE_LIMIT}); keeping connection for retry.`
       )
 
-      return { ok: true, rebuilt: false }
+      return finish('failed', false, connection)
     }
 
     log('Cached remote Hermes backend failed liveness probe; dropping stale connection.')
     resetConnection()
 
-    return { ok: true, rebuilt: true }
+    return finish('failed', true, connection)
   }
 }

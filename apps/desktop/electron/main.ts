@@ -562,6 +562,7 @@ import {
   withRosterEnumerationDeadline
 } from './remote-oauth-ticket'
 import { createRemoteOwnerCache } from './remote-owner-cache'
+import { RemoteRecoveryProbe } from './remote-recovery'
 import { remoteSessionCookies } from './remote-session-cookies'
 import {
   applyRemoteRequestHeaders,
@@ -1857,6 +1858,19 @@ const remoteLiveness = new RemoteLivenessTracker()
 // than that cadence or a dead pooled descriptor's streak resets on every tick
 // and it is never dropped (#94381).
 const pooledRemoteLiveness = new RemoteLivenessTracker(undefined, REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS)
+
+// A remote backend that is failing is watched on GET /api/health until it answers again: the
+// renderer's redial cadence is minutes long once the primary is healthy and each redial pays a full
+// /api/status probe, so a restarted remote gateway went unnoticed for 179 s in the field. A peer
+// that answers gets the redial the renderer already runs after sleep (sendPowerResume), not a
+// second connection path of its own.
+const remoteRecovery = new RemoteRecoveryProbe<{ baseUrl?: null | string; mode?: null | string }>({
+  log: rememberLog,
+  probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
+  recovered: () => {
+    sendPowerResume()
+  }
+})
 
 const remoteRevalidation = new RemoteRevalidationCoordinator()
 const registryDispatchRevalidation = new RemoteRevalidationCoordinator()
@@ -9602,6 +9616,9 @@ function resetHermesConnectionState({ soft = false }: { soft?: boolean } = {}): 
   remoteReauthFailure = null
   globalRemoteSessions.reset()
   remoteLiveness.clear()
+  // A parked or re-homed route owns no recovery watch: leaving one running would nudge a redial at
+  // a connection this process no longer holds.
+  remoteRecovery.stopAll()
   // The next startHermes() re-reads active-profile.json for its launch profile.
   primaryProfilePin.clear()
   invalidatePrimaryConnection()
@@ -9660,6 +9677,11 @@ function sendConnectionApplied() {
 // its renderer WebSocket open and streaming as a ghost, and an edited one
 // keeps talking to the OLD endpoint indefinitely.
 function broadcastConnectionsChanged(payload: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) {
+  if (payload.reason === 'removed') {
+    // A removed source has nothing left to recover, and an edited one is dialled afresh below.
+    remoteRecovery.stop(payload.connectionId)
+  }
+
   for (const win of BrowserWindow.getAllWindows()) {
     const { webContents } = win
 
@@ -13334,6 +13356,18 @@ ipcMain.handle('hermes:connection:revalidate', async (_event, opts?: RemoteReval
         // A window's primary route may be another machine: never force-reset a process primary known to be different.
         matchesForcedTarget: c => !targetId || [null, targetId].includes(resolvedConnectionId(readDesktopConnectionsRegistry(), c)),
         log: rememberLog,
+        // A failing remote is watched on /api/health until it answers, so the renderer redials the
+        // moment the peer is back instead of at the next minutes-long cadence tick. A peer that
+        // answered drops the watch: no extra request ever reaches a healthy connection.
+        onProbe: (outcome, descriptor) => {
+          const key = targetId ?? 'primary'
+
+          if (outcome === 'ok') {
+            remoteRecovery.noteSuccess(key)
+          } else if (outcome === 'failed' && descriptor?.mode === 'remote' && descriptor.baseUrl) {
+            remoteRecovery.noteFailure(key, descriptor)
+          }
+        },
         probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
         resetConnection: () => resetHermesConnectionState({ soft: true }),
         tracker: remoteLiveness
@@ -15775,6 +15809,7 @@ app.on('before-quit', () => {
 app.on('will-quit', () => {
   closeGatewayTicketBridges()
   killTimedGitChildren()
+  remoteRecovery.stopAll()
   sshIsolatedKeepalives.stopAll()
   destroyKeepaliveAgents()
   nativeNotifications.dispose()

@@ -131,7 +131,7 @@ def _resend_guidance(states) -> str:
         by_state.setdefault(state, []).append(str(ticket))
     copy = (
         (STEER_CONSUMED, "Read by the model before the stall (do not resend): {}."),
-        (STEER_NEEDS_CONFIRMATION, "Sent to the model but unanswered; check the result before resending: {}."),
+        (STEER_NEEDS_CONFIRMATION, "Sent to the model but unanswered; do not resend. Check what changed first: {}."),
         (STEER_UNKNOWN, "Delivery could not be confirmed; check the result before resending: {}."),
         (STEER_PENDING, "Not yet read; kept queued and will run once: {}."),
     )

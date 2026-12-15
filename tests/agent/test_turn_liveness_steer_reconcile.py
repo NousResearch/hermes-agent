@@ -59,6 +59,7 @@ def test_stalled_turn_reconciles_each_correction_by_its_response_boundary_eviden
     }
     notice = _stall_and_abort(agent)
     assert "retry your message" not in notice and "applied" not in notice.lower()
+    assert "unanswered; do not resend" in notice
     assert all(ticket in notice for ticket in ("adm-pending", "adm-unconfirmed", "adm-answered"))
 
     # The settlement reads each delivered ticket's evidence, then only the pending one goes back to

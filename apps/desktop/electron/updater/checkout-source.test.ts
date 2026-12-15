@@ -489,7 +489,9 @@ if not getattr(urllib.request, '_hermes_loopback', False):
     })
     fs.rmSync(temporary, { recursive: true, force: true })
   }
-}, 30000)
+  // Each channel round spawns real Python update checks: 15-25 s on a loaded CI runner, so a 30 s cap
+  // timed out on main. The bound is only there to catch a hang.
+}, 120_000)
 
 it('validates sourceChannelName for stable, canary, and main and rejects other names', (): void => {
   expect(sourceChannelName('stable')).toBe('stable')

@@ -17,7 +17,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from datetime import timedelta, timezone, UTC
+from datetime import timedelta, UTC
 from typing import Any, Callable, Iterator, Optional
 
 from agent.deadline import poll_until

@@ -390,7 +390,7 @@ def register(ctx):
 | `post_api_request` | 观察者 | Provider success 归一化后；忽略返回值。 | `task_id`, `turn_id`, `api_request_id`, `session_id`, `platform`, `model`, `provider`, `base_url`, `api_mode`, `api_call_count`, `api_duration`, `started_at`, `ended_at`, `finish_reason`, `message_count`, `response_model`, `response`, `usage`, `assistant_message`, `assistant_content_chars`, `assistant_tool_call_count` | 可用已清理的 `response`，但原始归一化 `assistant_message` 可能含模型/用户内容；`usage` 是计费数据。 |
 | `api_request_error` | 观察者 | 每次失败的 provider attempt；忽略返回值。 | `task_id`, `turn_id`, `api_request_id`, `session_id`, `platform`, `model`, `provider`, `base_url`, `api_mode`, `api_call_count`, `api_duration`, `started_at`, `ended_at`, `status_code`, `retry_count`, `max_retries`, `retryable`, `reason`, `error`, `request` | Error 文本可能含 provider/用户数据；`request` 设计为已清理。 |
 | `on_session_start` | 观察者 | 新 session 第一轮；忽略返回值。 | `session_id`, `model`, `platform` | 仅标识符和 routing metadata。 |
-| `on_session_end` | 观察者 | Canonical 路径在每轮 finalize；CLI/TUI 退出还有精简 legacy shape。 | Canonical：`session_id`, `task_id`, `turn_id`, `completed`, `failed`, `interrupted`, `turn_exit_reason`, `model`, `platform`；退出路径可能增加 `reason`/`api_request_id` 并省略字段。 | ID、model/platform 和结果；canonical payload 无消息正文。 |
+| `on_session_end` | 观察者 | Canonical 路径在每轮 finalize；CLI/TUI 退出还有精简 legacy shape。 | Canonical：`session_id`, `task_id`, `turn_id`, `completed`, `failed`, `interrupted`, `turn_exit_reason`, `model`, `platform`, `outstanding`（仍在运行的工作计数）；退出路径可能增加 `reason`/`api_request_id` 并省略字段。 | ID、model/platform 和结果；canonical payload 无消息正文。 |
 | `on_session_finalize` | 观察者 | CLI/TUI/gateway 通过 `finalize_session` teardown；gateway 关闭时可只 finalize 而不 reset。忽略返回值。 | 按 surface：`session_id`, `platform`，可选 `reason`, `old_session_id`, `new_session_id` | Session 和 routing 标识。 |
 | `on_session_reset` | 观察者 | CLI/TUI session boundary，或 gateway 创建替代 session 后；忽略返回值。 | CLI：`session_id`, `platform`, `reason`；TUI：`session_id`, `platform`；gateway：另有 `reason`, `old_session_id`, `new_session_id` | Session 和 routing 标识。 |
 | `on_session_delete` | 观察者 | 会话删除或主动归档提交后（CLI、TUI、Desktop/dashboard、gateway API、sweep、prune）；忽略返回值。 | `session_id`、`reason`、`profile`，可选 `deleted_ids`（多于一行时为全集）、`sessions_dir` | 仅 session 标识；无消息内容。 |
@@ -722,6 +722,26 @@ def my_callback(session_id: str, completed: bool, interrupted: bool,
 | `interrupted` | `bool` | 轮次被中断时为 `True`（用户发送新消息、`/stop` 或退出） |
 | `model` | `str` | 模型标识符 |
 | `platform` | `str` | 会话运行环境 |
+| `outstanding` | `dict` | 仅轮次 finalize 时提供。本轮结束后仍在进行的工作，在钩子触发时采集（见下）。 |
+
+`outstanding` 只统计本会话自己的、在本轮之后仍继续的工作：
+
+```python
+{
+    "captured_at": 1797304600.8,  # 快照时间（epoch 秒）
+    "subagents": {
+        "carried_forward": 1,    # 仍在运行的子代理；稍后会自行回报
+        "cancelling": 0,         # 已被停止、仍在释放资源的子代理
+        "waiting_to_resume": 1,  # 等待承诺的自动恢复的子代理（delegation.auto_resume）
+    },
+    "processes": {
+        "running": 2,            # 本轮任务拥有的后台进程
+        "will_notify": 1,        # 其中退出时会回报到后续轮次的数量
+    },
+}
+```
+
+只有计数，绝不包含目标或命令文本。采集期间结束的子代理只计一次；从等待恢复重新运行的子代理计为运行中。可借此区分“完成”与“暂时完成”：`completed=True` 且 `carried_forward > 0` 表示回复已发出，但委派的工作仍在运行。CLI/TUI 退出路径的 payload 不含此字段；只有注册了 `on_session_end` 钩子（或出站 webhook）时 Hermes 才会构建它。
 
 **触发位置：** 两处：
 1. **`run_agent.py`** — 每次 `run_conversation()` 调用结束时，所有清理完成后。始终触发，即使轮次出错。

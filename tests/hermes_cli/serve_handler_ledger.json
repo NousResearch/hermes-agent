@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 381
+   "undecided": 384
   },
   "rpc": {
    "authority": 125,
@@ -73,6 +73,7 @@
   {"current_path": "hermes_cli.web_routers.cron:paused_cron_target", "decision": "undecided", "handler": "GET /api/cron/jobs/paused/{draft_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:get_cron_job", "decision": "undecided", "handler": "GET /api/cron/jobs/{job_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:list_cron_job_runs", "decision": "undecided", "handler": "GET /api/cron/jobs/{job_id}/runs", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cron:list_cron_suggestions", "decision": "undecided", "handler": "GET /api/cron/suggestions", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_curator_status", "decision": "undecided", "handler": "GET /api/curator", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.dashboard_ui:get_dashboard_font", "decision": "undecided", "handler": "GET /api/dashboard/font", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.dashboard_ui:get_dashboard_plugins", "decision": "undecided", "handler": "GET /api/dashboard/plugins", "kind": "http", "ref": ""},
@@ -247,6 +248,8 @@
   {"current_path": "hermes_cli.web_routers.cron:pause_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/pause", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:resume_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/resume", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:trigger_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/trigger", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cron:accept_cron_suggestion", "decision": "undecided", "handler": "POST /api/cron/suggestions/{suggestion_id}/accept", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cron:dismiss_cron_suggestion", "decision": "undecided", "handler": "POST /api/cron/suggestions/{suggestion_id}/dismiss", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:run_curator", "decision": "undecided", "handler": "POST /api/curator/run", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.dashboard_ui:post_agent_plugin_activate", "decision": "undecided", "handler": "POST /api/dashboard/agent-plugins/activate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.dashboard_ui:post_agent_plugin_install", "decision": "undecided", "handler": "POST /api/dashboard/agent-plugins/install", "kind": "http", "ref": ""},

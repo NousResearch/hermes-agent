@@ -346,23 +346,6 @@ def _codex_principal_identity(access_token: Any) -> Optional[tuple[str, str]]:
     return account_id.strip(), subject.strip()
 
 
-def _codex_entry_tracks_singleton(entry: PooledCredential, singleton_tokens: dict[str, Any]) -> bool:
-    """Whether a Codex pool entry may adopt the auth.json singleton's token pair.
-
-    ``device_code`` IS the singleton. ``manual:device_code`` is ambiguous: a legacy alias of the
-    singleton (same account, must follow its rotations) or an independent account added with
-    ``hermes auth add openai-codex`` (must never be overwritten — adopting turned two logins into
-    one account, both hitting the same usage limit). Same principal proves the alias; unknown
-    identity fails closed.
-    """
-    if entry.source == "device_code":
-        return True
-    if entry.source != SOURCE_MANUAL_DEVICE_CODE:
-        return False
-    entry_identity = _codex_principal_identity(entry.access_token)
-    return entry_identity is not None and entry_identity == _codex_principal_identity(singleton_tokens.get("access_token"))
-
-
 def _next_priority(entries: list[PooledCredential]) -> int:
     return max((entry.priority for entry in entries), default=-1) + 1
 
@@ -1280,7 +1263,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             tokens = state.get("tokens") if isinstance(state, dict) else None
             if not isinstance(tokens, dict):
                 return entry
-            if is_codex and not _codex_entry_tracks_singleton(entry, tokens):
+            from agent.credential_pool_bound_refresh import codex_entry_tracks_singleton
+            if is_codex and not codex_entry_tracks_singleton(entry, tokens):
                 return entry
             store_access = tokens.get("access_token", "")
             store_refresh = tokens.get("refresh_token", "")
@@ -1458,6 +1442,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # on the rules below; an unchanged one lets a late 401 take the bearer a sibling already rotated in memory.
         with self._refresh_locked(self._single_use_refresh_lock_timeout()):
             if self.provider == "openai-codex":
+                if force and entry.source == SOURCE_MANUAL_DEVICE_CODE:
+                    from agent.credential_pool_bound_refresh import recover_manual_codex
+                    return recover_manual_codex(self, entry, failed_key, allow_post)
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
                 if synced is not entry and not force and not self._entry_needs_refresh(synced):
                     return synced
@@ -1621,7 +1608,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                            last_refresh=refreshed.get("last_refresh"))
         return self._post_outside_pool_lock(entry, post)
 
-    def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None):
+    def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
+                            codex_owner: Optional[tuple[str, str]] = None):
         if not self._store_can_save_rotation(entry):  # a spent single-use token must be saveable (#162931)
             return None
         # Single-use-token providers adopt fresher tokens from their store BEFORE spending the refresh_token; ``entry``
@@ -1632,6 +1620,11 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             elif self.provider in _TOKENS_SINGLETON_PROVIDERS:
                 entry = self._sync_entry_from_auth_store(entry)
                 updated = self._post_tokens_refresh(entry)
+                if codex_owner and _codex_principal_identity(updated.access_token) != codex_owner:
+                    # The grant has been spent. Do not publish the other principal's pair
+                    # or let a subsequent recovery exchange the consumed grant again.
+                    self._mark_dead_refresh_grant(entry, ValueError("Codex refresh changed principal"))
+                    return None
             elif (plugin_refresh := plugin_refresh_hook(self.provider)) is not None:
                 rotated = plugin_refresh(entry)
                 if not rotated:

@@ -14,7 +14,7 @@ def _compute_release_date() -> str:
         from hermes_cli.version_info import get_version_info
         info = get_version_info()
         if info.commit_date is not None:
-            return datetime.fromtimestamp(info.commit_date, tz=timezone.utc).strftime("%Y.%m.%d")
+            return datetime.fromtimestamp(info.commit_date, tz=timezone.utc).strftime("%Y.%-m.%-d")
     except Exception:
         pass
     # Fallback for unknown provenance
@@ -22,7 +22,8 @@ def _compute_release_date() -> str:
 
 
 def __getattr__(name: str) -> str:
-    """Old-updater compat: shipped updaters import ``__version__`` after the checkout swap.
+    """Old-updater compat: shipped updaters import ``__version__`` / ``__release_date__``
+    after the checkout swap.
 
     tests/compat/old_updater_surface.json freezes that import. In-tree code resolves
     identity through hermes_cli.version_info.get_version_info(); this reads only the
@@ -41,7 +42,6 @@ def __getattr__(name: str) -> str:
         except ModuleNotFoundError as exc:
             if exc.name != "pm.paths" and not "pm.paths".startswith(f"{exc.name}."):
                 raise
-            # The old editable finder may not know the new pm package yet.
             import json
             from pathlib import Path
             try:

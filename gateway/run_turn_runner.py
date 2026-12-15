@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -223,8 +224,30 @@ def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, st
     return {k: v for k, v in (("provider", provider), ("model", policy_model)) if v}
 
 
-def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, str, bool]:
-    """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
+def _resolution_rate_limit_reset(error: BaseException) -> float | None:
+    """The epoch a rate-limited resolution failure lifts, or ``None`` when nothing usable names one.
+
+    A captured ``resets_at`` wins, so an aged cooldown cannot restart its wait; otherwise a
+    ``retry_after`` or a delay named in the message counts from now."""
+    from agent.retry_utils import provider_retry_after_seconds, reset_delay_from_message
+
+    now = time.time()
+    resets_at = getattr(error, "resets_at", None)
+    if resets_at is None:
+        delay = getattr(error, "retry_after", None)
+        if delay is None:
+            delay = provider_retry_after_seconds(error) or reset_delay_from_message(str(error))
+        if isinstance(delay, (int, float)) and not isinstance(delay, bool) and math.isfinite(delay) and delay > 0:
+            resets_at = now + delay
+    if (not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool)
+            or not math.isfinite(resets_at) or resets_at <= now):
+        return None
+    return float(resets_at)
+
+
+def _resolution_failure_fields(exc: Exception, platform: Platform) -> tuple[str, str, bool, float | None]:
+    """``(chat text, failure_reason, retryable, resets_at)`` for a model/credential resolution failure before
+    the turn; ``resets_at`` is set only for a rate limit that names when it lifts."""
     from agent.error_classifier import FailoverReason
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
     from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES
@@ -234,40 +257,44 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
     if isinstance(exc, LocalRuntimeUnavailableError):
         # The chosen model is configured; its local server is down. Not a credential verdict, so
         # the client must not offer "Update API key" or sign-in: the sentence names the fix.
-        return f"⚠️ {exc}", exc.error_code, exc.retryable
+        return f"⚠️ {exc}", exc.error_code, exc.retryable, None
     if any(isinstance(link, AuthError) and link.code == "invalid_provider" for link in _cause_chain(exc)):
         # The chat names a provider that is no longer registered (a renamed or removed custom
         # provider kept in a session pin): pick another model, no key or sign-in can fix it (#151085).
         # Checked down the chain: the gateway's channel resolver wraps it in a RuntimeError.
-        return f"⚠️ {exc}", "invalid_provider", False
+        return f"⚠️ {exc}", "invalid_provider", False, None
     no_provider = next((link for link in _cause_chain(exc)
                         if isinstance(link, AuthError) and link.code == "no_provider_configured"), None)
     if no_provider is not None:
         # Nothing is selected, so the generic "use /login" reply misleads a named profile whose login
         # is shared but whose provider choice is its own: the resolver's sentence names the fix (#88609).
-        return f"⚠️ {no_provider}", auth_permanent, False
+        return f"⚠️ {no_provider}", auth_permanent, False, None
     own_login = next((link for link in _cause_chain(exc)
                       if isinstance(link, AuthError) and link.code in CLI_LOGIN_REFUSAL_CODES), None)
     if own_login is not None:
         # The provider's CLI isn't installed where the gateway runs (or a pinned path points nowhere), or every
         # pooled login is signed out: "/login" fixes neither, and the resolver's sentence names the install or
         # sign-in step.
-        return f"⚠️ {own_login}", auth_permanent, False
+        return f"⚠️ {own_login}", auth_permanent, False, None
     if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.
         from agent.turn_failure_copy import launch_credentials_copy
-        return launch_credentials_copy(exc), 'launch_credentials_unavailable', False
+        return launch_credentials_copy(exc), 'launch_credentials_unavailable', False, None
     if isinstance(exc, AuthorityRefusal):
         # Session-policy refusals carry a stable reason code (e.g. a CLI launch key revoked by
         # daemon restart): keep it in the reply so clients can act on it, and do not suggest
         # /login — the profile's own credentials were never in play.
         return (f"⚠️ This session's launch credentials are no longer available ({exc.reason}), so this "
-                "message wasn't processed. Start a new session from the CLI to bind them again.", auth_permanent, False)
-    if any(is_rate_limited_auth_error(link) for link in _cause_chain(exc)):
-        # Quota cap with valid credentials: /login cannot help; name the reset window (#89401).
+                "message wasn't processed. Start a new session from the CLI to bind them again.", auth_permanent, False,
+                None)
+    rate_limited = next((link for link in _cause_chain(exc) if is_rate_limited_auth_error(link)), None)
+    if rate_limited is not None:
+        # Quota cap with valid credentials: /login cannot help; name the reset window (#89401). The reset
+        # epoch lets the bot loop guard hold the chat until then instead of until a human writes.
         from gateway.run import _gateway_provider_error_reply
-        return _gateway_provider_error_reply(str(exc)), FailoverReason.rate_limit.value, True
+        return (_gateway_provider_error_reply(str(exc)), FailoverReason.rate_limit.value, True,
+                _resolution_rate_limit_reset(rate_limited))
     transient_auth = next(
         (link for link in _cause_chain(exc)
          if isinstance(link, AuthError) and not link.relogin_required
@@ -278,13 +305,13 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         raw_code = transient_auth.code or ""
         code = "overloaded" if raw_code in ("", "temporarily_unavailable", "upstream_blocked") else raw_code
         if platform == Platform.LOCAL:
-            return f"⚠️ {exc}", code, True
+            return f"⚠️ {exc}", code, True, None
         from gateway.run import _gateway_provider_error_reply
-        return _gateway_provider_error_reply(str(exc)), code, True
+        return _gateway_provider_error_reply(str(exc)), code, True, None
     if platform == Platform.LOCAL:
         # The local operator reads the terminal: the resolver's own sentence ("provider 'custom'
         # resolved without credentials ...") is the diagnosis; /login is not.
-        return f"⚠️ {exc}", auth_permanent, False
+        return f"⚠️ {exc}", auth_permanent, False, None
     links = list(_cause_chain(exc))
     host = any(isinstance(link, OSError) for link in links)
     auth = any(isinstance(link, AuthError) for link in links)
@@ -293,8 +320,14 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # with no credential verdict: /login cannot fix it, the gateway log can (#140344).
         # host_error sits on the gateway layer, so clients don't offer "Switch provider"; not retryable,
         # since a deleted bundle or unreadable store fails the same way until the host is fixed.
-        return t("gateway.errors.generic_failed"), "host_error", False
-    return t("gateway.errors.no_credentials"), auth_permanent, False
+        return t("gateway.errors.generic_failed"), "host_error", False, None
+    return t("gateway.errors.no_credentials"), auth_permanent, False, None
+
+
+def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, str, bool]:
+    """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
+    text, reason, retryable, _resets_at = _resolution_failure_fields(exc, platform)
+    return text, reason, retryable
 
 
 
@@ -1559,10 +1592,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # turn, and an API receipt reports failure, never a completed turn with an apology.
             logger.warning("Model resolution failed for session %s: %s", ctx.session_key or "", exc, exc_info=True)
             from agent.turn_failure_copy import stamp_failure
-            text, reason, retryable = _resolution_failure_reply(exc, ctx.source.platform)
-            return stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [],
-                                  "failed": True, "completed": False, "error": str(exc),
-                                  **_resolution_failure_identity(exc, policy, runner)}, reason, retryable)
+            text, reason, retryable, resets_at = _resolution_failure_fields(exc, ctx.source.platform)
+            result = stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [],
+                                    "failed": True, "completed": False, "error": str(exc),
+                                    **_resolution_failure_identity(exc, policy, runner)}, reason, retryable)
+            if resets_at is not None:
+                result["failure_resets_at"] = resets_at
+            return result
         from gateway.session_authorities import active_authority
         from gateway.session_worker_construct import session_routing
         pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing

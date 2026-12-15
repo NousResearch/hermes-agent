@@ -10,10 +10,11 @@ Nous, WARNING otherwise.
 
 import contextlib
 import logging
+import math
 import threading
 import time
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from agent.i18n import t
 from hermes_constants import display_hermes_home, get_hermes_home, profile_name_for_home
@@ -73,40 +74,51 @@ def format_local_reset(epoch: float) -> str:
     return safe_strftime(datetime.fromtimestamp(epoch).astimezone(), "%Y-%m-%d %H:%M %Z")
 
 
-def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False) -> Optional[str]:
-    """The "all N credentials … are cooling down" error when the provider's pool is fully benched.
+class PoolCooldown(NamedTuple):
+    message: str
+    resets_at: float
 
-    ``resolve_provider_client()`` returns ``None`` both when no credential exists and when every
-    pool entry sits in a 429/quota cooldown, so the raise sites could only say "no credentials
-    were found. Run hermes auth add …" — wrong on both counts for a valid OAuth grant that is
-    merely rate-limited (#56810). Read the persisted pool state (no seeding, no writes) and name
-    the cooldown and its reset time instead; ``None`` when the pool is empty or a credential is
-    usable (the caller keeps the missing-credential diagnostic). *rate_limited_only*: also ``None``
-    unless every live bench is a 429, so an auth or billing bench keeps its own remedy.
+
+def pool_cooldown(provider_id: str, *, rate_limited_only: bool = False) -> PoolCooldown | None:
+    """Describe a fully benched pool and carry its earliest reset from the same persisted read.
+
+    Return a cooldown only when every live row is benched with a known future reset.
     """
-    from agent.credential_pool import STATUS_DEAD, PooledCredential, _exhausted_until
+    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, PooledCredential, _exhausted_until
     from hermes_cli.auth import read_credential_pool
 
     entries = []
     with contextlib.suppress(Exception):
-        entries = [PooledCredential.from_dict(provider_id, e)
-                   for e in read_credential_pool(provider_id) if isinstance(e, dict)]
-    live = [e for e in entries if e.last_status != STATUS_DEAD]
-    if not live or (rate_limited_only and any(e.last_error_code != 429 for e in live)):
+        entries = [PooledCredential.from_dict(provider_id, entry)
+                   for entry in read_credential_pool(provider_id) if isinstance(entry, dict)]
+    live = [entry for entry in entries if entry.last_status != STATUS_DEAD]
+    if not live or any(entry.last_status != STATUS_EXHAUSTED for entry in live):
+        return None
+    if rate_limited_only and any(entry.last_error_code != 429 for entry in live):
         return None
     now = time.time()
-    resets = [until for e in live
-              for until in (_exhausted_until(e, sole_credential=len(live) == 1),)
-              if until is not None and until > now]
-    if len(resets) != len(live):
-        return None
-    when = format_local_reset(min(resets))
-    which = ("its only credential is" if len(live) == 1
-             else f"all {len(live)} credentials are")
-    return (f"Provider '{provider_id}' is set in config.yaml but {which} cooling down after a "
-            f"rate limit / quota error (429); the next one resets at {when}. Wait for the reset, "
-            f"add another credential with `hermes auth add {provider_id}`, or switch to a "
-            "different provider with `hermes model`.")
+    resets = []
+    for entry in live:
+        reset = _exhausted_until(entry, sole_credential=len(live) == 1)
+        if reset is None or not math.isfinite(reset) or reset <= now:
+            return None
+        resets.append(reset)
+    resets_at = min(resets)
+    when = format_local_reset(resets_at)
+    which = "its only credential is" if len(live) == 1 else f"all {len(live)} credentials are"
+    return PoolCooldown(
+        f"Provider '{provider_id}' is set in config.yaml but {which} cooling down after a "
+        f"rate limit / quota error (429); the next one resets at {when}. Wait for the reset, "
+        f"add another credential with `hermes auth add {provider_id}`, or switch to a "
+        "different provider with `hermes model`.",
+        resets_at,
+    )
+
+
+def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False) -> Optional[str]:
+    """A read-only cooldown diagnostic for consumers that need only the text."""
+    cooldown = pool_cooldown(provider_id, rate_limited_only=rate_limited_only)
+    return cooldown.message if cooldown else None
 
 
 class ProviderCredentialsExhaustedError(RuntimeError):

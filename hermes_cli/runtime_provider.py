@@ -495,19 +495,19 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
     if not token:
         # A benched key is not a missing credential; telling the user to re-authenticate
         # would send them chasing a cooldown that lifts on its own.
-        from agent.auxiliary_unavailable import pool_cooldown_message
-        if cooldown := pool_cooldown_message("anthropic", rate_limited_only=True):
-            raise AuthError(cooldown, provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
+        from agent.auxiliary_unavailable import pool_cooldown
+        if cooldown := pool_cooldown("anthropic", rate_limited_only=True):
+            raise AuthError(cooldown.message, provider="anthropic", code=MODEL_RATE_LIMITED_CODE,
+                            resets_at=cooldown.resets_at)
         if model and (unscoped := resolve_anthropic_token()):
-            raise AuthError(_anthropic_model_refusal(unscoped, model), provider="anthropic",
-                            code=MODEL_RATE_LIMITED_CODE)
+            raise _anthropic_model_refusal(unscoped, model)
         # Every stored login cooling for this model: the model-less lookup above is refused by the same
         # windows, so it cannot tell a cooldown from an empty store (#128510).
         if model and (reset := _anthropic_model_reset(model)):
             from agent.auxiliary_unavailable import format_local_reset
             raise AuthError(f"Every Anthropic credential is rate-limited for {model} until {format_local_reset(reset)}; "
                             "other Claude models remain available (see `hermes auth list`).",
-                            provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
+                            provider="anthropic", code=MODEL_RATE_LIMITED_CODE, resets_at=reset)
         raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG, provider="anthropic")
     return token
 
@@ -529,7 +529,7 @@ def _anthropic_model_reset(model: str) -> Optional[float]:
     return min(w for w in waits if w) if waits and all(waits) else None
 
 
-def _anthropic_model_refusal(token: str, model: str) -> str:
+def _anthropic_model_refusal(token: str, model: str) -> AuthError:
     from agent.auxiliary_unavailable import format_local_reset
     from agent.credential_pool import load_pool
 
@@ -539,11 +539,13 @@ def _anthropic_model_refusal(token: str, model: str) -> str:
     except Exception:
         logger.debug("Failed to read the Anthropic cooldown for %s", model, exc_info=True)
     if reset is not None:
-        return (f"The Anthropic credential in use is rate-limited for every Claude model (a credential-wide "
-                f"429) until {format_local_reset(reset)}. Wait for the reset, use a different Anthropic "
-                "key or login, or switch provider with `hermes model`.")
-    return (f"Anthropic credentials are rate-limited for {model}; "
-            "other Claude models remain available (see `hermes auth list`).")
+        message = (f"The Anthropic credential in use is rate-limited for every Claude model (a credential-wide "
+                   f"429) until {format_local_reset(reset)}. Wait for the reset, use a different Anthropic "
+                   "key or login, or switch provider with `hermes model`.")
+    else:
+        message = (f"Anthropic credentials are rate-limited for {model}; "
+                   "other Claude models remain available (see `hermes auth list`).")
+    return AuthError(message, provider="anthropic", code=MODEL_RATE_LIMITED_CODE, resets_at=reset)
 
 
 def _host_derived_api_key(base_url: str) -> str:

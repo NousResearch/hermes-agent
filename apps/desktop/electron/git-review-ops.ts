@@ -101,12 +101,12 @@ function ghEnv(ghBin) {
 
 // Run the `gh` CLI in a repo. Resolves { ok, stdout, stderr } so callers branch
 // on availability/auth without a throw. gh missing/unauthed → ok:false.
-function runGh(args, cwd, ghBin): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+function runGh(args, cwd, ghBin, timeoutMs = 30_000): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise(resolve => {
     execFile(
       ghBin || 'gh',
       args,
-      { cwd, env: ghEnv(ghBin), windowsHide: true, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 },
+      { cwd, env: ghEnv(ghBin), windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
       (err, stdout, stderr) =>
         resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(err?.stderr ?? stderr ?? '') })
     )
@@ -912,155 +912,6 @@ async function reviewPrList(repoPath, ghBin, branches, numbers, gitBin?: string 
   return { ghReady: true, prs }
 }
 
-// One request per hop, asked only when someone opens a stack, so a long chain
-// is cut here and reported as such rather than walked to its end.
-const PR_STACK_HOPS = 8
-
-type GhAsk = (field: string) => Promise<{ hit?: unknown; id?: string } | null>
-
-const stackEntry = (pr: GhPrNode) => ({ ...prPayload(pr), headRepo: repoId(pr.headRepository) })
-
-async function stackNodes(ask: GhAsk, field: string): Promise<[string, GhPrNode[]]> {
-  const repo = await ask(`${field} { nodes { ${PR_NODE_FIELDS} } }`)
-  const nodes = (repo?.hit as { nodes?: GhPrNode[] } | undefined)?.nodes ?? []
-
-  return [repoId(repo), nodes.filter(Boolean)]
-}
-
-// Toward the trunk. A PR's base names a branch of the BASE repo, so its parent
-// is a PR whose head is that repo's own branch: a fork PR whose branch merely
-// shares the name is never the parent. Several candidates stop the walk and
-// come back as an ambiguous edge instead of a guess.
-async function stackParents(ask: GhAsk, focus: GhPrNode) {
-  const above: GhPrNode[] = []
-  const seen = new Set([focus.number])
-  let cur = focus
-
-  for (let hop = 0; hop < PR_STACK_HOPS; hop += 1) {
-    if (!cur.baseRefName || cur.baseRefName === trunkOf(cur)) {
-      return { above, ambiguous: [], truncated: false }
-    }
-
-    const [id, nodes] = await stackNodes(
-      ask,
-      `pullRequests(headRefName: ${JSON.stringify(cur.baseRefName)}, first: 10, ` +
-        'orderBy: {field: CREATED_AT, direction: DESC})'
-    )
-
-    const own = nodes.filter(node => id && repoId(node.headRepository) === id)
-    const open = own.filter(node => node.state === 'OPEN')
-    const pick = open.length > 0 ? open : own
-
-    if (pick.length > 1) {
-      return { above, ambiguous: pick.map(stackEntry), truncated: false }
-    }
-
-    if (pick.length === 0 || seen.has(pick[0].number)) {
-      return { above, ambiguous: [], truncated: false }
-    }
-
-    cur = pick[0]
-    seen.add(cur.number)
-    above.unshift(cur)
-  }
-
-  return { above, ambiguous: [], truncated: true }
-}
-
-// Away from the trunk while the line is single; a branch point comes back as
-// `children`. Only a PR whose head is the base repo's own branch can have
-// children: open PRs here targeting its branch NAME target our branch of that
-// name, not the fork's.
-async function stackChildren(ask: GhAsk, focus: GhPrNode, seen: Set<number | undefined>) {
-  const below: GhPrNode[] = []
-  let cur = focus
-
-  for (let hop = 0; hop < PR_STACK_HOPS; hop += 1) {
-    if (!ownHead(cur)) {
-      return { below, children: [], truncated: false }
-    }
-
-    const [, nodes] = await stackNodes(
-      ask,
-      `pullRequests(baseRefName: ${JSON.stringify(cur.headRefName)}, states: [OPEN], first: 10, ` +
-        'orderBy: {field: CREATED_AT, direction: ASC})'
-    )
-
-    const next = nodes.filter(node => !seen.has(node.number))
-
-    if (next.length !== 1) {
-      return { below, children: next.map(stackEntry), truncated: false }
-    }
-
-    cur = next[0]
-    seen.add(cur.number)
-    below.push(cur)
-  }
-
-  return { below, children: [], truncated: true }
-}
-
-// The chain of PRs a PR depends on and that depend on it, read from each PR's
-// base and head repository IDs and refs, never from titles. Reads only: the
-// checkout is never touched.
-async function reviewPrStack(repoPath: string, ghBin: string | null | undefined, number: number, gitBin?: string | null) {
-  const notReady = { ghReady: false, stack: null }
-
-  if (gitBin === null || !Number(number)) {
-    return notReady
-  }
-
-  let cwd
-
-  try {
-    cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review PR stack' })
-  } catch {
-    return notReady
-  }
-
-  const repo = await runGh(['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], cwd, ghBin)
-  const [owner, name] = repo.stdout.trim().split('/')
-
-  if (!repo.ok || !owner || !name) {
-    return notReady
-  }
-
-  const ask: GhAsk = async field => {
-    const query = `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { id\nhit: ${field} } }`
-    const res = await runGh(['api', 'graphql', '-f', `query=${query}`], cwd, ghBin)
-
-    try {
-      return res.ok ? (JSON.parse(res.stdout)?.data?.repository ?? null) : null
-    } catch {
-      return null
-    }
-  }
-
-  const focus = (await ask(`pullRequest(number: ${Number(number)}) { ${PR_NODE_FIELDS} }`))?.hit as
-    | GhPrNode
-    | undefined
-
-  if (!focus?.headRefName) {
-    return { ghReady: true, stack: null }
-  }
-
-  const up = await stackParents(ask, focus)
-  const down = await stackChildren(ask, focus, new Set([focus.number, ...up.above.map(pr => pr.number)]))
-  const chain = [...up.above, focus, ...down.below].map(stackEntry)
-
-  return {
-    ghReady: true,
-    stack: {
-      ambiguousParents: up.ambiguous,
-      chain,
-      children: down.children,
-      focus: Number(focus.number),
-      root: chain[0].base,
-      truncated: up.truncated || down.truncated
-    }
-  }
-}
-
 // Create a PR for the current branch (pushing first so gh has a remote ref),
 // letting gh fill title/body from the commits. Returns the new PR url.
 async function reviewCreatePr(repoPath, gitBin, ghBin) {
@@ -1195,10 +1046,16 @@ async function repoStatus(repoPath, gitBin) {
   return result
 }
 
+export type { GhPrNode }
+
 export {
   branchBase,
   fileDiffVsHead,
   gitFor,
+  ownHead,
+  PR_NODE_FIELDS,
+  prPayload,
+  repoId,
   repoStatus,
   resolveRenamePath,
   REVIEW_FILE_CAP,
@@ -1208,11 +1065,12 @@ export {
   reviewDiff,
   reviewList,
   reviewPrList,
-  reviewPrStack,
   reviewPush,
   reviewRevert,
   reviewRevParse,
   reviewShipInfo,
   reviewStage,
-  reviewUnstage
+  reviewUnstage,
+  runGh,
+  trunkOf
 }

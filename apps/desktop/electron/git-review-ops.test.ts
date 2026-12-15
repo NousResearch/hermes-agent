@@ -7,6 +7,7 @@ import path from 'node:path'
 
 import { afterEach, test, vi } from 'vitest'
 
+import { reviewPrStack } from './git-pr-stack'
 import { repoProgramEnv } from './git-repo-programs'
 import {
   fileDiffVsHead,
@@ -20,7 +21,6 @@ import {
   reviewDiff,
   reviewList,
   reviewPrList,
-  reviewPrStack,
   reviewPush,
   reviewRevert,
   reviewRevParse,
@@ -1172,6 +1172,13 @@ function githubGh(prs: Array<{ base: string; head: string; number: number; repo?
     url: `https://github.com/o/r/pull/${pr.number}`
   })
 
+  // GitHub returns at most `first` nodes and says whether more are left.
+  const page = (query: string, nodes: unknown[]) => {
+    const first = Number(/first: (\d+)/.exec(query)?.[1])
+
+    return { nodes: nodes.slice(0, first), pageInfo: { hasNextPage: nodes.length > first } }
+  }
+
   const answer = (query: string) => {
     const byNumber = /pullRequest\(number: (\d+)\)/.exec(query)
     const byHead = /pullRequests\(headRefName: "([^"]+)"/.exec(query)
@@ -1184,10 +1191,10 @@ function githubGh(prs: Array<{ base: string; head: string; number: number; repo?
     }
 
     if (byHead) {
-      return { nodes: prs.filter(pr => pr.head === byHead[1]).map(node) }
+      return page(query, prs.filter(pr => pr.head === byHead[1]).map(node))
     }
 
-    return { nodes: prs.filter(pr => pr.base === byBase?.[1] && (pr.state ?? 'OPEN') === 'OPEN').map(node) }
+    return page(query, prs.filter(pr => pr.base === byBase?.[1] && (pr.state ?? 'OPEN') === 'OPEN').map(node))
   }
 
   ;(
@@ -1241,6 +1248,34 @@ test('reviewPrStack links the middle of three PRs by repository and ref; same-na
     [2]
   )
   assert.deepEqual(ambiguous?.ambiguousParents.map(entry => entry.number).sort(), [1, 4])
+})
+
+test('reviewPrStack marks a stack truncated when a hop has unread pages instead of dropping PRs', async () => {
+  const dir = makeRepo()
+
+  githubGh([
+    { base: 'main', head: 'feat/a', number: 1 },
+    ...Array.from({ length: 11 }, (_, i) => ({ base: 'feat/a', head: `feat/c${i}`, number: 20 + i }))
+  ])
+
+  const { stack } = await reviewPrStack(dir, 'gh', 1, 'git')
+
+  assert.equal(stack?.children.length, 10)
+  assert.equal(stack?.truncated, true)
+
+  githubGh([
+    ...Array.from({ length: 40 }, (_, i) => ({ base: 'main', head: 'shared', number: 40 + i, repo: 'R_fork' })),
+    { base: 'main', head: 'shared', number: 1 },
+    { base: 'shared', head: 'feat/b', number: 2 }
+  ])
+
+  const up = (await reviewPrStack(dir, 'gh', 2, 'git')).stack
+
+  assert.deepEqual(
+    up?.chain.map(entry => entry.number),
+    [2]
+  )
+  assert.equal(up?.truncated, true)
 })
 
 test('gitBin=null degrades reads and refuses mutations without spawning git or gh', async () => {

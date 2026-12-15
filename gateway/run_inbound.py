@@ -29,6 +29,7 @@ from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
+from gateway.run_inbound_native_media import GatewayInboundNativeMediaMixin, consume_native_media
 from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
 from gateway.run_plugin_injection import GatewayPluginInjectionMixin
 from gateway.run_turn_setup_guard import cancel_preagent_setup, pending_setup_busy_notice
@@ -77,6 +78,7 @@ def strip_discord_triggering_note(event: Any, message_text: Any) -> Any:
 
 class GatewayInboundMixin(
     GatewayInboundHooksMixin, GatewayInboundTranscriptionMixin, GatewayPluginInjectionMixin, GatewayInboundMoaMixin,
+    GatewayInboundNativeMediaMixin,
 ):
     """Inbound message pipeline (_handle_message, text/media preparation, durable-turn markers, plugin injection) for GatewayRunner."""
 
@@ -1801,7 +1803,7 @@ class GatewayInboundMixin(
         # run_conversation site; derive it here only for tests and legacy standalone callers.
         session_key = session_key or self._session_key_for_source(source)
         # Reset only this session's per-call buffer; other sessions may be concurrently preparing.
-        self._consume_pending_native_image_paths(session_key)
+        self._consume_pending_native_image_paths(session_key), consume_native_media(self, session_key)
         from gateway.session_context_refs import authored_reference_context
         # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
         if (attached := await authored_reference_context(self, event, source, session_key)) is None:
@@ -1813,6 +1815,7 @@ class GatewayInboundMixin(
             message_text = record_vision_note(event, message_text, enriched, image_paths)
         if audio_paths:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
+        audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)

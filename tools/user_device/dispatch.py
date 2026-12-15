@@ -29,9 +29,9 @@ NOT_CONNECTED_ERROR = (
     "device=\"agent\".")
 WITHDRAWN_ERROR = (
     "The user turned off \"Execution on this computer\" for you in the Hermes Desktop app, so nothing can run on "
-    "their computer right now. Tell them they can turn it back on in your agent settings (Safety ▸ Your "
-    "computer), or use device=\"agent\".")
-_AUTHORIZE_TIMEOUT_S = 600  # an Ask-every-time card waits for the person
+    "their computer right now. Tell them they can turn it back on with the This computer switch on your "
+    "agent's page in the app, or use device=\"agent\".")
+_AUTHORIZE_TIMEOUT_S = 600  # an older app's Ask-every-time card waits for the person
 _RELEASE_TIMEOUT_S = 10
 _DETAIL_MAX = 1_000_000  # the consent card scrolls; the contract's cap (DeviceAuthorizeRequestParams.detail)
 _SUMMARY_MAX = 500

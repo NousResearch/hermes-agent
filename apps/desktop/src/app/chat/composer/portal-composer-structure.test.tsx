@@ -183,6 +183,8 @@ function DictatingComposer({
             conversation={{
               active: false,
               levelStore: atom(0),
+              micLevelStore: atom(0),
+              wordsStore: atom(''),
               muted: false,
               onEnd: vi.fn(),
               onStart: vi.fn(),
@@ -226,40 +228,53 @@ function DictatingComposer({
   )
 }
 
-describe('portal composer while dictating (HADESK-378)', () => {
-  it('renders the strip alone: no `+` and no tool lane beside it', () => {
+describe('portal composer while dictating: one on/off switch', () => {
+  it('keeps every control; the mic reads on, with its waveform, and no record/stop strip', () => {
     const { container } = render(<DictatingComposer />)
     const body = container.querySelector<HTMLElement>("[data-slot='portal-composer-body']")
+    const mic = container.querySelector<HTMLElement>('.portal-composer-mic')
 
     expect(body?.hasAttribute('data-dictating')).toBe(true)
-    expect(body?.hasAttribute('data-empty')).toBe(true)
-    expect(container.querySelector('.portal-composer-add')).toBeNull()
-    expect(container.querySelector('.portal-composer-tools')).toBeNull()
-    expect(container.querySelector("[data-slot='portal-dictation-strip']")).toBeTruthy()
+    expect(container.querySelector('.portal-composer-add')).toBeTruthy()
+    expect(container.querySelector('.portal-composer-tools')).toBeTruthy()
+    expect(container.querySelector("[aria-label='Talk to Hermes']")).toBeTruthy()
+    expect(container.querySelector("[data-slot='portal-dictation-strip']")).toBeNull()
+    expect(container.querySelector("[data-slot='portal-dictation-timer']")).toBeNull()
+    expect(mic?.getAttribute('aria-pressed')).toBe('true')
+    expect(mic?.getAttribute('aria-label')).toBe('Turn off dictation')
+    expect(mic?.querySelector("[data-slot='portal-mic-waveform']")).toBeTruthy()
+  })
+
+  it('reads off (no waveform) while the last words land in the draft', () => {
+    const { container } = render(<DictatingComposer partial="three" status="transcribing" />)
+    const mic = container.querySelector<HTMLElement>('.portal-composer-mic')
+
+    expect(mic?.getAttribute('aria-pressed')).toBe('false')
+    expect(mic?.getAttribute('aria-label')).toBe('Dictate')
+    expect(mic?.querySelector("[data-slot='portal-mic-waveform']")).toBeNull()
   })
 })
 
 describe('portal composer live dictation transcript (HADESK-621)', () => {
-  it('stays a plain strip while the engine streams nothing', () => {
+  it('shows no words pane while the engine streams nothing', () => {
     const { container } = render(<DictatingComposer />)
 
     expect(container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
-    expect(container.querySelector("[data-slot='portal-dictation-strip']")).toBeTruthy()
   })
 
   it('leaves the draft in the editor above the live words and the words alone in the pane', async () => {
     const { container } = render(<DictatingComposer draft="Hi, can you summarize" partial="three?" />)
     const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
     const pane = container.querySelector<HTMLElement>("[data-slot='portal-dictation-transcript']")
-    const strip = container.querySelector<HTMLElement>("[data-slot='portal-dictation-strip']")
+    const tools = container.querySelector<HTMLElement>("[data-slot='composer-tools']")
 
     // The draft keeps the editor it was typed in — never a second copy inside the pane.
     expect(editor!.textContent).toBe('Hi, can you summarize')
     await waitFor(() => expect(container.querySelector('.portal-composer-body')!.hasAttribute('data-empty')).toBe(false))
     expect(editor!.compareDocumentPosition(pane!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(pane!.textContent).toBe('three?')
-    // Directly above the strip, inside the same card.
-    expect(strip!.previousElementSibling).toBe(pane)
+    // Between the draft and the controls, inside the same card.
+    expect(pane!.compareDocumentPosition(tools!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(pane!.getAttribute('aria-live')).toBe('polite')
     expect(pane!.hasAttribute('data-live')).toBe(true)
   })
@@ -282,10 +297,9 @@ describe('portal composer live dictation transcript (HADESK-621)', () => {
     expect(settled!.textContent).toBe('three four')
     expect(settled!.hasAttribute('data-live')).toBe(false)
 
-    // Cancel / stop clears the partial with the take: the card is its plain strip again.
+    // The transcript took their place in the draft: the pane goes with the take.
     view.rerender(<DictatingComposer />)
     expect(view.container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
-    expect(view.container.querySelector("[data-slot='portal-dictation-strip']")).toBeTruthy()
   })
 })
 

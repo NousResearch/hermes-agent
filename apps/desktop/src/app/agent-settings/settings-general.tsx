@@ -457,7 +457,7 @@ export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
   }
 
   return (
-    <div className="agent-avatar-setting">
+    <div className="agent-avatar-setting" data-photo={resolved.image ? '' : undefined}>
       <ListRow
         action={
           <div className="agent-avatar-setting-actions">

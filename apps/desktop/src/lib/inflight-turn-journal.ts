@@ -2,7 +2,8 @@ import {
   type ChatMessage,
   type ChatMessagePart,
   chatMessageText,
-  normalizeWs as normalizedText
+  normalizeWs as normalizedText,
+  textFromUnknown
 } from '@/lib/chat-messages'
 import {
   withoutCoveredAssistantPrefix,
@@ -412,6 +413,9 @@ function boundedString(value: string, maxChars: number): string {
   return value.length <= maxChars ? value : value.slice(0, maxChars)
 }
 
+// `text` is made a string before it is bounded: a part holding anything else (a row put in the
+// store without passing hydration) would otherwise throw here or be written as a snapshot the
+// reader rejects.
 function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
   const timestamp =
     'timestamp' in part && typeof part.timestamp === 'number' && Number.isFinite(part.timestamp)
@@ -421,7 +425,7 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
   if (part.type === 'text') {
     return {
       type: 'text',
-      text: boundedString(part.text, MAX_TEXT_PART_CHARS),
+      text: boundedString(textFromUnknown(part.text), MAX_TEXT_PART_CHARS),
       ...timestamp,
       ...(part.sourceRowId === undefined ? {} : { sourceRowId: part.sourceRowId }),
       ...(part.parentId === undefined ? {} : { parentId: boundedString(part.parentId, MAX_METADATA_CHARS) })
@@ -431,7 +435,7 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
   if (part.type === 'reasoning') {
     return {
       type: 'reasoning',
-      text: boundedString(part.text, MAX_TEXT_PART_CHARS),
+      text: boundedString(textFromUnknown(part.text), MAX_TEXT_PART_CHARS),
       ...timestamp,
       ...(part.parentId === undefined ? {} : { parentId: boundedString(part.parentId, MAX_METADATA_CHARS) })
     }
@@ -463,6 +467,10 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
   return null
 }
 
+const unusableJoinText = (part: ChatMessagePart) =>
+  (part.type === 'text' || part.type === 'reasoning') &&
+  (typeof part.text !== 'string' || part.text.length > MAX_TEXT_PART_CHARS)
+
 function boundedMessages(messages: ChatMessage[]): ChatMessage[] | null {
   const bounded =
     messages.length <= MAX_JOURNALED_MESSAGES
@@ -471,18 +479,15 @@ function boundedMessages(messages: ChatMessage[]): ChatMessage[] | null {
 
   // User text and attachment refs are the recovery join key. Truncating either
   // could attach a journal tail to the wrong transcript row, so pathological
-  // prompts skip journaling instead of weakening the match.
+  // prompts skip journaling instead of weakening the match. Text that is not a
+  // string is no key at all: it is skipped the same way, not rewritten into one.
   if (
     bounded.some(message => {
       if (message.role !== 'user') {
         return false
       }
 
-      if (
-        message.parts.some(
-          part => (part.type === 'text' || part.type === 'reasoning') && part.text.length > MAX_TEXT_PART_CHARS
-        )
-      ) {
+      if (message.parts.some(unusableJoinText)) {
         return true
       }
 
@@ -1427,17 +1432,28 @@ export function resetInFlightTurnJournalStateForTests(): void {
   sessionStoreSwept = false
 }
 
+// An overdue write runs inside the session-state commit, before the new state is published, and
+// the timer write has no caller to catch for it. A row the journal cannot read must fail neither:
+// the write is dropped and the last good snapshot stays.
 function writeSnapshot(storedSessionId: string, state: JournalableSessionState): void {
-  const tail = recoverableTail(state.messages, state.streamId)
-
-  if (tail.length === 0) {
-    return
-  }
-
   const store = storage()
   const key = sessionStorageKey(storedSessionId)
 
   if (!store || !key) {
+    return
+  }
+
+  try {
+    journalTail(store, key, state)
+  } catch {
+    tombstoneUnlessRecoverable(store, key)
+  }
+}
+
+function journalTail(store: Storage, key: string, state: JournalableSessionState): void {
+  const tail = recoverableTail(state.messages, state.streamId)
+
+  if (tail.length === 0) {
     return
   }
 

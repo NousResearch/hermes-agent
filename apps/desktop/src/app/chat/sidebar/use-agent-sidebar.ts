@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type ComponentProps, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
 
 import { mutateSessionHttp } from '@/api/sessions'
-import { type SessionInfo } from '@/hermes'
+import { type SessionInfo, type SessionSearchMatch } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
@@ -69,6 +69,13 @@ function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<st
   return reported !== undefined && reported > (row.last_active || row.started_at)
     ? { ...row, last_active: reported }
     : row
+}
+
+// A loaded row replaces its search hit but keeps why the gateway matched it (the excerpt under it).
+function withSearchMatch(row: SessionInfo, matches: ReadonlyMap<string, SessionSearchMatch>): SessionInfo {
+  const match = matches.get(sessionRowKey(row))
+
+  return match && !row.search_match ? { ...row, search_match: match } : row
 }
 
 /** Session ownership and writes for the normal agent sidebar. */
@@ -254,7 +261,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
                 ...search.rows,
                 ...(showArchived ? archivedCandidates : allCandidates)
                   .filter(matches)
-                  .map(row => withReportedActivity(row, search.reportedActivity))
+                  .map(row => withSearchMatch(withReportedActivity(row, search.reportedActivity), search.matches))
               ].map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
             ).values()
           ]
@@ -266,6 +273,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       isSearching,
       matches,
       restingPool,
+      search.matches,
       search.reportedActivity,
       search.rows,
       showArchived
@@ -511,8 +519,10 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         pinnedBase.filter(row => matches(row) && (query.trim() || !hiddenAgents.includes(sessionAgentKey(row, owner)))),
         gateway,
         owner
-      ).map(row => (isSearching ? withReportedActivity(row, search.reportedActivity) : row)),
-    [gateway, hiddenAgents, isSearching, matches, owner, pinnedBase, query, search.reportedActivity]
+      ).map(row =>
+        isSearching ? withSearchMatch(withReportedActivity(row, search.reportedActivity), search.matches) : row
+      ),
+    [gateway, hiddenAgents, isSearching, matches, owner, pinnedBase, query, search.matches, search.reportedActivity]
   )
 
   return {

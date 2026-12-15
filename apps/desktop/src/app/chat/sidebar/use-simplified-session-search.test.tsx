@@ -147,3 +147,46 @@ it('keeps ordinary search matches but routes the reserved canonical chat through
   await waitFor(() => expect(result.current.pending).toBe(false))
   expect(result.current.rows.map(row => row.id)).toEqual(['ordinary', 'untitled'])
 })
+
+it("an agent switch while a Retry is in flight never shows the previous agent's answer as a new hit", async () => {
+  $apiRequestScope.set({ connectionId: 'alpha', profile: 'default' })
+  $profiles.set([{ name: 'research', is_default: false }] as typeof $profiles.value)
+  $fleetRoster.set({
+    sources: [],
+    agents: [{ connectionId: 'beta', profile: 'ops', connectionLabel: 'Beta', connectionKind: 'remote', handle: 'ops' }]
+  })
+  let release: (value: unknown) => void = () => undefined
+  let betaCalls = 0
+  vi.spyOn(api, 'hermesApi').mockImplementation(async request => {
+    if (request.connectionId === 'beta') {
+      betaCalls += 1
+
+      if (betaCalls === 1) {
+        throw new Error('offline')
+      }
+
+      // The retry hangs until after the agent switch.
+      await new Promise(resolve => (release = resolve))
+    }
+
+    return { results: [{ ...hit, session_id: `${request.connectionId}-${request.profile}-hit` }] }
+  })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.failed).toBe(true))
+
+  let retry: Promise<void> = Promise.resolve()
+  act(() => {
+    retry = result.current.retryFailed()
+  })
+  await waitFor(() => expect(result.current.pending).toBe(true))
+  // Switch agents: beta leaves the roster, so the search starts over against alpha alone.
+  act(() => $fleetRoster.set({ sources: [], agents: [] }))
+  await waitFor(() => expect(result.current.pending).toBe(false))
+  await act(async () => {
+    release(undefined)
+    await retry
+  })
+
+  expect(result.current.failed).toBe(false)
+  expect(result.current.rows.map(row => row.id)).toEqual(['alpha-research-hit'])
+})

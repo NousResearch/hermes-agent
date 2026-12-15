@@ -896,6 +896,20 @@ class GatewaySessionCommandsMixin:
         from agent.conversation_compression_manual import compress_now, render_compress_result
         from gateway.run import _platform_config_key
 
+        from agent.prompt_cache_lifecycle.edge import SessionRetired, session_retired
+
+        # Automatic runs only (a typed /compress passes no trigger): the archive can land after the watcher's
+        # claim. Asked before any setup, and again under the compression lease, right before the summary.
+        still_live, retired = None, []
+        if trigger is not None and session_agent is not None:
+            def still_live() -> bool:
+                if session_retired(session_agent):
+                    retired.append(True)
+                return not retired
+
+            if not await asyncio.to_thread(still_live):
+                raise SessionRetired
+
         session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Platform + stable gateway session key bind this agent (for external context engines) to
         # the original conversation, not a default "cli" host.
@@ -932,7 +946,10 @@ class GatewaySessionCommandsMixin:
             # executor hop would drop, failing aux-client credential resolution closed.
             result = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 lambda: compress_now(tmp_agent, msgs, request, system_message="", skip_without_window=True,
-                                     task_id=session_entry.session_id or "default", trigger=trigger))
+                                     task_id=session_entry.session_id or "default", trigger=trigger,
+                                     snapshot_is_current=still_live))
+            if retired:
+                raise SessionRetired  # nothing was summarized: persist nothing
             if result.status == "nothing_to_do":
                 return ManualCompressionOutcome(t("gateway.compress.nothing_to_do"), "noop")
             if result.status != "compressed":

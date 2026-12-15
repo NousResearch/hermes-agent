@@ -93,9 +93,11 @@ def idle_admitted(agent: Any, history: list) -> bool:
         _codex_native_auto_compaction, idle_compaction_admission, idle_reference_timestamp,
     )
 
+    from agent.prompt_cache_lifecycle.edge import session_retired
+
     # A Codex app-server thread compacts itself unless ``codex_app_server_auto: hermes``; the gateway's
     # compaction path would force it, as ``/compress`` does.
-    if _codex_native_auto_compaction(agent):
+    if _codex_native_auto_compaction(agent) or session_retired(agent):
         return False
     reference = idle_reference_timestamp(history, None) or getattr(agent, "_last_activity_ts", None) or time.time()
     gap = time.time() - reference

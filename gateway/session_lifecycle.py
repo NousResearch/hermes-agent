@@ -299,17 +299,23 @@ class SessionLifecycleMixin(SessionStoreHost):
         return self._persist_turn_marker(session_key, None, None, expected_token=token)
 
     def turn_strikes(self, max_age_seconds: int, keys: Optional[Iterable[str]] = None) -> dict[str, tuple]:
-        """``{key: (session_id, turn_token)}`` naming one interrupted turn each for the stuck-loop
+        """``{key: (conversation, turn_token)}`` naming one interrupted turn each for the stuck-loop
         counter: every crash-left marker :meth:`recover_interrupted_turns` would re-arm, or the
-        sessions under *keys* (token None when recovery would not re-arm theirs)."""
+        sessions under *keys* (token None when recovery would not re-arm theirs). The conversation
+        is the route entry's creation stamp: compression rotates ``session_id`` on the same entry,
+        while ``/new``, ``/resume`` and resets publish a fresh entry, so only those restart a count."""
         self._ensure_loaded()
         epoch_now = time.time()
+
+        def _conversation(entry: SessionEntry) -> str:
+            return entry.created_at.isoformat() if entry.created_at else entry.session_id
+
         with self._lock:
-            live = {key: (entry.session_id, entry.active_turn_token) for key, entry in self._entries.items()
+            live = {key: (_conversation(entry), entry.active_turn_token) for key, entry in self._entries.items()
                     if _is_live_turn_marker(entry, epoch_now, max_age_seconds)}
             if keys is None:
                 return live
-            return {key: live.get(key, (entry.session_id, None)) for key in keys
+            return {key: live.get(key, (_conversation(entry), None)) for key in keys
                     if (entry := self._entries.get(key)) is not None}
 
     def recover_interrupted_turns(self, max_age_seconds: int = 60 * 60) -> int:

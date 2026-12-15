@@ -91,7 +91,9 @@ const lastKnownRow = (usedPercent: number, resetInMs: number, asOfAgoMs = 2 * 60
         expires_at: new Date(now + 6 * 3_600_000).toISOString(),
         reason: 'throttled',
         retry_at: new Date(now + 10 * 60_000).toISOString(),
-        windows: [{ label: 'API key quota', used_percent: usedPercent, resets_at: new Date(now + resetInMs).toISOString() }]
+        windows: [
+          { label: 'API key quota', used_percent: usedPercent, resets_at: new Date(now + resetInMs).toISOString() }
+        ]
       }
     } as ModelOptionProvider['usage']
   }
@@ -148,7 +150,6 @@ it('drops a live window at reset without a new catalog or an unrelated render', 
   act(() => void vi.advanceTimersByTime(60_000))
   expect(container.textContent).toBe('')
 })
-
 
 it('keeps one wake pending through a monthly reset beyond the browser timeout cap', () => {
   vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] })

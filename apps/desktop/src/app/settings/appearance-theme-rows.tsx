@@ -44,7 +44,13 @@ interface ThumbnailPickerProps<T extends string> {
 }
 
 /** Right-aligned 92×60 picture choices (HADESK-644): one radio group, a short label under each picture. */
-export function ThumbnailPicker<T extends string>({ legend, options, value, onChange, onPreview }: ThumbnailPickerProps<T>) {
+export function ThumbnailPicker<T extends string>({
+  legend,
+  options,
+  value,
+  onChange,
+  onPreview
+}: ThumbnailPickerProps<T>) {
   const group = useId()
 
   return (

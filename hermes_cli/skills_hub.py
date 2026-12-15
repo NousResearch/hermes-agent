@@ -1121,17 +1121,22 @@ def _print_learned_source_status(console: Console, name: Optional[str] = None) -
         return
     if not rows:
         return
-    table = _table(("Skill", {"style": "bold cyan"}), "Source", "Status",
+    table = _table(("Skill", {"style": "bold cyan"}), "Source", "Status", "Detail",
                    title="Learned skill sources")
-    changed: list[str] = []
     for row in rows:
-        table.add_row(row["skill"], row["source"], row["status"])
-        if row["status"] == "changed":
-            changed.append(row["source"])
+        table.add_row(row["skill"], row["source"], row["status"], row.get("detail") or "")
     console.print(table)
-    if changed:
-        console.print("[dim]Re-run /learn on the skill to refresh it from the current source — "
-                      "/learn folds into the existing skill instead of duplicating it.[/]\n")
+    by_status = {status: sorted({row["skill"] for row in rows if row["status"] == status})
+                 for status in ("changed", "unreachable")}
+    if by_status["changed"]:
+        console.print(f"[yellow]Stale:[/] {', '.join(by_status['changed'])} — re-run /learn on "
+                      "each to refresh it from the current source (/learn folds into the "
+                      "existing skill instead of duplicating it).")
+    if by_status["unreachable"]:
+        console.print(f"[yellow]Source unavailable:[/] {', '.join(by_status['unreachable'])} — "
+                      "nothing was re-read; the skill keeps what it learned earlier and is flagged "
+                      "when loaded until the source is readable again.")
+    console.print()
 
 
 def _has_local_edits(installed: dict) -> bool:

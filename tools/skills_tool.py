@@ -819,6 +819,16 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
+def _stale_source_note(skill_name: str, skill_dir: Path) -> Optional[str]:
+    """``tools.skill_sources.source_note``, fail-open: provenance must never stop a skill loading."""
+    try:
+        from tools.skill_sources import source_note
+        return source_note(skill_name, skill_dir)
+    except Exception:
+        logger.debug("Source note failed for %s", skill_name, exc_info=True)
+        return None
+
+
 @_host_skills
 def skill_view(
     name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True) -> str:
@@ -915,6 +925,8 @@ def skill_view(
             **readiness_extras}
         if deps_note:
             result["deps_note"] = deps_note
+        if skill_dir and (source_note := _stale_source_note(skill_name, skill_dir)):
+            result["source_note"] = source_note
         _mark_background_review_read(skill_md)
         if frontmatter.get("compatibility"):  # agentskills.io optional fields
             result["compatibility"] = frontmatter["compatibility"]

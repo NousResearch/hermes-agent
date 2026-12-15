@@ -8,6 +8,8 @@ repo, so nothing here reaches the internet.
 """
 
 import io
+import json
+import os
 import subprocess
 from typing import Optional
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -494,3 +496,46 @@ class TestCheckCommand:
                 {"name": "hub-skill", "source": "official", "status": "up_to_date"}]})
         assert "Skill Updates" in output and "hub-skill" in output
         assert "Learned skill sources" in output and "notes-skill" in output
+
+
+# ── Reuse: written skill -> source edited -> skill loaded again ─────────────
+
+
+@pytest.mark.platforms("posix")
+def test_edited_source_marks_only_its_skill_stale_and_revoked_access_is_unavailable(tmp_path):
+    """The source-revision contract end to end through the real tools.
+
+    Skills are written with ``skill_manage`` (baseline taken then, not at the first check),
+    one source document is edited and another made unreadable, and each skill is loaded
+    again through the ``skill_view`` dispatcher: only the edited source's skill is stale,
+    the unrelated one loads clean, and the revoked one is flagged unavailable while its
+    content stays exactly what was learned (nothing re-read, no fresh copy).
+    """
+    from tools.registry import registry
+    from tools.skill_manager_tool import skill_manage
+
+    docs = {name: tmp_path / f"{name}.md" for name in ("refund-policy", "style-guide", "vendor-terms")}
+    written = {}
+    for name, doc in docs.items():
+        doc.write_text(f"# {name}\n\noriginal\n", encoding="utf-8")
+        written[name] = SKILL_TEMPLATE.format(
+            name=name, block=f"    sources:\n      - path: {doc}\n        retrieved: 2026-12-15\n")
+        result = json.loads(skill_manage(action="create", name=name, content=written[name]))
+        assert result.get("success") and not result.get("staged"), result
+
+    docs["refund-policy"].write_text("# refund-policy\n\nedited before any check\n", encoding="utf-8")
+    docs["vendor-terms"].chmod(0)
+    try:
+        if os.access(docs["vendor-terms"], os.R_OK):
+            pytest.skip("running as a user that ignores file modes")
+        statuses = {row["skill"]: row["status"] for row in skill_sources.check_sources()}
+        views = {name: json.loads(registry.dispatch("skill_view", {"name": name})) for name in docs}
+    finally:
+        docs["vendor-terms"].chmod(0o600)
+
+    assert statuses == {"refund-policy": "changed", "style-guide": "unchanged",
+                        "vendor-terms": "unreachable"}
+    assert "changed since this skill was written" in views["refund-policy"]["source_note"]
+    assert "source_note" not in views["style-guide"]
+    assert "could not be read" in views["vendor-terms"]["source_note"]
+    assert views["vendor-terms"]["content"] == written["vendor-terms"]

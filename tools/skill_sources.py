@@ -439,12 +439,16 @@ def _check_entry(entry: dict[str, Any], baseline: dict[str, Any]):
 
 
 def check_sources(name: Optional[str] = None, *, state: Optional[dict[str, Any]] = None,
-                  persist: bool = True) -> list[dict[str, Any]]:
+                  persist: bool = True, local_only: bool = False) -> list[dict[str, Any]]:
     """One row per recorded source across in-scope skills, recording new baselines.
 
     Each row is ``{"skill", "kind", "source", "status", "detail"}``; ``source`` is the
     recorded value as the user wrote it, so the table points back at their frontmatter.
     ``state``/``persist`` exist for tests to run a check without touching the profile.
+    ``local_only`` checks ``path`` sources alone (no network): the skill-write hook uses
+    it to take the baseline when the skill is written rather than at the first check.
+    Each stored record also keeps the verdict (``last_status``), which ``source_note``
+    reads when the skill is loaded again without re-fetching anything.
     """
     loaded = load_state() if state is None else state
     working = {"version": STATE_VERSION, "sources": dict(loaded.get("sources") or {})}
@@ -453,14 +457,73 @@ def check_sources(name: Optional[str] = None, *, state: Optional[dict[str, Any]]
     for skill_name, _skill_dir, entries in iter_skill_sources(name=name):
         cache = working["sources"].setdefault(skill_name, {})
         for entry in entries:
+            if local_only and entry["kind"] != "path":
+                continue
             key = f"{entry['kind']}:{entry['value']}"
             baseline = cache.get(key) if isinstance(cache.get(key), dict) else {}
             status, detail, fresh = _check_entry(entry, baseline)
-            if fresh is not None and fresh != baseline:
-                cache[key] = fresh
+            record = {**(baseline if fresh is None else fresh), "last_status": status,
+                      "last_detail": detail, "checked_retrieved": entry.get("retrieved")}
+            if record != baseline:
+                cache[key] = record
                 dirty = True
             rows.append({"skill": skill_name, "kind": entry["kind"],
                          "source": entry["value"], "status": status, "detail": detail})
     if persist and state is None and dirty:
         save_state(working)
     return rows
+
+
+# ── Reuse: what a loaded skill is told about its sources ────────────────────
+
+_REUSE_FLAGS = {"changed": "changed since this skill was written",
+                "unreachable": "could not be read (access removed, offline or gone)"}
+
+
+def _local_path_status(entry: dict[str, Any], baseline: dict[str, Any]) -> Optional[str]:
+    """``changed``/``unreachable`` for a local file source, read-only; None when it matches
+    or there is no baseline to compare with. Never writes state, never touches the network."""
+    path = Path(os.path.expanduser(entry["value"]))
+    if not path.is_absolute():
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return "unreachable"
+    known = isinstance(baseline.get("hash"), str) and baseline.get("retrieved") == entry.get("retrieved")
+    return "changed" if known and baseline["hash"] != _digest(data) else None
+
+
+def source_note(skill_name: str, skill_dir: Path) -> Optional[str]:
+    """A one-paragraph warning for ``skill_view`` when a recorded source is stale, else None.
+
+    Local files are re-hashed (cheap, read-only); ``url`` and ``repo`` sources report the
+    verdict of the last ``hermes skills check`` — loading a skill never fetches anything,
+    so a source the user can no longer reach is reported, never re-read.
+    """
+    from tools import skill_usage
+
+    entries = read_sources(skill_dir)
+    if not entries or skill_usage.is_hub_installed(skill_name) or skill_usage.is_bundled(skill_name) \
+            or skill_usage.is_protected_builtin(skill_name):
+        return None
+    recorded = load_state()["sources"].get(skill_name)
+    recorded = recorded if isinstance(recorded, dict) else {}
+    flagged = []
+    for entry in entries:
+        baseline = recorded.get(f"{entry['kind']}:{entry['value']}")
+        baseline = baseline if isinstance(baseline, dict) else {}
+        if entry["kind"] == "path":
+            status = _local_path_status(entry, baseline)
+        elif baseline.get("checked_retrieved") == entry.get("retrieved"):
+            status = baseline.get("last_status")  # a refresh since that check voids its verdict
+        else:
+            status = None
+        if status in _REUSE_FLAGS:
+            flagged.append(f"{entry['value']} {_REUSE_FLAGS[status]}")
+    if not flagged:
+        return None
+    return ("Stale source: " + "; ".join(flagged) + ". The parts of this skill drawn from it may be "
+            "out of date — verify against the current source before relying on them, and ask the "
+            "user to refresh the skill (/learn) once it is readable. Do not substitute a copy "
+            "from elsewhere for a source that could not be read.")

@@ -959,9 +959,11 @@ A `changed` verdict is sticky: it stays on every later check until the skill is 
 - A refresh that keeps the same `retrieved` date (a same-day re-learn) keeps reporting `changed`. Update the date to acknowledge the refresh.
 - A `repo` source reports `changed` on **any** new commit to its default branch, so a busy repository will often show it. That is a "there are new commits", not a "the skill is now wrong".
 
-The baseline is also taken at the **first check**, not when the skill was learned, so a change that lands between learning and that first check is not detected.
+A local file source is baselined when the skill is written, so an edit made before the first check is still caught. A web page's baseline is taken at the **first check**, not when the skill was learned, so a page change that lands between learning and that first check is not detected.
 
-When a recorded source has changed, re-run `/learn` on that skill to refresh it — `/learn` folds into the existing skill instead of duplicating it. Checking is manual: nothing fetches sources in the background.
+The table's last column says why (for example `PermissionError` when read access to a local file was removed), and the lines under it name the stale skills to refresh and the ones whose source is unavailable. When a recorded source has changed, re-run `/learn` on that skill to refresh it — `/learn` folds into the existing skill instead of duplicating it. A source that cannot be read is never replaced with a copy from elsewhere: the skill keeps what it learned and is flagged until the source is readable again.
+
+When the agent loads a skill whose source changed or became unreadable, the skill comes with a note telling it to verify before relying on that part. Checking web pages and repositories is manual: nothing fetches sources in the background, and loading a skill never does either.
 
 Checks skip network requests for missing or non-directory installs (`orphaned`) and unsafe or unresolvable recorded paths (`invalid_install`). Missing-directory entries can be removed with `hermes skills uninstall <name>`; invalid paths require inspecting and repairing the active agent's `skills/.hub/lock.json` before retrying. No entries are removed automatically.
 

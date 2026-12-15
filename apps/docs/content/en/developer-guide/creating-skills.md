@@ -122,6 +122,12 @@ Each entry has exactly one of `url`, `repo` or `path`; `revision` is only valid 
 
 Readers skip entries they cannot parse, so a missing, partial or malformed `sources` list never breaks skill loading, listing or `skill_view`.
 
+How the record is used:
+
+- When a skill is written through `skill_manage` (create, edit, or a patch to `SKILL.md`), each `path` source is hashed straight away, so an edit made before the first `hermes skills check` is still caught. `url` and `repo` sources are only fetched by `hermes skills check`.
+- `hermes skills check` reports each source as `unchanged`, `changed`, `unreachable`, `baseline_recorded` or `skipped` (see [Skills](../user-guide/features/skills.md)).
+- When the skill is loaded again, `skill_view` adds a `source_note` if a source is stale: a `path` source is re-hashed locally, and a `url` or `repo` source carries the verdict of the last `hermes skills check`. Loading a skill never fetches anything, so a source that can no longer be read is reported as unavailable, never re-read or replaced. Updating the entry's `retrieved` date (what `/learn` does when it re-reads a source) clears that source's alert.
+
 ### Platform-Specific Skills
 
 Skills can restrict themselves to specific operating systems using the `platforms` field:

@@ -797,6 +797,12 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
     with suppress(Exception):
         from agent.prompt_builder import clear_skills_system_prompt_cache
         clear_skills_system_prompt_cache(clear_snapshot=True)
+    # Baseline the local files a skill records as its sources now, while they are what it was
+    # written from; otherwise the first `hermes skills check` takes it and misses an earlier edit.
+    if action in {"create", "edit", "patch"} and file_path in (None, "", "SKILL.md"):
+        with suppress(Exception):
+            from tools.skill_sources import check_sources
+            check_sources(name=Path(name).name, local_only=True)
     # Curator telemetry: only the background review fork marks a skill agent-created
     # (foreground creates belong to the user). A recoverable curator archive keeps its
     # record as STATE_ARCHIVED (`hermes curator status`/`restore`); only a hard delete forgets.

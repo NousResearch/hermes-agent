@@ -52,7 +52,10 @@ describe('Command Center session open carries the row', () => {
 
   it.each([false, true])('passes the clicked ROW to onOpenSession in simplified mode %s', async simplified => {
     $shellChoice.set(simplified)
-    $sessions.set([SESSION, { ...SESSION, id: 'newer', title: 'Recent notes', last_active: SESSION.last_active! + 100 }])
+    $sessions.set([
+      SESSION,
+      { ...SESSION, id: 'newer', title: 'Recent notes', last_active: SESSION.last_active! + 100 }
+    ])
     const onOpenSession = vi.fn()
     render(
       <MemoryRouter>
@@ -66,9 +69,12 @@ describe('Command Center session open carries the row', () => {
     )
 
     expect((await screen.findAllByText(/^(Remote conversation|Recent notes)$/)).map(node => node.textContent)).toEqual([
-      'Recent notes', 'Remote conversation'
+      'Recent notes',
+      'Remote conversation'
     ])
-    fireEvent.change(screen.getByPlaceholderText('Search sessions, views, and actions'), { target: { value: 'Remote' } })
+    fireEvent.change(screen.getByPlaceholderText('Search sessions, views, and actions'), {
+      target: { value: 'Remote' }
+    })
     await waitFor(() => expect(screen.queryByText('Recent notes')).toBeNull())
     const title = screen.getByText('Remote conversation')
     fireEvent.click(title.closest('button') as HTMLButtonElement)

@@ -21,16 +21,24 @@ def _pr(number, head, base, head_repo=OURS, state="OPEN"):
             "baseRepository": {"id": OURS, "defaultBranchRef": {"name": "main"}}}
 
 
-def _fake_gh(prs):
+def _page(query, nodes):
+    # GitHub returns at most `first` nodes and says whether more are left.
+    first = int(re.search(r"first: (\d+)", query).group(1))
+    return {"nodes": nodes[:first], "pageInfo": {"hasNextPage": len(nodes) > first}}
+
+
+def _fake_gh(prs, clock=None, seconds_per_call=0.0):
     def answer(query):
         if m := re.search(r"pullRequest\(number: (\d+)\)", query):
             return next((p for p in prs if p["number"] == int(m.group(1))), None)
         if m := re.search(r'pullRequests\(headRefName: "([^"]+)"', query):
-            return {"nodes": [p for p in prs if p["headRefName"] == m.group(1)]}
+            return _page(query, [p for p in prs if p["headRefName"] == m.group(1)])
         m = re.search(r'pullRequests\(baseRefName: "([^"]+)"', query)
-        return {"nodes": [p for p in prs if p["baseRefName"] == m.group(1) and p["state"] == "OPEN"]}
+        return _page(query, [p for p in prs if p["baseRefName"] == m.group(1) and p["state"] == "OPEN"])
 
-    def gh(_cwd, args):
+    def gh(_cwd, args, **_kw):
+        if clock is not None:
+            clock[0] += seconds_per_call
         if args[:2] == ["repo", "view"]:
             return True, "o/r\n", ""
         query = args[-1].removeprefix("query=")
@@ -41,8 +49,10 @@ def _fake_gh(prs):
 
 @pytest.fixture
 def github(monkeypatch, tmp_path):
-    def install(prs):
-        monkeypatch.setattr(web_git, "_gh", _fake_gh(prs))
+    def install(prs, seconds_per_call=0.0):
+        clock = [0.0]
+        monkeypatch.setattr(web_git, "_gh", _fake_gh(prs, clock, seconds_per_call))
+        monkeypatch.setattr(web_git.time, "monotonic", lambda: clock[0])
         return lambda number: web_git.review_pr_stack(str(tmp_path), number)["stack"]
 
     return install
@@ -85,3 +95,20 @@ def test_two_open_candidates_for_a_base_are_an_ambiguous_edge_not_a_guess(github
     assert [e["number"] for e in stack["chain"]] == [2]
     assert sorted(e["number"] for e in stack["ambiguousParents"]) == [1, 4]
     assert stack["root"] == "shared"
+
+
+def test_unread_pages_mark_the_stack_incomplete_instead_of_dropping_prs(github):
+    # Eleven open PRs build on #1: one page holds ten, so the eleventh is unread.
+    stack = github([_pr(1, "feat/a", "main"), *(_pr(n, f"feat/c{n}", "feat/a") for n in range(20, 31))])(1)
+    assert len(stack["children"]) == 10 and stack["truncated"] is True
+
+    # More same-named heads than one page: an unread one could be another parent, so no guess.
+    heads = [_pr(n, "shared", "main", head_repo=FORK) for n in range(40, 80)]
+    up = github([*heads, _pr(1, "shared", "main"), _pr(2, "feat/b", "shared")])(2)
+    assert [e["number"] for e in up["chain"]] == [2] and up["truncated"] is True
+
+
+def test_a_slow_walk_stops_inside_the_request_budget_and_says_so(github):
+    chain = [_pr(1, "b1", "main"), *(_pr(n, f"b{n}", f"b{n - 1}") for n in range(2, 8))]
+    stack = github(chain, seconds_per_call=4.0)(7)
+    assert 1 < len(stack["chain"]) < 7 and stack["truncated"] is True

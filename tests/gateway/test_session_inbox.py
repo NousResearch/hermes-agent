@@ -312,6 +312,8 @@ async def test_a_lookup_by_id_answers_from_lineage_not_from_a_newest_page(owner,
 
     sid = _filed_run(owner, tmp_path, ended=False, fire='fire-a', delivered_at=7.0)
     twin = _filed_run(owner, tmp_path, fire='fire-b', delivered_at=7.0)  # same job, same stamp
+    before = (await list_items(_connection(owner), None, {'session_id': sid}))['items'][0]
+    assert before['unread']
     child = f'{sid}-2'
     owner.persistence.messages.append(sid, NewMessage.from_live({'role': 'user', 'content': 'standup'}))
     owner.persistence.lineage.publish_compression_child(
@@ -320,6 +322,8 @@ async def test_a_lookup_by_id_answers_from_lineage_not_from_a_newest_page(owner,
 
     found = await list_items(_connection(owner), None, {'session_id': sid, 'limit': 1})
     assert (found['session_id'], [item['session_id'] for item in found['items']]) == (sid, [child])
+    assert found['items'][0]['unread']
+    assert found['items'][0]['read_revision'] == before['read_revision']
     assert [i['session_id'] for i in (await list_items(_connection(owner), None, {'session_id': twin}))['items']] \
         == [twin]
 

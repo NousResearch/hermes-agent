@@ -208,9 +208,16 @@ def plugin_sections_digest_patch(agent: Any) -> dict:
     """``model_config`` patch to write WITH the agent's current prompt: its digest, or ``None``
     (removes a stale key) when the prompt has no plugin container. Empty when nothing rendered."""
     digest = getattr(agent, "_plugin_sections_digest", None)
-    if digest is None:
+    if digest is None or _worker_owned_row(agent):
         return {}
     return {PLUGIN_SECTIONS_DIGEST_KEY: digest or None}
+
+
+def _worker_owned_row(agent: Any) -> bool:
+    """A managed worker may write only its declared sidecar keys, and the digest is not one: its
+    sessions carry none, so a resume restores no plugin block from them (the safe default)."""
+    from agent.runtime_session_store import RuntimeSessionStore, is_worker_process
+    return is_worker_process() or isinstance(getattr(agent, "_session_db", None), RuntimeSessionStore)
 
 
 def persist_plugin_sections_digest(agent: Any) -> None:

@@ -336,3 +336,15 @@ def test_digest_rides_with_the_prompt_into_a_late_row_and_a_new_session(tmp_path
     sp.record_plugin_sections_digest(agent, [])  # plugin removed, prompt rebuilt: the stale key goes
     pr.persist_plugin_sections_digest(agent)
     assert patches[-1] == ("s2", {"plugin_sections_digest": None})
+
+
+def test_managed_worker_rows_get_no_digest(monkeypatch):
+    from agent import prompt_refresh as pr
+    from agent.runtime_session_store import RuntimeSessionStore
+    from persistence.workers.vocabulary import SIDECAR_KEYS, WORKER_CONSTRUCTOR_CONFIG_KEYS
+    assert pr.PLUGIN_SECTIONS_DIGEST_KEY not in SIDECAR_KEYS | WORKER_CONSTRUCTOR_CONFIG_KEYS  # not widened
+    worker_db = RuntimeSessionStore.__new__(RuntimeSessionStore)
+    agent = SimpleNamespace(_plugin_sections_digest="ab" * 32, _session_db=worker_db, session_id="w")
+    assert pr.plugin_sections_digest_patch(agent) == {}
+    agent._session_db = SimpleNamespace()
+    assert pr.plugin_sections_digest_patch(agent) == {"plugin_sections_digest": "ab" * 32}

@@ -610,8 +610,8 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """One write: a delivered row with a spent budget becomes ``dropped`` (None); a delivered row with an event returns to ``pending`` and is returned, or dropped when older than 48 h (None)."""
         ...
 
-    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId) -> None:
-        """Delete the row unconditionally."""
+    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId, registration_id: str) -> None:
+        """Retract only the local running dispatch of that registration, and only while it has no results."""
         ...
 
     # ── delivery obligations (gateway/delivery_ledger.py) ──

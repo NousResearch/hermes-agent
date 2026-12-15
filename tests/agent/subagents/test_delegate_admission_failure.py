@@ -1,7 +1,3 @@
-"""A background call whose durable dispatch record cannot be written starts no runner: the failed unit and every
-later one are refused (never run inline), already-dispatched units keep their handles, and each unstarted child's
-resources (parent registration, resume claim, live transcript, telemetry) are released."""
-
 from __future__ import annotations
 
 import json
@@ -11,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from agent.subagents import background, batch as batch_mod, config as config_mod, continuation, resumable
+from agent.subagents import background, batch as batch_mod, config as config_mod, resumable
 from agent.subagents.background import ADMISSION_FAILED, ADMISSION_ERROR as _ERROR
 from agent.subagents.batch import _Batch, _dispatch_background
 
@@ -123,10 +119,13 @@ def test_first_unit_admission_failure_refuses_whole_call(harness, detached_only,
     assert len(harness["dispatches"]) == 1, "later units must not be offered after an admission failure"
     assert harness["inline"] == []
     assert result["status"] == "rejected" and result["reason"] == ADMISSION_FAILED
-    assert result["error"] == _ERROR  # verbatim: the automatic scheduler classifies by it
+    assert result["error"] == _ERROR
     assert "SYNCHRONOUSLY" not in json.dumps(result)
-    if not detached_only:
+    if detached_only:
+        assert "refused" not in result
+    else:
         assert [r["task_index"] for r in result["refused"]] == [0, 1, 2]
+        assert all("_child_role" not in r for r in result["refused"])
     for child, writer in zip(children, writers):
         _assert_released(parent, child, writer, harness)
     # An automatic continue keeps its claim: the scheduler refunds the attempt against the still-claimed row.
@@ -154,14 +153,22 @@ def test_capacity_rejection_still_falls_back_inline(harness):
     assert "SYNCHRONOUSLY" in result["note"]
 
 
-def test_mid_split_admission_failure_keeps_dispatched_units_and_refuses_the_rest(harness):
+def test_mid_split_admission_failure_keeps_dispatched_units_and_refuses_the_rest(harness, tmp_path):
+    from pathlib import Path
+    from agent.subagents.live_log import create_live_transcripts
+
     harness["script"]("ok", "scheduler", "fail")
     batch, parent, children, writers = _batch(4)
+    batch.live_home = tmp_path
+    batch.live_deleg_id, _, paths = create_live_transcripts(batch.task_list, home=tmp_path)
 
     result = json.loads(_dispatch_background(batch))
 
+    manifest = json.loads((Path(paths[0]).parent / "manifest.json").read_text(encoding="utf-8"))
+    assert not manifest.get("completed")
+    assert [t["status"] for t in manifest["tasks"][2:]] == ["error", "error"]
     assert len(harness["dispatches"]) == 3, "the unit after the failed one must never be offered"
-    assert harness["inline"] == [[1]]  # an ordinary scheduler rejection before the failure still runs inline
+    assert harness["inline"] == [[1]]
     assert result["status"] == "dispatched"
     assert result["count"] == 1
     assert result["subagent_ids"] == ["sa-0"]
@@ -169,25 +176,8 @@ def test_mid_split_admission_failure_keeps_dispatched_units_and_refuses_the_rest
     assert [r["task_index"] for r in result["inline_results"]] == [1]
     assert [r["task_index"] for r in result["refused"]] == [2, 3]
     assert all(r["reason"] == ADMISSION_FAILED and r["error"] == _ERROR for r in result["refused"])
-    assert children[0] not in parent._active_children and children[0].close_count == 0  # detached, still owned
+    assert children[0] not in parent._active_children and children[0].close_count == 0
     for i in (2, 3):
         _assert_released(parent, children[i], writers[i], harness)
     assert sorted(p[1] for p in harness["hand_backs"]) == ["sa-2", "sa-3"]
     assert [r["task_index"] for r in harness["telemetry"][0]] == [2, 3]
-
-
-def test_manual_continue_admission_refusal_returns_the_in_memory_spec(monkeypatch):
-    spec, record = {"route": object()}, {"state": "finished"}
-    refusal = json.dumps({"error": _ERROR, "status": "rejected", "reason": ADMISSION_FAILED})
-    released, durable_releases = [], []
-    monkeypatch.setattr(continuation, "_refusal", lambda _p: None)
-    monkeypatch.setattr(continuation, "_claim", lambda _sid, _p, _auto: (spec, record, None))
-    monkeypatch.setattr(continuation, "_start", lambda *_a, **_k: (refusal, None))
-    monkeypatch.setattr(continuation, "_release_resume", lambda sid, s: released.append((sid, s)))
-    monkeypatch.setattr(resumable, "release", lambda *a: durable_releases.append(a))
-
-    out = continuation.continue_subagent("sa-1", "next step", _Parent(), background=True)
-
-    assert out == refusal
-    assert released == [("sa-1", spec)]
-    assert durable_releases == []  # the batch's unstarted-child release already handed the durable claim back

@@ -224,7 +224,7 @@ def test_failed_registration_releases_the_slot_but_failed_pruning_keeps_the_disp
     assert ran == ["second"]
 
 
-def test_lost_registration_reply_does_not_delete_unconfirmed_work(monkeypatch):
+def test_lost_local_registration_reply_cannot_create_a_phantom_completion(monkeypatch):
     persist = ad._persist_dispatch
     ids = []
 
@@ -240,7 +240,9 @@ def test_lost_registration_reply_does_not_delete_unconfirmed_work(monkeypatch):
         runner=lambda: pytest.fail("ran"),
     )
     assert refused["reason"] == "admission_failed" and ad.active_count() == 0
-    assert ad.get_durable_delegation(ids[0]) is not None
+    monkeypatch.setattr(ad, "_owner_liveness", lambda: lambda *_: False)
+    assert ad.recover_abandoned_delegations() == 0
+    assert ad.get_durable_delegation(ids[0]) is None
 
 
 def test_duplicate_unit_cannot_replace_a_running_dispatch(monkeypatch):

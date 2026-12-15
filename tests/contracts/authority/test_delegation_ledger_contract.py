@@ -323,10 +323,28 @@ def test_reopen_admitted_completion(backend, scope_a, clock):
 
 def test_delete_unscheduled_delegation_removes_the_row(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
-    did = dispatch(coord, "d-unscheduled")
-    coord.delete_unscheduled_delegation(delegation_id=did)
+    did = dispatch(coord, "d-unscheduled", task={"registration_id": "r"})
+    coord.delete_unscheduled_delegation(delegation_id=did, registration_id="r")
     assert coord.get_delegation(delegation_id=did) is None
-    coord.delete_unscheduled_delegation(delegation_id=did)
+    coord.delete_unscheduled_delegation(delegation_id=did, registration_id="r")
+
+
+def test_retract_only_the_unstarted_registration(backend, scope_a, clock):
+    coord = backend.open(scope_a).coordination
+    did = dispatch(coord, "same-id", task={"registration_id": "first"})
+    dispatch(coord, "same-id", task={"registration_id": "second"})
+    coord.delete_unscheduled_delegation(delegation_id=did, registration_id="first")
+    assert coord.get_delegation(delegation_id=did).state == "running"
+    coord.delete_unscheduled_delegation(delegation_id=did, registration_id="second")
+    assert coord.get_delegation(delegation_id=did) is None
+
+    dispatch(coord, "same-id", task={"registration_id": "third"})
+    coord.record_unit_child(delegation_id=did, entry={"task_index": 0, "status": "completed"})
+    coord.delete_unscheduled_delegation(delegation_id=did, registration_id="third")
+    assert coord.get_delegation(delegation_id=did).result["partial"] is True
+    complete(coord, did)
+    coord.delete_unscheduled_delegation(delegation_id=did, registration_id="third")
+    assert coord.get_delegation(delegation_id=did).state == "completed"
 
 
 def test_prune_keeps_bounded_terminal_history(backend, scope_a, clock):

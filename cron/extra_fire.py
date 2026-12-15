@@ -57,11 +57,10 @@ _SLOT_FIELDS = ("next_run_at", "pending_slot", RESTORE_KEY)
 _SCHEDULE_FIELDS = (*_SLOT_FIELDS, "schedule", "timezone", "enabled", "state", "manual_run_at")
 
 
-def claim_slot(job: dict[str, Any], now: datetime, manual_fire: bool, *, reversible: bool) -> Optional[dict[str, Any]]:
-    """Consume the occurrence under the fire lock. Only a manual caller can return an unstarted claim."""
+def claim_slot(job: dict[str, Any], now: datetime, manual_fire: bool, *, save_manual_undo: bool) -> Optional[dict[str, Any]]:
     from cron.jobs import compute_next_run
 
-    undo = {key: job[key] for key in _SLOT_FIELDS if key in job} if reversible else None
+    undo = {key: job[key] for key in _SLOT_FIELDS if key in job} if save_manual_undo else None
     job.pop("pending_slot", None)
     if slot := pending_slot(job, now, manual_fire):
         stamp_claim(job, slot)
@@ -82,7 +81,7 @@ def release_unstarted_manual_claim(claimed_job: dict[str, Any]) -> bool:
         return False
 
     def apply(jobs, _i, job):
-        if job.get("fire_claim") != claim:  # includes adoption or heartbeat under the same owner token
+        if job.get("fire_claim") != claim:
             return False
         job["fire_claim"] = None
         if all(job.get(key) == claimed_job.get(key) and (key in job) == (key in claimed_job) for key in _SCHEDULE_FIELDS):

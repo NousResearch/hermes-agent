@@ -27,15 +27,6 @@ from agent.subagents.results import _finalize_child_results
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
 
-def admission_refused(result: str) -> bool:
-    """Whether a ``_run_batch`` result is a whole-call admission refusal (nothing dispatched, nothing ran)."""
-    try:
-        data = json.loads(result)
-    except (TypeError, ValueError):
-        return False
-    return isinstance(data, dict) and data.get("reason") == ADMISSION_FAILED and data.get("status") == "rejected"
-
-
 @dataclass
 class _Batch:
     """One delegate_task call's built children plus everything needed to run them
@@ -421,12 +412,10 @@ _BACKGROUND_NOTES = {
 }
 
 def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
-    """Return handles only for dispatched children, in call order rather than group order."""
     goals = [t["goal"] for t in batch.task_list]
     dispatched_indexes = {i for unit, _ in units for (i, _, _) in unit.children}
     running = [entry for entry in batch.children if entry[0] in dispatched_indexes]
     n = len(running)
-    refused = batch.refused
     payload = {
         "status": "dispatched", "mode": "background", "count": n,
         "delegation_id": batch.live_deleg_id or units[0][1], "goals": goals,
@@ -441,8 +430,8 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
     if any(isinstance(s, str) and s for s in sids):
         payload["subagent_ids"] = sids
         payload["control_hint"] = _BACKGROUND_NOTES["control_hint"]
-    if refused:
-        payload["refused"] = refused
+    if batch.refused:
+        payload["refused"] = batch.refused
     if batch.live_paths:
         payload["live_transcripts"] = list(batch.live_paths)
         payload["live_transcripts_hint"] = _BACKGROUND_NOTES["live_transcripts_hint"]
@@ -574,12 +563,13 @@ def _settle_refused_transcripts(refused: list[dict[str, Any]], live_deleg_id: Op
 
 
 def _refuse_unlaunched(batch: _Batch, units: list[_Batch], *, completed: bool) -> None:
-    """Release only the unstarted tail; already dispatched units own their children and telemetry."""
     entries: list[dict[str, Any]] = []
     for unit in units:
         for i, _, child in unit.children:
-            entries.append({"task_index": i, "status": "error", "summary": None, "error": ADMISSION_ERROR,
-                            "api_calls": 0, "duration_seconds": 0, "reason": ADMISSION_FAILED})
+            entry = _fabricated_entry(i, "error", ADMISSION_ERROR, child)
+            entry.pop("_child_role", None)
+            entry["reason"] = ADMISSION_FAILED
+            entries.append(entry)
             _release_refused_child(batch, child)
     _settle_refused_transcripts(entries, batch.live_deleg_id, batch.live_writers, batch.live_home, completed=completed)
     finish_delegation_unit(batch.task_list, entries, background=True)

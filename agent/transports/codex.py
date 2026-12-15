@@ -385,13 +385,13 @@ def _is_openai_api_origin(base_url: Any) -> bool:
 
 
 def _is_official_openai_responses_route(model: Any, base_url: Any) -> bool:
-    """Strict Astra/GPT-6.2 API contract, plus GPT-6.2 on official Codex and residency hosts."""
+    """Strict Astra/GPT-6.2 contract on official API, Codex and residency hosts."""
     from utils import base_url_hostname
 
-    if is_gpt62_model(str(model or "")):
+    if is_gpt62_model(str(model or "")) or is_astra_model(model):
         return (_is_openai_api_origin(base_url) or is_official_codex_base_url(str(base_url or ""))
                 or base_url_hostname(str(base_url or "")) in {"us.api.openai.com", "eu.api.openai.com"})
-    return is_astra_model(model) and _is_openai_api_origin(base_url)
+    return False
 
 
 def _codex_efforts_for_route(model: Any, base_url: Any, *, is_codex_backend: bool = False) -> tuple[str, ...]:

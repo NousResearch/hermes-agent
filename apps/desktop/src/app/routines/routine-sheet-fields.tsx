@@ -1,14 +1,16 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
+import { useMemo } from 'react'
 
 import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
-import { Field } from '@/components/ui/field'
+import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { requestModelOptions } from '@/lib/model-options'
+import { firstRunText, nextFirstRun, zoneClockText } from '@/lib/routine-first-run'
 import { $profiles } from '@/store/profile'
 
 import { cronModelChoiceValue, parseCronModelChoiceValue } from '../cron/cron-job-model'
@@ -242,6 +244,68 @@ function ModelField({ onChange, value }: { onChange: (value: string) => void; va
           ))}
         </SelectContent>
       </Select>
+    </Field>
+  )
+}
+
+/** Radix selects reject '', so "follow the agent's zone" rides this sentinel. */
+const ZONE_AGENT = '__agent__'
+
+/** Every IANA zone this runtime knows, with a stored one it does not know kept selectable. */
+function zoneNames(current: string): string[] {
+  const all = Intl.supportedValuesOf('timeZone')
+
+  return current && !all.includes(current) ? [current, ...all] : all
+}
+
+/** "New York" for America/New_York: the place a zone is named after. */
+export function zonePlace(zone: string): string {
+  return (zone.split('/').pop() ?? zone).replace(/_/g, ' ')
+}
+
+/** Time zone: the agent's own (default), or a named zone the schedule keeps wherever the agent's
+ *  computer is; a named zone previews the next run on its clock and on the viewer's. */
+export function TimezoneField({ draft, onChange }: { draft: RoutineDraft; onChange: (timezone: string) => void }) {
+  const { locale } = useI18n()
+  const copy = useRoutinesCopy()
+  const names = useMemo(() => zoneNames(draft.timezone), [draft.timezone])
+  const now = Date.now()
+  const first = draft.timezone ? nextFirstRun(draft.pick, now, draft.timezone) : null
+
+  return (
+    <Field
+      htmlFor="routine-timezone"
+      label={
+        <span className="routines-label-row">
+          {copy.timezone}
+          <InfoTip hint={copy.timezoneHint} label={copy.timezone} />
+        </span>
+      }
+    >
+      <Select onValueChange={next => onChange(next === ZONE_AGENT ? '' : next)} value={draft.timezone || ZONE_AGENT}>
+        <SelectTrigger id="routine-timezone">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ZONE_AGENT}>{copy.timezoneAgent}</SelectItem>
+          {names.map(name => (
+            <SelectItem key={name} value={name}>
+              {name.replace(/_/g, ' ')}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {first && (
+        <span data-slot="routine-zone-preview">
+          <FieldHint>
+            {copy.timezonePreview(
+              zoneClockText(first.at, draft.timezone, locale),
+              zonePlace(draft.timezone),
+              firstRunText(first, locale, now)
+            )}
+          </FieldHint>
+        </span>
+      )}
     </Field>
   )
 }

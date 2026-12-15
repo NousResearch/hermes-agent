@@ -34,6 +34,8 @@ export interface CronJob {
   skill?: null | string
   skills?: null | string[]
   state?: null | string
+  /** IANA zone the schedule's wall clock is pinned to; absent/null follows the agent's zone. */
+  timezone?: null | string
 }
 
 export interface CronJobExecution {
@@ -69,6 +71,8 @@ export interface CronJobCreatePayload {
   schedule: string
   /** Skills each run loads first (a template's own, kept when the routine starts from it). */
   skills?: string[]
+  /** IANA zone to pin the schedule to; omitted follows the agent's zone. */
+  timezone?: string
 }
 
 export interface CronJobSchedule {
@@ -93,6 +97,8 @@ export interface CronJobUpdates {
   /** A run limit; null clears it. */
   repeat?: null | number
   schedule?: string
+  /** An IANA zone; null returns the schedule to the agent's zone. */
+  timezone?: null | string
 }
 
 // A cron delivery target from GET /api/cron/delivery-targets — the single

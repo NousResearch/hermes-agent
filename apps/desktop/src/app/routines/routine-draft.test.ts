@@ -4,7 +4,15 @@ import type { AutomationBlueprint, CronJob } from '@/hermes'
 
 import { cronModelChoiceValue } from '../cron/cron-job-model'
 
-import { blankDraft, createPayload, draftFromJob, draftFromTemplate, updatePayload, validateDraft } from './routine-draft'
+import {
+  blankDraft,
+  createPayload,
+  draftFromJob,
+  draftFromTemplate,
+  updatePayload,
+  validateDraft,
+  zoneNotKept
+} from './routine-draft'
 import { defaultPick } from './routine-schedule'
 
 const NOW = new Date(2026, 10, 12, 12, 0).getTime()
@@ -151,5 +159,36 @@ describe('editing a routine', () => {
     const renamed = updatePayload({ ...draftFromJob(once, NOW), name: 'Launch reminder renamed' }, once)
 
     expect(renamed).toMatchObject({ name: 'Launch reminder renamed', schedule: '2026-11-14T09:30:45+09:00' })
+  })
+})
+
+describe("a routine's time zone", () => {
+  const pinned = { ...stored, timezone: 'America/New_York' } as CronJob
+
+  it('creates with the picked zone, and without one while it follows the agent', () => {
+    const draft = { ...blankDraft('ops'), pick: daily, prompt: 'Brief me' }
+
+    expect(createPayload({ ...draft, timezone: 'America/New_York' })).toMatchObject({ timezone: 'America/New_York' })
+    expect(createPayload(draft)).not.toHaveProperty('timezone')
+  })
+
+  it('keeps a stored zone through an edit that changes only the instruction', () => {
+    const draft = { ...draftFromJob(pinned, NOW), prompt: 'Summarize what I shipped and what slipped.' }
+
+    expect(draft.timezone).toBe('America/New_York')
+    expect(updatePayload(draft, pinned)).not.toHaveProperty('timezone')
+  })
+
+  it('sends a changed zone, and null to return to the agent zone', () => {
+    expect(updatePayload({ ...draftFromJob(pinned, NOW), timezone: 'Asia/Tokyo' }, pinned)).toMatchObject({
+      timezone: 'Asia/Tokyo'
+    })
+    expect(updatePayload({ ...draftFromJob(pinned, NOW), timezone: '' }, pinned)).toMatchObject({ timezone: null })
+  })
+
+  it('recognizes a backend that dropped the zone it was asked to keep', () => {
+    expect(zoneNotKept('America/New_York', { ...stored })).toBe(true)
+    expect(zoneNotKept('America/New_York', pinned)).toBe(false)
+    expect(zoneNotKept('', { ...stored })).toBe(false)
   })
 })

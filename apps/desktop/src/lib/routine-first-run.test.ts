@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { type FirstRunPick, firstRunText, nextFirstRun } from './routine-first-run'
+import { type FirstRunPick, firstRunText, nextFirstRun, zoneClockText } from './routine-first-run'
 
 // Thursday 19 November 2026, in the test's local zone.
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 10, day, hour, minute).getTime()
@@ -71,5 +71,40 @@ describe('the first run of a routine still being set up', () => {
       'Mon, Jan 4, 2027, 9:00 AM'
     )
     expect(nextFirstRun(pick({ date: '', frequency: 'once' }), NOW)).toBeNull()
+  })
+})
+
+describe('a routine pinned to a named zone', () => {
+  const utc = (iso: string) => Date.parse(iso)
+
+  it('runs 09:00 New York on New York time across the weeks the two DST changes differ', () => {
+    // 27 Oct 2026: Paris already left summer time, New York has not (5 h apart).
+    const lateOctober = nextFirstRun(pick({ time: '09:00' }), utc('2026-10-27T08:00:00Z'), 'America/New_York')!
+    // 3 Nov 2026: both on standard time again (6 h apart).
+    const november = nextFirstRun(pick({ time: '09:00' }), utc('2026-11-03T08:00:00Z'), 'America/New_York')!
+
+    expect(lateOctober.at.toISOString()).toBe('2026-10-27T13:00:00.000Z')
+    expect(november.at.toISOString()).toBe('2026-11-03T14:00:00.000Z')
+    expect(zoneClockText(lateOctober.at, 'America/New_York', 'en-US')).toBe('9:00 AM')
+    expect(zoneClockText(lateOctober.at, 'Europe/Paris', 'en-GB')).toBe('14:00')
+    expect(zoneClockText(november.at, 'Europe/Paris', 'en-GB')).toBe('15:00')
+  })
+
+  it("reads weekdays and month days on the zone's calendar, not the viewer's", () => {
+    // Friday 23:30 in New York is already Saturday in Paris; the next weekday run is Monday in New York.
+    const friday = utc('2026-11-07T04:30:00Z')
+    const next = nextFirstRun(pick({ frequency: 'weekdays', time: '09:00' }), friday, 'America/New_York')!
+
+    expect(next.at.toISOString()).toBe('2026-11-09T14:00:00.000Z')
+  })
+
+  it('tops the hour on a half-hour zone at its own hour', () => {
+    const next = nextFirstRun(pick({ frequency: 'hourly' }), utc('2026-11-19T10:10:00Z'), 'Asia/Kolkata')!
+
+    expect(next.at.toISOString()).toBe('2026-11-19T10:30:00.000Z')
+  })
+
+  it("falls back to this device's clock for a zone it cannot read", () => {
+    expect(nextFirstRun(pick({ time: '14:00' }), NOW, 'Not/AZone')).toEqual(nextFirstRun(pick({ time: '14:00' }), NOW))
   })
 })

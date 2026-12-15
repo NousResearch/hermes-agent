@@ -58,7 +58,7 @@ function CreateFooter({ draft, onSavePaused, pausedOnly, ready, saving, source }
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
   const now = Date.now()
-  const first = pausedOnly ? null : nextFirstRun(draft.pick, now)
+  const first = pausedOnly ? null : nextFirstRun(draft.pick, now, draft.timezone)
   const when = first ? firstRunText(first, locale, now) : ''
 
   return (

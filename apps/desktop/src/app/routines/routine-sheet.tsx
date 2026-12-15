@@ -21,6 +21,7 @@ import {
   createCronJob,
   createPausedCronJob,
   type CronJob,
+  deleteCronJob,
   getAutomationBlueprints,
   getPausedCronTarget,
   type PausedCronTarget,
@@ -46,11 +47,19 @@ import {
   draftFromTemplate,
   type RoutineDraft,
   updatePayload,
-  validateDraft
+  validateDraft,
+  zoneNotKept
 } from './routine-draft'
 import { DeliveryField, ScheduleField } from './routine-fields'
 import { routineTitle } from './routine-model'
-import { AdvancedFields, AgentField, type StartFrom, StartFromField, useHasAgentChoice } from './routine-sheet-fields'
+import {
+  AdvancedFields,
+  AgentField,
+  type StartFrom,
+  StartFromField,
+  TimezoneField,
+  useHasAgentChoice
+} from './routine-sheet-fields'
 import { ROUTINE_FORM_ID, RoutineSheetFooter } from './routine-sheet-footer'
 import type { RoutineSource } from './routine-source'
 import { RoutineTemplates } from './routine-templates'
@@ -244,15 +253,32 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
 
   async function save(attempt: null | PausedAttempt) {
     return source.mutate(async isCurrent => {
+      // A backend that drops a picked zone (it predates per-routine zones) would run the schedule on
+      // its own clock instead: the save fails, and a routine it just created is removed.
       if (job) {
-        return updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
+        const asked = updatePayload(draft, job)
+        const updated = await updateCronJob(job.id, asked, source.scopeFor(job))
+
+        if (asked.timezone && zoneNotKept(asked.timezone, updated)) {
+          throw new Error(copy.timezoneUnsupported)
+        }
+
+        return updated
       }
 
       const scope = source.createScope(draft.profile)
       const body = createPayload(draft)
 
       if (!attempt) {
-        return createCronJob(body, scope)
+        const created = await createCronJob(body, scope)
+
+        if (zoneNotKept(draft.timezone, created)) {
+          await deleteCronJob(created.id, scope)
+
+          throw new Error(copy.timezoneUnsupported)
+        }
+
+        return created
       }
 
       const resolved = await resolvePausedAttempt(attempt, source, draft.profile, copy.pausedTargetChanged)
@@ -266,6 +292,12 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
 
       if (!confirmedPaused(saved, resolved.profile)) {
         throw new Error(copy.pauseUnconfirmed)
+      }
+
+      if (zoneNotKept(draft.timezone, saved)) {
+        await deleteCronJob(saved.id, scope)
+
+        throw new Error(copy.timezoneUnsupported)
       }
 
       return saved
@@ -301,7 +333,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
         recordFirstRoutine?.('ia.sticking.first_routine')
 
         // A new routine's toast says when it first runs (rev 1406:24302); a paused one, that it waits.
-        const first = job || paused ? null : nextFirstRun(draft.pick, Date.now())
+        const first = job || paused ? null : nextFirstRun(draft.pick, Date.now(), draft.timezone)
         const when = paused ? copy.savedPaused : first ? copy.firstRun(firstRunText(first, locale, Date.now())) : ''
 
         notify({
@@ -443,6 +475,7 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
         </Field>
       )}
       <ScheduleField invalid={error === 'schedule'} onChange={pick => set({ pick })} pick={draft.pick} />
+      <TimezoneField draft={draft} onChange={timezone => set({ timezone })} />
       <DeliveryField onChange={deliver => set({ deliver })} profile={draft.profile} source={source} value={draft.deliver} />
       <AdvancedFields draft={draft} routineId={developer && job ? job.id : undefined} scriptOnly={scriptOnly} set={set} />
     </>

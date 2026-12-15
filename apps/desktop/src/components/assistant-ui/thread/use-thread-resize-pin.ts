@@ -236,7 +236,7 @@ export function useThreadResizePin({
       }
 
       previousResizeMetrics = nextResizeMetrics
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el)
+      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
     }
 
     const onResize = () => {
@@ -297,7 +297,7 @@ export function useThreadResizePin({
       }
 
       previousResizeMetrics = nextResizeMetrics
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el)
+      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
     }
 
     el.addEventListener('scroll', update, { passive: true })

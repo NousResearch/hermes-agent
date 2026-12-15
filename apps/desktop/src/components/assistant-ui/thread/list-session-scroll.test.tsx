@@ -630,7 +630,11 @@ describe('list session-scroll restore', () => {
       })
       await settleScroll(4)
       act(() => {
-        vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 50 }))
+        if (distance === 5) {
+          requestThreadPageScroll(1, 'pending')
+        } else {
+          vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 50 }))
+        }
       })
       await settleScroll(6)
       act(() => {
@@ -673,6 +677,23 @@ describe('list session-scroll restore', () => {
     act(() => vp.dispatchEvent(new Event('scroll')))
     await settleScroll()
     expect(vp.dataset.following).toBe('true')
+  })
+
+  it('preserves a five-pixel scroll up across a session switch', async () => {
+    const chat = (key: string) => <ScrollHarness messages={sessionMessages(key)} sessionKey={key} />
+    const { container, rerender } = render(chat('a'))
+    await settleScroll()
+    const vp = viewportEl(container)
+    act(() => {
+      vp.scrollTop = SCROLL_H - CLIENT_H - 5
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll()
+    rerender(chat('b'))
+    await settleScroll()
+    rerender(chat('a'))
+    await settleScroll()
+    expect(viewportEl(container).scrollTop).toBe(SCROLL_H - CLIENT_H - 5)
   })
 
   it('restores a reading offset on return after switching away', async () => {

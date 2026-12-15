@@ -765,56 +765,17 @@ def declared_endpoint_key(provider: str, base_url: str, config: dict[str, Any]) 
     return _declared_usage_key(entry, name)
 
 
-def _usage_declaration_source(entry: dict[str, Any]) -> dict[str, Any] | None:
-    """Recover the selected provider's unexpanded declaration; never infer origin from key equality."""
-    from hermes_cli import config, managed_scope
-    from hermes_cli.config_backend import user_config_ignored
-    from hermes_cli.config_providers import get_compatible_custom_providers
-    from hermes_cli.config_store import ConfigStore
-
-    # A worker's already-expanded snapshot cannot prove the original source.
-    if config._worker_config_snapshot() is not None:
-        return None
-    user = {} if user_config_ignored() else ConfigStore.active().read("raw", on_error="raise", backup=False)
-    # Managed leaves override user leaves. Keep their templates intact until
-    # the same provider normalizer has handled both maps and legacy lists.
-    raw = config._deep_merge(user, managed_scope.load_managed_config(strict=True))
-    # Match on route identity only: neither a reused key nor a coincidentally
-    # equal expansion can disambiguate competing sources.
-    fields = ("provider_key", "name", "base_url")
-    matches = [source for source in get_compatible_custom_providers(raw)
-               if all(_clean(config._expand_env_vars(source.get(k))) == _clean(entry.get(k)) for k in fields)]
-    return matches[0] if len(matches) == 1 else None
-
-
-def _usage_refs_current(source: dict[str, Any], entry: dict[str, Any], inline: bool) -> bool:
-    """Re-attest the route and selected grant, never an unused fallback variable."""
-    from hermes_cli.config import _env_ref_snapshot, _expand_env_vars
-    from hermes_cli.config_env_refs import env_snapshot_current
-    from hermes_cli.runtime_provider_backends import current_env_binding
-
-    fields = ["name", "base_url", "api_key", "key_cmd"]
-    if not inline:
-        fields.append("key_env")
-    refs = _env_ref_snapshot([source.get(k) for k in fields])
-    if not all(value and current_env_binding(name, value) for name, value in refs.items()):
-        return False
-    # Reject a change between the effective config and the raw source read,
-    # including a rotation during re-attestation.
-    return (all(_clean(_expand_env_vars(source.get(k))) == _clean(entry.get(k)) for k in fields)
-            and env_snapshot_current(refs))
-
-
 def _declared_usage_key(entry: dict[str, Any], name: str) -> str:
+    from hermes_cli.config_providers import provider_declaration_current, provider_declaration_source
     from hermes_cli.runtime_provider_backends import current_env_binding
 
-    source = _usage_declaration_source(entry)
+    source = provider_declaration_source(entry)
     if source is None:
         return ""
     rp = _rp()
     key = _entry_credential(rp, entry, name)
     inline = rp.has_usable_secret(_clean(entry.get("api_key")))
-    if not key or not _usage_refs_current(source, entry, inline):
+    if not key or not provider_declaration_current(source, entry, inline=inline, binding_current=current_env_binding):
         return ""
     if inline:
         return key

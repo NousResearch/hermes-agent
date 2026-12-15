@@ -51,7 +51,7 @@ def _login(home, token: str) -> None:
 
 
 def _answers(monkeypatch, answer) -> None:
-    def fetcher(_base_url, _api_key):
+    def fetcher(_base_url, _api_key, _attempt):
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -165,7 +165,7 @@ def test_direct_throttle_dates_the_gauge_and_survives_adding_a_sibling(monkeypat
     entries.append(dict(entries[0], id="c2", label="c2", access_token="tok-b", priority=1))
     (tmp_path / "auth.json").write_text(json.dumps(auth))
     calls = []
-    monkeypatch.setitem(account_usage._USAGE_FETCHERS, "openrouter", lambda _, token: calls.append(token))
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, "openrouter", lambda _, token, _attempt: calls.append(token))
     _row_usage()
     _join_workers()
     assert calls == ["tok-b"]
@@ -283,7 +283,7 @@ def test_pool_expansion_and_contraction_share_the_latest_account_reading(monkeyp
     entries.append(dict(entries[0], id="c2", label="c2", access_token="tok-b", priority=1))
     (tmp_path / "auth.json").write_text(json.dumps(auth))
     monkeypatch.setitem(account_usage._USAGE_FETCHERS, "openrouter",
-                        lambda _, token: _good(100 if token == "tok-a" else 23))
+                        lambda _, token, _attempt: _good(100 if token == "tok-a" else 23))
     expanded = _row_usage()["accounts"]
     _join_workers()
     cache._last_try.clear()  # next refresh interval

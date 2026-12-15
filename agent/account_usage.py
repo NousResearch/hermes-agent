@@ -290,7 +290,10 @@ def valid_model_shares(snapshot: Optional[AccountUsageSnapshot]) -> list[tuple[s
             if type(share) in (int, float) and 0 < share <= 100 and math.isfinite(share)]
 
 
-def account_limit_lines(provider: Optional[str], *, base_url: Optional[str] = None, api_key: Optional[str] = None,
+_UsageKey = str | Callable[[], str] | None
+
+
+def account_limit_lines(provider: Optional[str], *, base_url: Optional[str] = None, api_key: _UsageKey = None,
                         markdown: bool = False) -> list[str]:
     """``/usage``'s provider plan-limits block on every surface: the built-in fetcher, else the plugin
     profile's ``fetch_account_usage`` hook (Claude plan limits on DirectSDK). [] when there is none."""
@@ -481,19 +484,19 @@ def _plural(count: int) -> str:
 
 
 def _fetch_codex_account_usage(
-    base_url: Optional[str] = None, api_key: Optional[str] = None,
+    base_url: Optional[str] = None, api_key: Optional[str] = None, attempt: Optional[_UsageAttempt] = None,
 ) -> Optional[AccountUsageSnapshot]:
-    return _fetch_codex_account_usage_impl(base_url, api_key, read_only=False)
+    return _fetch_codex_account_usage_impl(base_url, api_key, read_only=False, attempt=attempt)
 
 
 def _fetch_codex_account_usage_read_only(
-    base_url: Optional[str] = None, api_key: Optional[str] = None,
+    base_url: Optional[str] = None, api_key: Optional[str] = None, attempt: Optional[_UsageAttempt] = None,
 ) -> Optional[AccountUsageSnapshot]:
     """Picker-cache variant: a 401 is reported, never repaired. The live-agent path
     (``_fetch_codex_account_usage``) retries via a forced credential refresh because the
     session it serves owns that credential; a per-credential read of the pool must NOT
     rotate, refresh or mutate anything — it just marks that account unknown."""
-    return _fetch_codex_account_usage_impl(base_url, api_key, read_only=True)
+    return _fetch_codex_account_usage_impl(base_url, api_key, read_only=True, attempt=attempt)
 
 
 def _fetch_codex_account_usage_impl(
@@ -738,7 +741,7 @@ class _UsageAttempt:
 
 
 def _fetch_anthropic_account_usage(
-    base_url: Optional[str] = None, api_key: Optional[str] = None, *, attempt: Optional[_UsageAttempt] = None,
+    base_url: Optional[str] = None, api_key: Optional[str] = None, attempt: Optional[_UsageAttempt] = None,
 ) -> Optional[AccountUsageSnapshot]:
     # An explicit api_key (live agent / per-credential pool read) must not be shadowed by
     # the ambient OAuth singleton: fetch_account_usage(base_url, api_key) promises to
@@ -780,12 +783,13 @@ def _fetch_anthropic_account_usage(
     return _snapshot("anthropic", "oauth_usage_api", windows, details, identity=attempt.identity)
 
 
-def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[str], *,
+def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[str],
                                     attempt: Optional[_UsageAttempt] = None) -> Optional[AccountUsageSnapshot]:
     # A bound session must not select or even load an ambient pool.
     runtime = ({"api_key": api_key, "base_url": base_url} if api_key and base_url else
                resolve_runtime_provider(requested="openrouter", explicit_base_url=base_url, explicit_api_key=api_key))
-    token = str(runtime.get("api_key", "") or "").strip()
+    resolved = runtime.get("api_key")
+    token = resolved.strip() if isinstance(resolved, str) else ""
     if not token:
         return None
     normalized = str(runtime.get("base_url", "") or "").rstrip("/")
@@ -828,14 +832,15 @@ def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[s
     return _snapshot("openrouter", "credits_api", windows, details, identity=_token_identity("openrouter", token))
 
 
-_USAGE_FETCHERS: dict[str, Callable[[Optional[str], Optional[str]], Optional[AccountUsageSnapshot]]] = {
+_UsageFetcher = Callable[[Optional[str], Optional[str], _UsageAttempt], Optional[AccountUsageSnapshot]]
+_USAGE_FETCHERS: dict[str, _UsageFetcher] = {
     "openai-codex": _fetch_codex_account_usage, "anthropic": _fetch_anthropic_account_usage,
     "openrouter": _fetch_openrouter_account_usage,
 }
 
 # Picker per-credential variants: same parsers/fetch shape, but a failure is never repaired by
 # rotating/refreshing a credential (see ``fetch_account_usage(read_only=True)``).
-_READ_ONLY_USAGE_FETCHERS: dict[str, Callable[[Optional[str], Optional[str]], Optional[AccountUsageSnapshot]]] = {
+_READ_ONLY_USAGE_FETCHERS: dict[str, _UsageFetcher] = {
     "openai-codex": _fetch_codex_account_usage_read_only,
 }
 
@@ -847,7 +852,7 @@ _READ_ONLY_USAGE_FETCHERS: dict[str, Callable[[Optional[str], Optional[str]], Op
 PLUGIN_USAGE_HOOK_DEADLINE_S = 10.0
 
 
-def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: Optional[str]) -> Optional[AccountUsageSnapshot]:
+def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: _UsageKey) -> Optional[AccountUsageSnapshot]:
     """Run the profile hook under the shared deadline. Exceptions, and a hook past the deadline
     (``TimeoutError``), re-raise in the caller so ``fetch_account_usage`` fails open, names the
     cause, and prints no worker-thread traceback on ``/usage``."""
@@ -883,7 +888,7 @@ def describe_fetch_error(exc: BaseException) -> str:
 
 
 def fetch_account_usage(
-    provider: Optional[str], *, base_url: Optional[str] = None, api_key: Optional[str] = None,
+    provider: Optional[str], *, base_url: Optional[str] = None, api_key: _UsageKey = None,
     read_only: bool = False, identity_id: Optional[str] = None,
     on_error: Optional[Callable[[BaseException], None]] = None,
     _attempt: Optional[_UsageAttempt] = None,
@@ -907,18 +912,17 @@ def fetch_account_usage(
     # The login this fetch reads under, captured before it starts: the single-account slot keeps
     # the reading for that login only.
     login_id = None
-    if identity_id is None:
+    # A command-backed key belongs to the plugin. Never mint, stringify or
+    # substitute an ambient login, including for cache and throttle attribution.
+    opaque = api_key is not None and not isinstance(api_key, str)
+    if identity_id is None and not opaque:
         login_id = _token_identity(slug, api_key.strip()) if api_key else _login_id(slug)
     attempt = _attempt or _UsageAttempt()
     try:
-        if fetcher is _fetch_anthropic_account_usage:
-            snapshot = _fetch_anthropic_account_usage(base_url, api_key, attempt=attempt)
-        elif fetcher is _fetch_openrouter_account_usage:
-            snapshot = _fetch_openrouter_account_usage(base_url, api_key, attempt=attempt)
-        elif fetcher is _fetch_codex_account_usage or fetcher is _fetch_codex_account_usage_read_only:
-            snapshot = _fetch_codex_account_usage_impl(base_url, api_key, read_only=read_only, attempt=attempt)
-        elif fetcher:
-            snapshot = fetcher(base_url, api_key)
+        if fetcher:
+            if opaque:
+                return None
+            snapshot = fetcher(base_url, api_key, attempt)
         else:
             from providers import get_provider_profile
 
@@ -933,8 +937,9 @@ def fetch_account_usage(
             # good snapshot stays cached — a windowless snapshot is never stored.
             from agent.account_usage_cache import note_rate_limited
 
-            note_rate_limited(slug, limited.retry_after_s, identity_id=identity_id or attempt.identity or login_id,
-                              started_monotonic=started, base_url=attempt.base_url or base_url)
+            if not opaque:
+                note_rate_limited(slug, limited.retry_after_s, identity_id=identity_id or attempt.identity or login_id,
+                                  started_monotonic=started, base_url=attempt.base_url or base_url)
             return _snapshot(slug, slug, [], [],
                              unavailable_reason=f"Rate limited; retry after {_format_reset(limited.reset_at)}")
         # No handler means logging setup failed: lastResort would add a second stderr line to the
@@ -952,8 +957,9 @@ def fetch_account_usage(
             return _snapshot(slug, slug, [], [], unavailable_reason=UNAVAILABLE_USAGE_TEXT)
         return None
     # CLI, per-turn and pooled reads all update the same slot for the resolved login.
-    remember_account_usage(provider, snapshot, identity_id=identity_id, base_url=attempt.base_url or base_url,
-                           started_monotonic=started, login_id=attempt.identity or login_id)
+    if not opaque:
+        remember_account_usage(provider, snapshot, identity_id=identity_id, base_url=attempt.base_url or base_url,
+                               started_monotonic=started, login_id=attempt.identity or login_id)
     return snapshot
 
 

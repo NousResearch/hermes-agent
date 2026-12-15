@@ -73,11 +73,23 @@ class TicketBridge {
   private output = ''
   private closed = false
 
-  constructor(command: string, cwd: string, env: NodeJS.ProcessEnv, private key: string) {
+  constructor(
+    command: string,
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    private key: string
+  ) {
     // SAFETY: stdio is explicitly ['pipe', 'pipe', 'pipe'], so stdin/stdout/stderr are non-null streams.
-    this.child = spawn(command, ['-P', '-u', '-c', TICKET_SCRIPT], hiddenWindowsChildOptions({
-      cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe']
-    })) as ChildProcessWithoutNullStreams
+    this.child = spawn(
+      command,
+      ['-P', '-u', '-c', TICKET_SCRIPT],
+      hiddenWindowsChildOptions({
+        cwd,
+        env,
+        shell: false,
+        stdio: ['pipe', 'pipe', 'pipe']
+      })
+    ) as ChildProcessWithoutNullStreams
     this.child.stderr.resume()
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', data => this.receive(String(data)))
@@ -87,12 +99,16 @@ class TicketBridge {
   }
 
   request(endpoint: TicketEndpoint, purpose: GatewayTicketPurpose): Promise<string> {
-    if (this.closed) { return Promise.reject(new Error('Gateway ticket bootstrap failed')) }
+    if (this.closed) {
+      return Promise.reject(new Error('Gateway ticket bootstrap failed'))
+    }
 
     const id = ++this.sequence
     const request = JSON.stringify({ id, endpoint, purpose }) + '\n'
 
-    if (Buffer.byteLength(request) > 65536) { return Promise.reject(new Error('Gateway ticket request too large')) }
+    if (Buffer.byteLength(request) > 65536) {
+      return Promise.reject(new Error('Gateway ticket request too large'))
+    }
 
     // One caller's deadline, never a bridge teardown: the helper is shared by every profile, so
     // a slow mint must not SIGKILL the concurrent mints beside it and force a fresh Windows
@@ -101,7 +117,9 @@ class TicketBridge {
     // spawn failure or protocol drift stay fatal below.
     const { promise, resolve, reject } = Promise.withResolvers<string>()
     const timer = setTimeout(() => {
-      if (!this.pending.delete(id)) { return }
+      if (!this.pending.delete(id)) {
+        return
+      }
 
       this.withdrawn.add(id)
       reject(new Error('Gateway ticket request timed out'))
@@ -117,9 +135,11 @@ class TicketBridge {
   private receive(data: string): void {
     this.output += data
 
-    if (this.output.length > 65536) { this.dispose();
+    if (this.output.length > 65536) {
+      this.dispose()
 
- return }
+      return
+    }
 
     let end: number
 
@@ -135,29 +155,45 @@ class TicketBridge {
           // A caller that hit its deadline can still be answered later; replies are matched by
           // id, so drop the retired line instead of tearing down the helper every other profile
           // is minting through (#163475). Any other unknown id is protocol drift.
-          if (this.withdrawn.delete(reply.id)) { continue }
+          if (this.withdrawn.delete(reply.id)) {
+            continue
+          }
 
           this.dispose()
 
- return }
+          return
+        }
 
         this.pending.delete(reply.id)
         clearTimeout(waiter.timer)
 
-        if (typeof reply.ticket === 'string' && reply.ticket) { waiter.resolve(reply.ticket) }
-        else { waiter.reject(Object.assign(new Error('Gateway ticket bootstrap failed'),
-          typeof reply.error === 'string' ? { reason: reply.error } : {})) }
-      } catch { this.dispose();
+        if (typeof reply.ticket === 'string' && reply.ticket) {
+          waiter.resolve(reply.ticket)
+        } else {
+          waiter.reject(
+            Object.assign(
+              new Error('Gateway ticket bootstrap failed'),
+              typeof reply.error === 'string' ? { reason: reply.error } : {}
+            )
+          )
+        }
+      } catch {
+        this.dispose()
 
- return }
+        return
+      }
     }
   }
 
   dispose(): void {
-    if (this.closed) { return }
+    if (this.closed) {
+      return
+    }
     this.closed = true
 
-    if (bridges.get(this.key) === this) { bridges.delete(this.key) }
+    if (bridges.get(this.key) === this) {
+      bridges.delete(this.key)
+    }
 
     for (const waiter of this.pending.values()) {
       clearTimeout(waiter.timer)
@@ -172,7 +208,9 @@ class TicketBridge {
 export function closeGatewayTicketBridges(): void {
   bridgeGeneration++
 
-  for (const bridge of bridges.values()) { bridge.dispose() }
+  for (const bridge of bridges.values()) {
+    bridge.dispose()
+  }
 }
 
 interface ResolvedTicketBackend {
@@ -191,7 +229,8 @@ const RUNTIME_COMMAND_TIMEOUT_MS = 30_000
 /** Ask an installation launcher for its interpreter; it owns ABI and store selection. */
 function launcherRuntimePython(backend: ResolvedTicketBackend & { root: string }): Promise<string> {
   return new Promise((resolve, reject) => {
-    const fail = (detail: string) => reject(new Error(`Gateway ticket bootstrap could not resolve the installed Hermes Python runtime: ${detail}`))
+    const fail = (detail: string) =>
+      reject(new Error(`Gateway ticket bootstrap could not resolve the installed Hermes Python runtime: ${detail}`))
 
     if (!backend.command) {
       return fail('missing launcher command')
@@ -199,9 +238,16 @@ function launcherRuntimePython(backend: ResolvedTicketBackend & { root: string }
 
     // A .cmd override is a shell backend: quote it as the backend spawn does, or cmd.exe
     // splits a launcher path with a space at the first one (#74064).
-    const child = spawn(windowsShellCommand(backend.command, Boolean(backend.shell)), ['--print-runtime-command'], hiddenWindowsChildOptions({
-      cwd: backend.root, env: { ...process.env, ...backend.env }, shell: Boolean(backend.shell), stdio: ['ignore', 'pipe', 'ignore']
-    }))
+    const child = spawn(
+      windowsShellCommand(backend.command, Boolean(backend.shell)),
+      ['--print-runtime-command'],
+      hiddenWindowsChildOptions({
+        cwd: backend.root,
+        env: { ...process.env, ...backend.env },
+        shell: Boolean(backend.shell),
+        stdio: ['ignore', 'pipe', 'ignore']
+      })
+    )
 
     let output = ''
     const timer = setTimeout(() => child.kill('SIGKILL'), RUNTIME_COMMAND_TIMEOUT_MS)
@@ -209,28 +255,39 @@ function launcherRuntimePython(backend: ResolvedTicketBackend & { root: string }
     child.stdout!.on('data', data => {
       output += String(data)
 
-      if (output.length > 65536) { child.kill('SIGKILL') }
+      if (output.length > 65536) {
+        child.kill('SIGKILL')
+      }
     })
-    child.on('error', error => { clearTimeout(timer); fail(error.message) })
+    child.on('error', error => {
+      clearTimeout(timer)
+      fail(error.message)
+    })
     child.on('close', code => {
       clearTimeout(timer)
 
-      if (code !== 0) { fail(`launcher exited ${code ?? 'without a code'}; refresh this installation's launcher`);
+      if (code !== 0) {
+        fail(`launcher exited ${code ?? 'without a code'}; refresh this installation's launcher`)
 
- return }
+        return
+      }
 
       let command: unknown
 
-      try { command = JSON.parse(output) } catch { fail('launcher did not report a runtime command');
+      try {
+        command = JSON.parse(output)
+      } catch {
+        fail('launcher did not report a runtime command')
 
- return }
+        return
+      }
 
       const python = Array.isArray(command) ? command[0] : undefined
 
       if (typeof python !== 'string' || !path.isAbsolute(python) || python.includes('\0') || !isFile(python)) {
-        fail('launcher reported an invalid runtime command');
+        fail('launcher reported an invalid runtime command')
 
- return
+        return
       }
 
       resolve(python)
@@ -239,7 +296,11 @@ function launcherRuntimePython(backend: ResolvedTicketBackend & { root: string }
 }
 
 function isFile(candidate: string): boolean {
-  try { return statSync(candidate).isFile() } catch { return false }
+  try {
+    return statSync(candidate).isFile()
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -251,7 +312,9 @@ function hasBackendCommand(backend: ResolvedTicketBackend): backend is ResolvedT
   return Boolean(backend.command)
 }
 
-export async function ticketRuntimeFor(backend: ResolvedTicketBackend): Promise<{ command: string; env?: NodeJS.ProcessEnv }> {
+export async function ticketRuntimeFor(
+  backend: ResolvedTicketBackend
+): Promise<{ command: string; env?: NodeJS.ProcessEnv }> {
   if (backend.ticketCommand) {
     return { command: backend.ticketCommand, env: { ...backend.env, ...backend.ticketEnv } }
   }
@@ -279,17 +342,23 @@ export function createGatewayTicketResolver(resolveBackend: () => Promise<Resolv
     if (!cached || cachedGeneration !== generation) {
       cachedGeneration = generation
 
-      const flight = resolveBackend().then(ticketRuntimeFor).catch(error => {
-        if (cached === flight) { cached = undefined }
-        throw error
-      })
+      const flight = resolveBackend()
+        .then(ticketRuntimeFor)
+        .catch(error => {
+          if (cached === flight) {
+            cached = undefined
+          }
+          throw error
+        })
 
       cached = flight
     }
 
     const backend = await cached
 
-    if (generation !== bridgeGeneration) { throw new Error('Gateway ticket runtime changed; retry connection') }
+    if (generation !== bridgeGeneration) {
+      throw new Error('Gateway ticket runtime changed; retry connection')
+    }
 
     return mintGatewayTicketWithPython(backend, cwd(), endpoint, purpose)
   }

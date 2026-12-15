@@ -135,9 +135,7 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
         }
       }
 
-      const row = deps
-        .readRegistry()
-        .connections?.find(entry => cloudMachineLink(entry) !== null && sameUrl(entry.url))
+      const row = deps.readRegistry().connections?.find(entry => cloudMachineLink(entry) !== null && sameUrl(entry.url))
 
       const link = cloudMachineLink(row)
 

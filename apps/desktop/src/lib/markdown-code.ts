@@ -1,7 +1,10 @@
 import { normalize } from '@/lib/text'
 
 const VALID_LANGUAGE_RE = /^[a-z0-9][a-z0-9+#-]*$/i
-const NON_CODE_FENCE_LANGUAGES = new Set(['', 'text', 'plain', 'plaintext', 'md', 'markdown'])
+// Explicit plain text is meant to be copied literally, even when it reads
+// like prose. Honor the tag both before parsing and in the code renderer.
+const PLAIN_TEXT_LANGUAGES = new Set(['text', 'txt', 'plain', 'plaintext'])
+const NON_CODE_FENCE_LANGUAGES = new Set(['', 'md', 'markdown'])
 
 const COMMON_CODE_LANGUAGES = new Set([
   'bash',
@@ -344,6 +347,10 @@ export function isLikelyProseFence(info: string, body: string): boolean {
   const infoToken = trimmedInfo.split(/\s+/, 1)[0] || ''
   const hasInfoTail = Boolean(trimmedInfo) && trimmedInfo !== infoToken
 
+  if (!hasInfoTail && PLAIN_TEXT_LANGUAGES.has(language)) {
+    return false
+  }
+
   if (/^[-*+]\s/.test(rawInfo) || /^https?:\/\//.test(rawInfo)) {
     return true
   }
@@ -381,6 +388,11 @@ export function isLikelyProseFence(info: string, body: string): boolean {
 
 export function isLikelyProseCodeBlock(language: string | undefined, code: string | undefined): boolean {
   const cleanLanguage = sanitizeLanguageTag(language || '')
+
+  if (PLAIN_TEXT_LANGUAGES.has(cleanLanguage)) {
+    return false
+  }
+
   const signals = codeSignals(code || '')
 
   if (!signals.trimmed || signals.codeSignals >= 3) {

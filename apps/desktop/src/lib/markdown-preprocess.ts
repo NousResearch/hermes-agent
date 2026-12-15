@@ -521,7 +521,12 @@ function scrubBacktickNoise(text: string): string {
 
   const danglingCodeFenceRe = /(^|\n)[ \t]*(`{3,}|~{3,})([a-z0-9][a-z0-9+#-]{0,15})[ \t]*\n([\s\S]*)$/gi
 
-  while ((match = danglingCodeFenceRe.exec(text)) !== null) {
+  // The match consumes the rest of the message. Starting at an already
+  // closed fence would hide a later opener that's still streaming.
+  danglingCodeFenceRe.lastIndex = protectedRanges.at(-1)?.end ?? 0
+  match = danglingCodeFenceRe.exec(text)
+
+  if (match) {
     const start = match.index + match[1].length
     const marker = match[2] || '```'
     const info = match[3] || ''
@@ -529,12 +534,8 @@ function scrubBacktickNoise(text: string): string {
 
     if (!hasCloseFenceLine(body, marker) && sanitizeLanguageTag(info) && !isLikelyProseFence(info, body)) {
       protectedRanges.push({ end: text.length, start })
-
-      break
     }
   }
-
-  protectedRanges.sort((a, b) => a.start - b.start)
 
   const fenceNoiseRe = /`{3,}/g
   let out = ''

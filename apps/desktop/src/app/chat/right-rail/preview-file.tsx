@@ -62,6 +62,7 @@ import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { ReportExportMenu } from './report-export-menu'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
 const TEXT_PREVIEW_MAX_BYTES = 512 * 1024
@@ -865,6 +866,43 @@ function useInPlaceRenameReset(
   }, [filePath, reloadKey])
 }
 
+function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, sessionId, text, truncated }: {
+  canEdit: boolean
+  filePath: string
+  isMarkdown: boolean
+  mode: PreviewViewMode
+  onEdit: () => void
+  sessionId?: string
+  text: string
+  truncated?: boolean
+}) {
+  const { t } = useI18n()
+  // Export works on the whole rendered report, never a truncated read.
+  const exportable = isMarkdown && mode === 'rendered' && !truncated
+
+  if (!canEdit && !exportable) {
+    return null
+  }
+
+  return (
+    <>
+      {exportable && <ReportExportMenu filePath={filePath} sessionId={sessionId} text={text} />}
+      {canEdit && (
+        <Tip label={`${t.preview.edit} (e)`}>
+          <button
+            className="flex items-center gap-1 text-[0.625rem] font-bold text-muted-foreground underline-offset-4 transition-colors hover:text-foreground"
+            onClick={onEdit}
+            type="button"
+          >
+            <Pencil className="size-3" />
+            {t.preview.edit}
+          </button>
+        </Tip>
+      )}
+    </>
+  )
+}
+
 export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered, reloadKey, sessionId, target }: {
   autoReloadKey?: number
   onClose?: () => void
@@ -1399,18 +1437,16 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
           modes={modes}
           onSelect={selectMode}
           trailing={
-            canEdit ? (
-              <Tip label={`${t.preview.edit} (e)`}>
-                <button
-                  className="flex items-center gap-1 text-[0.625rem] font-bold text-muted-foreground underline-offset-4 transition-colors hover:text-foreground"
-                  onClick={beginEdit}
-                  type="button"
-                >
-                  <Pencil className="size-3" />
-                  {t.preview.edit}
-                </button>
-              </Tip>
-            ) : null
+            <PreviewTrailingActions
+              canEdit={canEdit}
+              filePath={filePath}
+              isMarkdown={isMarkdown}
+              mode={mode}
+              onEdit={beginEdit}
+              sessionId={sessionId}
+              text={state.text}
+              truncated={state.truncated}
+            />
           }
         />
         <div className="min-h-0 flex-1 overflow-auto">

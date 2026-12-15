@@ -2532,6 +2532,8 @@ agent:
 
 Legitimately slow work is not penalized: streaming responses, tool heartbeats (every 30s while a tool runs), and approval waits all keep touching the clock, so only a turn making *zero* progress for the full bound fires the watchdog. Invalid values (a typo, `NaN`, `Inf`, non-positive `poll_s`) log a warning and fall back to the defaults — they never crash startup or silently disable the watchdog. A fired abort reports the stall as it begins recovery, and publishes the definitive aborted/lease-stopped outcome only once the interrupt has actually committed.
 
+If you steered a queued message into the turn before it stalled, the abort notice reports each one by its queue ID instead of a blanket "retry your message": **applied** (the model answered after reading it; do not resend), **sent but unanswered** (the model received it but never replied; check the result before resending), or **not yet read** (it goes back to its place in the queue and runs once on its own). A correction is never both re-run and treated as applied, and a resend is offered only when no correction reached the model.
+
 ## TTS Configuration
 
 ```yaml

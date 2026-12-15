@@ -8,7 +8,7 @@
  * evaluation, so `session.ts` only announces a selection (`onStoredSessionSelected`) and the
  * sidebar's clear is wired at boot (`watchOpenedSessionReads`).
  */
-import { normalizeProfileKey } from './profile'
+import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { $activeSessionId, $sessions, lineageAliases, onStoredSessionSelected } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
 import type { SessionOwnerScope } from './session-request-router'
@@ -34,9 +34,11 @@ function ownerProfile(owner: SessionOwnerScope): null | string {
 }
 
 /** Is `storedId` (any compression alias) the session on screen? The focused pane must name it and the
- *  runtime it shows must be bound to it: a focused tile with its own runtime, or the main pane whose
- *  active runtime's mirror carries this stored id (a resume publishes it with the loaded transcript).
- *  A selection whose runtime is still the previous chat's, or none, is not a display. */
+ *  runtime it shows must be bound to it: the focused tile's runtime, or the main pane's active one,
+ *  and in both cases that runtime's mirror carries this stored id (a resume publishes it with the
+ *  loaded transcript). A selection whose runtime is still the previous chat's, has no mirror yet, or
+ *  none at all, is not a display. With `owner`, the runtime must show it as that profile: its own
+ *  owner, else the tile's recorded owner, else (main pane) the window's active profile. */
 export function isSessionDisplayed(storedId: string, owner?: DisplayOwner): boolean {
   const aliases = new Set(lineageAliases(storedId, $sessions.get()))
   const focused = $focusedStoredSessionId.get()
@@ -45,22 +47,29 @@ export function isSessionDisplayed(storedId: string, owner?: DisplayOwner): bool
     return false
   }
 
-  const tile = $sessionTiles.get().find(t => t.storedSessionId === focused)
-  const runtime = $focusedSessionIsTile.get() ? tile?.runtimeId : $activeSessionId.get()
+  const onTile = $focusedSessionIsTile.get()
+  const tile = onTile ? $sessionTiles.get().find(t => t.storedSessionId === focused) : undefined
+  const runtime = onTile ? tile?.runtimeId : $activeSessionId.get()
 
-  if (!runtime || ($focusedSessionIsTile.get() && tile?.error)) {
+  if (!runtime || tile?.error) {
     return false
   }
 
   const bound = $sessionStates.get()[runtime]
 
-  if (!$focusedSessionIsTile.get() && !aliases.has(bound?.storedSessionId ?? '')) {
+  if (!bound || !aliases.has(bound.storedSessionId ?? '')) {
     return false
   }
 
-  const shownAs = ownerProfile(bound?.owner)
+  if (!owner) {
+    return true
+  }
 
-  return !owner || !shownAs || normalizeProfileKey(shownAs) === normalizeProfileKey(owner.profile)
+  const shownAs =
+    ownerProfile(bound.owner) ??
+    (onTile ? (tile?.ownerRoute?.profile ?? tile?.ownerProfile ?? null) : $activeGatewayProfile.get())
+
+  return shownAs !== null && normalizeProfileKey(shownAs) === normalizeProfileKey(owner.profile)
 }
 
 /** Run `then` once `storedId` is on screen (`isSessionDisplayed`); a warm cache or an already-open
@@ -124,9 +133,21 @@ export function whenSessionDisplayed(
   return cancel
 }
 
-/** Clear a selected session's persisted unread flag once it is on screen. Call once at boot. */
+/** Clear a selected session's persisted unread flag once it is on screen, as the profile it was
+ *  selected in: a profile switch meanwhile (whose list may hold a same-id row) drops it. Call once at
+ *  boot. */
 export function watchOpenedSessionReads(): () => void {
   return onStoredSessionSelected(id => {
-    whenSessionDisplayed(id, () => void clearUnreadOnOpen(id))
+    const profile = $activeGatewayProfile.get()
+
+    whenSessionDisplayed(
+      id,
+      () => {
+        if (normalizeProfileKey($activeGatewayProfile.get()) === normalizeProfileKey(profile)) {
+          void clearUnreadOnOpen(id)
+        }
+      },
+      { owner: { profile } }
+    )
   })
 }

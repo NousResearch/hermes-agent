@@ -13,10 +13,13 @@ vi.mock('./session-focus', () => {
   return { $focusedSessionIsTile: focus.isTile, $focusedStoredSessionId: focus.storedId, TILE_PANE_PREFIX: 'session-tile:' }
 })
 
-vi.mock('@/hermes', () => ({ setApiRequestProfile: () => {}, setSessionUnreadRemote: () => Promise.resolve({ ok: true }) }))
+const remote = vi.hoisted(() => ({ setUnread: vi.fn(() => Promise.resolve({ ok: true })) }))
 
-import { $activeSessionId, $sessions } from './session'
-import { whenSessionDisplayed } from './session-display'
+vi.mock('@/hermes', () => ({ setApiRequestProfile: () => {}, setSessionUnreadRemote: remote.setUnread }))
+
+import { $activeGatewayProfile } from './profile'
+import { $activeSessionId, $sessions, setSelectedStoredSessionId } from './session'
+import { watchOpenedSessionReads, whenSessionDisplayed } from './session-display'
 import { $sessionStates, $sessionTiles, publishSessionState } from './session-states'
 
 const focused = () => focus.storedId as WritableAtom<null | string>
@@ -86,18 +89,35 @@ describe('whenSessionDisplayed', () => {
     expect([inbox.mock.calls.length, sidebar.mock.calls.length]).toEqual([1, 1])
   })
 
-  it('counts a focused tile only once its own runtime is bound', async () => {
+  it('counts a focused tile only once its own runtime is bound to that chat', async () => {
     const then = vi.fn()
-    whenSessionDisplayed('t', then)
-    $sessionTiles.set([{ storedSessionId: 't' }])
+    whenSessionDisplayed('t', then, { owner: { profile: 'work' } })
+    $sessionTiles.set([{ ownerProfile: 'work', storedSessionId: 't' }])
+    onTile().set(true)
+    focused().set('t')
+    await flush()
+    $sessionTiles.set([{ ownerProfile: 'work', runtimeId: 'rt-t', storedSessionId: 't' }])
+    await flush()
+    expect(then).not.toHaveBeenCalled() // a runtime id, but no transcript mirror yet
+
+    publishSessionState('rt-t', createClientSessionState('other'))
+    await flush()
+    expect(then).not.toHaveBeenCalled() // that runtime shows another chat
+
+    publishSessionState('rt-t', createClientSessionState('t'))
+    await flush()
+    expect(then).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not take a tile showing another profile's same-id chat for the one opened", async () => {
+    const then = vi.fn()
+    whenSessionDisplayed('t', then, { owner: { profile: 'work' } })
+    $sessionTiles.set([{ ownerProfile: 'home', runtimeId: 'rt-t', storedSessionId: 't' }])
+    publishSessionState('rt-t', createClientSessionState('t'))
     onTile().set(true)
     focused().set('t')
     await flush()
     expect(then).not.toHaveBeenCalled()
-
-    $sessionTiles.set([{ runtimeId: 'rt-t', storedSessionId: 't' }])
-    await flush()
-    expect(then).toHaveBeenCalledTimes(1)
   })
 
   it("does not take another profile's same-id session for the one that was opened", async () => {
@@ -120,5 +140,30 @@ describe('whenSessionDisplayed', () => {
     whenSessionDisplayed('a', then)
     await flush()
     expect(then).toHaveBeenCalledTimes(1)
+  })
+
+  it("never clears the sidebar's unread flag for a chat opened in a profile the window has since left", async () => {
+    remote.setUnread.mockClear()
+    $activeGatewayProfile.set('work')
+    $sessions.set([{ id: 'a', unread: true } as never])
+    const stop = watchOpenedSessionReads()
+    setSelectedStoredSessionId('a')
+    focused().set('a')
+    await flush()
+
+    $activeGatewayProfile.set('home') // switched before the transcript came: home's list may hold its own 'a'
+    showInMain('a', 'rt-a')
+    await flush()
+    await flush()
+    expect(remote.setUnread).not.toHaveBeenCalled()
+
+    $activeGatewayProfile.set('work')
+    setSelectedStoredSessionId('a')
+    showInMain('a', 'rt-a2', 'work')
+    await flush()
+    await flush()
+    expect(remote.setUnread).toHaveBeenCalledTimes(1)
+    stop()
+    setSelectedStoredSessionId(null)
   })
 })

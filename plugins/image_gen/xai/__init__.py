@@ -14,7 +14,7 @@ import requests
 
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
 from plugins.image_gen._common import (
-    StaticImageGenProvider, catalog_rows, collect_source_images, error_factory,
+    StaticImageGenProvider, brief_pinned_model, catalog_rows, collect_source_images, error_factory,
     load_image_gen_config, materialize_image, post_json)
 from hermes_cli.auth_xai import resolve_xai_http_credentials
 from hermes_cli.version_info import hermes_user_agent
@@ -263,8 +263,9 @@ class XAIImageGenProvider(StaticImageGenProvider):
                 "No xAI credentials found. Configure xAI OAuth in `hermes model` or set XAI_API_KEY.",
                 "missing_api_key")
 
-        model_id, _meta = _resolve_model(kwargs.get("model"))
         aspect = resolve_aspect_ratio(aspect_ratio)
+        pinned = brief_pinned_model("xai", kwargs.get("model"))
+        model_id, _meta = _resolve_model(kwargs.get("model"))
         xai_res = _resolve_resolution()
         source_images = collect_source_images(image_url, reference_image_urls)
         edit_fail = error_factory(provider_name, aspect, model=_EDIT_FALLBACK_MODEL, prompt=prompt)
@@ -272,6 +273,12 @@ class XAIImageGenProvider(StaticImageGenProvider):
         if err:
             return err
         is_edit = bool(source_images)
+        if is_edit:
+            model_id = _resolve_edit_model(kwargs.get("model"))
+        if pinned and model_id != pinned:  # the edit fallback would bill a model nobody confirmed
+            return error_factory(provider_name, aspect, model=pinned, prompt=prompt)(
+                f"The confirmed image model {pinned} cannot edit images on xAI. Nothing was generated.",
+                "model_unsupported")
 
         headers = {
             "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
@@ -284,7 +291,6 @@ class XAIImageGenProvider(StaticImageGenProvider):
         storage_cfg = read_xai_imagine_storage_config("image_gen")
 
         if is_edit:
-            model_id = _resolve_edit_model(kwargs.get("model"))
             try:
                 image_fields = [_xai_image_field(source) for source in source_images]
             except Exception as exc:

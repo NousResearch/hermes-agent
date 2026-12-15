@@ -16,7 +16,7 @@ from agent.secret_scope import get_secret, get_secret_str
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
 from plugins.image_gen._common import (
     GPT_IMAGE_2_API_MODEL as API_MODEL, GPT_IMAGE_2_DEFAULT as DEFAULT_MODEL, GPT_IMAGE_2_TIERS,
-    StaticImageGenProvider, collect_source_images, error_factory, import_openai, load_image_gen_config,
+    StaticImageGenProvider, brief_pinned_model, collect_source_images, error_factory, import_openai, load_image_gen_config,
     materialize_image, openai_importable, prompt_required_error, record_token_usage, resolve_static_model,
     size_for)
 
@@ -42,7 +42,10 @@ MODELS = {
 }
 
 
-def _resolve_model() -> tuple[str, dict[str, Any]]:
+def _resolve_model(pinned: Optional[str] = None) -> tuple[str, dict[str, Any]]:
+    """``(tier_id, meta)``; a confirmed image brief's ``pinned`` model runs verbatim (custom ids too)."""
+    if pinned:
+        return pinned, MODELS.get(pinned) or {"display": pinned, "api_model": pinned, "quality": None}
     return resolve_static_model(
         MODELS, DEFAULT_MODEL, env_var="OPENAI_IMAGE_MODEL", config_key="openai", passthrough=True)
 
@@ -146,7 +149,7 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
 
     def effective_model(self, explicit: Optional[str] = None) -> str:
         """The model ``generate(model=explicit)`` runs (read by the image brief's pin)."""
-        return _resolve_model()[0]  # generate() ignores a caller model
+        return _resolve_model()[0]  # generate() ignores a caller model unless the brief pins it
 
     def capabilities(self) -> dict[str, Any]:
         # images.edit() accepts up to 16 source images.
@@ -172,7 +175,7 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
         openai, err = import_openai("openai", aspect)
         if err:
             return err
-        tier_id, meta = _resolve_model()
+        tier_id, meta = _resolve_model(brief_pinned_model("openai", kwargs.get("model")))
         size = size_for(aspect)
         sources = collect_source_images(image_url, reference_image_urls, limit=16)
         is_edit = bool(sources)

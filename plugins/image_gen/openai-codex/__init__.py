@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, save_b64_image, success_response
 from plugins.image_gen._common import (
     GPT_IMAGE_2_API_MODEL as API_MODEL, GPT_IMAGE_2_DEFAULT as DEFAULT_MODEL, GPT_IMAGE_2_TIERS,
-    StaticImageGenProvider, collect_source_images, error_factory, prompt_required_error,
+    StaticImageGenProvider, brief_pinned_model, collect_source_images, error_factory, prompt_required_error,
     resolve_static_model, size_for)
 
 logger = logging.getLogger(__name__)
@@ -59,9 +59,9 @@ def _summarize_error_body(body: str) -> str:
     return text[:_MAX_ERROR_BODY_CHARS]
 
 
-def _resolve_model() -> tuple[str, dict[str, Any]]:
+def _resolve_model(pinned: Optional[str] = None) -> tuple[str, dict[str, Any]]:
     return resolve_static_model(
-        GPT_IMAGE_2_TIERS, DEFAULT_MODEL, env_var="OPENAI_IMAGE_MODEL", config_key="openai-codex")
+        GPT_IMAGE_2_TIERS, DEFAULT_MODEL, env_var="OPENAI_IMAGE_MODEL", config_key="openai-codex", explicit=pinned)
 
 
 def _read_codex_credential() -> tuple[Optional[str], Optional[str]]:
@@ -260,7 +260,7 @@ class OpenAICodexImageGenProvider(StaticImageGenProvider):
 
     def effective_model(self, explicit: Optional[str] = None) -> str:
         """The model ``generate(model=explicit)`` runs (read by the image brief's pin)."""
-        return _resolve_model()[0]  # generate() ignores a caller model
+        return _resolve_model()[0]  # generate() ignores a caller model unless the brief pins it
 
     def capabilities(self) -> dict[str, Any]:
         return {"modalities": ["text", "image"], "max_reference_images": _MAX_REFERENCE_IMAGES}
@@ -281,7 +281,7 @@ class OpenAICodexImageGenProvider(StaticImageGenProvider):
             return error_factory("openai-codex", aspect)(
                 "httpx Python package not installed (pip install httpx)", "missing_dependency")
 
-        tier_id, meta = _resolve_model()
+        tier_id, meta = _resolve_model(brief_pinned_model("openai-codex", kwargs.get("model")))
         size = size_for(aspect)
         fail = error_factory("openai-codex", aspect, model=tier_id, prompt=prompt)
         try:

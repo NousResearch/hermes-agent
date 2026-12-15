@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 from agent.secret_scope import get_secret
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
 from plugins.image_gen._common import (
-    StaticImageGenProvider, error_factory, import_openai, load_image_gen_config, materialize_image,
+    StaticImageGenProvider, brief_pinned_model, error_factory, import_openai, load_image_gen_config, materialize_image,
     prompt_required_error, size_for)
 
 logger = logging.getLogger(__name__)
@@ -82,7 +82,8 @@ class DeepInfraImageGenProvider(StaticImageGenProvider):
         return rows[0].get("id") if rows else None
 
     def effective_model(self, explicit: Optional[str] = None) -> str:
-        """The model ``generate()`` runs (it ignores a caller model; read by the image brief's pin)."""
+        """The model ``generate()`` runs (it ignores a caller model unless the brief pins it; read by the
+        image brief's pin)."""
         return _resolve_model(_live_models() or [], load_image_gen_config("deepinfra")) or ""
 
     def capabilities(self) -> dict[str, Any]:
@@ -108,7 +109,7 @@ class DeepInfraImageGenProvider(StaticImageGenProvider):
                 "to add the key.",
                 "auth_required")
         di_cfg = load_image_gen_config("deepinfra")
-        model_id = _resolve_model(_live_models() or [], di_cfg)
+        model_id = brief_pinned_model("deepinfra", kwargs.get("model")) or _resolve_model(_live_models() or [], di_cfg)
         if not model_id:
             return fail(
                 "No DeepInfra image-gen model available. Pin one in "

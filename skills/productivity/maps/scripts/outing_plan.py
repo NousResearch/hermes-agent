@@ -66,7 +66,7 @@ def _local(text, zone: ZoneInfo, where: str) -> tuple[datetime, list[str]]:
     if early.utcoffset() != late.utcoffset():
         round_trip = early.astimezone(UTC).astimezone(zone).replace(tzinfo=None)
         if round_trip != naive:
-            flags.append(f"{naive:%H:%M} does not exist on {naive:%Y-%m-%d} (clocks skip it); confirm the real start")
+            flags.append(f"{naive:%H:%M} does not exist on {naive:%Y-%m-%d} (clocks skip it); confirm the real {where.rsplit('.', 1)[-1]}")
         else:
             flags.append(f"{naive:%H:%M} occurs twice on {naive:%Y-%m-%d} (clocks repeat it); assumed the first")
     return early, flags
@@ -98,7 +98,7 @@ def _event(raw: dict, plan_zone: ZoneInfo, index: int) -> dict:
     zone = _zone(raw["timezone"], eid) if raw.get("timezone") else plan_zone
     if not raw.get("start"):
         raise PlanError(f"{eid}: start is required")
-    start, flags = _local(raw["start"], zone, eid)
+    start, flags = _local(raw["start"], zone, f"{eid}.start")
     end = None
     if _gap(start):
         flags.append("not scheduled: confirm a valid local time")
@@ -108,14 +108,15 @@ def _event(raw: dict, plan_zone: ZoneInfo, index: int) -> dict:
             raise PlanError(f"{eid}: duration_min must be positive")
         end = (start.astimezone(UTC) + timedelta(minutes=minutes)).astimezone(zone)
     elif raw.get("end"):
-        end, end_flags = _local(raw["end"], zone, eid)
+        end, end_flags = _local(raw["end"], zone, f"{eid}.end")
         flags += end_flags
         if _gap(end):
             end = None
         elif end.astimezone(UTC) <= start.astimezone(UTC):
             raise PlanError(f"{eid}: end is not after start")
-    if end is None:
-        flags.append("runtime unknown: end time not given by source")
+    if end is None and not _gap(start):
+        flags.append("runtime unknown: invalid local end time" if raw.get("end")
+                     else "runtime unknown: end time not given by source")
     availability = AVAILABILITY.get(str(raw.get("availability") or "").strip().lower(), NOT_STATED)
     source = _source(raw.get("source_url"))
     sourced = bool(source)

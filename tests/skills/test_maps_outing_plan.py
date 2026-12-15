@@ -76,6 +76,12 @@ def test_dst_gap_repeat_and_travel_conflict(tmp_path):
 
     assert events["c"]["end"] is None and "c" not in notes
 
+    plan["events"][2].pop("duration_min")
+    plan["events"][2].update(start="2026-03-08T01:30", end="2026-03-08T02:30")
+    event = next(e for e in json.loads(_run(tmp_path, plan, "--format", "json").stdout)["events"] if e["id"] == "c")
+    assert event["end"] is None and "confirm the real end" in " ".join(event["flags"])
+    assert "not given" not in " ".join(event["flags"])
+
     bad = _run(tmp_path, {**plan, "timezone": "Mars/Base"})
     assert bad.returncode == 2 and "IANA zone" in bad.stderr
 

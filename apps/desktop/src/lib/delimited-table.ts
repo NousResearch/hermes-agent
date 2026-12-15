@@ -2,19 +2,17 @@
 // carried over from #137575 (itself a port of paperclipai/paperclip#15445),
 // widened here to keep missing cells and to type columns for sorting.
 
+import { fileExtension } from './preview-file-target'
+
 export type TableDelimiter = ',' | '\t'
 
 /** A parsed cell: `null` = missing (an unquoted empty field), `''` = empty text (`""`). */
 export type TableCell = null | string
 
-const DELIMITER_BY_EXT: Record<string, TableDelimiter> = { csv: ',', tsv: '\t' }
-
-/** `,` / tab for a `.csv` / `.tsv` path (query/hash ignored), else null. */
 export function tableDelimiterForPath(path: string | undefined): TableDelimiter | null {
-  const clean = (path || '').split(/[?#]/, 1)[0] || ''
-  const ext = /\.([^./\\]+)$/.exec(clean)?.[1]?.toLowerCase() ?? ''
+  const ext = fileExtension(path ?? '')
 
-  return DELIMITER_BY_EXT[ext] ?? null
+  return ext === '.csv' ? ',' : ext === '.tsv' ? '\t' : null
 }
 
 export class UnterminatedQuoteError extends Error {}

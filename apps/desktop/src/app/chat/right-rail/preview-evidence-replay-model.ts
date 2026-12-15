@@ -23,6 +23,7 @@ export type EvidencePatchLimits = { [K in keyof typeof EVIDENCE_PATCH_LIMITS]: n
 
 /** The local git surface the replay reads (a subset of `window.hermesDesktop.git`). */
 export interface EvidenceGitReader {
+  fileDiff?: (repoPath: string, filePath: string) => Promise<string>
   review?: {
     diff: (repoPath: string, filePath: string, scope: HermesReviewScope) => Promise<string>
     list: (repoPath: string, scope: HermesReviewScope) => Promise<{ files: HermesReviewFile[] }>
@@ -34,6 +35,8 @@ export interface EvidenceWorkspace {
   cwd: string
   /** Uncommitted file summary at capture (`path +added -removed status`), sorted. */
   fingerprint: string[]
+  /** Only a digest, never the source diff. Null means verification was incomplete. */
+  patchDigest?: string | null
   head: string
 }
 
@@ -44,14 +47,55 @@ export async function captureEvidenceWorkspace(
 ): Promise<EvidenceWorkspace | null> {
   const review = git?.review
 
-  if (!cwd || !review?.revParse || !review.list) {
+  if (!git || !cwd || !review?.revParse || !review.list) {
     return null
   }
 
   try {
     const [head, list] = await Promise.all([review.revParse(cwd, 'HEAD'), review.list(cwd, 'uncommitted')])
 
-    return head ? { cwd, fingerprint: fingerprintFiles(list?.files ?? []), head } : null
+    if (!head || !list?.files) {
+      return null
+    }
+
+    const patchDigest = await digestWorkspace(git, cwd, list.files)
+
+    return { cwd, fingerprint: fingerprintFiles(list.files), head, patchDigest }
+  } catch {
+    return null
+  }
+}
+
+async function readChange(git: EvidenceGitReader, cwd: string, path: string, scope: HermesReviewScope) {
+  // Review's default diff is unstaged-only. Use the same HEAD comparison as file preview.
+  return scope === 'uncommitted' && git.fileDiff
+    ? git.fileDiff(cwd, path)
+    : git.review!.diff(cwd, path, scope)
+}
+
+async function digestWorkspace(git: EvidenceGitReader, cwd: string, files: HermesReviewFile[]) {
+  if (!files.length || files.length > EVIDENCE_PATCH_LIMITS.maxFiles) {
+    return null
+  }
+
+  try {
+    const changes = []
+    let remaining = EVIDENCE_PATCH_LIMITS.maxChars
+
+    for (const path of files.map(file => file.path).sort()) {
+      const diff = await readChange(git, cwd, path, 'uncommitted')
+
+      remaining -= diff.length
+      if (!diff || remaining < 0 || diff.includes('Binary files ')) {
+        return null
+      }
+      changes.push([path, diff])
+    }
+
+    const bytes = new TextEncoder().encode(JSON.stringify(changes))
+    const digest = await crypto.subtle.digest('SHA-256', bytes)
+
+    return Array.from(new Uint8Array(digest)).join('.')
   } catch {
     return null
   }
@@ -87,6 +131,15 @@ export function workspaceDrift(recorded: EvidenceWorkspace, current: EvidenceWor
   const same =
     current.fingerprint.length === recorded.fingerprint.length &&
     current.fingerprint.every((entry, index) => entry === recorded.fingerprint[index])
+
+  if (same && recorded.fingerprint.length && recorded.patchDigest !== undefined) {
+    if (!recorded.patchDigest || !current.patchDigest) {
+      return { kind: 'unknown' }
+    }
+    if (recorded.patchDigest !== current.patchDigest) {
+      return { kind: 'uncommitted', now: current.fingerprint.length, recorded: recorded.fingerprint.length }
+    }
+  }
 
   return same ? null : { kind: 'uncommitted', now: current.fingerprint.length, recorded: recorded.fingerprint.length }
 }
@@ -129,7 +182,7 @@ export async function loadEvidencePatch(
   const review = git?.review
   const bounds = { ...EVIDENCE_PATCH_LIMITS, ...limits }
 
-  if (!review?.list || !review.diff) {
+  if (!git || !review?.list || !review.diff) {
     return null
   }
 
@@ -143,7 +196,7 @@ export async function loadEvidencePatch(
       break
     }
 
-    const raw = await review.diff(workspace.cwd, file.path, scope)
+    const raw = await readChange(git, workspace.cwd, file.path, scope)
     const bounded = boundDiff(raw.slice(0, bounds.maxChars - chars), bounds.maxFileLines)
     const cut = raw.length > bounds.maxChars - chars
 

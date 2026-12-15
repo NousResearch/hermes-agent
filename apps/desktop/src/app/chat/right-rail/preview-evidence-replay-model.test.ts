@@ -55,6 +55,15 @@ describe('evidence replay workspace and patch', () => {
     expect(workspaceDrift(recorded!, null)).toEqual({ kind: 'unknown' })
   })
 
+  it('detects a same-line edit without retaining the captured patch', async () => {
+    const { git, state } = fakeGit({ diff: () => '+first', files: [file('a.ts')], head: 'a'.repeat(40) })
+    const recorded = (await captureEvidenceWorkspace(git, '/repo'))!
+
+    expect(JSON.stringify(recorded)).not.toContain('+first')
+    state.diff = () => '+other'
+    expect(workspaceDrift(recorded, await captureEvidenceWorkspace(git, '/repo'))?.kind).toBe('uncommitted')
+  })
+
   it('reads only the recorded folder, within the file, line and character bounds', async () => {
     const files = Array.from({ length: 5 }, (_, index) => file(`f${index}.ts`))
     const long = Array.from({ length: 50 }, (_, index) => `+line ${index}`).join('\n')

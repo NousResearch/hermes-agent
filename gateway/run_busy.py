@@ -1639,7 +1639,7 @@ class GatewayBusySessionMixin:
             await _busy_accepted()
             return await self._handle_loop_command(event)
         from hermes_cli.loops import LoopManager
-        session_entry = await self._session_entry_for_manager(event, "loop manager")
+        session_entry = await self._session_entry_for_manager(event, "loop manager")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if session_entry is not None and LoopManager(session_id=session_entry.session_id).has_loop():
             return t("gateway.busy.reject_loop")
         return t("gateway.busy.reject_loop_no_loop")

@@ -306,6 +306,13 @@ export function writeSourceMigrationPreference(userDataDir: string, preference: 
   }
 }
 
+function shouldDeferMigration(report: SourceInspectionReport): boolean {
+  return (
+    (report.found && !(report.git?.safe_to_switch ?? report.git?.safe_to_delete)) ||
+    report.downgrade_risk.reasons.includes('state_db_schema_unavailable')
+  )
+}
+
 function hasDowngradeRisk(report: SourceInspectionReport): boolean {
   return report.downgrade_risk.newer_than_bundle || report.downgrade_risk.schema_newer
 }
@@ -694,10 +701,7 @@ export async function guardSourceToBundleMigration(
     }
 
     // Don't repair or redirect custom installations, even after a previous switch.
-    if (
-      (report.found && !(report.git?.safe_to_switch ?? report.git?.safe_to_delete)) ||
-      report.downgrade_risk.reasons.includes('state_db_schema_unavailable')
-    ) {
+    if (shouldDeferMigration(report)) {
       return { action: 'continue', reason: 'migration-deferred' }
     }
 

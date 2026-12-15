@@ -274,6 +274,12 @@ def _fetch_catalog(
     return out
 
 
+def _image_api_picker_row(model_id: str) -> dict[str, Any]:
+    """Picker metadata from the curated Image API snapshot."""
+    meta = _IMAGE_API_MODELS[model_id]
+    return {"id": model_id, "display": meta["display"], "strengths": f"{meta['strengths']} (Image API)"}
+
+
 def _fetch_image_api_catalog(base_url: str, api_key: str) -> frozenset:
     """Model ids from ``GET {base_url}/images/models``, cached per (base URL, key). Any failure caches
     an empty set (→ chat-completions): guessing "images" would 404 a working chat setup."""
@@ -555,22 +561,24 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
     def list_models(self) -> list[dict[str, Any]]:
         """Live catalog: OpenRouter = ``GET /images/models`` ∪ chat-completions image models (new
         releases selectable); Nous Portal = chat-completions only. Offline: default chain + snapshot."""
-        merged: dict[str, dict[str, Any]] = {}
-        if self._supports_image_api:
-            merged = {entry["id"]: entry for entry in self._image_api_live_models()}
+        image_rows = self._image_api_live_models() if self._supports_image_api else []
+        merged = {entry["id"]: entry for entry in image_rows}
         for entry in self._live_models():
             merged.setdefault(entry["id"], entry)
         if self._supports_image_api:
             for retired in _RETIRED_IMAGE_API_MODELS:
                 merged.pop(retired, None)
+            if merged and not image_rows:
+                # A live chat catalog skips the offline snapshot. Keep saved replacements
+                # selectable when /images/models is down, without overriding live rows.
+                for successor in _RETIRED_IMAGE_API_MODELS.values():
+                    merged.setdefault(successor, _image_api_picker_row(successor))
         if merged:
             models = sorted(merged.values(), key=lambda m: (_MODEL_PRIORITY.get(m["id"], 2), m["id"]))
         else:
             models = [{"id": model_id, **meta} for model_id, meta in _KNOWN_MODEL_META.items()]
             if self._supports_image_api:
-                models.extend(
-                    {"id": model_id, "display": meta["display"], "strengths": f"{meta['strengths']} (Image API)"}
-                    for model_id, meta in _IMAGE_API_MODELS.items())
+                models.extend(_image_api_picker_row(model_id) for model_id in _IMAGE_API_MODELS)
         if self._supports_image_api:
             # Keep picker metadata local to this provider; never mutate cached rows.
             replaced = {new: old for old, new in _RETIRED_IMAGE_API_MODELS.items()}

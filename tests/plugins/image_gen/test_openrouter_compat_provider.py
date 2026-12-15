@@ -238,6 +238,24 @@ class TestLiveCatalog:
         assert "google/gemini-3-pro-image" in ids          # chat-catalog model present
         assert len(ids) == len(set(ids))                   # deduped
 
+    @pytest.mark.parametrize("images_live", [False, True])
+    def test_picker_keeps_live_flare_metadata_without_mutating_cached_rows(self, monkeypatch, images_live):
+        from plugins.image_gen.openrouter import _build_providers
+
+        flare = "openai/gpt-image-2.5-flare"
+        chat = [{"id": flare, "display": "Chat"}]
+        images = [{"id": flare, "display": "Image API"}] if images_live else []
+        providers = {p.name: p for p in _build_providers()}
+        for provider in providers.values():
+            monkeypatch.setattr(provider, "_live_models", lambda: chat)
+            monkeypatch.setattr(provider, "_image_api_live_models", lambda: images)
+
+        assert providers["openrouter"].list_models() == [
+            {"id": flare, "display": "Image API" if images_live else "Chat", "replaces": "openai/gpt-image-1-mini"}
+        ]
+        assert providers["nous"].list_models() == [{"id": flare, "display": "Chat"}]
+        assert all("replaces" not in row for row in chat + images)
+
     def test_nous_portal_picker_excludes_image_api_catalog(self):
         """Nous Portal has no /images route; its picker must not offer
         Image-API-only models it cannot serve."""

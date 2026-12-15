@@ -6,7 +6,8 @@ export const frSharedMetrics = {
   whatIsCollected: 'Ce qui est compté',
   collectedActivity: 'Sessions : durée, résultat, type d’erreur, temps actif par jour',
   collectedModels: 'Modèles : lesquels, totaux de tokens',
-  collectedNames: 'Fonctionnalités : outils intégrés, commandes et zones de l’app utilisés, réglages modifiés ou désactivés',
+  collectedNames:
+    'Fonctionnalités : outils intégrés, commandes et zones de l’app utilisés, réglages modifiés ou désactivés',
   collectedMilestones:
     'Configuration : étapes terminées, connexions aux fournisseurs, nombre de skills, plugins et tâches',
   collectedReliability:

@@ -83,9 +83,7 @@ function taxonomyCard(entry: ConnectionTaxonomyApp, options: CardOptions = {}): 
 }
 
 function allCards(connectedSlugs: readonly string[] = []): ConnectorCardModel[] {
-  return CONNECTION_TAXONOMY_APPS.map(entry =>
-    taxonomyCard(entry, { connected: connectedSlugs.includes(entry.slug) })
-  )
+  return CONNECTION_TAXONOMY_APPS.map(entry => taxonomyCard(entry, { connected: connectedSlugs.includes(entry.slug) }))
 }
 
 const CATEGORY_COUNTS = {
@@ -318,17 +316,9 @@ describe('main page grouping', () => {
       'travel-fitness',
       'reference'
     ])
-    expect(section(sections, 'connected')?.cards.map(entry => entry.slug)).toEqual([
-      'notion',
-      'linear',
-      'cloudflare'
-    ])
+    expect(section(sections, 'connected')?.cards.map(entry => entry.slug)).toEqual(['notion', 'linear', 'cloudflare'])
     expect(section(sections, 'connected')?.totalCount).toBe(3)
-    expect(section(sections, 'suggested')?.cards.map(entry => entry.slug)).toEqual([
-      'canva',
-      'higgsfield',
-      'slack'
-    ])
+    expect(section(sections, 'suggested')?.cards.map(entry => entry.slug)).toEqual(['canva', 'higgsfield', 'slack'])
   })
 
   it('caps previews, omits already-shown cards and keeps the full total count', () => {
@@ -383,11 +373,7 @@ describe('main page grouping', () => {
   it('uses the Advanced category order and Advanced suggestions', () => {
     const sections = groupCardsForMainPage(allCards(['cloudflare']), 'advanced', EMPTY_CONNECTIONS_FILTER)
 
-    expect(section(sections, 'suggested')?.cards.map(entry => entry.slug)).toEqual([
-      'vercel',
-      'supabase',
-      'notion'
-    ])
+    expect(section(sections, 'suggested')?.cards.map(entry => entry.slug)).toEqual(['vercel', 'supabase', 'notion'])
     expect(sections.map(entry => entry.id)).toEqual([
       'connected',
       'google',

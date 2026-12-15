@@ -32,7 +32,7 @@ import {
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $gatewayState } from '@/store/session'
+import { $gatewayState, ownerLookupSessionRows } from '@/store/session'
 import { registerVersionedReceiptSource, whenSessionDisplayed } from '@/store/session-display'
 
 export interface InboxItem {
@@ -117,6 +117,8 @@ interface ScopeState {
   /** session_ids whose read receipt this window armed: a later selection with no open behind it (a
    *  reconnect re-binding the chat) never arms another at a newer revision. */
   receiptsArmed: Set<string>
+  /** session_ids selected while not listed, whose read state is being looked up by id. */
+  lookups: Set<string>
   /** Where Older continues: the `next_cursor` after the last loaded row (null = nothing older). */
   cursor: null | string
   /** Bumped by every older page appended: a refresh read with fewer loaded rows is rerun, not committed. */
@@ -129,6 +131,7 @@ const emptyState = (scope: string): ScopeState => ({
   pendingWrites: new Map(),
   pendingReviews: new Map(),
   receiptsArmed: new Set(),
+  lookups: new Set(),
   cursor: null,
   pages: 0
 })
@@ -477,9 +480,11 @@ function paintUnread(sessionId: string, unread: boolean): boolean {
  *  another client made since comes back unapplied and the row shows it again. */
 export async function markInboxItemRead(sessionId: string, read = true, seen?: number): Promise<void> {
   const { connectionId, profile, scope } = currentScope()
-  const revision = seen ?? $inboxItems.get().find(row => row.session_id === sessionId)?.read_revision
+  const listed = $inboxItems.get().find(row => row.session_id === sessionId)
+  const revision = seen ?? listed?.read_revision
 
-  if (state.scope !== scope || !paintUnread(sessionId, !read)) {
+  // A result not listed here (looked up by id) is written only as a versioned receipt.
+  if (state.scope !== scope || (listed ? !paintUnread(sessionId, !read) : revision === undefined)) {
     return
   }
 
@@ -618,10 +623,14 @@ export async function reviewInboxItem(sessionId: string, reviewed: boolean): Pro
  *  profile's session, never at the click, and only in the scope it was opened from (a switch meanwhile
  *  drops it). It is the chat's only receipt: the sidebar's unversioned clear stands down for it, and
  *  selecting the chat again after it fired arms a fresh one. */
-export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (error: unknown) => void): void {
+export function markInboxItemReadOnceDisplayed(
+  sessionId: string,
+  onError: (error: unknown) => void,
+  looked?: { fallback: () => void; seen: number }
+): void {
   const { connectionId, profile, scope: opened } = currentScope()
   // The read state the user opened, not the one current when the transcript finally shows.
-  const seen = $inboxItems.get().find(row => row.session_id === sessionId)?.read_revision
+  const seen = looked ? looked.seen : $inboxItems.get().find(row => row.session_id === sessionId)?.read_revision
   state.receiptsArmed.add(sessionId)
 
   whenSessionDisplayed(
@@ -637,8 +646,14 @@ export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (erro
       onReopen: () => {
         const row = $inboxItems.get().find(entry => entry.session_id === sessionId)
 
-        if (currentScope().scope === opened && row?.unread && !state.pendingWrites.has(sessionId)) {
+        if (currentScope().scope !== opened || state.pendingWrites.has(sessionId)) {
+          return
+        }
+
+        if (row?.unread) {
           markInboxItemReadOnceDisplayed(sessionId, onError)
+        } else if (!row && looked) {
+          lookUpReceipt(sessionId, true, looked.fallback)
         }
       },
       owner: { connectionId, profile },
@@ -652,11 +667,11 @@ export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (erro
  *  receipt at the revision current at selection, never the sidebar's unversioned clear. Only the first
  *  selection, or a deliberate open, arms one: a reconnect after a refused receipt must not re-arm it at
  *  the newer revision another client's mark-unread wrote. */
-function armReceiptOnSelection(aliases: string[], explicit: boolean): boolean {
+function armReceiptOnSelection(storedId: string, aliases: string[], explicit: boolean, fallback: () => void): boolean {
   const row = $inboxItems.get().find(entry => aliases.includes(entry.session_id))
 
   if (!row) {
-    return false
+    return mayBeResult(aliases) && lookUpReceipt(storedId, explicit, fallback)
   }
 
   const id = row.session_id
@@ -664,6 +679,62 @@ function armReceiptOnSelection(aliases: string[], explicit: boolean): boolean {
   if (row.unread && !state.pendingWrites.has(id) && (explicit || !state.receiptsArmed.has(id))) {
     markInboxItemReadOnceDisplayed(id, error => notifyError(error, translateNow('inbox.markReadFailed')))
   }
+
+  return true
+}
+
+/** Could this unlisted chat be an Inbox result? A cron run's row, or a chat no sidebar slice lists yet
+ *  (a route opened before the lists loaded). Every other chat keeps the sidebar's own clear untouched. */
+function mayBeResult(aliases: string[]): boolean {
+  const rows = ownerLookupSessionRows().filter(row => aliases.includes(row.id))
+
+  return rows.length === 0 || rows.some(row => row.source === 'cron')
+}
+
+/** A selected chat the Inbox does not list (opened before the Inbox loaded, or older than its loaded
+ *  pages): the backend answers that one run by id (`inbox.list {session_id}`) with the read revision
+ *  current now, at selection, and the receipt names it. A mark-unread written while the transcript loads
+ *  or the window sits in the background is then newer than the receipt, which the backend refuses, so
+ *  no automatic open clears it. Not a kept result: the sidebar's clear (`fallback`). A backend that
+ *  cannot answer by id (no echo, an older one) proves nothing: the sidebar's clear, as before it. Any
+ *  other failure arms nothing: the result stays unread, never cleared unversioned. */
+function lookUpReceipt(sessionId: string, explicit: boolean, fallback: () => void): boolean {
+  if (state.lookups.has(sessionId) || (!explicit && state.receiptsArmed.has(sessionId))) {
+    return true
+  }
+
+  const { connectionId, profile, scope } = currentScope()
+  const scoped = state
+  scoped.lookups.add(sessionId)
+  scoped.receiptsArmed.add(sessionId)
+  const done = () => scoped.lookups.delete(sessionId)
+
+  requestGatewayForAgent<InboxListResponse>(connectionId, profile, 'inbox.list', { limit: 1, session_id: sessionId })
+    .then(response => {
+      done()
+
+      if (!isLive(scope)) {
+        return
+      }
+
+      const [item] = response?.session_id === sessionId ? (response.items ?? []) : []
+
+      if (response?.session_id !== sessionId || !item || typeof item.read_revision !== 'number') {
+        fallback()
+      } else if (item.unread) {
+        markInboxItemReadOnceDisplayed(sessionId, error => notifyError(error, translateNow('inbox.markReadFailed')), {
+          fallback,
+          seen: item.read_revision
+        })
+      }
+    })
+    .catch(error => {
+      done()
+
+      if (isLive(scope) && isMissingRpcMethod(error)) {
+        fallback()
+      }
+    })
 
   return true
 }

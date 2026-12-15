@@ -20,6 +20,8 @@ vi.mock('./session-focus', () => {
 
 const wire = vi.hoisted(() => ({
   backend: { read_revision: 1, unread: true },
+  // An older kept result past the listed page (`c`): reached only by the one-result lookup.
+  older: { read_revision: 4, unread: true } as null | { read_revision: number; unread: boolean },
   reads: [] as Record<string, unknown>[],
   setUnread: vi.fn(() => Promise.resolve({ ok: true }))
 }))
@@ -34,6 +36,16 @@ vi.mock('@/store/gateway', async importOriginal => ({
   requestGatewayForAgent: vi.fn(async (_connection: unknown, _profile: unknown, method: string, params: any) => {
     const { backend } = wire
 
+    if (method === 'inbox.list' && params.session_id !== undefined) {
+      const item = params.session_id === 'c' ? wire.older : null
+
+      return {
+        items: item ? [{ delivered_at: 0, job_id: 'j', job_name: 'J', preview: 'p', running: false, session_id: 'c', ...item }] : [],
+        session_id: params.session_id,
+        unread_count: 0
+      }
+    }
+
     if (method === 'inbox.list') {
       return {
         items: [
@@ -41,6 +53,19 @@ vi.mock('@/store/gateway', async importOriginal => ({
         ],
         unread_count: backend.unread ? 1 : 0
       }
+    }
+
+    if (method === 'inbox.read' && params.session_id === 'c') {
+      wire.reads.push(params)
+      const older = wire.older!
+
+      if (params.read_revision !== older.read_revision) {
+        return { applied: false, session_id: 'c', ...older }
+      }
+
+      wire.older = { read_revision: older.read_revision + 1, unread: !params.read }
+
+      return { applied: true, session_id: 'c', ...wire.older }
     }
 
     if (method === 'inbox.read') {
@@ -102,6 +127,7 @@ beforeEach(async () => {
   vi.stubGlobal('window', new EventTarget())
   hasFocus = true
   wire.backend = { read_revision: 1, unread: true }
+  wire.older = { read_revision: 4, unread: true }
   wire.reads = []
   wire.setUnread.mockClear()
   _resetInboxForTests()
@@ -156,6 +182,45 @@ describe('an Inbox result opened by a route keeps its versioned read receipt (PR
     expect(wire.reads.at(-1)).toEqual({ read: true, read_revision: 2, session_id: 'a' })
     expect(wire.backend.unread).toBe(false)
     expect(wire.setUnread).not.toHaveBeenCalled()
+  })
+
+  it('a result the Inbox does not list takes a receipt at the revision current at selection', async () => {
+    // A cron run older than the listed page, opened by a route while another app has focus.
+    $sessions.set([{ id: 'a', unread: true } as never, { id: 'c', source: 'cron', unread: true } as never])
+    hasFocus = false
+    setSelectedStoredSessionId('c')
+    focused().set('c')
+    publishSessionState('rt-c', createClientSessionState('c'))
+    $activeSessionId.set('rt-c')
+    await settle()
+
+    // The phone reads it and marks it unread again (revision 6) before the window is focused.
+    wire.older = { read_revision: 6, unread: true }
+    hasFocus = true
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    expect(wire.setUnread).not.toHaveBeenCalled() // never the sidebar's unversioned clear
+    expect(wire.reads).toEqual([{ read: true, read_revision: 4, session_id: 'c' }])
+    expect(wire.older).toEqual({ read_revision: 6, unread: true }) // refused: the phone's mark stands
+
+    // A deliberate open looks it up again and clears it at the revision current now.
+    noteUserSessionOpen('c')
+    await settle()
+    expect(wire.reads.at(-1)).toEqual({ read: true, read_revision: 6, session_id: 'c' })
+    expect(wire.older).toEqual({ read_revision: 7, unread: false })
+    expect(wire.setUnread).not.toHaveBeenCalled()
+  })
+
+  it('a cron chat the backend says is no kept result keeps the sidebar clear', async () => {
+    wire.older = null
+    $sessions.set([{ id: 'c', source: 'cron', unread: true } as never])
+    setSelectedStoredSessionId('c')
+    focused().set('c')
+    publishSessionState('rt-c', createClientSessionState('c'))
+    $activeSessionId.set('rt-c')
+    await settle()
+    expect(wire.setUnread).toHaveBeenCalledTimes(1)
+    expect(wire.reads).toEqual([])
   })
 
   it('leaves a chat the Inbox does not list to the sidebar clear', async () => {

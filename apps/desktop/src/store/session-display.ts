@@ -63,11 +63,18 @@ function holdVersionedReceipt(storedId: string): () => void {
   }
 }
 
-/** Arms the versioned receipt for a selected chat its owner knows (the Inbox, for a result it lists):
- *  given the chat's compression aliases and whether the person deliberately opened it, returns true
- *  when the chat is that owner's, so the sidebar's unversioned clear stands down whatever the open path
- *  (Inbox row, sidebar, route, ⌘K). Registered by the owner at boot: importing it here would cycle. */
-export type VersionedReceiptSource = (aliases: string[], explicit: boolean) => boolean
+/** Arms the versioned receipt for a selected chat its owner knows or may know (the Inbox, for a result
+ *  it lists or one it must look up first): given the selected id, its compression aliases and whether
+ *  the person deliberately opened it, returns true when the owner takes the chat, so the sidebar's
+ *  unversioned clear stands down whatever the open path (Inbox row, sidebar, route, ⌘K). An owner that
+ *  took a chat it then proves is not its own calls `fallback`, which arms the sidebar's clear instead.
+ *  Registered by the owner at boot: importing it here would cycle. */
+export type VersionedReceiptSource = (
+  storedId: string,
+  aliases: string[],
+  explicit: boolean,
+  fallback: () => void
+) => boolean
 
 let versionedReceiptSource: null | VersionedReceiptSource = null
 
@@ -81,8 +88,8 @@ export function registerVersionedReceiptSource(source: VersionedReceiptSource): 
   }
 }
 
-function takenByVersionedSource(storedId: string, explicit: boolean): boolean {
-  return versionedReceiptSource?.(lineageAliases(storedId, $sessions.get()), explicit) ?? false
+function takenByVersionedSource(storedId: string, explicit: boolean, fallback: () => void): boolean {
+  return versionedReceiptSource?.(storedId, lineageAliases(storedId, $sessions.get()), explicit, fallback) ?? false
 }
 
 function hasVersionedReceipt(storedId: string): boolean {
@@ -294,36 +301,45 @@ export function whenSessionDisplayed(
  *  reconnect or recovery announces on its own is not an open: refreshing the receipt's revision then
  *  would clear another client's newer mark-unread the first receipt was refused for. Call once at boot. */
 export function watchOpenedSessionReads(): () => void {
+  // The sidebar's own clear, as the connection and profile the chat was selected in.
+  const sidebarClear = (id: string) => {
+    const profile = $activeGatewayProfile.get()
+    const connectionId = $activeConnectionId.get() ?? null
+
+    return () => {
+      whenSessionDisplayed(
+        id,
+        () => {
+          if (
+            !hasVersionedReceipt(id) &&
+            normalizeProfileKey($activeGatewayProfile.get()) === normalizeProfileKey(profile) &&
+            connectionKey($activeConnectionId.get()) === connectionKey(connectionId)
+          ) {
+            void clearUnreadOnOpen(id)
+          }
+        },
+        { owner: { connectionId, profile } }
+      )
+    }
+  }
+
   const stopOpens = onUserSessionOpen(id => {
     if (hasVersionedReceipt(id)) {
       reopenVersionedReceipt(id)
     } else {
-      takenByVersionedSource(id, true)
+      takenByVersionedSource(id, true, sidebarClear(id))
     }
   })
 
   const stopSelections = onStoredSessionSelected(id => {
-    const profile = $activeGatewayProfile.get()
-    const connectionId = $activeConnectionId.get() ?? null
+    const clear = sidebarClear(id)
 
     // A selection with no open behind it (a route, a reconnect) arms an owner's receipt only once.
-    if (hasVersionedReceipt(id) || takenByVersionedSource(id, false)) {
+    if (hasVersionedReceipt(id) || takenByVersionedSource(id, false, clear)) {
       return
     }
 
-    whenSessionDisplayed(
-      id,
-      () => {
-        if (
-          !hasVersionedReceipt(id) &&
-          normalizeProfileKey($activeGatewayProfile.get()) === normalizeProfileKey(profile) &&
-          connectionKey($activeConnectionId.get()) === connectionKey(connectionId)
-        ) {
-          void clearUnreadOnOpen(id)
-        }
-      },
-      { owner: { connectionId, profile } }
-    )
+    clear()
   })
 
   return () => {

@@ -4880,6 +4880,7 @@ export interface PluginsManageResult {
   prerequisites_required?: boolean | null
   prerequisites?: PluginPrerequisitePlan | null
   prerequisites_enabled?: string[] | null
+  prerequisites_restart_required?: string[] | null
   dependents?: string[] | null
 }
 /** ``methods_tools._plugin_rows`` + ``plugins_cmd_catalog.catalog_row_fields`` provenance. */

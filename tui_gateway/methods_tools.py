@@ -1745,7 +1745,7 @@ def _toggle_payload(result: dict, ident: str) -> dict:
         "restart_required": bool(result.get("restart_required")),
         "gateway_reloaded": bool(result.get("gateway_reloaded")), "activation": result.get("activation"),
         "name": key, "plugin": row,
-        **({"prerequisites_enabled": result["prerequisites_enabled"]} if result.get("prerequisites_enabled") else {})},
+        **{k: result[k] for k in ("prerequisites_enabled", "prerequisites_restart_required") if result.get(k)}},
         key)
 
 

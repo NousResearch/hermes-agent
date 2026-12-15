@@ -32496,6 +32496,21 @@
             "default": null,
             "title": "Prerequisites Enabled"
           },
+          "prerequisites_restart_required": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prerequisites Restart Required"
+          },
           "dependents": {
             "anyOf": [
               {

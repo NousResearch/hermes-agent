@@ -426,6 +426,12 @@ export interface Translations {
     updateScanBody?: (name: string, count: number) => string;
     /** Optional, English fallback: the scan rated an update dangerous; never overridable. */
     updateScanBlocked?: (name: string) => string;
+    /** Optional, English fallback: turning a plugin on also turns on the plugins it requires (plan follows). */
+    prerequisitesBody?: (name: string, profileHome: string) => string;
+    /** Optional, English fallback: an install placed the plugin but left it off; its prerequisites were declined. */
+    prerequisitesLeftOff?: (name: string) => string;
+    /** Optional, English fallback: enabled plugins require the one being turned off or removed. */
+    dependentsBody?: (name: string, dependents: string, verb: "disable" | "remove") => string;
     versionBadge: string;
     showInSidebar: string;
     hideFromSidebar: string;

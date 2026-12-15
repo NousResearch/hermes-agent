@@ -109,7 +109,10 @@ def test_approved_prerequisites_enable_in_one_admission_and_removal_names_depend
 def test_desktop_toggle_and_remove_follow_the_reviewed_plan(admissions, monkeypatch):
     """The Desktop/dashboard toggle returns the plan instead of enabling the plugin alone, applies it
     only with that plan's approval (a stale approval is refused), and a disable or remove of a
-    prerequisite reports the plugins that need it until the user confirms."""
+    prerequisite reports the plugins that need it until the user confirms. The approval is bound to what
+    the plan showed: once the prerequisite asks for a capability the shown plan did not list, the old
+    approval is refused and the new plan is asked; approving it grants that capability, and the
+    prerequisite's restart warning survives the combined activation."""
     _plugin("alpha", ["beta"])
     beta = _plugin("beta")
     _enabled()
@@ -118,13 +121,25 @@ def test_desktop_toggle_and_remove_follow_the_reviewed_plan(admissions, monkeypa
     first = plugins_cmd.dashboard_set_agent_plugin_enabled("alpha", enabled=True)
     assert first["prerequisites_required"] and first["ok"] is False and admissions == []
     plan = first["prerequisites"]
-    assert [s["key"] for s in plan["steps"]] == ["beta"] and plan["approval"] == "enable:beta"
+    assert [s["key"] for s in plan["steps"]] == ["beta"] and plan["approval"].startswith("enable:beta@")
     assert plugins_cmd.dashboard_set_agent_plugin_enabled(
         "alpha", enabled=True, approve_prerequisites="enable:other")["prerequisites_required"]
-    assert admissions == []
-    done = plugins_cmd.dashboard_set_agent_plugin_enabled("alpha", enabled=True, approve_prerequisites=plan["approval"])
+
+    manifest = yaml.safe_load((beta / "plugin.yaml").read_text(encoding="utf-8"))
+    (beta / "plugin.yaml").write_text(yaml.safe_dump({**manifest, "capabilities": ["tools.override"]}), encoding="utf-8")
+    changed = plugins_cmd.dashboard_set_agent_plugin_enabled("alpha", enabled=True, approve_prerequisites=plan["approval"])
+    assert changed["prerequisites_required"] and admissions == []
+    assert "tools.override" in changed["prerequisites"]["steps"][0]["adds"]
+
+    monkeypatch.setattr("hermes_cli.plugins_activation.activate_plugin_now",
+                        lambda name, **_k: {"restart_required": name == "beta"})
+    done = plugins_cmd.dashboard_set_agent_plugin_enabled(
+        "alpha", enabled=True, approve_prerequisites=changed["prerequisites"]["approval"])
     assert done["ok"] and done["prerequisites_enabled"] == ["beta"]
+    assert done["restart_required"] and done["prerequisites_restart_required"] == ["beta"]
     assert len(admissions) == 1 and {"alpha", "beta"} <= admissions[0]
+    from hermes_cli.plugin_capabilities import granted_capabilities
+    assert "tools.override" in granted_capabilities("beta")
 
     _enabled("alpha", "beta")
     held = plugins_cmd.dashboard_set_agent_plugin_enabled("beta", enabled=False)

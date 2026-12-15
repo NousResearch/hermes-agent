@@ -577,9 +577,18 @@ would install from the Hermes catalog (with the catalog tier and pinned
 commit), and what each one adds (declared capabilities, or the catalog's
 tools, hooks and env vars). One yes enables the plugin and those prerequisites
 together in a single transaction; no enables nothing. `hermes plugins install`
-shows the list before its single "Enable now?" question. Each prerequisite then
-gets its own capability consent and package setup (Node and Python
-dependencies), as if you had installed and enabled it yourself.
+shows the list before its single "Enable now?" question. In the terminal each
+prerequisite then gets its own capability consent and package setup (Node and
+Python dependencies), as if you had installed and enabled it yourself. On the
+Desktop Plugins page and the web dashboard's Plugins page, the list you approve
+names each prerequisite's declared capabilities, and approving it grants them.
+
+Your approval covers exactly the list you saw. If a prerequisite's source,
+installed revision, profile or declared capabilities change before you answer,
+Hermes shows the new list and asks again. A catalog prerequisite that turns out
+to declare capabilities once installed is also shown again before it is enabled.
+When a prerequisite needs a restart to load (for example, new Python
+packages), the result says so even if the plugin you turned on loaded at once.
 
 - A prerequisite is fetched only from the Hermes catalog entry of that exact
   name, at the commit you approved. Another plugin that merely calls itself by
@@ -594,9 +603,10 @@ dependencies), as if you had installed and enabled it yourself.
   enabled for you.
 - In a non-interactive session nobody can approve the list, so the plugin is
   not enabled; run the command in a terminal or use the Desktop Plugins page.
-- `hermes plugins disable`, `hermes plugins remove` and the Desktop toggle and
-  Uninstall name the enabled plugins that require the one you are turning off
-  and ask before continuing; a non-interactive disable or remove refuses.
+- `hermes plugins disable`, `hermes plugins remove`, the Desktop toggle and
+  Uninstall, and the dashboard's Disable and Remove name the enabled plugins
+  that require the one you are turning off and ask before continuing; a
+  non-interactive disable or remove refuses.
 
 What a plugin requires is always read from the copy you installed, never from
 catalog metadata, so refreshing the catalog cannot change it. An update whose

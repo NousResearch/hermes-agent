@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import { externalUrlTarget } from "@hermes/shared";
 import { api } from "@/lib/api";
 import { runDashboardPluginUpdate } from "@/lib/plugin-update";
+import { type PluginPrerequisiteCopy, runDashboardPluginToggle } from "@/lib/plugin-prerequisites";
 import { InstalledPluginsHeader } from "@/pages/PluginsPage_updateAll";
 import { setupHasDetails, setupHasInstallableSteps } from "@/lib/memory-provider-setup";
 import type {
@@ -268,6 +269,25 @@ function MemoryProviderSetupHint({
   );
 }
 
+/** The copy the prerequisite questions use; locales without it fall back to English. */
+function prerequisiteCopy(t: Translations): PluginPrerequisiteCopy {
+  return {
+    prerequisitesBody: t.pluginsPage.prerequisitesBody ?? en.pluginsPage.prerequisitesBody!,
+    dependentsBody: t.pluginsPage.dependentsBody ?? en.pluginsPage.dependentsBody!,
+  };
+}
+
+/** An install that placed the plugin but left it off until the plugins it requires are approved: ask now. */
+async function enableAfterInstall(
+  t: Translations,
+  reply: { plugin_name?: string } & Parameters<typeof runDashboardPluginToggle>[4],
+  showToast: (message: string, tone: "success" | "error") => void,
+): Promise<void> {
+  if (!reply?.prerequisites_required || !reply.plugin_name) return;
+  const on = await runDashboardPluginToggle(reply.plugin_name, "enable", prerequisiteCopy(t), undefined, reply);
+  if (!on) showToast((t.pluginsPage.prerequisitesLeftOff ?? en.pluginsPage.prerequisitesLeftOff!)(reply.plugin_name), "error");
+}
+
 export default function PluginsPage() {
   const [hub, setHub] = useState<PluginsHubResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -382,6 +402,7 @@ export default function PluginsPage() {
         enable: installEnable,
       });
       showToast(`${r.plugin_name ?? id} installed`, "success");
+      await enableAfterInstall(t, r, showToast);
       if ((r.warnings?.length ?? 0) > 0) showToast(r.warnings!.join(" "), "error");
       if ((r.missing_env?.length ?? 0) > 0)
         showToast(`${t.pluginsPage.missingEnvWarn} ${r.missing_env!.join(", ")}`, "error");
@@ -406,6 +427,7 @@ export default function PluginsPage() {
         enable: !entry.installed,
       });
       showToast(`${r.plugin_name ?? entry.name} installed`, "success");
+      await enableAfterInstall(t, r, showToast);
       if ((r.missing_env?.length ?? 0) > 0)
         showToast(`${t.pluginsPage.missingEnvWarn} ${r.missing_env!.join(", ")}`, "error");
       await Promise.all([loadHub(), loadCatalog()]);
@@ -1109,7 +1131,8 @@ function PluginRowCard(props: PluginRowCardProps) {
                 size="sm"
                 onClick={() => {
                   void setRuntimeLoading(row.name, async () => {
-                    const res = await api.disableAgentPlugin(row.name);
+                    const res = await runDashboardPluginToggle(row.name, "disable", prerequisiteCopy(t));
+                    if (!res) return;
                     showToast(
                       res.restart_required
                         ? t.pluginsPage.toggleTakesEffectAfterRestart
@@ -1128,7 +1151,8 @@ function PluginRowCard(props: PluginRowCardProps) {
                 size="sm"
                 onClick={() => {
                   void setRuntimeLoading(row.name, async () => {
-                    const res = await api.enableAgentPlugin(row.name);
+                    const res = await runDashboardPluginToggle(row.name, "enable", prerequisiteCopy(t));
+                    if (!res) return;
                     showToast(
                       res.restart_required
                         ? t.pluginsPage.toggleTakesEffectAfterRestart
@@ -1258,8 +1282,9 @@ function PluginRowCard(props: PluginRowCardProps) {
         onConfirm={() => {
           setConfirmRemove(false);
           void setRuntimeLoading(row.name, async () => {
-            await api.removeAgentPlugin(row.name);
-            showToast(`${row.name} removed`, "success");
+            if (await runDashboardPluginToggle(row.name, "remove", prerequisiteCopy(t))) {
+              showToast(`${row.name} removed`, "success");
+            }
           });
         }}
         title={t.pluginsPage.removeConfirm}

@@ -906,10 +906,12 @@ def _enable_after_install(console, installed_name: str, *, preapproved: str = ""
             "after resolving the conflict.[/dim]"
         )
         return False
-    for each in prerequisites:  # consent + toolset as `hermes plugins enable <each>` would
+    from hermes_cli.plugins_activation import report_activation
+    for each in prerequisites:  # consent, toolset and activation hint as `hermes plugins enable <each>` would
         console.print(f"[green]✓[/green] Prerequisite [bold]{each}[/bold] enabled.")
         _pc()._enable_consent(console, each, None)
         _pc()._toggle_plugin_toolset(each, enable=True)
+        report_activation(console, each)
     console.print(f"[green]✓[/green] Plugin [bold]{installed_name}[/bold] enabled.")
     return True
 
@@ -1192,15 +1194,13 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
     ap = target / "after-install.md"
     # Deps first, then load: the plugin activates in this process (TUI/Desktop server subscribers see it)
     # and in the running gateway; ``activation`` says what is live now vs next session (#87770).
-    from hermes_cli.plugins_activation import activate_plugin_now
+    from hermes_cli.plugin_prerequisites import activate_with_prerequisites
     if enable:
         step(InstallPhase.loading_tools)
-    for each in prerequisites if enable else ():  # dependencies first, as the loader orders them
-        activate_plugin_now(each)
-    activated = activate_plugin_now(installed_name) if enable else {
+    activated = activate_with_prerequisites(installed_name, prerequisites) if enable else {
         "gateway_reloaded": False, "activation": None, "restart_required": False}
     return {
-        **plan_result, **({"prerequisites_enabled": list(prerequisites)} if enable and prerequisites else {}),
+        **plan_result,
         "ok": True, "plugin_name": installed_name, "warnings": warnings,
         "python_dependencies": deps,
         "missing_env": [s["name"] for s in _pc()._missing_env_specs(installed_manifest)],

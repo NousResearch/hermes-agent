@@ -851,8 +851,9 @@ def cmd_enable(name: str, allow_tool_override: Optional[bool] = None) -> None:
     changed = _activate_key(key, enable=True, console=console, with_keys=prerequisites)
     if changed:
         from hermes_cli.plugins_activation import report_activation
-        for each in prerequisites:
+        for each in prerequisites:  # each one's own restart / missing-package hint, dependencies first
             console.print(f"[green]✓[/green] Prerequisite [bold]{each}[/bold] enabled.")
+            report_activation(console, each)
         console.print(f"[green]✓[/green] Plugin [bold]{key}[/bold] enabled.")  # the hint says when it applies
         report_activation(console, key)
     else:
@@ -1172,11 +1173,8 @@ def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, approve_prer
     if changed and enabled:
         # Load it now, here and in the running gateway; ``activation`` tells the UI what is live vs
         # deferred, and ``restart_required`` only survives when no gateway answered (#87770).
-        from hermes_cli.plugins_activation import activate_plugin_now
-        for each in prerequisites:  # dependencies first, as the loader orders them
-            activate_plugin_now(each)
-        result = {"ok": True, "name": key, "unchanged": False, **activate_plugin_now(key),
-                  **({"prerequisites_enabled": list(prerequisites)} if prerequisites else {})}
+        from hermes_cli.plugin_prerequisites import activate_with_prerequisites
+        result = {"ok": True, "name": key, "unchanged": False, **activate_with_prerequisites(key, prerequisites)}
         # Only now is the plugin loaded here, so its toolset key resolves: a backend that scanned
         # while the plugin was off held a placeholder and the toolset was never re-added.
         for each in (*prerequisites, key):

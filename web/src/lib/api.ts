@@ -21,9 +21,11 @@ import type { AuxiliaryModelsResponse, ModelAssignmentResponse } from "./api-aux
 import type { StatusResponse } from "./api-status";
 import type { ProfileCreateResponse, ProfilesResponse } from "./api-profiles";
 import type {
+  AgentPluginToggleResponse,
   AgentPluginUpdateResponse,
   AgentPluginsUpdateAllResponse,
   CatalogResponse,
+  PluginPrerequisiteReply,
   PluginAutoUpdateState,
   PluginProvidersPutRequest,
 } from "./api-plugins";
@@ -1060,24 +1062,19 @@ export const api = {
       body: JSON.stringify({ ...body }),
     }),
 
-  enableAgentPlugin: (name: string) =>
-    fetchJSON<{
-      ok: boolean;
-      name: string;
-      unchanged?: boolean;
-      restart_required?: boolean;
-    }>(`/api/dashboard/agent-plugins/${pluginPath(name)}/enable`, {
+  /** Retried with the plan's `approval` / `confirmDependents` once the user answered (`plugin-prerequisites.ts`). */
+  enableAgentPlugin: (name: string, approvePrerequisites?: string) =>
+    fetchJSON<AgentPluginToggleResponse>(`/api/dashboard/agent-plugins/${pluginPath(name)}/enable`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(approvePrerequisites ? { approve_prerequisites: approvePrerequisites } : {}),
     }),
 
-  disableAgentPlugin: (name: string) =>
-    fetchJSON<{
-      ok: boolean;
-      name: string;
-      unchanged?: boolean;
-      restart_required?: boolean;
-    }>(`/api/dashboard/agent-plugins/${pluginPath(name)}/disable`, {
+  disableAgentPlugin: (name: string, confirmDependents = false) =>
+    fetchJSON<AgentPluginToggleResponse>(`/api/dashboard/agent-plugins/${pluginPath(name)}/disable`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(confirmDependents ? { confirm_dependents: true } : {}),
     }),
 
   updateAgentPlugin: (
@@ -1108,9 +1105,9 @@ export const api = {
       body: JSON.stringify({ enabled }),
     }),
 
-  removeAgentPlugin: (name: string) =>
-    fetchJSON<{ ok: boolean; name: string }>(
-      `/api/dashboard/agent-plugins/${pluginPath(name)}`,
+  removeAgentPlugin: (name: string, confirmDependents = false) =>
+    fetchJSON<AgentPluginToggleResponse>(
+      `/api/dashboard/agent-plugins/${pluginPath(name)}${confirmDependents ? "?confirm_dependents=1" : ""}`,
       { method: "DELETE" },
     ),
 
@@ -2277,6 +2274,7 @@ export type {
 } from "./api-status";
 export type {
   AgentPluginScanFinding,
+  AgentPluginToggleResponse,
   AgentPluginUpdateResponse,
   AgentPluginsUpdateAllResponse,
   CatalogCapabilities,
@@ -2284,6 +2282,8 @@ export type {
   CatalogRemovedEntry,
   CatalogResponse,
   PluginAutoUpdateState,
+  PluginPrerequisitePlan,
+  PluginPrerequisiteReply,
   PluginProvidersPutRequest,
 } from "./api-plugins";
 
@@ -2470,7 +2470,7 @@ export interface AgentPluginInstallRequest {
   catalog_name?: string;
 }
 
-export interface AgentPluginInstallResponse {
+export interface AgentPluginInstallResponse extends PluginPrerequisiteReply {
   ok: boolean;
   plugin_name?: string;
   warnings?: string[];

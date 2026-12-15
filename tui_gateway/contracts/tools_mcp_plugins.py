@@ -1007,6 +1007,8 @@ class PluginsManageResult(Result):
     prerequisites_required: bool | None = None
     prerequisites: PluginPrerequisitePlan | None = None
     prerequisites_enabled: list[str] | None = None
+    # The prerequisites whose activation needs a restart (``restart_required`` is then true as well).
+    prerequisites_restart_required: list[str] | None = None
     # ``toggle`` off / ``remove`` of a plugin these enabled plugins require: nothing changed until
     # the client retries with ``confirm_dependents``.
     dependents: list[str] | None = None

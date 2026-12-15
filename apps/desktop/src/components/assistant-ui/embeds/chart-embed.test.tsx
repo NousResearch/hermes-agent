@@ -508,6 +508,14 @@ describe('ChartRenderer', () => {
       expect(notes.textContent).toContain("Stale: sales.csv doesn't match the stated hash")
     })
 
+    it('does not carry a successful file check into a replacement chart', async () => {
+      const { container, rerender } = render(<ChartRenderer code={sourced({ sha256: ABC })} />)
+      pick(container, 'abc')
+      await waitFor(() => expect(sourceState(container)).toBe('match'))
+      rerender(<ChartRenderer code={sourced({ sha256: 'f'.repeat(64) })} />)
+      expect(sourceState(container)).toBe('unchecked')
+    })
+
     it('leaves a source without a stated hash unverified and offers no check', () => {
       const { container } = render(<ChartRenderer code={sourced({ file: 'sales.xlsx', sheet: 'Q3' })} />)
 

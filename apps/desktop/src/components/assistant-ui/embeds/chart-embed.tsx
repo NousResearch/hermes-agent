@@ -250,5 +250,5 @@ export default function ChartRenderer({ code, streaming }: RichFenceProps) {
     return <SourcePreview code={code} muted />
   }
 
-  return spec ? <ChartView spec={spec} /> : <SourcePreview code={code} />
+  return spec ? <ChartView key={code} spec={spec} /> : <SourcePreview code={code} />
 }

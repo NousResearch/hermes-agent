@@ -38,6 +38,9 @@ REMOTE_WRITES = [
     "gh variable set MY_VAR --body 'value'", "gh variable delete MY_VAR",
     "gh gist create file.txt", "gh gist edit 123", "gh gist delete 123",
     "gh workflow run ci.yml", "gh run rerun 123", "gh run cancel 123",
+    # gh's built-in aliases of the verbs above.
+    "gh pr new --fill", "gh issue new --title t --body b", "gh release new v1.0", "gh gist new file.txt",
+    "gh secret remove MY_SECRET", "gh variable remove MY_VAR",
     # Text that only looks like an exception: a field value, a comment, a push option's value.
     "gh api repos/o/r/issues -f title=graphql", "git push origin main # --dry-run", "git push -o -n origin main",
     "git push origin main -o 'ci --dry-run'", "gh api repos/o/r/issues -f title=x # -X GET",

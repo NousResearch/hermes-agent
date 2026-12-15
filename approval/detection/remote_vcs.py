@@ -95,15 +95,15 @@ _DEFAULT_BRANCH_REFSPEC = (r"""\s++["']?\+?(?:[^\s:;&|<>'"]*+:)?(?:refs/heads/)?
 
 REMOTE_WRITE_PATTERNS = [
     (_GH + r'pr' + _GH_OPTS + r'merge\b', GH_PR_MERGE_DESCRIPTION),
-    (_GH + r'pr' + _GH_OPTS + r'(?:comment|create|edit|close|reopen|review|ready)\b', GH_PR_WRITE_DESCRIPTION),
-    (_GH + r'release' + _GH_OPTS + r'(?:create|delete)\b', GH_RELEASE_DESCRIPTION),
+    (_GH + r'pr' + _GH_OPTS + r'(?:comment|create|new|edit|close|reopen|review|ready)\b', GH_PR_WRITE_DESCRIPTION),
+    (_GH + r'release' + _GH_OPTS + r'(?:create|new|delete)\b', GH_RELEASE_DESCRIPTION),
     # Its own key: an allowlisted create/delete does not let a job publish a draft or retag a release.
     (_GH + r'release' + _GH_OPTS + r'edit\b', GH_RELEASE_EDIT_DESCRIPTION),
-    (_GH + r'issue' + _GH_OPTS + r'(?:create|comment|edit|close|reopen|delete|transfer)\b', GH_ISSUE_WRITE_DESCRIPTION),
+    (_GH + r'issue' + _GH_OPTS + r'(?:create|new|comment|edit|close|reopen|delete|transfer)\b', GH_ISSUE_WRITE_DESCRIPTION),
     (_GH + r'repo' + _GH_OPTS + r'(?:edit|delete|archive|rename)\b', GH_REPO_WRITE_DESCRIPTION),
     (_GH + r'label' + _GH_OPTS + r'(?:create|delete|edit)\b', GH_LABEL_WRITE_DESCRIPTION),
-    (_GH + r'(?:secret|variable)' + _GH_OPTS + r'(?:set|delete)\b', GH_SECRET_VAR_WRITE_DESCRIPTION),
-    (_GH + r'gist' + _GH_OPTS + r'(?:create|edit|delete)\b', GH_GIST_WRITE_DESCRIPTION),
+    (_GH + r'(?:secret|variable)' + _GH_OPTS + r'(?:set|delete|remove)\b', GH_SECRET_VAR_WRITE_DESCRIPTION),
+    (_GH + r'gist' + _GH_OPTS + r'(?:create|new|edit|delete)\b', GH_GIST_WRITE_DESCRIPTION),
     (_GH + r'workflow' + _GH_OPTS + r'run\b', GH_WORKFLOW_RUN_DESCRIPTION),
     (_GH + r'run' + _GH_OPTS + r'(?:rerun|cancel)\b', GH_RUN_WRITE_DESCRIPTION),
     (_GH + r'api\b' + _SEGMENT + r'''\s["']?(?:-X|--method)(?:\s++|=)?["']?(?:post|put|patch|delete)\b''',

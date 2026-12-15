@@ -38,7 +38,7 @@ it('keeps a native save path on this device even if the active gateway changed w
   try {
     await exportProfileArchive('glam', { output: '/tmp/agent.tar.gz' })
     expect(api).toHaveBeenCalledWith(
-      expect.objectContaining({ connectionId: 'local', path: '/api/profiles/glam/export' })
+      expect.objectContaining({ connectionId: 'local', profile: 'glam', path: '/api/profiles/glam/export' })
     )
     await exportProfileArchive('glam')
     expect(api).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 'ssh-1' }))

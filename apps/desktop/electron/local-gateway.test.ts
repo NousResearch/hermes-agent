@@ -650,6 +650,23 @@ test('shared descriptor transport forwards configured headers and gatewayDescrip
   )
 })
 
+test('a remote override resolved after the picker opens never receives a native agent export path', async () => {
+  const fetchJson = vi.fn(async () => ({ ok: true }))
+  const send = createBackendJsonFetcher({
+    ensureNativeAccessToken: async () => null,
+    fetchJson,
+    fetchJsonViaOauthSession: vi.fn()
+  })
+  const route = '/api/profiles/default/export'
+  const remote = { baseUrl: 'http://127.0.0.1:7890', mode: 'ssh' }
+  const opts = { method: 'POST', body: { output: '/tmp/agent.tar.gz' } }
+
+  await expect(send(remote, route, opts)).rejects.toThrow('hermes profile export')
+  expect(fetchJson).not.toHaveBeenCalled()
+  await expect(send({ ...remote, mode: 'local' }, route, opts)).resolves.toEqual({ ok: true })
+  await expect(send(remote, route, { method: 'POST', body: { output: '' } })).resolves.toEqual({ ok: true })
+})
+
 test('a paused save rechecks the actual routed profile and machine before sending the POST body', async () => {
   const fetchJson = vi.fn(async (_url: string, _token: unknown, opts: { method?: string }) =>
     opts.method === 'POST' ? { id: 'one' } : { install_id: 'machine', profile: 'ops' }

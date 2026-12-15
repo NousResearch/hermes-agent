@@ -137,7 +137,7 @@ export function exportProfileArchive(
   return hermesApi<{ archive: string; ok: boolean }>({
     // A native save path belongs to this device, even if the user switched
     // gateways while the file picker was open. Staged exports stay ambient.
-    ...(opts.output ? profileOwnerScoped({ connectionId: LOCAL_CONNECTION_ID }) : {}),
+    ...(opts.output ? profileOwnerScoped({ connectionId: LOCAL_CONNECTION_ID, profile: name }) : {}),
     path: `/api/profiles/${encodeURIComponent(name)}/export`,
     method: 'POST',
     body: { extra_files: opts.extraFiles ?? {}, output: opts.output ?? '' },

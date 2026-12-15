@@ -193,17 +193,13 @@ function isUnsupportedDownloadRouteError(error: unknown): boolean {
 }
 
 // A fleet menu can target a different machine than the active conversation.
-// Legacy untagged connections can also have a remote override per profile.
+// Even the local registry entry can delegate to a per-profile SSH override.
 async function canSaveProfileLocally(profile: string, connectionId?: null | string): Promise<boolean> {
   const owner = connectionId || getApiRequestConnection()
 
-  if (owner) {
-    return owner === LOCAL_CONNECTION_ID
-  }
-
   const mode = $connection.get()?.mode
 
-  if (mode && mode !== 'local') {
+  if (owner ? owner !== LOCAL_CONNECTION_ID : mode && mode !== 'local') {
     return false
   }
 

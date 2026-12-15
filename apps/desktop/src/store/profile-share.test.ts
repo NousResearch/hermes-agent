@@ -247,6 +247,7 @@ describe('runExportProfileFlow', () => {
   it.each([
     { source: 'selected SSH agent', selected: 'ssh-1', active: null, mode: 'local' },
     { source: 'active remote gateway', selected: undefined, active: 'remote-1', mode: 'local' },
+    { source: 'local entry with an SSH override', selected: 'local', active: null, mode: 'ssh' },
     { source: 'legacy profile override', selected: null, active: null, mode: 'ssh' }
   ])('rejects a native export from a $source before asking for a local path', async ({ selected, active, mode }) => {
     const { runExportProfileFlow } = await import('./profile-share')

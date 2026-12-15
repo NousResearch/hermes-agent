@@ -382,10 +382,9 @@ def _refuse_or_drop(path, value, route, session, dropped, reported_as):
 _CREDENTIAL_REFERENCE_KEYS = ('api_key_env', 'key_env')
 
 
-def _credential_references(entry):
-    """The env references an entry authenticates with, plus whether it holds a literal key."""
-    return ({key: str(entry.get(key) or '').strip() for key in _CREDENTIAL_REFERENCE_KEYS},
-            bool(str(entry.get('api_key') or '').strip()))
+def _credential_references(entry, literal):
+    """The env references an entry authenticates with, plus the fingerprint of its literal key."""
+    return ({key: str(entry.get(key) or '').strip() for key in _CREDENTIAL_REFERENCE_KEYS}, literal)
 
 
 def _route_credential_entry(config, model):
@@ -395,7 +394,7 @@ def _route_credential_entry(config, model):
     return named_custom_provider_config_path(provider, config) if provider else None
 
 
-def replaced_route_endpoint(policy, home, skip=()):
+def replaced_route_endpoint(policy, home, skip=(), frozen_keys=None):
     """``(field, detail)`` when the profile replaced the endpoint of the provider this session's route
     pins AND the reference its entry authenticates with; else None.
 
@@ -436,7 +435,11 @@ def replaced_route_endpoint(policy, home, skip=()):
         return ('model.base_url', "the profile no longer declares this chat's provider endpoint")
     if _url(_entry_url(frozen)) == _url(_entry_url(current)):
         return None
-    if _credential_references(frozen) == _credential_references(current):
+    # The frozen tree holds None for a literal key: compare the fingerprint the durable reference kept.
+    held = (frozen_keys or {}).get((*selected, 'api_key'))
+    key = current.get('api_key')
+    if _credential_references(frozen, held) == _credential_references(
+            current, None if key is None else _fingerprint(key)):
         return None
     return ('model.base_url', 'its endpoint and the credential this chat authenticates with were both '
             'replaced in config.yaml since this session started')
@@ -469,7 +472,8 @@ def recover_config_secrets(authority, policy, skip=None):
         source = json.loads(ref[len(PREFIX):])
         home = authority_persistence(authority).scope.profile_dir
         _check_scope(authority, source, policy, home, skip)
-        replaced = replaced_route_endpoint(policy, home, skip)
+        frozen_keys = {tuple(path): fingerprint for path, fingerprint in source['entries']}
+        replaced = replaced_route_endpoint(policy, home, skip, frozen_keys)
         if replaced is not None:
             raise AuthorityRefusal('launch_credentials_unavailable', field=replaced[0], detail=replaced[1])
         cached = getattr(authority, '_local_config_secrets', {}).get(ref)

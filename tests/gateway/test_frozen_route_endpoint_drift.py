@@ -73,6 +73,26 @@ def test_a_route_whose_entry_kept_its_reference_still_runs(tmp_path, monkeypatch
     assert config['model']['base_url'] == OLD
 
 
+@pytest.mark.parametrize('section', ['providers', 'custom_providers'])
+def test_an_inline_key_is_compared_by_value_when_the_endpoint_moves(tmp_path, monkeypatch, section):
+    """The frozen config holds None for an inline key, so an unchanged one must not read as replaced."""
+    from persistence.core.errors import AuthorityRefusal
+    cfg = _named_route_cfg('PROBE_OLD_KEY')
+    entry = {'name': 'probe', 'base_url': OLD, 'api_key': 'K-inline'}
+    del cfg['providers'], cfg['custom_providers']
+    cfg[section] = {'probe': entry} if section == 'providers' else [entry]
+    owner, policy = _bind(tmp_path, monkeypatch, cfg)
+    home = tmp_path / 'profile'
+    entry['base_url'] = NEW
+    _replaced(home, cfg, 'probe')
+    assert policy.config(owner())['model']['base_url'] == OLD
+    entry['api_key'] = 'K-rotated'
+    _replaced(home, cfg, 'probe')
+    with pytest.raises(AuthorityRefusal) as refused:
+        policy.config(owner())
+    assert refused.value.field == 'model.base_url'
+
+
 def test_a_bare_custom_route_naming_no_entry_still_runs(tmp_path, monkeypatch):
     """The shape the existing suite pins: a ``custom`` route carrying its own literal key and endpoint.
     The check is about a named provider entry the profile replaced, so this route is not its business."""

@@ -694,6 +694,7 @@ export const zhOverrides = {
       saving: '正在保存…',
       updated: '已更新保存项',
       keepSecretPlaceholder: '留空则保持不变',
+      editOutdated: '此项已更改。请关闭后重新打开以编辑最新版本。',
       editUnsupported: '此版本的 Hermes 尚不能编辑已保存项。请更新 Hermes，或删除此项后重新添加。',
       otpField: '验证器密钥',
       otpPlaceholder: 'Base32 密钥或 otpauth:// 链接',

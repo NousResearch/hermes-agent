@@ -1014,6 +1014,7 @@ export const deOverrides = {
       saving: 'Wird gespeichert…',
       updated: 'Gespeicherter Eintrag aktualisiert',
       keepSecretPlaceholder: 'Leer lassen zum Beibehalten',
+      editOutdated: 'Dieser Eintrag wurde geändert. Schließe ihn und öffne ihn erneut, um die aktuelle Version zu bearbeiten.',
       editUnsupported:
         'Diese Hermes-Version kann gespeicherte Einträge noch nicht bearbeiten. Aktualisieren Sie Hermes oder löschen Sie den Eintrag und fügen Sie ihn neu hinzu.',
       otpField: 'Authentifizierungsschlüssel',

@@ -312,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 أُلغي /reload mcp. أدوات MCP دون تغيير."
     always_followup: "ℹ️ ستُشغَّل استدعاءات `/reload mcp` المستقبلية دون تأكيد. أعِد التفعيل عبر `approvals.mcp_reload_confirm: true` في config.yaml."
+    always_save_failed: "⚠️ تعذّر حفظ هذا التفضيل، لذا سيطلب `/reload mcp` التأكيد مرة أخرى في المرة القادمة. لإيقافه نهائيًا، اضبط `approvals.mcp_reload_confirm: false` في config.yaml."
     confirm_prompt: "⚠️ **تأكيد /reload mcp**\n\nإعادة تحميل خوادم MCP تعيد بناء مجموعة الأدوات لهذه الجلسة و**تُبطل التخزين المؤقت لموجِّه المزوّد** — ستُعاد الرسالة التالية بكامل رموز الإدخال.  على النماذج ذات السياق الطويل أو التفكير العالي قد يكون ذلك مكلفًا.\n\nاختر:\n• **الموافقة مرة** — أعِد التحميل الآن\n• **الموافقة دائمًا** — أعِد التحميل الآن واكتم هذا التنبيه نهائيًا\n• **إلغاء** — اترك أدوات MCP دون تغيير\n\n_بديل نصي: رُدّ بـ `/approve` أو `/always` أو `/cancel`._"
     header: "🔄 **أُعيد تحميل خوادم MCP**\n"
     reconnected: "♻️ أُعيد الاتصال: {names}"
@@ -320,6 +321,7 @@ gateway:
     none_connected: "لا توجد خوادم MCP متصلة."
     tools_available: "\n🔧 {tools} أداة متاحة من {servers} خادم"
     failed: "❌ فشلت إعادة تحميل MCP: {error}"
+    not_connected: "⚠️ لم يتصل: {names}"
   reload_skills:
     header: "🔄 **أُعيد تحميل المهارات**\n"
     no_new: "لم تُكتشف مهارات جديدة."
@@ -1501,6 +1503,8 @@ slash:
     model-runtime: "تبديل بيئة تشغيل codex app-server لنماذج OpenAI/Codex"
     status-egress: "عرض حالة وكيل الخروج الشبكي (proxy) في Docker"
     help-pages: "استعراض كل الأوامر والمهارات (مع تقسيم إلى صفحات)"
+    reload-mcp: "إعادة تحميل خوادم MCP من الإعدادات"
+    reload-skills: "إعادة فحص {home}/skills/ بحثًا عن مهارات جديدة أو محذوفة"
   rewind:
     description: "الإرجاع إلى موجّه سابق لتعديله وإعادة إرساله، أو التفريع من هناك (Esc Esc)"
   approve:

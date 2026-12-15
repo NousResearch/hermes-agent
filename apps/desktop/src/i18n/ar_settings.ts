@@ -195,6 +195,7 @@ export const arSettings = {
       saving: 'جارٍ الحفظ…',
       updated: 'تم تحديث العنصر المحفوظ',
       keepSecretPlaceholder: 'اتركه فارغاً للإبقاء عليه',
+      editOutdated: 'تغيّر هذا العنصر. أغلقه ثم افتحه مجددًا لتعديل أحدث إصدار.',
       editUnsupported:
         'لا يمكن لهذا الإصدار من Hermes تعديل العناصر المحفوظة بعد. حدّث Hermes، أو احذف هذا العنصر ثم أضفه من جديد.',
       otpField: 'مفتاح المصادقة',

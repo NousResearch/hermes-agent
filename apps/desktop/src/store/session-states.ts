@@ -47,6 +47,7 @@ import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
 import { clearDurableStatusState } from './durable-status-holds'
 import { dialedGatewayModeFor } from './gateway'
+import { primaryConnectionForProfile } from './gateway-shared-route'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
   adoptPendingRuntimeTabs,
@@ -1850,17 +1851,14 @@ export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionPro
     }
   }
 
-  // A bare profile can retain the native-primary compatibility route, but it
-  // is not proof that a newly selected remote gateway owns this open surface.
-  const route =
+  // A bare profile follows the primary's profile door, never a newly selected
+  // remote. Keep the native local fallback for profiles without a registry id.
+  const connectionId =
     typeof current === 'string'
-      ? { connectionId: ambientOwnerConnectionId() === 'local' ? 'local' : undefined, profile: current }
-      : current
+      ? (primaryConnectionForProfile(current) ?? (ambientOwnerConnectionId() === 'local' ? 'local' : undefined))
+      : current?.connectionId
 
-  return (
-    route?.connectionId === owner.connectionId &&
-    normalizeProfileKey(route.profile) === normalizeProfileKey(owner.profile)
-  )
+  return connectionId === owner.connectionId && ownerProfileKey(current) === normalizeProfileKey(owner.profile)
 }
 
 export function setSessionTileWorkspaceScope(storedSessionId: string, scope: SessionTileWorkspaceScope): boolean {

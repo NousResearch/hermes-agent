@@ -154,11 +154,15 @@ describe('portal composer card structure (HADESK-378)', () => {
 })
 
 function DictatingComposer({
+  disabled = false,
   draft = '',
+  onDictate = vi.fn(),
   partial,
   status = 'recording'
 }: {
+  disabled?: boolean
   draft?: string
+  onDictate?: () => void
   partial?: string
   status?: 'recording' | 'transcribing'
 }) {
@@ -199,7 +203,7 @@ function DictatingComposer({
               stop: vi.fn(),
               stopAndSend: vi.fn()
             }}
-            disabled={false}
+            disabled={disabled}
             editorRef={{ current: null }}
             hasComposerPayload={false}
             input={
@@ -208,7 +212,7 @@ function DictatingComposer({
               </div>
             }
             model={{ canSwitch: false, model: 'm', provider: 'p' }}
-            onDictate={vi.fn()}
+            onDictate={onDictate}
             onInsertText={vi.fn()}
             onOpenUrlDialog={vi.fn()}
             onQueue={vi.fn()}
@@ -243,6 +247,15 @@ describe('portal composer while dictating: one on/off switch', () => {
     expect(mic?.getAttribute('aria-pressed')).toBe('true')
     expect(mic?.getAttribute('aria-label')).toBe('Turn off dictation')
     expect(mic?.querySelector("[data-slot='portal-mic-waveform']")).toBeTruthy()
+  })
+
+  it('still turns recording off after the gateway disconnects', () => {
+    const onDictate = vi.fn()
+    const view = render(<DictatingComposer onDictate={onDictate} />)
+    view.rerender(<DictatingComposer disabled onDictate={onDictate} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off dictation' }))
+    expect(onDictate).toHaveBeenCalledTimes(1)
   })
 
   it('reads off (no waveform) while the last words land in the draft', () => {

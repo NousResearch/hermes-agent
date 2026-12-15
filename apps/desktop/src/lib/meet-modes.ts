@@ -48,6 +48,9 @@ export interface MeetPluginInfo {
   name: string
   installed: boolean
   modes: readonly MeetModeId[]
+  /** Where the plugin's own route sends what it hears, from the backend's
+   *  reported destinations. Absent = not reported: never treated as local. */
+  destination?: MeetDestination
 }
 
 export interface MeetModeRow {
@@ -84,10 +87,18 @@ export const MEET_MODE_ORDER: readonly MeetModeId[] = [
   'joining-bot'
 ]
 
-function installedProvider(inventory: MeetInventory | null, mode: MeetModeId): null | string {
-  const plugin = inventory?.plugins?.find(p => p.installed && p.modes.includes(mode))
+function installedPlugin(inventory: MeetInventory | null, mode: MeetModeId): MeetPluginInfo | undefined {
+  return inventory?.plugins?.find(p => p.installed && p.modes.includes(mode))
+}
 
-  return plugin ? plugin.name : null
+/** A row a plugin would run carries the plugin's own destination: the fixed
+ *  per-mode value describes Hermes' route, not a hosted plugin's. */
+function rowDestination(id: MeetModeId, plugin: MeetPluginInfo | undefined): MeetDestination {
+  if (!plugin || id !== 'local-call') {
+    return DESTINATION[id]
+  }
+
+  return plugin.destination ?? 'external-service'
 }
 
 function rowState(
@@ -95,7 +106,7 @@ function rowState(
   inventory: MeetInventory | null,
   recorderWired: boolean
 ): Pick<MeetModeRow, 'available' | 'provider' | 'reason'> {
-  const provider = installedProvider(inventory, id)
+  const provider = installedPlugin(inventory, id)?.name ?? null
 
   switch (id) {
     case 'typed-notes':
@@ -119,7 +130,7 @@ function rowState(
 export function buildMeetModes(inventory: MeetInventory | null, recorderWired = false): MeetModeRow[] {
   return MEET_MODE_ORDER.map(id => ({
     id,
-    destination: DESTINATION[id],
+    destination: rowDestination(id, installedPlugin(inventory, id)),
     permissions: PERMISSIONS[id],
     ...rowState(id, inventory, recorderWired)
   }))
@@ -145,6 +156,14 @@ export interface MeetRoutesResponse {
 }
 
 const BUILTIN_ROUTE_ID = 'builtin:local-dictation'
+
+type MeetRouteDestinations = NonNullable<MeetRoutesResponse['routes']>[number]['destinations']
+
+/** On this device only when every reported destination is local; a hosted or
+ *  unknown one, or none reported, means it leaves the device. */
+function pluginDestination(destinations: MeetRouteDestinations): MeetDestination {
+  return destinations?.length && destinations.every(d => d.kind === 'local') ? 'this-device' : 'external-service'
+}
 
 /** Built-in route destination → where it transcribes. Only `local_stt` of kind
  *  `local` is on-device; `gateway_stt` is the gateway's Whisper (hosted). */
@@ -203,7 +222,13 @@ export function meetInventoryFromRoutes(
         mapped.push('joining-bot')
       }
 
-      return { id: route.id, name: route.title || route.id, installed: true, modes: mapped }
+      return {
+        id: route.id,
+        name: route.title || route.id,
+        installed: true,
+        modes: mapped,
+        destination: pluginDestination(route.destinations)
+      }
     })
 
   const where = builtinTranscriptionWhere(response)

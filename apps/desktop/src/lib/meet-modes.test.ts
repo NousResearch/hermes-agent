@@ -160,4 +160,27 @@ describe('meetInventoryFromRoutes', () => {
     expect(rows['cloud-transcription']).toMatchObject({ available: false, reason: 'cloud-off-by-default' })
     expect(rows['joining-bot']).toMatchObject({ available: false, provider: null })
   })
+
+  it('labels a plugin call-audio row by the route it reports, never by the fixed local value', () => {
+    const callRow = (destinations?: { id: string; kind: 'local' | 'hosted' | 'unknown' }[]) =>
+      buildMeetModes(
+        meetInventoryFromRoutes(
+          { ...response, routes: [response.routes[0], { ...response.routes[1], destinations }] },
+          true
+        )
+      ).find(r => r.id === 'local-call')
+
+    // Meeting Overlay: records here, sends transcripts to hosted inference.
+    expect(
+      callRow([
+        { id: 'nous_inference', kind: 'hosted' },
+        { id: 'obsidian_vault', kind: 'local' }
+      ])
+    ).toMatchObject({ provider: 'Meeting Overlay', destination: 'external-service' })
+    expect(callRow([{ id: 'x', kind: 'unknown' }])?.destination).toBe('external-service')
+    expect(callRow(undefined)?.destination).toBe('external-service')
+    expect(callRow([{ id: 'vault', kind: 'local' }])?.destination).toBe('this-device')
+    // No plugin: the mode's own description stands.
+    expect(buildMeetModes(null).find(r => r.id === 'local-call')?.destination).toBe('this-device')
+  })
 })

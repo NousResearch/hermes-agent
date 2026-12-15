@@ -5112,7 +5112,7 @@ export const en: Translations = {
         unknown: 'Outcome unknown',
         confirmed: 'Ran, output not saved',
         notSentDetail: 'Nothing was changed in the app.',
-        unknownDetail: 'No answer came back, so this may already have happened in the app. Check there before trying again.',
+        unknownDetail: 'No answer came back, so this may already have happened in the app. If it changes something there, check before trying again.',
         confirmedDetail: 'The app already did this; only saving its output on this computer failed.'
       },
       memoryWriteNoted: 'Memory write noted',

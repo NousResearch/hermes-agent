@@ -472,7 +472,7 @@ export const zhHantAssistant = {
         unknown: '結果不明',
         confirmed: '已執行，輸出未儲存',
         notSentDetail: '應用程式中沒有任何變更。',
-        unknownDetail: '沒有收到回應，因此此動作可能已在應用程式中完成。請先在應用程式中確認，再重試。',
+        unknownDetail: '沒有收到回應，因此此動作可能已在應用程式中完成。如果它會變更應用程式中的內容，請先在應用程式中確認，再重試。',
         confirmedDetail: '應用程式已完成此動作；只是未能在這台電腦上儲存其輸出。'
       },
       memoryWriteNoted: '已記下記憶寫入',

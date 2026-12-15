@@ -325,8 +325,19 @@ def _group(authority, actor, method, params, *, host_scope=False):
         return _disband(getattr(authority, 'hosted_room_service', None), service, store, gateway_id, params)
 
     def state():
-        return groups_state_result(
-            store, rooms.room_state(store, placement='profile', **params), service, placement='profile')
+        from persistence.gateway.hosted_rooms import RoomNotFoundError
+
+        include_disbanded = params.get('include_disbanded') is True
+        room_params = {key: value for key, value in params.items() if key != 'include_disbanded'}
+        try:
+            room = rooms.room_state(store, placement='profile', include_disbanded=include_disbanded,
+                                    **room_params)
+        except RoomNotFoundError:
+            # A disbanded room stays readable for a client that cached its id (Hermes Mobile
+            # keeps it locally and only reloads the list on a cold start): it needs disbanded_at
+            # to retire the entry rather than an invalid_params retry loop.
+            room = rooms.room_state(store, placement='profile', include_disbanded=True, **room_params)
+        return groups_state_result(store, room, service, placement='profile')
 
     handlers = {
         'groups.capabilities': capabilities,

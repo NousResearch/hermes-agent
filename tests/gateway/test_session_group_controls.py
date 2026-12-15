@@ -109,6 +109,9 @@ def test_group_management_on_ordinary_authenticated_socket(tmp_path):
                 str(home), str(home / 'profiles' / 'helper'), str(home / 'profiles' / 'reviewer')], profiles
             disbanded = await rpc(ws, 'groups.disband', room_id='room-fixture')
             assert 'result' in disbanded, disbanded
+            disbanded_state = await rpc(ws, 'groups.state', room_id='room-fixture')
+            assert 'result' in disbanded_state, disbanded_state
+            assert disbanded_state['result']['room']['disbanded_at'] is not None
             assert (await rpc(ws, 'groups.list'))['result']['rooms'] == []
             assert (await rpc(ws, 'session.list'))['result']['sessions'] == []
             print(json.dumps({'group_management': 'passed', 'profiles': profiles['result'], 'capabilities': capabilities['result']}))

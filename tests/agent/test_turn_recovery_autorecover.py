@@ -504,20 +504,29 @@ def test_offline_turn_waits_for_the_network_then_resumes_the_same_call(monkeypat
     assert len(waiting) == 1 and f"127.0.0.1:{port}" in waiting[0] and "press Esc to stop" in waiting[0]
     assert any("Network back" in s for s in agent.statuses)
 
-    dns_down = threading.Event()  # resolver hangs until released (a DNS outage)
+    resolving, dns_down = threading.Event(), threading.Event()  # resolver hangs until released (DNS outage)
     real_getaddrinfo = socket.getaddrinfo
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: (dns_down.wait(3), real_getaddrinfo(*a, **k))[1])
+
+    def _hung_resolver(*a, **k):
+        resolving.set()
+        dns_down.wait(10)
+        return real_getaddrinfo(*a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _hung_resolver)
     stopped = _Agent()
     stopped.base_url = "https://dns-down.invalid/v1"
     stopped.sleep_outcome = {"interrupted": True}
-    threading.Timer(0.15, lambda: setattr(stopped, "_interrupt_requested", True)).start()
+    threading.Thread(target=lambda: resolving.wait(10) and setattr(stopped, "_interrupt_requested", True),
+                     daemon=True).start()
     began = time.monotonic()
     try:
         verdict, _ = _settle(stopped, _connect_error(443), retry=TurnRetryState(
             primary_recovery_attempted=True, auto_recovery_cycles_used=5))
     finally:
         dns_down.set()
-    assert time.monotonic() - began < 1.0 and verdict.result == {"interrupted": True}
+    # Stop lands while the probe is stuck in DNS: the turn ends well inside the 10 s resolver hold,
+    # and never announces a wait the user already cancelled.
+    assert time.monotonic() - began < 5.0 and verdict.result == {"interrupted": True}
     assert not any("Waiting for network" in s for s in stopped.statuses)
 
 

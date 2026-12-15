@@ -144,20 +144,13 @@ def first_hop(agent: Any) -> Optional[tuple[str, int]]:
 
 
 def _connect_any(hop: tuple[str, int], deadline: float, outcome: list[bool]) -> None:
-    """Resolve ``hop`` and try each address until ``deadline``; appends the verdict to ``outcome``."""
+    """Connect to ``hop`` once before ``deadline``; appends the verdict to ``outcome``. Goes through
+    ``socket.create_connection``, which hermes_bootstrap replaces with the Happy Eyeballs racer, so a
+    blackholed IPv6 address cannot hide a working IPv4 one for the whole bound."""
     try:
-        for family, kind, proto, _name, address in socket.getaddrinfo(*hop, type=socket.SOCK_STREAM):
-            left = deadline - time.monotonic()
-            if left <= 0:
-                break
-            with socket.socket(family, kind, proto) as sock:
-                sock.settimeout(left)
-                try:
-                    sock.connect(address)
-                    outcome.append(True)
-                    return
-                except OSError:
-                    continue
+        with socket.create_connection(hop, timeout=max(deadline - time.monotonic(), 0.01)):
+            outcome.append(True)
+            return
     except OSError:
         pass
     outcome.append(False)

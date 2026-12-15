@@ -30,7 +30,7 @@ function formatSize(bytes: number): string {
     maximumFractionDigits: unit === 0 ? 0 : 1,
     style: 'unit',
     unit: SIZE_UNITS[unit],
-    unitDisplay: 'short'
+    unitDisplay: 'narrow'
   }).format(value)
 }
 

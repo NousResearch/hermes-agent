@@ -93,6 +93,12 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
     config = _worker_config(authority, policy)
+    if text is None and row['payload'].get('crash_resume_v1'):
+        # A boot resume runs the recovery note in the worker too, never the dead request again.
+        from gateway.session_crash_resume import crash_resume_message
+        from gateway.session_local_recovery import local_history
+        text, _ = crash_resume_message(None, row['payload'].get('text'), interactive=True,
+                                       history=local_history(authority, ref))
     hydrated = replace(policy, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
                        request_json=json.dumps(request), terminal_json=json.dumps(terminal),
                        credential_ref=None, config_secret_ref=None)

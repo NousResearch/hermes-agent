@@ -587,13 +587,27 @@ WEB_EXTRACT_SCHEMA = {
     }
 }
 
+def _web_search_schema_overrides() -> dict | None:
+    """Show the active provider's own ``objective`` description; any other provider keeps the static schema."""
+    _ensure_web_plugins_loaded()
+    backend = _get_search_backend()
+    provider = _registered_web_provider(backend)
+    description = provider.objective_description() if provider is not None else None
+    if not description:
+        return None
+    schema: dict[str, Any] = WEB_SEARCH_SCHEMA
+    parameters = schema["parameters"]
+    objective = {**parameters["properties"]["objective"], "description": description}
+    return {"parameters": {**parameters, "properties": {**parameters["properties"], "objective": objective}}}
+
+
 registry.register(
     name="web_search", toolset="web", schema=WEB_SEARCH_SCHEMA,
     handler=lambda args, **kw: web_search_tool(
         args.get("query", ""), limit=args.get("limit", 5), objective=args.get("objective"),
     ),
     check_fn=check_web_api_key, requires_env=_web_requires_env(), emoji="🔍",
-    max_result_size_chars=100_000,
+    max_result_size_chars=100_000, dynamic_schema_overrides=_web_search_schema_overrides,
 )
 registry.register(
     name="web_extract", toolset="web", schema=WEB_EXTRACT_SCHEMA,

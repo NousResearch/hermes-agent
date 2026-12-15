@@ -121,6 +121,8 @@ describe('useMessageStream status-bar usage scoping', () => {
         payload: {
           api_calls: 3,
           cache_read_tokens: 800,
+          estimated_cost_usd: 0.0123,
+          cost_status: 'estimated',
           input_tokens: 1_200,
           output_tokens: 80,
           prompt_tokens: 1_000,
@@ -136,6 +138,9 @@ describe('useMessageStream status-bar usage scoping', () => {
       ...BASELINE,
       avg_tps: 41.6,
       cache_hit_pct: 80,
+      cache_read: 800,
+      cost_status: 'estimated',
+      cost_usd: 0.0123,
       calls: 3,
       input: 1_200,
       output: 80,

@@ -19,6 +19,9 @@ _COUNTERS = (("input_tokens", "session_input_tokens"), ("output_tokens", "sessio
              ("prompt_tokens", "session_prompt_tokens"), ("completion_tokens", "session_completion_tokens"),
              ("total_tokens", "session_total_tokens"), ("reasoning_tokens", "session_reasoning_tokens"),
              ("api_calls", "session_api_calls"))
+# Cost statuses that mean "this session's spend is known". A real agent initializes the counter to
+# 0.0 with status "unknown"; reporting that as a price is a fabricated $0.00.
+_PRICED_COST_STATUSES = ("estimated", "actual", "included")
 # The output-token count at the start of the viewer's current turn (``↓ N tok`` on main's spinner).
 TURN_BASE_ATTR = "_viewer_turn_output_base"
 
@@ -99,6 +102,23 @@ def usage_stats(agent) -> dict:
                  model=str(getattr(agent, "model", "") or ""), provider=str(getattr(agent, "provider", "") or ""),
                  fallback_model=(str(getattr(agent, "model", "") or "") or None)
                  if getattr(agent, "_fallback_activated", False) is True else None)
+    # Money: the agent's own per-call accumulation (``agent/turn_usage.py`` prices every response
+    # through ``estimate_usage_cost``, cache reads/writes at their own rates).
+    #
+    # Only a route that actually priced the session may report a figure. A real agent starts with
+    # ``session_estimated_cost_usd = 0.0`` and ``session_cost_status = "unknown"``
+    # (``agent/agent_init.py``), so testing ``isinstance`` alone would emit 0.0 for a fresh session
+    # and for a model with no pricing entry — and a client would render "$0.0000", the exact
+    # fabrication this contract forbids. ``included`` is a known answer (a subscription) and rides
+    # through with its own label on the client.
+    cost = getattr(agent, "session_estimated_cost_usd", None)
+    cost_status = str(getattr(agent, "session_cost_status", "") or "") or None
+    estimated_cost = (round(float(cost), 6)
+                      if cost_status in _PRICED_COST_STATUSES
+                      and isinstance(cost, (int, float)) and not isinstance(cost, bool) else None)
+    stats.update(estimated_cost_usd=estimated_cost,
+                 cost_status=cost_status,
+                 cost_source=str(getattr(agent, "session_cost_source", "") or "") or None)
     if (gauge := plan_gauge(agent)) is not None:  # absent off a window plan, as on the embedded path
         stats["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
@@ -220,6 +240,18 @@ def tui_usage(stats: dict) -> dict:
     prompt_total, cache_read = stats.get("prompt_tokens") or 0, stats.get("cache_read_tokens") or 0
     if prompt_total > 0 and cache_read > 0:
         usage["cache_hit_pct"] = max(0, min(100, round(cache_read / prompt_total * 100)))
+    # The raw cache counts ride along so a client can show "8.4k cached / 1.2k written" beside the
+    # percentage; omitted at zero, like the hit rate.
+    for key, source_key in (("cache_read", "cache_read_tokens"), ("cache_write", "cache_write_tokens")):
+        if stats.get(source_key):
+            usage[key] = stats[source_key]
+    # Session spend (USD, estimated from the provider's published rates) — absent when the route
+    # has no pricing entry, so a client shows no money figure instead of a false $0.
+    cost = stats.get("estimated_cost_usd")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        usage["cost_usd"] = round(float(cost), 6)
+    if stats.get("cost_status"):
+        usage["cost_status"] = stats["cost_status"]
     for key, source_key in (("avg_latency_s", "avg_latency_s"), ("avg_tps", "tokens_per_s")):
         if isinstance(stats.get(source_key), (int, float)):
             usage[key] = round(float(stats[source_key]), 1)
@@ -347,11 +379,18 @@ _STORED_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache
 
 def _stored_stats(row: dict) -> dict:
     """A session row's cumulative counters in ``usage_stats``' shape. The row's ``input_tokens`` excludes cache
-    reads and writes, so the prompt total adds them back for the cache hit rate."""
+    reads and writes, so the prompt total adds them back for the cache hit rate. A priced row also carries its
+    spend: a resumed session's meter must not read zero until the next model call."""
     counts = {key: int(row.get(key) or 0) for key in _STORED_COUNTERS}
-    return {**counts, "prompt_tokens": counts["input_tokens"] + counts["cache_read_tokens"] + counts["cache_write_tokens"],
-            "completion_tokens": counts["output_tokens"], "total_tokens": counts["input_tokens"] + counts["output_tokens"],
-            "api_calls": int(row.get("api_call_count") or 0), "model": row.get("model") or ""}
+    stats = {**counts, "prompt_tokens": counts["input_tokens"] + counts["cache_read_tokens"] + counts["cache_write_tokens"],
+             "completion_tokens": counts["output_tokens"], "total_tokens": counts["input_tokens"] + counts["output_tokens"],
+             "api_calls": int(row.get("api_call_count") or 0), "model": row.get("model") or ""}
+    cost = row.get("estimated_cost_usd")
+    status = str(row.get("cost_status") or "")
+    if status in _PRICED_COST_STATUSES and isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        stats.update(estimated_cost_usd=round(float(cost), 6), cost_status=status,
+                     cost_source=row.get("cost_source") or None)
+    return stats
 
 
 def snapshot_usage(authority, ref, agent) -> dict | None:

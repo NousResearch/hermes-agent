@@ -13,8 +13,9 @@ import { currentUserSessionOpen } from '@/store/session-open-intent'
 import type { SessionInfo } from '@/types/hermes'
 
 import { openCronRun } from '../cron/open-cron-run'
-import { openSession, type OpenSessionNavigate } from '../open-session'
+import { type OpenSessionNavigate } from '../open-session'
 import { INBOX_ROUTE } from '../routes'
+import { resolveNotificationFocusAction, runNotificationFocusAction } from '../session-owner-focus'
 
 type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
 
@@ -33,14 +34,47 @@ export function inboxRun(item: InboxItem, profile: string): InboxRun {
   }
 }
 
-/** The Inbox's door for one result of the active profile: an explicit resume,
- *  then focus it wherever it already is or load it into main. `openSession`
+/** The agent whose Inbox lists a result: the (connection, profile) on screen. */
+export interface InboxOwner {
+  connectionId: null | string
+  profile: string
+}
+
+export function currentInboxOwner(): InboxOwner {
+  return { connectionId: $activeConnectionId.get() ?? null, profile: $activeGatewayProfile.get() }
+}
+
+const sameOwner = (a: InboxOwner, b: InboxOwner) => a.connectionId === b.connectionId && a.profile === b.profile
+
+/** The Inbox's door for one result of the active profile: an explicit resume
+ *  pinned to the owner whose Inbox listed it, then focus it where it already
+ *  is as THAT owner's chat, or load it beside what is loaded. `openSession`
  *  records the deliberate open, so a click counts exactly like a row click.
+ *
+ *  The owner is captured when the click was made: a switch to another agent
+ *  since then opens nothing (no receipt, no resume). A tile or main holding the
+ *  same id for another machine is never revealed in its place: the result pops
+ *  out in its own window as its owner, and this window arms no receipt for it.
+ *  An overlay (Settings, …) over the workspace is closed so the result shows.
  *  The read receipt is armed BEFORE the open and waits for the transcript: an
  *  open that never shows it (a dropped connection, a profile switch) leaves the
  *  result unread. */
-export function openInboxItem(item: InboxItem, profile: string, navigate: OpenSessionNavigate): void {
-  if (item.unread) {
+export function openInboxItem(
+  item: InboxItem,
+  profile: string,
+  navigate: OpenSessionNavigate,
+  from: { owner?: InboxOwner; pathname?: string } = {}
+): void {
+  const owner = from.owner ?? { connectionId: $activeConnectionId.get() ?? null, profile }
+
+  if (owner.profile !== profile || !sameOwner(owner, currentInboxOwner())) {
+    return
+  }
+
+  const action = resolveNotificationFocusAction(item.session_id, owner, profile)
+  const ownerRoute = owner.connectionId ? { connectionId: owner.connectionId, profile: owner.profile } : undefined
+
+  if (action.kind === 'open' && item.unread) {
     markInboxItemReadOnceDisplayed(
       item.session_id,
       error => notifyError(error, translateNow('inbox.markReadFailed')),
@@ -49,9 +83,21 @@ export function openInboxItem(item: InboxItem, profile: string, navigate: OpenSe
   }
 
   openCronRun(inboxRun(item, profile), id => {
+    if (action.kind === 'popout') {
+      runNotificationFocusAction(id, action, navigate, from.pathname ?? INBOX_ROUTE)
+
+      return
+    }
+
     forgetSessionOwnerHintsForSession(id)
-    requestSessionResume(id)
-    openSession(id, navigate)
+    requestSessionResume(id, ownerRoute)
+    runNotificationFocusAction(
+      id,
+      { ...action, queueMainResumeOwner: undefined },
+      navigate,
+      from.pathname ?? INBOX_ROUTE,
+      'in-place'
+    )
   })
 }
 
@@ -95,7 +141,12 @@ function intentSnapshot(): () => boolean {
  *  own navigation, e.g. a batch alert's Inbox route). An answer arriving after
  *  a newer choice (another click, a chat opened or selected, an agent switch)
  *  is dropped whole: it neither opens the result nor lands on the Inbox. */
-export async function openInboxAlert(notifyId: string | undefined, navigate: OpenSessionNavigate): Promise<boolean> {
+export async function openInboxAlert(
+  notifyId: string | undefined,
+  navigate: OpenSessionNavigate,
+  pathname: string = INBOX_ROUTE
+): Promise<boolean> {
+  const owner = currentInboxOwner()
   const current = intentSnapshot()
   let resolution: InboxAlertResolution | null
 
@@ -114,7 +165,7 @@ export async function openInboxAlert(notifyId: string | undefined, navigate: Ope
   }
 
   if (resolution.kind === 'open') {
-    openInboxItem(resolution.item, resolution.profile, navigate)
+    openInboxItem(resolution.item, resolution.profile, navigate, { owner, pathname })
 
     return true
   }

@@ -26,7 +26,7 @@ vi.mock('@/store/session', () => ({
   requestSessionResume: vi.fn()
 }))
 vi.mock('../cron/open-cron-run', () => ({ openCronRun }))
-vi.mock('../open-session', () => ({ openSession: vi.fn() }))
+vi.mock('../session-owner-focus', () => ({ resolveNotificationFocusAction: () => ({ kind: 'open' }), runNotificationFocusAction: vi.fn() }))
 vi.mock('../routes', () => ({ INBOX_ROUTE: '/inbox' }))
 
 import { $activeGatewayProfile } from '@/store/profile'

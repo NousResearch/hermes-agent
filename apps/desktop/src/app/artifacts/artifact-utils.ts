@@ -731,6 +731,14 @@ export function artifactIdentity(value: string): string {
   return windows ? resolved.toLowerCase() : resolved
 }
 
+/** A record's id: one per chat, file and origin, so a file the user uploaded and the agent then
+ *  wrote at the same path keeps both rows. Agent output keeps the id it had before origins. */
+export function artifactRecordId(sessionId: string, value: string, origin: ArtifactOrigin): string {
+  const id = `${sessionId}:${artifactIdentity(value)}`
+
+  return origin === 'generated' ? id : `${id}\n${origin}`
+}
+
 export function collectArtifactsForSession(session: SessionInfo, messages: SessionMessage[]): ArtifactRecord[] {
   const found = new Map<string, ArtifactRecord>()
   const title = artifactSessionTitle(session)
@@ -749,7 +757,7 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         return
       }
 
-      const key = `${session.id}:${artifactIdentity(value)}`
+      const key = artifactRecordId(session.id, value, origin)
 
       if (found.has(key)) {
         return

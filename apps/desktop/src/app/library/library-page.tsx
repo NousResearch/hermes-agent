@@ -247,7 +247,6 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const { t } = useI18n()
   const copy = useLibraryCopy()
   const navigate = useNavigate()
-  const index = useItemIndex()
   const [tab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
   const [queries, setQueries] = useState<Record<ArtifactFilter, string>>({ all: '', image: '', file: '', link: '' })
   const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
@@ -265,6 +264,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // Uploads are indexed only once the user opts in; until then the only origin is agent output.
   const uploadsOn = useStore($indexUploads)
   const origin: ArtifactOriginFilter = uploadsOn ? routeOrigin : 'generated'
+  // One row per file within the picked origin: an upload never hides output at the same path.
+  const index = useItemIndex({ origin })
   const [format, setFormat] = useRouteEnumParam('format', ARTIFACT_FORMAT_FILTERS, 'any')
   const { chats } = index
   const { hash, pathname, search: routeSearch } = useLocation()

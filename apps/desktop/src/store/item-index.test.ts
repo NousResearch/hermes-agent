@@ -192,6 +192,31 @@ describe('item index', () => {
     expect(again?.items).toHaveLength(1)
   })
 
+  it('keeps the agent output at a path the user also uploaded, one row per origin picked', async () => {
+    $indexUploads.set(true)
+    getSessionMessages.mockImplementation(async (id: string) => ({
+      session_id: id,
+      messages:
+        id === 'made'
+          ? [{ role: 'assistant', timestamp: 500, content: 'MEDIA:/work/chart.png' }]
+          : [{ role: 'user', timestamp: 900, content: '@file:/work/chart.png\n\nlook' }]
+    }))
+    serveList([row('made'), row('up')])
+    await refreshItemIndex()
+
+    const snapshot = ownerIndex(activeItemIndexOwner()).snapshot
+    const rows = (origin: 'any' | 'generated' | 'uploaded') =>
+      ownerItems(snapshot, origin).map(item => `${item.origin}:${item.sessionId}`)
+
+    try {
+      expect(rows('generated')).toEqual(['generated:made'])
+      expect(rows('uploaded')).toEqual(['uploaded:up'])
+      expect(rows('any')).toEqual(['uploaded:up'])
+    } finally {
+      $indexUploads.set(false)
+    }
+  })
+
   it('drops a deleted chat, and another window cannot write it back', async () => {
     serveList([row('keep'), row('gone')])
     await refreshItemIndex()

@@ -27,6 +27,7 @@ import {
   artifactIdentity,
   type ArtifactLoadFailure,
   artifactOrigin,
+  type ArtifactOriginFilter,
   type ArtifactRecord,
   artifactSessionTitle,
   collectArtifactsForSession,
@@ -632,14 +633,15 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
 
 // ── Reads ──────────────────────────────────────────────────────────────────
 
-/** Every item of the owner's indexed chats, newest first, one row per file or link: a file the agent
- *  made in one chat and named again in another lists once, at its newest mention. */
-export function ownerItems(snapshot: ItemIndexSnapshot): ArtifactRecord[] {
+/** The owner's indexed items of `origin`, newest first, one row per file or link: a file the agent
+ *  made in one chat and named again in another lists once, at its newest mention. Rows collapse only
+ *  after the origin is picked, so an upload never hides agent output written to the same path. */
+export function ownerItems(snapshot: ItemIndexSnapshot, origin: ArtifactOriginFilter = 'any'): ArtifactRecord[] {
   const seen = new Set<string>()
 
   return Object.values(snapshot.chats)
     .flatMap(chat =>
-      chat.items.map(item => {
+      chat.items.filter(item => origin === 'any' || artifactOrigin(item) === origin).map(item => {
         const identity = artifactIdentity(item.value)
 
         // The same path on two machines is two files; a web address is one page everywhere.

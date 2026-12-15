@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useMemo } from 'react'
 
-import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
+import type { ArtifactOriginFilter, ArtifactRecord } from '@/app/artifacts/artifact-utils'
 import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { $activeConnectionId } from '@/store/connections'
 import { $itemIndex, ownerIndex, ownerItems, ownerKeyOf, peekOwnerIndex, refreshItemIndex } from '@/store/item-index'
@@ -19,7 +19,7 @@ export const $itemIndexScope = computed(
 )
 
 export interface ItemIndexView {
-  /** Every indexed item, newest first. */
+  /** Every indexed item of the picked origin, newest first. */
   items: ArtifactRecord[]
   chats: Record<string, IndexedChat>
   /** When the list was last checked; null before the first check finished. */
@@ -31,7 +31,10 @@ export interface ItemIndexView {
 
 /** The active owner's item index, painted from what is kept and checked again on open and on focus
  *  when it is older than {@link STALE_AFTER_MS}. */
-export function useItemIndex({ autoRefresh = true }: { autoRefresh?: boolean } = {}): ItemIndexView {
+export function useItemIndex({
+  autoRefresh = true,
+  origin = 'any'
+}: { autoRefresh?: boolean; origin?: ArtifactOriginFilter } = {}): ItemIndexView {
   const owner = ownerKeyOf(useStore($activeConnectionId))
   const index = useStore($itemIndex)[owner] ?? peekOwnerIndex(owner)
 
@@ -56,7 +59,7 @@ export function useItemIndex({ autoRefresh = true }: { autoRefresh?: boolean } =
     return () => window.removeEventListener('focus', refreshIfStale)
   }, [autoRefresh, owner])
 
-  const items = useMemo(() => ownerItems(index.snapshot), [index.snapshot])
+  const items = useMemo(() => ownerItems(index.snapshot, origin), [index.snapshot, origin])
   const refresh = useCallback(() => refreshItemIndex(), [])
 
   return {

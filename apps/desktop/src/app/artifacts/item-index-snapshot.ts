@@ -7,7 +7,7 @@
  * snapshot of another version, or one that does not parse, is discarded whole; a malformed chat or
  * record is dropped on its own.
  */
-import { artifactIdentity, type ArtifactKind, type ArtifactRecord } from './artifact-utils'
+import { type ArtifactKind, type ArtifactRecord, artifactRecordId } from './artifact-utils'
 
 /** v2: only what the agent made is indexed (#164214); a v1 snapshot holds read paths, so it is
  *  discarded once and rebuilt. */
@@ -110,8 +110,10 @@ function decodeItem(raw: unknown, chat: { profile: string; sessionId: string; ti
     return null
   }
 
+  const origin = item.o === 'uploaded' ? 'uploaded' : 'generated'
+
   return {
-    id: `${chat.sessionId}:${artifactIdentity(item.v)}`,
+    id: artifactRecordId(chat.sessionId, item.v, origin),
     kind: item.k as ArtifactKind,
     value: item.v,
     href: item.h,
@@ -120,7 +122,7 @@ function decodeItem(raw: unknown, chat: { profile: string; sessionId: string; ti
     profile: chat.profile,
     sessionTitle: chat.title,
     timestamp: item.t,
-    origin: item.o === 'uploaded' ? 'uploaded' : 'generated'
+    origin
   }
 }
 

@@ -1,0 +1,146 @@
+"""office_template_extract.py: an approved example becomes a sanitized profile template.
+
+Runs offline against a real quarterly deck with a branded master, an old
+customer in the speaker notes (once as a bare uppercase "ACME"), and the
+customer in the document properties.
+"""
+import copy
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import zipfile
+
+import pytest
+
+pptx = pytest.importorskip("pptx")
+from pptx.util import Inches
+
+SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
+
+
+def run(script, *args):
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    env.pop("HERMES_HOME", None)
+    proc = subprocess.run([sys.executable, os.path.join(SCRIPTS, script), *args],
+                          capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+    return proc.returncode, (json.loads(proc.stdout) if proc.stdout.strip() else {})
+
+
+def all_parts_text(data):
+    out = []
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        for name in zf.namelist():
+            body = zf.read(name)
+            if zipfile.is_zipfile(io.BytesIO(body)):
+                out.append(all_parts_text(body))
+            else:
+                out.append(body.decode("utf-8", "replace"))
+    return "\n".join(out)
+
+
+@pytest.fixture()
+def qbr(tmp_path):
+    prs = pptx.Presentation()
+    master = prs.slide_masters[0]
+    scratch = prs.slides.add_slide(prs.slide_layouts[6])
+    box = scratch.shapes.add_textbox(Inches(0.3), Inches(7), Inches(5), Inches(0.4))
+    box.text_frame.text = "Northwind Advisory | Confidential"
+    master.shapes._spTree.append(copy.deepcopy(box._element))
+    sld = prs.slides._sldIdLst[0]
+    prs.part.drop_rel(sld.rId)
+    prs.slides._sldIdLst.remove(sld)
+    s = prs.slides.add_slide(prs.slide_layouts[0])
+    s.shapes.title.text = "Acme Corp Quarterly Business Review"
+    s.placeholders[1].text = "Q3 2026 results"
+    s.notes_slide.notes_text_frame.text = "Thank Acme Corp's CFO Dana Ruiz for the renewal."
+    s = prs.slides.add_slide(prs.slide_layouts[1])
+    s.shapes.title.text = "Q3 2026 highlights"
+    s.placeholders[1].text_frame.text = "Revenue reached $4.2M for Acme Corp"
+    s.notes_slide.notes_text_frame.text = "Mention the ACME procurement freeze."
+    prs.core_properties.author = "Dana Ruiz (Acme Corp)"
+    path = tmp_path / "acme-qbr.pptx"
+    prs.save(path)
+    return path
+
+
+FIELDS = ["--field", "customer=Acme Corp", "--field", "revenue=$4.2M",
+          "--field", "quarter=Q3 2026"]
+
+
+def test_stale_notes_block_and_nothing_is_saved_without_explicit_approval(qbr, tmp_path):
+    before = hashlib.sha256(qbr.read_bytes()).hexdigest()
+    home = tmp_path / "home"
+    proposal = tmp_path / "p.json"
+    code, p = run("office_template_extract.py", "propose", str(qbr), *FIELDS,
+                  "--out", str(proposal))
+    assert code == 1
+    stale = [f for f in p["findings"] if f["kind"] == "stale_in_notes"]
+    assert {f["location"] for f in stale} == {"slide 1 notes", "slide 2 notes"}
+    assert all(f["blocking"] for f in stale)
+    assert "Dana Ruiz" in stale[0]["text"]
+    assert p["locked_layout"]["slides"] == ["Title Slide (master 1)",
+                                            "Title and Content (master 1)"]
+
+    code, out = run("office_template_extract.py", "save", str(proposal), "--slug", "qbr",
+                    "--home", str(home))
+    assert code == 2 and p["approval_token"] in out["error"]
+    code, out = run("office_template_extract.py", "save", str(proposal), "--slug", "qbr",
+                    "--home", str(home), "--approve", p["approval_token"])
+    assert code == 1 and "stale_in_notes" in out["refused"]
+
+    # Reviewed notes, but only the full name mapped: bare "ACME" would survive.
+    code, p2 = run("office_template_extract.py", "propose", str(qbr), *FIELDS,
+                   "--notes", "replace", "--out", str(proposal))
+    assert code == 1
+    assert any(f["kind"] == "residue_after_sanitize" and "notesSlide2" in f["location"]
+               for f in p2["findings"])
+    code, _ = run("office_template_extract.py", "save", str(proposal), "--slug", "qbr",
+                  "--home", str(home), "--approve", p2["approval_token"])
+    assert code == 1
+    assert not (home / "office-templates" / "qbr").exists()
+    assert hashlib.sha256(qbr.read_bytes()).hexdigest() == before
+
+
+def test_approved_bundle_is_sanitized_keeps_master_and_round_trips(qbr, tmp_path):
+    before = hashlib.sha256(qbr.read_bytes()).hexdigest()
+    home = tmp_path / "home"
+    proposal = tmp_path / "p.json"
+    code, p = run("office_template_extract.py", "propose", str(qbr), *FIELDS,
+                  "--notes", "strip", "--title", "QBR", "--out", str(proposal))
+    assert code == 0, p["findings"]
+    code, out = run("office_template_extract.py", "save", str(proposal), "--slug", "qbr",
+                    "--home", str(home), "--approve", "0" * 16)
+    assert code == 2 and "does not match" in out["error"]
+    code, out = run("office_template_extract.py", "save", str(proposal), "--slug", "qbr",
+                    "--home", str(home), "--approve", p["approval_token"])
+    assert code == 0, out
+    bundle = home / "office-templates" / "qbr"
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8-sig"))
+    assert set(manifest) == {"version", "title", "format", "template", "fields", "instructions"}
+    assert (manifest["version"], manifest["format"], manifest["template"]) == (1, "pptx",
+                                                                                "qbr.pptx")
+    assert manifest["fields"] == ["customer", "revenue", "quarter"]
+    assert "Title Slide (master 1)" in manifest["instructions"]
+
+    text = all_parts_text((bundle / "qbr.pptx").read_bytes())
+    for old in ("acme", "dana ruiz", "4.2m", "q3 2026"):
+        assert old not in text.casefold()
+    assert "Northwind Advisory | Confidential" in text  # the master travels intact
+    assert hashlib.sha256(qbr.read_bytes()).hexdigest() == before
+
+    values = tmp_path / "v.json"
+    values.write_text(json.dumps({"customer": "Globex", "revenue": "$6.8M",
+                                  "quarter": "Q4 2026"}), encoding="utf-8")
+    filled = tmp_path / "globex.pptx"
+    assert run("pptx_from_template.py", str(bundle / "qbr.pptx"), str(filled),
+               "--values", str(values))[0] == 0
+    assert run("office_template_extract.py", "check", str(bundle), str(filled)) == (
+        0, {"ok": True, "problems": []})
+    dropped = tmp_path / "dropped.pptx"
+    assert run("pptx_edit.py", str(filled), "--remove-slide", "1",
+               "--output", str(dropped))[0] == 0
+    code, report = run("office_template_extract.py", "check", str(bundle), str(dropped))
+    assert code == 1 and report["problems"][0]["kind"] == "layout_changed"

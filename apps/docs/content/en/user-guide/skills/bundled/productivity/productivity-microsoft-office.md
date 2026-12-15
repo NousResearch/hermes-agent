@@ -124,6 +124,7 @@ the skill directory. Author JSON specs with `write_file`; read results with
 | Read back | `docx_read.py --text/--structure` | `pptx_read.py --outline` | `xlsx_read.py --sheets/--json` |
 | Edit | `docx_edit.py` | `pptx_edit.py` | `xlsx_edit.py`, `xlsx_restructure.py` |
 | Fill a template | `docx_template.py` | `pptx_from_template.py` | — |
+| Example → reusable template | `office_template_extract.py` | `office_template_extract.py` | `office_template_extract.py` |
 | Review / check | `docx_revisions.py`, `docx_comments.py`, `docx_validate.py` | `pptx_render.py` (slide PNGs) | `xlsx_recalc.py`, `xlsx_to_csv.py` |
 | Cited report → md/docx/pdf | `report_export.py` | — | — |
 
@@ -138,6 +139,11 @@ The per-format reference has the full flag table.
    keep the original whenever the helper supports one.
 4. Verify the result as the reference's Verification section says, then give
    the user the exact output path.
+
+To make an approved example reusable ("turn this deck into our QBR
+template"), follow `references/powerpoint.md` § Turn an example into a
+reusable template: it works for `.docx` and `.xlsx` too, never edits the
+original, and saves only after the user approves the proposal.
 
 ## Converting to PDF
 

@@ -176,8 +176,11 @@ def probe(tmp_path):
             for name, reason in [('tampered', 'storage_unavailable'), ('missing', 'storage_unavailable'), ('corrupt', 'storage_unavailable')]:
                 rejected = await rpc(ws, 'session.resume', session_id=sessions[name])
                 assert rejected['error']['message'] == reason, rejected
-            unknown = await rpc(ws, 'session.resume', session_id=sessions['unknown'])
-            assert any(r['status'] == 'unknown' for r in unknown['result']['pending']), unknown
+            # The turn the crash cut short resumes at boot (recovery note), then its follower runs.
+            await async_wait_until(lambda: rows().get('follower') == 'terminal', timeout=35, interval=.05,
+                                   what='resumed turn and its follower terminal')
+            resumed = await rpc(ws, 'session.resume', session_id=sessions['unknown'])
+            assert not resumed['result']['pending'], resumed
     try:
         with daemon(root, home, env, barrier=True) as (proc, desc):
             pids.append(proc.pid); epochs.append(desc['authority_epoch'])
@@ -197,18 +200,21 @@ def probe(tmp_path):
         with daemon(root, home, env, barrier=False) as (proc, desc):
             pids.append(proc.pid); epochs.append(desc['authority_epoch'])
             asyncio.run(second(desc))
-            assert rows() == {'warm': 'terminal', 'started': 'unknown', 'follower': 'queued', 'tampered': 'queued', 'missing': 'queued', 'corrupt': 'queued', 'safe': 'terminal'}, rows()
+            assert rows() == {'warm': 'terminal', 'started': 'terminal', 'follower': 'terminal', 'tampered': 'queued', 'missing': 'queued', 'corrupt': 'queued', 'safe': 'terminal'}, rows()
         with daemon(root, home, env, barrier=False) as (proc, desc):
             pids.append(proc.pid); epochs.append(desc['authority_epoch'])
             asyncio.run(second(desc))
         texts = [next((m.get('content') for m in reversed(r['messages']) if m['role'] == 'user'), '') for r in peer.requests]
         assert texts.count('BLOCK_STARTED') == 1 and texts.count('RECOVER_QUEUED') == 1, texts
-        assert not any(t in texts for t in ('NEVER_REPLAY', 'TAMPERED_QUEUE', 'MISSING_QUEUE', 'CORRUPT_QUEUE')), texts
+        # Resumed once, as a recovery turn (never the request again), then the follower once.
+        assert sum(str(t).startswith('BLOCK_STARTED\n\n[System note: The previous turn was interrupted') for t in texts) == 1, texts
+        assert texts.count('NEVER_REPLAY') == 1, texts
+        assert not any(t in texts for t in ('TAMPERED_QUEUE', 'MISSING_QUEUE', 'CORRUPT_QUEUE')), texts
         recovered = next(r for r in peer.requests if any(m.get('content') == 'RECOVER_QUEUED' for m in r['messages']))
         assert recovered['model'] == 'frozen-safe' and not recovered.get('tools'), recovered
         assert epochs[1] > epochs[0] and pids[0] != pids[1]
         return {'pids': pids, 'epochs': epochs, 'sessions': sessions, 'inference_texts': texts,
-                'queued_recovered': True, 'unknown_paused': True, 'tampered_missing_corrupt_refused': True,
+                'queued_recovered': True, 'lost_turn_resumed_once': True, 'tampered_missing_corrupt_refused': True,
                 'history_retained': True, 'frozen_model_toolsets': True}
     finally:
         peer.release.set()

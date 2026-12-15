@@ -79,12 +79,16 @@ def test_api_crash_queue_and_identified_result_retry(tmp_path):
         async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=8)) as client:
             await async_wait_until(lambda: rows()[runs['safe']] == 'terminal', timeout=20, interval=.05,
                                    what='the recovered safe run to settle')
-            assert rows()[runs['started']] == 'unknown' and rows()[runs['follower']] == 'queued', rows()
+            # The chat turn the crash cut short resumed at boot (recovery note), then its queued follower ran.
+            await async_wait_until(lambda: rows()[runs['follower']] == 'terminal', timeout=20, interval=.05,
+                                   what='the resumed turn and its follower to settle')
+            assert rows()[runs['started']] == 'terminal', rows()
             async with client.post(url + '/chat/completions',
                 json={'messages': [{'role': 'user', 'content': 'BLOCK_STARTED'}]},
                 headers={'X-Hermes-Session-Id': 'unknown', 'Idempotency-Key': 'started'}) as response:
-                unknown = await response.json()
-                assert response.status == 409 and unknown['error']['code'] == 'unknown_execution', unknown
+                retried = await response.json()
+                # The client's retry gets the resumed turn's answer, not a second run.
+                assert response.status == 200 and 'RECOVERY_ACK_BLOCK_STARTED' in json.dumps(retried), retried
             before = len(peer.requests)
             await run(client, 'safe', 'SAFE_QUEUE', 'safe')
             async with client.get(url + '/runs/' + runs['safe']) as response:
@@ -114,7 +118,10 @@ def test_api_crash_queue_and_identified_result_retry(tmp_path):
         texts = [next((m.get('content', '') for m in reversed(req['messages']) if m['role'] == 'user'), '') for req in peer.requests]
         assert sum('SAFE_QUEUE' in str(t) for t in texts) == 1, texts
         assert sum('RESULT_ONCE' in str(t) for t in texts) == 1, texts
-        assert texts.count('BLOCK_STARTED') == 1 and not any('NEVER_REPLAY' in str(t) for t in texts), texts
+        # Never the request again on its own: one recovery turn, the lost request followed by the note.
+        assert texts.count('BLOCK_STARTED') == 1, texts
+        assert sum(str(t).startswith('BLOCK_STARTED\n\n[System note: The previous turn was interrupted') for t in texts) == 1, texts
+        assert sum('NEVER_REPLAY' in str(t) for t in texts) == 1, texts
         assert epochs == sorted(set(epochs)) and len(set(pids)) == 3
         print(json.dumps({'pids': pids, 'epochs': epochs, 'rows': rows(), 'inference_texts': texts}))
     finally:

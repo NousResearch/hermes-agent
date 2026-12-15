@@ -5,8 +5,8 @@ tools, loopback model). Each session has a turn parked on its prompt and durable
 behind it when the owner goes away. After a fresh daemon starts:
 - the stale prompts are gone from every snapshot and answering their old ids is refused, before and
   after the FIFO moves on, and never runs the gated command;
-- a crash leaves the parked turn ``unknown`` and holds its followers until /discard (no replay);
-  a graceful stop settles it ``interrupted`` and the followers resume on their own;
+- a crash or a graceful stop leaves the parked turn for the next boot, which resumes it once as a
+  recovery turn (never the request again), then runs its followers;
 - every input reaches the model exactly once; a session's waiting followers (one sender, one
   setting) reach it together as ONE ordered follow-up message per recovery pop, each still settled
   on its own receipt row; a lost turn never rides along; the gated command never runs.
@@ -168,20 +168,8 @@ def test_restart_fences_open_prompts_and_never_reruns_work(tmp_path, restart):
                 snapshot = await call(ws, 'session.resume', session_id=sid)
                 assert snapshot['prompts'] == [], snapshot['prompts']
                 fenced[kind] = await answer(ws, sid, before['prompts'][kind])
-                if restart == 'crash':
-                    lost = [r for r in snapshot['pending'] if r['status'] == 'unknown']
-                    assert [r['input_id'] for r in lost] == [ASK[kind]], snapshot['pending']
-                    queued = [r['input_id'] for r in snapshot['pending'] if r['status'] == 'queued']
-                    assert queued == list(FOLLOWERS[kind]), snapshot['pending']
+                assert not any(r['status'] == 'unknown' for r in snapshot['pending']), snapshot['pending']
             assert fenced == {'approval': 'stale_generation', 'clarify': 'stale_generation'}, fenced
-            if restart == 'crash':
-                # Unknown work holds the FIFO: nothing ran behind it before the operator decides.
-                assert not any(mentioned(name) for names in FOLLOWERS.values() for name in names)
-                for kind, sid in before['sessions'].items():
-                    snapshot = await call(ws, 'session.resume', session_id=sid)
-                    lost = next(r for r in snapshot['pending'] if r['status'] == 'unknown')
-                    await call(ws, 'prompt.resolve_unknown', session_id=sid, admission_id=lost['admission_id'],
-                               execution_generation=lost['execution_generation'])
             await until(lambda: all(r['status'] == 'terminal' for r in admissions().values()))
             late = {kind: await answer(ws, sid, before['prompts'][kind]) for kind, sid in before['sessions'].items()}
             assert late == {'approval': 'stale_generation', 'clarify': 'stale_generation'}, late
@@ -196,11 +184,8 @@ def test_restart_fences_open_prompts_and_never_reruns_work(tmp_path, restart):
     try:
         with daemon(root, home, env, barrier=False) as (owner, desc):
             asyncio.run(first(desc, owner))
-        if restart == 'graceful':
-            # A planned stop cancels the parked turns (a decision, not uncertainty); no follower ran.
-            assert {before['stopped'][ASK[k]] for k in ASK} == {('terminal', 'interrupted')}, before['stopped']
-        else:
-            assert {before['stopped'][ASK[k]] for k in ASK} == {('started', None)}, before['stopped']
+        # Either way the parked turns are left for the next boot to resume; no follower ran.
+        assert {before['stopped'][ASK[k]] for k in ASK} == {('started', None)}, before['stopped']
         assert not any(mentioned(name) for names in FOLLOWERS.values() for name in names)
         with daemon(root, home, env, barrier=False) as (_, desc):
             final = asyncio.run(second(desc))
@@ -210,22 +195,29 @@ def test_restart_fences_open_prompts_and_never_reruns_work(tmp_path, restart):
             # Exactly once: a lost/cancelled turn never rides the followers' user turn (an unclosed
             # tail would be merged into it and re-sent as part of that request).
             assert reached(ASK[kind]) == 1, [r['text'] for r in peer.requests]
+            # Resumed once as a recovery turn (the note, after the lost request), before its followers.
+            note = '[System note: The previous turn was interrupted'
+            resumed = [r for r in peer.requests if note in r['text'] and r['users'][0].startswith(ASK[kind])
+                       and BATCH[kind] not in r['users']]
+            assert len(resumed) == 1 and not resumed[0]['after_tool'], [r['text'][:60] for r in peer.requests]
             # One recovery pop: both followers reach the model once, together, in FIFO order, and
             # never also as turns of their own.
             carrying = [r for r in peer.requests if any(name in r['text'] for name in names)]
             assert [r['text'] for r in carrying] == [BATCH[kind]], [r['text'] for r in peer.requests]
-            assert carrying[0]['users'] == [ASK[kind], BATCH[kind]], carrying[0]['users']
+            users = carrying[0]['users']
+            assert users[0].startswith(ASK[kind]) and note in ''.join(map(str, users[:-1])) and users[-1] == BATCH[kind], users
             assert not carrying[0]['after_tool']
             assert not any(r['after_tool'] and r['text'] == ASK[kind] for r in peer.requests), 'gated tool resumed'
             history = json.dumps(final[kind]['messages'])
             assert json.dumps('ACK_' + BATCH[kind])[1:-1] in history, history[-2000:]
             assert final[kind]['prompts'] == []
             # Each follower keeps its own row and settles on it; together they were one execution,
-            # never the lost turn's.
+            # never the resumed turn's.
             assert [settled[n]['admission_id'] for n in names] == [before['receipts'][n] for n in names]
             assert [settled[n]['outcome'] for n in names] == ['completed'] * len(names), settled
             assert len({settled[n]['generation'] for n in names}) == 1, settled
             assert settled[names[0]]['generation'] != settled[ASK[kind]]['generation'], settled
+        assert all(settled[ASK[k]]['outcome'] == 'completed' for k in ASK), settled
         print(json.dumps({'restart': restart, 'stopped': before['stopped'], 'settled': settled,
                           'requests': [r['text'] for r in peer.requests]}))
     finally:

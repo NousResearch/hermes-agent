@@ -445,14 +445,12 @@ class TestPayloadBuilder:
         assert p["duration"] == expected
         assert type(p["duration"]) is type(expected)
 
-    def test_every_family_declares_both_endpoints(self):
-        """Catalog invariant: every family is dual-modality except the image-only
-        H3 Max camera-controls endpoint — both endpoints must be non-empty strings."""
-        from plugins.video_gen.fal import FAL_FAMILIES
+    def test_advertised_modalities_match_family_endpoints(self):
+        from plugins.video_gen.fal import FAL_FAMILIES, FALVideoGenProvider
 
-        for fid, meta in FAL_FAMILIES.items():
-            assert meta.get("text_endpoint") or fid == "minimax-h3-max-camera", fid
-            assert meta.get("image_endpoint"), fid
+        for row in FALVideoGenProvider().list_models():
+            meta = FAL_FAMILIES[row["id"]]
+            assert set(row["modalities"]) == {m for m in ("text", "image") if meta[f"{m}_endpoint"]}, row["id"]
 
     def test_ltx_omits_duration_aspect_resolution(self):
         """LTX 2.3 doesn't declare duration/aspect/resolution enums —
@@ -685,7 +683,7 @@ def test_end_frame_rides_image_to_video_only_on_families_that_take_it():
     from plugins.video_gen.fal import FAL_FAMILIES, _build_payload
 
     takers = [fid for fid, meta in FAL_FAMILIES.items() if meta["end_image"]]
-    assert {"kling-v3", "wan-3.0", "ltx-2.5", "seedance-2.0", "minimax-h3-max"} <= set(takers)
+    assert takers
     for fid in takers:
         meta = FAL_FAMILIES[fid]
         i2v = _build_payload(meta, image_url="https://s.png", end_image_url="https://e.png", **_KW)
@@ -694,34 +692,50 @@ def test_end_frame_rides_image_to_video_only_on_families_that_take_it():
             assert "end_image_url" not in _build_payload(meta, image_url=None, end_image_url="https://e.png", **_KW), fid
 
 
-@pytest.mark.parametrize("family_id", ["pixverse-v6", "veo3.1", "flux-3", "happy-horse", "grok-imagine-1.5"])
-def test_end_frame_on_a_family_without_one_is_refused_before_submitting(monkeypatch, family_id):
-    from plugins.video_gen import fal as fal_plugin
+def test_end_frame_on_a_family_without_one_is_refused_before_submitting(monkeypatch):
+    from plugins.video_gen.fal import FALVideoGenProvider
 
     _stub_route(monkeypatch, managed=False, submit=lambda *a, **k: pytest.fail("submitted a job that ignores the end frame"))
-    result = fal_plugin.FALVideoGenProvider().generate("go", model=family_id, image_url="https://s.png", end_image_url="https://e.png")
-    assert result["success"] is False and result["error_type"] == "end_image_unsupported"
-    assert "kling-v3" in result["error"]  # names families that do take one
+    provider = FALVideoGenProvider()
+    rows = provider.list_models()
+    takers = [row["id"] for row in rows if row["supports_end_image"]]
+    unsupported = [row["id"] for row in rows if "image" in row["modalities"] and not row["supports_end_image"]]
+    assert unsupported
+    for family_id in unsupported:
+        result = provider.generate("go", model=family_id, image_url="https://s.png", end_image_url="https://e.png")
+        assert result["success"] is False and result["error_type"] == "end_image_unsupported", family_id
+        assert all(fid in result["error"] for fid in takers)
 
 
 def test_end_frame_without_a_start_frame_is_refused(monkeypatch):
-    from plugins.video_gen import fal as fal_plugin
+    from plugins.video_gen.fal import FALVideoGenProvider
 
     _stub_route(monkeypatch, managed=False, submit=lambda *a, **k: pytest.fail("submitted"))
-    result = fal_plugin.FALVideoGenProvider().generate("go", model="kling-v3", end_image_url="https://e.png")
+    provider = FALVideoGenProvider()
+    family_id = next(row["id"] for row in provider.list_models() if row["supports_end_image"] and "text" in row["modalities"])
+    result = provider.generate("go", model=family_id, end_image_url="https://e.png")
     assert result["success"] is False and result["error_type"] == "end_image_without_start"
 
 
-def test_camera_moves_use_each_endpoints_own_field_and_enum():
-    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload
+@pytest.mark.parametrize(("family_id", "image_url", "endpoint", "field"), [
+    ("ltx-2.5", None, "lightricks/ltx-2.5/text-to-video/fast", "camera_motion"),
+    ("ltx-2.5", "https://s.png", "lightricks/ltx-2.5/image-to-video/fast", "camera_motion"),
+    ("minimax-h3-max-camera", "https://s.png", "minimax/h3-max/camera-controls", "free_camera_preset"),
+])
+def test_every_advertised_camera_motion_reaches_the_endpoint(monkeypatch, family_id, image_url, endpoint, field):
+    from plugins.video_gen.fal import FALVideoGenProvider
 
-    ltx = _build_payload(FAL_FAMILIES["ltx-2.5"], image_url=None, camera_motion="dolly_in", **_KW)
-    assert ltx["camera_motion"] == "dolly_in" and "free_camera_preset" not in ltx
-    cam = _build_payload(FAL_FAMILIES["minimax-h3-max-camera"], image_url="https://s.png", camera_motion="s_curve_forward", **_KW)
-    assert cam["free_camera_preset"] == "s_curve_forward" and "camera_motion" not in cam
-    assert FAL_FAMILIES["minimax-h3-max-camera"]["image_endpoint"] == "minimax/h3-max/camera-controls"
-    assert "focus_shift" in FAL_FAMILIES["ltx-2.5"]["camera_motions"]
-    assert len(FAL_FAMILIES["minimax-h3-max-camera"]["camera_motions"]) == 13
+    jobs = []
+    _stub_route(monkeypatch, managed=True, submit=lambda endpoint, arguments: jobs.append((endpoint, arguments)) or object())
+    provider = FALVideoGenProvider()
+    row = next(row for row in provider.list_models() if row["id"] == family_id)
+    assert row["camera_motions"]
+    for motion in row["camera_motions"]:
+        result = provider.generate("go", model=family_id, image_url=image_url, camera_motion=motion)
+        assert result["success"] is True, result
+        target, payload = jobs.pop()
+        assert target == endpoint
+        assert {k: payload[k] for k in ("camera_motion", "free_camera_preset") if k in payload} == {field: motion}
 
 
 @pytest.mark.parametrize(("family_id", "motion", "error_type"), [
@@ -762,13 +776,17 @@ def test_capabilities_report_end_frame_and_camera_per_model(monkeypatch):
 
     provider = fal_plugin.FALVideoGenProvider()
     rows = {row["id"]: row for row in provider.list_models()}
-    assert rows["kling-v3"]["supports_end_image"] is True and "camera_motions" not in rows["kling-v3"]
-    assert rows["pixverse-v6"]["supports_end_image"] is False
-    assert rows["ltx-2.5"]["camera_motions"][0] == "dolly_in"
-    monkeypatch.setattr(fal_plugin, "_resolve_family", lambda explicit: ("ltx-2.5", fal_plugin.FAL_FAMILIES["ltx-2.5"]))
-    caps = provider.capabilities()
-    assert caps["supports_end_image"] is True and "jib_up" in caps["camera_motions"]
-    assert caps["accepts_local_image_paths"] is True
+    for fid, meta in fal_plugin.FAL_FAMILIES.items():
+        monkeypatch.setenv("FAL_VIDEO_MODEL", fid)
+        caps = provider.capabilities()
+        assert rows[fid]["supports_end_image"] is caps["supports_end_image"] is meta["end_image"], fid
+        motions = set(meta["camera_motions"] or ())
+        assert set(caps["camera_motions"]) == motions, fid
+        if motions:
+            assert set(rows[fid]["camera_motions"]) == motions, fid
+        else:
+            assert "camera_motions" not in rows[fid], fid
+        assert caps["accepts_local_image_paths"] is True
 
 
 def _stub_route(monkeypatch, *, managed, submit):

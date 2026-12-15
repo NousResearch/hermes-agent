@@ -18,6 +18,7 @@ from hermes_cli.profile_provision import ProfileCreateReceipt
 from .base import JsonValue, Params, Result, WireEnum
 from .common import OpenModel, ProfileParams, SessionParams, SubagentStatus
 from .config_free_tier_control import ModelOptionProvider
+from .events import SubagentStopReceipt
 from .registry import method
 
 # ── completions / paste / model keys (methods_complete) ───────────────────────────────────────
@@ -732,6 +733,9 @@ class FailedDelegation(Result):
     error: str | None = None
     dispatched_at: float | None = None
     completed_at: float | None = None
+    #: A stopped task's receipt and the child session holding its recorded calls (outlive the live roster).
+    stop_receipt: SubagentStopReceipt | None = None
+    child_session_id: str | None = None
 
 
 class SubagentListResult(Result):

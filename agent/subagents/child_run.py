@@ -965,6 +965,7 @@ def _build_result_entry(
         ledger = getattr(child, "_call_outcome_recorder", None)
         entry["stop_receipt"] = _stop_receipt(result.get("messages") or [],
                                               ledger if isinstance(ledger, _CallOutcomeLedger) else None)
+        entry["child_session_id"] = str(getattr(child, "session_id", "") or "") or None  # its recorded calls
         if tool_workers_running(child):
             entry["cleanup"] = "pending"  # a step that ignored the stop is still running; it may still act
 

@@ -693,7 +693,9 @@ def failed_delegations_for_session(
                 # ``goals`` is the whole call's list (split units store it too); task_index indexes it.
                 "goal": str((goals[index] if 0 <= index < len(goals) else goals[0]) or ""),
                 "error": str(error) if error else None,
-                "dispatched_at": dispatched_at, "completed_at": completed_at})
+                "dispatched_at": dispatched_at, "completed_at": completed_at,
+                # A stopped task keeps its receipt and its recorded calls after the live roster forgets it.
+                **{k: entry[k] for k in ("stop_receipt", "child_session_id") if entry.get(k)}})
     return failed[:limit]
 
 

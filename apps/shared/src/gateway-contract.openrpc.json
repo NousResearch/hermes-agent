@@ -20102,6 +20102,29 @@
             ],
             "default": null,
             "title": "Completed At"
+          },
+          "stop_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubagentStopReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "child_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Child Session Id"
           }
         },
         "required": [

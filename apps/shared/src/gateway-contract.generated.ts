@@ -2677,6 +2677,24 @@ export interface FailedDelegation {
   error?: string | null
   dispatched_at?: number | null
   completed_at?: number | null
+  stop_receipt?: SubagentStopReceipt | null
+  child_session_id?: string | null
+}
+/** ``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome. ``succeeded`` is the tool's own report (returned without an error), not an independent effect check. */
+export interface SubagentStopReceipt {
+  succeeded: number
+  failed: number
+  skipped: number
+  unknown: number
+  calls?: SubagentStopReceiptCall[]
+  omitted?: number | null
+}
+/** One call behind a stop-receipt count. ``target`` is the call's sanitized side-effect target (a path). */
+export interface SubagentStopReceiptCall {
+  tool: string
+  outcome: 'succeeded' | 'failed' | 'skipped' | 'unknown'
+  call_id: string
+  target?: string | null
 }
 export interface SubagentRosterResult {
   sessions?: SubagentRosterEntry[]
@@ -6746,22 +6764,6 @@ export interface SubagentOutputTailEntry {
   tool: string
   preview: string
   is_error: boolean
-}
-/** ``agent/subagents/child_run.py::_stop_receipt``: a stopped child's tool calls by recorded outcome. ``succeeded`` is the tool's own report (returned without an error), not an independent effect check. */
-export interface SubagentStopReceipt {
-  succeeded: number
-  failed: number
-  skipped: number
-  unknown: number
-  calls?: SubagentStopReceiptCall[]
-  omitted?: number | null
-}
-/** One call behind a stop-receipt count. ``target`` is the call's sanitized side-effect target (a path). */
-export interface SubagentStopReceiptCall {
-  tool: string
-  outcome: 'succeeded' | 'failed' | 'skipped' | 'unknown'
-  call_id: string
-  target?: string | null
 }
 /** ``tool_progress._progress_moa_reference``. */
 export interface MoaReferencePayload {

@@ -173,6 +173,46 @@ hands it to the agent as a normal turn. The agent saves the result with the
 `skill_manage` tool, so the [write-approval gate](#gating-agent-skill-writes-skillswrite_approval)
 applies if you have it on.
 
+### Rules, skills, notes, or nothing
+
+Not everything worth learning is a skill. Before it saves anything, `/learn`
+sorts each lesson into one destination and shows you a lesson table: a short
+evidence excerpt (what you said or what the source showed), the reason, the
+proposed destination, and any overlap with what is already written down.
+
+| Destination | What goes there | Where it is saved |
+|---|---|---|
+| Project rule | A convention that holds only in this repository: its test command, code style, layout, review rules | The repository's instruction file already loaded as project context (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.hermes.md`), or a new root `AGENTS.md`. Writes to `AGENTS.md`, `CLAUDE.md` and `.cursorrules` always ask for your approval, even with auto-approve on (`security.protected_instruction_files`, on by default); `.hermes.md` is not covered by that prompt. |
+| Skill | A reusable procedure or setup that applies beyond this repository | A new or updated skill via `skill_manage` |
+| Memory | A fact about you or your environment: a preference, a path, an account | The `memory` tool. Personal facts never go into a project rule or a skill, because both are shared. |
+| Nothing | A one-off request, a workaround for this task only, or something already written down | Nothing is saved, and `/learn` says so |
+
+```bash
+# After correcting the agent: "in this repo, run tests with scripts/run_tests.sh"
+/learn                       # proposes a project rule in AGENTS.md, not a skill
+/learn how I set up the GPU drivers on this box   # a reusable setup: a skill
+/learn remember my deploy key lives in ~/.config/deploy.env   # memory only
+```
+
+### Review a proposal before anything is written (`/learn --propose`)
+
+`/learn --propose <what to learn from>` runs the same discovery read-only and
+stops at a proposal: the lesson table, then for every lesson the exact change
+with its source and destination (a unified diff against the destination's
+current text, the full content of a new file or skill, or the exact memory
+entry), labelled `Proposal v1`. Ask for changes in chat and you get the whole
+revised proposal as `Proposal v2`, `v3`, and so on, re-diffed against the
+current files. Nothing is written until you approve the current version by its
+label ("apply v2"); approving an older version gets the current one shown
+again instead. Once approved, the changes go through the normal writers, so the
+instruction-file approval prompt and the [skill write-approval
+gate](#gating-agent-skill-writes-skillswrite_approval) still apply.
+
+`--propose` is an instruction to the agent, not a lock: during that turn Hermes
+does not block skill or memory writes by itself. Writes to `AGENTS.md`,
+`CLAUDE.md` and `.cursorrules` always ask you first; turn on `skills.write_approval` or `memory.write_approval`
+if you also want skill and memory writes held for review.
+
 ## Progressive Disclosure
 
 Skills use a token-efficient loading pattern:

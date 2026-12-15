@@ -15,6 +15,29 @@ class TestBuildLearnPrompt:
         prompt = build_learn_prompt(req)
         assert req in prompt
 
+    def test_every_lesson_gets_a_destination_with_evidence_before_any_write(self):
+        # A correction can be a repo convention, a reusable setup, a personal fact or a one-off;
+        # /learn used to force all of them into a skill.
+        prompt = " ".join(build_learn_prompt("we always run the tests with scripts/run_tests.sh here").split())
+        for destination in ("PROJECT RULE", "SKILL", "MEMORY", "NOTHING"):
+            assert f"- {destination}" in prompt
+        table = prompt[prompt.index("lesson table"):]
+        assert all(field in table for field in ("evidence excerpt", "reason", "proposed destination", "overlap"))
+        assert "Personal facts never go into a shared file" in prompt
+        assert "PROPOSAL ONLY" not in prompt
+
+
+class TestProposalMode:
+    def test_propose_flag_turns_the_run_into_a_versioned_proposal(self):
+        prompt = build_learn_prompt("--propose the test convention we just agreed on")
+        start = prompt.index("THE REQUEST:")
+        request = prompt[start:prompt.index("\n\n", start)]
+        assert "the test convention we just agreed on" in request and "--propose" not in request
+        proposal = " ".join(prompt[prompt.index("PROPOSAL ONLY"):].split())
+        assert "Do not change any file, skill or memory in this turn" in proposal
+        assert "unified diff" in proposal and "Proposal v1" in proposal
+        assert "approval naming an older version is not approval" in proposal
+
 
 class TestLearnRegistryWiring:
     def test_learn_is_not_cli_only(self):

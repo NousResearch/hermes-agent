@@ -2,9 +2,9 @@ name: hireko
 title: Hireko
 repo: https://github.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin
 subdir: .hermes-plugin
-sha: 2c3610693f393e38e4650612f1ead6192b3e0d75
-version: "0.3.0"
-image: https://raw.githubusercontent.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/2c3610693f393e38e4650612f1ead6192b3e0d75/.hermes-plugin/assets/hireko-image.png
+sha: 8bcf3b1c90a78a164b61202e203855c5c6f9b934
+version: "0.3.1"
+image: https://raw.githubusercontent.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/8bcf3b1c90a78a164b61202e203855c5c6f9b934/.hermes-plugin/assets/hireko-image.png
 description: >-
   Bring Hireko recruiting into Hermes. Create candidate screening interviews,
   share interview links, check interview creation status, and review candidate
@@ -15,7 +15,7 @@ description: >-
 maintainer: HireKoAI
 tier: community
 category: tools
-docs_url: https://github.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/tree/2c3610693f393e38e4650612f1ead6192b3e0d75/.hermes-plugin#readme
+docs_url: https://github.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/tree/8bcf3b1c90a78a164b61202e203855c5c6f9b934/.hermes-plugin#readme
 readme: true
 platforms: []
 capabilities:

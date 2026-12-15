@@ -14,11 +14,15 @@ Built-in wires (live-verified against each vendor except where noted):
 - ``xai``: ``wss://api.x.ai/v1/stt`` with ``interim_results=true``.
 - ``elevenlabs``: ``wss://api.elevenlabs.io/v1/speech-to-text/realtime`` (``scribe_v2_realtime``),
   built from the vendor AsyncAPI schema.
+- ``local``: no vendor socket. ``speech.transcription.local_stream`` decodes the local
+  faster-whisper model chunk by chunk while the user speaks and speaks the same partial/final
+  protocol. On by default for local Whisper unless ``voice.streaming_stt: off``, the same gate as
+  the re-transcribe preview it replaces.
 
 Plugin providers opt in through ``TranscriptionProvider.streaming_capable`` /
-``open_stream_session``. Dictation streams when ``stt.streaming: true``; Desktop Voice Chat streams
-whenever the provider has a wire (``voice.streaming_stt``, default ``auto``). Every surface falls back
-to the file path when no session opens or a session fails.
+``open_stream_session``. Cloud dictation streams when ``stt.streaming: true``; Desktop Voice Chat
+streams whenever the provider has a wire (``voice.streaming_stt``, default ``auto``). Every surface
+falls back to the file path when no session opens or a session fails.
 """
 
 from __future__ import annotations
@@ -478,6 +482,11 @@ def streaming_enabled(stt_config: dict[str, Any], purpose: StreamPurpose = "dict
     return dictation or is_truthy_value(stt_config.get("streaming", False), default=False)
 
 
+def _local_live_enabled(voice_config: Optional[dict[str, Any]] = None) -> bool:
+    """Local chunked STT follows the preview gate: on by default, off only when asked."""
+    return _streaming_stt_mode(voice_config) != "off"
+
+
 def _openai_credentials() -> Optional[tuple[str, str]]:
     """Direct OpenAI credentials only: the managed Nous gateway proxies the REST audio API, not
     the Realtime socket, and an unset provider only reaches OpenAI through that gateway."""
@@ -535,9 +544,15 @@ def streaming_available(stt_config: Optional[dict[str, Any]] = None,
     """Cheap capability probe (no connection): would :func:`open_streaming_session` try a wire?"""
     from speech.transcription import transcriber as tt
     cfg = tt._load_stt_config() if stt_config is None else stt_config
+    provider = tt._get_provider(cfg)
+    if provider == "local":
+        if not _local_live_enabled():
+            return False
+        from speech.transcription.local_stream import local_streaming_available
+
+        return local_streaming_available(cfg)
     if not streaming_enabled(cfg, purpose):
         return False
-    provider = tt._get_provider(cfg)
     if provider in STREAMING_PROVIDERS:
         return _builtin_session(provider, cfg, None, None, None) is not None
     from agent.transcription_registry import get_provider
@@ -555,10 +570,16 @@ def open_streaming_session(on_partial: Optional[PartialCallback] = None,
     """
     from speech.transcription import transcriber as tt
     cfg = tt._load_stt_config() if stt_config is None else stt_config
+    provider = tt._get_provider(cfg)
+    if provider == "local":
+        if not _local_live_enabled():
+            return None
+        from speech.transcription.local_stream import open_local_session
+
+        return open_local_session(on_partial)
     if not streaming_enabled(cfg, purpose):
         return None
-    provider = tt._get_provider(cfg)
-    if provider in ("none", "local", "local_command"):
+    if provider in ("none", "local_command"):
         return None
     language = tt._resolve_stt_language(provider, cfg, extra_keys=("language_code",) if provider == "elevenlabs" else ())
     prompt = str(cfg.get("prompt") or "").strip() or None

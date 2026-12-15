@@ -19,9 +19,12 @@ from contextlib import nullcontext
 from enum import Enum
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from hermes_cli.config_backend import PathLike
+
+if TYPE_CHECKING:
+    from hermes_cli.home_layout import HomeLayout
 
 _UNSET: Any = object()
 
@@ -269,9 +272,9 @@ class ConfigStore:
         if self._explicit_path is not None:
             return self._explicit_path
         if self._is_root:
-            from hermes_constants import get_default_hermes_root
+            from hermes_cli.home_layout import HomeLayout
 
-            return get_default_hermes_root() / "config.yaml"
+            return HomeLayout.root().config_file
         from hermes_cli.config import get_config_path
 
         return get_config_path()
@@ -280,6 +283,13 @@ class ConfigStore:
     def home(self) -> Path:
         """Profile home directory that owns :attr:`config_path`."""
         return self.config_path.parent
+
+    @property
+    def layout(self) -> HomeLayout:
+        """:class:`HomeLayout` for this store's :attr:`home`."""
+        from hermes_cli.home_layout import HomeLayout
+
+        return HomeLayout.for_home(self.home)
 
     def exists(self) -> bool:
         """Whether this store's user ``config.yaml`` currently exists in the active backend."""

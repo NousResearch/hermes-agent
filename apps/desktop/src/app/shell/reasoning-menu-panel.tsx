@@ -46,7 +46,7 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
   const providerRow = modelOptions.data?.providers?.find(p => catalogProviderMatches(p, provider))
   const providerModels = providerRow?.models ?? []
   const liveModel = currentModel || model
-  const family = collapseModelFamilies(providerModels).find(f => familyModelIds(f).includes(liveModel))
+  const family = collapseModelFamilies(providerRow).find(f => familyModelIds(f).includes(liveModel))
 
   const row = { isActive: true, model, provider }
   const modelName = displayModelName(contextPickBase(liveModel) ?? liveModel)

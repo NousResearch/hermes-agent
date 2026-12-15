@@ -1,0 +1,70 @@
+"""Invariants for the meeting-action-items minutes CLI (real subprocess runs)."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPT = (Path(__file__).resolve().parents[2]
+          / "skills/productivity/meeting-action-items/scripts/minutes.py")
+
+GENERATED = {
+    "decisions": [
+        {"id": "D1", "text": "Ship the beta on March 3", "source": "[00:04:12] Priya"},
+        {"id": "D2", "text": "Draft lives at https://docs.example.test/d?token=abc", "source": "[00:09:40] Sam"},
+        {"id": "D3", "text": "Legal sign-off may slip past the beta", "source": "[00:15:20] Sam"},
+    ],
+    "actions": [
+        {"id": "A1", "outcome": "Send invite list", "owner": "Priya", "due": "2027-02-20", "source": "[00:05:01]"},
+        {"id": "A2", "outcome": "Draft pricing FAQ", "owner": "", "due": "", "source": "[00:11:30]"},
+    ],
+}
+NOTE = "- Legal sign-off may slip past the beta - private worry\n"
+
+
+def _run(*args, check=True):
+    proc = subprocess.run([sys.executable, "-I", str(SCRIPT), *map(str, args)],
+                          capture_output=True, text=True, encoding="utf-8", check=False)
+    assert (proc.returncode == 0) == check, proc.stdout + proc.stderr
+    return proc.stdout + proc.stderr
+
+
+def _workspace(tmp_path):
+    ws, gen = tmp_path / "ws", tmp_path / "gen.json"
+    gen.write_text(json.dumps(GENERATED), encoding="utf-8")
+    srcs = tmp_path / "sources.json"
+    srcs.write_text(json.dumps([{"kind": "transcript", "path": "/srv/rec/meet.vtt"}]), encoding="utf-8")
+    _run("init", ws, "--title", "Beta", "--date", "2027-02-14")
+    with open(ws / "notes.md", "a", encoding="utf-8") as fh:
+        fh.write(NOTE)
+    return ws, gen, srcs
+
+
+def test_refresh_keeps_private_note_and_share_projection_excludes_private(tmp_path):
+    ws, gen, srcs = _workspace(tmp_path)
+    before = (ws / "notes.md").read_bytes()
+    out = _run("refresh", ws, "--generated", gen, "--sources", srcs)
+    assert "D3: repeats your private note" in out
+    assert (ws / "notes.md").read_bytes() == before
+    _run("approve-action", ws, "A1")
+    preview = _run("preview", ws)
+    shared = preview.split("-" * 72)[1]
+    assert "Ship the beta on March 3" in shared and "Send invite list" in shared
+    for private in ("Legal sign-off", "://", "token", "00:0", "/srv/rec", "Draft pricing FAQ"):
+        assert private not in shared, private
+
+
+def test_export_needs_fresh_single_use_approval_of_exact_preview(tmp_path):
+    ws, gen, _ = _workspace(tmp_path)
+    _run("refresh", ws, "--generated", gen)
+    out = tmp_path / "share.md"
+    assert "no fresh approval" in _run("export", ws, "--out", out, check=False)
+    digest = _run("preview", ws).rsplit("digest: ", 1)[1].strip()
+    assert "does not match" in _run("approve", ws, "--digest", "0" * 64, check=False)
+    _run("approve", ws, "--digest", digest)
+    _run("approve-action", ws, "A1")  # projection changes after approval
+    assert "changed after approval" in _run("export", ws, "--out", out, check=False)
+    digest = _run("preview", ws).rsplit("digest: ", 1)[1].strip()
+    _run("approve", ws, "--digest", digest)
+    _run("export", ws, "--out", out)
+    assert "no fresh approval" in _run("export", ws, "--out", tmp_path / "again.md", check=False)
+    assert "Send invite list" in out.read_text(encoding="utf-8")

@@ -66,18 +66,26 @@ def ladder_wait_seconds(cycle: int, api_error: Any) -> float:
     return jittered_backoff(cycle, base_delay=_LADDER_BASE_DELAY_S, max_delay=_LADDER_CAP_S, jitter_ratio=0.2)
 
 
+def _stop_hint(agent: Any) -> str:
+    return _STOP_HINTS.get(str(getattr(agent, "platform", "") or "").lower(), _DEFAULT_STOP_HINT)
+
+
+def _answer_streamed(agent: Any) -> bool:
+    """True once answer text reached the user (delivered text is never replayed by recovery)."""
+    return agent._has_content_after_think_block(getattr(agent, "_current_streamed_assistant_text", "") or "")
+
+
 def ladder_eligible(agent: Any, classified: Any) -> bool:
     """True when the ladder may engage: cycles configured, a transient transport verdict (auth, format,
     policy, billing, overflow ... are deterministic for this request), and no answer text streamed to
     the user yet (delivered text is never replayed by this path)."""
     if auto_recovery_cycles(agent) <= 0 or classified.reason not in TRANSIENT_REASONS:
         return False
-    streamed = getattr(agent, "_current_streamed_assistant_text", "") or ""
-    return not agent._has_content_after_think_block(streamed)
+    return not _answer_streamed(agent)
 
 
 def ladder_notice(agent: Any, *, wait_s: float, cycle: int, total: int) -> str:
-    hint = _STOP_HINTS.get(str(getattr(agent, "platform", "") or "").lower(), _DEFAULT_STOP_HINT)
+    hint = _stop_hint(agent)
     text = f"⏳ Provider temporarily unavailable — retrying automatically in {wait_s:.0f}s (cycle {cycle}/{total})"
     return f"{text}; {hint}" if hint else text
 
@@ -107,15 +115,13 @@ def offline_wait_seconds() -> float:
 
 
 def is_connect_failure(api_error: Any) -> bool:
-    """True when no HTTP response was ever received: a connect-class error with no status code."""
-    if getattr(api_error, "status_code", None) is not None:
-        return False
+    """True when a connect-class error sits anywhere in the exception chain (the socket never opened)."""
     node, seen = api_error, set()
-    while node is not None and id(node) not in seen:
+    while isinstance(node, BaseException) and id(node) not in seen:
         seen.add(id(node))
         if type(node).__name__ in _CONNECT_FAILURE_TYPES:
             return True
-        node = getattr(node, "__cause__", None) or getattr(node, "__context__", None)
+        node = node.__cause__ or node.__context__
     return False
 
 
@@ -123,7 +129,7 @@ def first_hop(agent: Any) -> Optional[tuple[str, int]]:
     """``(host, port)`` this route connects to first: the env proxy (honouring NO_PROXY) when one
     applies to ``base_url``, else the ``base_url`` host itself."""
     from agent.process_bootstrap import _get_proxy_for_base_url
-    base_url = str(getattr(agent, "base_url", "") or "")
+    base_url = str(agent.base_url or "")
     target = _get_proxy_for_base_url(base_url) or base_url
     parts = urlsplit(target if "://" in target else f"//{target}")
     try:
@@ -153,15 +159,14 @@ def wait_for_network(
     from agent.turn_interrupt_exit import interruptible_backoff_sleep
 
     cap_s = offline_wait_seconds()
-    waited = float(getattr(_retry, "offline_waited_s", 0.0) or 0.0)
-    streamed = getattr(agent, "_current_streamed_assistant_text", "") or ""
-    if (cap_s <= waited or classified.reason not in TRANSIENT_REASONS or not is_connect_failure(api_error)
-            or agent._has_content_after_think_block(streamed)):
+    waited = _retry.offline_waited_s
+    if (cap_s <= waited or classified.reason not in TRANSIENT_REASONS or classified.status_code is not None
+            or not is_connect_failure(api_error) or _answer_streamed(agent)):
         return None
     hop = first_hop(agent)
     if hop is None or hop_reachable(hop):
         return None
-    hint = _STOP_HINTS.get(str(getattr(agent, "platform", "") or "").lower(), _DEFAULT_STOP_HINT)
+    hint = _stop_hint(agent)
     notice = (f"🌐 Waiting for network — can't reach {hop[0]}:{hop[1]}. The turn continues by itself "
               f"when it's back (up to {cap_s / 60:.0f} min)")
     notice = f"{notice}; {hint}" if hint else notice

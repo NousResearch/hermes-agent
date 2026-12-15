@@ -66,21 +66,31 @@ def _worker(dispatcher: _ConsumerDispatcher) -> None:
             context, payload = item
             payload = dict(payload)
             payload.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-            try:
-                # The worker outlives every turn and serves every profile; run the callback in the
-                # enqueuing turn's contextvars so it sees that turn's profile scope (home override,
-                # secrets), not an unbound context that fail-closed plugin bindings refuse (#118538).
-                # ``copy()``: one snapshot fans out to N consumer threads and a Context can only be
-                # entered by one thread at a time.
-                context.copy().run(dispatcher.callback, **payload)
-            except Exception as exc:
-                # Fires once per streaming delta: a mis-declared callback fails identically every
-                # time, so it goes through the manager's warn-once reporter (#111922).
-                from hermes_cli.plugins import get_plugin_manager
-
-                get_plugin_manager()._report_hook_failure(dispatcher.hook_name, dispatcher.callback, payload, exc)
+            # The worker outlives every turn and serves every profile; run the callback in the
+            # enqueuing turn's contextvars so it sees that turn's profile scope (home override,
+            # secrets), not an unbound context that fail-closed plugin bindings refuse (#118538).
+            # ``copy()``: one snapshot fans out to N consumer threads and a Context can only be
+            # entered by one thread at a time.
+            context.copy().run(_run_callback, dispatcher, payload)
         finally:
             dispatcher.events.task_done()
+
+
+def _run_callback(dispatcher: _ConsumerDispatcher, payload: dict[str, Any]) -> None:
+    """One delivery inside the enqueuing turn's context, so the manager resolved for activity and
+    failure reports is that turn's profile's, the one that registered the callback."""
+    from hermes_cli.plugins import get_plugin_manager
+
+    try:
+        dispatcher.callback(**payload)
+    except Exception as exc:
+        # Fires once per streaming delta: a mis-declared callback fails identically every
+        # time, so it goes through the manager's warn-once reporter (#111922).
+        get_plugin_manager()._report_hook_failure(dispatcher.hook_name, dispatcher.callback, payload, exc)
+        return
+    # Background use counts toward "still useful"; per-delta calls hit plugin_activity's in-memory
+    # throttle, so only the first delivery per component per window touches disk.
+    get_plugin_manager()._note_hook_activity(dispatcher.hook_name, dispatcher.callback)
 
 
 def _registered_callbacks(hook_name: str) -> tuple[Callable[..., Any], ...]:

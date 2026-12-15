@@ -62,6 +62,54 @@ def test_hook_only_plugin_fired_in_background_is_active_not_idle(tmp_path, monke
     assert plugin_activity.classify("quiet", data=data, now=now, required=True)["state"] == "required"
 
 
+def test_gateway_and_stream_hooks_count_under_the_callers_profile(tmp_path, monkeypatch):
+    """Event-loop gateway hooks and queued stream observers are use too; the stream worker thread
+    records into the profile that enqueued the delta, not the process's launch home."""
+    import asyncio
+
+    from agent import plugin_stream_hooks
+    from hermes_cli import plugins
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    launch, served = tmp_path / "launch", tmp_path / "served"
+    launch.mkdir()
+    served.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    _write_plugin(served, "bg", """
+        async def _dispatch(**kw):
+            return None
+        def register(ctx):
+            ctx.register_hook("pre_gateway_dispatch", _dispatch)
+            ctx.register_hook("post_gateway_admission", lambda **kw: None)
+            ctx.register_hook("on_stream_delta", lambda **kw: None)
+    """)
+    (served / "config.yaml").write_text("plugins:\n  enabled: [bg]\n", encoding="utf-8")
+    plugins._reset_plugin_managers_for_tests()
+    token = set_hermes_home_override(str(served))
+    try:
+        manager = plugins.get_plugin_manager()
+        manager.discover_and_load()
+        asyncio.run(manager.ainvoke_hook("pre_gateway_dispatch", event="secret-msg"))
+        asyncio.run(manager.ainvoke_hook("post_gateway_admission", event="secret-msg"))
+        saves = []
+        real_save = plugin_activity._save
+        monkeypatch.setattr(plugin_activity, "_save", lambda *a: (saves.append(1), real_save(*a)))
+        for _ in range(50):  # per-delta calls: only the first one may touch disk
+            plugin_stream_hooks.enqueue_plugin_stream_hook("on_stream_delta", text="secret-token")
+        for dispatcher in list(plugin_stream_hooks._dispatchers.values()):
+            dispatcher.events.join()
+        components = _components("bg")
+    finally:
+        reset_hermes_home_override(token)
+        plugin_stream_hooks.shutdown_plugin_stream_hook_dispatcher()
+        plugins._reset_plugin_managers_for_tests()
+
+    assert components == {"hook:pre_gateway_dispatch", "hook:post_gateway_admission", "hook:on_stream_delta"}
+    assert len(saves) == 1  # 50 deltas, one disk write
+    assert not (launch / plugin_activity.FILE_NAME).exists()
+    assert "secret" not in (served / plugin_activity.FILE_NAME).read_text(encoding="utf-8")
+
+
 def test_command_lookup_is_not_use_but_invocation_is_under_the_owner_key(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()

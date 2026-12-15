@@ -713,6 +713,7 @@ class PluginDispatchMixin:
                 ret = cb(**self._hook_callback_kwargs(cb, kwargs))
                 if inspect.isawaitable(ret):
                     ret = await (asyncio.wait_for(ret, timeout) if use_timeout else ret)
+                self._note_hook_activity(hook_name, cb)
                 if ret is not None:
                     results.append(ret)
             except TimeoutError:

@@ -258,6 +258,10 @@ class OpenAICodexImageGenProvider(StaticImageGenProvider):
                 "if you haven't already. No API key needed."),
         }
 
+    def effective_model(self, explicit: Optional[str] = None) -> str:
+        """The model ``generate(model=explicit)`` runs (read by the image brief's pin)."""
+        return _resolve_model()[0]  # generate() ignores a caller model
+
     def capabilities(self) -> dict[str, Any]:
         return {"modalities": ["text", "image"], "max_reference_images": _MAX_REFERENCE_IMAGES}
 

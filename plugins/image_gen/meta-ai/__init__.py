@@ -68,6 +68,10 @@ class MetaImageGenProvider(StaticImageGenProvider):
     def is_available(self) -> bool:
         return bool(_resolve_api_key()) and openai_importable()
 
+    def effective_model(self, explicit: Optional[str] = None) -> str:
+        """The model ``generate(model=explicit)`` runs (read by the image brief's pin)."""
+        return _resolve_model(explicit)[0]
+
     def capabilities(self) -> dict[str, Any]:
         # Text-to-image only until image-to-image is verified against Meta.
         return {"modalities": ["text"], "max_reference_images": 0}

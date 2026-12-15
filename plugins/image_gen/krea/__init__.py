@@ -534,6 +534,10 @@ class KreaImageGenProvider(StaticImageGenProvider):
         # Direct key OR managed Nous gateway (portal users without a Krea key).
         return bool(get_secret("KREA_API_KEY")) or _managed_krea_gateway_ready()
 
+    def effective_model(self, explicit: Optional[str] = None) -> str:
+        """The model ``generate(model=explicit)`` runs (read by the image brief's pin)."""
+        return _resolve_model(explicit)[0]
+
     def capabilities(self) -> dict[str, Any]:
         # Both dispatchers (managed and direct) name the stored ``image_gen.model`` explicitly; resolve
         # the same way so the schema describes the model that will run, whatever KREA_IMAGE_MODEL says.

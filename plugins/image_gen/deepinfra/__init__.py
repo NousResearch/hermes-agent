@@ -81,6 +81,10 @@ class DeepInfraImageGenProvider(StaticImageGenProvider):
         rows = self.list_models()
         return rows[0].get("id") if rows else None
 
+    def effective_model(self, explicit: Optional[str] = None) -> str:
+        """The model ``generate()`` runs (it ignores a caller model; read by the image brief's pin)."""
+        return _resolve_model(_live_models() or [], load_image_gen_config("deepinfra")) or ""
+
     def capabilities(self) -> dict[str, Any]:
         """DeepInfra's OpenAI-compatible generation surface is text-only."""
         return {"modalities": ["text"], "max_reference_images": 0}

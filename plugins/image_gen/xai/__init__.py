@@ -237,6 +237,10 @@ class XAIImageGenProvider(StaticImageGenProvider):
             "post_setup": "xai_grok",
         }
 
+    def effective_model(self, explicit: Optional[str] = None) -> str:
+        """The model ``generate(model=explicit)`` runs (read by the image brief's pin)."""
+        return _resolve_model(explicit)[0]
+
     def capabilities(self) -> dict[str, Any]:
         # /v1/images/edits accepts up to 3 total source images.
         return {

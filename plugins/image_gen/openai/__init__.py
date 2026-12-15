@@ -144,6 +144,10 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
     def is_available(self) -> bool:
         return bool(_resolve_endpoint()[1]) and openai_importable()
 
+    def effective_model(self, explicit: Optional[str] = None) -> str:
+        """The model ``generate(model=explicit)`` runs (read by the image brief's pin)."""
+        return _resolve_model()[0]  # generate() ignores a caller model
+
     def capabilities(self) -> dict[str, Any]:
         # images.edit() accepts up to 16 source images.
         return {"modalities": ["text", "image"], "max_reference_images": 16}

@@ -759,7 +759,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  font-size: 0.75rem;
+  font-size: var(--portal-type-meta-size);
   white-space: nowrap;
   color: var(--muted-foreground);
 }

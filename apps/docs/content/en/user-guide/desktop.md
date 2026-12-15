@@ -60,12 +60,14 @@ these shortcuts preserve each destination's current agent and machine scope. The
 stays visible when sessions are hidden. Sessions appear only in Chats; other global pages
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
-Library lists what the agent made by default. Its **Origin** filter also shows the files you
-attached to your own messages (**Uploaded by you**) or both; only real composer attachments count,
-never a path you typed or a file the agent merely read. The **Format** filter narrows the list to
-PDFs, spreadsheets, documents, presentations, text, images, audio, video, archives or web pages.
-Format comes from the file's media type or extension, not its display name, and both filters are
-kept in the page address.
+Library lists what the agent made by default. Files you attached to your own messages are not
+indexed or kept until you turn on **Include my uploads**; the **Origin** filter then also shows
+them (**Uploaded by you**) or both. Only the attachments the composer sent count, never a path you
+typed in your message or a file the agent merely read. Turning the switch off forgets the uploads it
+kept. The **Format** filter narrows the list to PDFs, spreadsheets, documents, presentations, text,
+images, audio, video, archives or web pages. Format comes from the file's media type or extension,
+not its display name. Both filters are kept in the page address and start over when you switch to
+another machine or profile.
 
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats

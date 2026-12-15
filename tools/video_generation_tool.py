@@ -173,7 +173,7 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     provider = _resolve_active_provider()
     caps = _provider_call(provider, "capabilities", {}) if sources else {}
     if sources and not caps.get("accepts_local_image_paths"):
-        from tools.image_generation_tool import _fit_inline_budget, _inline_local_sources
+        from tools.fal_media_inputs import _fit_inline_budget, _inline_local_sources
         try:
             inlined = _inline_local_sources(sources)
         except ValueError as exc:

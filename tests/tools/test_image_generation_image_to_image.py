@@ -259,19 +259,57 @@ class TestFalRouting:
         assert json.loads(raw)["success"] is False and not capture
         assert "HOST-PRIVATE-KEY" not in raw
 
+    def test_managed_route_uploads_local_paths_at_full_size(self, cfg_home, monkeypatch, tmp_path):
+        """On the Nous gateway a local source goes to fal's CDN through /api/uploads/fal and only
+        its file_url reaches the job: no inline body, so no downscale to the 4.5 MB body cap."""
+        from types import SimpleNamespace
+
+        import httpx
+        from PIL import Image
+
+        import tools.image_generation_tool as image_tool
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy", "TOOL_GATEWAY_URL", "TOOL_GATEWAY_DOMAIN"):
+            monkeypatch.delenv(var, raising=False)
+        _write_cfg(cfg_home, {"image_gen": {"model": "fal-ai/flux-2-pro"}})
+        capture: dict = {}
+        self._patch_submit(monkeypatch, image_tool, capture)
+        gateway = SimpleNamespace(nous_user_token="nous-token")
+        monkeypatch.setattr(image_tool, "_resolve_managed_fal_gateway", lambda: gateway)
+        monkeypatch.setattr("tools.fal_media_inputs.resolve_managed_tool_gateway", lambda vendor: gateway)
+        sent: list = []
+
+        def fake_net(_transport, request):
+            request.read()
+            sent.append(request)
+            if request.method == "POST":
+                return httpx.Response(200, json={"upload_url": "https://v3b.fal.media/up/src.png?sig=1",
+                                                 "file_url": "https://v3b.fal.media/files/src.png", "expires_at": "x"})
+            return httpx.Response(200)
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", fake_net)
+        Image.new("RGB", (8, 8), "red").save(tmp_path / "src.png")
+
+        out = json.loads(image_tool.image_generate_tool(prompt="tweak", image_url=str(tmp_path / "src.png")))
+
+        assert out["success"] is True
+        assert capture["arguments"]["image_urls"] == ["https://v3b.fal.media/files/src.png"]
+        assert (sent[0].method, str(sent[0].url)) == ("POST", "https://tool-gateway.nousresearch.com/api/uploads/fal")
+        assert sent[1].content == (tmp_path / "src.png").read_bytes()
+
     def test_oversized_sources_shrink_under_gateway_budget(self, monkeypatch, tmp_path):
         """The managed gateway 413s bodies over ~4.5 MB, so inlined sources are downscaled to fit."""
         import os
 
         from PIL import Image
 
-        import tools.image_generation_tool as image_tool
+        from tools import fal_media_inputs
 
         monkeypatch.setenv("TERMINAL_ENV", "local")
         Image.frombytes("RGB", (1600, 1600), os.urandom(1600 * 1600 * 3)).save(tmp_path / "big.png")
-        urls = image_tool._inline_fal_sources([str(tmp_path / "big.png"), "https://x/ref.png"])
+        urls = fal_media_inputs._inline_fal_sources([str(tmp_path / "big.png"), "https://x/ref.png"])
         assert urls[1] == "https://x/ref.png"
-        assert urls[0].startswith("data:image/jpeg;base64,") and len(urls[0]) <= image_tool._FAL_INLINE_BUDGET
+        assert urls[0].startswith("data:image/jpeg;base64,") and len(urls[0]) <= fal_media_inputs._FAL_INLINE_BUDGET
 
 
 # ---------------------------------------------------------------------------

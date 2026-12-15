@@ -495,11 +495,11 @@ class FALVideoGenProvider(VideoGenProvider):
             return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
         managed_gateway = _resolve_managed_fal_video_gateway()
         if image_url_norm:  # local files and data: URLs → fal CDN upload (managed) or inline data: URL (direct)
-            from tools.fal_media_inputs import prepare_fal_image_inputs
+            from tools.fal_media_inputs import prepare_media_inputs
             try:
-                image_url_norm, *rest = prepare_fal_image_inputs(
+                image_url_norm, *rest = prepare_media_inputs(
                     [image_url_norm] + ([end_image_norm] if end_image_norm else []),
-                    managed_token=managed_gateway.nous_user_token if managed_gateway else None)
+                    kind="image", managed=managed_gateway is not None)
             except ValueError as exc:
                 return _fal_error(str(exc), "invalid_input_image", prompt, model=family_id)
             end_image_norm = rest[0] if rest else None

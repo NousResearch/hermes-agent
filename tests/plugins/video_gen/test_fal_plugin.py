@@ -855,6 +855,7 @@ def _stub_route(monkeypatch, *, managed, submit):
     monkeypatch.setattr(fal_plugin, "_fal_video_available", lambda: True)
     monkeypatch.setattr(fal_plugin, "_load_fal_client", lambda: object())
     monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: gateway)
+    monkeypatch.setattr("tools.fal_media_inputs.resolve_managed_tool_gateway", lambda vendor: gateway)
     monkeypatch.setattr(fal_plugin, "_submit_fal_video_request", submit)
     monkeypatch.setattr("tools.fal_common.wait_fal_queue_result", lambda handle: {"video": {"url": "https://fake/out.mp4"}})
 
@@ -907,13 +908,13 @@ def test_managed_upload_refusal_fails_the_job_with_the_gateways_reason(monkeypat
     start = tmp_path / "start.png"
     Image.new("RGB", (8, 8), "red").save(start)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda _t, request: httpx.Response(
-        403, json={"error": {"code": "FREE_CREDITS_TOOL_NOT_COVERED", "message": "Media uploads require a paid plan."}}))
+        429, json={"error": {"code": "FAL_UPLOAD_DAILY_COUNT_EXCEEDED", "message": "At most 200 uploads per 24 hours"}}))
     _stub_route(monkeypatch, managed=True, submit=lambda *a, **k: pytest.fail("submitted without its start frame"))
 
     result = fal_plugin.FALVideoGenProvider().generate("go", model="kling-v3", image_url=str(start))
 
     assert result["success"] is False and result["error_type"] == "invalid_input_image"
-    assert "require a paid plan" in result["error"] and "FREE_CREDITS_TOOL_NOT_COVERED" in result["error"]
+    assert "At most 200 uploads" in result["error"] and "FAL_UPLOAD_DAILY_COUNT_EXCEEDED" in result["error"]
 
 
 def test_managed_upload_timeout_returns_an_error_response_instead_of_raising(monkeypatch, tmp_path):

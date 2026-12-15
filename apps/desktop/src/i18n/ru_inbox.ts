@@ -24,5 +24,9 @@ export const ruInbox: InboxCopy = {
   older: 'Показать более ранние результаты',
   olderFailed: 'Не удалось загрузить более ранние результаты',
   summary: (unread: number, needsReview: number, kept: number) =>
-    `Непрочитано: ${unread} · на проверку: ${needsReview} · хранится: ${kept}`
+    `Непрочитано: ${unread} · на проверку: ${needsReview} · хранится: ${kept}`,
+  alertNotOpenedTitle: 'Не удалось открыть этот результат',
+  alertResultRemoved: 'Этот результат удалён. Вместо него открыты входящие его агента.',
+  alertOtherOwner: (profile: string) => `Этот результат принадлежит агенту ${profile}. Переключитесь на него, чтобы открыть результат.`,
+  alertUnavailable: 'Сейчас не удалось проверить результат. Вместо него открыты входящие.'
 }

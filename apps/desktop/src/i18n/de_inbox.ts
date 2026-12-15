@@ -24,5 +24,9 @@ export const deInbox: InboxCopy = {
   older: 'Ältere Ergebnisse anzeigen',
   olderFailed: 'Ältere Ergebnisse konnten nicht geladen werden',
   summary: (unread: number, needsReview: number, kept: number) =>
-    `${unread} ungelesen · ${needsReview} zu prüfen · ${kept} gespeichert`
+    `${unread} ungelesen · ${needsReview} zu prüfen · ${kept} gespeichert`,
+  alertNotOpenedTitle: 'Ergebnis konnte nicht geöffnet werden',
+  alertResultRemoved: 'Dieses Ergebnis wurde entfernt. Stattdessen ist der Posteingang seines Agenten geöffnet.',
+  alertOtherOwner: (profile: string) => `Dieses Ergebnis gehört zum Agenten ${profile}. Wechsle zu ihm, um das Ergebnis zu öffnen.`,
+  alertUnavailable: 'Das Ergebnis konnte gerade nicht geprüft werden. Stattdessen ist sein Posteingang geöffnet.'
 }

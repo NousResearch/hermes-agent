@@ -1,0 +1,86 @@
+import { translateNow } from '@/i18n'
+import {
+  type InboxAlertResolution,
+  type InboxItem,
+  markInboxItemReadOnceDisplayed,
+  resolveInboxAlert
+} from '@/store/inbox'
+import { notify, notifyError } from '@/store/notifications'
+import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
+import type { SessionInfo } from '@/types/hermes'
+
+import { openCronRun } from '../cron/open-cron-run'
+import { openSession, type OpenSessionNavigate } from '../open-session'
+import { INBOX_ROUTE } from '../routes'
+
+type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
+
+/** The SessionInfo-shaped row `openCronRun` judges. A finished item is closed
+ *  (writable: the first reply continues it). A running item is open and NOT
+ *  scheduler-owned, which `isResumableCronRun` reads as view-only: the server
+ *  converts only a finished item, so a live composer would just fail on send. */
+export function inboxRun(item: InboxItem, profile: string): InboxRun {
+  return {
+    ended_at: item.running ? null : item.delivered_at,
+    id: item.session_id,
+    last_active: item.delivered_at,
+    profile,
+    scheduler_owned: false,
+    source: 'cron'
+  }
+}
+
+/** The Inbox's door for one result of the active profile: an explicit resume,
+ *  then focus it wherever it already is or load it into main. `openSession`
+ *  records the deliberate open, so a click counts exactly like a row click.
+ *  The read receipt is armed BEFORE the open and waits for the transcript: an
+ *  open that never shows it (a dropped connection, a profile switch) leaves the
+ *  result unread. */
+export function openInboxItem(item: InboxItem, profile: string, navigate: OpenSessionNavigate): void {
+  if (item.unread) {
+    markInboxItemReadOnceDisplayed(item.session_id, error =>
+      notifyError(error, translateNow('inbox.markReadFailed'))
+    )
+  }
+
+  openCronRun(inboxRun(item, profile), id => {
+    forgetSessionOwnerHintsForSession(id)
+    requestSessionResume(id)
+    openSession(id, navigate)
+  })
+}
+
+const REASON_KEYS: Record<Extract<InboxAlertResolution, { kind: 'inbox' }>['reason'], string> = {
+  otherOwner: 'inbox.alertOtherOwner',
+  removed: 'inbox.alertResultRemoved',
+  unavailable: 'inbox.alertUnavailable'
+}
+
+/** A click on a native Inbox alert. A single-result alert opens its exact run
+ *  (or the run's compressed continuation); when that run is gone, belongs to
+ *  an agent not on screen, or cannot be checked, the Inbox opens with a toast
+ *  saying why. False when the id names no Inbox alert (the caller keeps its
+ *  own navigation, e.g. a batch alert's Inbox route). */
+export async function openInboxAlert(notifyId: string | undefined, navigate: OpenSessionNavigate): Promise<boolean> {
+  const resolution = await resolveInboxAlert(notifyId)
+
+  if (!resolution) {
+    return false
+  }
+
+  if (resolution.kind === 'open') {
+    openInboxItem(resolution.item, resolution.profile, navigate)
+
+    return true
+  }
+
+  navigate(INBOX_ROUTE)
+  notify({
+    icon: 'inbox',
+    kind: 'info',
+    message: translateNow(REASON_KEYS[resolution.reason], resolution.profile),
+    title: translateNow('inbox.alertNotOpenedTitle')
+  })
+
+  return true
+}

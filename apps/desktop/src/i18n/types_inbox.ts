@@ -33,4 +33,12 @@ export interface InboxCopy {
   olderFailed: string
   /** Counts over every result the Inbox keeps, not only the loaded rows. */
   summary: (unread: number, needsReview: number, kept: number) => string
+  /** Toast title when a single-result alert click could not open its exact result. */
+  alertNotOpenedTitle: string
+  /** The alert's result is gone (deleted); the Inbox opened instead. */
+  alertResultRemoved: string
+  /** The alert's result belongs to another agent than the one on screen. */
+  alertOtherOwner: (profile: string) => string
+  /** The owner's Inbox could not be read at click time. */
+  alertUnavailable: string
 }

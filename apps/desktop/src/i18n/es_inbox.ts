@@ -24,5 +24,9 @@ export const esInbox: InboxCopy = {
   older: 'Mostrar resultados anteriores',
   olderFailed: 'No se pudieron cargar los resultados anteriores',
   summary: (unread: number, needsReview: number, kept: number) =>
-    `${unread} sin leer · ${needsReview} por revisar · ${kept} guardados`
+    `${unread} sin leer · ${needsReview} por revisar · ${kept} guardados`,
+  alertNotOpenedTitle: 'No se pudo abrir ese resultado',
+  alertResultRemoved: 'Este resultado se eliminó. En su lugar se abrió la bandeja de entrada de su agente.',
+  alertOtherOwner: (profile: string) => `Este resultado pertenece al agente ${profile}. Cambia a él para abrir el resultado.`,
+  alertUnavailable: 'No se pudo comprobar el resultado ahora. En su lugar se abrió su bandeja de entrada.'
 }

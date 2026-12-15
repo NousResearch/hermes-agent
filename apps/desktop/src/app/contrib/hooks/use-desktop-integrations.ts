@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { commandFocusedPreview } from '@/app/chat/right-rail/preview-nav'
+import { openInboxAlert } from '@/app/inbox/open-inbox-alert'
 import { mainChatOccupied, openSession, type OpenSessionWorkspaceScope, promoteSessionToMain } from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
@@ -19,6 +20,7 @@ import {
   onSecondaryRouteOpened
 } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { hasInboxAlert } from '@/store/inbox'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { startMcpHealthChecker, stopMcpHealthChecker } from '@/store/mcp-health'
 import {
@@ -433,6 +435,21 @@ export function useDesktopIntegrations({
   useEffect(() => {
     const unsubscribe = window.hermesDesktop?.onNotificationActivate?.(payload => {
       if (!payload) {
+        return
+      }
+
+      // A single-result Inbox alert opens its exact run (or explains why it
+      // cannot) instead of the Inbox page; only when this window cannot resolve
+      // it does the Inbox route below still apply.
+      if (!payload.actionId && hasInboxAlert(payload.notifyId)) {
+        const fallback = payload.activate ? resolveHermesOpenPath(payload.activate) : null
+
+        void openInboxAlert(payload.notifyId, navigate).then(handled => {
+          if (!handled && fallback) {
+            navigate(fallback)
+          }
+        })
+
         return
       }
 

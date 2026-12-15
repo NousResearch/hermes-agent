@@ -24,5 +24,9 @@ export const enInbox: InboxCopy = {
   older: 'Show older results',
   olderFailed: "Couldn't load older results",
   summary: (unread: number, needsReview: number, kept: number) =>
-    `${unread} unread · ${needsReview} need review · ${kept} kept`
+    `${unread} unread · ${needsReview} need review · ${kept} kept`,
+  alertNotOpenedTitle: "Couldn't open that result",
+  alertResultRemoved: "This result was removed. Its agent's Inbox is open instead.",
+  alertOtherOwner: (profile: string) => `This result belongs to the ${profile} agent. Switch to it to open the result.`,
+  alertUnavailable: 'The result could not be checked right now. Its Inbox is open instead.'
 }

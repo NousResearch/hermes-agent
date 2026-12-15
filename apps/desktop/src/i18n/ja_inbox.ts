@@ -23,5 +23,9 @@ export const jaInbox: InboxCopy = {
   older: '以前の結果を表示',
   olderFailed: '以前の結果を読み込めませんでした',
   summary: (unread: number, needsReview: number, kept: number) =>
-    `未読 ${unread} 件 · 要確認 ${needsReview} 件 · 保存 ${kept} 件`
+    `未読 ${unread} 件 · 要確認 ${needsReview} 件 · 保存 ${kept} 件`,
+  alertNotOpenedTitle: 'その結果を開けませんでした',
+  alertResultRemoved: 'この結果は削除されました。代わりにエージェントの受信トレイを開きました。',
+  alertOtherOwner: (profile: string) => `この結果はエージェント ${profile} のものです。切り替えてから結果を開いてください。`,
+  alertUnavailable: '今は結果を確認できませんでした。代わりに受信トレイを開きました。'
 }

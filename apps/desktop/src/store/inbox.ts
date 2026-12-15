@@ -228,6 +228,11 @@ const MAX_ALERT_TARGETS = 50
 const alertTargets = new Map<string, InboxAlertTarget>()
 let alertSerial = 0
 
+/** Whether this window raised the single-result alert `notifyId` names. */
+export function hasInboxAlert(notifyId: null | string | undefined): boolean {
+  return Boolean(notifyId && alertTargets.has(notifyId))
+}
+
 export type InboxAlertResolution =
   /** Open this result (its continuation when compression moved it). */
   | { kind: 'open'; item: InboxItem; profile: string }

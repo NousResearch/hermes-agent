@@ -26,41 +26,23 @@ import {
   $inboxUnreadCount,
   type InboxItem,
   loadOlderInbox,
-  markInboxItemReadOnceDisplayed,
   refreshInbox,
   reviewInboxItem
 } from '@/store/inbox'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
-import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
-import type { SessionInfo } from '@/types/hermes'
 
-import { openCronRun } from '../cron/open-cron-run'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
-import { openSession } from '../open-session'
 import { PageSearchShell } from '../page-search-shell'
 import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
 
-type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
+import { openInboxItem } from './open-inbox-alert'
+
+export { inboxRun } from './open-inbox-alert'
 
 type InboxViewProps = React.ComponentProps<'section'>
-
-/** The SessionInfo-shaped row `openCronRun` judges. A finished item is closed
- *  (writable: the first reply continues it). A running item is open and NOT
- *  scheduler-owned, which `isResumableCronRun` reads as view-only: the server
- *  converts only a finished item, so a live composer would just fail on send. */
-export function inboxRun(item: InboxItem, profile: string): InboxRun {
-  return {
-    ended_at: item.running ? null : item.delivered_at,
-    id: item.session_id,
-    last_active: item.delivered_at,
-    profile,
-    scheduler_owned: false,
-    source: 'cron'
-  }
-}
 
 function useMinuteClock(): number {
   const [now, setNow] = useState(() => Date.now())
@@ -119,20 +101,8 @@ export function InboxView(props: InboxViewProps) {
   }, [])
 
   // The sidebar's door for an untagged (active-profile) row: an explicit
-  // resume, then focus it wherever it already is or load it into main. The
-  // read receipt waits for the transcript: an open that never shows it (a
-  // dropped connection, a profile switch) leaves the result unread.
-  const open = (item: InboxItem) => {
-    if (item.unread) {
-      markInboxItemReadOnceDisplayed(item.session_id, error => notifyError(error, copy.markReadFailed))
-    }
-
-    openCronRun(inboxRun(item, profile), id => {
-      forgetSessionOwnerHintsForSession(id)
-      requestSessionResume(id)
-      openSession(id, navigate)
-    })
-  }
+  // resume, then focus it wherever it already is or load it into main.
+  const open = (item: InboxItem) => openInboxItem(item, profile, navigate)
 
   const review = (item: InboxItem, reviewed: boolean) =>
     reviewInboxItem(item.session_id, reviewed).catch(error => notifyError(error, copy.reviewFailed))

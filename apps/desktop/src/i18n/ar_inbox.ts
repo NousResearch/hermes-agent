@@ -24,5 +24,9 @@ export const arInbox: InboxCopy = {
   older: 'عرض النتائج الأقدم',
   olderFailed: 'تعذّر تحميل النتائج الأقدم',
   summary: (unread: number, needsReview: number, kept: number) =>
-    `${unread} غير مقروءة · ${needsReview} بحاجة إلى مراجعة · ${kept} محفوظة`
+    `${unread} غير مقروءة · ${needsReview} بحاجة إلى مراجعة · ${kept} محفوظة`,
+  alertNotOpenedTitle: 'تعذّر فتح هذه النتيجة',
+  alertResultRemoved: 'تمت إزالة هذه النتيجة. فُتح صندوق وارد وكيلها بدلًا منها.',
+  alertOtherOwner: (profile: string) => `تعود هذه النتيجة إلى الوكيل ${profile}. بدّل إليه لفتح النتيجة.`,
+  alertUnavailable: 'تعذّر التحقق من النتيجة الآن. فُتح صندوق الوارد بدلًا منها.'
 }

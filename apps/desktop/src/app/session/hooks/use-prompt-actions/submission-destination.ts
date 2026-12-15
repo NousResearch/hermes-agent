@@ -100,6 +100,45 @@ export function captureSubmissionDestination(
   return destination
 }
 
+/** Who a send belongs to, taken where the user acted (the composer), before
+ *  anything asynchronous (composer middleware) runs. The dispatcher compares it
+ *  to the owner it sees on arrival and refuses the send when they differ. */
+export interface SubmissionOwnerBinding {
+  readonly connectionAuthority: string | null
+  readonly owner: SessionOwnerScope
+  readonly profile: string
+  readonly sessionId: string | null
+  readonly storedSessionId: string | null
+}
+
+export function bindSubmissionOwner(
+  sessionId: null | string | undefined,
+  storedSessionId: null | string | undefined
+): SubmissionOwnerBinding {
+  return Object.freeze({
+    connectionAuthority: connectionAuthorityKey(),
+    owner: knownOwnerForSession(storedSessionId ?? sessionId),
+    profile: $activeGatewayProfile.get(),
+    sessionId: sessionId ?? null,
+    storedSessionId: storedSessionId ?? null
+  })
+}
+
+/** The bound chat now resolves to another owner. A routed owner is pinned by its
+ *  route; an unrouted one rides the ambient socket, so that must not have moved. */
+export function submissionOwnerMoved(binding: SubmissionOwnerBinding): boolean {
+  const now = bindSubmissionOwner(binding.sessionId, binding.storedSessionId)
+
+  if (JSON.stringify(now.owner ?? null) !== JSON.stringify(binding.owner ?? null)) {
+    return true
+  }
+
+  return (
+    !(typeof binding.owner === 'object' && binding.owner !== null) &&
+    (now.connectionAuthority !== binding.connectionAuthority || now.profile !== binding.profile)
+  )
+}
+
 /** A fresh draft had no owner at entry, so it held the ambient socket. The
  * create it performed published the chat's exact owner; a profile activation
  * settling during that create moves the ambient authority, not this session.

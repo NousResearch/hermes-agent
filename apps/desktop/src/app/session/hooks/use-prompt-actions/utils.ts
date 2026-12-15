@@ -13,7 +13,7 @@ import type { ComposerAttachment } from '@/store/composer'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
-import type { SubmissionDestination } from './submission-destination'
+import type { SubmissionDestination, SubmissionOwnerBinding } from './submission-destination'
 
 export type GatewayRequest = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
 
@@ -859,6 +859,9 @@ export interface SubmitTextOptions {
   retryText?: string
   /** Captured by slash dispatch before asynchronous expansion. */
   destination?: SubmissionDestination
+  /** The chat and owner the composer bound before its middleware ran: a side question (`/btw`)
+   *  runs on that chat, and is refused (the words kept) when its owner moved meanwhile. */
+  ownerBinding?: SubmissionOwnerBinding
   /** Stable caller-owned identity; retain across uncertain admission retries. */
   submission_id?: string
   attachments?: ComposerAttachment[]

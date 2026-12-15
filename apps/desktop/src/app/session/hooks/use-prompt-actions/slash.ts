@@ -86,7 +86,7 @@ import { queueKickoffIfSessionBusy } from './queue-if-busy'
 import { resolveTargetSessionId } from './resolve-target-session'
 import { desktopReadCommandHandlers } from './slash-desktop-commands'
 import { sessionCommandHandlers } from './slash-session-commands'
-import { captureSubmissionDestination } from './submission-destination'
+import { captureSubmissionDestination, submissionOwnerMoved } from './submission-destination'
 import {
   type GatewayRequest,
   isSessionIdCandidate,
@@ -244,6 +244,13 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
   return useCallback(
     async (rawCommand: string, options?: SubmitTextOptions & { recordInput?: boolean; typed?: boolean }) => {
+      // Bound by the composer before its middleware awaited: the command runs on that chat or not at
+      // all. Its owner moving meanwhile refuses it (the caller keeps the words) instead of carrying
+      // the chat's text to whichever owner is now ambient.
+      if (options?.ownerBinding && submissionOwnerMoved(options.ownerBinding)) {
+        return false
+      }
+
       const initialRuntimeId = options?.sessionId ?? activeSessionIdRef.current
       const initialSelectedId = selectedStoredSessionIdRef.current
       const initialRoutedId = getRoutedStoredSessionId()

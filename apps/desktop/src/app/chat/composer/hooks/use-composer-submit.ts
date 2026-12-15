@@ -1,6 +1,7 @@
 import { SLASH_COMMAND_RE } from '@hermes/shared'
 import { type RefObject, useLayoutEffect, useRef } from 'react'
 
+import { bindSubmissionOwner } from '@/app/session/hooks/use-prompt-actions/submission-destination'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { translateNow, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
@@ -201,6 +202,18 @@ export function useComposerSubmit({
     // message that repeats an uncertain send, in this pane or another, is its own turn.
     const submissionId = target?.submission_id ?? mintSubmissionId()
 
+    // A side question (`/btw`, `/bg`) names this composer's chat now, before the middleware chain
+    // awaits: resolved after it, a chat switched to meanwhile would receive this one's question
+    // and quoted excerpt. Bound with its owner, so a send whose owner moved is refused, not rerouted.
+    const sideTaskTarget =
+      !target?.sessionId && !submittedAttachments.length && isSideTaskSlashCommand(text)
+        ? {
+            sessionId: sessionId ?? null,
+            storedSessionId: submittedScope,
+            ownerBinding: bindSubmissionOwner(sessionId, submittedScope)
+          }
+        : {}
+
     // Journaled before the send chain's first await: closing or reloading the window inside that
     // chain must not take the words with it (see composer-outbox).
     outgoing = displayKind
@@ -231,6 +244,7 @@ export function useComposerSubmit({
       resolve(
         onSubmit(text, {
           ...target,
+          ...sideTaskTarget,
           submission_id: submissionId,
           ...(attachments ? { attachments } : {}),
           composerScope: submittedScope,

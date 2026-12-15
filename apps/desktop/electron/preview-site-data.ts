@@ -188,8 +188,10 @@ export async function clearSiteData(
     cleared += 1
   }
 
-  for (const scheme of ['http', 'https']) {
-    await jar.clearStorageData({ origin: `${scheme}://${host}`, storages: [...ORIGIN_STORAGES] })
+  // Storage is keyed by full origin (port included): the page's own origin, plus the host on the default
+  // ports, which is where a site's other pages usually keep theirs.
+  for (const origin of new Set([new URL(url).origin, `http://${host}`, `https://${host}`])) {
+    await jar.clearStorageData({ origin, storages: [...ORIGIN_STORAGES] })
   }
 
   const current = record.read()

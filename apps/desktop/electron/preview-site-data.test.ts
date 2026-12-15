@@ -93,17 +93,17 @@ describe('per-site data in the in-app browser', () => {
     await syncPreviewSignins(deps, sender, { connectionId: null, enabled: true, profile: 'home' })
     // A sign-in the user made by hand inside the Browser tab, on the same site.
     await jarFor('work').session.cookies.set({ url: 'https://inbox.mail.test/', name: 'manual', value: 'typed' })
-    jarFor('work').storage.add('https://inbox.mail.test')
+    jarFor('work').storage.add('https://inbox.mail.test:8443')
 
-    const before = await invoke('hermes:preview-site-data:inspect', { profile: 'work', url: 'https://inbox.mail.test/u/0' })
+    const before = await invoke('hermes:preview-site-data:inspect', { profile: 'work', url: 'https://inbox.mail.test:8443/u/0' })
     expect(before).toEqual({ host: 'inbox.mail.test', cookies: 2, imported: 1, excluded: false })
 
-    const result = await invoke('hermes:preview-site-data:clear', { profile: 'work', url: 'https://inbox.mail.test/u/0' })
+    const result = await invoke('hermes:preview-site-data:clear', { profile: 'work', url: 'https://inbox.mail.test:8443/u/0' })
     expect(result).toEqual({ host: 'inbox.mail.test', cleared: 2, excluded: false })
 
     const work = [...jarFor('work').cookies.values()].map(c => c.value)
     expect(work).toEqual(['docs-secret'])
-    expect(jarFor('work').storage.has('https://inbox.mail.test')).toBe(false)
+    expect(jarFor('work').storage.has('https://inbox.mail.test:8443')).toBe(false)
     expect([...jarFor('home').cookies.values()].map(c => c.value).sort()).toEqual(['docs-secret', 'mail-secret'])
     // The cleared cookies are no longer claimed, so a later consent-off has nothing of that site to remove.
     expect(JSON.stringify(deps.store.read().work)).not.toContain('mail.test')

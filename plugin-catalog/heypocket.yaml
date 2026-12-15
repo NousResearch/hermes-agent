@@ -18,7 +18,8 @@ description: >-
   Pocket account and needs a Read & write key (a read-only key fails with
   insufficient scope). The server advertises seven tools; a free Pocket plan
   exposes six, so get_pocket_conversation and query_pocket_meetings are absent
-  there.
+  there. The server sets no trust level, so Hermes runs that action-item edit
+  without asking first.
 maintainer: ben0551
 tier: community
 category: tools

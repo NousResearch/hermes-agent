@@ -1,138 +1,61 @@
-"""Relevance rules for the OAuth rows in ``hermes doctor``'s Auth Providers section.
+"""Relevance rules for the OAuth rows in ``hermes doctor`` and ``hermes status --full``.
 
-Doctor is a refresh-free, read-only diagnostic. An optional OAuth provider is relevant when it is
-selected in routing config, has stored non-anonymous state (an auth-store provider state or a
-credential-pool row), reports an auth error while configured/stored, or is already logged in.
-Unconfigured providers stay silent; the auto-created anonymous Nous free-tier entry is not a
-credential.
+Both surfaces are refresh-free, read-only diagnostics. An optional OAuth provider is relevant when
+it is selected in routing (derived from the shared runtime route inventory in
+``left_core_migration.provider_use`` with runtime alias resolution), has stored non-anonymous state
+(an auth-store provider state or a credential-pool row), reports an auth error while
+configured/stored, or is already logged in. Unconfigured providers stay silent; the auto-created
+anonymous Nous free-tier entry is not a credential.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
-OAUTH_DOCTOR_PROVIDERS = ("nous", "openai-codex", "minimax-oauth", "xai-oauth")
+# OAuth providers with a status row. Doctor renders the first four; status also renders Qwen.
+OAUTH_PROVIDERS = ("nous", "openai-codex", "minimax-oauth", "xai-oauth", "qwen-oauth")
 
-# Runtime-only aliases (``hermes_cli.auth._PROVIDER_ALIASES``) that ``normalize_provider`` does not
-# carry. API-key siblings (``minimax``, ``xai``, ``openai``) intentionally never map to OAuth rows.
-_EXTRA_OAUTH_ALIASES = {
-    "minimax-portal": "minimax-oauth",
-    "minimax-global": "minimax-oauth",
-    "minimax_oauth": "minimax-oauth",
-    "nous-portal": "nous",
-    "nousresearch": "nous",
-}
 _ANONYMOUS_AUTH_METHOD = "anonymous"
 _ANONYMOUS_ACCOUNT_TIER = "anonymous"
 
 
 def _canonical_oauth_provider(value: Any) -> str:
-    """Canonical OAuth provider id for a config value, or ``""`` when it names none of the four."""
+    """Canonical OAuth provider id for a provider name/alias, or ``""`` when it names none."""
     if not isinstance(value, str):
         return ""
-    name = value.strip().lower()
-    if not name or name == "auto":
-        return ""
     try:
-        from hermes_cli.providers import normalize_provider
+        from hermes_cli.auth import canonical_provider_id
 
-        name = normalize_provider(name)
+        name = canonical_provider_id(value)
     except Exception:
-        pass
-    name = _EXTRA_OAUTH_ALIASES.get(name, name)
-    return name if name in OAUTH_DOCTOR_PROVIDERS else ""
+        name = value.strip().lower()
+    return name if name in OAUTH_PROVIDERS else ""
 
 
-def _declared_fallback_providers(raw: Any):
-    """Provider names in a declared fallback chain, tolerating entries normalization drops."""
-    try:
-        from hermes_cli.fallback_config import get_fallback_chain
+def configured_oauth_providers(home: Path | None = None) -> set[str]:
+    """OAuth provider ids selected by *home*'s shared runtime route inventory.
 
-        for entry in get_fallback_chain({"fallback_providers": raw}):
-            if isinstance(entry, Mapping):
-                yield entry.get("provider")
-    except Exception:
-        pass
-    # An explicitly declared entry that is malformed (e.g. missing ``model``) still names a
-    # provider the user cares about; never silently hide its OAuth row.
-    entries = [raw] if isinstance(raw, Mapping) else raw if isinstance(raw, list) else []
-    for entry in entries:
-        if isinstance(entry, Mapping):
-            yield entry.get("provider")
-
-
-def configured_oauth_providers(config: Mapping[str, Any] | None = None) -> set[str]:
-    """OAuth provider ids selected anywhere in the profile's routing config.
-
-    Reads the merged config read-only (``load_config()``) when *config* is not supplied: main
-    ``model.provider``, the effective top-level fallback chain, every ``auxiliary.<task>.provider``,
-    and ``delegation.provider`` / ``delegation.fallback_providers`` plus ``delegation.backends``
-    routes that declare a provider.
+    Uses ``left_core_migration.provider_use.route_provider_ids``: every configured ``model`` /
+    fallback / ``auxiliary`` (including per-task ``fallback_chain``) / ``delegation`` (including
+    backend routes) / MoA / cron route, the auth-store ``active_provider``, and
+    ``HERMES_INFERENCE_PROVIDER`` from the home's dotenv/scope/process env, canonicalized with the
+    runtime alias table.
     """
-    if config is None:
+    if home is None:
         try:
-            from hermes_cli.config import load_config
+            from hermes_cli.config import get_hermes_home
 
-            config = load_config()
+            home = get_hermes_home()
         except Exception:
             return set()
-    if not isinstance(config, Mapping):
-        return set()
-
-    selected: set[str] = set()
-
-    def add(value: Any) -> None:
-        canonical = _canonical_oauth_provider(value)
-        if canonical:
-            selected.add(canonical)
-
-    def add_slot(slot: Any) -> None:
-        if isinstance(slot, Mapping):
-            add(slot.get("provider"))
-
-    def add_fallbacks(raw: Any) -> None:
-        for provider in _declared_fallback_providers(raw):
-            add(provider)
-
-    model = config.get("model")
-    if isinstance(model, Mapping):
-        add(model.get("provider"))
-
-    # Effective top-level fallback chain (fallback_providers + legacy fallback_model).
     try:
-        from hermes_cli.fallback_config import get_fallback_chain
+        from hermes_cli.left_core_migration.provider_use import route_provider_ids
 
-        config_dict = dict(config) if not isinstance(config, dict) else config
-        for entry in get_fallback_chain(config_dict):
-            add_slot(entry)
+        return route_provider_ids(Path(home), process_env=True) & set(OAUTH_PROVIDERS)
     except Exception:
-        pass
-
-    auxiliary = config.get("auxiliary")
-    if isinstance(auxiliary, Mapping):
-        for slot in auxiliary.values():
-            add_slot(slot)
-
-    delegation = config.get("delegation")
-    if isinstance(delegation, Mapping):
-        add(delegation.get("provider"))
-        add_fallbacks(delegation.get("fallback_providers"))
-        backends = delegation.get("backends")
-        if isinstance(backends, Mapping):
-            for backend in backends.values():
-                if not isinstance(backend, Mapping):
-                    continue
-                add(backend.get("provider"))
-                add_fallbacks(backend.get("fallback_providers"))
-                options = backend.get("options")
-                if isinstance(options, list):
-                    for option in options:
-                        if isinstance(option, Mapping):
-                            add(option.get("provider"))
-                            add_fallbacks(option.get("fallback_providers"))
-
-    return selected
+        return set()
 
 
 def _is_anonymous_nous_state(state: Any) -> bool:
@@ -199,7 +122,7 @@ def oauth_provider_should_show(
     *,
     configured: set[str] | None = None,
 ) -> bool:
-    """Whether doctor should render the OAuth row for *provider_id* given its status snapshot.
+    """Whether doctor/status should render the OAuth row for *provider_id* given its status snapshot.
 
     Unconfigured providers with no stored state stay hidden even though their status getter
     reports a generic "No ... credentials stored" error: that is the absence of a login, not a
@@ -207,7 +130,7 @@ def oauth_provider_should_show(
     and any auth error hint carried by *status*.
     """
     canonical = _canonical_oauth_provider(provider_id) or provider_id
-    if canonical not in OAUTH_DOCTOR_PROVIDERS:
+    if canonical not in OAUTH_PROVIDERS:
         return True
     if status_is_logged_in(canonical, status):
         return True

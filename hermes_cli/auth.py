@@ -1453,6 +1453,19 @@ def _plugin_aliases() -> dict[str, str]:
     return aliases
 
 
+def canonical_provider_id(provider: Optional[str]) -> str:
+    """Canonical runtime provider id for a provider name/alias (no detection or validation side effects).
+
+    Uses the same alias table as ``resolve_provider()``, including plugin-declared aliases
+    (e.g. ``codex``/``openai_codex`` -> ``openai-codex``), so read-only route scans resolve names
+    exactly as runtime routing does.
+    """
+    key = str(provider or "").strip().lower()
+    if not key or key == "auto":
+        return ""
+    return _plugin_aliases().get(key, key)
+
+
 def _scoped_key_env_reader() -> Callable[[str], str]:
     """Scope-aware key reader for provider auto-detection.
 

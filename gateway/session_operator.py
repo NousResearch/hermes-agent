@@ -9,8 +9,9 @@ from gateway.owner_identity import same_owner
 from persistence.core.errors import AuthorityRefusal
 
 # Fields ``SessionAuthority.submit`` commits for a local session's input; producers commit their own envelope.
+# ``crash_resume_v1`` is stamped only by boot recovery (``admissions.resume_lost``), never by a client.
 LOCAL_INPUT_FIELDS = frozenset({'text', 'attachments_v1', 'finite', 'unattended', 'hermes_launched', 'surface_v1', 'display_v1',
-                                'cli_turn_v1', 'kanban_card_v1'})
+                                'cli_turn_v1', 'kanban_card_v1', 'crash_resume_v1'})
 
 
 def is_viewer_input(row):

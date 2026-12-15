@@ -175,6 +175,9 @@ class SubdirectoryHintTracker:
         # runs only inside a real project workspace; a home cwd only resumes when the
         # session adopts a real project (see ``rebind_working_dir``).
         self._home_is_working_dir = _is_home_like_working_dir(self.working_dir)
+        self._seed()
+
+    def _seed(self) -> None:
         # The working dir is pre-marked loaded (startup context handles it).
         self._loaded_dirs: set[Path] = {self.working_dir}
         # Content digests already injected: the same file reached through
@@ -184,6 +187,14 @@ class SubdirectoryHintTracker:
         found = _first_hint_file(self.working_dir)
         if found and found[1]:
             self._loaded_digests.add(_digest(found[1]))
+
+    def reset_session(self) -> None:
+        """A new chat on the same agent (``/new``, ``/resume``, ``/branch``): its transcript holds none of the
+        hints the old one was given, so they re-arm and /context stops listing them."""
+        from tools.context import host_feature_enabled
+        self.loaded_sources = []
+        if host_feature_enabled("subdirectory_hints"):
+            self._seed()
 
     def rebind_working_dir(self, working_dir: str) -> None:
         """Re-anchor hint discovery to *working_dir* (a session workspace adoption)."""
@@ -203,11 +214,7 @@ class SubdirectoryHintTracker:
         self._home_is_working_dir = False
         # Fresh anchor, fresh bookkeeping: the new project's directories get their
         # own first-visit hints (startup never loaded context files for it).
-        self._loaded_dirs = {self.working_dir}
-        self._loaded_digests = set()
-        found = _first_hint_file(self.working_dir)
-        if found and found[1]:
-            self._loaded_digests.add(_digest(found[1]))
+        self._seed()
 
     def check_tool_call(self, tool_name: str, tool_args: dict[str, Any]) -> Optional[str]:
         """Return formatted hint text for newly visited directories, or None."""
@@ -340,9 +347,12 @@ class SubdirectoryHintTracker:
                     self._record(hint_path, content, "duplicate", trigger)
                     return None
                 self._loaded_digests.add(digest)
-                self._record(hint_path, content, "truncated" if len(content) > _MAX_HINT_CHARS else "loaded", trigger)
-                # Same security scan as startup context loading.
-                content = _scan_context_content(content, filename)
+                # Same security scan as startup context loading; a rejected file is recorded as not loaded.
+                scanned = _scan_context_content(content, filename)
+                status = ("blocked" if scanned != content.removeprefix("\ufeff")
+                          else "truncated" if len(content) > _MAX_HINT_CHARS else "loaded")
+                self._record(hint_path, content, status, trigger)
+                content = scanned
                 rel_path = self._display_path(hint_path)
                 content = _truncate_content(
                     content, filename, max_chars=_MAX_HINT_CHARS, read_path=rel_path, queue_warning=False,

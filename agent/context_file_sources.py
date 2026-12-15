@@ -137,15 +137,43 @@ def _disk_sources_for_agent(agent: Any) -> list[dict[str, Any]]:
     )
 
 
-def record_loaded_context_sources(agent: Any) -> None:
-    """Remember which context files this agent's prompt was just built from (called by the prompt build).
-    In-memory only: nothing reaches the prompt; a failure leaves ``/context`` on its disk-read fallback."""
+def _pinned(sources: list[dict[str, Any]], built: dict[str, str]) -> list[dict[str, Any]]:
+    """Pin the listing to the text the build put in the prompt (``prompt_builder.capture_loaded_context``):
+    a save between the build and this listing must not swap in the new revision's digest, size or status."""
+    out = []
+    for src in sources:
+        text = built.get(src["path"])
+        if text is None:
+            out.append({**src, "status": "added", "loaded": False} if src.get("loaded") else src)
+            continue
+        status = src["status"] if src.get("loaded") or src["status"] == "blocked" else "loaded"
+        out.append({**src, "chars": len(text), "est_tokens": estimate_tokens_rough(text),
+                    "digest": content_digest(text), "status": status, "loaded": status != "blocked"})
+    listed = {src["path"] for src in sources}
+    out += [_entry(Path(path).name, Path(path), text, "loaded") for path, text in built.items() if path not in listed]
+    return out
+
+
+def record_loaded_context_sources(agent: Any, built: Optional[dict[str, str]] = None) -> None:
+    """Remember which context files this agent's prompt was just built from (called by the prompt build with
+    the ``{path: text}`` it captured). In-memory only: nothing reaches the prompt; a failure leaves
+    ``/context`` on its disk-read fallback."""
     if getattr(agent, "skip_context_files", False):
         return
     try:
-        agent._context_sources_at_load = _disk_sources_for_agent(agent)
+        sources = _disk_sources_for_agent(agent)
+        agent._context_sources_at_load = _pinned(sources, built) if built is not None else sources
     except Exception:  # health: allow BLE001 -- observability must never break a prompt build
         logger.debug("could not record loaded context sources", exc_info=True)
+
+
+def forget_loaded_context_sources(agent: Any) -> None:
+    """Session boundary (``/new``, ``/resume``, ``/branch`` on the same agent): the next chat reports only what
+    it loads itself. Its prompt is rebuilt (and re-recorded) at its first turn; nested hints re-arm."""
+    agent._context_sources_at_load = None
+    tracker = getattr(agent, "_subdirectory_hints", None)
+    if hasattr(tracker, "reset_session"):
+        tracker.reset_session()
 
 
 def _reconciled(recorded: list[dict[str, Any]], now: list[dict[str, Any]]) -> list[dict[str, Any]]:

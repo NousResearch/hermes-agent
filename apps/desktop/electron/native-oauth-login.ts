@@ -53,10 +53,17 @@ const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60 * 1000
 const CALLBACK_PATH = '/callback'
 
 // The minimal page the browser lands on after the redirect. No tokens, no
-// secrets — just a close affordance.
+// secrets — just a close affordance. Follows the OS color scheme (same
+// tokens as the desktop boot screen in index.html) so dark-mode users
+// don't get a white flash.
 const closePage = (heading: string) =>
-  '<!doctype html><meta charset="utf-8"><title>Hermes</title>' +
-  '<body style="font:15px system-ui;margin:3rem;text-align:center">' +
+  '<!doctype html><meta charset="utf-8">' +
+  '<meta name="color-scheme" content="light dark">' +
+  '<title>Hermes</title>' +
+  '<style>body{font:15px system-ui;margin:3rem;text-align:center;' +
+  'background:#f7f7f7;color:#111111}' +
+  '@media(prefers-color-scheme:dark){body{background:#111111;color:#f7f7f7}}</style>' +
+  '<body>' +
   `<h2>${heading}</h2>` +
   '<p>You can close this window and return to the app.</p>' +
   '<script>setTimeout(()=>window.close(),800)</script>'

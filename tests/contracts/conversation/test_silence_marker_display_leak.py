@@ -53,3 +53,19 @@ def test_machinery_silence_verdict_row_preserved_in_all_view(backend, scope_a):
         sid, TranscriptRead(view=TranscriptView.ALL, limit=50, latest=True, include_lineage=True)
     )
     assert any(r.role == "assistant" and r.content == "[SILENT]" for r in page.rows)
+
+
+@pytest.mark.parametrize("view", [TranscriptView.ACTIVE, TranscriptView.DISPLAY])
+def test_human_turn_one_word_answer_stays_readable(backend, scope_a, view):
+    sid = SessionId("silence-human")
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=sid, source="local", model="mock"))
+    store.messages.append_batch(
+        sid,
+        [
+            NewMessage(role="user", content="Opposite of loud? One word.", timestamp=100.0),
+            NewMessage(role="assistant", content="Silent.", timestamp=101.0),
+        ],
+    )
+    rows = store.messages.read_transcript(sid, TranscriptRead(view=view, limit=1, latest=True))
+    assert [r.content for r in rows] == ["Silent."]

@@ -1470,3 +1470,15 @@ def is_bare_silence_verdict_row(role: Any, content: Any, tool_calls: Any = None)
     from gateway.response_filters import is_intentional_silence_response
 
     return is_intentional_silence_response(content)
+
+
+def is_silence_allowed_prompt(display_kind: Any, display_metadata: Any = None) -> bool:
+    """Whether the user row that opened a turn lets a bare marker vanish, as live delivery judges it.
+
+    A human turn's marker (or a genuine one-word "Silent." answer) stays readable. ``hidden``
+    prompts (heartbeat wakes) are painted nowhere, so their verdict is not a reply either.
+    """
+    from gateway.response_filters import silence_allowed
+
+    expected = display_metadata.get("reply_expected") if isinstance(display_metadata, dict) else None
+    return display_kind == "hidden" or silence_allowed(display_kind, expected)

@@ -5212,6 +5212,10 @@ export const frOverrides = {
     documentEmbedsBlocked: count =>
       `${count} ${count === 1 ? 'objet incorporé non ouvert' : 'objets incorporés non ouverts'}`,
     documentTruncated: 'Fichier volumineux : seules les premières feuilles, lignes et diapositives sont affichées',
+    documentSelectionAdd: 'Poser une question sur la sélection',
+    documentSelectionFull: limit => `Un message peut pointer vers ${limit} sélections au maximum. Retirez-en une d’abord.`,
+    documentSelectionNarrower: 'Sélectionnez du texte dans un seul paragraphe, une plage de cellules ou une forme de diapositive, ou cliquez sur un graphique.',
+    documentSelectionNoChat: 'Ouvrez ce fichier depuis une discussion pour poser une question sur une sélection.',
     documentEncryptedTitle: 'Document protégé par mot de passe',
     documentEncryptedBody: label =>
       `${label} est chiffré. Hermes ne déchiffre pas les fichiers pour l’aperçu ; ouvrez-le dans son propre éditeur.`,
@@ -5937,6 +5941,13 @@ export const frOverrides = {
     promptFailed: "Échec de l'invite",
     providerCredentialRequired: "Ajoutez un identifiant de fournisseur avant d'envoyer votre premier message.",
     emptySlashCommand: 'commande slash vide',
+    documentSelectionsTitle: 'Message non envoyé',
+    documentSelectionsBusy: 'Un message contenant des sélections de document est envoyé une fois la réponse terminée. Votre brouillon et vos sélections sont conservés.',
+    documentSelectionsStale: files =>
+      `${files || 'Un fichier sélectionné'} a changé ou est illisible depuis votre sélection. Retirez cette sélection et sélectionnez-le à nouveau.`,
+    documentSelectionsMoved: 'Le brouillon a changé pendant la vérification du fichier. Appuyez à nouveau sur Entrée pour envoyer.',
+    documentSelectionsLabel: 'Sélections de document',
+    documentSelectionRemove: 'Retirer la sélection',
     steerAttachmentsIgnoredBody:
       'Le pilotage ne peut pas transporter de pièces jointes ; utilisez /queue ou envoyez-le après le tour.',
     desktopCommands: 'Commandes Desktop',

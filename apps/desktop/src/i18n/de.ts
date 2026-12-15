@@ -5202,6 +5202,10 @@ export const deOverrides = {
     documentEmbedsBlocked: count =>
       `${count} ${count === 1 ? 'eingebettetes Objekt' : 'eingebettete Objekte'} nicht geöffnet`,
     documentTruncated: 'Große Datei: nur die ersten Tabellenblätter, Zeilen und Folien werden angezeigt',
+    documentSelectionAdd: 'Zur Auswahl fragen',
+    documentSelectionFull: limit => `Eine Nachricht kann auf bis zu ${limit} Auswahlen verweisen. Entferne zuerst eine.`,
+    documentSelectionNarrower: 'Markiere Text innerhalb eines Absatzes, Zellbereichs oder einer Folienform, oder klicke auf ein Diagramm.',
+    documentSelectionNoChat: 'Öffne diese Datei aus einem Chat, um zu einer Auswahl zu fragen.',
     documentEncryptedTitle: 'Passwortgeschütztes Dokument',
     documentEncryptedBody: label =>
       `${label} ist verschlüsselt. Hermes entschlüsselt keine Dateien für die Vorschau; öffne sie in ihrem eigenen Editor.`,
@@ -5930,6 +5934,13 @@ export const deOverrides = {
     providerCredentialRequired:
       'Fügen Sie Anmeldedaten für einen Anbieter hinzu, bevor Sie Ihre erste Nachricht senden.',
     emptySlashCommand: 'leerer Slash-Befehl',
+    documentSelectionsTitle: 'Nachricht nicht gesendet',
+    documentSelectionsBusy: 'Eine Nachricht mit Dokumentauswahlen wird gesendet, wenn die Antwort fertig ist. Entwurf und Auswahlen bleiben erhalten.',
+    documentSelectionsStale: files =>
+      `${files || 'Eine ausgewählte Datei'} wurde seit der Auswahl geändert oder kann nicht gelesen werden. Entferne diese Auswahl und wähle erneut aus.`,
+    documentSelectionsMoved: 'Der Entwurf hat sich geändert, während die Datei geprüft wurde. Drücke erneut die Eingabetaste, um zu senden.',
+    documentSelectionsLabel: 'Dokumentauswahlen',
+    documentSelectionRemove: 'Auswahl entfernen',
     steerAttachmentsIgnoredBody:
       'Steuern kann keine Anhänge mitnehmen; verwende /queue oder sende es nach dem Durchlauf.',
     desktopCommands: 'Desktop-Befehle',

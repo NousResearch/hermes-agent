@@ -459,6 +459,13 @@ export const arChat = {
     promptFailed: 'فشل إرسال الرسالة',
     providerCredentialRequired: 'مطلوب اعتماد المزود',
     emptySlashCommand: 'أمر slash فارغ',
+    documentSelectionsTitle: 'لم يتم إرسال الرسالة',
+    documentSelectionsBusy: 'تُرسل الرسالة التي تتضمن تحديدات من مستندات عند انتهاء الرد. تبقى المسودة والتحديدات محفوظة.',
+    documentSelectionsStale: files =>
+      `${files || 'ملف محدد'} تغيّر أو تتعذّر قراءته منذ تحديده. أزل ذلك التحديد وحدّده مرة أخرى.`,
+    documentSelectionsMoved: 'تغيّرت المسودة أثناء فحص الملف. اضغط Enter مرة أخرى للإرسال.',
+    documentSelectionsLabel: 'تحديدات المستندات',
+    documentSelectionRemove: 'إزالة التحديد',
     slashCommandIgnoredTitle: 'لم يتم إرسال الأمر',
     slashCommandIgnoredBody: 'لا يمكن دمج أوامر slash مع المرفقات. أزل المرفق أو أرسل الأمر بشكل منفصل.',
     steerAttachmentsIgnoredBody: 'لا يمكن للتوجيه أن يحمل مرفقات؛ استخدم /queue أو أرسله بعد انتهاء الدور.',

@@ -110,7 +110,7 @@ function Harness({ scope }: { scope: string }) {
 /** Mount a document render the way the preview pane does and return its root. */
 async function mountPreview(name: string, path: string): Promise<HTMLElement> {
   const bytes = fixture(name)
-  const root = document.createElement('div')
+  const root = window.document.createElement('div')
 
   root.className = DOCUMENT_PREVIEW_CLASS
 
@@ -121,7 +121,7 @@ async function mountPreview(name: string, path: string): Promise<HTMLElement> {
   }
 
   root.innerHTML = sanitizeDocumentHtml(renderDocumentPreview(bytes, path).html)
-  document.body.append(root)
+  window.document.body.append(root)
   disk.set(path, bytes)
 
   return root
@@ -130,7 +130,7 @@ async function mountPreview(name: string, path: string): Promise<HTMLElement> {
 function selectWithin(element: Element, text: string): Selection {
   const node = Array.from(element.childNodes).find(child => child.textContent?.includes(text))!
   const start = node.textContent!.indexOf(text)
-  const range = document.createRange()
+  const range = window.document.createRange()
   const selection = window.getSelection()!
 
   range.setStart(node.firstChild ?? node, start)
@@ -173,7 +173,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  document.body.replaceChildren()
+  window.document.body.replaceChildren()
   mainComposerScope.clear()
   clearSessionDraft(SESSION)
   clearSessionDraft(OTHER)
@@ -286,7 +286,7 @@ it('a clicked chart is sent as that chart shape on its slide; another chat sends
 
 it('refuses a cross-paragraph drag and caps the chip list', async () => {
   const root = await mountPreview('report.docx', '/work/report.docx')
-  const range = document.createRange()
+  const range = window.document.createRange()
 
   range.setStart(root.querySelector('[data-anchor="p2"]')!.firstChild!, 0)
   range.setEnd(root.querySelector('[data-anchor="p3"]')!.firstChild!, 3)

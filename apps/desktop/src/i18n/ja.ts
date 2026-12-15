@@ -3665,6 +3665,10 @@ export const jaOverrides = {
     documentExternalBlocked: count => `${count} 件の外部リンクを取得していません`,
     documentEmbedsBlocked: count => `${count} 件の埋め込みオブジェクトを開いていません`,
     documentTruncated: '大きなファイルです：最初のシート、行、スライドのみを表示しています',
+    documentSelectionAdd: '選択範囲について質問',
+    documentSelectionFull: limit => `1 つのメッセージで参照できる選択範囲は最大 ${limit} 件です。先に 1 つ削除してください。`,
+    documentSelectionNarrower: '1 つの段落、セル範囲、スライドの図形内のテキストを選択するか、グラフをクリックしてください。',
+    documentSelectionNoChat: '選択範囲について質問するには、チャットからこのファイルを開いてください。',
     documentEncryptedTitle: 'パスワードで保護されたドキュメント',
     documentEncryptedBody: label =>
       `${label} は暗号化されています。Hermes はプレビューのためにファイルを復号しません。専用のエディターで開いてください。`,
@@ -4196,6 +4200,13 @@ export const jaOverrides = {
     promptFailed: 'プロンプトに失敗しました',
     providerCredentialRequired: '最初のメッセージを送信する前にプロバイダー認証情報を追加してください。',
     emptySlashCommand: '空のスラッシュコマンド',
+    documentSelectionsTitle: 'メッセージは送信されませんでした',
+    documentSelectionsBusy: 'ドキュメントの選択範囲を含むメッセージは、返信の完了後に送信されます。下書きと選択範囲は保持されます。',
+    documentSelectionsStale: files =>
+      `${files || '選択したファイル'} は選択後に変更されたか、読み取れません。その選択範囲を削除して、もう一度選択してください。`,
+    documentSelectionsMoved: 'ファイルの確認中に下書きが変更されました。送信するにはもう一度 Enter を押してください。',
+    documentSelectionsLabel: 'ドキュメントの選択範囲',
+    documentSelectionRemove: '選択範囲を削除',
     slashCommandIgnoredTitle: 'コマンドが送信されませんでした',
     slashCommandIgnoredBody:
       'スラッシュコマンドと添付ファイルを同時に使用することはできません。添付ファイルを削除するか、コマンドを別途送信してください。',

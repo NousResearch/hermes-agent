@@ -760,12 +760,19 @@ export function setComposerDraft(value: string) {
 
 /** Starts a just-opened new chat's composer on a suggested sentence, once the fresh draft has
  *  replaced the previous one, and never over words the user already typed there. The words stay an
- *  editable draft: nothing is sent. */
+ *  editable draft: nothing is sent. The editor owns its text and only reads the per-scope stash, so
+ *  the sentence goes into the fresh chat's stash and the composer repaints from it. */
 export function seedFreshChatDraft(text: string) {
   window.setTimeout(() => {
-    if (!$composerDraft.get().trim()) {
-      setComposerDraft(text)
+    requestComposerDraftSync('flush')
+    const current = takeSessionDraft(null)
+
+    if (current.text.trim()) {
+      return
     }
+
+    stashSessionDraft(null, text, current.attachments)
+    requestComposerDraftSync('reload')
   }, 300)
 }
 

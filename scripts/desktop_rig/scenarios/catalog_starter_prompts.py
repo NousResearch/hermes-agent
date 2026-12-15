@@ -1,8 +1,8 @@
 """Plugin catalog "Try asking" starters (choose one on an uninstalled plugin, keep the draft).
 
-Serves both legs the same plugin feed: the published one, with Meshy's ``starterPrompts`` taken
-from this tree's ``plugin-catalog/meshy.yaml`` the way ``apps/docs/scripts/extract-plugins.py``
-emits them (the published feed only gains the key once the catalog change deploys). Opens Meshy's
+Serves both legs the same plugin feed: the published one, with ElevenLabs Music's ``starterPrompts``
+taken from this tree's ``plugin-catalog/elevenlabs-music.yaml`` the way ``apps/docs/scripts/extract-plugins.py``
+emits them (the published feed only gains the key once the catalog change deploys). Opens its
 catalog detail (not installed on the seeded home), records whether starters show, then chooses the
 first one and records the new chat's composer draft and that nothing was sent:
 
@@ -16,10 +16,13 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+PLUGIN = "elevenlabs-music"
+# The card title the Desktop derives from the feed row.
+CARD = "Elevenlabs Music"
 
 
-def meshy_starters() -> list[str]:
-    lines = (ROOT / "plugin-catalog" / "meshy.yaml").read_text(encoding="utf-8-sig").splitlines()
+def plugin_starters() -> list[str]:
+    lines = (ROOT / "plugin-catalog" / f"{PLUGIN}.yaml").read_text(encoding="utf-8-sig").splitlines()
     start = lines.index("starter_prompts:") + 1
     out = []
     for line in lines[start:]:
@@ -38,7 +41,7 @@ PATCH_FEED = """(async () => {
     const res = await real(input, init);
     if (!String(url).endsWith('/docs/api/plugins.json')) return res;
     const rows = await res.json();
-    for (const row of rows) if (row.name === 'meshy') row.starterPrompts = prompts;
+    for (const row of rows) if (row.name === %s) row.starterPrompts = prompts;
     return new Response(JSON.stringify(rows), { status: 200, headers: { 'content-type': 'application/json' } });
   };
   const { queryClient } = await import('/src/lib/query-client.ts');
@@ -49,31 +52,23 @@ PATCH_FEED = """(async () => {
 SESSIONS = """(async () => { const s = await import('/src/store/session.ts');
   return s.$sessions.get().map(r => [r.id, r.message_count]) })()"""
 
-DRAFT = """(async () => { const c = await import('/src/store/composer.ts'); return c.$composerDraft.get() })()"""
+# What the user sees in the main composer (the editor owns its text; no store mirrors it).
+DRAFT = """(async () => { const e = [...document.querySelectorAll('[data-slot="composer-rich-input"]')]
+  .find(x => x.getBoundingClientRect().width > 0); return e ? e.innerText.trim() : null })()"""
 
 
 def run(leg):
-    prompts = meshy_starters()
+    prompts = plugin_starters()
     leg.goto("/")
     leg.dismiss_first_run()
-    leg.eval(PATCH_FEED % json.dumps(prompts))
+    leg.eval(PATCH_FEED % (json.dumps(prompts), json.dumps(PLUGIN)))
     leg.goto("/capabilities?tab=plugins")
     time.sleep(2)
-    # Browse the catalog and open Meshy's detail through its own card.
-    for label in ("Browse", "Discover", "Catalog"):
-        if leg.eval(f"[...document.querySelectorAll('button,[role=tab]')].some(e => e.innerText.trim() === {json.dumps(label)} && e.getBoundingClientRect().width > 0)"):
-            leg.click(label)
-            break
-    time.sleep(2)
-    leg.eval("""(() => { const i = [...document.querySelectorAll('input')].find(e => e.getBoundingClientRect().width > 0
-        && /search/i.test((e.getAttribute('placeholder') || '') + (e.getAttribute('aria-label') || ''))); if (i) i.focus(); return !!i })()""")
-    leg.cdp("Input.insertText", text="meshy")
-    time.sleep(2)
-    leg.wait_for("""[...document.querySelectorAll('button,[role=button],a')].some(e => e.getBoundingClientRect().width > 0
-        && /^Meshy\\b/.test(e.innerText.trim()))""", 60, "Meshy card")
-    leg.eval("""(() => { const b = [...document.querySelectorAll('button,[role=button],a')].find(e => e.getBoundingClientRect().width > 0
-        && /^Meshy\\b/.test(e.innerText.trim())); b.click(); return true })()""")
-    leg.wait_for("document.body.innerText.includes('Reviewed commit') || document.body.innerText.includes('MESHY_API_KEY')", 30, "Meshy detail")
+    # Open the plugin's detail through its own catalog card.
+    card = f"[...document.querySelectorAll('button')].find(e => e.getBoundingClientRect().width > 0 && e.innerText.trim() === {json.dumps(CARD)})"
+    leg.wait_for(f"!!{card}", 60, f"{CARD} card")
+    leg.eval(f"{card}.click()")
+    leg.wait_for("document.body.innerText.includes('ELEVENLABS_API_KEY') || document.body.innerText.includes('Reviewed commit')", 30, f"{CARD} detail")
     time.sleep(1.5)
     readiness = leg.eval("document.querySelector('[data-catalog-starters]')?.getAttribute('data-catalog-starters') ?? 'none'")
     count = leg.eval("document.querySelectorAll('[data-starter-prompt]').length")
@@ -82,7 +77,7 @@ def run(leg):
     leg.record("starter_note", leg.dom_text("[data-starter-readiness]"))
     leg.eval("document.querySelector('[data-catalog-starters]')?.scrollIntoView({block: 'center'})")
     time.sleep(0.8)
-    leg.shot("meshy-detail")
+    leg.shot("plugin-detail")
     if not count:
         return
     known = {sid for sid, _ in leg.eval(SESSIONS)}

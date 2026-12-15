@@ -332,12 +332,13 @@ def change_policy(
     with kb.write_txn(conn):
         old = current_policy(conn, review_id)
         if old == policy:
-            return PolicyChange(review_id, old and old.revision, policy and policy.revision, changed=False)
+            return PolicyChange(
+                review_id, old.revision if old else None, policy.revision if policy else None, changed=False,
+            )
         task = kb.get_task(conn, review_id)
         workers = kb.parent_ids(conn, review_id)
-        conn.execute(
-            "UPDATE tasks SET body = ? WHERE id = ?", (with_section(task.body if task else "", policy, workers), review_id),
-        )
+        body = with_section((task.body if task else None) or "", policy, workers)
+        conn.execute("UPDATE tasks SET body = ? WHERE id = ?", (body, review_id))
         kb._append_event(conn, review_id, "edited", {"fields": ["body"]})
         record_policy(conn, review_id, policy, approved_by=approved_by, root_id=root_id)
         new_rev = policy.revision if policy else "none"

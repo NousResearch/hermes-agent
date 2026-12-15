@@ -754,7 +754,7 @@ def _handle_list(args: dict, **kw) -> str:
 @_kanban_handler("kanban_complete")
 def _handle_complete(args: dict, **kw) -> str:
     """Mark the current task done with a structured handoff."""
-    from hermes_cli.swarm_board.evidence import EvidencePolicyError  # lazy, like _board's kanban imports
+    from hermes_cli.swarm_board.evidence import EvidencePolicyError  # health: allow PLC0415 -- kanban modules load lazily here, like _board
     tid = _worker_guard("kanban_complete", args)
     summary = _redact_opt(args.get("summary"))
     result = _redact_opt(args.get("result"))

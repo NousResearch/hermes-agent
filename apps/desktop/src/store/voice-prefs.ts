@@ -5,6 +5,14 @@ import { persistBoolean, readKey, storedBoolean } from '@/lib/storage'
 // Desktop read-aloud is local; voice.auto_tts belongs to the messaging gateway.
 const AUTO_SPEAK_KEY = 'hermes.desktop.autoSpeakReplies'
 export const $autoSpeakReplies = atom<boolean>(storedBoolean(AUTO_SPEAK_KEY, false))
+// Session-only. A user Stop holds auto-speak without changing voice.auto_tts.
+export const $autoSpeakPaused = atom(false)
+export function pauseAutoSpeak() {
+  $autoSpeakPaused.set(true)
+}
+export function resumeAutoSpeak() {
+  $autoSpeakPaused.set(false)
+}
 // Best-effort persistence must not give config refresh authority again.
 let autoSpeakChosen = readKey(AUTO_SPEAK_KEY) !== null
 
@@ -179,5 +187,6 @@ export function applyThinkingSoundFromConfig(
 
 /** Persist even an unchanged value, so migrating false is also one-time. */
 export async function setAutoSpeakReplies(enabled: boolean): Promise<void> {
+  if (enabled) resumeAutoSpeak()
   storeAutoSpeak(enabled, false)
 }

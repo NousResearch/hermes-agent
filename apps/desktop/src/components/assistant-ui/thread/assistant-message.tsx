@@ -89,6 +89,7 @@ import { $touchPointer } from '@/lib/touch-interaction'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
+import { pauseAutoSpeak, resumeAutoSpeak } from '@/store/voice-prefs'
 import { $billingBlock, requestBillingSettings, runBillingRecovery } from '@/store/billing-block'
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
@@ -1343,6 +1344,7 @@ function useReadAloudAction({
   // group — the read-aloud mirror of the two copy scopes (#118864).
   const read = useCallback(
     async (full: boolean) => {
+      resumeAutoSpeak()
       const text = full ? getFullText() : getText()
 
       if (!text || $voicePlayback.get().status !== 'idle') {
@@ -1362,7 +1364,12 @@ function useReadAloudAction({
   const onActivate = useCallback(
     (event?: { shiftKey?: boolean }) => {
       triggerHaptic('selection')
-      void (isSpeaking ? stopVoicePlayback() : read(Boolean(event?.shiftKey)))
+      if (isSpeaking) {
+        pauseAutoSpeak()
+        stopVoicePlayback()
+        return
+      }
+      void read(Boolean(event?.shiftKey))
     },
     [isSpeaking, read]
   )

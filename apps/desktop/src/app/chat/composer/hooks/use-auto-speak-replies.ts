@@ -6,7 +6,7 @@ import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
 import { ownsAmbientCue } from '@/store/ambient'
 import { notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $autoSpeakReplies } from '@/store/voice-prefs'
+import { $autoSpeakPaused, $autoSpeakReplies } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
 
@@ -104,13 +104,14 @@ export function useAutoSpeakReplies({
   sessionId
 }: UseAutoSpeakReplies) {
   const enabled = useStore($autoSpeakReplies)
+  const paused = useStore($autoSpeakPaused)
   // Wake on THIS composer's transcript: a tile subscribed to the primary's
   // would never fire on its own replies (and would fire on someone else's).
   const { $messages, connectionId, profile } = useComposerScope()
   const latest = useRef({ connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile })
   latest.current = { connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile }
   useEffect(() => {
-    if (!enabled) {
+    if (!enabled || paused) {
       const playback = $voicePlayback.get()
 
       if (
@@ -136,7 +137,7 @@ export function useAutoSpeakReplies({
     const speakLatest = () => {
       const { connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile } = latest.current
 
-      if (conversationActive || $voicePlayback.get().status !== 'idle') {
+      if ($autoSpeakPaused.get() || conversationActive || $voicePlayback.get().status !== 'idle') {
         return
       }
 
@@ -203,5 +204,5 @@ export function useAutoSpeakReplies({
       attemptSeq += 1
       stops.forEach(f => f())
     }
-  }, [$messages, enabled, sessionId])
+  }, [$messages, enabled, paused, sessionId])
 }

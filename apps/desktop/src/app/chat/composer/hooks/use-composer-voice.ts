@@ -20,7 +20,7 @@ import { recordFeatureUse } from '@/store/desktop-metrics'
 import { $gateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import { $voiceLiveStatus, refreshVoiceLiveStatus, selectedVoiceChatMode } from '@/store/voice-live'
-import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
+import { $autoSpeakReplies, $voiceStopPhrase, resumeAutoSpeak, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { resumeWakeAfterVoice } from '@/store/wake-word'
 
@@ -281,6 +281,7 @@ export function useComposerVoice({
     }
 
     setLiveEngineActive(live)
+    resumeAutoSpeak()
     setVoiceConversationActive(true)
     recordFeatureUse('voice_conversation')
   }, [t])

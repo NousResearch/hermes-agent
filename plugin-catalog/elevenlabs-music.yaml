@@ -38,3 +38,7 @@ capabilities:
   provides_middleware: []
   requires_env:
     - ELEVENLABS_API_KEY
+starter_prompts:
+  - Write and generate a 30-second upbeat instrumental for a product demo
+  - Make a short acoustic song from the lyrics I paste next
+  - Split my last song into vocals and accompaniment

@@ -17,3 +17,7 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env: []
+starter_prompts:
+  - Open Blender and build a simple scene with a table and a lamp
+  - Describe the objects in my open Blender scene
+  - Render a thumbnail of the current Blender scene

@@ -23,3 +23,7 @@ capabilities:
   provides_middleware: []
   requires_env:
     - HASS_TOKEN
+starter_prompts:
+  - List the lights Home Assistant can control
+  - Is the front door locked right now?
+  - Turn off every light in the living room

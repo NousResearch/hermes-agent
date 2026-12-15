@@ -6,11 +6,12 @@ Filesystem-only, so every action works before ``kanban init`` and must ignore th
 from __future__ import annotations
 
 import argparse
+import json
 from typing import Optional
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
-from hermes_cli.kanban_db_boards import create_policy_revision, set_create_policy
+from hermes_cli.kanban_db_boards import create_policy_revision, parse_create_policy, set_create_policy
 from hermes_cli.kanban_output import _err, _fmt_counts, _json_out
 
 
@@ -174,16 +175,23 @@ def _cmd_boards_policy(args: argparse.Namespace) -> int:
             return _err(f"kanban boards policy: {exc}", 2)
     policy = kb.read_board_metadata(normed).get("create_policy")
     revision = create_policy_revision(policy) if policy is not None else None
-    if _json_out(args, {"board": normed, "create_policy": policy, "revision": revision}):
-        return 0
+    parsed, shape_error = parse_create_policy(policy) if policy is not None else ({}, None)
+    if _json_out(args, {"board": normed, "create_policy": policy, "revision": revision}
+                 | ({"error": shape_error} if shape_error else {})):
+        return 1 if shape_error else 0
     if policy is None:
         print(f"Board {normed!r} has no create policy: any card may be created.")
         return 0
+    if shape_error:
+        print(f"Board {normed!r} create policy ({revision}) is malformed, so every new card "
+              f"is refused: {shape_error}\n  Stored value: {json.dumps(policy)}\n"
+              f"  Fix: hermes kanban boards policy {normed} --clear, then set it again.")
+        return 1
     print(f"Board {normed!r} create policy ({revision}):")
-    if policy.get("require"):
-        print("  Every new card needs: " + ", ".join(policy["require"]))
-    if policy.get("assignees") is not None:
-        print("  Allowed assignees:    " + (", ".join(policy["assignees"]) or "(none)"))
+    if parsed.get("require"):
+        print("  Every new card needs: " + ", ".join(parsed["require"]))
+    if "assignees" in parsed:
+        print("  Allowed assignees:    " + (", ".join(parsed["assignees"]) or "(none)"))
     return 0
 
 

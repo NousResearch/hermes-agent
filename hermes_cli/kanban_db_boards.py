@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from typing import Any
 from typing import Optional
@@ -135,35 +136,66 @@ def create_policy_revision(policy: Any) -> str:
     return "rev-" + hashlib.sha256(canon.encode("utf-8")).hexdigest()[:10]
 
 
-def _create_policy_shape_error(policy: Any) -> Optional[str]:
-    """A malformed policy refuses every card (fail closed) instead of silently allowing all."""
+CREATE_POLICY_KEYS = ("require", "assignees")
+
+
+def parse_create_policy(policy: Any) -> tuple[dict, Optional[str]]:
+    """The one reader of a stored policy, shared by checking, editing and showing it:
+    ``(normalized policy, None)`` or ``({}, why it is malformed)``. Checks the raw keys
+    and value types before any default is applied, so a typo never reads as "no rule"."""
     if not isinstance(policy, dict):
-        return "the board's create_policy is not an object (fix board.json)"
-    required, allowed = policy.get("require") or [], policy.get("assignees")
+        return {}, f"create_policy must be an object, not {type(policy).__name__} {policy!r}"
+    unknown = sorted(map(str, set(policy) - set(CREATE_POLICY_KEYS)))
+    if unknown:
+        return {}, f"create_policy has unknown key(s) {', '.join(unknown)} (allowed: require, assignees)"
+    out: dict[str, list[str]] = {}
+    required = policy.get("require", [])
     if not isinstance(required, list) or any(f not in CREATE_POLICY_FIELDS for f in required):
-        return (f"the board's create_policy require={required!r} names a field outside "
-                f"{', '.join(CREATE_POLICY_FIELDS)}")
-    if allowed is not None and not isinstance(allowed, list):
-        return "the board's create_policy assignees must be a list of profile names"
-    return None
+        return {}, (f"create_policy require={required!r} must list fields from "
+                    f"{', '.join(CREATE_POLICY_FIELDS)}")
+    if required:
+        out["require"] = list(required)
+    if "assignees" in policy:
+        allowed = policy["assignees"]
+        if not isinstance(allowed, list) or not all(isinstance(a, str) and a.strip() for a in allowed):
+            return {}, f"create_policy assignees={allowed!r} must be a list of profile names"
+        out["assignees"] = list(allowed)
+    return out, None
 
 
 def _create_policy_violations(policy: Any, card: dict) -> list[str]:
-    shape_error = _create_policy_shape_error(policy)
+    parsed, shape_error = parse_create_policy(policy)
     if shape_error:
-        return [shape_error]
-    reasons = [f"it needs {f}" for f in policy.get("require") or [] if not card.get(f)]
-    allowed, assignee = policy.get("assignees"), card.get("assignee")
+        # Fail closed: a malformed policy refuses every card instead of allowing all.
+        return [f"its {shape_error} (fix it with `hermes kanban boards policy --clear`)"]
+    reasons = [f"it needs {f}" for f in parsed.get("require", []) if not card.get(f)]
+    allowed, assignee = parsed.get("assignees"), card.get("assignee")
     # An allowlist implies an assignee: an unassigned card would later pick up
     # kanban.default_assignee at dispatch, outside the class this board admits.
     if allowed is not None and assignee not in allowed:
         who = f"assignee {assignee!r}" if assignee else "an unassigned card"
-        reasons.append(f"{who} is not one of {', '.join(map(str, allowed)) or '(nobody)'}")
+        reasons.append(f"{who} is not one of {', '.join(allowed) or '(nobody)'}")
     return reasons
 
 
 def _board_meta_for(board: Optional[str]) -> dict:
     return read_board_metadata(board if board else _kb.get_current_board())
+
+
+def board_meta_for_conn(conn: Any, board: Optional[str]) -> dict:
+    """``board.json`` of the board whose file ``conn`` writes. A dispatched worker's
+    ``HERMES_KANBAN_DB`` pin sends every ``board=`` to its own board, so the slug the
+    caller passed is only a fallback for DB files outside the board layout."""
+    file = _kbc._main_db_file(conn)
+    path = Path(file).resolve() if file else None
+    if path is not None and path == (_kb.kanban_home() / "kanban.db").resolve():
+        return read_board_metadata(_kb.DEFAULT_BOARD)
+    if path is not None and path.parent.parent == _kb.boards_root().resolve() and _dir_holds_board(path.parent):
+        return read_board_metadata(path.parent.name)
+    pin = os.environ.get("HERMES_KANBAN_DB", "").strip()
+    if path is not None and pin and Path(pin).expanduser().resolve() == path:
+        return read_board_metadata(os.environ.get("HERMES_KANBAN_BOARD", "").strip() or None)
+    return _board_meta_for(board)
 
 
 def check_create_policy(meta: dict, card: dict) -> Optional[str]:
@@ -188,14 +220,19 @@ def set_create_policy(
     board: Optional[str], *, require: Optional[list[str]] = None,
     assignees: Optional[list[str]] = None, clear: bool = False,
 ) -> Optional[dict]:
-    """Merge ``require``/``assignees`` into the board's policy (or drop it with ``clear``)."""
-    policy = None if clear else dict(read_board_metadata(board).get("create_policy") or {})
-    if policy is not None:
+    """Merge ``require``/``assignees`` into the board's policy (or drop it with ``clear``).
+    A malformed stored policy is never merged into: clear it first."""
+    policy = None
+    if not clear:
+        stored = read_board_metadata(board).get("create_policy")
+        policy, shape_error = parse_create_policy({} if stored is None else stored)
+        if shape_error:
+            raise ValueError(f"the stored {shape_error}; run with --clear first, then set it again")
         if require:
-            policy["require"] = sorted(set(policy.get("require") or []) | set(require))
+            policy["require"] = sorted(set(policy.get("require", [])) | set(require))
         if assignees:
-            policy["assignees"] = sorted(set(policy.get("assignees") or []) | set(assignees))
-        shape_error = _create_policy_shape_error(policy)
+            policy["assignees"] = sorted(set(policy.get("assignees", [])) | set(assignees))
+        _, shape_error = parse_create_policy(policy)
         if shape_error:
             raise ValueError(shape_error)
     write_board_metadata(board, create_policy=policy or {})
@@ -314,3 +351,4 @@ def remove_board(slug: str, *, archive: bool = True) -> dict:
 # Late-bound origin namespace (see module docstring); imported LAST so this
 # module is fully populated before ``kanban_db`` imports from it.
 from hermes_cli import kanban_db as _kb
+from hermes_cli import kanban_db_connect as _kbc

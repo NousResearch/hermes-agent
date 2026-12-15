@@ -1190,7 +1190,7 @@ def create_task(
         ).fetchone()
         if row:
             return row["id"]
-    policy_rev = check_create_policy(_board_meta_for(board), {"title": title, "assignee": assignee, "body": (
+    policy_rev = check_create_policy(board_meta_for_conn(conn, board), {"title": title, "assignee": assignee, "body": (
         body or "").strip(), "skills": skills_list, "tenant": tenant, "max_runtime_seconds": max_runtime_seconds})
     now = int(time.time())
 
@@ -4114,6 +4114,7 @@ def current_run_started_ats(conn: sqlite3.Connection, task_ids: Iterable[str]) -
 # --- Split modules (imported at the tail: they import this module as ``_kb``) ---
 from hermes_cli.kanban_db_boards import (
     _board_meta_for,
+    board_meta_for_conn,
     _default_board_display_name,
     _dir_holds_board,
     board_metadata_path,

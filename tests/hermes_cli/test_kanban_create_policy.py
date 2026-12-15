@@ -83,3 +83,75 @@ def test_tool_and_policy_command_explain_the_veto(board_home, capsys):
     shown = json.loads(capsys.readouterr().out)
     assert shown["create_policy"] == {"assignees": ["analyst", "reviewer"], "require": ["skills"]}
     assert shown["revision"].startswith("rev-")
+
+
+def test_pinned_worker_checks_the_board_it_actually_writes(board_home, monkeypatch):
+    research_db = kb.kanban_db_path("research")
+    with kbc.connect_closing(board="research"):
+        pass
+    # A dispatched worker: every board= resolves to its pinned DB, so the policy
+    # must come from that DB's board, not from the slug the model typed.
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(research_db))
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "research")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_worker")
+    with kbc.connect_closing(board="default") as conn:
+        assert Path(kbc._main_db_file(conn)).resolve() == research_db.resolve()
+        with pytest.raises(CreationRefusedError):
+            kb.create_task(conn, title="Scrape the dataset", assignee="intern", board="default")
+        assert _row_counts(conn) == (0, 0)
+        assert kb.create_task(conn, title="Read papers", assignee="analyst", board="default")
+
+
+def test_refused_decomposition_writes_no_children(board_home):
+    from hermes_cli.kanban_db_graph import decompose_triage_task
+
+    with kb.scoped_current_board("research"), kbc.connect_closing(board="research") as conn:
+        root = kb.create_task(conn, title="Survey", assignee="analyst", triage=True, board="research")
+        before = _row_counts(conn)
+        with pytest.raises(CreationRefusedError):
+            decompose_triage_task(conn, root, root_assignee="analyst", children=[
+                {"title": "Read papers", "assignee": "analyst"},
+                {"title": "Scrape the dataset", "assignee": "intern"}])
+        assert _row_counts(conn) == before
+        assert kb.get_task(conn, root).status == "triage"
+
+        kids = decompose_triage_task(conn, root, root_assignee="analyst", children=[
+            {"title": "Read papers", "assignee": "analyst"},
+            {"title": "Review", "assignee": "reviewer", "parents": [0]}])
+        for kid in kids:
+            created = [e.payload or {} for e in kb.list_events(conn, kid) if e.kind == "created"]
+            assert created[0]["create_policy"].startswith("rev-")
+
+
+@pytest.mark.parametrize("policy", [
+    "bad", {"require": False}, {"require": "body"}, {"requires": ["body"]},
+    {"assignees": [None]}, {"assignees": "analyst"}, {"assignees": ["analyst", 3]},
+    {"require": ["body", None]},
+])
+def test_malformed_policy_refuses_and_stays_inspectable(board_home, policy, capsys):
+    from hermes_cli.kanban import kanban_command
+    import argparse
+
+    meta_path = kb.board_metadata_path("research")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta_path.write_text(json.dumps(meta | {"create_policy": policy}), encoding="utf-8")
+    with kb.scoped_current_board("research"), kbc.connect_closing(board="research") as conn:
+        with pytest.raises(CreationRefusedError) as refused:
+            kb.create_task(conn, title="Read papers", assignee="analyst", body="b", board="research")
+        assert "create_policy" in str(refused.value)
+        assert _row_counts(conn) == (0, 0)
+
+    def policy_cmd(**kw):
+        ns = dict(kanban_action="boards", boards_action="policy", slug="research", require=None,
+                  assignee=None, clear=False, json=False) | kw
+        return kanban_command(argparse.Namespace(**ns))
+
+    assert policy_cmd() == 1
+    shown = capsys.readouterr()
+    assert "malformed" in shown.out + shown.err and "--clear" in shown.out + shown.err
+    assert policy_cmd(require=["body"]) == 2  # editing never merges over a broken value
+    assert json.loads(meta_path.read_text(encoding="utf-8"))["create_policy"] == policy
+    capsys.readouterr()
+    assert policy_cmd(json=True) == 1
+    assert json.loads(capsys.readouterr().out)["error"]
+    assert policy_cmd(clear=True) == 0

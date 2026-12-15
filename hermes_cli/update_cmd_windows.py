@@ -1410,15 +1410,17 @@ def _pending_relaunch_pids(profiles: dict, unmapped: list, pid_exists) -> list[i
 def _relaunch_verify_timeout_s(profiles: dict, unmapped: list, pid_exists) -> float:
     """Liveness budget for the post-relaunch poll.
 
-    The base window assumes the watchers respawn immediately. When an old PID is still alive the
-    watcher is still in its wait loop, so the poll must reach at least the watcher's own deadline —
-    otherwise ``hermes update`` declares "no stable gateway process appeared" for a gateway that was
-    never scheduled to appear inside the window (#107002).
+    The gateway publishes its verified PID/lock identity only after cold imports and bootstrap.
+    Allow the same startup budget as its startup watchdog, not the 30-second confirmation/retry
+    window: otherwise a healthy cold start is declared dead and recovery replaces it again.
+    A watcher's wait for the old process is additional to the new gateway's startup budget.
     """
     from hermes_cli.gateway import GATEWAY_RESTART_WATCHER_TIMEOUT_S
+    from hermes_startup_watchdog import DEFAULT_STARTUP_WATCHDOG_TIMEOUT_S
+    startup_budget = max(_RELAUNCH_VERIFY_TIMEOUT_S, DEFAULT_STARTUP_WATCHDOG_TIMEOUT_S)
     if not _pending_relaunch_pids(profiles, unmapped, pid_exists):
-        return _RELAUNCH_VERIFY_TIMEOUT_S
-    return float(GATEWAY_RESTART_WATCHER_TIMEOUT_S) + _RELAUNCH_VERIFY_TIMEOUT_S
+        return startup_budget
+    return float(GATEWAY_RESTART_WATCHER_TIMEOUT_S) + startup_budget
 
 
 def _paused_entry_host(entry: dict) -> bool | None:

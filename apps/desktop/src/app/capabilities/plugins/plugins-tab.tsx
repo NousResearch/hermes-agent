@@ -70,6 +70,7 @@ import { CatalogSwitch } from '../catalog/catalog-switch'
 
 import { DesktopHalfMismatchNotice, DesktopHalfRefusalNotice } from './desktop-half-mismatch'
 import { useDesktopPluginToggle } from './desktop-toggle'
+import { pluginMayBeUnused, PluginUnusedControl } from './plugin-activity'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
@@ -1121,23 +1122,28 @@ export const PluginsTab = memo(function PluginsTab({
         isAgentPluginRestartRequired(pendingRestart, agent.key, scope, requestGateway.ownerKey)
       )
 
+      const switchDisabled = agent
+        ? !agent.key || busyKey === (agent.key ?? agent.name) || busyKey === agent.name
+        : Boolean(desktop && desktopBusyId === desktop.id)
+
       const control = (
         <CatalogSwitch
           aria-label={pkg.name}
           checked={on}
-          disabled={
-            agent
-              ? !agent.key || busyKey === (agent.key ?? agent.name) || busyKey === agent.name
-              : Boolean(desktop && desktopBusyId === desktop.id)
-          }
+          disabled={switchDisabled}
           onCheckedChange={setEnabled}
           size="xs"
         />
       )
 
-      return needsRestart ? (
+      const unused = agent && pluginMayBeUnused(agent) && (
+        <PluginUnusedControl agent={agent} disabled={switchDisabled} onDisable={() => setEnabled(false)} />
+      )
+
+      return needsRestart || unused ? (
         <span className="inline-flex shrink-0 items-center gap-2">
-          <PluginRestartBadge />
+          {needsRestart && <PluginRestartBadge />}
+          {unused}
           {control}
         </span>
       ) : (

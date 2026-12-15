@@ -1,4 +1,5 @@
 import { arDesktopHalf } from './ar_desktop_half'
+import { arPluginActivity } from './ar_plugin_activity'
 import { arPluginPreviewAccess } from './ar_plugin_preview_access'
 import { arPluginUpdateAll } from './ar_plugin_update_all'
 import type { TranslationOverrides } from './define-locale'
@@ -30,6 +31,7 @@ export const arCapabilities = {
       pinInspectionFailed: (pin, reason) => `تعذر فحص الإيداع ${pin}: ${reason}`,
       pinInspectionMismatch: pin => `لم يتم فحص الإيداع ${pin}. أعد المراجعة قبل التثبيت.`,
       ...arPluginPreviewAccess,
+      ...arPluginActivity,
       ...arPluginUpdateAll,
       ...arDesktopHalf,
       pageBlurb: 'يمكن للإضافة توسيع هذا التطبيق أو الوكيل أو كليهما — ولكل جزء مفتاح تشغيل مستقل.',

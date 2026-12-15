@@ -37,6 +37,7 @@ import type { NoticeTranslations } from './types_notices'
 import type { NotificationSettingsTranslations } from './types_notifications'
 import type { OnboardingTranslations } from './types_onboarding'
 import type { PersonalitiesTranslations } from './types_personalities'
+import type { PluginActivityTranslations } from './types_plugin_activity'
 import type { PluginPreviewAccessTranslations } from './types_plugin_preview_access'
 import type {
   DesktopHalfMismatchTranslations,
@@ -2050,7 +2051,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     plugins: PluginUpdateTranslations &
       PluginUpdateAllTranslations &
       DesktopHalfMismatchTranslations &
-      PluginPreviewAccessTranslations & {
+      PluginPreviewAccessTranslations &
+      PluginActivityTranslations & {
         agentTitle: string
         agentBlurb: string
         pageBlurb: string

@@ -1,0 +1,16 @@
+import type { PluginActivityTranslations } from './types_plugin_activity'
+
+/** Copy for the unused-plugin marker and its pre-disable dependency review (Capabilities ▸ Plugins). */
+export const ruPluginActivity: PluginActivityTranslations = {
+  activityIdle: (days: number) => `Не используется ${days} дн.`,
+  activityIdleHint: (days: number) =>
+    `За последние ${days} дн. ни один хук, инструмент или команда этого плагина не запускались. Проверьте, что он предоставляет, прежде чем отключать.`,
+  activityReviewTitle: (plugin: string) => `Отключить ${plugin}?`,
+  activityReviewBody: (days: number) =>
+    `Плагин не проявлял активности последние ${days} дн. При отключении пропадёт всё, что перечислено ниже. Его можно снова включить в любой момент.`,
+  activityReviewTools: 'Инструменты',
+  activityReviewServers: 'Серверы',
+  activityReviewSettings: 'Настройки',
+  activityReviewNothing: 'От него не зависят инструменты, серверы или настройки.',
+  activityReviewConfirm: 'Отключить'
+}

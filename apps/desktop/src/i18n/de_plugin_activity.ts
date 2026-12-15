@@ -1,0 +1,16 @@
+import type { PluginActivityTranslations } from './types_plugin_activity'
+
+/** Copy for the unused-plugin marker and its pre-disable dependency review (Capabilities ▸ Plugins). */
+export const dePluginActivity: PluginActivityTranslations = {
+  activityIdle: (days: number) => `Seit ${days} Tagen ungenutzt`,
+  activityIdleHint: (days: number) =>
+    `In den letzten ${days} Tagen lief kein Hook, Werkzeug oder Befehl dieses Plugins. Prüfe vor dem Ausschalten, was es bereitstellt.`,
+  activityReviewTitle: (plugin: string) => `${plugin} ausschalten?`,
+  activityReviewBody: (days: number) =>
+    `Dieses Plugin war in den letzten ${days} Tagen nicht aktiv. Beim Ausschalten entfällt alles, was unten aufgeführt ist. Du kannst es jederzeit wieder einschalten.`,
+  activityReviewTools: 'Werkzeuge',
+  activityReviewServers: 'Server',
+  activityReviewSettings: 'Einstellungen',
+  activityReviewNothing: 'Keine Werkzeuge, Server oder Einstellungen hängen davon ab.',
+  activityReviewConfirm: 'Ausschalten'
+}

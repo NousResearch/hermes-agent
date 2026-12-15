@@ -1,0 +1,16 @@
+import type { PluginActivityTranslations } from './types_plugin_activity'
+
+/** Copy for the unused-plugin marker and its pre-disable dependency review (Capabilities ▸ Plugins). */
+export const jaPluginActivity: PluginActivityTranslations = {
+  activityIdle: (days: number) => `${days}日間未使用`,
+  activityIdleHint: (days: number) =>
+    `過去${days}日間、このプラグインのフック・ツール・コマンドは一度も実行されていません。オフにする前に提供内容を確認してください。`,
+  activityReviewTitle: (plugin: string) => `${plugin}をオフにしますか？`,
+  activityReviewBody: (days: number) =>
+    `このプラグインは過去${days}日間動作していません。オフにすると下記が使えなくなります。いつでも再びオンにできます。`,
+  activityReviewTools: 'ツール',
+  activityReviewServers: 'サーバー',
+  activityReviewSettings: '設定',
+  activityReviewNothing: '依存しているツール・サーバー・設定はありません。',
+  activityReviewConfirm: 'オフにする'
+}

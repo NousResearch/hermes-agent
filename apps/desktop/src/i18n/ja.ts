@@ -23,6 +23,7 @@ import { jaNotices } from './ja_notices'
 import { jaNotifications } from './ja_notifications'
 import { jaOnboarding } from './ja_onboarding'
 import { jaPersonalities } from './ja_personalities'
+import { jaPluginActivity } from './ja_plugin_activity'
 import { jaPluginPreviewAccess } from './ja_plugin_preview_access'
 import { jaPluginUpdateAll } from './ja_plugin_update_all'
 import { jaPluginSettings, jaPluginsTab } from './ja_plugins'
@@ -1608,7 +1609,8 @@ export const jaOverrides = {
     remotePluginHint:
       'プラグインを管理するには、このプロファイルをそのゲートウェイで開いてください。プラグインのインストールには接続中のゲートウェイを使用します。',
     showAllToolsets: (count: number) => `全 ${count} 件を表示`,
-    plugins: { ...jaPluginPreviewAccess, ...jaPluginsTab, ...jaPluginUpdateAll, ...jaDesktopHalf },
+    plugins: { ...jaPluginPreviewAccess,
+      ...jaPluginActivity, ...jaPluginsTab, ...jaPluginUpdateAll, ...jaDesktopHalf },
     hub: {
       search: '検索',
       searching: '検索中…',

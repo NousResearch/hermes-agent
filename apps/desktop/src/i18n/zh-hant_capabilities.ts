@@ -1,5 +1,6 @@
 import type { TranslationOverrides } from './define-locale'
 import { zhHantDesktopHalf } from './zh-hant_desktop_half'
+import { zhHantPluginActivity } from './zh-hant_plugin_activity'
 import { zhHantPluginPreviewAccess } from './zh-hant_plugin_preview_access'
 import { zhHantPluginUpdateAll } from './zh-hant_plugin_update_all'
 
@@ -19,6 +20,7 @@ export const zhHantCapabilities = {
       pinInspectionFailed: (pin, reason) => `無法檢查提交 ${pin}：${reason}`,
       pinInspectionMismatch: pin => `尚未檢查提交 ${pin}。請重新檢查後再安裝。`,
       ...zhHantPluginPreviewAccess,
+      ...zhHantPluginActivity,
       ...zhHantPluginUpdateAll,
       ...zhHantDesktopHalf,
       pageBlurb: '外掛可以擴充本應用程式、代理，或兩者 — 每一部分都有自己的開關。',

@@ -73,6 +73,20 @@ export interface AgentPluginRow {
   settings_schema?: PluginSettingField[]
   /** Full snapshot of declared application-backed MCP servers. */
   servers?: AgentPluginServer[]
+  /** Tools this package's own code registered. */
+  tools?: string[]
+  /** Last observed use by component (`hermes_cli/plugin_activity.py`); absent on older backends. */
+  activity?: AgentPluginActivity
+}
+
+/** `required`: Hermes needs it (never offered for disable). `unknown`: no full observation window yet
+ *  (fresh install). `idle`: observed for the whole window with no hook, tool or command activity. */
+export interface AgentPluginActivity {
+  state: 'active' | 'idle' | 'required' | 'unknown'
+  last_used: null | number
+  observed_since: null | number
+  window_days: number
+  components: { component: string; last_used: number }[]
 }
 
 export type PluginSettingFieldType = 'boolean' | 'enum' | 'json' | 'number' | 'secret' | 'string'

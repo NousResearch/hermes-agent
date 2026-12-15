@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 
 from agent.session_worktrees import git_toplevel
 from agent.subagents.progress import _resolve_workspace_hint
+from terminal_backends.terminal_scope import terminal_env
 
 logger = logging.getLogger(__name__)
 
@@ -123,9 +124,10 @@ def resolve_review_policy(workspace: Optional[str]) -> Optional[dict[str, str]]:
     Read from a trusted base commit, never the working tree: the merge-base with the remote's default
     branch when one is known, else ``HEAD``. Work under review that edits REVIEW.md therefore cannot
     rewrite the standard it is judged by. Symlinks, non-files, blank, binary and oversized policies
-    are ignored (the reviewer falls back to its built-in standard).
+    are ignored (the reviewer falls back to its built-in standard), as is any workspace on a
+    non-local terminal backend: its path names a remote or container directory, not this host's.
     """
-    if not workspace:
+    if not workspace or terminal_env("TERMINAL_ENV", "local").strip().lower() != "local":
         return None
     root = git_toplevel(workspace)
     if not root:
@@ -135,7 +137,11 @@ def resolve_review_policy(workspace: Optional[str]) -> Optional[dict[str, str]]:
         return None
     sha = head
     if _git(root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"):
-        sha = _git(root, "merge-base", "HEAD", "refs/remotes/origin/HEAD") or head
+        # A known default branch with no reachable merge-base (unrelated or shallow history) fails
+        # closed: falling back to HEAD would let the reviewed commits supply their own standard.
+        sha = _git(root, "merge-base", "HEAD", "refs/remotes/origin/HEAD")
+        if not sha:
+            return None
     entry = _git(root, "ls-tree", sha, "--", REVIEW_POLICY_FILE)  # "<mode> <type> <oid>\t<path>"
     if not entry or not entry.startswith(("100644 blob ", "100755 blob ")):
         return None

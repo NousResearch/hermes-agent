@@ -534,6 +534,19 @@ def test_no_usable_review_policy_leaves_the_briefing_unchanged(tmp_path, files):
     _git_repo(tmp_path, {"README.md": "hi\n", **files})
     assert re_mod.resolve_review_policy(str(tmp_path)) is None
     assert re_mod.resolve_review_policy(None) is None
-    snap = [{"role": "user", "text": "review it"}]
-    assert build_review_task(snap, review_policy=None) == build_review_task(snap)
-    assert "REVIEW.md" not in build_review_task(snap)[1]
+    assert "REVIEW.md" not in build_review_task([{"role": "user", "text": "review it"}])[1]
+
+
+def test_review_policy_fails_closed_off_host_or_without_a_merge_base(tmp_path, monkeypatch):
+    run = _git_repo(tmp_path, {"REVIEW.md": "Be strict.\n"})
+    assert re_mod.resolve_review_policy(str(tmp_path)) is not None  # control: local, plain HEAD
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    assert re_mod.resolve_review_policy(str(tmp_path)) is None
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    branch = run("rev-parse", "--abbrev-ref", "HEAD").stdout.decode().strip()
+    run("checkout", "-q", "--orphan", "other")
+    run("commit", "-qm", "unrelated")
+    run("update-ref", "refs/remotes/origin/other", "HEAD")
+    run("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/other")
+    run("checkout", "-q", branch)
+    assert re_mod.resolve_review_policy(str(tmp_path)) is None

@@ -354,7 +354,10 @@ describe('isDurablePayloadForPlan and buildBundleMigrationCliArgs', () => {
     const args = buildBundleMigrationCliArgs('migrate', { sourceRoot, forceStop: false })
     const keep = ['migrate', '--yes', '--json', '--source-root', sourceRoot, '--keep-checkout']
     expect(args).toEqual([...keep, '--require-compatible'])
-    expect(buildBundleMigrationCliArgs('migrate', { sourceRoot, allowDowngrade: true })).toEqual(keep)
+    expect(buildBundleMigrationCliArgs('migrate', { sourceRoot, allowDowngrade: true })).toEqual([
+      ...keep,
+      '--confirmed-downgrade'
+    ])
     expect(buildBundleMigrationCliArgs('migrate', { sourceRoot, forceStop: true })).toEqual([...args, '--force-stop'])
   })
 

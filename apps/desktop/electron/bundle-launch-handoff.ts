@@ -539,8 +539,8 @@ export function buildBundleMigrationCliArgs(
   if (mode === 'migrate') {
     args.push('--keep-checkout')
 
-    if (!repair && !opts.allowDowngrade) {
-      args.push('--require-compatible')
+    if (!repair) {
+      args.push(opts.allowDowngrade ? '--confirmed-downgrade' : '--require-compatible')
     }
   }
 
@@ -875,6 +875,6 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     linuxGuardResult,
     sourceMigrationResult,
     shouldStopStartup: false,
-    suppressCliProvision
+    suppressCliProvision: suppressCliProvision || sourceMigrationResult?.reason === 'migration-deferred'
   }
 }

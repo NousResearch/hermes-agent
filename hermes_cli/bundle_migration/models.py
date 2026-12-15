@@ -132,6 +132,7 @@ MigrationStatus = Literal[
     "switched_only",
     "cleaned_dangling_shims",
     "live_work_blocked",
+    "deferred",
     "refused",
     "failed",
     "nothing_to_migrate",

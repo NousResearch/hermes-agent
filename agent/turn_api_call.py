@@ -232,7 +232,9 @@ def local_inference_guard(
     a ``/model`` pick, a resumed session or an edited config whose model is not local. Checked on
     every attempt, so no retry or later turn reaches it either. Not a provider failure, so no
     fallback is tried (a local one would not change where the refused model is)."""
-    from agent.local_inference import LocalInferenceRefused, check_route
+    from agent.local_inference import LocalInferenceRefused, check_route, latch
+    if getattr(agent, "_local_inference_locked", None) is None:
+        latch(agent)  # the lock on at the session's first attempt holds until the session ends
     try:
         check_route(agent.provider, agent.model, agent.base_url, agent=agent)
     except LocalInferenceRefused as refused:

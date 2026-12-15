@@ -35,7 +35,6 @@ from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
 from agent.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
-from agent import local_inference
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
 from agent.agent_init_compression_notice import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
@@ -2108,7 +2107,6 @@ def init_agent(
     _set_defaults(agent, _STREAM_STATE)
     _build_client(agent, api_key, base_url, fallback_model)
     _init_fallback_chain(agent, fallback_model)
-    local_inference.latch(agent)  # privacy.local_inference_only on now holds for this whole session
     _load_tools(agent, enabled_toolsets, disabled_toolsets)
     persistence = persistence if persistence is not None else stand_in_interface(session_db)
     _init_session_state(

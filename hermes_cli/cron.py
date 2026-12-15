@@ -1042,6 +1042,97 @@ def cron_cancel(args) -> int:
     return 0
 
 
+def _share_slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:48] or "routine"
+
+
+def cron_share(args) -> int:
+    from cron.job_share import ShareError, build_share, dump_share
+    from cron.jobs import AmbiguousJobReference, resolve_job_ref
+    try:
+        job = resolve_job_ref(args.job_id)
+        if job is None:
+            raise ShareError(f"no job matches {args.job_id!r}")
+        text = dump_share(template := build_share(job))
+    except (ShareError, AmbiguousJobReference) as exc:
+        print(color(f"Cannot share: {exc}", Colors.RED))
+        return 1
+    if args.output == "-":
+        sys.stdout.write(text)
+        return 0
+    out = Path(args.output or f"{_share_slug(str(job.get('name') or job['id']))}.routine.yaml")
+    if out.exists() and not args.output:
+        print(color(f"{out} already exists; pass -o FILE to choose where to write", Colors.RED))
+        return 1
+    out.write_text(text, encoding="utf-8")
+    print(color(f"Shared routine written to {out}", Colors.GREEN))
+    if template["withheld"]:
+        print(f"  Left out (yours only): {', '.join(template['withheld'])}")
+    if template["redacted"]:
+        print(color(f"  Masked credential-like text in: {', '.join(template['redacted'])}", Colors.YELLOW))
+    print("  The file is a snapshot: later edits to this job do not change it. Read it before sending.")
+    return 0
+
+
+def _print_shared_routine(shared, plan) -> None:
+    routine, requires = shared.routine, shared.requires
+    print(f"  Name: {routine.get('name') or '(unnamed)'}")
+    print(f"  Schedule: {routine['schedule']}"
+          + (f" ({routine['timezone']} wall clock)" if routine.get("timezone") else " (your time zone)"))
+    for line in (routine.get("prompt") or "").strip().splitlines():
+        print(f"  │ {line}")
+    if requires.get("skills"):
+        print(f"  Skills: {', '.join(requires['skills'])}")
+    if requires.get("toolsets"):
+        print(f"  Toolsets: {', '.join(requires['toolsets'])}")
+    if plan.missing_skills:
+        print(color(f"  Not installed here: {', '.join(plan.missing_skills)} "
+                    "(install before resuming)", Colors.YELLOW))
+    asked = requires.get("model") or {}
+    if plan.binding_error:
+        print(color(f"  Model: {plan.binding_error}", Colors.RED))
+    elif plan.model_source == "default":
+        print("  Model: this profile's default" + (" (asked for "
+              + " on ".join(str(v) for v in asked.values()) + ")" if asked else ""))
+    else:
+        print(f"  Model: {' on '.join(str(v) for v in (plan.model, plan.provider) if v)} ({plan.model_source})")
+    if shared.withheld:
+        print(f"  Not included (the sender's own): {', '.join(shared.withheld)}")
+    if shared.redacted:
+        print(f"  Masked by the sender: {', '.join(shared.redacted)}")
+
+
+def cron_import_shared(args) -> int:
+    from cron.job_share import ShareError, create_kwargs, load_share, plan_import
+    try:
+        shared = load_share(Path(args.file).read_text(encoding="utf-8"))
+    except OSError as exc:
+        print(color(f"Cannot read {args.file}: {exc.strerror or exc}", Colors.RED))
+        return 1
+    except ShareError as exc:
+        print(color(f"Cannot import: {exc}", Colors.RED))
+        return 1
+    plan = plan_import(shared, model=args.model, provider=args.provider,
+                       use_default_model=args.default_model)
+    _print_banner("Shared routine (preview)" if args.preview else "Shared routine")
+    _print_shared_routine(shared, plan)
+    if args.preview:
+        print("\nNothing was changed. Import with: hermes cron import-shared "
+              f"{args.file} [--deliver TARGET]")
+        return 0 if plan.binding_error is None else 2
+    if plan.binding_error:
+        print(color("\nNot imported: choose a model first.", Colors.RED))
+        return 2
+    result = _cron_api(action="create", **create_kwargs(shared, plan, deliver=args.deliver, name=args.name))
+    if not result.get("success"):
+        print(color(f"Failed to import: {result.get('error', 'unknown error')}", Colors.RED))
+        return 1
+    print(color(f"\nAdded as job {result['job_id']}, PAUSED.", Colors.GREEN))
+    print(f"  Delivers to: {result.get('job', {}).get('deliver') or args.deliver or 'local'}")
+    print(f"  Review it, then: hermes cron resume {result['job_id']}")
+    return 0
+
+
 # Late-bound lambdas keep module-level monkeypatching working; list/status/runs return None -> 0.
 _CRON_SUBCOMMANDS = {
     "list": lambda a: cron_list(getattr(a, "all", False)) or 0,
@@ -1058,6 +1149,8 @@ _CRON_SUBCOMMANDS = {
     "run": lambda a: _job_action("run", a.job_id, "Triggered"),
     "cancel": lambda a: cron_cancel(a),
     "remove": lambda a: _job_action("remove", a.job_id, "Removed"),
+    "share": lambda a: cron_share(a),
+    "import-shared": lambda a: cron_import_shared(a),
 }
 _CRON_SUBCOMMANDS["history"] = _CRON_SUBCOMMANDS["runs"]
 _CRON_SUBCOMMANDS["add"] = _CRON_SUBCOMMANDS["create"]
@@ -1071,5 +1164,6 @@ def cron_command(args):
     if handler is not None:
         return handler(args)
     print(f"Unknown cron command: {subcmd}\n"
-          "Usage: hermes cron [list|create|edit|pause|resume|run|cancel|remove|status|runs|doctor|tick]")
+          "Usage: hermes cron [list|create|edit|pause|resume|run|cancel|remove|share|import-shared|"
+          "status|runs|doctor|tick]")
     sys.exit(1)

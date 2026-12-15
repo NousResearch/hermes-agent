@@ -81,6 +81,21 @@ def test_only_the_compression_child_continues_the_session(db):
     assert is_compression_continuation(store, KEY, "root", "delegate") is False
 
 
+def test_a_tool_sourced_runs_compression_child_continues_it(db):
+    # The chain step skips ``tool`` children, but a tool-sourced run's continuation copies its source.
+    _create(db, "tool-run", "tool")
+    db.sessions.end("tool-run", "compression")
+    _create(db, "tool-run-next", "tool", "tool-run")
+    _create(db, "tool-other", "tool")
+    db.sessions.end("tool-run-next", "compression")
+    _create(db, "tool-run-last", "tool", "tool-run-next")
+    store = _Store(db)
+    assert is_compression_continuation(store, KEY, "tool-run", "tool-run-next") is True
+    assert is_compression_continuation(store, KEY, "tool-run", "tool-run-last") is True
+    assert is_compression_continuation(store, KEY, "tool-run-last", "tool-run-next") is False  # an ancestor
+    assert is_compression_continuation(store, KEY, "tool-run", "tool-other") is False
+
+
 def test_an_unverifiable_split_keeps_the_previous_behaviour(db):
     assert is_compression_continuation(_Store(db), KEY, "root", "no-row-yet") is True
     assert is_compression_continuation(_Store(None), KEY, "root", "subagent") is True
@@ -158,9 +173,11 @@ async def test_agent_result_sync_rolls_back_a_refused_publication(db):
 async def test_agent_result_rollback_never_overwrites_a_concurrent_route_change(db):
     store = _Store(db)
     runner = _Runner(store)
+    turn_entry = store.entry
 
     async def refuse_after_new(*_a):
-        store.entry.session_id = "after-new"  # a /new took the key while the peer record ran
+        # A /new replaced the key's entry while the peer record ran.
+        store.entry = SimpleNamespace(session_key=KEY, session_id="after-new")
         raise AuthorityRefusal("admission_conflict")
     runner.async_session_store._record_gateway_session_peer = refuse_after_new
 
@@ -168,3 +185,21 @@ async def test_agent_result_rollback_never_overwrites_a_concurrent_route_change(
         await _shape(runner, "cont")
     assert store.entry.session_id == "after-new"
     assert store.saved == ["cont"]
+    # The turn's own entry, which its error reply writes to, is back on the route's session.
+    assert turn_entry.session_id == "root"
+    assert runner.lease_rebinds == ["cont", "root"]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_rollback_keeps_the_publications_error(db):
+    store = _Store(db)
+    runner = _Runner(store, refuse_peer=True)
+
+    async def failing_undo(*_a):
+        raise OSError("disk full")
+    runner.async_session_store.adopt_compression_child = failing_undo
+
+    with pytest.raises(AuthorityRefusal, match="admission_conflict"):
+        await _shape(runner, "cont")
+    assert store.entry.session_id == "root"
+    assert runner.lease_rebinds == ["cont", "root"]

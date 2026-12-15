@@ -209,9 +209,17 @@ class GatewayTurnPersistenceMixin:
                     )
                 except Exception:
                     # Same rule as _sync_session_after_run: a failed publication leaves the route as it was.
-                    await self.async_session_store.adopt_compression_child(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                        session_key, new_session_id, _run_start_session_id)
                     self._rebind_turn_lease(_quick_key, run_generation, _run_start_session_id)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    try:
+                        await self.async_session_store.adopt_compression_child(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                            session_key, new_session_id, _run_start_session_id)
+                    except Exception:  # the publication's error is the one the turn reports
+                        logger.warning("Could not roll %s back to %s after a failed split",
+                                       session_key, _run_start_session_id, exc_info=True)
+                    # A detached or since-replaced entry is outside the index the CAS reads; the
+                    # turn's error reply must not land on the id it just refused.
+                    if session_entry.session_id == new_session_id:
+                        session_entry.session_id = _run_start_session_id
                     raise
                 await asyncio.to_thread(
                     self._sync_telegram_topic_binding, source, session_entry, reason="agent-result-compression",

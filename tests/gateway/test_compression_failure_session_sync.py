@@ -28,6 +28,9 @@ class _SessionStore:
     def _save(self):
         self.save_calls += 1
 
+    def _persistence_for_key(self, session_key):
+        return None  # no store: the split guard cannot verify and allows the move, as before
+
     def adopt_compression_child(self, session_key, parent_session_id, child_session_id):
         entry = self._entries.get(session_key)
         if entry is None or entry.session_id != parent_session_id:
@@ -292,13 +295,15 @@ class _ProviderSwitchAgent(_CompressionThenFailureAgent):
 
 
 class _Persistence:
-    """The two reads the split guard makes through the storage interface: which rows exist
-    (``sessions.get``) and the compression chain (``lineage.chain``)."""
+    """The reads the split guard makes through the storage interface: which rows exist
+    (``sessions.get``), the compression chain (``lineage.chain``) and, for tool-sourced runs, the
+    rotation root (none here: every session is its own)."""
 
     def __init__(self, rows, chain):
         rows, chain = set(rows), list(chain)
         self.sessions = SimpleNamespace(get=lambda sid: {"id": sid} if sid in rows else None)
-        self.lineage = SimpleNamespace(chain=lambda sid: tuple(chain) if sid == chain[0] else (sid,))
+        self.lineage = SimpleNamespace(chain=lambda sid: tuple(chain) if sid == chain[0] else (sid,),
+                                       tool_rotation_root=lambda sid: sid)
 
 
 class _ProfileSessionStore(_SessionStore):
@@ -328,12 +333,75 @@ def test_session_change_that_is_not_compression_keeps_the_route(monkeypatch):
     assert session_store.save_calls == 0
     assert session_store.peer_records == []
     runner._sync_telegram_topic_binding.assert_not_called()
+    _assert_turn_reported_on_route(result)
+    runner._evict_cached_agent.assert_called_once_with(SESSION_KEY, release_after_turn=True)
+
+
+def _assert_turn_reported_on_route(result):
     # The result reports the route's session, or the agent-result sync after the turn would move
-    # the route anyway; the cached agent (now on the other session) is dropped for the next turn.
+    # the route anyway. Its messages are the route's own history (a queued follow-up takes its
+    # history from them), and the agent's flush went to the other session, so the gateway must
+    # write this turn's user row and reply to the route itself.
     assert result["session_id"] == "session-before-compression"
     assert "_compressed" not in result
-    # None of the other session's messages are this route's new turn.
+    assert result["messages"] == [{"role": "user", "content": "old question"}]
     assert result["history_offset"] == len(result["messages"])
+    assert result["agent_persisted"] is False
+
+
+class _ForeignSessionAgent(_CompressionThenFailureAgent):
+    """Comes back on another conversation's session, its transcript ahead of this turn's rows."""
+
+    def run_conversation(self, user_message, conversation_history=None, task_id=None, **_kwargs):
+        self.session_id = "session-after-compression"
+        return {
+            "final_response": "the answer",
+            "messages": [
+                {"role": "user", "content": "the subagent's task"},
+                {"role": "assistant", "content": "the subagent's report"},
+                {"role": "user", "content": user_message},
+                {"role": "assistant", "content": "the answer"},
+            ],
+            "current_turn_user_idx": 2,
+            "api_calls": 1,
+        }
+
+
+def test_a_rejected_split_keeps_this_turns_rows_on_the_route(monkeypatch):
+    """With the turn's boundary proven, the route's view is its own history plus this turn's rows:
+    the transcript records them, and a queued follow-up sees them, never the other session's."""
+    _install_compression_failure_agent(monkeypatch, _ForeignSessionAgent)
+    session_store = _ProfileSessionStore(_Persistence(
+        rows={"session-before-compression", "session-after-compression"}, chain=["session-before-compression"]))
+    runner = _runner(session_store)
+    runner._evict_cached_agent = MagicMock()
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="12345", chat_type="dm", user_id="user-1")
+
+    result = _run_compression_failure_turn(runner, source)
+
+    assert result["session_id"] == "session-before-compression"
+    assert [m["content"] for m in result["messages"]] == ["old question", "continue", "the answer"]
+    assert result["history_offset"] == 1
+    assert result["current_turn_user_idx"] == 1
+    assert result["agent_persisted"] is False
+
+
+def test_a_detached_route_rejects_a_foreign_session_too(monkeypatch):
+    """A detached route (an older conversation opened beside the live one) is never in the routing
+    index, but its turn must not report or sync the other session either."""
+    _install_compression_failure_agent(monkeypatch)
+    session_store = _ProfileSessionStore(_Persistence(
+        rows={"session-before-compression", "session-after-compression"}, chain=["session-before-compression"]))
+    session_store._entries.clear()
+    runner = _runner(session_store)
+    runner._evict_cached_agent = MagicMock()
+    runner._sync_session_model_from_agent = MagicMock()
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="12345", chat_type="dm", user_id="user-1")
+
+    result = _run_compression_failure_turn(runner, source)
+
+    _assert_turn_reported_on_route(result)
+    runner._sync_session_model_from_agent.assert_not_called()
     runner._evict_cached_agent.assert_called_once_with(SESSION_KEY, release_after_turn=True)
 
 

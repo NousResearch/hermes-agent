@@ -41,7 +41,7 @@ _MODEL_USAGE_FIELDS = frozenset({
     "actual_cost_usd", "cost_status", "cost_source", "api_call_count",
 })
 _MAIN_USAGE_KEYS = _MODEL_USAGE_FIELDS | {"pricing_version", "absolute", "task", "prompt_cache_clock"}
-_AUX_USAGE_KEYS = (_MODEL_USAGE_FIELDS - {"billing_mode", "actual_cost_usd", "cost_status", "cost_source"}) | {"task"}
+_AUX_USAGE_KEYS = (_MODEL_USAGE_FIELDS - {"billing_mode", "actual_cost_usd", "cost_source"}) | {"task"}
 
 
 def record(row: Mapping[str, Any]) -> WorkerExecutionRecord:

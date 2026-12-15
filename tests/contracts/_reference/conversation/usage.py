@@ -171,6 +171,7 @@ class InMemoryUsageRepository:
         tokens: TokenCounts = TokenCounts(),
         estimated_cost_usd: Optional[float] = None,
         api_call_count: int = 1,
+        cost_status: Optional[str] = None,
     ) -> None:
         scope = self._backend.scope
         if not session_id or not task:
@@ -180,7 +181,8 @@ class InMemoryUsageRepository:
             # Auxiliary rows never inherit the main-loop route: missing fields stay unknown or unset.
             route = BillingRoute(model=model or "unknown", billing_provider=billing_provider or None, billing_base_url=billing_base_url or None)
             calls = 1 if api_call_count is None else int(api_call_count)
-            delta = UsageDelta(tokens=tokens, api_call_count=calls, estimated_cost_usd=estimated_cost_usd, route=route)
+            delta = UsageDelta(tokens=tokens, api_call_count=calls, estimated_cost_usd=estimated_cost_usd, route=route,
+                               cost_status=cost_status)
             self._attribute(self._tables(scope), session_id, task, delta, gated=False)
 
     def set_billing_route(self, session_id: SessionId, *, provider: str, base_url: str, billing_mode: Optional[str] = None) -> None:
@@ -419,7 +421,7 @@ class InMemoryUsageRepository:
             api_call_count=usage.api_call_count + delta.api_call_count,
             estimated_cost_usd=(usage.estimated_cost_usd or 0.0) + (delta.estimated_cost_usd or 0.0),
             actual_cost_usd=_add_cost(usage.actual_cost_usd, delta.actual_cost_usd),
-            cost_status=delta.cost_status if delta.cost_status is not None else usage.cost_status,
+            cost_status=_summed_status(usage.cost_status, delta.cost_status),
             cost_source=delta.cost_source if delta.cost_source is not None else usage.cost_source,
             pricing_version=(
                 delta.pricing_version if delta.pricing_version is not None else usage.pricing_version
@@ -440,11 +442,16 @@ class InMemoryUsageRepository:
         actual, status, source = tables.setdefault("route_costs", {}).get(key, (0.0, None, None))
         tables["route_costs"][key] = (
             actual + float(delta.actual_cost_usd or 0.0),
-            delta.cost_status if delta.cost_status is not None else status,
+            _summed_status(status, delta.cost_status),
             delta.cost_source if delta.cost_source is not None else source,
         )
         tables["route_clock"] += 1
         tables["route_last_write"][key] = time.time()
+
+
+def _summed_status(stored: Optional[str], added: Optional[str]) -> Optional[str]:
+    """A sum keeps ``unknown`` once any added call was unpriced, else takes the newest status."""
+    return "unknown" if stored == "unknown" else (added if added is not None else stored)
 
 
 register_repository("usage", InMemoryUsageRepository)

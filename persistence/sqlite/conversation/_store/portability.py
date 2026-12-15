@@ -183,8 +183,10 @@ _CRON_RUN_LINEAGE_SQL = f"""
                SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) AS tokens,
                SUM(api_call_count) AS calls,
                SUM(CASE WHEN actual_cost_usd > 0 THEN actual_cost_usd ELSE estimated_cost_usd END) AS cost,
-               MAX(COALESCE(cost_status, 'unknown') = 'unknown' AND actual_cost_usd <= 0
-                   AND estimated_cost_usd <= 0) AS unknown_cost
+               -- unpriced: a stored ``unknown`` (a partial sum included), or a row from before aux
+               -- calls stored their status that carries no price at all
+               MAX(cost_status = 'unknown' OR (cost_status IS NULL AND actual_cost_usd <= 0
+                   AND estimated_cost_usd <= 0)) AS unknown_cost
         FROM session_model_usage
         WHERE task != '' AND session_id IN (SELECT id FROM lineage)
         GROUP BY session_id
@@ -260,7 +262,8 @@ def _fold_run_session(run: dict[str, Any], row) -> None:
     cost, kind = _session_cost(row)
     if row["aux_calls"] or row["aux_tokens"]:
         cost += float(row["aux_cost"] or 0)
-        kind = max(kind, "unknown" if row["aux_unknown"] else "estimated", key=_COST_KIND_RANK.__getitem__)
+        aux_kind = "unknown" if row["aux_unknown"] else "estimated" if float(row["aux_cost"] or 0) > 0 else "included"
+        kind = max(kind, aux_kind, key=_COST_KIND_RANK.__getitem__)
     run["tokens"] += sum(int(row[key] or 0) for key in
                          ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "aux_tokens"))
     run["session_tokens"] += sum(int(row[key] or 0) for key in ("input_tokens", "output_tokens", "cache_read_tokens"))

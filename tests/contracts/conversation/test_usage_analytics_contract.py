@@ -475,3 +475,32 @@ def test_cron_job_run_usage_sums_each_run_over_its_own_work(backend, scope_a):
     _delta(store, "cron_j3_20260921_120001", "m-a", "p-1", cost_status="unknown", input_tokens=10, output_tokens=1)
     (partial,) = run_usage("j3", started_after=C)
     assert (partial["cost_kind"], partial["cost_usd"]) == ("unknown", None)
+    # CONTRACT: the same holds in the other order: an unpriced call stays part of the sum a later priced call
+    # adds to, on the session row and on an auxiliary task's attribution row alike.
+    _cron_session(backend, scope_a, store, "cron_j4_20260921_120001", C + 10)
+    _delta(store, "cron_j4_20260921_120001", "m-a", "p-1", cost_status="unknown", input_tokens=10, output_tokens=1)
+    _delta(store, "cron_j4_20260921_120001", "m-a", "p-1", estimated=0.5, cost_status="estimated", input_tokens=10, output_tokens=1)
+    _cron_session(backend, scope_a, store, "cron_j5_20260921_120001", C + 10)
+    _delta(store, "cron_j5_20260921_120001", "m-a", "p-1", estimated=0.5, cost_status="estimated", input_tokens=10, output_tokens=1)
+    for cost, status in ((None, "unknown"), (0.25, "estimated")):
+        store.usage.record_auxiliary_usage(SessionId("cron_j5_20260921_120001"), "vision", model="m-v", billing_provider="p-1",
+                                           tokens=TokenCounts(input_tokens=5), estimated_cost_usd=cost, cost_status=status)
+    assert [(run["cost_kind"], run["cost_usd"]) for job in ("j4", "j5") for run in run_usage(job, started_after=C)] == [("unknown", None)] * 2
+
+
+def test_cron_job_run_usage_keeps_a_free_auxiliary_call_a_known_price(backend, scope_a):
+    store = backend.open(scope_a)
+    (run_usage,) = _reads(store, "cron_job_run_usage")
+    _cron_session(backend, scope_a, store, "cron_j6_20260921_120001", C + 10)
+    _delta(store, "cron_j6_20260921_120001", "m-a", "p-1", estimated=0.5, cost_status="estimated", input_tokens=10, output_tokens=1)
+    store.usage.record_auxiliary_usage(SessionId("cron_j6_20260921_120001"), "title_generation", model="m-free",
+                                       billing_provider="p-free", tokens=TokenCounts(input_tokens=5),
+                                       estimated_cost_usd=0.0, cost_status="included")
+    # CONTRACT: an auxiliary call priced at zero because its route is free or included adds no unknown: the run
+    # keeps its known price. A zero-cost auxiliary row recorded without any status is still unpriced.
+    (run,) = run_usage("j6", started_after=C)
+    assert (run["cost_kind"], run["cost_usd"], run["api_calls"]) == ("estimated", pytest.approx(0.5), 2)
+    store.usage.record_auxiliary_usage(SessionId("cron_j6_20260921_120001"), "vision", model="m-old",
+                                       tokens=TokenCounts(input_tokens=5), estimated_cost_usd=0.0)
+    (run,) = run_usage("j6", started_after=C)
+    assert (run["cost_kind"], run["cost_usd"]) == ("unknown", None)

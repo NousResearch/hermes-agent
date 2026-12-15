@@ -146,6 +146,7 @@ class WorkerAuxiliaryUsage(TypedDict, total=False):
     model: str | None
     billing_provider: str | None
     billing_base_url: str | None
+    cost_status: str | None
 
 
 @dataclass(frozen=True, slots=True)

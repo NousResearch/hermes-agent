@@ -117,8 +117,10 @@ def _reference_run(root: Any, lineage: list[Any], calls: list[_Row]) -> dict[str
     spends = [_session_spend(record) for record in lineage]
     kinds = [kind for _, kind in spends]
     if aux:
-        unpriced = any((row["cost_status"] or "unknown") == "unknown" and row["actual_cost_usd"] <= 0 and row["estimated_cost_usd"] <= 0 for row in aux)
-        kinds.append("unknown" if unpriced else "estimated")
+        unpriced = any(row["cost_status"] == "unknown" or (row["cost_status"] is None and row["actual_cost_usd"] <= 0 and row["estimated_cost_usd"] <= 0)
+                       for row in aux)
+        priced = any(row["actual_cost_usd"] > 0 or row["estimated_cost_usd"] > 0 for row in aux)
+        kinds.append("unknown" if unpriced else "estimated" if priced else "included")
     kind = max(kinds, key=_COST_RANK.__getitem__)
     cost = sum(usd for usd, _ in spends) + sum(row["actual_cost_usd"] if row["actual_cost_usd"] > 0 else row["estimated_cost_usd"] for row in aux)
     tip = max((record for record in lineage if not _is_delegate(record)), key=lambda record: record.started_at)

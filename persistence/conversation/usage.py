@@ -148,10 +148,11 @@ class UsageRepository(Protocol):
         tokens: TokenCounts = TokenCounts(),
         estimated_cost_usd: Optional[float] = None,
         api_call_count: int = 1,
+        cost_status: Optional[str] = None,
     ) -> None:
         """Record an auxiliary call's usage (vision, compression, title generation, background review) under ``task``.
 
-        No-op for an empty id or task. One write: a missing session row is inserted as the ``unknown`` placeholder with the store owner's profile (a deleted session is refused), an existing row with no profile takes the owner's; then the attribution row keyed by (model or ``unknown``, provider or empty, base URL or empty, empty mode, task) adds the counters, ``api_call_count`` (None counts 1) and the estimate. The session counters, cost fields and recent route are untouched.
+        No-op for an empty id or task. One write: a missing session row is inserted as the ``unknown`` placeholder with the store owner's profile (a deleted session is refused), an existing row with no profile takes the owner's; then the attribution row keyed by (model or ``unknown``, provider or empty, base URL or empty, empty mode, task) adds the counters, ``api_call_count`` (None counts 1) and the estimate. ``cost_status`` is the call's pricing status (``included`` for a free or plan call, ``unknown`` when unpriced); the row's status becomes the newest given one, except that an ``unknown`` row stays ``unknown`` (its estimate is a partial sum). The session counters, cost fields and recent route are untouched.
         """
         ...
 

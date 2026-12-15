@@ -163,6 +163,30 @@ class TestFalRouting:
         assert args["image_urls"] == ["https://in/a.png", "https://in/b.png"]
         assert (args["num_images"], args["resolution"], args["thinking_level"]) == (2, "1K", "medium")
 
+    @pytest.mark.parametrize("total", [14, 15])
+    def test_nano_banana_3_source_cap_counts_image_url(self, cfg_home, monkeypatch, total):
+        """14 images in total (image_url + 13 references) all reach the edit endpoint; 15 are
+        refused before any inlining/upload or submit instead of silently dropping one."""
+        import tools.image_generation_tool as image_tool
+
+        _write_cfg(cfg_home, {"image_gen": {"model": "google/nano-banana-3"}})
+        capture: dict = {}
+        self._patch_submit(monkeypatch, image_tool, capture)
+        inlined: list = []
+        real_inline = image_tool._inline_fal_sources
+        monkeypatch.setattr(image_tool, "_inline_fal_sources", lambda s: inlined.append(s) or real_inline(s))
+
+        refs = [f"https://in/{i}.png" for i in range(1, total)]
+        out = json.loads(image_tool.image_generate_tool(
+            prompt="combine", image_url="https://in/0.png", reference_image_urls=refs, upscale=False))
+        if total == 14:
+            assert out["success"] is True
+            assert capture["arguments"]["image_urls"] == ["https://in/0.png", *refs]
+        else:
+            assert out["success"] is False
+            assert "at most 14 images" in out["error"] and "15 were given" in out["error"]
+            assert capture == {} and inlined == []
+
     def test_nano_banana_3_provider_generate_keeps_cost_knobs_pinned(self, cfg_home, monkeypatch):
         """The plugin entry point with hostile kwargs: the outgoing FAL payload still carries
         1K / medium / limit_generations=True."""

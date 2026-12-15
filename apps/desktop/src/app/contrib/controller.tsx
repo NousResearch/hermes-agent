@@ -95,6 +95,7 @@ import {
   ownerLookupSessionRows,
   sessionMatchesStoredId
 } from '@/store/session'
+import { watchOpenedSessionReads } from '@/store/session-display'
 import { watchSessionPins } from '@/store/session-pin-sync'
 import { $botChatScopes } from '@/store/session-states'
 import { watchUnreadWriteGuard } from '@/store/session-unread-remote'
@@ -528,6 +529,8 @@ watchSessionPins()
 
 // Release unread-write guards once a list page confirms the value we wrote.
 watchUnreadWriteGuard()
+// Clear an opened session's persisted unread flag once its transcript is on screen, not at the click.
+watchOpenedSessionReads()
 
 // Scheduled-job results (sidebar Inbox row + new-result alerts). Session
 // windows/HUD/Browser render no sidebar; only the main window raises alerts.

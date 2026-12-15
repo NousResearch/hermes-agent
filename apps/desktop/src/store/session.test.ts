@@ -1528,6 +1528,8 @@ describe('unread finished sessions', () => {
   })
 
   it('clears a persisted unread row once the opened session is on screen', async () => {
+    const { watchOpenedSessionReads } = await import('./session-display')
+    const stop = watchOpenedSessionReads()
     $activeSessionId.set(null)
     $sessions.set([session({ id: 's1', unread: true })])
 
@@ -1537,10 +1539,13 @@ describe('unread finished sessions', () => {
     expect($sessions.get().find(s => s.id === 's1')?.unread).toBe(true)
     expect(setUnreadRemote).not.toHaveBeenCalled()
 
+    // The resume bound a runtime to s1 and published its transcript.
+    publishSessionState('rt-1', createClientSessionState('s1'))
     $activeSessionId.set('rt-1')
     await Promise.resolve()
     expect($sessions.get().find(s => s.id === 's1')?.unread).toBe(false)
     expect(setUnreadRemote).toHaveBeenCalledWith('s1', false, undefined)
+    stop()
   })
 
   it('does not PATCH a read row when it is opened', async () => {

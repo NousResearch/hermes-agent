@@ -16,7 +16,7 @@ vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default') }))
 vi.mock('@/store/session', () => ({ $gatewayState: atom('open') }))
 vi.mock('@/store/native-notifications', () => ({ dispatchNativeNotification }))
 vi.mock('@/store/notifications', () => ({ notify }))
-vi.mock('@/store/session-unread-remote', () => ({
+vi.mock('@/store/session-display', () => ({
   whenSessionDisplayed: (id: string, then: () => void) => {
     displayed.set(id, then)
 
@@ -279,15 +279,42 @@ describe('inbox store', () => {
     })
     expect($inboxItems.get().map(row => row.session_id)).toEqual(['c', 'b', 'a'])
     expect($inboxHasOlder.get()).toBe(false)
+  })
 
-    // A new result lands: the newest page refreshes, the older page stays below it, nothing repeats.
-    requestGatewayForAgent.mockResolvedValueOnce({
-      items: [item('d'), item('c')],
-      next_cursor: 'cursor-c',
-      unread_count: 4
+  it('re-reads every loaded page on refresh: no gap under new results, no row another client removed', async () => {
+    // A backend over 202 kept results, newest first, `before` = the last id served.
+    let rows = Array.from({ length: 202 }, (_, n) => item(String(202 - n)))
+
+    requestGatewayForAgent.mockImplementation(async (_c, _p, method, params: { before?: string; limit: number }) => {
+      if (method !== 'inbox.list') {
+        throw new Error(method)
+      }
+
+      const start = params.before ? rows.findIndex(row => Number(row.session_id) < Number(params.before)) : 0
+      const page = start < 0 ? [] : rows.slice(start, start + params.limit)
+      const more = start >= 0 && start + params.limit < rows.length
+
+      return {
+        items: page,
+        next_cursor: more ? page[page.length - 1].session_id : null,
+        unread_count: rows.length
+      }
     })
+
     await refreshInbox()
-    expect($inboxItems.get().map(row => row.session_id)).toEqual(['d', 'c', 'a'])
+    await loadOlderInbox()
+    expect($inboxItems.get()).toHaveLength(202)
+    expect($inboxHasOlder.get()).toBe(false)
+
+    // Meanwhile: a new result lands, another client deletes result 1 and reviews result 3.
+    rows = [item('203'), ...rows.filter(row => row.session_id !== '1')].map(row =>
+      row.session_id === '3' ? { ...row, needs_review: false, review_revision: 1, reviewed: true } : row
+    )
+    await refreshInbox()
+
+    expect($inboxItems.get().map(row => row.session_id)).toEqual(rows.map(row => row.session_id))
+    expect($inboxItems.get().find(row => row.session_id === '3')).toMatchObject({ reviewed: true })
+    expect($inboxHasOlder.get()).toBe(false)
   })
 
   it('shows the review the backend kept, and rolls a refused one back', async () => {

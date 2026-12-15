@@ -14,15 +14,9 @@ vi.mock('@/hermes', () => ({
   setSessionUnreadRemote: (id: string, unread: boolean, profile?: Owner) => patch(id, unread, profile)
 }))
 
-import { $activeSessionId, $selectedStoredSessionId, $sessions } from '@/store/session'
+import { $sessions } from '@/store/session'
 
-import {
-  $unreadWriteGuard,
-  clearUnreadOnOpen,
-  markSessionUnread,
-  watchUnreadWriteGuard,
-  whenSessionDisplayed
-} from './session-unread-remote'
+import { $unreadWriteGuard, clearUnreadOnOpen, markSessionUnread, watchUnreadWriteGuard } from './session-unread-remote'
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
@@ -127,54 +121,5 @@ describe('watchUnreadWriteGuard', () => {
     $sessions.set([row('a', { unread: false })])
 
     expect($unreadWriteGuard.get().has('a')).toBe(true)
-  })
-})
-
-describe('whenSessionDisplayed', () => {
-  const flush = () => new Promise<void>(resolve => queueMicrotask(resolve))
-
-  beforeEach(() => {
-    $selectedStoredSessionId.set('previous')
-    $activeSessionId.set('rt-previous')
-  })
-
-  it('waits for the transcript, not the click: the selection beat before the old runtime drops is not it', async () => {
-    const then = vi.fn()
-    whenSessionDisplayed('a', then)
-
-    // A resume selects the chat, then drops the previous chat's runtime in the same tick.
-    $selectedStoredSessionId.set('a')
-    $activeSessionId.set(null)
-    await flush()
-    expect(then).not.toHaveBeenCalled()
-
-    $activeSessionId.set('rt-a') // the resume loaded the transcript
-    await flush()
-    expect(then).toHaveBeenCalledTimes(1)
-  })
-
-  it('never fires for an open that fails or that the user leaves before it loads', async () => {
-    const then = vi.fn()
-    whenSessionDisplayed('a', then)
-    $selectedStoredSessionId.set('a')
-    $activeSessionId.set(null)
-    await flush()
-
-    $selectedStoredSessionId.set('b') // gave up on it for another chat
-    $activeSessionId.set('rt-b')
-    await flush()
-    $selectedStoredSessionId.set('a')
-    $activeSessionId.set('rt-a')
-    await flush()
-    expect(then).not.toHaveBeenCalled()
-  })
-
-  it('counts an already-open chat as displayed at once', async () => {
-    const then = vi.fn()
-    $selectedStoredSessionId.set('a')
-    $activeSessionId.set('rt-a')
-    whenSessionDisplayed('a', then)
-    await flush()
-    expect(then).toHaveBeenCalledTimes(1)
   })
 })

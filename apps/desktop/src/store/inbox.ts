@@ -32,7 +32,7 @@ import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
-import { whenSessionDisplayed } from '@/store/session-unread-remote'
+import { whenSessionDisplayed } from '@/store/session-display'
 
 export interface InboxItem {
   session_id: string
@@ -72,9 +72,8 @@ interface InboxReadResponse {
   unread: boolean
 }
 
-// The whole server window: `inbox.list` reads only the newest 200
-// runs (`LIST_MAX`, gateway/session_inbox.py) and counts `unread_count` over that same
-// window, so asking for all of it keeps every counted unread run listed.
+// One page: the server's `LIST_MAX` (gateway/session_inbox.py). Older results load a page at a time,
+// and a refresh re-reads every loaded page (see `readLoaded`).
 const INBOX_LIST_LIMIT = 200
 // A cron run's finish moves state.db several times in a row; one list read
 // after the burst settles is enough.
@@ -106,11 +105,8 @@ interface ScopeState {
   pendingWrites: Map<string, boolean>
   /** session_id -> the review the backend answered and no list page has shown yet. */
   pendingReviews: Map<string, Pick<InboxItem, 'needs_review' | 'review_revision' | 'reviewed'>>
-  /** Older pages loaded past the newest one, kept across refreshes, and the cursor after them. */
-  older: InboxItem[]
-  olderCursor: null | string
-  /** The newest page's own cursor (where Older starts when nothing older is loaded yet). */
-  headCursor: null | string
+  /** Where Older continues: the `next_cursor` after the last loaded row (null = nothing older). */
+  cursor: null | string
 }
 
 const emptyState = (scope: string): ScopeState => ({
@@ -118,9 +114,7 @@ const emptyState = (scope: string): ScopeState => ({
   settled: null,
   pendingWrites: new Map(),
   pendingReviews: new Map(),
-  older: [],
-  olderCursor: null,
-  headCursor: null
+  cursor: null
 })
 
 let state: ScopeState = emptyState('')
@@ -204,6 +198,8 @@ function withPendingReview(item: InboxItem): InboxItem {
   return { ...item, ...written }
 }
 
+/** `commit` takes the loaded span as one response: every page from the newest down, the counts of the
+ *  newest read, and the cursor after the last page. */
 function commit(response: InboxListResponse): void {
   const items = (response.items ?? []).map(withPendingReview).map(item => {
     const written = state.pendingWrites.get(item.session_id)
@@ -243,12 +239,9 @@ function commit(response: InboxListResponse): void {
   }
 
   state.settled = new Set([...(state.settled ?? []), ...finished.map(item => item.session_id)])
-  state.headCursor = response.next_cursor ?? null
-  const listed = new Set(items.map(item => item.session_id))
-  // Older pages stay loaded under a refreshed newest page (a result that moved up is shown once).
-  state.older = state.older.filter(item => !listed.has(item.session_id))
-  $inboxItems.set([...items, ...state.older])
-  $inboxHasOlder.set(Boolean(state.older.length ? state.olderCursor : state.headCursor))
+  state.cursor = response.next_cursor ?? null
+  $inboxItems.set(items)
+  $inboxHasOlder.set(Boolean(state.cursor))
   $inboxUnreadCount.set(Math.max(0, unreadCount))
   $inboxNeedsReviewCount.set(response.needs_review_count ?? 0)
   $inboxRetainedCount.set(response.retained_count ?? null)
@@ -257,15 +250,39 @@ function commit(response: InboxListResponse): void {
   $inboxLoadError.set(false)
 }
 
+/** Read the newest page and then as many older pages as are loaded now, as one response. A refresh
+ *  thereby revalidates every row on screen: a result removed or re-decided elsewhere is not kept from
+ *  an earlier read, and a page boundary that moved under newer results leaves no gap. */
+async function readLoaded(connectionId: null | string, profile: string, loaded: number): Promise<InboxListResponse> {
+  const head = await requestGatewayForAgent<InboxListResponse>(connectionId, profile, 'inbox.list', {
+    limit: INBOX_LIST_LIMIT
+  })
+
+  const items = [...(head.items ?? [])]
+  const seen = new Set(items.map(item => item.session_id))
+  let cursor = head.next_cursor ?? null
+
+  while (cursor && items.length < loaded) {
+    const page = await requestGatewayForAgent<InboxListResponse>(connectionId, profile, 'inbox.list', {
+      before: cursor,
+      limit: INBOX_LIST_LIMIT
+    })
+
+    items.push(...(page.items ?? []).filter(item => !seen.has(item.session_id)))
+    page.items?.forEach(item => seen.add(item.session_id))
+    cursor = page.next_cursor ?? null
+  }
+
+  return { ...head, items, next_cursor: cursor }
+}
+
 async function fetchOnce(): Promise<void> {
   const { connectionId, profile, scope } = currentScope()
 
   enterScope(scope)
 
   try {
-    const response = await requestGatewayForAgent<InboxListResponse>(connectionId, profile, 'inbox.list', {
-      limit: INBOX_LIST_LIMIT
-    })
+    const response = await readLoaded(connectionId, profile, $inboxItems.get().length)
 
     if (isLive(scope)) {
       commit(response)
@@ -319,7 +336,6 @@ function paintUnread(sessionId: string, unread: boolean): boolean {
   }
 
   $inboxItems.set(items.map((item, i) => (i === index ? { ...item, unread } : item)))
-  state.older = state.older.map(item => (item.session_id === sessionId ? { ...item, unread } : item))
   $inboxUnreadCount.set(Math.max(0, $inboxUnreadCount.get() + (unread ? 1 : -1)))
 
   return true
@@ -352,10 +368,11 @@ export async function markInboxItemRead(sessionId: string, read = true): Promise
   }
 }
 
-/** Load the next page of older results under the loaded ones (an older backend has none). */
+/** Load the next page of older results under the loaded ones (an older backend has none). A page
+ *  answering a cursor a refresh has since replaced is dropped: that refresh re-read the span. */
 export async function loadOlderInbox(): Promise<void> {
   const { connectionId, profile, scope } = currentScope()
-  const before = state.older.length ? state.olderCursor : state.headCursor
+  const before = state.cursor
 
   if (state.scope !== scope || !before) {
     return
@@ -366,17 +383,16 @@ export async function loadOlderInbox(): Promise<void> {
     limit: INBOX_LIST_LIMIT
   })
 
-  if (!isLive(scope)) {
+  if (!isLive(scope) || state.cursor !== before) {
     return
   }
 
   const shown = new Set($inboxItems.get().map(item => item.session_id))
   const fresh = (response.items ?? []).map(withPendingReview).filter(item => !shown.has(item.session_id))
 
-  state.older = [...state.older, ...fresh]
-  state.olderCursor = response.next_cursor ?? null
+  state.cursor = response.next_cursor ?? null
   $inboxItems.set([...$inboxItems.get(), ...fresh])
-  $inboxHasOlder.set(Boolean(state.olderCursor))
+  $inboxHasOlder.set(Boolean(state.cursor))
 }
 
 function paintReview(sessionId: string, review: Pick<InboxItem, 'needs_review' | 'review_revision' | 'reviewed'>) {
@@ -388,7 +404,6 @@ function paintReview(sessionId: string, review: Pick<InboxItem, 'needs_review' |
 
   const patch = (item: InboxItem) => (item.session_id === sessionId ? { ...item, ...review } : item)
   $inboxItems.set($inboxItems.get().map(patch))
-  state.older = state.older.map(patch)
 
   if (before.needs_review !== review.needs_review) {
     $inboxNeedsReviewCount.set(Math.max(0, $inboxNeedsReviewCount.get() + (review.needs_review ? 1 : -1)))
@@ -433,16 +448,21 @@ export async function reviewInboxItem(sessionId: string, reviewed: boolean): Pro
   }
 }
 
-/** The Inbox's read receipt: written once the run's transcript is on screen, never at the click, and
- *  only in the profile and connection it was opened from (a switch meanwhile drops it). */
+/** The Inbox's read receipt: written once the run's transcript is on screen as this profile's session,
+ *  never at the click, and only in the profile and connection it was opened from (a switch meanwhile
+ *  drops it). It waits beside the sidebar's own clear for the same chat, never replacing it. */
 export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (error: unknown) => void): void {
-  const opened = currentScope().scope
+  const { profile, scope: opened } = currentScope()
 
-  whenSessionDisplayed(sessionId, () => {
-    if (currentScope().scope === opened) {
-      markInboxItemRead(sessionId).catch(onError)
-    }
-  })
+  whenSessionDisplayed(
+    sessionId,
+    () => {
+      if (currentScope().scope === opened) {
+        markInboxItemRead(sessionId).catch(onError)
+      }
+    },
+    { owner: { profile }, purpose: 'inbox' }
+  )
 }
 
 /** Keep the inbox live for the window's life: refetch on gateway open and on

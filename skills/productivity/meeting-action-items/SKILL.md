@@ -64,15 +64,19 @@ Done when every action has supported fields or visible unresolved values.
 
 Load the user's tracker connector (Notion, `github-issues`, or whichever system owns the work). Search for matching open items before creating anything — recurring meetings breed duplicate tickets. Preserve conflicts in owner/date/status for confirmation rather than silently overwriting. Write the matching open items to `<dir>/tickets.json` (`[{id, title, status, owner, due}]`) so review links them. Done when proposed creates vs updates are distinguished.
 
-### 4a. Review proposals and start selected drafts
+### 4a. Refresh minutes before reviewing proposals
+
+Write the generated items as JSON (`decisions`/`actions`/`questions`, each with `id` and `source`) and run `scripts/minutes.py refresh <dir> --generated g.json [--sources s.json] --expect-rev N`. Refresh replaces only generated material: it leaves `notes.md` byte-for-byte alone (notes added mid-refresh survive), refuses a stale revision, a concurrent refresh, or hand-edited minutes, and prints a `CONFLICT` line for an approved action whose owner/date/outcome changed (its share approval is dropped) and for any generated item that repeats a private note (kept as the user's note, never shared). Relay every `CONFLICT` line to the user.
+
+Use a timecode such as `[00:11:30] Sam` for each draftable action’s source. Start checks the selected fields and quote against current private notes and transcript references, including when reopening a draft. Correct withheld context and refresh before trying again.
+
+### 4b. Review proposals and start selected drafts
 
 Run `scripts/action_review.py serve <dir>` (separate from `minutes.py`; it never edits the minutes, notes or sources) and give the user the printed `http://127.0.0.1:<port>/` URL. Each proposal shows its source span, editable owner and due date (a date is `YYYY-MM-DD` or `unresolved`), and duplicate warnings. Start draft writes exactly one `drafts/<id>.json`, even on a double-click or a second Start; proposals with the same outcome share that one draft. Start takes the same workspace lock as `minutes.py`, so it waits for a running refresh and never drafts from half-refreshed minutes. A proposal whose ticket id or outcome matches an existing ticket offers only Review existing ticket: nothing is recreated. A draft holds only the selected action plus the meeting title, date and that action's source span: no private notes, other actions, transcript pointers or ticket data. Run the draft from that file alone; any ticket write or send from it still needs its own approval (step 7). Shell equivalent: `action_review.py start <dir> <id> [--owner O] [--due D]`. Done when each started draft is listed by `action_review.py list <dir>`.
 
 ### 5. Prepare the follow-up package
 
 Draft concise minutes with decisions, action table, unresolved questions, and next checkpoint. Prepare proposed tickets/tasks and a follow-up email/chat message, but do not publish yet — drafting is not sending. Done when the user can approve each external effect individually.
-
-Write the generated items as JSON (`decisions`/`actions`/`questions`, each with `id` and `source`) and run `scripts/minutes.py refresh <dir> --generated g.json [--sources s.json] --expect-rev N`. Refresh replaces only generated material: it leaves `notes.md` byte-for-byte alone (notes added mid-refresh survive), refuses a stale revision, a concurrent refresh, or hand-edited minutes, and prints a `CONFLICT` line for an approved action whose owner/date/outcome changed (its share approval is dropped) and for any generated item that repeats a private note (kept as the user's note, never shared). Relay every `CONFLICT` line to the user.
 
 ### 6. Share minutes, not the transcript
 

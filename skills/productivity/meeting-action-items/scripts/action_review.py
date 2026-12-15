@@ -36,6 +36,7 @@ import html
 import json
 import os
 import re
+import runpy
 import secrets
 import sys
 import time
@@ -219,11 +220,32 @@ def start_draft(ws: Path, aid: str, owner: str | None = None, due: str | None = 
     with _locked(ws):  # serializes double presses, racing Starts and minutes.py refresh
         row = next((p for p in proposals(ws) if p["id"] == aid), None)
         if row and row["draft_of"]:  # already started, here or on a duplicate
-            return _read_json(_draft_path(ws, row["draft_of"]), None), False
+            draft = _read_json(_draft_path(ws, row["draft_of"]), None)
+            _check_draft_context(ws, draft)
+            return draft, False
         _startable(row, aid)
         if owner is not None or due is not None:
             _save_edit(ws, aid, owner, due)
         return _write_draft(ws, aid), True
+
+
+# Isolated Python (-I) omits the script directory from sys.path. Load the
+# bundled minutes policy by absolute path, never from the meeting workspace.
+_POLICY = runpy.run_path(str(Path(__file__).resolve().with_name("minutes.py")))
+
+
+def _check_draft_context(ws: Path, draft: dict) -> None:
+    private, _ = _POLICY["_notes"](ws)
+    refs = _POLICY["_source_refs"](ws, _minutes(ws))
+    context = draft["context"]
+    span = context["source_span"]
+    # The one permitted anchor is a timecode, optionally followed by a speaker.
+    match = re.fullmatch(r"\[\d{1,2}:[0-5]\d(?::[0-5]\d)?\](?: +([\w '’.-]{1,80}))?", span)
+    if not match or _POLICY["_quotes_private"](span, private):
+        raise Refused("Review the source: use a timecode and optional speaker, not a private reference.")
+    fields = [*draft["action"].values(), context["meeting"], context["date"], context["quote"], match[1] or ""]
+    if not all(isinstance(v, str) for v in fields) or _POLICY["_field_leak"](fields, private, refs):
+        raise Refused("Review the action and its context: private notes and source references cannot enter drafts.")
 
 
 def _write_draft(ws: Path, aid: str) -> dict:
@@ -236,6 +258,7 @@ def _write_draft(ws: Path, aid: str) -> dict:
                     "quote": row["quote"]},
         "approval": APPROVAL_NOTE, "external_effects": [],
     }
+    _check_draft_context(ws, draft)
     (ws / DRAFTS).mkdir(exist_ok=True)
     _write_json(_draft_path(ws, aid), draft)  # atomic: readers never see a partial draft
     return draft

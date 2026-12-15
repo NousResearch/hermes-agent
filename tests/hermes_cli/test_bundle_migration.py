@@ -985,6 +985,40 @@ def test_desktop_defers_when_existing_database_cannot_be_checked(
 
 
 @pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("stale", [False, True], ids=["desktop", "repair"])
+def test_custom_link_inside_managed_venv_is_not_a_hermes_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stale: bool,
+) -> None:
+    from hermes_cli.bundle_migration.shim_repair import repair_dangling_source_shims
+    from pm import environments
+
+    fake_home, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    target = root / "venv" / "bin" / "other-tool"
+    if not stale:
+        _init_source_repo(root)
+        (root / ".git" / "info" / "exclude").write_text("venv/\n", encoding="utf-8")
+        target.parent.mkdir(parents=True)
+        target.write_text("#!/bin/sh\necho custom\n", encoding="utf-8")
+        target.chmod(0o755)
+    shim = fake_home / ".local" / "bin" / "hermes"
+    shim.parent.mkdir(parents=True)
+    shim.symlink_to(target)
+    payload = _fake_bundle_root(tmp_path).parent / "bin"
+    payload.mkdir()
+    (payload / "hermes").write_text("#!/bin/sh\necho bundled\n", encoding="utf-8")
+    (payload / "hermes").chmod(0o755)
+    monkeypatch.setattr(environments, "payload_command_dir", lambda _: payload)
+
+    if stale:
+        result = repair_dangling_source_shims(hermes_home=home)
+    else:
+        result = migrate_from_source(source_root=root, hermes_home=home, delete_checkout=False, require_compatible=True)
+    assert shim.readlink() == target
+    assert result.status == ("nothing_to_migrate" if stale else "deferred")
+
+
+@pytest.mark.platforms("linux", "macos")
 def test_desktop_switch_requires_a_working_posix_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

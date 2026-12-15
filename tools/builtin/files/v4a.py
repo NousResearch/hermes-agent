@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
     from tools.builtin.files.models import PatchResult
 
-from tools.builtin.files.models import PatchResult, _ending_of_line_at, _normalize_line_endings
+from tools.builtin.files.models import PatchResult, _ending_of_line_at
 
 
 class PatchShape(Enum):
@@ -501,7 +501,7 @@ def _apply_move(op: PatchOperation, file_ops: Any) -> ApplyResult:
         True, f"# Moved: {op.file_path} -> {op.new_path}")
 
 
-def _insert_addition_only(new_content: str, hunk: Hunk, insert_text: str) -> tuple[Optional[str], Optional[str]]:
+def _insert_addition_only(new_content: str, hunk: Hunk, lines: list[str]) -> tuple[Optional[str], Optional[str]]:
     """Place an addition-only hunk after its context hint (or at EOF). Returns (content, error).
     The added lines take the ending of the line they follow; nothing else changes."""
     if hunk.context_hint:
@@ -514,14 +514,13 @@ def _insert_addition_only(new_content: str, hunk: Hunk, insert_text: str) -> tup
             eol = new_content.find('\n', hint_at)
             ending = _ending_of_line_at(new_content, hint_at) or '\n'
             if eol == -1:
-                return new_content + ending + _normalize_line_endings(insert_text, ending), None
-            return (new_content[:eol + 1] + _normalize_line_endings(insert_text + '\n', ending)
+                return new_content + ending + ending.join(lines), None
+            return (new_content[:eol + 1] + ending.join(lines) + ending
                     + new_content[eol + 1:]), None
     # No hint / hint not found — append at end as a safe fallback.
     ending = _ending_of_line_at(new_content, len(new_content)) or '\n'
-    body = new_content.rstrip('\n')
-    return (body + ('\n' if body.endswith('\r') else ending)
-            + _normalize_line_endings(insert_text + '\n', ending)), None
+    separator = '' if not new_content or new_content.endswith('\n') else ending
+    return new_content + separator + ending.join(lines) + ending, None
 
 
 def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
@@ -540,7 +539,7 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             continue
         search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
         if not search_lines:
-            inserted, err = _insert_addition_only(new_content, hunk, replacement)
+            inserted, err = _insert_addition_only(new_content, hunk, replace_lines)
             if err or inserted is None:
                 return _fail(err or "Could not insert addition-only hunk")
             new_content = inserted

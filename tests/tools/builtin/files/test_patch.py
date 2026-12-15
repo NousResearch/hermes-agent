@@ -453,6 +453,23 @@ def test_patch_shape_gate_v4a_layer_and_sensitive_header_blocking(tmp_path, monk
     assert apply_v4a_operations(ops_del, fops).success is True and not big.exists()
 
 
+@pytest.mark.parametrize("hint,original,expected", [
+    ("@@ HEADER @@", b"HEADER\n", b"HEADER\nbar 10%\rbar 100%\ndone\n"),
+    ("@@ HEADER @@", b"first\r\nHEADER", b"first\r\nHEADER\r\nbar 10%\rbar 100%\r\ndone"),
+    ("@@", b"HEADER\r\n", b"HEADER\r\nbar 10%\rbar 100%\r\ndone\r\n"),
+    ("@@", b"HEADER\n\n", b"HEADER\n\nbar 10%\rbar 100%\ndone\n"),
+])
+def test_v4a_addition_keeps_embedded_cr_and_original_bytes(tmp_path, hint, original, expected):
+    target = tmp_path / "progress.txt"
+    target.write_bytes(original)
+    ops, err = parse_v4a_patch(
+        f"*** Begin Patch\n*** Update File: {target}\n{hint}\n+bar 10%\rbar 100%\n+done\n*** End Patch\n")
+    assert err is None
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    assert apply_v4a_operations(ops, fops).success
+    assert target.read_bytes() == expected
+
+
 def test_v4a_addition_only_hunk_with_context_hint_and_disambiguation(tmp_path):
     fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
     mod = tmp_path / "mod.py"

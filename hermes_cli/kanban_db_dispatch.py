@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- plugin worker lanes (#166489): the dispatcher grows only by the wiring that hands a claimed card to a matching lane (an `expected_run_id` guard on `_record_task_failure`, a `board` argument on the review gate, and the `kanban_db_lanes` import); the lane logic itself lives in `kanban_db_lanes.py`
 """Dispatcher: crash/stale/orphan detection, failure accounting and the respawn circuit breaker, memory-aware concurrency caps, the one-shot ``dispatch_once`` pass, worker spawning (``_default_spawn``), worker-log rotation and the long-lived ``run_daemon`` loop.
 
 Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached

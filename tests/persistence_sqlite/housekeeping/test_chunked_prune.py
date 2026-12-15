@@ -7,9 +7,16 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
+from hermes_cli import sessions_cmd
+from hermes_cli.web_routers import sessions as web_sessions
+from hermes_constants import get_hermes_home
+from hermes_state import _SessionDB
+from persistence.core.errors import DiskFull, StoreContention
 from persistence.sqlite.housekeeping import maintenance as maint_mod
 from session_retention import run_auto_prune_and_vacuum
 
@@ -189,3 +196,102 @@ def test_auto_prune_retries_after_contention(backend, scope_a, tmp_path, monkeyp
     assert not retry["skipped"] and retry["pruned"] == count - 1
     assert not store.holder()._read_all("SELECT hash FROM system_prompts", [])
     assert run()["skipped"]
+
+
+@pytest.mark.parametrize("phase", ["batch", "cleanup", "media", "stale"])
+def test_auto_prune_finishes_committed_deletes_on_error(backend, scope_a, tmp_path, monkeypatch, phase):
+    store = backend.open(scope_a)
+    rows = [_old_session("a", started_at=1, ended_at=2)]
+    if phase == "batch":
+        rows.append(_old_session("b", started_at=1, ended_at=2))
+    if phase == "stale":
+        rows[0].update(messages=[], ended_at=None, end_reason=None)
+    assert store.maintenance.import_sessions(rows).imported == len(rows)
+    for sid in ("a", "b"):
+        (tmp_path / f"{sid}.jsonl").touch()
+    hooks = []
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda name, **kw: hooks.append(kw["session_id"]))
+
+    def fail(*args):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    if phase == "media":
+        monkeypatch.setattr("session_retention.collect_retired_media", fail)
+    elif phase == "stale":
+        def fail_after_reap(conn):
+            if not conn.execute("SELECT 1 FROM sessions WHERE id='a'").fetchone():
+                fail()
+
+        monkeypatch.setattr(maint_mod, "_delete_unreferenced_system_prompts", fail_after_reap)
+    else:
+        _fail_second_write(store, monkeypatch, sqlite3.OperationalError("database or disk is full"))
+    result = run_auto_prune_and_vacuum(store, None, store_home=tmp_path, media_root=str(tmp_path),
+                                       sessions_dir=tmp_path)
+    assert store.sessions.get("a") is None
+    if phase == "batch":
+        assert store.sessions.get("b") is not None
+    assert not (tmp_path / "a.jsonl").exists()
+    assert (tmp_path / "b.jsonl").exists()
+    assert hooks == ["a"]
+    if phase == "stale":
+        assert result["reaped_open_empty"] == 1
+    else:
+        assert result["pruned"] == 1 and "full" in result["error"]
+
+
+@pytest.mark.parametrize("sweep", ["prune_sessions", "prune_empty_ghost_sessions", "prune_stale_open_empty_sessions"])
+def test_translated_failure_keeps_committed_ids(backend, scope_a, tmp_path, monkeypatch, sweep):
+    store = backend.open(scope_a)
+    rows = [dict(_old_session(sid, started_at=1, ended_at=2), messages=[]) for sid in ("a", "b")]
+    for row in rows:
+        if sweep == "prune_empty_ghost_sessions":
+            row.update(source="tui")
+        elif sweep == "prune_stale_open_empty_sessions":
+            row.update(ended_at=None, end_reason=None)
+    assert store.maintenance.import_sessions(rows).imported == 2
+    _fail_second_write(store, monkeypatch, sqlite3.OperationalError("database or disk is full"))
+    with pytest.raises(DiskFull) as caught:
+        getattr(store.maintenance, sweep)(media_root=str(tmp_path))
+    gone = tuple(sid for sid in ("a", "b") if store.sessions.get(sid) is None)
+    assert len(gone) == 1
+    assert getattr(caught.value, "committed_ids", ()) == gone
+
+
+@pytest.mark.parametrize("consumer", ["auto", "cli", "web", "state"])
+def test_partial_prune_preserves_primary_error_when_cleanup_fails(
+        backend, scope_a, tmp_path, monkeypatch, caplog, consumer):
+    store = backend.open(scope_a)
+    directory = get_hermes_home() / "sessions"
+    directory.mkdir(exist_ok=True)
+    rows = [_old_session(sid, started_at=1, ended_at=2) for sid in ("a", "b")]
+    assert store.maintenance.import_sessions(rows).imported == 2
+    for sid in ("a", "b"):
+        (directory / f"{sid}.jsonl").touch()
+    _fail_second_write(store, monkeypatch, sqlite3.OperationalError("database or disk is full"))
+
+    def fail_collection(*args):
+        raise StoreContention("database is locked")
+
+    monkeypatch.setattr("session_retention.collect_retired_media", fail_collection)
+    if consumer == "auto":
+        result = run_auto_prune_and_vacuum(store, None, store_home=tmp_path, media_root=str(tmp_path),
+                                           sessions_dir=directory)
+        assert result["pruned"] == 1
+        assert result["error"] == "database or disk is full"
+        assert store.state_meta.get("last_auto_prune") is None
+    else:
+        monkeypatch.setattr(web_sessions, "_profile_store", lambda *a, **kw: nullcontext(store))
+        args = SimpleNamespace(older_than="90", dry_run=False, yes=True)
+        db = SimpleNamespace(_store=store, _enter=lambda: None, _leave=lambda: None)
+        calls = {
+            "cli": lambda: sessions_cmd._cmd_prune_or_archive(args, "prune", persistence=store),
+            "web": lambda: web_sessions._prune_sessions(web_sessions.SessionPrune(dry_run=False)),
+            "state": lambda: _SessionDB.prune_sessions(db, sessions_dir=directory),
+        }
+        with pytest.raises(DiskFull) as caught:
+            calls[consumer]()
+        assert getattr(caught.value, "committed_ids", ()) == ("a",)
+    assert store.sessions.get("a") is None and store.sessions.get("b") is not None
+    assert not (directory / "a.jsonl").exists()
+    assert (directory / "b.jsonl").exists()
+    assert "database is locked" in caplog.text

@@ -246,7 +246,7 @@ describe('a delete held on the window’s own machine', () => {
     error: null,
     jobs: [routine],
     loading: false,
-    mutate: async change => change(),
+    mutate: async change => change(() => true),
     refresh: async () => undefined,
     scopeFor: () => ({ profile: 'ops' })
   }

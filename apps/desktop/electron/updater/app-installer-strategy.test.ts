@@ -154,6 +154,126 @@ describe('AppInstallerStrategy.apply', () => {
     expect(result).toEqual({ ok: true, manual: true, bundled: true, mechanism: 'app-installer' })
     expect(calls).toEqual([])
   })
+
+  it('stages the MSIX before stopping the backend and hands stagedFullName to the detached waiter without opening App Installer UI', async () => {
+    const handoffs: unknown[] = []
+    const stages: string[] = []
+    let backendRunning = true
+
+    const { deps, calls } = makeDeps({
+      stagePackage: async (file, url, onProgress) => {
+        expect(backendRunning).toBe(true)
+        expect(file).toBe('update.appinstaller')
+        expect(url).toBe('https://updates.example/hermes-desktop/win32/stable/stable.appinstaller')
+        calls.push('stage')
+        onProgress({ stage: 'fetch', message: 'Staging package', percent: 50 })
+
+        return {
+          stagedFullName: 'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
+          version: '26.1201.2.4413'
+        }
+      },
+      registerPendingRelaunch: async (_fromVersion, handoff) => {
+        calls.push('relaunch-marker')
+        handoffs.push(handoff)
+
+        return { automatic: true, cancel: async () => {} }
+      },
+      teardownBundledBackend: async () => {
+        backendRunning = false
+        calls.push('teardown')
+      },
+      emitUpdateProgress: event => {
+        stages.push(event.stage)
+      }
+    })
+
+    const result = await new AppInstallerStrategy(deps).apply()
+    expect(result).toEqual({
+      ok: true,
+      manual: false,
+      bundled: true,
+      handedOff: true,
+      mechanism: 'app-installer'
+    })
+    expect(calls).toEqual(['prepare', 'stage', 'relaunch-marker', 'teardown', 'quit'])
+    expect(calls).not.toContain('open')
+    expect(handoffs).toEqual([
+      {
+        stagedPackageFullName: 'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
+        fallbackInstallerFile: 'update.appinstaller'
+      }
+    ])
+    expect(stages).toEqual(['fetch', 'fetch', 'restart'])
+  })
+
+  it('keeps the backend alive when pre-stop staging fails', async () => {
+    const stages: string[] = []
+
+    const { deps, calls } = makeDeps({
+      stagePackage: async () => {
+        calls.push('stage')
+        throw new Error('Network unreachable (0x80072EE7)')
+      },
+      emitUpdateProgress: event => {
+        stages.push(event.stage)
+      }
+    })
+
+    await expect(new AppInstallerStrategy(deps).apply()).rejects.toThrow('Network unreachable')
+    expect(calls).toEqual(['prepare', 'stage'])
+    expect(stages.at(-1)).toBe('error')
+  })
+
+  it('returns updateAvailable=false without teardown when staging reports alreadyCurrent', async () => {
+    const { deps, calls } = makeDeps({
+      stagePackage: async () => {
+        calls.push('stage')
+
+        return { alreadyCurrent: true, version: '26.1201.2.4413' }
+      }
+    })
+
+    const result = await new AppInstallerStrategy(deps).apply()
+    expect(result).toEqual({ ok: true, updateAvailable: false, bundled: true, mechanism: 'app-installer' })
+    expect(calls).toEqual(['prepare', 'stage'])
+  })
+
+  it('falls back to opening App Installer UI when the detached waiter cannot start after staging', async () => {
+    const { deps, calls } = makeDeps({
+      stagePackage: async () => {
+        calls.push('stage')
+
+        return {
+          stagedFullName: 'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
+          version: '26.1201.2.4413'
+        }
+      },
+      registerPendingRelaunch: async () => {
+        calls.push('relaunch-marker')
+
+        return { automatic: false, cancel: async () => {} }
+      }
+    })
+
+    const result = await new AppInstallerStrategy(deps).apply()
+    expect(result.ok).toBe(true)
+    expect(calls).toEqual(['prepare', 'stage', 'relaunch-marker', 'teardown', 'open', 'quit'])
+  })
+
+  it('falls back to App Installer UI when stagePackage returns null', async () => {
+    const { deps, calls } = makeDeps({
+      stagePackage: async () => {
+        calls.push('stage')
+
+        return null
+      }
+    })
+
+    const result = await new AppInstallerStrategy(deps).apply()
+    expect(result.ok).toBe(true)
+    expect(calls).toEqual(['prepare', 'stage', 'relaunch-marker', 'teardown', 'open', 'quit'])
+  })
 })
 
 it.each([
@@ -213,3 +333,218 @@ it.each([
     expect(calls).toEqual(['relaunch-marker', 'teardown', 'restore'])
   }
 )
+
+it('pinned channel feeds skip pre-stop staging and preserve verified App Installer handoff', async (): Promise<void> => {
+  const events: string[] = []
+
+  const { deps } = makeDeps({
+    appVersion: '26.1130.23.2922',
+    feed: {
+      url: 'https://updates.example/hermes-desktop/win32/channel/channel.appinstaller',
+      version: '26.1201.2.4413',
+      verifyPrepared: async (): Promise<void> => {
+        events.push('verify-prepared')
+      }
+    },
+    stagePackage: async () => {
+      events.push('stage-package')
+
+      return { stagedFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj' }
+    },
+    installer: {
+      prepare: async (): Promise<string> => {
+        events.push('prepare')
+
+        return 'C:\\temp\\channel.appinstaller'
+      },
+      open: async (): Promise<string> => {
+        events.push('open')
+
+        return ''
+      }
+    },
+    teardownBundledBackend: (): void => {
+      events.push('teardown')
+    },
+    quit: (): void => {
+      events.push('quit')
+    }
+  })
+
+  const result = await new AppInstallerStrategy(deps).apply()
+
+  expect(result.handedOff).toBe(true)
+  expect(events).toEqual(['prepare', 'verify-prepared', 'teardown', 'open', 'quit'])
+})
+
+it('pre-stages MSIX in the background while Hermes runs so apply skips staging and restarts immediately', async (): Promise<void> => {
+  const events: string[] = []
+  let registeredHandoff: unknown
+
+  const { deps } = makeDeps({
+    appVersion: '26.1130.23.2922',
+    run: async () => ({ code: 0, stdout: JSON.stringify({ available: true }) }),
+    installer: {
+      prepare: async (): Promise<string> => {
+        events.push('prepare-descriptor')
+
+        return 'C:\\temp\\canary.appinstaller'
+      },
+      open: async (): Promise<string> => {
+        events.push('open-appinstaller')
+
+        return ''
+      }
+    },
+    stagePackage: async () => {
+      events.push('stage-msix')
+
+      return {
+        stagedFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
+        version: '26.1201.2.4413'
+      }
+    },
+    teardownBundledBackend: (): void => {
+      events.push('teardown')
+    },
+    registerPendingRelaunch: async (_from, handoff) => {
+      events.push('register-relaunch')
+      registeredHandoff = handoff
+
+      return { automatic: true, cancel: async () => undefined }
+    },
+    quit: (): void => {
+      events.push('quit')
+    }
+  })
+
+  const strategy = new AppInstallerStrategy(deps)
+  expect(strategy.canPrestage).toBe(true)
+  expect(await strategy.prepare()).toEqual({ version: '26.1201.2.4413' })
+  expect(events).toEqual(['prepare-descriptor', 'stage-msix'])
+  expect(await strategy.check()).toMatchObject({
+    updateAvailable: true,
+    preparedVersion: '26.1201.2.4413',
+    prestageStatus: 'ready',
+    prestageSupported: true
+  })
+
+  events.length = 0
+  const result = await strategy.apply()
+  expect(result.handedOff).toBe(true)
+  expect(events).toEqual(['register-relaunch', 'teardown', 'quit'])
+  expect(registeredHandoff).toEqual({
+    stagedPackageFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
+    fallbackInstallerFile: 'C:\\temp\\canary.appinstaller'
+  })
+})
+
+it('invalidates a pre-staged MSIX and stages the newer release when the feed advances from A to B', async (): Promise<void> => {
+  let feedVersion = '26.1201.2.4413'
+  const stagedVersions: string[] = []
+  let registeredHandoff: unknown
+
+  const { deps } = makeDeps({
+    appVersion: '26.1130.23.2922',
+    run: async () => ({ code: 0, stdout: JSON.stringify({ available: true }) }),
+    installer: {
+      prepare: async () => `C:\\temp\\canary-${feedVersion}.appinstaller`,
+      open: async () => ''
+    },
+    readDescriptorVersion: async () => feedVersion,
+    stagePackage: async () => {
+      stagedVersions.push(feedVersion)
+
+      return {
+        stagedFullName: `NousResearch.HermesBundledCanary_${feedVersion}_x64__e60prshbsznhj`,
+        version: feedVersion
+      }
+    },
+    registerPendingRelaunch: async (_from, handoff) => {
+      registeredHandoff = handoff
+
+      return { automatic: true, cancel: async () => undefined }
+    }
+  })
+
+  const strategy = new AppInstallerStrategy(deps)
+  expect(await strategy.prepare()).toEqual({ version: '26.1201.2.4413' })
+  expect(await strategy.check()).toMatchObject({
+    updateAvailable: true,
+    latestTag: '26.1201.2.4413',
+    preparedVersion: '26.1201.2.4413',
+    prestageStatus: 'ready'
+  })
+
+  // Publisher advances feed to B before the user restarts.
+  feedVersion = '26.1202.9.1000'
+  const afterAdvance = await strategy.check()
+  expect(afterAdvance.latestTag).toBe('26.1202.9.1000')
+  expect(afterAdvance.preparedVersion).toBeUndefined()
+  expect(afterAdvance.prestageStatus).toBeUndefined()
+
+  // Re-stage A and advance directly to B before apply() without an intervening check().
+  feedVersion = '26.1201.2.4413'
+  await strategy.prepare()
+  feedVersion = '26.1202.9.1000'
+
+  const result = await strategy.apply()
+  expect(result.handedOff).toBe(true)
+  expect(stagedVersions).toEqual(['26.1201.2.4413', '26.1201.2.4413', '26.1202.9.1000'])
+  expect(registeredHandoff).toEqual({
+    stagedPackageFullName: 'NousResearch.HermesBundledCanary_26.1202.9.1000_x64__e60prshbsznhj',
+    fallbackInstallerFile: 'C:\\temp\\canary-26.1202.9.1000.appinstaller'
+  })
+})
+
+it('falls back to the already-staged MSIX when offline during apply and serializes concurrent descriptor reads', async (): Promise<void> => {
+  let feedVersion = '26.1201.2.4413'
+  let offline = false
+  let activePrepares = 0
+  let maxConcurrentPrepares = 0
+  let registeredHandoff: unknown
+
+  const { deps } = makeDeps({
+    appVersion: '26.1130.23.2922',
+    run: async () => ({ code: 0, stdout: JSON.stringify({ available: true }) }),
+    installer: {
+      prepare: async () => {
+        if (offline) {
+          throw new Error('ENETUNREACH')
+        }
+
+        activePrepares += 1
+        maxConcurrentPrepares = Math.max(maxConcurrentPrepares, activePrepares)
+        await new Promise(resolve => setTimeout(resolve, 10))
+        activePrepares -= 1
+
+        return `C:\\temp\\canary-${feedVersion}.appinstaller`
+      },
+      open: async () => ''
+    },
+    readDescriptorVersion: async () => feedVersion,
+    stagePackage: async () => ({
+      stagedFullName: `NousResearch.HermesBundledCanary_${feedVersion}_x64__e60prshbsznhj`,
+      version: feedVersion
+    }),
+    registerPendingRelaunch: async (_from, handoff) => {
+      registeredHandoff = handoff
+
+      return { automatic: true, cancel: async () => undefined }
+    }
+  })
+
+  const strategy = new AppInstallerStrategy(deps)
+  // Concurrent check() + prepare() must never overlap installer.prepare() on the shared temp file.
+  await Promise.all([strategy.check(), strategy.prepare()])
+  expect(maxConcurrentPrepares).toBe(1)
+
+  // Lose connectivity after staging succeeded: Restart to update must still hand off the staged package.
+  offline = true
+  const result = await strategy.apply()
+  expect(result.handedOff).toBe(true)
+  expect(registeredHandoff).toEqual({
+    stagedPackageFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
+    fallbackInstallerFile: 'C:\\temp\\canary-26.1201.2.4413.appinstaller'
+  })
+})

@@ -18,7 +18,7 @@ import tempfile
 import pytest
 
 import tools.terminal_tool as tt
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 
 @pytest.fixture(autouse=True)

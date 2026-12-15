@@ -30,6 +30,23 @@ REPLY = {
 }
 
 
+def test_search_output_cannot_invent_or_replace_a_test_run(tmp_path):
+    from agent.second_opinion import _test_evidence
+
+    source = tmp_path / "test_slug.py"
+    source.write_text('assert "FAILED test_slug.py::test_collapse"\n# test_unrun FAILED\n', encoding="utf-8")
+    hits = subprocess.check_output(
+        ["git", "grep", "--no-index", "-n", "FAILED", "--", source.name], cwd=tmp_path, encoding="utf-8"
+    )
+    run = {"role": "tool", "name": "terminal", "content": "test_slug.py::test_collapse PASSED [100%]"}
+    search = {"role": "tool", "name": "terminal", "content": hits}
+    assert not _test_evidence("test_unrun", [search]).ran
+    assert _test_evidence("test_collapse", [run, search]).result == "PASSED"
+    assert not _test_evidence("test_unrun", [{**run, "content": "FAILED test_slug.py::test_other - test_unrun"}]).ran
+    assert _test_evidence("test_x", [{**run, "content": "test_x (pkg.Test.test_x) ... ok"}]).result == "OK"
+    assert _test_evidence("TestX", [{**run, "content": "--- FAIL: TestX (0.01s)"}]).result == "FAIL"
+
+
 @pytest.fixture
 def route(tmp_path, monkeypatch):
     """A loopback route named ``reviewprov`` plus the request bodies it received."""

@@ -41,8 +41,14 @@ _SAFE_RANGE = re.compile(r"^[A-Za-z0-9_./~^@{}:+-]+$")
 _ANCHOR = re.compile(r"^(P|D\d+|T\d+|C\d+)$")
 # Tools whose output is a command's own output (a test run), not a file read or a search.
 _COMMAND_TOOLS = frozenset({"terminal", "execute_code"})
-# A result a test runner printed for one test: pytest/jest/go (`PASSED`, `--- FAIL:`) and unittest (`... ok`).
-_TEST_RESULT = re.compile(r"\b(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS|PASS|FAIL|SKIP)\b|\.\.\. (ok|FAIL|ERROR|skipped)\b")
+# Match the runner's identity field, never arbitrary text in a failure reason or search hit.
+_PYTEST_NODE = r"(?:[A-Za-z]:)?[^:\s]+(?:::[^:\s]+)+"
+_RUNNER_RECORDS = (
+    re.compile(rf"(?P<name>{_PYTEST_NODE})\s+(?P<status>PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\b"),
+    re.compile(rf"(?P<status>FAILED|ERROR|PASSED)\s+(?P<name>{_PYTEST_NODE})(?=\s|$)"),
+    re.compile(r"(?P<name>\w+)\s+\([\w.]+\)\s+\.\.\. (?P<status>ok|FAIL|ERROR|skipped)\b"),
+    re.compile(r"--- (?P<status>PASS|FAIL|SKIP): (?P<name>\S+)(?=\s|$)"),
+)
 # Results where the runner reported the test but never executed its body.
 _NOT_EXECUTED = frozenset({"SKIPPED", "SKIP"})
 # Provider names that pick a route by policy rather than naming one.
@@ -263,17 +269,20 @@ def _test_evidence(test_id: str, messages: list[dict[str, Any]]) -> TestEvidence
     ``read_file`` of the test, a search hit or an ``echo`` of its name is not a run. A skip is
     reported (``result``) but not executed (``ran=False``)."""
     names = _tool_names(messages)
-    named = re.compile(rf"(?<![\w-]){re.escape(test_id)}(?![\w.:-])")
     for message in reversed(messages or []):
         if not isinstance(message, dict) or message.get("role") != "tool":
             continue
         if (message.get("name") or names.get(str(message.get("tool_call_id") or ""))) not in _COMMAND_TOOLS:
             continue
         lines = _command_output(message).splitlines()
-        for i, line in enumerate(lines):
-            if named.search(line) and (match := _TEST_RESULT.search(line)):
+        for i in reversed(range(len(lines))):
+            line = lines[i].strip()
+            for record in _RUNNER_RECORDS:
+                match = record.match(line)
+                if not match or test_id not in (match["name"], match["name"].rsplit("::", 1)[-1]):
+                    continue
                 start = max(0, i - 5)
-                result = (match.group(1) or match.group(2)).upper()
+                result = match["status"].upper()
                 return TestEvidence(test_id, result not in _NOT_EXECUTED,
                                     "\n".join(lines[start:start + _TEST_EXCERPT_LINES]), result)
     return TestEvidence(test_id, False)

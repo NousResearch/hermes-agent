@@ -20,7 +20,14 @@ describe('migrateTilesForProfile', () => {
     vi.resetModules()
   })
 
-  it('moves tabs, bot tiles, cached tails, remembered ids and owner hints to the new profile name', async () => {
+  it.each([
+    ['classic', 'hutnik-projectmanager'],
+    ['redesign', '__window__']
+  ])('%s: moves tabs, bot tiles, cached tails, remembered ids and owner hints to the new profile name', async (shell, bucket) => {
+    if (shell === 'classic') {
+      window.localStorage.setItem('hermes.desktop.agentShell.v1', 'false')
+    }
+
     const storage = await import('@/lib/storage')
     storage.writeJson('hermes.desktop.sessionTiles.v2', {
       webdesign_bhp: [
@@ -84,7 +91,7 @@ describe('migrateTilesForProfile', () => {
     type Tile = { ownerRoute?: { profile: string; targetProfile?: string }; storedSessionId: string }
     const tiles = storage.readJson<Record<string, Tile[]>>('hermes.desktop.sessionTiles.v2')
     expect(tiles?.webdesign_bhp).toBeUndefined()
-    expect(tiles?.['hutnik-projectmanager']?.map(t => [t.storedSessionId, t.ownerRoute?.profile])).toEqual([
+    expect(tiles?.[bucket]?.map(t => [t.storedSessionId, t.ownerRoute?.profile])).toEqual([
       ['s-1', 'hutnik-projectmanager']
     ])
     expect(tiles?.__bots_workspace__?.map(t => t.ownerRoute)).toEqual([

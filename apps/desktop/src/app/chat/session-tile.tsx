@@ -75,6 +75,7 @@ import {
   type SessionTile,
   sessionTileDelegate
 } from '@/store/session-states'
+import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -724,9 +725,14 @@ export function startUnrestoredTileTitleBackfill(lookup = probeStoredSession): (
 
 /** Drop persisted tile bindings that belong to a different backend than the
  *  one that just became active, and latch the wrong-backend error so a later
- *  resume cannot turn a cross-backend 404 into the durable-session retry copy. */
+ *  resume cannot turn a cross-backend 404 into the durable-session retry copy.
+ *  Classic only: the redesign's tabs span machines and resume on their own. */
 export function startTileBackendIdentityGuard(activeConnection = () => $connection.get()): () => void {
   const run = () => {
+    if ($sessionListSpansProfiles.get()) {
+      return
+    }
+
     const connection = activeConnection()
     const tiles = $sessionTiles.get()
     const next = unbindTilesForBackendIdentityChange(tiles, connection)

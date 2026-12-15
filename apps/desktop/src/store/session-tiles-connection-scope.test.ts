@@ -6,6 +6,7 @@ import type { HermesConnection } from '@/global'
 import { $activeGatewayProfile } from './profile'
 import { $selectedStoredSessionId, setConnection } from './session'
 import { $sessionTiles, openSessionTile } from './session-states'
+import { $shellChoice } from './shell-variant'
 
 const profile = 'connection-scope-regression'
 
@@ -30,8 +31,13 @@ const otherRemote = {
   profile
 } as unknown as HermesConnection
 
+const TILES_KEY = 'hermes.desktop.sessionTiles.v2'
+
 beforeEach(() => {
   window.localStorage.clear()
+  // Classic keeps one tab set per backend; the redesign's window set is below.
+  window.localStorage.setItem('hermes.desktop.agentShell.v1', 'false')
+  $shellChoice.set(false)
   setConnection(local)
   $activeGatewayProfile.set(profile)
   $selectedStoredSessionId.set(null)
@@ -74,7 +80,7 @@ describe('session tiles across registered backend switches (#120106)', () => {
 
     // A restart must keep the composite key; profile-only migration would
     // silently fold remote tabs back into the local bucket.
-    const persisted = JSON.parse(window.localStorage.getItem('hermes.desktop.sessionTiles.v2') || '{}')
+    const persisted = JSON.parse(window.localStorage.getItem(TILES_KEY) || '{}')
     expect(persisted[profile]?.map((tile: { storedSessionId: string }) => tile.storedSessionId)).toEqual([
       'stored-local'
     ])
@@ -102,7 +108,7 @@ describe('session tiles across registered backend switches (#120106)', () => {
 
   it('migrates legacy remote-owned tabs out of a profile-only bucket', async () => {
     window.localStorage.setItem(
-      'hermes.desktop.sessionTiles.v2',
+      TILES_KEY,
       JSON.stringify({
         [profile]: [
           { dir: 'right', ownerRoute: { connectionId: 'local', profile }, storedSessionId: 'legacy-local' },
@@ -124,5 +130,66 @@ describe('session tiles across registered backend switches (#120106)', () => {
       'legacy-local',
       'legacy-unknown-owner'
     ])
+  })
+})
+
+describe('redesign: the tab strip belongs to the window', () => {
+  const homelab = { connectionId: 'homelab', profile: 'studio' }
+
+  async function launch(stored?: object) {
+    window.localStorage.clear()
+
+    if (stored) {
+      window.localStorage.setItem(TILES_KEY, JSON.stringify(stored))
+    }
+
+    vi.resetModules()
+    const session = await import('./session')
+    const gatewayProfile = await import('./profile')
+    const tiles = await import('./session-states')
+    gatewayProfile.$activeGatewayProfile.set(profile)
+    session.setConnection(local)
+
+    return { gatewayProfile, session, tiles, ids: () => tiles.$sessionTiles.get().map(tile => tile.storedSessionId) }
+  }
+
+  it('keeps every tab when a chat on another machine moves the active gateway', async () => {
+    const { gatewayProfile, ids, session, tiles } = await launch()
+    tiles.openSessionTile('stored-local', 'right', undefined, undefined, {
+      workspaceMode: 'sessions',
+      ownerRoute: { connectionId: 'local', profile }
+    })
+
+    // Opening a Studio box chat puts the active gateway on that machine and profile.
+    session.setConnection(remote)
+    gatewayProfile.$activeGatewayProfile.set(homelab.profile)
+    tiles.openSessionTile('stored-remote', 'right', undefined, undefined, {
+      workspaceMode: 'sessions',
+      ownerRoute: homelab
+    })
+    expect(ids()).toEqual(['stored-local', 'stored-remote'])
+
+    session.setConnection(local)
+    gatewayProfile.$activeGatewayProfile.set(profile)
+    expect(ids()).toEqual(['stored-local', 'stored-remote'])
+    expect(tiles.$sessionTiles.get().map(tile => tile.ownerRoute?.connectionId)).toEqual(['local', 'homelab'])
+  })
+
+  it('keeps the tabs an older version stored per machine and profile', async () => {
+    const bot = { ownerRoute: homelab, storedSessionId: 'bot', workspaceMode: 'bots' }
+
+    const { ids } = await launch({
+      [profile]: [{ storedSessionId: 'local-chat' }, { storedSessionId: 'both' }],
+      [`conn:homelab::${homelab.profile}`]: [
+        { ownerRoute: homelab, storedSessionId: 'remote-chat' },
+        { ownerRoute: homelab, storedSessionId: 'both' }
+      ],
+      __bots_workspace__: [bot]
+    })
+
+    expect(ids()).toEqual(['local-chat', 'both', 'remote-chat', 'bot'])
+    const persisted = JSON.parse(window.localStorage.getItem(TILES_KEY) || '{}')
+    expect(Object.keys(persisted).sort()).toEqual(['__bots_workspace__', '__window__'])
+    expect(persisted.__bots_workspace__).toEqual([bot])
   })
 })

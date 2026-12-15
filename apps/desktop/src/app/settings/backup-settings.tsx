@@ -24,6 +24,7 @@ import {
   checkRestore,
   dismissTransfer,
   pauseRestore,
+  requiresConfirmation,
   retryTransfer,
   startTransfer,
   transferKey,
@@ -419,18 +420,19 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         return null
       }
       const partial = phase.action === 'transfer' && operation.points.get(phase.agent.id)
-      const message = phase.error instanceof TransferTargetChanged
+      const changed = requiresConfirmation(operation)
+      const message = changed ? copy.startAgain : phase.error instanceof TransferTargetChanged
         ? `${t.prompts.reconnect}: ${phase.agent.name}`
         : transferErrorMessage(phase.error)
       return (
         <Outcome
           actions={[
-            { label: copy.cancel, onClick: backToAgents },
+            ...(changed ? [] : [{ label: copy.cancel, onClick: backToAgents }]),
             ...(partial ? [{ disabled: Boolean(busy), label: copy.undo, onClick: revert }] : []),
             {
               disabled: Boolean(busy),
-              label: copy.retry,
-              onClick: phase.action === 'undo' ? revert : () => retryTransfer(operation),
+              label: changed ? copy.startAgain : copy.retry,
+              onClick: changed ? backToAgents : phase.action === 'undo' ? revert : () => retryTransfer(operation),
               primary: true
             }
           ]}

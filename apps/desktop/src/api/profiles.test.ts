@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as AgentTransfer from '@/lib/agent-transfer'
 import { transferAgent, undoTransfer } from '@/lib/agent-transfer'
@@ -19,6 +19,10 @@ vi.mock('@/lib/agent-transfer', async importOriginal => ({
 describe('profile transfer ownership', () => {
   const original = window.hermesDesktop
   const source = { connectionId: 'one', profile: 'work' }
+  const connections = { list: async () => ({ connections: [{ id: 'one', kind: 'remote', url: 'https://source.example' }] }) }
+  beforeEach(() => {
+    window.hermesDesktop = { connections } as unknown as Window['hermesDesktop']
+  })
   const agent = {
     dashboardGatewayState: 'active',
     id: 'one',
@@ -35,7 +39,7 @@ describe('profile transfer ownership', () => {
   })
 
   it.each(['rename', 'delete', 'unqualified remote'])('matches explicit local ownership on %s', async action => {
-    window.hermesDesktop = { api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
+    window.hermesDesktop = { connections, api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
     const local = { connectionId: 'local', profile: 'work' }
     const ambient = { connectionId: null, profile: 'work' }
     setApiRequestLocalMode(action !== 'unqualified remote')
@@ -60,7 +64,7 @@ describe('profile transfer ownership', () => {
   })
 
   it.each(['rename', 'delete'])('keeps the target reserved during Undo across %s', async action => {
-    window.hermesDesktop = { api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
+    window.hermesDesktop = { connections, api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
     vi.mocked(transferAgent).mockResolvedValueOnce(result)
     startTransfer(source, agent)
     await vi.waitFor(() => expect($agentTransfers.get()[transferKey(source)].status.kind).toBe('done'))
@@ -91,7 +95,7 @@ describe('profile transfer ownership', () => {
         action === 'pending rename' ? 'working' : 'done'
       )
     )
-    window.hermesDesktop = { api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
+    window.hermesDesktop = { connections, api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
     setApiRequestConnection(action === 'other connection' ? 'two' : 'one')
     const change = action === 'delete' ? deleteProfile('work') : renameProfile('work', 'renamed')
     setApiRequestConnection('two')

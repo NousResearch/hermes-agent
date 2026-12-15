@@ -250,6 +250,60 @@ it.each([
   }
 })
 
+it.each(['edited', 'label', 'chunk dispatch', 'backup dispatch', 'recovery'])(
+  'pins the confirmed source through Retry: %s', async mode => {
+    const source = { connectionId: 'remote', profile: 'work' }
+    const row = { id: 'remote', kind: 'remote', label: 'Original', url: 'https://SOURCE.example:443/' }
+    const destination = savedGateway()
+    vi.stubGlobal('window', { hermesDesktop: { connections: { list: async () => ({ connections: [row, destination] }) } } })
+    const current = () => $agentTransfers.get()[transferKey(source)]
+    const backend = fakeBackends(new Uint8Array(2), { importFails: mode === 'recovery' })
+    const sent: string[] = []
+    let offline = mode !== 'recovery'
+    const dispatch = withCloudSignInSentinel(async (owner: TransferEndpoint, req: HermesApiRequest) => {
+      if (offline) {
+        throw new Error('offline')
+      }
+      if (owner.connectionId === row.id) {
+        if ((mode === 'chunk dispatch' && req.path.includes('/backup/chunk')) ||
+            (mode === 'backup dispatch' && req.path === '/api/ops/backup')) {
+          row.url = 'https://second.example'
+        }
+        checkTransferDestination(req.expectedTransferUrl, row.url)
+        sent.push(row.url)
+        return backend.request(SOURCE, req)
+      }
+      return backend.request(owner, req)
+    })
+    vi.mocked(transferRequest).mockImplementation((owner, req) => dispatch(owner, req).then(unwrapCloudSignInIpc))
+    vi.useFakeTimers()
+    try {
+      startTransfer(source, agent)
+      await vi.runAllTimersAsync()
+      expect(current().status.kind).toBe('failed')
+      offline = false
+      row.label = 'Edited'
+      row.url = mode === 'edited' || mode === 'recovery' ? 'https://second.example' : 'https://source.example'
+      backend.calls.length = 0
+      retryTransfer(current())
+      await vi.runAllTimersAsync()
+      expect(sent).not.toContain('https://second.example')
+      expect(current().status.kind).toBe(mode === 'label' ? 'done' : 'failed')
+      expect(backend.calls.some(({ req }) => req.path === '/api/ops/transfer/restore')).toBe(mode === 'label')
+      if (mode === 'recovery') {
+        void undoAgentTransfer(current())
+        await vi.runAllTimersAsync()
+        expect(backend.calls.some(({ req }) => req.path === '/api/ops/import')).toBe(true)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+      $agentTransfers.set({})
+      vi.mocked(transferRequest).mockReset()
+    }
+  }
+)
+
 it.each(['offline', 'changed', 'unmount'])('pauses unresolved restore: %s', async mode => {
   const row = savedGateway()
   const backend = fakeBackends(new Uint8Array(2), { flaky: mode === 'offline' ? 12 : 0 })

@@ -2,7 +2,7 @@ import { randomUuid } from '@hermes/shared'
 import { computed, map } from 'nanostores'
 
 import { ambientOwnerConnectionId } from '@/api/client'
-import type { DesktopCloudAgent } from '@/global'
+import type { DesktopCloudAgent, DesktopRegistryConnection } from '@/global'
 import {
   cloudEndpoint,
   createUndoLedger,
@@ -34,6 +34,7 @@ interface Flow {
   owner: TransferEndpoint
   org?: string
   source: TransferEndpoint
+  sourceDial?: SourceDial
   target?: TransferEndpoint
   points: UndoLedger
 }
@@ -127,10 +128,34 @@ function publish(operation: Operation, status: TransferStatus) {
   )
 }
 
+export class TransferSourceChanged extends TransferTargetChanged {}
+
+interface SourceDial {
+  identity: string
+  url?: string
+}
+
+function sourceDial(row?: DesktopRegistryConnection): SourceDial {
+  if (row?.kind === 'ssh') {
+    return { identity: JSON.stringify([row.host, row.port, row.user, row.remoteHermesPath, row.remoteProfile]) }
+  }
+  const url = reservationUrl(row?.url)
+  if (!url) {
+    throw new TransferSourceChanged()
+  }
+  return { identity: url, url }
+}
+
+async function savedSource(id: string) {
+  const registry = await window.hermesDesktop?.connections?.list()
+  return sourceDial(registry?.connections.find(row => row.id === id))
+}
+
 // Editing a saved address keeps its ID. Recheck even between upload, restore and polling.
 function boundRequest(operation: Operation, target: TransferEndpoint): TransferRequestFn {
-  const expected = reservationUrl(operation.agent.dashboardUrl)
+  const destination = reservationUrl(operation.agent.dashboardUrl)
   return async (owner, request) => {
+    const expected = owner === target ? destination : operation.sourceDial?.url
     if (owner === target) {
       const registry = await window.hermesDesktop?.connections?.list()
       const row = registry?.connections.find(connection => connection.id === target.connectionId)
@@ -138,16 +163,25 @@ function boundRequest(operation: Operation, target: TransferEndpoint): TransferR
       if (!expected || !supported || reservationUrl(row.url) !== expected) {
         throw new TransferTargetChanged()
       }
+    } else if (operation.sourceDial && operation.owner.connectionId) {
+      const current = await savedSource(operation.owner.connectionId)
+      if (current.identity !== operation.sourceDial.identity) {
+        throw new TransferSourceChanged()
+      }
     }
     operation.controller.signal.throwIfAborted()
-    if (owner !== target) {
-      return transferRequest(currentAttempt(operation.controller)![1].source, request)
-    }
+    const source = currentAttempt(operation.controller)![1].source
+    const endpoint =
+      owner === target
+        ? target
+        : operation.sourceDial
+          ? { ...source, connectionId: operation.owner.connectionId }
+          : source
     try {
-      return await transferRequest(target, { ...request, expectedTransferUrl: expected })
+      return await transferRequest(endpoint, expected ? { ...request, expectedTransferUrl: expected } : request)
     } catch (error) {
       if (error && typeof error === 'object' && 'hermesIpc' in error && error.hermesIpc === 'transfer-target-changed') {
-        throw new TransferTargetChanged()
+        throw owner === target ? new TransferTargetChanged() : new TransferSourceChanged()
       }
       throw error
     }
@@ -170,6 +204,16 @@ async function run(flow: Flow, previous?: TransferStatus) {
   $agentTransfers.setKey(transferKey(flow.owner), operation)
 
   try {
+    const id = flow.owner.connectionId
+    if (id && id !== 'local') {
+      const current = await savedSource(id)
+      controller.signal.throwIfAborted()
+      if (flow.sourceDial && flow.sourceDial.identity !== current.identity) {
+        throw new TransferSourceChanged()
+      }
+      operation = { ...operation, sourceDial: current }
+      publish(operation, operation.status)
+    }
     const target = flow.target ?? cloudEndpoint(await connectCloudAgent(agent, org))
     controller.signal.throwIfAborted()
     operation = { ...operation, target }
@@ -264,10 +308,19 @@ export function startTransfer(source: TransferEndpoint, agent: DesktopCloudAgent
   }
 }
 
+export function requiresConfirmation(operation: Operation) {
+  const id = operation.owner.connectionId
+  return (
+    operation.status.kind === 'failed' &&
+    (operation.status.error instanceof TransferSourceChanged || Boolean(id && id !== 'local' && !operation.sourceDial))
+  )
+}
+
 export function retryTransfer(operation: Operation) {
   if (
     $agentTransfers.get()[transferKey(operation.owner)] === operation &&
-    (operation.status.kind === 'failed' || operation.status.kind === 'confirm')
+    (operation.status.kind === 'failed' || operation.status.kind === 'confirm') &&
+    !requiresConfirmation(operation)
   ) {
     void run(operation, operation.points.get(operation.agent.id) ? operation.status : undefined)
   }

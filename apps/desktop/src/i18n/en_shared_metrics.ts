@@ -30,7 +30,7 @@ export const enSharedMetrics: Translations['sharedMetrics'] = {
   hostedReceipt: {
     title: 'Tell Nous Portal about your first reply?',
     body:
-      'Portal launched this agent. If you allow it, this tab tells Portal once that your agent replied. Portal links that to your Nous account through its sign-in cookie. No messages or IDs are sent. Separate from usage statistics.',
+      'If you allow it, this tab tells Portal once that your agent replied. Portal uses its sign-in cookie to link that event to your Nous account. No chat content is shared. This is separate from usage statistics.',
     allow: 'Allow',
     decline: 'No thanks'
   }

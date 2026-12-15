@@ -29,7 +29,7 @@ export const jaSharedMetrics = {
   hostedReceipt: {
     title: '最初の返信を Nous Portal に知らせますか？',
     body:
-      'このエージェントは Portal から起動されました。許可すると、このタブはエージェントが返信したことを Portal に一度だけ知らせます。Portal はサインイン Cookie を通じてこれをあなたの Nous アカウントに関連付けます。メッセージや ID は送信されません。使用統計とは別の設定です。',
+      '許可すると、このタブはエージェントが返信したことを Portal に一度だけ知らせます。Portal はサインイン Cookie を使って、このイベントをあなたの Nous アカウントに紐付けます。チャットの内容は共有されません。利用統計とは別の設定です。',
     allow: '許可',
     decline: '許可しない'
   }

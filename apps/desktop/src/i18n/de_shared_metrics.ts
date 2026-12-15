@@ -32,7 +32,7 @@ export const deSharedMetrics = {
   hostedReceipt: {
     title: 'Nous Portal über deine erste Antwort informieren?',
     body:
-      'Portal hat diesen Agenten gestartet. Wenn du zustimmst, meldet dieser Tab Portal einmalig, dass dein Agent geantwortet hat. Portal verknüpft das über sein Anmelde-Cookie mit deinem Nous-Konto. Es werden keine Nachrichten oder IDs gesendet. Unabhängig von den Nutzungsstatistiken.',
+      'Wenn du zustimmst, meldet dieser Tab Portal einmalig, dass dein Agent geantwortet hat. Portal ordnet das Ereignis über sein Anmelde-Cookie deinem Nous-Konto zu. Chatinhalte werden nicht geteilt. Diese Entscheidung ist unabhängig von der Nutzungsstatistik.',
     allow: 'Erlauben',
     decline: 'Nein danke'
   }

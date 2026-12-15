@@ -33,7 +33,7 @@ export const frSharedMetrics = {
   hostedReceipt: {
     title: 'Signaler votre première réponse à Nous Portal ?',
     body:
-      'Portal a lancé cet agent. Si vous l’autorisez, cet onglet signale une fois à Portal que votre agent a répondu. Portal relie cette information à votre compte Nous via son cookie de connexion. Aucun message ni identifiant n’est envoyé. Indépendant des statistiques d’utilisation.',
+      'Si vous l’autorisez, cet onglet signalera une fois à Portal que votre agent a répondu. Portal utilisera son cookie de connexion pour associer cet événement à votre compte Nous. Le contenu du chat ne sera pas partagé. Ce choix est indépendant des statistiques d’utilisation.',
     allow: 'Autoriser',
     decline: 'Non merci'
   }

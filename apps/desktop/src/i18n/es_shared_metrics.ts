@@ -32,7 +32,7 @@ export const esSharedMetrics = {
   hostedReceipt: {
     title: '¿Avisar a Nous Portal de tu primera respuesta?',
     body:
-      'Portal inició este agente. Si lo permites, esta pestaña avisará una vez a Portal de que tu agente respondió. Portal lo vincula a tu cuenta de Nous mediante su cookie de inicio de sesión. No se envían mensajes ni identificadores. Es independiente de las estadísticas de uso.',
+      'Si lo permites, esta pestaña avisará una vez a Portal de que tu agente respondió. Portal vinculará el evento a tu cuenta de Nous mediante su cookie de inicio de sesión. No se comparte el contenido del chat. Es independiente de las estadísticas de uso.',
     allow: 'Permitir',
     decline: 'No, gracias'
   }

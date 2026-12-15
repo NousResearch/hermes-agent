@@ -301,6 +301,7 @@ class KeepHostImport:
         self.env_members: dict[Path, list[str]] = {}
         self.env_writes: dict[Path, deque[_EnvWrite]] = {}
         self.failed_configs: set[Path] = set()
+        self.legacy_members: set[str] = set()
         self.legacy_flags: dict[str, dict[str, Any]] = {}
         self.switched_off: dict[str, list[str]] = {}
         # ``--routines-paused``: the job names paused, per home.
@@ -328,6 +329,7 @@ class KeepHostImport:
                 self.env_members.setdefault(root.joinpath(*parts), []).append(member)
             if messaging_off and _home_parts(tuple(parts)) == ("gateway.json",):
                 label = f"profile {parts[1]}" if parts[0] == "profiles" else "root"
+                self.legacy_members.add(member)
                 self.legacy_flags[label] = _legacy_flags(zf.read(member))
         self.new_dirs = {root / "profiles" / n for n in self.profiles if not (root / "profiles" / n).exists()}
         before, introduced, pending = _undo_profiles(zf, prefix)
@@ -346,11 +348,14 @@ class KeepHostImport:
 
     def around(self, restore: Callable[..., tuple]) -> Callable[..., tuple]:
         """``restore`` with this policy: the undo point first, the replace after the last write."""
-        def run(*args, **kwargs):
+        def run(zf, members, *args, **kwargs):
             self.begin()
             token = _before_member_publish.set(self._record_pending)
             try:
-                result = restore(*args, self, **kwargs)
+                # Legacy credentials must never precede their archived or generated off switch.
+                if self.legacy_members:
+                    members = sorted(members, key=self.legacy_members.__contains__)
+                result = restore(zf, members, *args, self, **kwargs)
                 self.errors = result[2]
                 self.errors.extend(self.finish(self.errors))
             except KeyboardInterrupt:
@@ -402,7 +407,9 @@ class KeepHostImport:
                 with zipfile.ZipFile(reused) as previous:
                     verified = _partial_profiles(self.root, _undo_profiles(previous, "")[2])
             self.undo = (_extend_undo_point(reused, self.external, verified & self.before) if reused
-                         else create_undo_point(self.root, self.external, self.before))
+                         else create_undo_point(self.root, self.external, self.before, {
+                             h.name: _directory_receipt(h) for h in self.new_dirs
+                             if f"profile {h.name}" in self.legacy_flags and h.is_dir()}))
             if self.undo is not None:
                 atomic_write_text(self._marker(), str(self.undo), mode=0o600)
         except OSError as exc:
@@ -442,6 +449,12 @@ class KeepHostImport:
         """Write a host-owned member merged with the destination's copy; False for any other member."""
         if target.parent in self.failed_configs and target.name in (".env", "gateway.json"):
             raise OSError("not restoring bot credentials after config.yaml failed")
+        if member in self.legacy_members:
+            try:
+                self._supply_missing_config(target.parent)
+            except (OSError, ValueError, RuntimeError, YAMLError) as exc:
+                self.failed_configs.add(target.parent)
+                raise OSError(f"withholding gateway.json: {exc}") from exc
         if parts == ("config.yaml",):
             handler = partial(_publish_config, policy=self)
         elif self.messaging_off and _home_parts(parts) == ("config.yaml",):
@@ -598,19 +611,26 @@ class KeepHostImport:
         _prune_prefixed_zips(self.root / "backups", _UNDO_PREFIX, _UNDO_KEEP, "pre-transfer backup")
         return []
 
+    def _supply_missing_config(self, home: Path) -> None:
+        config = home / "config.yaml"
+        rel = config.relative_to(self.root)
+        if rel.as_posix() in self.rels:
+            return
+        kept = merge_config({}, _yaml_map(_live(config), "config.yaml")) if home == self.root else {}
+        cfg = self.bots_off(home, kept)
+        if cfg:
+            with _generated_identity(config) as dest:
+                atomic_config_replace(dest, cfg)
+            self.record_published(rel.parts)
+            self.rels.add(rel.as_posix())
+
     def _profiles_without_config_bots_off(self) -> list[str]:
         """A profile the archive brings without a config.yaml runs the bots its .env has tokens for."""
         problems = []
         for name in sorted(self.profiles):
             home = self.root / "profiles" / name
-            if f"profiles/{name}/config.yaml" in self.rels:
-                continue
             try:
-                cfg = self.bots_off(home, {})
-                if cfg:
-                    with _generated_identity(home / "config.yaml") as dest:
-                        atomic_config_replace(dest, cfg)
-                    self.record_published(("profiles", name, "config.yaml"))
+                self._supply_missing_config(home)
             except OSError as exc:
                 problems.append(f"  profiles/{name}/config.yaml: {exc}")
         return problems

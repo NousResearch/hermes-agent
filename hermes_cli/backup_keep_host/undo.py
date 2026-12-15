@@ -32,7 +32,8 @@ class KeepHostRefused(RuntimeError):
     """The keep-host import stopped before it wrote anything."""
 
 
-def create_undo_point(root: Path, external_targets: Mapping[str, Path], before: set[str]) -> Optional[Path]:
+def create_undo_point(root: Path, external_targets: Mapping[str, Path], before: set[str],
+                      pending: dict[str, str]) -> Optional[Path]:
     """A full backup of ``root`` as ``hermes backup`` collects it (the memory provider's files outside
     the home included), plus the existing files at ``external_targets``, the paths the archive's
     ``_external/`` members are written to, each under the name it maps from (one that restores to it).
@@ -52,10 +53,13 @@ def create_undo_point(root: Path, external_targets: Mapping[str, Path], before: 
     backups = root / "backups"
     backups.mkdir(parents=True, exist_ok=True, mode=0o700)
     manifest = backups / _PROFILES_MANIFEST
-    atomic_write_text(manifest, _profile_manifest(before, set()), mode=0o600)
+    atomic_write_text(manifest, _profile_manifest(before, set(), pending), mode=0o600)
     entries[_PROFILES_MANIFEST] = manifest
     out = backups / f"{_UNDO_PREFIX}{datetime.now():%Y-%m-%d-%H%M%S}-{secrets.token_hex(3)}.zip"
-    return _write_full_zip_backup(out, root, [(path, Path(arc)) for arc, path in entries.items()])
+    try:
+        return _write_full_zip_backup(out, root, [(path, Path(arc)) for arc, path in entries.items()])
+    finally:
+        manifest.unlink(missing_ok=True)
 
 
 def _extend_undo_point(undo: Path, external_targets: Mapping[str, Path], introduced: set[str],

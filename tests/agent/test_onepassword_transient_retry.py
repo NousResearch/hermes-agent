@@ -152,3 +152,24 @@ def test_sustained_outage_is_bounded_by_the_retry_budget(monkeypatch):
     )
     assert secrets == {}
     assert len(warnings) == len(REFS)
+
+
+def test_names_that_look_like_transport_words_do_not_trigger_a_retry(monkeypatch):
+    """The warning echoes user-chosen vault/item names; they are not error evidence."""
+    refs = {"A": "op://v/GeoFence/f", "B": "op://v/session-timeout/f"}
+    calls = _fake_op_reads(
+        monkeypatch, fail_reads=10_000, error=f'{PERMANENT_ERR}: "network: eof" isn\'t an item'
+    )
+
+    op.fetch_onepassword_secrets(references=refs, binary=Path("/usr/local/bin/op"), use_cache=False)
+    assert calls["n"] == len(refs)
+
+
+def test_exhausted_transport_outage_reports_network_not_auth(monkeypatch, tmp_path):
+    """The incident string says "Authentication:" too; a new token would not help."""
+    monkeypatch.setattr(op, "_OP_PULL_RETRY_BUDGET_SECONDS", 0.0)
+    monkeypatch.setattr(op, "find_op", lambda *a: Path("/usr/local/bin/op"))
+    _fake_op_reads(monkeypatch, fail_reads=10_000)
+
+    result = op.OnePasswordSource().fetch({"env": {"K": "op://v/i/f"}}, tmp_path)
+    assert result.error_kind is op.ErrorKind.NETWORK

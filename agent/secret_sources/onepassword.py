@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess  # tests monkeypatch ``op.subprocess.run``; production goes through run_cli
 import time
@@ -86,7 +87,6 @@ _OP_TRANSIENT_MARKERS = (
     "network:",
     "connection refused",
     "connection reset",
-    "eof",
     "timeout",
     "timed out",
     "temporarily unavailable",
@@ -101,18 +101,28 @@ _OP_PULL_RETRY_BUDGET_SECONDS = 45.0
 _OP_READ_RETRY_BACKOFF_SECONDS = 2.0
 
 
+# Vault/item names are user text ("GeoFence" contains "eof", "session-timeout"): drop the
+# echoed reference and op's double-quoted names before matching markers or error rules.
+_OP_QUOTED_NAMES = re.compile(r''''op://(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"''')
+_OP_EOF = re.compile(r"\beof\b")
+
+
 def _is_transient_op_error(message: str) -> bool:
     """True when an ``op read`` failure is a transport blip worth retrying.
 
     A genuine credential rejection ("failed to parseToken", "Validation:") is NOT
     transient: retrying it just burns the startup budget before failing the same way.
     """
-    lowered = message.lower()
-    return any(marker in lowered for marker in _OP_TRANSIENT_MARKERS)
+    lowered = _OP_QUOTED_NAMES.sub("", message).lower()
+    return bool(_OP_EOF.search(lowered)) or any(marker in lowered for marker in _OP_TRANSIENT_MARKERS)
 
 
 def _classify_op_error(message: str) -> ErrorKind:
-    return classify_cli_error(message, _OP_ERROR_RULES)
+    kind = classify_cli_error(_OP_QUOTED_NAMES.sub("", message), _OP_ERROR_RULES)
+    # The transport burst also says "Authentication:", which must not ask for a new token.
+    if kind is not ErrorKind.TIMEOUT and _is_transient_op_error(message):
+        return ErrorKind.NETWORK
+    return kind
 
 
 def _validate_references(references: Optional[dict[str, str]]) -> tuple[dict[str, str], list[str]]:

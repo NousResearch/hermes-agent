@@ -634,7 +634,7 @@ def _session_result_excerpt(store: Any, session_id: str) -> Optional[str]:
         if store.messages.latest_conversation_role(session_id) != "assistant":
             return None
         text = store.messages.latest_dialogue_message(session_id)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- one run's excerpt must never fail the whole history; logged with traceback
         _log.debug("cron run %s: result excerpt unavailable", session_id, exc_info=True)
         return None
     return text if isinstance(text, str) else None
@@ -663,12 +663,9 @@ def _with_result(row: dict[str, Any], excerpts: dict[str, Optional[str]]) -> dic
 
 
 def _is_silence(text: str) -> bool:
-    try:
-        from gateway.response_filters import is_autonomous_silence_response
+    from gateway.response_filters import is_autonomous_silence_response
 
-        return bool(is_autonomous_silence_response(text))
-    except Exception:
-        return text.strip().upper() in {"[SILENT]", "SILENT"}
+    return bool(is_autonomous_silence_response(text))
 
 
 # A doc within this of a session's span can be that session's run's doc (see _doc_matches_session).

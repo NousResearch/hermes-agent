@@ -241,6 +241,14 @@ function StartingRow() {
   )
 }
 
+/** Outcomes that read as a problem: their reason shows in place when no chat backs the run. */
+const FAILED_CHIPS: ReadonlySet<RunChip> = new Set(['failed', 'delivery', 'missed', 'interrupted'])
+
+/** A run's result, shown for runs that finished their work (a failed send still did); a failure has its reason. */
+function shownResult(run: CronRunRow, chip: null | RunChip): CronRunRow['result'] {
+  return chip === 'delivery' || chip === null || !FAILED_CHIPS.has(chip) ? run.result : undefined
+}
+
 interface RunRowProps {
   job: CronJob
   run: CronRunRow
@@ -257,7 +265,7 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
   const seconds = runDurationSeconds(run)
   const when = capitalized(formatMoment((run.started_at || run.last_active) * 1000, locale), locale)
   const opens = isCronRunRow(run) && Boolean(onOpenSession)
-  const failed = chip === 'failed' || chip === 'delivery' || chip === 'missed' || chip === 'interrupted'
+  const failed = chip !== null && FAILED_CHIPS.has(chip)
   // A run with no chat behind it says what went wrong in place.
   const reason =
     failed && !opens
@@ -265,14 +273,7 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
       : ''
 
   // What the run produced, readable here without opening its chat; never its tool calls.
-  const result = !failed || chip === 'delivery' ? run.result : undefined
-
-  const resultText =
-    result?.state === 'output'
-      ? (result.excerpt ?? '')
-      : result?.state === 'silent'
-        ? copy.runResult.noChange
-        : copy.runResult.noOutput
+  const result = shownResult(run, chip)
 
   const resultToggle = result ? (
     <Button aria-expanded={showResult} onClick={() => setShowResult(!showResult)} size="sm" variant="ghost">
@@ -280,23 +281,21 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
     </Button>
   ) : null
 
-  const open = opens ? (
+  const detail = opens ? (
     <Button onClick={() => onOpenSession && openCronRun(run, onOpenSession)} size="sm" variant="secondary">
       {failed ? copy.actions.viewError : copy.actions.view}
     </Button>
-  ) : null
-
-  const action = opens ? (
-    <>
-      {resultToggle}
-      {open}
-    </>
   ) : reason ? (
     <Button aria-expanded={showError} onClick={() => setShowError(!showError)} size="sm" variant="secondary">
       {copy.actions.viewError}
     </Button>
-  ) : (
-    resultToggle
+  ) : null
+
+  const action = (
+    <>
+      {resultToggle}
+      {detail}
+    </>
   )
 
   return (
@@ -318,19 +317,28 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
           <td colSpan={4}>{reason}</td>
         </tr>
       )}
-      {showResult && result && (
-        <tr className="routines-runs-reason" data-run-result={result.state}>
-          <td colSpan={4}>
-            {chip === 'delivery' && (
-              <span className="routines-runs-facets">
-                {copy.runResult.ran} · {copy.runChips.delivery}
-              </span>
-            )}
-            <span className={result.state === 'output' ? undefined : 'routines-runs-muted'}>{resultText}</span>
-          </td>
-        </tr>
-      )}
+      {showResult && result && <RunResultRow delivery={chip === 'delivery'} result={result} />}
     </>
+  )
+}
+
+/** A run's result in place: its final answer, or why there is none; a failed send says so first. */
+function RunResultRow({ delivery, result }: { delivery: boolean; result: NonNullable<CronRunRow['result']> }) {
+  const copy = useRoutinesCopy()
+  const output = result.state === 'output'
+  const text = output ? result.excerpt : result.state === 'silent' ? copy.runResult.noChange : copy.runResult.noOutput
+
+  return (
+    <tr className="routines-runs-reason" data-run-result={result.state}>
+      <td colSpan={4}>
+        {delivery && (
+          <span className="routines-runs-facets">
+            {copy.runResult.ran} · {copy.runChips.delivery}
+          </span>
+        )}
+        <span className={output ? undefined : 'routines-runs-muted'}>{text}</span>
+      </td>
+    </tr>
   )
 }
 

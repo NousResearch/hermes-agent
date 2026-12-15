@@ -73,6 +73,11 @@ export const $busyTransferTargets = computed($agentTransfers, transfers => {
     ({ status }) => status.kind === 'working' || status.kind === 'unknown' || status.kind === 'undoing'
   )
   return {
+    orphan(agent: DesktopCloudAgent, target?: TransferEndpoint) {
+      return Object.entries(transfers).find(([key, other]) =>
+        key !== transferKey(other.owner) && sameDestination(other, agent, target)
+      )
+    },
     activity(agent: DesktopCloudAgent, target?: TransferEndpoint, self?: AbortController) {
       const match = active.find(other => other.controller !== self && sameDestination(other, agent, target))
       if (match?.status.kind === 'unknown') {
@@ -280,9 +285,10 @@ export function pauseRestore(key: string) {
 }
 
 export async function checkRestore(selected: Operation) {
-  const key = transferKey(selected.owner)
+  // A deleted source's import lives under a detached key until its outcome is known.
+  const key = currentAttempt(selected.controller)?.[0]
   const { status, target, points, agent } = selected
-  if (!target || status.kind !== 'unknown' || $agentTransfers.get()[key] !== selected) {
+  if (!key || !target || status.kind !== 'unknown' || $agentTransfers.get()[key] !== selected) {
     return
   }
   const operation: Operation = {

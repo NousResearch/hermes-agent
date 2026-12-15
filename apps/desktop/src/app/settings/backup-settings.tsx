@@ -270,6 +270,18 @@ function doneBody(
   return lines.join(' ')
 }
 
+function useOrphanRestore(selected: Phase, target?: TransferEndpoint) {
+  const targets = useStore($busyTransferTargets)
+  const orphan = selected.kind === 'confirm' ? targets.orphan(selected.agent, target) : undefined
+  const key = orphan?.[0]
+  useEffect(() => () => {
+    if (key) {
+      pauseRestore(key)
+    }
+  }, [key])
+  return orphan?.[1]
+}
+
 function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const navigate = useNavigate()
   const { locale, t } = useI18n()
@@ -301,8 +313,11 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
     }
   }
 
-  const phase: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
   const targets = useStore($busyTransferTargets)
+  const selected: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
+  const orphan = useOrphanRestore(selected, operation?.target)
+  const pending = orphan ?? operation
+  const phase: Phase = pending?.status.kind === 'unknown' ? { ...pending.status, agent: pending.agent } : selected
   const target = 'agent' in phase ? phase.agent : undefined
   const activity = target && targets.activity(target, operation?.target, operation?.controller)
   const busy = activity && target && {
@@ -355,9 +370,12 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         />
       ),
     unknown: () =>
-      operation && phase.kind === 'unknown' && (
+      pending && phase.kind === 'unknown' && (
         <Outcome
-          actions={[{ label: t.shell.gatewayMenu.checkAgain, onClick: () => void checkRestore(operation), primary: true }]}
+          actions={[
+            ...(orphan ? [{ label: copy.cancel, onClick: backToAgents }] : []),
+            { label: t.shell.gatewayMenu.checkAgain, onClick: () => void checkRestore(pending), primary: true }
+          ]}
           body={phase.error.cause instanceof TransferTargetChanged ? `${t.prompts.reconnect}: ${phase.agent.name}` : copy.stepRestore(phase.agent.name)}
           title={t.shell.gatewayMenu.machineStatus(phase.agent.name, t.shell.statusbar.unknown)}
         />

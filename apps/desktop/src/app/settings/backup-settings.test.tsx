@@ -3,10 +3,11 @@ import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { createProfile, deleteProfile } from '@/api/profiles'
 import type { DesktopCloudAgent, DesktopCloudDiscoverResult } from '@/global'
 import type * as AgentTransfer from '@/lib/agent-transfer'
 import { RestoreUnknown, type TransferOptions } from '@/lib/agent-transfer'
-import { discoverCloudAgents } from '@/lib/hermes-cloud-agents'
+import { discoverCloudAgents, transferRequest } from '@/lib/hermes-cloud-agents'
 import {
   $agentTransfers,
   dismissTransfer,
@@ -22,6 +23,8 @@ import { $shellChoice } from '@/store/shell-variant'
 import { BackupSettings } from './backup-settings'
 
 const connection = atom<null | string>(null)
+
+vi.mock('@/store/user-device', () => ({ forgetUserDeviceAgent: vi.fn() }))
 
 vi.mock('@/store/connections', async importOriginal => ({
   ...(await importOriginal<typeof Connections>()),
@@ -114,6 +117,39 @@ const team: DesktopCloudDiscoverResult = {
 describe('Transfer to Hermes Cloud', () => {
   const source = { connectionId: null, profile: 'default' }
   const other = { connectionId: null, profile: 'work' }
+
+  it.each([0, 1])('checks an orphaned restore without attaching Undo to a reused profile (exit %i)', async exit => {
+    const original = window.hermesDesktop
+    window.hermesDesktop = {
+      api: async () => ({ ok: true }),
+      connections: { list: async () => ({ connections: [{ id: 'cloud-conn', kind: 'cloud', url: AGENT.dashboardUrl }] }) }
+    } as unknown as Window['hermesDesktop']
+    try {
+      mocks.transferAgent.mockRejectedValueOnce(new RestoreUnknown('import', 0, '/before.zip', undefined))
+      $settingsScopeOverride.set('work')
+      const page = renderPage()
+      await startTransfer()
+      await screen.findByRole('button', { name: 'Check again' })
+      page.unmount()
+      await deleteProfile('work')
+      await createProfile({ name: 'work' })
+      const recreated = renderPage()
+      fireEvent.click(await screen.findByRole('button', { name: /Agent One/ }))
+      vi.mocked(transferRequest).mockResolvedValueOnce({ exit_code: exit, lines: [], running: false })
+      fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+      await waitFor(() => expect($agentTransfers.get()).toEqual({}), { timeout: 3000 })
+      expect(transferRequest).toHaveBeenCalledTimes(1)
+      expect(transferRequest).toHaveBeenCalledWith({ connectionId: 'cloud-conn', profile: 'default' },
+        expect.objectContaining({ expectedTransferUrl: `${AGENT.dashboardUrl}/`, path: '/api/actions/import/status?lines=40' }))
+      recreated.unmount()
+      renderPage()
+      await screen.findByRole('button', { name: /Agent One/ })
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    } finally {
+      window.hermesDesktop = original
+      vi.mocked(transferRequest).mockReset()
+    }
+  })
 
   it('pauses restore polling when Settings closes and offers Check again on return', async () => {
     mocks.transferAgent.mockImplementationOnce((_request, _source, _target, progress, options) => {

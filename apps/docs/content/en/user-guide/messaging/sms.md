@@ -139,6 +139,60 @@ Text your Twilio number — Hermes will respond via SMS.
 
 ---
 
+## Optional sending limits
+
+In **Connections → Messaging → SMS (Twilio) → Sending limits**, turn on
+**Limit outgoing SMS**.
+On the classic dashboard, start from **Channels**. The editor shows the estimated
+cutoff as you change the budget and reserve. Save the limits separately from the
+credentials. Saving leaves a disabled channel off. If the control is absent, check
+that the connected gateway has the updated SMS adapter.
+
+Limits start off. Enable them only on **USD accounts sending to +1 numbers**.
+When enabled, other destinations are blocked. Adjust the estimated segment cost
+for your destination, sender type and carrier. A long text or one containing
+emoji can use several [billable segments](https://www.twilio.com/docs/glossary/what-sms-character-limit).
+
+The same settings in `config.yaml` use whole cents for money.
+
+```yaml
+platforms:
+  sms:
+    extra:
+      send_limits:
+        enabled: true
+        monthly_cents: 2000
+        reserve_cents: 200
+        warning_cents: 1500
+        segment_cents: 2
+        daily_segments: 100
+        burst_messages: 10
+        burst_minutes: 5
+        duplicate_minutes: 5
+```
+
+- Before each outbound send, the adapter reads the account’s
+  [current month total price](https://www.twilio.com/docs/usage/api/usage-record)
+  and uses the higher of that amount (rounded up to cents) and this profile’s
+  running estimate. These defaults reserve two cents per segment and stop a
+  send that would exceed $18, leaving $2 of the $20 target for other charges.
+- The first estimate at or above $15 writes a warning to the Hermes log.
+  Set `warning_cents` to zero to silence it. Keep it at or below the cutoff.
+- Daily and monthly counters reset at midnight UTC. The example permits at most
+  100 segments per day and 10 outgoing messages in any five minutes. A split
+  reply counts each submitted part. Repeats to the same number with the same
+  formatted text are blocked for five minutes. Set `duplicate_minutes` to
+  zero to allow repeats. Both rolling windows can span up to 1,440 minutes.
+- Gateway replies and standalone sends share a local ledger in the profile’s
+  `sms/limits.db`, separated by Twilio account. A failed or uncertain delivery
+  keeps its reservation. If usage cannot be verified or the ledger cannot be
+  updated, Hermes blocks the send. Editing limits does not clear the ledger.
+
+**Twilio can still bill more than the target.** Prices and reporting delays vary.
+Inbound traffic, calls, number rental and other clients can add charges.
+Other profiles and applications, including the separate telephony skill, do
+not share this local ledger. The feature leaves Twilio billing settings alone.
+
 ## SMS-Specific Behavior
 
 - **Plain text only** — Markdown is automatically stripped since SMS renders it as literal characters

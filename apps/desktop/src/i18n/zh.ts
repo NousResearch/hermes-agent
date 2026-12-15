@@ -2794,6 +2794,27 @@ export const zhOverrides = {
       noNewAccount: (platform: string) =>
         `该代码已失效，且没有出现新账号。如果你的 ${platform} 账号不在列表中，请获取新代码后重试。`
     },
+    smsLimits: {
+      title: '发送限制',
+      enable: '限制短信发送',
+      note: '需要以美元结算，且收件号码以 +1 开头。无法获取用量时将停止发送。限额按 UTC 重置。即使为延迟入账的费用留有预留金，最终账单仍可能更高。',
+      cutoff: '预计停止发送的金额',
+      monthly_cents: '每月预算',
+      reserve_cents: '预留金',
+      warning_cents: '日志警告阈值',
+      segment_cents: '每段费用',
+      daily_segments: '每日短信段数',
+      burst_messages: '每个时段的消息数',
+      burst_minutes: '时段长度（分钟）',
+      duplicate_minutes: '阻止重复发送（分钟）',
+      amount: '请输入有效金额，最多保留两位小数。',
+      minutes: '请输入不超过 1440 的整数分钟数。',
+      count: '请输入正整数。',
+      reserve: '请至少留出一段短信的费用。',
+      warning: '警告阈值不能高于停止发送的金额。',
+      invalid: '请检查配置中的短信限制。',
+      zero: '将警告阈值或防重复时长设为 0 即可关闭对应功能。'
+    },
     telegramQr: {
       title: '选择连接 Telegram 机器人的方式',
       subtitle: '两种方式都会连接一个由你控制的机器人，凭据仅保存在此 Hermes 安装中。',

@@ -3275,6 +3275,27 @@ export const deOverrides = {
       noNewAccount: (platform: string) =>
         `Der Code ist nicht mehr aktiv und es ist kein neues Konto erschienen. Falls dein ${platform}-Konto nicht aufgeführt ist, hol dir einen neuen Code und versuche es erneut.`
     },
+    smsLimits: {
+      title: 'Versandlimits',
+      enable: 'Ausgehende SMS begrenzen',
+      note: 'Erfordert Abrechnung in USD und Zielnummern mit +1. Ohne Nutzungsdaten stoppt der Versand. Die Limits werden nach UTC zurückgesetzt. Trotz Reserve für verspätete Kosten kann die Rechnung höher ausfallen.',
+      cutoff: 'Geschätzte Abschaltgrenze',
+      monthly_cents: 'Monatsbudget',
+      reserve_cents: 'Reserve',
+      warning_cents: 'Protokollwarnung ab',
+      segment_cents: 'Kosten je Segment',
+      daily_segments: 'Segmente pro Tag',
+      burst_messages: 'Nachrichten je Zeitfenster',
+      burst_minutes: 'Zeitfenster (Min.)',
+      duplicate_minutes: 'Wiederholungen sperren (Min.)',
+      amount: 'Gib einen gültigen Betrag mit bis zu zwei Nachkommastellen ein.',
+      minutes: 'Gib ganze Minuten bis 1.440 ein.',
+      count: 'Gib eine positive ganze Zahl ein.',
+      reserve: 'Lass genug für ein Segment übrig.',
+      warning: 'Die Warnschwelle darf die Abschaltgrenze nicht überschreiten.',
+      invalid: 'Prüfe die SMS-Limits in der Konfiguration.',
+      zero: 'Mit 0 deaktivierst du die Warnung oder die Wiederholungssperre.'
+    },
     telegramQr: {
       title: 'Wählen Sie, wie Sie Ihren Telegram-Bot verbinden',
       subtitle:

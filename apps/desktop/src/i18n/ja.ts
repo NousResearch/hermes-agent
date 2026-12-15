@@ -1966,6 +1966,27 @@ export const jaOverrides = {
       noNewAccount: (platform: string) =>
         `コードは無効になり、新しいアカウントは表示されませんでした。${platform} アカウントが一覧にない場合は、新しいコードを取得してもう一度お試しください。`
     },
+    smsLimits: {
+      title: '送信制限',
+      enable: '送信 SMS を制限する',
+      note: '米ドル決済と +1 の宛先が必要です。使用量が取得できない場合は送信を停止します。上限は UTC 基準でリセットされます。後から計上される料金に備えても、請求額が上回ることがあります。',
+      cutoff: '送信停止の目安',
+      monthly_cents: '月間予算',
+      reserve_cents: '予備費',
+      warning_cents: 'ログに警告を出す金額',
+      segment_cents: 'セグメント単価',
+      daily_segments: '1 日のセグメント数',
+      burst_messages: '時間枠あたりの送信数',
+      burst_minutes: '時間枠（分）',
+      duplicate_minutes: '重複を防ぐ時間（分）',
+      amount: '小数点以下 2 桁までの有効な金額を入力してください。',
+      minutes: '1,440 分以内の整数を入力してください。',
+      count: '正の整数を入力してください。',
+      reserve: '1 セグメント分以上の予算を残してください。',
+      warning: '警告額は送信停止額以下にしてください。',
+      invalid: '設定の SMS 送信制限を確認してください。',
+      zero: '警告または重複防止を無効にするには、該当する値を 0 にします。'
+    },
     telegramQr: {
       title: 'Telegram ボットの接続方法を選択',
       subtitle: 'どちらの方法でも、あなたが管理するボットを接続し、資格情報はこの Hermes にのみ保存されます。',

@@ -13,13 +13,20 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import UTC, datetime
+from decimal import DecimalException
 import hashlib
 import hmac
 import logging
 import re
+import sqlite3
 import urllib.parse
 from typing import Any, Dict, Optional
 
+from ruamel.yaml.error import YAMLError
+
+from hermes_constants import get_hermes_home
+from . import limits
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
@@ -78,6 +85,36 @@ def _new_session(**kwargs):
     return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), **kwargs)
 
 
+async def _check_limits(home, config, session, account_sid, headers, chat_id, chunks, **request_kwargs):
+    """Return a permanent refusal before any paid request, or None to proceed."""
+    try:
+        policy = await asyncio.to_thread(limits.read_limits, home, config)
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError, YAMLError):
+        return "SMS blocked because the sending limits configuration is invalid"
+    if policy is None:
+        return None
+    if aiohttp is None:
+        return "SMS blocked because the messaging dependency is missing"
+    if not re.fullmatch(r"\+1[2-9][0-9]{2}[2-9][0-9]{6}", chat_id):
+        return "SMS blocked by sending limits (requires a +1 destination)"
+    if not re.fullmatch(r"AC[0-9a-fA-F]{32}", account_sid):
+        return "SMS blocked because the Twilio account is invalid"
+    period = datetime.now(UTC).strftime("%Y-%m")
+    url = f"{TWILIO_API_BASE}/{account_sid}/Usage/Records/ThisMonth.json"
+    try:
+        async with session.get(url, params={"Category": "totalprice"}, headers=headers, allow_redirects=False,
+                               timeout=aiohttp.ClientTimeout(total=5), **request_kwargs) as response:
+            if response.status != 200:
+                return "SMS blocked because Twilio usage is unavailable"
+            observed = limits.reported_cents(await response.json(), account_sid, period)
+        item = limits.Reservation.for_send(account_sid, period, observed, chat_id, chunks)
+        reason = await asyncio.to_thread(limits.reserve, home, policy, item)
+    except (aiohttp.ClientError, OSError, sqlite3.Error, DecimalException, AttributeError, KeyError, TypeError, ValueError):
+        # Provider errors may include account or proxy identifiers.
+        return "SMS blocked because Twilio usage or local spending could not be verified"
+    return f"SMS blocked by sending limits ({reason})" if reason else None
+
+
 def check_sms_requirements() -> bool:
     """Check if SMS adapter dependencies are available."""
     return AIOHTTP_AVAILABLE and bool(
@@ -95,6 +132,7 @@ class SmsAdapter(BasePlatformAdapter):
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.SMS)
+        self._sms_home = get_hermes_home()
         self._account_sid: str = _get_scoped_secret("TWILIO_ACCOUNT_SID", "")
         # Stripped: a whitespace-only token must read as unset, not key the signature HMAC with blanks.
         self._auth_token: str = _get_scoped_secret("TWILIO_AUTH_TOKEN", "").strip()
@@ -182,10 +220,18 @@ class SmsAdapter(BasePlatformAdapter):
                 return SendResult(success=False, error=str(e))
 
         try:
-            return await send_chunks(self.truncate_message(self.format_message(content), self.MAX_MESSAGE_LENGTH), _send_one)
+            chunks = list(self.truncate_message(self.format_message(content), self.MAX_MESSAGE_LENGTH))
+            refusal = await _check_limits(self._sms_home, self.config, session, self._account_sid, headers, chat_id, chunks)
+            if refusal:
+                return SendResult(success=False, error=refusal, error_kind="forbidden")
+            return await send_chunks(chunks, _send_one)
         finally:
             if not self._http_session and session:  # close only a fallback session we created
                 await session.close()
+
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        # A shorter plain-text fallback could bypass the cost of the refused reply.
+        return result.error_kind == "forbidden"
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": chat_id, "type": "dm"}
@@ -319,7 +365,12 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(proxy)
         url, headers = _messages_endpoint(account_sid, auth_token)
         async with _new_session(**_sess_kw) as session:
-            form_data = _twilio_form(from_number, chat_id, _strip_markdown_for_sms(message))
+            text = _strip_markdown_for_sms(message)
+            refusal = await _check_limits(get_hermes_home(), pconfig, session, account_sid, headers,
+                                          chat_id, [text], **_req_kw)
+            if refusal:
+                return send_error(refusal)
+            form_data = _twilio_form(from_number, chat_id, text)
             async with session.post(url, data=form_data, headers=headers, **_req_kw) as resp:
                 body = await resp.json()
                 if resp.status >= 400:
@@ -346,6 +397,7 @@ def register(ctx) -> None:
     ctx.register_platform(
         standalone_send=StandaloneSendPolicy(text_direct=True),
         name="sms", label="SMS (Twilio)", adapter_factory=SmsAdapter,
+        dashboard_settings=("send_limits",),
         dashboard_description="Send and receive text messages via Twilio.",
         docs_url="https://www.twilio.com/console",
         dashboard_env_vars=("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"),

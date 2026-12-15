@@ -2802,6 +2802,27 @@ export const en: Translations = {
       noNewAccount: (platform: string) =>
         `The code is no longer active and no new account appeared. If your ${platform} account isn't listed, get a new code and try again.`
     },
+    smsLimits: {
+      title: 'Sending limits',
+      enable: 'Limit outgoing SMS',
+      note: 'Requires USD billing and +1 destinations. Sending stops if usage is unavailable. Limits reset in UTC. The reserve covers delayed costs, but the final bill can be higher.',
+      cutoff: 'Estimated cutoff',
+      monthly_cents: 'Monthly budget',
+      reserve_cents: 'Reserve',
+      warning_cents: 'Log warning at',
+      segment_cents: 'Cost per segment',
+      daily_segments: 'Segments per day',
+      burst_messages: 'Messages per burst',
+      burst_minutes: 'Burst window (min)',
+      duplicate_minutes: 'Block repeats (min)',
+      amount: 'Enter a valid amount with up to two decimals.',
+      minutes: 'Enter whole minutes up to 1,440.',
+      count: 'Enter a positive whole number.',
+      reserve: 'Leave room for one segment.',
+      warning: 'The warning must be at or below the cutoff.',
+      invalid: 'Check your SMS limits in the configuration.',
+      zero: 'Set the warning or repeat window to 0 to turn it off.'
+    },
     telegramQr: {
       title: 'Choose how to connect your Telegram bot',
       subtitle: 'Both options connect a bot you control and save its credentials only to this Hermes installation.',

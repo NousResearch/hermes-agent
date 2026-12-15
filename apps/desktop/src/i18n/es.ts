@@ -3265,6 +3265,27 @@ export const esOverrides = {
       noNewAccount: (platform: string) =>
         `El código ya no está activo y no apareció ninguna cuenta nueva. Si tu cuenta de ${platform} no aparece, obtén un código nuevo e inténtalo otra vez.`
     },
+    smsLimits: {
+      title: 'Límites de envío',
+      enable: 'Limitar SMS salientes',
+      note: 'Requiere facturación en USD y destinos +1. El envío se detiene si no hay datos de consumo. Los límites se reinician en UTC. La reserva cubre cargos tardíos, pero la factura puede ser mayor.',
+      cutoff: 'Umbral de corte estimado',
+      monthly_cents: 'Presupuesto mensual',
+      reserve_cents: 'Reserva',
+      warning_cents: 'Aviso en el registro a partir de',
+      segment_cents: 'Coste por segmento',
+      daily_segments: 'Segmentos al día',
+      burst_messages: 'Mensajes por intervalo',
+      burst_minutes: 'Intervalo (min)',
+      duplicate_minutes: 'Bloquear duplicados (min)',
+      amount: 'Introduce un importe válido con dos decimales como máximo.',
+      minutes: 'Introduce minutos enteros hasta 1440.',
+      count: 'Introduce un entero positivo.',
+      reserve: 'Deja margen para un segmento.',
+      warning: 'El aviso no puede superar el umbral de corte.',
+      invalid: 'Revisa los límites de SMS en la configuración.',
+      zero: 'Introduce 0 para desactivar el aviso o el bloqueo de duplicados.'
+    },
     telegramQr: {
       title: 'Elige cómo conectar tu bot de Telegram',
       subtitle:

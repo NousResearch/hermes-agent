@@ -16,6 +16,7 @@ export interface MessagingPlatformEnvVar {
 }
 
 export interface MessagingPlatform {
+  settings?: string[];
   id: string;
   name: string;
   description: string;

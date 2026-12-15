@@ -1,11 +1,11 @@
 """A person can allow one cron job to run one exact command unattended (``hermes cron grants``).
 
-Real ticks in a subprocess (the owner execution seam, a scripted model calling ``terminal``) under
-the default ``approvals.cron_mode: deny``; grants are written through the real CLI."""
+A trial run (``hermes cron rehearse``) and real ticks, each in a subprocess through the owner
+execution seam with a scripted model calling ``terminal``, under the default
+``approvals.cron_mode: deny``; grants are written through the real CLI."""
 import json
 import subprocess
 import sys
-from datetime import timedelta
 from pathlib import Path
 
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_hermes_home
@@ -24,6 +24,15 @@ update_job("probe", {"next_run_at": (now() - timedelta(minutes=1)).isoformat()})
 scheduler.tick(verbose=False, sync=True)
 '''
 
+_REHEARSE = '''
+from argparse import Namespace
+from cron import scheduler_authority
+from tests.cron.conftest import owner_execution_runner
+scheduler_authority.run_canonical_job = owner_execution_runner()
+from hermes_cli.cron import cron_rehearse
+raise SystemExit(cron_rehearse(Namespace(job_id="probe")))
+'''
+
 
 def _child_env(home: Path) -> dict:
     env = hermes_child_env(lambda k: not k.startswith(("HERMES_", "_HERMES_")) and not k.endswith(("_API_KEY", "_TOKEN")))
@@ -31,18 +40,19 @@ def _child_env(home: Path) -> dict:
     return env
 
 
-def _run(home: Path, *argv: str) -> subprocess.CompletedProcess:
+def _run(home: Path, *argv: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
     result = subprocess.run([sys.executable, *argv], env=_child_env(home), stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=180, check=False)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode in ok, result.stdout + result.stderr
     return result
 
 
-def _fire(srv: FakeLLMServer, home: Path, *commands: str) -> list[str]:
-    """One scheduled fire whose model runs *commands*; returns each terminal result as the model saw it."""
+def _fire(srv: FakeLLMServer, home: Path, *commands: str, script: str = _TICK) -> list[str]:
+    """One run whose model runs *commands*; returns each terminal result as the model saw it."""
     srv.reset()
     srv.push(*[ToolCall("terminal", {"command": c}) for c in commands], Text("done"))
-    _run(home, "-c", _TICK)
+    # A trial run whose every command was refused reports a failed run (exit 1) and lists them.
+    _run(home, "-c", script, ok=(0, 1) if script == _REHEARSE else (0,))
     tool_results = [m["content"] for m in srv.main_requests()[-1]["messages"] if m.get("role") == "tool"]
     assert len(tool_results) == len(commands), tool_results
     return tool_results
@@ -59,9 +69,7 @@ def _allow(home: Path, command: str) -> None:
     assert "Allowed [" in _cli(home, "grants", "probe", "--allow", number)
 
 
-def test_a_granted_command_runs_unattended_only_for_its_job_version_and_until_revoked(tmp_path):
-    from hermes_time import now
-
+def test_a_rehearsed_and_granted_command_runs_unattended_only_for_its_job_version_and_until_revoked(tmp_path):
     home = tmp_path / "home"
     (tmp_path / "note.txt").write_text("hello from the note\n")
     (tmp_path / "other.txt").write_text("not granted\n")
@@ -73,15 +81,19 @@ def test_a_granted_command_runs_unattended_only_for_its_job_version_and_until_re
         (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": [{
             "id": "probe", "name": "note reader", "prompt": "read the note",
             "schedule": {"kind": "interval", "minutes": 240},
-            "next_run_at": (now() - timedelta(minutes=1)).isoformat(),
-            "enabled": True, "state": "scheduled", "deliver": "local",
+            "next_run_at": None, "enabled": False, "state": "paused", "deliver": "local",
             "repeat": {"times": None, "completed": 0}}]}))
+        jobs_file = home / "cron" / "jobs.json"
 
-        # Default policy: the read is refused, and the refusal is listed for the person to review.
-        (refused,) = _fire(srv, home, read_note)
+        # A trial run of the paused job under the default policy: the read is refused and listed
+        # for review, and the job is still paused with nothing scheduled.
+        (refused,) = _fire(srv, home, read_note, script=_REHEARSE)
         assert "BLOCKED" in refused and "hello from the note" not in refused
+        (job,) = json.loads(jobs_file.read_text())["jobs"]
+        assert job["enabled"] is False and job["state"] == "paused" and job["next_run_at"] is None
         assert read_note in _cli(home, "grants", "probe")
         _allow(home, read_note)
+        _cli(home, "resume", "probe")
 
         # The next fire reads exactly that resource; another target still needs review.
         granted, other = _fire(srv, home, read_note, read_other)

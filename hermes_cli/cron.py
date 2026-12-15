@@ -1098,14 +1098,24 @@ def cron_grants(args) -> int:
 
 
 def cron_rehearse(args) -> int:
-    """Run a job once now under its unattended approval policy, then offer each refused command."""
+    """Run a job once now under its unattended approval policy, then offer each refused command.
+
+    A trial, not a fire: the run goes through ``run_job`` alone, so the job's schedule, paused
+    state, run counters and delivery are untouched (``hermes cron run`` resumes a paused job)."""
     from cron import job_grants
+    from cron.scheduler import run_job
     job = _grant_job(args.job_id)
     if job is None:
         return 1
-    print(color(f"Rehearsing '{job.get('name', job['id'])}': one run now, under the same approval policy "
-                "as its scheduled runs. Nothing is approved during the run.", Colors.CYAN))
-    rc = _job_action("run", job["id"], "Rehearsed")
+    print(color(f"Rehearsing '{job.get('name', job['id'])}': one trial run now under the same approval policy "
+                "as its scheduled runs. Nothing is approved during the run, nothing is delivered, and its "
+                "schedule and paused state stay as they are.", Colors.CYAN))
+    success, _doc, final_response, error = run_job(job)
+    print(color("Trial run finished." if success else f"Trial run failed: {error}",
+                Colors.GREEN if success else Colors.RED))
+    if final_response:
+        print(f"  Final response: {_short_reason(final_response, 300)}")
+    rc = 0 if success else 1
     refused = _print_grant_review(job)
     if not refused or not sys.stdin.isatty():
         return rc

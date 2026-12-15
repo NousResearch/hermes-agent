@@ -164,12 +164,14 @@ terminal:
 
 ## 运行 gateway
 
-每个智能体以独立进程运行各自的 gateway，使用各自的 bot token：
+每台机器只运行一个 gateway，由它服务所有智能体。请从默认智能体运行它；它会连接每个智能体各自的 bot token，并保持各智能体的会话、记忆和配置相互独立：
 
 ```bash
-coder gateway start           # 启动 coder 的 gateway
-assistant gateway start       # 启动 assistant 的 gateway（独立进程）
+hermes gateway start          # 主机 gateway：同时服务 default、coder、assistant……
+hermes gateway status
 ```
+
+具名智能体不会拥有独立的 gateway：`coder gateway start` 或 `coder gateway install` 会被拒绝，并提示你改用主机 gateway。如果旧安装仍为每个智能体各运行一个 gateway，可用 `hermes gateway migrate --multiplex` 将它们合并为一个。详情及仍存在的例外见 [同时运行多个 gateway](./multi-profile-gateways.md#no-new-per-profile-gateways)。
 
 ### 不同的 bot token
 
@@ -190,11 +192,10 @@ nano ~/.hermes/profiles/assistant/.env
 ### 持久化服务
 
 ```bash
-coder gateway install         # 创建 hermes-gateway-coder systemd/launchd 服务
-assistant gateway install     # 创建 hermes-gateway-assistant 服务
+hermes gateway install        # 创建 hermes-gateway systemd/launchd 服务（Windows 上为计划任务）
 ```
 
-每个智能体拥有独立的服务名称，各自独立运行。
+这一个服务即服务所有智能体。单独的每智能体服务（`hermes-gateway-<name>`）仅适用于跨多个 UNIX 用户拆分的部署，或位于 `profiles/` 之外的 `HERMES_HOME`，并且需要 `--force`：`hermes -p coder gateway install --force`。
 
 :::note[在官方 Docker 镜像中]
 各智能体的 gateway 由 [s6-overlay](https://github.com/just-containers/s6-overlay)（容器中的 PID 1）监管，因此 `hermes profile create <name>` 会自动在 `/run/hermes-service/gateway-<name>/` 注册 s6 服务槽。`hermes -p <name> gateway start/stop/restart` 会调度到 `s6-svc` 而非直接启动裸进程——崩溃后自动重启，`docker restart` 会保留之前运行的 gateway 集合。详见 [各智能体 gateway 监管](./docker.md#per-profile-gateway-supervision)。

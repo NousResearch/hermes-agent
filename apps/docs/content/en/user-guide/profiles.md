@@ -260,12 +260,14 @@ Also note:
 
 ## Running gateways
 
-Each agent runs its own gateway as a separate process with its own bot token:
+One gateway per machine serves every agent. Run it from the default agent; it connects each agent's own bot tokens and keeps each agent's sessions, memory and config separate:
 
 ```bash
-coder gateway start           # starts coder's gateway
-assistant gateway start       # starts assistant's gateway (separate process)
+hermes gateway start          # the host gateway: serves default, coder, assistant, ...
+hermes gateway status
 ```
+
+A named agent does not get a gateway of its own: `coder gateway start` or `coder gateway install` is refused and points you at the host gateway. If an older install still runs one gateway per agent, fold them onto one with `hermes gateway migrate --multiplex`. See [Running many gateways at once](./multi-profile-gateways.md#no-new-per-profile-gateways) for the details and the remaining exceptions.
 
 ### Different bot tokens
 
@@ -286,11 +288,10 @@ If two agents accidentally use the same bot token, the second gateway will be bl
 ### Persistent services
 
 ```bash
-coder gateway install         # creates hermes-gateway-coder systemd/launchd service
-assistant gateway install     # creates hermes-gateway-assistant service
+hermes gateway install        # creates the hermes-gateway systemd/launchd service (Scheduled Task on Windows)
 ```
 
-Each agent gets its own service name. They run independently.
+That one service serves every agent. A separate per-agent service (`hermes-gateway-<name>`) is only for a fleet split across UNIX users or a `HERMES_HOME` outside `profiles/`, and needs `--force`: `hermes -p coder gateway install --force`.
 
 :::note[Inside the official Docker image]
 Per-agent gateways are supervised by [s6-overlay](https://github.com/just-containers/s6-overlay) (PID 1 in the container), so `hermes profile create <name>` automatically registers an s6 service slot at `/run/hermes-service/gateway-<name>/`. `hermes -p <name> gateway start/stop/restart` dispatches to `s6-svc` instead of spawning a bare process — crashes are auto-restarted and `docker restart` preserves the previously-running set of gateways. See [Per-agent gateway supervision](./docker.md#per-profile-gateway-supervision) for details.

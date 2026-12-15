@@ -233,11 +233,15 @@ def cmd_forget(args: argparse.Namespace) -> str:
     return f"Shortlist off; deleted {path}"
 
 
-def _rows(data: dict, ids: list[str], as_of: datetime, stale_days: float) -> list[dict]:
+def _rows(data: dict, ids: list[str], as_of: datetime, stale_days: float, *, listing: bool = False) -> list[dict]:
     chosen = [find(data, i) for i in ids] if ids else list(data["items"])
     rows = []
     for item in chosen:
         history = _history(item, as_of)
+        if not history and listing:
+            rows.append({**{k: item[k] for k in ("id", "product", "variant", "seller")},
+                         "status": "no_quote_as_of", "observations": [], "price_history": 0, "all_in": None})
+            continue
         if not history:
             raise ShortlistError(f"{item['id']}: no price observed by {as_of.isoformat()}; check the date or select other IDs")
         obs = history[-1]
@@ -350,13 +354,16 @@ def _as_of(args: argparse.Namespace) -> datetime:
 
 def cmd_list(args: argparse.Namespace) -> str:
     data = load()
-    rows = _rows(data, [], _as_of(args), args.stale_days)
+    rows = _rows(data, [], _as_of(args), args.stale_days, listing=True)
     if args.json:
         return json.dumps(rows, indent=2, ensure_ascii=False)
     if not rows:
         return "Shortlist is empty."
     lines = []
     for r in rows:
+        if r.get("status") == "no_quote_as_of":
+            lines.append(f"{r['id']}  {r['product']} / {r['variant']} at {r['seller']}: no price observed by this date")
+            continue
         flag = " STALE" if r["stale"] else ""
         lines.append(
             f"{r['id']}  {r['product']} / {r['variant']} at {r['seller']}: "

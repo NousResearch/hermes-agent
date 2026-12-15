@@ -58,6 +58,12 @@ def test_two_sizes_at_two_sellers_survive_restart_stay_separate_and_go_stale(tmp
     for day in ("2027-03-11", "2027-02-28"):
         assert _cli(home, "reprice", "s1", "--price", "2", "--currency", "USD", "--shipping", "0", "--tax", "0",
                     "--observed-at", day).returncode == 0
+    listing = _cli(home, "list", "--as-of", "2027-03-05")
+    assert "100.00 USD" in listing.stdout and "s2" in listing.stdout and "no price observed" in listing.stdout
+    items = json.loads(_cli(home, "list", "--as-of", "2027-03-05", "--json").stdout)
+    assert items[0]["all_in"] == "100.00" and items[1]["status"] == "no_quote_as_of"
+    assert items[1]["observations"] == [] and "110" not in json.dumps(items[1])
+    assert _cli(home, "compare", "--all", "--as-of", "2027-03-05").returncode != 0
     later = _cli(home, "compare", "s1", "s2", "--as-of", "2027-03-10T12:00:00Z", "--json")
     assert later.returncode == 0, later.stderr
     report = json.loads(later.stdout)

@@ -59,7 +59,7 @@ export async function parseQuickEntrySubmit(
   claimImage: (attachmentId: unknown) => Promise<null | QuickEntryWindowImage>,
   claimFiles?: (ids: unknown) => Promise<{ files: QuickEntryWindowImage[] } | { expired: true } | { missing: string[] }>
 ): Promise<
-  | { files?: QuickEntryWindowImage[]; image: null | QuickEntryWindowImage; target: string; text: string }
+  | { files?: QuickEntryWindowImage[]; image: null | QuickEntryWindowImage; recipient?: unknown; target: string; text: string }
   | { refusal: QuickEntrySubmitRelayResult }
 > {
   const record = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {}
@@ -100,7 +100,9 @@ export async function parseQuickEntrySubmit(
     return { refusal: { code: 'file-expired', message: 'Those files are no longer attached.', ok: false, retryable: false } }
   }
 
-  return { files: claimed.files, image, target, text }
+  // The pinned chat rides along untouched; the primary, which knows the chat in
+  // front, validates it and refuses the send when it moved.
+  return { files: claimed.files, image, recipient: record.recipient, target, text }
 }
 
 export function createQuickEntrySubmitRelay(options: {

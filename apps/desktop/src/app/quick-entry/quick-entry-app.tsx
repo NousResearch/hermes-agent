@@ -6,12 +6,15 @@ import { isImeComposing, isSubmitEnter } from '@/lib/ime'
 import {
   initialQuickComposerState,
   isQuickEntryUnconfirmed,
+  parseQuickEntryRecipient,
   QUICK_TARGET_CURRENT,
   QUICK_TARGET_NEW,
   type QuickComposerEvent,
   quickComposerReducer,
   type QuickComposerState,
   quickEntryBusy,
+  type QuickEntryRecipient,
+  quickEntryRecipientName,
   quickEntryResultEvent,
   type QuickEntrySubmitResult,
   quickTargetAvailable,
@@ -53,7 +56,14 @@ export function QuickEntryApp() {
   )
 }
 
-function deliveryMessage(result: QuickEntrySubmitResult, copy: Translations['settings']['quickEntry']) {
+function deliveryMessage(
+  result: QuickEntrySubmitResult,
+  copy: Translations['settings']['quickEntry'],
+  recipient: null | QuickEntryRecipient
+) {
+  if (result.code === 'target-changed') {
+    return copy.fileTargetChanged.replace('{recipient}', recipient ? quickEntryRecipientName(recipient, copy.currentChat) : copy.currentChat)
+  }
   if (result.code === 'window-expired') {
     return copy.captureExpired
   }
@@ -97,7 +107,7 @@ function QuickComposer() {
         ?.submit(send)
         .catch(() => ({ ok: false, code: 'delivery-unknown' }))
         .then(result => {
-          dispatch(quickEntryResultEvent({ ...result, message: deliveryMessage(result, copyRef.current) }, submitId))
+          dispatch(quickEntryResultEvent({ ...result, message: deliveryMessage(result, copyRef.current, stateRef.current.recipient) }, submitId))
 
           if (!result.ok) {
             requestAnimationFrame(() => inputRef.current?.focus())
@@ -108,7 +118,7 @@ function QuickComposer() {
     }
   }, [])
 
-  const { fileError, onDrop, removeFile } = useQuickEntryFiles(state, dispatch, copy, inputRef)
+  const { fileError, onDrop, removeFile } = useQuickEntryFiles(state, dispatch, copy, inputRef, stateRef)
 
   // A capture that leaves the surface unsent is dropped in main too. One that
   // was sent was already spent there, so releasing it is a no-op.
@@ -151,6 +161,7 @@ function QuickComposer() {
       }
       dispatch({
         connected: payload?.connected === true,
+        current: parseQuickEntryRecipient(payload?.current),
         sessions: Array.isArray(payload?.sessions) ? payload.sessions : [],
         type: 'state'
       })
@@ -160,7 +171,7 @@ function QuickComposer() {
       dispatch({
         correlationId: payload.correlationId,
         uncertain: isQuickEntryUnconfirmed(payload.result),
-        message: deliveryMessage(payload.result, copyRef.current),
+        message: deliveryMessage(payload.result, copyRef.current, stateRef.current.recipient),
         ok: payload?.result?.ok === true,
         type: 'late-result'
       })
@@ -330,6 +341,14 @@ function QuickComposer() {
             ))}
           </select>
           <span style={{ flex: 1 }} />
+          {state.recipient && state.files.length > 0 && (
+            <span
+              data-slot="quick-entry-recipient"
+              style={{ color: 'var(--muted-foreground, #8a8a8a)', fontSize: 11, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+            >
+              {copy.fileRecipient.replace('{recipient}', quickEntryRecipientName(state.recipient, copy.currentChat))}
+            </span>
+          )}
           <QuickEntryFileChips
             busy={quickEntryBusy(state)}
             files={state.files}

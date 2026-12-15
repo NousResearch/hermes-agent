@@ -4,16 +4,20 @@ import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { useI18n } from '@/i18n'
 import { attachmentId } from '@/lib/chat-runtime'
 import { type ComposerAttachment, createComposerAttachmentOccurrenceId } from '@/store/composer'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $activeProfile } from '@/store/profile'
 import {
   initQuickEntryBridge,
   QUICK_TARGET_CURRENT,
   QUICK_TARGET_NEW,
+  type QuickEntryRecipient,
   type QuickEntrySessionOption,
   type QuickEntrySubmitResult,
   type QuickEntryWindowImage,
+  sameQuickEntryRecipient,
   setQuickEntrySubmitHandler
 } from '@/store/quick-entry'
-import { $gatewayState, $sessions } from '@/store/session'
+import { $activeSessionId, $connection, $gatewayState, $selectedStoredSessionId, $sessions } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
 import { isAuxiliaryWindow } from '@/store/windows'
 
@@ -92,6 +96,24 @@ export function quickEntryFileAttachment(file: QuickEntryWindowImage): ComposerA
   }
 }
 
+/** The chat in front of this window right now: which chat, on which machine,
+ *  as which agent. Staged Quick Entry files are pinned to this at drop. */
+export function quickEntryCurrentRecipient(): QuickEntryRecipient {
+  const chat = $selectedStoredSessionId.get() ?? $activeSessionId.get() ?? null
+  const machine = $connection.get()?.connectionId ?? 'local'
+  const session = chat ? $sessions.get().find(row => row.id === chat) : undefined
+  const machineLabel = $connectionsRegistry.get()?.connections.find(row => row.id === machine)?.label
+  const title = session?.title?.trim() || session?.preview?.trim()
+
+  return {
+    agent: $activeProfile.get(),
+    chat,
+    machine,
+    ...(machineLabel ? { machineLabel } : {}),
+    ...(title ? { title } : {})
+  }
+}
+
 function sessionOptions(): QuickEntrySessionOption[] {
   return $sessions
     .get()
@@ -134,7 +156,7 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       return
     }
 
-    setQuickEntrySubmitHandler(async ({ correlationId, files, image, target, text }) => {
+    setQuickEntrySubmitHandler(async ({ correlationId, files, image, recipient, target, text }) => {
       let acknowledged = false
 
       const ack = (result: QuickEntrySubmitResult) => {
@@ -226,6 +248,20 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
         return
       }
 
+      // Files were shown going to one chat. If another chat, machine or agent
+      // is in front now (or that chat is gone), nothing is sent and the quick
+      // window keeps the draft and chips.
+      if (files?.length && !sameQuickEntryRecipient(recipient, quickEntryCurrentRecipient())) {
+        ack({
+          code: 'target-changed',
+          message: 'The chat in front changed since the files were attached.',
+          ok: false,
+          retryable: true
+        })
+
+        return
+      }
+
       let acceptedIdentity: null | QuickEntryAcceptedIdentity = null
       let uncertain = false
       const unknown: QuickEntrySubmitResult = {
@@ -287,17 +323,22 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
     }
 
     const push = () => {
-      api.pushState({ connected: $gatewayState.get() === 'open', locale, sessions: sessionOptions() })
+      api.pushState({
+        connected: $gatewayState.get() === 'open',
+        current: quickEntryCurrentRecipient(),
+        locale,
+        sessions: sessionOptions()
+      })
     }
 
     push()
 
-    const offGateway = $gatewayState.listen(push)
-    const offSessions = $sessions.listen(push)
+    // Every atom the recipient reads, so the pinned name and the send-time
+    // check always see the chat actually in front.
+    const offs = [$gatewayState, $sessions, $activeSessionId, $selectedStoredSessionId, $connection, $activeProfile].map(
+      store => (store as { listen: (cb: () => void) => () => void }).listen(push)
+    )
 
-    return () => {
-      offGateway()
-      offSessions()
-    }
+    return () => offs.forEach(off => off())
   }, [locale])
 }

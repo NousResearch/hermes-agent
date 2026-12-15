@@ -1502,7 +1502,10 @@ export const zhOverrides = {
       fileMissing: '{files} 已不在磁盘上。草稿已保留：请移除该文件或重新拖入。',
       fileExpired: '这些文件已不再附加。请重新拖入以包含它们。',
       fileUnavailable: '无法附加 {file}。请拖入此电脑上的文件。',
-      fileRemove: '移除 {file}'
+      fileRemove: '移除 {file}',
+      fileRecipient: '发送到 {recipient}',
+      fileTargetLocked: '文件会发送到当前聊天。请在“发送到”中选择“当前聊天”，然后重新拖入 {file}。',
+      fileTargetChanged: '{recipient} 已不是前台聊天。未发送任何内容，草稿已保留：请切回该聊天，或移除文件后重新拖入。'
     },
     credentials: {
       pasteKey: '粘贴密钥',

@@ -996,7 +996,10 @@ export const zhHantSettings = {
       fileMissing: '{files} 已不在磁碟上。草稿已保留：請移除該檔案或重新拖入。',
       fileExpired: '這些檔案已不再附加。請重新拖入以包含它們。',
       fileUnavailable: '無法附加 {file}。請拖入此電腦上的檔案。',
-      fileRemove: '移除 {file}'
+      fileRemove: '移除 {file}',
+      fileRecipient: '傳送至 {recipient}',
+      fileTargetLocked: '檔案會傳送到目前的聊天。請在「傳送至」選擇「目前的聊天」，然後重新拖入 {file}。',
+      fileTargetChanged: '{recipient} 已不是前景中的聊天。未傳送任何內容，草稿已保留：請切回該聊天，或移除檔案後重新拖入。'
     },
     credentials: {
       pasteKey: '貼上金鑰',

@@ -3,10 +3,12 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $activeProfile } from '@/store/profile'
 import type * as QuickEntryModule from '@/store/quick-entry'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
 
-import { quickEntrySubmitAck, useQuickEntryBridge } from './use-quick-entry-bridge'
+import { quickEntryCurrentRecipient, quickEntrySubmitAck, useQuickEntryBridge } from './use-quick-entry-bridge'
 
 const registeredSubmitHandler = vi.hoisted(() => ({
   current: null as ((payload: QuickEntryModule.QuickEntrySubmitPayload & { correlationId: string }) => void) | null
@@ -99,6 +101,49 @@ describe('useQuickEntryBridge', () => {
     await submit({ correlationId: 'one', image, target: 'current', text: 'review' })
     await submit({ correlationId: 'two', target: 'current', text: 'review' })
     expect(sent).toEqual([[{ label: 'window.png', path: image.path }], []])
+    container.remove()
+  })
+
+  it('sends staged files only while the pinned chat, machine and agent are still in front', async () => {
+    const ackSubmit = vi.fn()
+    window.hermesDesktop = { quickEntry: { ackSubmit, pushState: vi.fn() } } as unknown as typeof window.hermesDesktop
+    $activeProfile.set('coder')
+    $selectedStoredSessionId.set('chat-a')
+    const pinned = quickEntryCurrentRecipient()
+    expect(pinned).toMatchObject({ agent: 'coder', chat: 'chat-a', machine: 'local' })
+    const submitText = vi.fn(() => true)
+    const { container, submit } = await renderBridge(submitText)
+    const files = [{ label: 'report.pdf', path: '/home/u/report.pdf' }]
+
+    // Another chat (or another agent) came to the front: refused, nothing uploaded.
+    for (const change of [() => $selectedStoredSessionId.set('chat-b'), () => $activeProfile.set('writer')]) {
+      $selectedStoredSessionId.set('chat-a')
+      $activeProfile.set('coder')
+      change()
+      await act(async () => {
+        await submit({ correlationId: 'moved', files, recipient: pinned, target: 'current', text: 'summarize' })
+      })
+    }
+    // A payload with files but no pin is refused the same way.
+    $activeProfile.set('coder')
+    $selectedStoredSessionId.set('chat-a')
+    await act(async () => {
+      await submit({ correlationId: 'unpinned', files, target: 'current', text: 'summarize' })
+    })
+    expect(submitText).not.toHaveBeenCalled()
+    expect(ackSubmit.mock.calls.map(([, result]) => [result.code, result.retryable])).toEqual([
+      ['target-changed', true],
+      ['target-changed', true],
+      ['target-changed', true]
+    ])
+
+    await act(async () => {
+      await submit({ correlationId: 'same', files, recipient: pinned, target: 'current', text: 'summarize' })
+    })
+    expect(submitText).toHaveBeenCalledTimes(1)
+    $selectedStoredSessionId.set(null)
+    $activeSessionId.set(null)
+    $activeProfile.set('default')
     container.remove()
   })
 

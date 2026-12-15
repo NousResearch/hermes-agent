@@ -1802,7 +1802,10 @@ export const frOverrides = {
       fileMissing: '{files} n’est plus sur le disque. Votre brouillon est conservé : retirez le fichier ou déposez-le à nouveau.',
       fileExpired: 'Ces fichiers ne sont plus joints. Déposez-les à nouveau pour les inclure.',
       fileUnavailable: 'Impossible de joindre {file}. Déposez un fichier de cet ordinateur.',
-      fileRemove: 'Retirer {file}'
+      fileRemove: 'Retirer {file}',
+      fileRecipient: 'À {recipient}',
+      fileTargetLocked: 'Les fichiers vont dans la discussion actuelle. Choisissez Discussion actuelle dans Envoyer à, puis déposez à nouveau {file}.',
+      fileTargetChanged: '{recipient} n’est plus la discussion au premier plan. Rien n’a été envoyé et votre brouillon est conservé : revenez-y, ou retirez les fichiers et déposez-les à nouveau.'
     },
     credentials: {
       pasteKey: 'Coller la clé',

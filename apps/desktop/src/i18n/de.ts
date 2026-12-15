@@ -1797,7 +1797,10 @@ export const deOverrides = {
       fileMissing: '{files} ist nicht mehr auf dem Datenträger. Dein Entwurf bleibt erhalten: Entferne die Datei oder lege sie erneut ab.',
       fileExpired: 'Diese Dateien sind nicht mehr angehängt. Lege sie erneut ab, um sie mitzuschicken.',
       fileUnavailable: '{file} konnte nicht angehängt werden. Lege eine Datei von diesem Computer ab.',
-      fileRemove: '{file} entfernen'
+      fileRemove: '{file} entfernen',
+      fileRecipient: 'An {recipient}',
+      fileTargetLocked: 'Dateien gehen an den aktuellen Chat. Wähle bei Senden an „Aktueller Chat“ und lege {file} erneut ab.',
+      fileTargetChanged: '{recipient} ist nicht mehr der Chat im Vordergrund. Nichts wurde gesendet, dein Entwurf bleibt erhalten: Wechsle zurück oder entferne die Dateien und lege sie erneut ab.'
     },
     credentials: {
       pasteKey: 'Schlüssel einfügen',

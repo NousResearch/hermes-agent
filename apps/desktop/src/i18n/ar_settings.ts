@@ -787,7 +787,10 @@ export const arSettings = {
       fileMissing: '{files} لم يعد موجودًا على القرص. تم الاحتفاظ بمسودتك: أزل الملف أو أفلته مرة أخرى.',
       fileExpired: 'لم تعد هذه الملفات مرفقة. أفلتها مرة أخرى لتضمينها.',
       fileUnavailable: 'تعذّر إرفاق {file}. أفلت ملفًا من هذا الكمبيوتر.',
-      fileRemove: 'إزالة {file}'
+      fileRemove: 'إزالة {file}',
+      fileRecipient: 'إلى {recipient}',
+      fileTargetLocked: 'تُرسل الملفات إلى المحادثة الحالية. اختر المحادثة الحالية في إرسال إلى، ثم أفلت {file} مرة أخرى.',
+      fileTargetChanged: 'لم تعد {recipient} المحادثة الظاهرة في المقدمة. لم يُرسل أي شيء واحتُفظ بمسودتك: عد إليها، أو أزل الملفات وأفلتها مرة أخرى.'
     },
     credentials: {
       pasteKey: 'لصق المفتاح',

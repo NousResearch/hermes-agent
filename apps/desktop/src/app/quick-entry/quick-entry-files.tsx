@@ -1,7 +1,13 @@
 import { type DragEvent, type RefObject, useCallback, useEffect, useState } from 'react'
 
 import type { Translations } from '@/i18n'
-import type { QuickComposerEvent, QuickComposerState, QuickEntryFileAttachment } from '@/store/quick-entry'
+import {
+  type QuickComposerEvent,
+  type QuickComposerState,
+  quickEntryBusy,
+  quickEntryCanStageFile,
+  type QuickEntryFileAttachment
+} from '@/store/quick-entry'
 
 import { QUICK_ENTRY_SMALL_BUTTON_STYLE } from './quick-entry-window-picker'
 
@@ -14,10 +20,12 @@ export function useQuickEntryFiles(
   state: QuickComposerState,
   dispatch: (event: QuickComposerEvent) => void,
   copy: Translations['settings']['quickEntry'],
-  inputRef: RefObject<HTMLInputElement | null>
+  inputRef: RefObject<HTMLInputElement | null>,
+  // The composer's own synchronous state ref (written in dispatch), so a stage
+  // that resolves late reads the target as it is now, not as it was at drop.
+  stateRef: RefObject<QuickComposerState>
 ) {
   const [fileError, setFileError] = useState<null | string>(null)
-
   useEffect(() => {
     if (!state.visible || state.files.length) {
       setFileError(null)
@@ -27,30 +35,49 @@ export function useQuickEntryFiles(
   const stageFiles = useCallback(
     async (files: File[]) => {
       const api = window.hermesDesktop
+      // A stage still in flight when the window is dismissed and summoned again
+      // must not land as a chip in the new summon: its generation moved on.
+      const owner = stateRef.current.generation
 
       for (const file of files) {
+        // A drop never changes where the prompt goes. With a picked or new
+        // chat selected the file is refused, and the selection stays.
+        if (!quickEntryCanStageFile(stateRef.current)) {
+          setFileError(copy.fileTargetLocked.replace('{file}', file.name || '?'))
+          continue
+        }
+
         const filePath = api?.getPathForFile?.(file) ?? ''
         const staged = filePath ? await api?.quickEntry?.stageFile?.(filePath).catch(() => null) : null
 
-        if (staged) {
-          dispatch({ file: staged, type: 'file' })
-        } else {
+        if (stateRef.current.generation !== owner) {
+          if (staged) {
+            void api?.quickEntry?.releaseFile?.(staged.id)
+          }
+
+          return
+        }
+
+        if (!staged) {
           setFileError(copy.fileUnavailable.replace('{file}', file.name || '?'))
+        } else if (quickEntryCanStageFile(stateRef.current)) {
+          dispatch({ file: staged, generation: owner, type: 'file' })
+        } else {
+          void api?.quickEntry?.releaseFile?.(staged.id)
+          setFileError(copy.fileTargetLocked.replace('{file}', file.name || '?'))
         }
       }
       requestAnimationFrame(() => inputRef.current?.focus())
     },
-    [copy, dispatch, inputRef]
+    [copy, dispatch, inputRef, stateRef]
   )
-
-  const busy = !state.connected || state.submitting || state.unknownSubmitId !== null
 
   return {
     fileError,
     onDrop: (event: DragEvent) => {
       event.preventDefault()
 
-      if (!busy) {
+      if (state.connected && !quickEntryBusy(state)) {
         void stageFiles(Array.from(event.dataTransfer.files))
       }
     },

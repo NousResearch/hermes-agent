@@ -1797,7 +1797,10 @@ export const esOverrides = {
       fileMissing: '{files} ya no está en el disco. Tu borrador se conserva: quita el archivo o suéltalo de nuevo.',
       fileExpired: 'Esos archivos ya no están adjuntos. Suéltalos de nuevo para incluirlos.',
       fileUnavailable: 'No se pudo adjuntar {file}. Suelta un archivo de este equipo.',
-      fileRemove: 'Quitar {file}'
+      fileRemove: 'Quitar {file}',
+      fileRecipient: 'Para {recipient}',
+      fileTargetLocked: 'Los archivos van al chat actual. Elige Chat actual en Enviar a y vuelve a soltar {file}.',
+      fileTargetChanged: '{recipient} ya no es el chat en primer plano. No se envió nada y tu borrador se conserva: vuelve a ese chat o quita los archivos y suéltalos de nuevo.'
     },
     credentials: {
       pasteKey: 'Pegar clave',

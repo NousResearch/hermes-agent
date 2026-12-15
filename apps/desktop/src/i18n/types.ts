@@ -1168,6 +1168,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       fileExpired: string
       fileUnavailable: string
       fileRemove: string
+      fileRecipient: string
+      fileTargetLocked: string
+      fileTargetChanged: string
     }
     credentials: {
       pasteKey: string

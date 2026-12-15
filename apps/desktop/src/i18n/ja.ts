@@ -1207,7 +1207,10 @@ export const jaOverrides = {
       fileMissing: '{files} はディスク上にありません。下書きは保持されています。ファイルを削除するか、もう一度ドロップしてください。',
       fileExpired: 'これらのファイルは添付されていません。含めるにはもう一度ドロップしてください。',
       fileUnavailable: '{file} を添付できませんでした。このコンピューター上のファイルをドロップしてください。',
-      fileRemove: '{file} を削除'
+      fileRemove: '{file} を削除',
+      fileRecipient: '宛先: {recipient}',
+      fileTargetLocked: 'ファイルは現在のチャットに送られます。送信先で「現在のチャット」を選んでから、{file} をもう一度ドロップしてください。',
+      fileTargetChanged: '{recipient} は前面のチャットではなくなりました。何も送信されず、下書きは残っています。元のチャットに戻すか、ファイルを削除してもう一度ドロップしてください。'
     },
     credentials: {
       pasteKey: 'キーを貼り付け',

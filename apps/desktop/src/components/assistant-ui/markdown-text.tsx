@@ -151,8 +151,14 @@ function flattenChildrenToText(node: unknown): string {
 
 function isPrivateIPv4([a, b]: number[]): boolean {
   // 0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16.
-  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168)
+  )
 }
 
 /** Loopback, unspecified, link-local and RFC 1918 hosts, read from the PARSED hostname, so decimal,
@@ -182,12 +188,21 @@ function PreviewOnlyMarkdownLink({ children, className, href }: ComponentProps<'
     target = null
   }
 
-  if (!target || !['http:', 'https:'].includes(target.protocol) || target.username || target.password ||
-    isPrivateNetworkHost(target.hostname)) {
+  if (
+    !target ||
+    !['http:', 'https:'].includes(target.protocol) ||
+    target.username ||
+    target.password ||
+    isPrivateNetworkHost(target.hostname)
+  ) {
     return <span>{children}</span>
   }
 
-  return <ExternalLink className={cn('wrap-anywhere', className)} href={target.href}>{children}</ExternalLink>
+  return (
+    <ExternalLink className={cn('wrap-anywhere', className)} href={target.href}>
+      {children}
+    </ExternalLink>
+  )
 }
 
 interface TrackedLinkInput {
@@ -816,11 +831,10 @@ function MarkdownTextSurface({
     // block structure), so pathological content can still throw
     // `RangeError: Maximum call stack size exceeded` from inside Streamdown's
     // render. `clampHtmlNestingDepth` removes the reachable cause we found;
-    // this catches whatever we haven't. Without it the throw unwinds past
-    // MessageRenderBoundary — which deliberately re-throws anything that isn't
-    // the transient assistant-ui lookup race — and blanks the entire workspace
-    // behind "workspace failed to render", on every reload, because the
-    // offending message is replayed from the session each time.
+    // this catches whatever we haven't. Without it the throw reaches
+    // MessageRenderBoundary, which replaces the whole turn with an error card
+    // on every reload, because the offending message is replayed from the
+    // session each time.
     //
     // Degrading to HugeTextFallback keeps the text readable and the rest of
     // the transcript alive. The error stays latched for this surface: content

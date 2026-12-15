@@ -6,6 +6,7 @@ import type { IpcMainInvokeEvent } from 'electron'
 
 import { HudModifierMonitor } from './hud-modifier-monitor'
 import type { HudModifierStatus } from './hud-modifier-types'
+import { sendToEveryWindow } from './presence'
 
 /** Opt-in device preference: native input never crosses into a renderer. */
 export function installHudModifierTap({
@@ -33,11 +34,7 @@ export function installHudModifierTap({
   const status = (): HudModifierStatus => ({ enabled, state, ...(reason ? { reason } : {}) })
 
   const publish = () => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
-        win.webContents.send('hermes:hud-modifier:status', status())
-      }
-    }
+    sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:hud-modifier:status', status())
   }
 
   const stop = () => {

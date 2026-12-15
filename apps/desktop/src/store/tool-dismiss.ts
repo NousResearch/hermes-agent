@@ -1,4 +1,4 @@
-import { atom, computed, type ReadableAtom } from 'nanostores'
+import { atom, computed, onStop, type ReadableAtom } from 'nanostores'
 
 type DismissedToolRows = Record<string, true>
 
@@ -21,8 +21,15 @@ export function $toolRowDismissed(id: string): ReadableAtom<boolean> {
   let cached = dismissedCache.get(id)
 
   if (!cached) {
-    cached = computed($dismissedToolRows, rows => Boolean(rows[id]))
-    dismissedCache.set(id, cached)
+    const store = computed($dismissedToolRows, rows => Boolean(rows[id]))
+    // Evict once the row unmounts so every tool call ever rendered does not pin a store.
+    onStop(store, () => {
+      if (dismissedCache.get(id) === store) {
+        dismissedCache.delete(id)
+      }
+    })
+    dismissedCache.set(id, store)
+    cached = store
   }
 
   return cached

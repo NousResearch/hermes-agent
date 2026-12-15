@@ -17,9 +17,9 @@ from typing import Any, Callable
 from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
 from tools.builtin.files.v4a import PatchShape, patch_shape
-from tools.registry import tool_error
+from tools.registry import registry, tool_error
 from tools.terminal_tool import record_session_cwd, register_task_env_overrides, resolve_task_overrides
-from tools.user_device.descriptor import device_tool_names
+from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names
 from tools.user_device.binding import device_env_key, register_env_route, route_for_task
 from tools.user_device.routes import CallGrant, DeviceRequestError, current_call
 
@@ -130,6 +130,12 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
     """Run ``call(args, kwargs)`` (the registry dispatch) where *args*' ``device`` says."""
     if not isinstance(args, dict) or "device" not in args:
         return call(args, kwargs)
+    # Let the registry validate plugin and MCP arguments against their served schemas.
+    # Built-ins only warn on unknown arguments, so keep refusing unsupported targets here.
+    if name not in DEVICE_TOOL_NAMES and name != "computer_use":
+        entry = registry.get_entry(name)
+        if entry is not None and not registry.is_builtin(entry):
+            return call(args, kwargs)
     args = dict(args)
     device = args.pop("device")
     if device in (None, "", "agent"):
@@ -162,9 +168,8 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         if fresh_once:
             renewed.append(fresh)
         return fresh
-    held = CallGrant(grant, reauthorize)
+    held = CallGrant(grant, reauthorize, owner_task_id=task_id)
     token = current_call.set(held)
-    running_before = process_registry.snapshot_running_ids(env_task)
     try:
         return call(args, {**kwargs, "task_id": env_task})
     finally:
@@ -172,7 +177,8 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         current_call.reset(token)
         # A process the call left running (background=true, or a trailing `&` the terminal promoted) is polled
         # and killed later under the call's grant: keep it, whatever the arguments said.
-        keep = bool(process_registry.snapshot_running_ids(env_task) - running_before)
+        job = process_registry.get(held.background_id) if held.background_id else None
+        keep = job is not None and not job.exited
         for used in ([grant] if once else []) + renewed:
             if keep:
                 route.grants.keep_for_background(used)

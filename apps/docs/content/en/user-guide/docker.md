@@ -260,6 +260,8 @@ The dashboard (the `dashboard` slot with `HERMES_DASHBOARD=1`, or the `dashboard
 
 The image ships the Webapp prebuilt, so there is nothing to build. Keep the sign-in variables the dashboard used (`HERMES_DASHBOARD_BASIC_AUTH_*`, `HERMES_DASHBOARD_OAUTH_CLIENT_ID`, `HERMES_DASHBOARD_OIDC_*`) or the `dashboard.*` settings in `config.yaml`: the Webapp signs in with the same providers, and a non-loopback `webapp.host` requires one. See [What clients notice after the move](features/web-dashboard.md#after-the-move).
 
+The steps below set `webapp.host` and `webapp.port` in `config.yaml`, which is what the supervised gateway in the image reads. On a host without a container, `hermes gateway run --listen HOST:PORT` (or `HERMES_GATEWAY_LISTEN=HOST:PORT`) binds the Webapp to an address for one foreground run without changing `config.yaml`, which is handy for trying the address before you commit it; the host takes the same values as `webapp.host` (`[::1]:9119` for IPv6). Inside the image `gateway run --listen` is refused, because the s6-supervised gateway would ignore it, unless you also pass `--no-supervise` to run it unsupervised in the foreground.
+
 A dashboard reached through a proxy or tunnel at its own `https://` hostname has that address in `HERMES_DASHBOARD_PUBLIC_URL` or `dashboard.public_url`. The Webapp reads neither: it builds its sign-in callback on `webapp.public_url`. So when `webapp.public_url` is unset, copy the address the dashboard actually used into it. The dashboard takes the first of these that is set to an `http://` or `https://` URL (a blank or malformed value is skipped):
 
 1. `HERMES_DASHBOARD_PUBLIC_URL` in the Hermes home's `.env` (`/opt/data/.env`; it overrides the container's environment),

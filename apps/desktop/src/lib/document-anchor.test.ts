@@ -13,6 +13,7 @@ import {
   anchorFromPdfSelection,
   describeDocumentAnchor,
   DOCUMENT_EXCERPT_MAX_CHARS,
+  documentAnchorKey,
   DocumentAnchorStaleError,
   documentPreviewSourceAttributes,
   fingerprintDocumentBytes,
@@ -124,8 +125,42 @@ describe('document selection anchors on real files', () => {
     // Only the rectangle's cells, kept apart: not the row number or A3 the drag's text
     // order passes through, and not the cells glued into one token ("10123APAC89").
     expect(anchor.excerpt).toBe('10 12 8 9')
+    range.setEnd(from.firstChild!, 1)
+    const partial = anchorFromDocumentRange(range)!
+
+    expect(partial.excerpt).toBe('10')
+    expect(partial.occurrence).toEqual({ index: 1, total: 1 })
+    expect(documentAnchorKey(partial)).toBe(documentAnchorKey(anchorFromDocumentElement(from)!))
     expect(resolveDocumentAnchor(root, anchor)?.getAttribute('data-anchor')).toBe('sheet1')
     expect(anchorFromDocumentElement(from)?.location).toMatchObject({ kind: 'range', range: 'B2' })
+  })
+
+  it('counts only normalized cells, not empty coordinates or unrelated drag text', async () => {
+    const root = await mount('forecast.xlsx')
+    const sheet = root.querySelector('[data-anchor="sheet1"]')!
+    const select = (first: string, last: string) => {
+      const cells = ['A1', 'B1', 'A900'].map((address, i) => {
+        const cell = document.createElement('span')
+
+        cell.dataset.cell = address
+        cell.textContent = [first, 'unrelated', last][i]
+        return cell
+      })
+
+      sheet.replaceChildren(...cells)
+      const range = document.createRange()
+
+      range.setStart(cells[0], 0)
+      range.setEnd(cells[2], 1)
+      return anchorFromDocumentRange(range)
+    }
+
+    expect(select('first', ' last ')).toMatchObject({ excerpt: 'first last', excerptLength: 10 })
+    expect(select(' ', ' ')).toBeNull()
+    const clipped = select('a'.repeat(DOCUMENT_EXCERPT_MAX_CHARS), 'tail')!
+
+    expect(clipped.excerpt.endsWith('…')).toBe(true)
+    expect(clipped.excerptLength).toBe(DOCUMENT_EXCERPT_MAX_CHARS + 5)
   })
 
   it('keeps a chart linked to its slide and shape, and a slide sentence to its shape offsets', async () => {

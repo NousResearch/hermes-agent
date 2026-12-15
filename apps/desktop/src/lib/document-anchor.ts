@@ -347,14 +347,6 @@ function locationOfRange(
   startElement: Element,
   endElement: Element
 ): DocumentAnchorLocation | null {
-  const startCell = startElement.closest('[data-cell]')
-  const endCell = endElement.closest('[data-cell]')
-  const sheet = startCell?.closest('[data-anchor^="sheet"]')
-
-  if (startCell && endCell && sheet) {
-    return sheetRangeLocation(startCell, endCell, sheet)
-  }
-
   const shape = startElement.closest('[data-shape-id]')
   const slide = shape?.closest('[data-anchor^="slide"]')
 
@@ -373,9 +365,8 @@ function locationOfRange(
 export function anchorFromDocumentRange(range: Range, options: CaptureOptions = {}): DocumentSelectionAnchor | null {
   const root = documentPreviewRootOf(range.commonAncestorContainer)
   const source = root && readDocumentPreviewSource(root)
-  const text = range.toString()
 
-  if (!root || !source || range.collapsed || !text.trim()) {
+  if (!root || !source || range.collapsed) {
     return null
   }
 
@@ -386,24 +377,37 @@ export function anchorFromDocumentRange(range: Range, options: CaptureOptions = 
     return null
   }
 
+  const startCell = startElement.closest('[data-cell]')
+  const endCell = endElement.closest('[data-cell]')
+  const sheet = startCell?.closest('[data-anchor^="sheet"]')
+
+  if (startCell && endCell && sheet) {
+    const location = sheetRangeLocation(startCell, endCell, sheet)
+
+    return location?.kind === 'range' ? sheetAnchor(source, location, sheet, options) : null
+  }
+
+  const text = range.toString()
+
+  if (!text.trim()) {
+    return null
+  }
+
   const globalStart = textOffsetWithin(root, range.startContainer, range.startOffset)
   const occurrence = countOccurrences(root.textContent ?? '', text, globalStart)
   const location = locationOfRange(range, text, startElement, endElement)
 
-  if (location?.kind === 'range') {
-    // A drag across rows runs through the row numbers and the cells left of the range in
-    // text order; the excerpt is the rectangle itself.
-    const sheet = startElement.closest('[data-anchor^="sheet"]')
-
-    return finish(source, location, (sheet && sheetRangeText(sheet, location.range)) ?? text, occurrence, options)
-  }
-
   return location ? finish(source, location, text, occurrence, options) : null
 }
 
-/** The cells of an A1 range as rows of tab-separated values, one row per line. */
-function sheetRangeText(sheet: Element, cellRange: string): string | null {
-  const [first, last = first] = cellRange.split(':')
+/** A rectangle has one identity, independent of which characters the drag touched. */
+function sheetAnchor(
+  source: DocumentPreviewSource,
+  location: Extract<DocumentAnchorLocation, { kind: 'range' }>,
+  sheet: Element,
+  options: CaptureOptions
+): DocumentSelectionAnchor | null {
+  const [first, last = first] = location.range.split(':')
   const a = cellPosition(first)
   const b = cellPosition(last)
 
@@ -411,24 +415,41 @@ function sheetRangeText(sheet: Element, cellRange: string): string | null {
     return null
   }
 
-  const rows: string[] = []
+  let prefix = ''
   let length = 0
 
-  // The chip keeps only a bounded excerpt, so a whole-sheet drag stops reading past it.
-  for (let row = a.row; row <= b.row && length <= DOCUMENT_EXCERPT_MAX_CHARS; row++) {
-    const cells: string[] = []
+  // Walk rendered cells in row order, not every coordinate in a sparse sheet.
+  for (const cell of sheet.querySelectorAll('[data-cell]')) {
+    const pos = cellPosition(cell.getAttribute('data-cell') ?? '')
 
-    for (let column = a.column; column <= b.column && length <= DOCUMENT_EXCERPT_MAX_CHARS; column++) {
-      const value = sheet.querySelector(`[data-cell="${columnName(column)}${row}"]`)?.textContent ?? ''
-
-      cells.push(value)
-      length += value.length + 1
+    if (!pos || pos.row < a.row || pos.row > b.row || pos.column < a.column || pos.column > b.column) {
+      continue
     }
 
-    rows.push(cells.join('\t'))
+    const value = (cell.textContent ?? '').replace(/\s+/g, ' ').trim()
+
+    if (value) {
+      const separator = length ? ' ' : ''
+
+      length += separator.length + value.length
+      if (prefix.length < DOCUMENT_EXCERPT_MAX_CHARS) {
+        prefix += (separator + value).slice(0, DOCUMENT_EXCERPT_MAX_CHARS - prefix.length)
+      }
+    }
   }
 
-  return rows.join('\n')
+  if (!length) {
+    return null
+  }
+
+  const anchor = finish(source, location, prefix, { index: 1, total: 1 }, options)
+
+  return {
+    ...anchor,
+    excerpt:
+      length > DOCUMENT_EXCERPT_MAX_CHARS ? `${prefix.slice(0, DOCUMENT_EXCERPT_MAX_CHARS - 1).trimEnd()}…` : prefix,
+    excerptLength: length
+  }
 }
 
 /**
@@ -451,7 +472,9 @@ export function anchorFromDocumentElement(
 
   if (shape && slide) {
     const location = shapeLocation(shape, slide)
-    const blocks = location ? Array.from(slide.querySelectorAll(`[data-shape-id="${quoteAttr(location.shapeId)}"]`)) : []
+    const blocks = location
+      ? Array.from(slide.querySelectorAll(`[data-shape-id="${quoteAttr(location.shapeId)}"]`))
+      : []
     const text = blocks.map(block => block.textContent ?? '').join('\n')
 
     return location ? finish(source, location, text, { index: 1, total: 1 }, options) : null
@@ -461,6 +484,12 @@ export function anchorFromDocumentElement(
   const sheet = cell?.closest('[data-anchor^="sheet"]')
 
   if (cell && sheet) {
+    const text = (cell.textContent ?? '').replace(/\s+/g, ' ').trim()
+
+    if (!text) {
+      return null
+    }
+
     return finish(
       source,
       {
@@ -469,7 +498,7 @@ export function anchorFromDocumentElement(
         range: cell.getAttribute('data-cell') ?? '',
         sheetName: sheet.getAttribute('data-sheet-name') ?? ''
       },
-      cell.textContent ?? '',
+      text,
       { index: 1, total: 1 },
       options
     )
@@ -570,7 +599,9 @@ export function resolveDocumentAnchor(root: Element, anchor: DocumentSelectionAn
   }
 
   const blocks =
-    location.kind === 'shape' ? Array.from(scoped.querySelectorAll(`[data-shape-id="${quoteAttr(location.shapeId)}"]`)) : [target]
+    location.kind === 'shape'
+      ? Array.from(scoped.querySelectorAll(`[data-shape-id="${quoteAttr(location.shapeId)}"]`))
+      : [target]
   const text = blocks.map(block => block.textContent ?? '').join('')
   const found = text.slice(location.start, location.end)
 

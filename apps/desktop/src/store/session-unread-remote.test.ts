@@ -14,9 +14,10 @@ vi.mock('@/hermes', () => ({
   setSessionUnreadRemote: (id: string, unread: boolean, profile?: Owner) => patch(id, unread, profile)
 }))
 
+import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { $messagingSessions, $sessions } from '@/store/session'
 
-import { $unreadWriteGuard, clearUnreadOnOpen, markSessionUnread, watchUnreadWriteGuard } from './session-unread-remote'
+import { $unreadWriteGuard, clearUnreadOnOpen, confirmUnreadWrites, markSessionUnread } from './session-unread-remote'
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
@@ -43,14 +44,17 @@ describe('markSessionUnread', () => {
   })
 
   it('keeps the write guarded through unrelated slice updates until a new row confirms it', async () => {
-    watchUnreadWriteGuard()
     $sessions.set([row('a')])
+    const stale = nextDeltaFenceTick()
     await markSessionUnread('a', true)
+    $sessions.set($sessions.get().map(r => ({ ...r, pinned: true })))
     $messagingSessions.set([])
     $sessions.set([...$sessions.get(), row('b')])
     $sessions.set([row('a', { unread: false })])
     expect($unreadWriteGuard.get().get('a')?.value).toBe(true)
-    $sessions.set([row('a', { unread: true })])
+    confirmUnreadWrites([row('a', { unread: true })], stale)
+    expect($unreadWriteGuard.get().has('a')).toBe(true)
+    confirmUnreadWrites([row('a', { unread: true })], nextDeltaFenceTick())
     expect($unreadWriteGuard.get().has('a')).toBe(false)
   })
 
@@ -120,28 +124,26 @@ describe('clearUnreadOnOpen', () => {
   })
 })
 
-describe('watchUnreadWriteGuard', () => {
+describe('confirmUnreadWrites', () => {
   it('drops a guard entry once a list page confirms the value we wrote', () => {
-    watchUnreadWriteGuard()
     const guard = new Map<string, { at: number; value: boolean }>()
     guard.set('a', { at: Date.now(), value: true })
     $unreadWriteGuard.set(guard)
 
     // The server caught up and echoes our value back.
-    $sessions.set([row('a', { unread: true })])
+    confirmUnreadWrites([row('a', { unread: true })], nextDeltaFenceTick())
 
     expect($unreadWriteGuard.get().has('a')).toBe(false)
   })
 
   it('keeps the guard while a page contradicts a write still in flight', () => {
-    watchUnreadWriteGuard()
     const guard = new Map<string, { at: number; value: boolean }>()
     guard.set('a', { at: Date.now(), value: true })
     $unreadWriteGuard.set(guard)
 
     // A list request issued before the PATCH still says read. Honouring it
     // would silently undo the mark the user just made.
-    $sessions.set([row('a', { unread: false })])
+    confirmUnreadWrites([row('a', { unread: false })], nextDeltaFenceTick())
 
     expect($unreadWriteGuard.get().has('a')).toBe(true)
   })

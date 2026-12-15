@@ -21,7 +21,10 @@ from agent.video_gen_provider import (
     DEFAULT_ASPECT_RATIO,
     DEFAULT_RESOLUTION,
     MEDIA_INPUTS,
+    MediaArgumentError,
     check_media_request,
+    checked_media_list,
+    checked_media_str,
     error_response)
 from tools.registry import registry, tool_error
 
@@ -150,12 +153,76 @@ def _coerce_bool(value: Any) -> Optional[bool]:
     return _BOOL_WORDS.get(value.strip().lower()) if isinstance(value, str) else None
 
 
-def _normalize_reference_images(value: Any) -> Optional[list[str]]:
-    if isinstance(value, str):
-        value = [value]
-    if not isinstance(value, (list, tuple)):
-        return None
-    return [item.strip() for item in value if isinstance(item, str) and item.strip()] or None
+# Reference lists the tool accepts, keyed by the capabilities() count that advertises each one.
+_REFERENCE_ARGS = (("reference_image_urls", "max_reference_images", "image"),
+                   ("reference_video_urls", "max_reference_videos", "video"),
+                   ("reference_audio_urls", "max_reference_audios", "audio"))
+
+
+def _unsupported_input(caps: dict[str, Any], media: dict[str, Any], camera_motion: Optional[str]) -> Optional[str]:
+    """Why the configured model cannot take these inputs exactly as given (None when it can). Refused, never dropped:
+    a dropped reference, end frame or camera move would bill a job that ignores the caller's choice."""
+    reasons = caps.get("unsupported_reasons") or {}  # inputs the provider holds back on its current route, with the reason
+    for key, cap, _kind in _REFERENCE_ARGS:
+        allowed = int(caps.get(cap) or 0)
+        if media.get(key) and len(media[key]) > allowed:
+            if allowed:
+                return f"{key} takes at most {allowed} items with the configured video model; got {len(media[key])}. Pass fewer."
+            return (f"{key}: {reasons[key]}." if key in reasons else
+                    f"The configured video model does not take {key}. Leave it out, or pick a model that does in "
+                    "`hermes tools` → Video Generation.")
+    if media.get("end_image_url") and not caps.get("supports_end_image"):
+        return (f"end_image_url: {reasons['end_image_url']}." if "end_image_url" in reasons else
+                "The configured video model does not take an end frame (end_image_url). Leave it out.")
+    motions = caps.get("camera_motions") or []
+    if camera_motion and camera_motion not in motions:
+        return (f"camera_motion '{camera_motion}' is not one of the configured model's: {', '.join(motions)}." if motions
+                else "The configured video model has no camera controls (camera_motion).")
+    return None
+
+
+def _confine_reference_media(media: dict[str, Any], task_id: Optional[str]) -> Optional[str]:
+    """Sandbox confinement for reference videos/audio, in place; returns an error JSON or None. Videos resolve through the
+    same guarded reader as images; audio has no sandbox reader, so a local audio path is refused off the local backend."""
+    from tools.image_generation_tool import _confine_source_images  # health: allow PLC0415 -- same lazy chokepoint import as _handle_video_generate
+    from tools.image_source import _is_local_terminal_backend  # health: allow PLC0415 -- same lazy chokepoint import as _handle_video_generate
+    if media.get("reference_video_urls"):
+        _, media["reference_video_urls"], error = _confine_source_images(
+            None, media["reference_video_urls"], task_id, permitted=("video",))
+        if error is not None:
+            return error
+    local_audio = [a for a in media.get("reference_audio_urls") or [] if not a.startswith(("http://", "https://", "data:"))]
+    if local_audio and not _is_local_terminal_backend():
+        return tool_error("reference_audio_urls must be public HTTPS URLs or data: URLs under a sandboxed terminal backend.")
+    return None
+
+
+def _prepare_images(images: dict[str, list[str]], caps: dict[str, Any],
+                    task_id: Optional[str]) -> tuple[dict[str, list[str]], Optional[str]]:
+    """Confine and (unless the provider reads local files itself) inline every image input as ONE batch, so they share
+    the provider's inline body budget, and hand them back under the same names. Returns ``(images, error_json)``."""
+    from tools.image_generation_tool import _confine_source_images  # health: allow PLC0415 -- same lazy chokepoint import as _handle_video_generate
+    names = [name for name, values in images.items() for _ in values]
+    flat = [value for values in images.values() for value in values]
+    if not flat:
+        return images, None
+    _, flat, error = _confine_source_images(None, flat, task_id)
+    if error is not None:
+        return images, error
+    # No video API reads our disk, so local paths become data: URLs (guarded read), unless the provider resolves
+    # local files itself (FAL uploads them); only a provider declaring an inline body budget gets them downscaled.
+    if not caps.get("accepts_local_image_paths"):
+        from tools.fal_media_inputs import _fit_inline_budget, _inline_local_sources  # health: allow PLC0415 -- uploader pulls the image stack
+        try:
+            flat = _inline_local_sources(flat)
+        except ValueError as exc:
+            return images, tool_error(str(exc))
+        if caps.get("max_inline_image_chars"):
+            flat = _fit_inline_budget(flat, int(caps["max_inline_image_chars"]))
+    out: dict[str, list[str]] = {name: [] for name in images}
+    for name, value in zip(names, flat):
+        out[name].append(value)
+    return out, None
 
 
 def _media_input_request(args: dict[str, Any], caps: dict[str, Any], provider_name: str,
@@ -180,41 +247,40 @@ def _media_input_request(args: dict[str, Any], caps: dict[str, Any], provider_na
 
 def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     prompt = (args.get("prompt") or "").strip()
+    image_url = (args.get("image_url") or "").strip() or None
+    try:  # validated before any normalization: a blank or malformed entry is refused, never dropped into a text job
+        media: dict[str, Any] = {key: checked_media_list(key, args.get(key)) for key, _cap, _kind in _REFERENCE_ARGS}
+        media["end_image_url"] = checked_media_str("end_image_url", args.get("end_image_url"))
+        camera_motion = checked_media_str("camera_motion", args.get("camera_motion"))
+    except MediaArgumentError as exc:
+        return tool_error(str(exc))
     task_id = _kw.get("task_id")
     provider = _resolve_active_provider()
     caps = _provider_call(provider, "capabilities", {}) if provider is not None else {}
     # Config, then provider default; a ``model`` in args is ignored (models do not choose models).
     model = (_read_configured_video_model() or provider.default_model()) if provider is not None else None
-    # Every input is judged before any file is read, inlined or uploaded.
-    media, media_error = (_media_input_request(args, caps, getattr(provider, "name", "?"), model)
-                          if provider is not None else ({}, None))
+    # Every input is judged before any file is read, inlined or uploaded. A clip edit / avatar (``source_media``) refuses
+    # references, end frames and camera moves itself (check_media_request); the rest are judged against the model.
+    source_media, media_error = (_media_input_request(args, caps, getattr(provider, "name", "?"), model)
+                                 if provider is not None else ({}, None))
     if media_error is not None:
         return tool_error(media_error)
-    image_url = (args.get("image_url") or "").strip() or None
-    reference_image_urls = _normalize_reference_images(args.get("reference_image_urls"))
+    unsupported = _unsupported_input(caps, media, camera_motion) if provider is not None else None
+    if unsupported:
+        return tool_error(unsupported)
 
     # Confinement chokepoint (mirrors image_generate): non-local backends hand providers data: URLs.
-    from tools.image_generation_tool import _confine_source_images
-    image_url, reference_image_urls, confine_error = _confine_source_images(
-        image_url, reference_image_urls, task_id)
-    if confine_error is not None:
-        return confine_error
-    # No video API reads our disk, so local paths become data: URLs (guarded read), unless the
-    # provider resolves local files itself (FAL uploads them on the managed route); only a
-    # provider declaring an inline body budget gets its sources downscaled.
-    sources = ([image_url] if image_url else []) + (reference_image_urls or [])
-    if sources and not caps.get("accepts_local_image_paths"):
-        from tools.fal_media_inputs import _fit_inline_budget, _inline_local_sources
-        try:
-            inlined = _inline_local_sources(sources)
-        except ValueError as exc:
-            return tool_error(str(exc))
-        budget = caps.get("max_inline_image_chars")
-        if budget:
-            inlined = _fit_inline_budget(inlined, int(budget))
-        if image_url:
-            image_url, inlined = inlined[0], inlined[1:]
-        reference_image_urls = inlined or None
+    images: dict[str, list[str]] = {"image_url": [image_url] if image_url else [],
+                                    "reference_image_urls": media["reference_image_urls"] or [],
+                                    "end_image_url": [media["end_image_url"]] if media["end_image_url"] else []}
+    images, error = _prepare_images(images, caps, task_id)
+    if error is None:
+        error = _confine_reference_media(media, task_id)
+    if error is not None:
+        return error
+    image_url = images["image_url"][0] if images["image_url"] else None
+    media["reference_image_urls"] = images["reference_image_urls"] or None
+    media["end_image_url"] = images["end_image_url"][0] if images["end_image_url"] else None
     # Coerced BEFORE validation (ordering parity: a bad value raises before a missing prompt).
     optional = {
         "duration": _coerce_int(args.get("duration")),
@@ -224,7 +290,7 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
         "audio": _coerce_bool(args.get("audio")),
         "seed": _coerce_int(args.get("seed")),
         "upscale": _coerce_bool(args.get("upscale"))}
-    if media:  # the validated values only: text/image-path defaults would change price or be refused
+    if source_media:  # the validated values only: text/image-path defaults would change price or be refused
         optional = {}
 
     # Soft validation — providers do their own; our surface never accepts image-only.
@@ -235,8 +301,8 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
         return _missing_provider_error(configured)
 
     kwargs: dict[str, Any] = {
-        "model": model, "image_url": image_url, "reference_image_urls": reference_image_urls, **optional, **media,
-        **({"task_id": task_id} if media and task_id else {})}
+        "model": model, "image_url": image_url, **media, "camera_motion": camera_motion, **optional, **source_media,
+        **({"task_id": task_id} if source_media and task_id else {})}
     # Drop None entries so providers see clean defaults.
     kwargs = {k: v for k, v in kwargs.items() if v is not None}
     pname = getattr(provider, "name", "?")
@@ -358,6 +424,29 @@ def _provider_call(provider: Any, method: str, default: Any) -> Any:
         return default
 
 
+_REFERENCE_DESCRIPTIONS = {
+    "image": "Reference images (subjects, characters, style)",
+    "video": "Reference video clips (motion, camera, appearance)",
+    "audio": "Reference audio clips (voice, music, rhythm)"}
+
+
+def _reference_properties(caps: dict[str, Any]) -> dict[str, Any]:
+    """reference_{image,video,audio}_urls for the kinds the model takes, bounded by its counts. Any reference switches
+    the job to reference-to-video, which cannot be combined with image_url / end_image_url / camera_motion."""
+    props: dict[str, Any] = {}
+    for key, cap, kind in _REFERENCE_ARGS:
+        limit = int(caps.get(cap) or 0)
+        if limit <= 0:
+            continue
+        param: dict[str, Any] = {"type": "array", "items": {"type": "string"}, "maxItems": limit, "description": (
+            f"{_REFERENCE_DESCRIPTIONS[kind]}: HTTPS URLs or local file paths. Reference-to-video; "
+            "not combinable with image_url.")}
+        if kind == "image" and int(caps.get("min_reference_images") or 0) > 0:
+            param["minItems"] = int(caps["min_reference_images"])
+        props[key] = param
+    return props
+
+
 def _build_dynamic_video_schema() -> dict[str, Any]:
     """Description AND params from capabilities() + the model's catalog entry; enums and duration
     bounds tighten to the active model. Unadvertised args are still accepted (replay compat)."""
@@ -402,15 +491,14 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
             "description": (
                 "Still image to animate (image-to-video): a public HTTPS URL "
                 "or a local file path. Omit for text-to-video.")}
-        max_refs = int(caps.get("max_reference_images") or 0)
-        if max_refs > 0:
-            properties["reference_image_urls"] = {
-                "type": "array",
-                "items": {"type": "string"},
-                "maxItems": max_refs,
-                "description": (
-                    "Reference images, as public HTTPS URLs "
-                    "or local file paths (style or character refs).")}
+        if caps.get("supports_end_image"):
+            properties["end_image_url"] = {
+                "type": "string",
+                "description": "Last frame of an image-to-video job (needs image_url): HTTPS URL or local file path."}
+    properties.update(_reference_properties(caps))
+    if caps.get("camera_motions"):
+        properties["camera_motion"] = {
+            "type": "string", "enum": list(caps["camera_motions"]), "description": "Camera move preset."}
     min_duration = model_meta.get("min_duration", caps.get("min_duration"))
     max_duration = model_meta.get("max_duration", caps.get("max_duration"))
     duration_param = dict(static_props["duration"])
@@ -454,4 +542,5 @@ registry.register(
     # ``operation`` is always refused; the rest are advertised only for backends that support
     # them (``video_url``/``audio_url``/``source_request_id`` via a media-input spec).
     compat_args=("operation", "video_url", "audio_url", "source_request_id", "image_url", "reference_image_urls",
-                 "negative_prompt", "audio", "seed", "upscale"))
+                 "reference_video_urls", "reference_audio_urls", "end_image_url", "camera_motion", "negative_prompt",
+                 "audio", "seed", "upscale"))

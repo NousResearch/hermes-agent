@@ -15,9 +15,12 @@ import threading
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.video_gen_provider import VideoGenProvider, check_media_request, error_response, success_response
+from agent.video_gen_provider import (
+    MediaArgumentError, VideoGenProvider, check_media_request, checked_media_list, checked_media_str, error_response,
+    success_response,
+)
 
-from . import media_ops
+from . import media_ops, references
 
 logger = logging.getLogger(__name__)
 
@@ -113,9 +116,9 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                                  end_image=True),
     # ─── Tiers the managed gateway already runs (#149304) ─────────────
     # Each row mirrors fal's live OpenAPI for both endpoints and the Portal FAL rule for the same ids: keys outside both are never sent.
-    # end_image / camera_* are set only where the vendor i2v schema AND the Portal rule both take them; they are inert until the
-    # end-frame and camera kwargs land (#169604). Kling 2.5 Turbo Pro names its end frame `tail_image_url` (the gateway maps
-    # `end_image_url` to it, direct FAL does not), so it stays off until the builder learns a per-family end-frame key.
+    # end_image / camera_* are set only where the vendor i2v schema AND the Portal rule both take them. Kling 2.5 Turbo Pro names
+    # its end frame `tail_image_url` (the gateway maps `end_image_url` to it, direct FAL does not), so it stays off until the
+    # builder learns a per-family end-frame key.
     "seedance-2.0-fast": _family("Seedance 2.0 Fast", "~30-90s", "cheap", "ByteDance. Faster Seedance 2.0 tier, audio + lip-sync, 4-15s, 480p/720p.",
                                  "bytedance/seedance-2.0/fast/text-to-video", "bytedance/seedance-2.0/fast/image-to-video", aspect_ratios=_SIX_ASPECTS,
                                  resolutions=("480p", "720p"), durations=(4, 15), audio=True, end_image=True),
@@ -182,7 +185,7 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     "ltx-2.5-pro": _family("LTX 2.5 Pro", "~60-120s", "premium", "Lightricks. Higher-fidelity LTX 2.5, native audio, 6-10s, 720p/1080p.",
                            "lightricks/ltx-2.5/text-to-video/pro", "lightricks/ltx-2.5/image-to-video/pro", duration_int=True,
                            aspect_ratios=("16:9", "9:16"), resolutions=("720p", "1080p"), durations=(6, 10), duration_enum=(6, 8, 10), audio=True, end_image=True,
-                           camera_param_key="camera_motion", camera_motions=("dolly_in", "dolly_out", "dolly_left", "dolly_right", "jib_up", "jib_down", "static", "focus_shift")),
+                           camera_param_key="camera_motion", camera_motions=_LTX_25_CAMERA_MOTIONS),
     "luma-ray-3.2": _family("Luma Ray 3.2", "~60-180s", "cheap", "Luma. Cinematic silent clips, 5 or 10s, 540p-1080p, six aspects.",
                             "luma/agent/ray/v3.2/text-to-video", "luma/agent/ray/v3.2/image-to-video", aspect_ratios=_SIX_ASPECTS,
                             resolutions=("540p", "720p", "1080p"), durations=(5, 10), duration_enum=(5, 10), duration_suffix="s", end_image=True),
@@ -204,15 +207,16 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                         image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "9:16", "1:1"), durations=(3, 15), audio=True, end_image=True),
     # Kling 4.5 Preview (Dec 2026): integer duration 3-45, 480p (draft) / 1080p, i2v takes `start_image_url` and follows the image's
     # aspect; neither endpoint declares `seed`, `negative_prompt` or an audio toggle (output always carries an audio track).
-    # i2v also takes an optional `end_image_url` alongside `start_image_url` on both routes.
-    # An omitted duration sends 10s explicitly, matching fal's schema
-    # default (a `null` duration would run 30s), so both routes bill the same clip. An unsupported resolution (the tool's 720p default)
-    # is dropped and the endpoint renders 1080p: 10s at 1080p is ~$1.97.
+    # i2v also takes an optional `end_image_url` beside `start_image_url`; the managed gateway admits it once hermes-portal#2733
+    # deploys (rollout switch `kling_45_end_frame`), direct FAL takes it now. An omitted duration sends 10s explicitly, matching
+    # fal's schema default (a `null` duration would run 30s), so both routes bill the same clip. An unsupported resolution (the
+    # tool's 720p default) is dropped and the endpoint renders 1080p: 10s at 1080p is ~$1.97.
     "kling-v4.5-preview": _family("Kling 4.5 Preview", "~60-240s", "premium", "Kuaishou. Long single-pass clips (3-45s), native audio, 1080p or cheap 480p drafts. "
                                   "Omitted duration sends 10s (~$1.97 at 1080p); omitted resolution renders 1080p.",
                                   "kling/v4.5-preview/text-to-video", "kling/v4.5-preview/image-to-video", image_param_key="start_image_url",
                                   duration_int=True, image_drop_keys=("aspect_ratio",), aspect_ratios=("21:9", "16:9", "4:3", "1:1", "3:4", "9:16"),
-                                  resolutions=("480p", "1080p"), durations=(3, 45), default_duration=10, audio_native=True, end_image=True),
+                                  resolutions=("480p", "1080p"), durations=(3, 45), default_duration=10, audio_native=True,
+                                  end_image=True, end_image_rollout="kling_45_end_frame"),
     # Wan 3.0: i2v takes `start_image_url`; both modalities accept aspect_ratio (schema default "adaptive" is left to the endpoint);
     # integer duration 2-30 (None = smart duration); FAL's audio toggle key is `audio` (the managed gateway takes `generate_audio` and
     # maps it); `seed` on both endpoints.
@@ -238,8 +242,7 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                            resolutions=("720p", "1080p"), durations=(3, 15), audio_native=True, seed=True),
     # HappyWan (Dec 2026): Wan 3.0 schema shape (i2v `start_image_url`, `audio` toggle, integer duration, adaptive aspect default)
     # with a 2-45s range; no `seed` / `negative_prompt` keys on either endpoint. Prime shares the schema at a higher tier.
-    # Both i2v endpoints take an optional `end_image_url` (vendor schema and Portal rule); the end_image flag is inert until the
-    # end-frame kwarg lands (#169604).
+    # Both i2v endpoints take an optional `end_image_url` (vendor schema and Portal rule), on both routes.
     "happy-wan": _family("HappyWan", "~60-180s", "premium", "Alibaba. Long single-pass clips (2-45s), native audio, 480p-1080p, six aspects.",
                          "alibaba/happy-wan/text-to-video", "alibaba/happy-wan/image-to-video", image_param_key="start_image_url",
                          duration_int=True, audio_param_key="audio", aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"),
@@ -384,13 +387,27 @@ def _build_payload(family: dict[str, Any], *, prompt: str, image_url: Optional[s
     return payload
 
 
+def _takes_end_image(family: dict[str, Any], *, managed: bool) -> bool:
+    """End frame on this route: ``end_image_rollout`` names the managed rollout switch a family's gateway support waits on."""
+    return bool(family["end_image"]) and (not managed or references.rollout_enabled(family.get("end_image_rollout")))
+
+
+def _end_image_pending(family: dict[str, Any], *, managed: bool) -> Optional[str]:
+    """Why this family's end frame is held back on the managed route (its rollout switch is off), else None."""
+    key = family.get("end_image_rollout")
+    return references.rollout_reason(key) if managed and family["end_image"] and key and not references.rollout_enabled(key) else None
+
+
 def _input_refusal(family_id: str, family: dict[str, Any], *, image_url: Optional[str], end_image_url: Optional[str],
-                   camera_motion: Optional[str]) -> Optional[tuple[str, str]]:
+                   camera_motion: Optional[str], managed: bool = False) -> Optional[tuple[str, str]]:
     """``(error, error_type)`` when an end frame or camera move cannot be honoured by this family, else None. Refused rather
     than dropped: the caller chose them on purpose, and a silent drop would bill a job that ignores the choice."""
-    if end_image_url and not family["end_image"]:
-        takes = ", ".join(fid for fid, meta in FAL_FAMILIES.items() if meta["end_image"])
-        return f"FAL family {family_id} does not take an end frame (end_image_url). Families that do: {takes}.", "end_image_unsupported"
+    if end_image_url and (pending := _end_image_pending(family, managed=managed)):
+        return f"FAL family {family_id}: end_image_url — {pending}.", "end_image_pending_rollout"
+    if end_image_url and not _takes_end_image(family, managed=managed):
+        takes = ", ".join(fid for fid, meta in FAL_FAMILIES.items() if _takes_end_image(meta, managed=managed))
+        return (f"FAL family {family_id} does not take an end frame (end_image_url). Leave it out, or pick a family that does in "
+                f"`hermes tools` → Video Generation: {takes}.", "end_image_unsupported")
     if end_image_url and not image_url:
         return "end_image_url needs image_url: an end frame pins the last frame of an image-to-video job.", "end_image_without_start"
     motions = family["camera_motions"]
@@ -453,6 +470,22 @@ def _fal_video_available() -> bool:
     """True if the selected (or, never-configured, any) FAL backend is reachable; raises on a stored-but-broken selection."""
     from tools.tool_backend_helpers import fal_key_is_configured
     return _resolve_managed_fal_video_gateway() is not None or fal_key_is_configured()
+
+
+def _managed_route() -> bool:
+    """True when calls go through the Nous managed gateway (capability reporting; never raises)."""
+    try:
+        return _resolve_managed_fal_video_gateway() is not None
+    except ValueError:  # a stored selection that cannot run: generate() reports it; capabilities fall back to direct
+        return False
+
+
+def _reference_capabilities(family_id: str, family: dict[str, Any], *, managed: bool) -> dict[str, Any]:
+    """Reference counts plus ``unsupported_reasons`` (inputs the route holds back pending a gateway rollout)."""
+    caps = references.capability_fields(family_id, managed=managed)
+    reasons = {**caps.pop("unsupported_reasons", {}),
+               **({"end_image_url": pending} if (pending := _end_image_pending(family, managed=managed)) else {})}
+    return {**caps, **({"unsupported_reasons": reasons} if reasons else {})}
 
 
 def _get_managed_fal_video_client(managed_gateway):
@@ -582,11 +615,15 @@ class FALVideoGenProvider(VideoGenProvider):
             return False
 
     def list_models(self) -> list[dict[str, Any]]:
-        # Per-model end-frame / camera support so a capability-driven UI shows those controls only where they apply.
+        # Per-model end-frame / camera / reference support (for the active route) so a capability-driven UI shows those
+        # controls only where they apply.
+        managed = _managed_route()
         return [{"id": fid, **{k: meta[k] for k in ("display", "speed", "strengths", "price", "tier")}, "modalities": _modalities(meta),
                  **({"min_duration": min(d), "max_duration": max(d)} if (d := meta["durations"]) else {}),
+                 "supports_end_image": _takes_end_image(meta, managed=managed),
+                 **({"camera_motions": list(c)} if (c := meta["camera_motions"]) else {}),
                  **({"default_duration": meta["default_duration"]} if meta.get("default_duration") else {}),
-                 "supports_end_image": bool(meta["end_image"]), **({"camera_motions": list(c)} if (c := meta["camera_motions"]) else {})}
+                 **_reference_capabilities(fid, meta, managed=managed)}
                 for fid, meta in FAL_FAMILIES.items()]
 
     def default_model(self) -> Optional[str]:
@@ -604,9 +641,9 @@ class FALVideoGenProvider(VideoGenProvider):
         # RESOLVED family's surface so the dynamic tool schema gates params on what the selected model honors; union fallback (never raises).
         try:
             # Falls back to the cross-family union if resolution fails (never raises). See #97057.
-            _family_id, family = _resolve_family(None)
+            family_id, family = _resolve_family(None)
         except Exception:
-            family = None
+            family_id, family = "", None
         if family:
             # A family whose endpoint takes no duration (fixed length / frame count) advertises no bounds, not a fictitious 1-1s window.
             durations = family["durations"]
@@ -619,22 +656,25 @@ class FALVideoGenProvider(VideoGenProvider):
                     **({"max_duration": max(durations), "min_duration": min(durations)} if durations else {}),
                     "supports_audio": bool(family["audio"]), "audio_always_on": bool(family.get("audio_native")),  # no toggle: description only
                     "supports_negative_prompt": bool(family["negative"]), "supports_seed": bool(family["seed"]),
-                    "supports_upscale": family.get("upscale", True), "max_reference_images": 0,  # SeedVR chains for any family
-                    "supports_end_image": bool(family["end_image"]), "camera_motions": list(family["camera_motions"] or []),
+                    "supports_upscale": family.get("upscale", True),  # SeedVR chains for any family unless it opts out
+                    "supports_end_image": _takes_end_image(family, managed=(managed := _managed_route())),
+                    "camera_motions": list(family["camera_motions"] or []), **_reference_capabilities(family_id, family, managed=managed),
                     "accepts_local_image_paths": True, **media}  # generate() uploads (managed) or inlines (direct) local files itself
         spans = [m["durations"] for m in FAL_FAMILIES.values() if m["durations"]]
         motions = sorted({m for meta in FAL_FAMILIES.values() for m in meta["camera_motions"] or ()})
         return {"modalities": ["text", "image"], "aspect_ratios": ["16:9", "9:16", "1:1"], "resolutions": ["360p", "540p", "720p", "1080p"],
                 "max_duration": max([1] + [max(d) for d in spans]), "min_duration": min([min(d) for d in spans], default=1),
-                "supports_audio": True, "supports_negative_prompt": True, "supports_seed": True, "supports_upscale": True, "max_reference_images": 0,
+                "supports_audio": True, "supports_negative_prompt": True, "supports_seed": True, "supports_upscale": True,
+                **references.capability_fields("", managed=False),  # unresolved family: advertise no references
                 "supports_end_image": True, "camera_motions": motions, "accepts_local_image_paths": True}
 
     def generate(
         self, prompt: str, *, model: Optional[str] = None, image_url: Optional[str] = None, reference_image_urls: Optional[list[str]] = None,
         duration: Optional[int] = None, aspect_ratio: Optional[str] = None, resolution: Optional[str] = None, negative_prompt: Optional[str] = None,
         audio: Optional[bool] = None, seed: Optional[int] = None, upscale: Optional[bool] = None,
-        end_image_url: Optional[str] = None, camera_motion: Optional[str] = None, video_url: Optional[str] = None,
-        audio_url: Optional[str] = None, source_request_id: Optional[str] = None, **kwargs: Any,
+        end_image_url: Optional[str] = None, camera_motion: Optional[str] = None, reference_video_urls: Optional[list[str]] = None,
+        reference_audio_urls: Optional[list[str]] = None, video_url: Optional[str] = None, audio_url: Optional[str] = None,
+        source_request_id: Optional[str] = None, **kwargs: Any,
     ) -> dict[str, Any]:
         """``video_url`` edits a clip and ``audio_url`` drives an avatar when the family declares that input (``media_ops``);
         ``resolution`` / ``aspect_ratio`` None mean the endpoint's default on those paths and 720p / 16:9 on text/image-to-video."""
@@ -653,31 +693,55 @@ class FALVideoGenProvider(VideoGenProvider):
         except ImportError:
             return _fal_error("fal_client Python package not installed (pip install fal-client)", "missing_dependency", prompt)
         image_url_norm = (image_url or "").strip() or None
-        end_image_norm = (end_image_url or "").strip() or None
-        camera_norm = (camera_motion or "").strip() or None
         if video_url is not None or audio_url is not None or source_request_id is not None:
-            # The same validator video_generate runs, so a direct provider call refuses exactly what the tool refuses.
+            # The same validator video_generate runs, so a direct provider call refuses exactly what the tool refuses
+            # (references, end frames and camera moves included).
             raw = {"video_url": video_url, "audio_url": audio_url, "source_request_id": source_request_id, "image_url": image_url,
-                   "reference_image_urls": reference_image_urls, "end_image_url": end_image_url, "camera_motion": camera_motion,
+                   "reference_image_urls": reference_image_urls, "reference_video_urls": reference_video_urls,
+                   "reference_audio_urls": reference_audio_urls, "end_image_url": end_image_url, "camera_motion": camera_motion,
                    "duration": duration, "aspect_ratio": aspect_ratio, "resolution": resolution, "negative_prompt": negative_prompt,
-                   "audio": audio, "seed": seed, "upscale": upscale,
-                   **{k: kwargs.get(k) for k in ("reference_video_urls", "reference_audio_urls")}}
+                   "audio": audio, "seed": seed, "upscale": upscale}
             return self._generate_media(family_id, family, raw, prompt=prompt, task_id=kwargs.get("task_id"))
-        refusal = _input_refusal(family_id, family, image_url=image_url_norm, end_image_url=end_image_norm, camera_motion=camera_norm)
-        if refusal:
-            return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
+        try:  # validated before any normalization: a blank or malformed entry is refused, never dropped into a text job
+            end_image_norm = checked_media_str("end_image_url", end_image_url)
+            camera_norm = checked_media_str("camera_motion", camera_motion)
+            refs = {kind: items for kind, value in (("image", reference_image_urls), ("video", reference_video_urls),
+                                                    ("audio", reference_audio_urls))
+                    if (items := checked_media_list(references.TOOL_KEYS[kind], value))}
+        except MediaArgumentError as exc:
+            return _fal_error(str(exc), "invalid_media_argument", prompt, model=family_id)
+        managed_gateway = _resolve_managed_fal_video_gateway()
+        managed = managed_gateway is not None
         if family.get("audio_input") and not (family["text_endpoint"] or family["image_endpoint"]):
+            # Avatar-only family: name an unsupported end frame / camera move first, then the missing speech.
+            refusal = _input_refusal(family_id, family, image_url=image_url_norm, end_image_url=end_image_norm, camera_motion=camera_norm,
+                                     managed=managed)
+            if refusal:
+                return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
             return _fal_error(f"FAL family {family_id}: audio_url (the speech) and image_url (the face) are required for a talking avatar.",
                               "invalid_request", prompt, model=family_id)
         resolution = resolution or "720p"
         aspect_ratio = aspect_ratio or "16:9"
-        modality_used = "image" if image_url_norm else "text"  # routes to the i2v vs t2v endpoint
-        endpoint = family[f"{modality_used}_endpoint"]
+        # References route to the family's reference-to-video endpoint; anything it cannot honour is refused, never dropped.
+        refusal = references.refusal(family_id, refs, managed=managed, image_url=image_url_norm, end_image_url=end_image_norm,
+                                     camera_motion=camera_norm, duration=duration, catalog=FAL_FAMILIES)
+        if refusal:
+            return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
+        modality_used = "reference" if refs else "image" if image_url_norm else "text"
+        endpoint = references.REFERENCE_SPECS[family_id].endpoint if refs else family[f"{modality_used}_endpoint"]
         if not endpoint:
             return _fal_error(_MODALITY_MISSING_MSG[modality_used].format(fid=family_id), "modality_unsupported", prompt, model=family_id)
         if not prompt:
             return _fal_error("prompt is required.", "missing_prompt", prompt, model=family_id)
-        managed_gateway = _resolve_managed_fal_video_gateway()
+        refusal = _input_refusal(family_id, family, image_url=image_url_norm, end_image_url=end_image_norm, camera_motion=camera_norm,
+                                 managed=managed)
+        if refusal:
+            return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
+        if refs:
+            try:
+                refs = references.prepare(refs, managed=managed)
+            except ValueError as exc:
+                return _fal_error(str(exc), "invalid_reference_input", prompt, model=family_id)
         if image_url_norm:  # local files and data: URLs → fal CDN upload (managed) or inline data: URL (direct)
             from tools.fal_media_inputs import prepare_media_inputs
             try:
@@ -687,9 +751,10 @@ class FALVideoGenProvider(VideoGenProvider):
             except ValueError as exc:
                 return _fal_error(str(exc), "invalid_input_image", prompt, model=family_id)
             end_image_norm = rest[0] if rest else None
-        payload = _build_payload(family, prompt=prompt, image_url=image_url_norm, duration=duration, aspect_ratio=aspect_ratio,
-                                 resolution=resolution, negative_prompt=negative_prompt, audio=audio, seed=seed,
-                                 end_image_url=end_image_norm, camera_motion=camera_norm, managed=managed_gateway is not None)
+        payload = _build_payload(references.reference_family(family_id, family) if refs else family, prompt=prompt, image_url=image_url_norm,
+                                 duration=duration, aspect_ratio=aspect_ratio, resolution=resolution, negative_prompt=negative_prompt,
+                                 audio=audio, seed=seed, end_image_url=end_image_norm, camera_motion=camera_norm, managed=managed)
+        payload.update(references.payload_fields(family_id, refs, managed=managed) if refs else {})
         try:
             handle = _submit_fal_video_request(endpoint, payload)
             request_id = str(getattr(handle, "request_id", "") or "")

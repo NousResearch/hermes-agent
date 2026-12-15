@@ -36,7 +36,7 @@ class _RecordingProvider(VideoGenProvider):
         return "model-a"
 
     def capabilities(self) -> dict[str, Any]:
-        return {"modalities": ["text", "image"]}
+        return {"modalities": ["text", "image"], "max_reference_images": 3}
 
     def generate(self, prompt, **kwargs):
         self.last_kwargs = {"prompt": prompt, **kwargs}
@@ -148,6 +148,44 @@ class TestUnifiedDispatch:
         video_gen_registry.register_provider(provider)
         assert self._run({"prompt": "a dog", "image_url": str(src)}, configured="fake")["success"] is True
         assert provider.last_kwargs["image_url"] == str(src)
+
+    @pytest.mark.parametrize(("args", "error"), [
+        ({"reference_video_urls": ["https://e/v.mp4"]}, "does not take reference_video_urls"),
+        ({"reference_image_urls": ["https://e/1.png", "https://e/2.png", "https://e/3.png", "https://e/4.png"]}, "at most 3"),
+        ({"image_url": "https://e/s.png", "end_image_url": "https://e/e.png"}, "end frame"),
+        ({"camera_motion": "dolly_in"}, "no camera controls"),
+        ({"reference_image_urls": ["https://e/1.png", "  "]}, "reference_image_urls[1] is empty"),  # never dropped into a text job
+        ({"reference_video_urls": {"url": "https://e/v.mp4"}}, "must be a list"),
+        ({"image_url": "https://e/s.png", "end_image_url": ""}, "end_image_url must be a non-empty string"),
+    ])
+    def test_inputs_the_model_does_not_take_are_refused_not_dropped(self, args, error):
+        """An undeclared reference list, end frame or camera move fails the call; the provider is never reached."""
+        provider = _RecordingProvider()
+        video_gen_registry.register_provider(provider)
+        result = self._run({"prompt": "a dog", **args}, configured="fake")
+        assert error in result["error"] and provider.last_kwargs == {}
+
+    def test_declared_reference_media_end_frame_and_camera_reach_the_provider(self):
+        provider = _RecordingProvider()
+        provider.capabilities = lambda: {"modalities": ["text", "image"], "max_reference_images": 2, "max_reference_videos": 1,
+                                         "max_reference_audios": 1, "supports_end_image": True, "camera_motions": ["dolly_in"],
+                                         "accepts_local_image_paths": True}
+        video_gen_registry.register_provider(provider)
+        refs = {"reference_image_urls": ["https://e/a.png"], "reference_video_urls": ["https://e/v.mp4"],
+                "reference_audio_urls": ["https://e/a.mp3"]}
+        assert self._run({"prompt": "a dog", **refs}, configured="fake")["success"] is True
+        assert {k: provider.last_kwargs.get(k) for k in refs} == refs
+        frames = {"image_url": "https://e/s.png", "end_image_url": "https://e/e.png", "camera_motion": "dolly_in"}
+        assert self._run({"prompt": "a dog", **frames}, configured="fake")["success"] is True
+        assert {k: provider.last_kwargs.get(k) for k in frames} == frames
+
+    def test_a_held_back_input_is_refused_with_the_providers_reason(self):
+        provider = _RecordingProvider()
+        provider.capabilities = lambda: {"modalities": ["text", "image"], "max_reference_audios": 0,
+                                         "unsupported_reasons": {"reference_audio_urls": "waits on a gateway update; set FAL_KEY"}}
+        video_gen_registry.register_provider(provider)
+        result = self._run({"prompt": "a dog", "reference_audio_urls": ["/x/a.wav"]}, configured="fake")
+        assert result["error"] == "reference_audio_urls: waits on a gateway update; set FAL_KEY." and provider.last_kwargs == {}
 
     def test_media_inputs_follow_the_declared_spec(self):
         """video_url/audio_url reach the provider only under a declared spec; anything outside it is refused, never dropped."""

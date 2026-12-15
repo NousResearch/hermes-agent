@@ -166,13 +166,17 @@ requires_env:
 
 ## The `video_generate` schema
 
-The tool exposes one schema across every backend. Providers ignore parameters they don't support.
+The tool exposes one schema across every backend. Optional parameters appear only when the configured model's `capabilities()` declares them.
 
 | Parameter | What it does |
 |---|---|
 | `prompt` | Text instruction (required) |
 | `image_url` | When set → image-to-video; when omitted → text-to-video |
-| `reference_image_urls` | Style/character refs (provider-dependent) |
+| `end_image_url` | Last frame of an image-to-video job (`supports_end_image`) |
+| `camera_motion` | One camera-move preset from the model's enum (`camera_motions`) |
+| `reference_image_urls` | Reference images, up to `max_reference_images` (at least `min_reference_images` when set) |
+| `reference_video_urls` | Reference video clips, up to `max_reference_videos` |
+| `reference_audio_urls` | Reference audio clips, up to `max_reference_audios` |
 | `duration` | Seconds — provider clamps |
 | `aspect_ratio` | `"16:9"`, `"9:16"`, `"1:1"`, ... — provider clamps |
 | `resolution` | `"480p"` / `"540p"` / `"720p"` / `"1080p"` — provider clamps |
@@ -186,7 +190,26 @@ The provider's `capabilities()` advertises which of these are honored. The agent
 
 By default, local image paths never reach your `generate()`: the tool layer reads them through Hermes' guarded resolver and passes `data:image/...;base64,...` URLs (HTTPS URLs and existing `data:` URLs arrive unchanged). If your API caps the request body, return `"max_inline_image_chars": N` from `capabilities()` and the tool layer downscales inlined images until they fit N characters in total; without it, images are sent at full size. A provider that handles local files itself (FAL uploads them to fal's CDN through the Nous tool gateway) returns `"accepts_local_image_paths": True` and receives the paths unchanged. Shared helper for any FAL input: `tools.fal_media_inputs.prepare_media_input(value, kind="image"|"video"|"audio", managed=...)`. It type-checks the file's content and names uploads neutrally. For a job with several inputs, `prepare_media_batch([(value, kind), ...], managed=...)` validates all of them, of any mix of kinds, before uploading any, and stages each one in an anonymous temporary file so only one input is in memory at a time. Gateway uploads are public to anyone with the link for 24 hours. Callers that use the provider directly, such as the media studio, may pass local paths too.
 
-Two optional kwargs exist outside the model-facing schema, for callers such as the media studio: `end_image_url` (the last frame of an image-to-video job) and `camera_motion` (one camera move). Advertise them with `"supports_end_image": True` and `"camera_motions": [...]` in `capabilities()`, and per model in `list_models()` entries when support differs by model. If a provider gets one of these kwargs and cannot honour it, `generate()` returns an error instead of dropping it.
+Advertise the end frame and camera moves with `"supports_end_image": True` and `"camera_motions": [...]`, and reference lists with `"max_reference_images"`, `"max_reference_videos"` and `"max_reference_audios"` (0 or absent = not taken) in `capabilities()`. Repeat them per model in `list_models()` entries when support differs by model, as callers like the media studio read those. `video_generate` refuses an input the configured model does not advertise, or a list longer than its limit, before calling `generate()`; a provider that still receives one it cannot honour returns an error instead of dropping it. Reference videos and audio reach `generate()` as given (HTTPS URL, `data:` URL or a local path, which the tool layer confines under a sandboxed terminal backend), so a provider advertising them resolves local files itself.
+
+### Reference-to-video on FAL
+
+Passing any reference list routes the FAL job to the family's reference-to-video endpoint. It cannot be combined with `image_url`, `end_image_url` or `camera_motion`. Limits differ by route: direct `FAL_KEY` calls send the endpoint's own field names and get fal's published limits, while the Nous managed route sends `reference_image_urls` (the gateway maps it to the endpoint's field) and takes only what the gateway admits for that endpoint. Counts below come from fal's live schemas (December 2026).
+
+| Family | Direct FAL: images / videos / audio | Nous managed route |
+|---|---|---|
+| `wan-3.0`, `wan-3.0-prime` | 10 / 5 / 5 | 10 images |
+| `happy-wan`, `happy-wan-prime` | 50 / 10 / 10 | 50 images |
+| `minimax-h3` | 9 / 3 / 3 (12 files in all) | 9 images |
+| `minimax-h3-max`, `minimax-h3-max-turbo` | 9 / 3 / 3 (12 files in all) | not yet |
+| `gemini-omni-flash` | 10 / 3 / 0 | 10 images |
+| `kling-o3` | 7 / 0 / 0 | 7 images |
+| `grok-imagine-1.5` | 7 / 0 / 0 (at least 1 image; 480p or 720p) | 7 images (at least 1) |
+| `happy-horse` | 9 / 0 / 0 (at least 1 image) | 9 images (at least 1) |
+| `seedance-2.0`, `seedance-2.0-mini` | 9 / 3 / 3 (12 files; audio needs an image or video) | not yet |
+| `seedance-2.5` | 30 / 10 / 10 (50 files in all) | not yet |
+
+"Not yet" means the managed gateway has no rule for that reference endpoint, so the route refuses the request. A reference kind outside these limits is refused with the reason; nothing is dropped. Local files and `data:` URLs are uploaded first (fal storage on the direct route, the gateway's fal CDN route on the managed one).
 
 ## Source video and driving audio
 

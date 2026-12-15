@@ -756,7 +756,7 @@ def _cmd_claim_next(args: argparse.Namespace) -> int:
             return _err(f"{args.profile} claimed nothing on board {board}: {outcome.reason}")
         workspace = kbw.resolve_workspace(outcome.task, board=board)
         kbw.set_workspace_path(conn, outcome.task.id, str(workspace))
-    print(f"Claimed {outcome.task.id} as {args.profile} ({outcome.task.title})\nWorkspace: {workspace}")
+    print(f"Claimed {outcome.task.id} as {outcome.task.assignee} ({outcome.task.title})\nWorkspace: {workspace}")
     return 0
 
 
@@ -765,10 +765,13 @@ def _cmd_pool(args: argparse.Namespace) -> int:
     if args.pool_action in ("add", "rm"):
         if not args.profile:
             return _err(f"kanban pool {args.pool_action}: a profile name is required", 2)
-        if args.pool_action == "add":
-            kbsc.set_pool_member(board, args.profile, models=args.model, skills=args.skill)
-        else:
-            kbsc.remove_pool_member(board, args.profile)
+        try:
+            if args.pool_action == "add":
+                kbsc.set_pool_member(board, args.profile, models=args.model, skills=args.skill)
+            else:
+                kbsc.remove_pool_member(board, args.profile)
+        except ValueError as exc:
+            return _err(f"kanban pool {args.pool_action}: {exc}", 2)
     pool = kbsc.read_pool(board)
     if not pool:
         print(f"Board {board}: self-claim off (no pool)")

@@ -32,8 +32,12 @@ def read_pool(board: Optional[str] = None) -> dict[str, dict[str, list[str]]]:
         return {}
     pool: dict[str, dict[str, list[str]]] = {}
     for name, caps in raw.items():
+        try:
+            canon = _kb._canonical_assignee(str(name))
+        except ValueError:
+            continue
         caps = caps if isinstance(caps, dict) else {}
-        pool[str(name)] = {
+        pool[canon] = {
             key: [str(v) for v in caps.get(key) or [] if v] for key in ("models", "skills")
         }
     return pool
@@ -45,13 +49,13 @@ def set_pool_member(
 ) -> dict:
     """Add or replace one pool member with the models and skills it may take on."""
     pool = read_pool(board)
-    pool[profile] = {"models": sorted(set(models)), "skills": sorted(set(skills))}
+    pool[_kb._canonical_assignee(profile)] = {"models": sorted(set(models)), "skills": sorted(set(skills))}
     return _kbb.write_board_metadata(board, self_claim_pool=pool)
 
 
 def remove_pool_member(board: Optional[str], profile: str) -> dict:
     pool = read_pool(board)
-    pool.pop(profile, None)
+    pool.pop(_kb._canonical_assignee(profile), None)
     return _kbb.write_board_metadata(board, self_claim_pool=pool)
 
 
@@ -66,9 +70,24 @@ def card_fits(row: sqlite3.Row, caps: dict[str, list[str]]) -> bool:
     return True
 
 
-def _try_take(conn: sqlite3.Connection, task_id: str, profile: str, lock: str, expires: int, now: int):
-    """One atomic attempt on one card: parents, assignee CAS, claim CAS. Run id or None."""
+def _try_take(
+    conn: sqlite3.Connection, task_id: str, profile: str, board: Optional[str],
+    lock: str, expires: int, now: int,
+):
+    """One atomic attempt on one card. Every mutable eligibility input (pool
+    membership and caps, status, lock, assignee, pinned model and skills,
+    parents) is re-read INSIDE the write transaction, so a concurrent
+    ``set-model``, assignment, block, new blocker or pool removal committed after
+    candidate selection makes this attempt skip the card. Run id or None."""
     with _kb.write_txn(conn):
+        caps = read_pool(board).get(profile)
+        row = conn.execute(
+            "SELECT model_override, skills FROM tasks WHERE id = ? AND status = 'ready' "
+            "AND claim_lock IS NULL AND (assignee IS NULL OR assignee = '')",
+            (task_id,),
+        ).fetchone()
+        if caps is None or row is None or not card_fits(row, caps):
+            return None
         if not _kb._parents_satisfied(conn, task_id):
             return None
         took = conn.execute(
@@ -89,7 +108,14 @@ def claim_next(
     conn: sqlite3.Connection, profile: str, *,
     board: Optional[str] = None, ttl_seconds: Optional[int] = None,
 ) -> SelfClaimOutcome:
-    """Claim the oldest free ready card ``profile`` may take on ``board``."""
+    """Claim the oldest free ready card ``profile`` may take on ``board``.
+
+    ``profile`` is canonicalized like every other Kanban assignee path, so
+    ``Alice`` and ``alice`` are one pool member and one stored assignee."""
+    try:
+        profile = _kb._canonical_assignee(profile)
+    except ValueError:
+        return SelfClaimOutcome(None, "not_in_pool")
     caps = read_pool(board).get(profile)
     if caps is None:
         return SelfClaimOutcome(None, "not_in_pool")
@@ -107,7 +133,7 @@ def claim_next(
     for row in rows:
         if not card_fits(row, caps):
             continue
-        run_id = _try_take(conn, row["id"], profile, lock, expires, now)
+        run_id = _try_take(conn, row["id"], profile, board, lock, expires, now)
         if run_id is not None:
             claimed = _kb.get_task(conn, row["id"])
             _kb._fire_task_hook("kanban_task_claimed", claimed, row["id"], run_id)

@@ -1,5 +1,6 @@
 """Opt-in board-scoped self-claim: an approved profile takes the next free ready card."""
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -72,3 +73,56 @@ def test_outsiders_blocked_cards_pins_and_ordinary_cards_stay_untouched(board):
     with kbc.connect_closing(board="plain") as conn:
         kb.create_task(conn, title="free")
         assert sc.claim_next(conn, "alice", board="plain").reason == "not_in_pool"
+
+
+@pytest.mark.parametrize("change", ["set_model", "skills", "assign", "block", "new_parent", "pool_rm"])
+def test_eligibility_change_between_selection_and_claim_is_rechecked_in_txn(board, monkeypatch, change):
+    """A concurrent writer that lands after candidate selection but before the claim
+    transaction (set-model, skill pin, assignment, block, new blocker, pool removal)
+    must make the member skip the card, never own it."""
+    with kbc.connect_closing(board=board) as conn:
+        tid = kb.create_task(conn, title="free card")
+    real_take = sc._try_take
+
+    def racing_take(conn, task_id, *args, **kwargs):
+        with kbc.connect_closing(board=board) as other:  # separate writer, own connection
+            if change == "set_model":
+                kb.set_model_override(other, task_id, "m-big")
+            elif change == "skills":
+                other.execute("UPDATE tasks SET skills = ? WHERE id = ?", ('["secret-skill"]', task_id))
+                other.commit()
+            elif change == "assign":
+                kb.assign_task(other, task_id, "carol")
+            elif change == "block":
+                kb.block_task(other, task_id, reason="hold")
+            elif change == "new_parent":
+                parent = kb.create_task(other, title="new blocker")
+                kb.link_tasks(other, parent, task_id)
+            elif change == "pool_rm":
+                sc.remove_pool_member(board, "alice")
+        return real_take(conn, task_id, *args, **kwargs)
+
+    monkeypatch.setattr(sc, "_try_take", racing_take)
+    with kbc.connect_closing(board=board) as conn:
+        out = sc.claim_next(conn, "alice", board=board)
+        assert out.task is None and out.reason == "no_eligible_card"
+        row = kb.get_task(conn, tid)
+        assert row.claim_lock is None and row.assignee != "alice"
+        kinds = [r["kind"] for r in conn.execute("SELECT kind FROM task_events WHERE task_id = ?", (tid,))]
+    assert "self_claimed" not in kinds and "claimed" not in kinds
+
+
+def test_mixed_case_pool_add_claim_list_rm_use_canonical_profile(board):
+    sc.set_pool_member(board, "Carol", models=["m-fast"])
+    assert "carol" in sc.read_pool(board) and "Carol" not in sc.read_pool(board)
+    with kbc.connect_closing(board=board) as conn:
+        tid = kb.create_task(conn, title="free card")
+    prof = Path(os.environ["HERMES_HOME"]) / "profiles" / "carol"
+    prof.mkdir(parents=True)
+    (prof / "config.yaml").write_text("{}\n")
+    with kbc.connect_closing(board=board) as conn:
+        out = sc.claim_next(conn, "CAROL", board=board)
+        assert out.reason == "claimed" and out.task.id == tid and out.task.assignee == "carol"
+        assert [t.id for t in kb.list_tasks(conn, assignee="Carol")] == [tid]
+    sc.remove_pool_member(board, "CaRoL")
+    assert "carol" not in sc.read_pool(board)

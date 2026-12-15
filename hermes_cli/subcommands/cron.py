@@ -40,6 +40,15 @@ def _add_wrap_response(parser, *, allow_inherit: bool = False) -> None:
             help="Remove this job's override so it follows the global cron.wrap_response again.")
 
 
+def _add_notice(parser) -> None:
+    parser.add_argument(
+        "--notice", choices=("full", "link", "preview", "silent", "inherit"),
+        help="What connected destinations (email, Telegram, ...) get for a finished run: the full "
+             "report (default), a link to its Inbox item, a short preview plus that link, or "
+             "nothing. link/preview need 'inbox' in --deliver. Failure alerts are never shaped; "
+             "'inherit' clears the override.")
+
+
 def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     """Attach the ``cron`` subcommand (and its sub-actions) to ``subparsers``."""
     cron_parser = subparsers.add_parser(
@@ -68,6 +77,7 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_create.add_argument("--repeat", type=int, help="Optional repeat count")
     _add_catch_up(cron_create)
     _add_wrap_response(cron_create)
+    _add_notice(cron_create)
     cron_create.add_argument("--skill", dest="skills", action="append",
         help="Attach a skill. Repeat to add multiple skills.")
     cron_create.add_argument("--script",
@@ -144,6 +154,7 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_edit.add_argument("--repeat", type=int, help="New repeat count")
     _add_catch_up(cron_edit)
     _add_wrap_response(cron_edit, allow_inherit=True)
+    _add_notice(cron_edit)
     cron_edit.add_argument("--skill", dest="skills", action="append",
         help="Replace the job's skills with this set. Repeat to attach multiple skills.")
     cron_edit.add_argument("--add-skill", dest="add_skills", action="append",

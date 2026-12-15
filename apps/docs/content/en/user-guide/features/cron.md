@@ -890,6 +890,39 @@ cron:
 The flag rides both the text send and any media attachments, so a run never
 pushes for one and stays silent for the other.
 
+### Per-routine notices (`--notice`)
+
+`cron.delivery.notify` decides whether a send rings. A routine's notice decides
+*what* its connected destinations (email, Telegram, Slack, Discord, ...) receive
+for a finished run, while the full report stays in your Hermes Inbox:
+
+| Notice | Connected destinations receive |
+|---|---|
+| `full` (default) | The whole report, as before. |
+| `link` | `<name> finished. Full report in your Hermes Inbox: hermes://open/<session>` |
+| `preview` | The first 280 characters of the report plus that link. |
+| `silent` | Nothing. |
+
+```bash
+hermes cron create "0 8 * * *" "Quarterly brief" --deliver "inbox,email:you@example.com" --notice link
+hermes cron edit <job_id> --notice silent     # mute this routine's connected sends
+hermes cron edit <job_id> --notice inherit    # back to full delivery
+```
+
+- `link` and `preview` point at the run's Inbox item, so `--deliver` must
+  include `inbox`; a job without it is refused when created or edited.
+- The Inbox, Group Chat rooms, Bot Chat and local chats always get the whole
+  report; the notice shapes only connected destinations.
+- Failure alerts are never shaped or muted by a notice, and other routines keep
+  their own setting.
+- A `hermes://open/...` link opens the run in Hermes Desktop on a machine with
+  Desktop installed and signed into the same profile. Mail and chat apps on other
+  devices show it as text; a provider that strips unknown link schemes shows the
+  plain text without a clickable link. Attachments are not sent with a `link`,
+  `preview` or `silent` notice.
+- The dashboard API accepts `notice` on create and in `updates`; the model-facing
+  `cronjob` tool does not set it (a notice is your choice, not the agent's).
+
 ### Delivery confirmation and the `UNVERIFIED` state
 
 A live-adapter delivery is logged as delivered only on positive evidence from

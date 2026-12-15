@@ -409,6 +409,8 @@ class CronJobCreate(BaseModel):
     catch_up: Optional[StrictBool] = None
     # Header/footer wrapping: None inherits cron.wrap_response; a bool overrides it per job.
     wrap_response: Optional[StrictBool] = None
+    # Connected-destination notice (full/link/preview/silent); None inherits full delivery.
+    notice: Optional[str] = None
 
 class CronJobUpdate(BaseModel):
     updates: dict

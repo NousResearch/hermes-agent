@@ -856,7 +856,16 @@ def register(ctx):
         async for event in client.events():
             ...
 
-    ctx.spawn_task(_watch(), name="acme:watch")
+    task = None
+
+    async def start_watch(args):
+        nonlocal task
+        if task is not None and not task.done():
+            return "Already watching"
+        task = ctx.spawn_task(_watch(), name="acme:watch")
+        return "Watching"
+
+    ctx.register_command("acme-watch", handler=start_watch, description="Watch Acme events")
 ```
 
 - `ctx.on_unload(callback)` 注册一个无参数的可调用对象，在插件被卸载或重新加载时运行。回调按注册的相反顺序执行，并与插件其他注册项的拆除交错进行；回调抛出的异常只会被记录，不会中断其余的拆除步骤。
@@ -875,7 +884,7 @@ class IssueReferences(ContextReferenceProvider):
     description = "Acme tracker issue"
 
     async def autocomplete(self, query: str, *, limit: int = 10) -> list[ContextCompletionItem]:
-        return [ContextCompletionItem(text=f"@issue:{i.id}", display=i.title)
+        return [ContextCompletionItem(text=str(i.id), display=i.title)
                 for i in await search_issues(query, limit)]
 
     async def expand(self, target: str) -> str | None:

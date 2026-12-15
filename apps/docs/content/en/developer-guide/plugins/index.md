@@ -2794,7 +2794,16 @@ def register(ctx):
         async for event in client.events():
             ...
 
-    ctx.spawn_task(_watch(), name="acme:watch")
+    task = None
+
+    async def start_watch(args):
+        nonlocal task
+        if task is not None and not task.done():
+            return "Already watching"
+        task = ctx.spawn_task(_watch(), name="acme:watch")
+        return "Watching"
+
+    ctx.register_command("acme-watch", handler=start_watch, description="Watch Acme events")
 ```
 
 - `ctx.on_unload(callback)` registers a no-argument callable that runs when the plugin is unloaded or reloaded. Callbacks run in reverse order of registration, interleaved with the teardown of the plugin's other registrations; an exception is logged and does not stop the rest of the teardown.
@@ -2813,7 +2822,7 @@ class IssueReferences(ContextReferenceProvider):
     description = "Acme tracker issue"
 
     async def autocomplete(self, query: str, *, limit: int = 10) -> list[ContextCompletionItem]:
-        return [ContextCompletionItem(text=f"@issue:{i.id}", display=i.title)
+        return [ContextCompletionItem(text=str(i.id), display=i.title)
                 for i in await search_issues(query, limit)]
 
     async def expand(self, target: str) -> str | None:

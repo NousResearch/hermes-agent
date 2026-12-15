@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { RowButton } from '@/components/ui/row-button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { MINUTE, relativeTime } from '@/lib/time'
@@ -40,6 +41,21 @@ import { CRON_ROUTE } from '../routes'
 type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
 
 type InboxViewProps = React.ComponentProps<'section'>
+
+const sortKey = 'hermes.desktop.global.inboxSort.v1'
+type InboxSort = 'unread' | 'oldest' | 'newest'
+
+function initialSort(): InboxSort {
+  try {
+    const saved = window.localStorage.getItem(sortKey)
+    if (saved === 'oldest' || saved === 'newest') {
+      return saved
+    }
+  } catch {
+    // Storage can be disabled in the web shell.
+  }
+  return 'unread'
+}
 
 /** The SessionInfo-shaped row `openCronRun` judges. A finished item is closed
  *  (writable: the first reply continues it). A running item is open and NOT
@@ -72,7 +88,13 @@ export function InboxView(props: InboxViewProps) {
   const { locale, t } = useI18n()
   const navigate = useNavigate()
   const copy = t.inbox
-  const items = useStore($inboxItems)
+  const [sort, setSort] = useState(initialSort)
+  const items = [...useStore($inboxItems)].sort((a, b) => {
+    if (sort === 'unread' && a.unread !== b.unread) {
+      return a.unread ? -1 : 1
+    }
+    return sort === 'newest' ? b.delivered_at - a.delivered_at : a.delivered_at - b.delivered_at
+  })
   const loaded = useStore($inboxLoaded)
   const loadError = useStore($inboxLoadError)
   const profile = useStore($activeGatewayProfile)
@@ -111,6 +133,18 @@ export function InboxView(props: InboxViewProps) {
 
   const portal = usePortalShell()
 
+  const changeSort = (value: string) => {
+    if (value !== 'unread' && value !== 'oldest' && value !== 'newest') {
+      return
+    }
+    setSort(value)
+    try {
+      window.localStorage.setItem(sortKey, value)
+    } catch {
+      // Keep the selected order for the current view even without persistence.
+    }
+  }
+
   const refreshControl = (
     <Tip label={refreshing ? copy.refreshing : copy.refresh}>
       <Button
@@ -124,6 +158,24 @@ export function InboxView(props: InboxViewProps) {
         {refreshing ? <TitlebarIcon name="loading" spinning /> : <TitlebarIcon name="refresh" />}
       </Button>
     </Tip>
+  )
+
+  const controls = (
+    <div className="flex min-w-0 items-center gap-2">
+      {items.length > 0 && (
+        <Select onValueChange={changeSort} value={sort}>
+          <SelectTrigger aria-label={copy.sortLabel} className="w-auto max-w-[48vw] [&>span]:truncate">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            <SelectItem value="unread">{copy.unreadOldest}</SelectItem>
+            <SelectItem value="oldest">{copy.oldest}</SelectItem>
+            <SelectItem value="newest">{copy.newest}</SelectItem>
+          </SelectContent>
+        </Select>
+      )}
+      {refreshControl}
+    </div>
   )
 
   const body =
@@ -204,7 +256,7 @@ export function InboxView(props: InboxViewProps) {
       <section {...props} aria-label={copy.title} className={cn('inbox-page', props.className)} data-page-surface="">
         <div className="inbox-stage page-stage">
           <PageHeader
-            actions={refreshControl}
+            actions={controls}
             description={items.length === 0 ? undefined : copy.emptyDesc}
             title={copy.title}
           />
@@ -218,7 +270,7 @@ export function InboxView(props: InboxViewProps) {
     <PageSearchShell
       {...props}
       searchHidden={items.length === 0}
-      searchTrailingAction={refreshControl}
+      searchTrailingAction={controls}
       tabs={[{ id: 'all', label: copy.title, meta: loaded ? items.length : null }]}
     >
       {body}

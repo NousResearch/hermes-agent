@@ -136,6 +136,91 @@ def test_active_pr_guard_yields_after_a_failed_first_spawn(kanban_home: Path) ->
 
 
 # ---------------------------------------------------------------------------
+# Shape (A), narrowed: a peer's citation yields; a relay of the card's own
+# publication still holds. The zero-run yield discounts a comment only when
+# none of its PR URLs is one the card itself already carries.
+# ---------------------------------------------------------------------------
+
+
+def test_active_pr_guard_yields_for_a_peer_citation_on_a_never_run_card(
+    kanban_home: Path,
+) -> None:
+    """A peer citing an unrelated PR on a never-run card must not hold it.
+
+    Reproduces the citation half of the never-run regression pair: the
+    comment's URL is external research, carried nowhere else on the card, so
+    no worker can have opened it for this task.
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="investigate parser bug", assignee="dev",
+            created_by="operator",
+        )
+        kb.add_comment(
+            conn, tid, author="researcher",
+            body="Prior art: [example](https://github.com/external/library/pull/1547)",
+        )
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM task_runs WHERE task_id = ?", (tid,),
+        ).fetchone()["n"] == 0
+        assert kbd.check_respawn_guard(conn, tid, lane="ready") is None
+
+
+def test_active_pr_guard_holds_when_a_peer_relays_the_cards_own_publication(
+    kanban_home: Path,
+) -> None:
+    """A peer relaying the card's OWN PR keeps the guard: the URL is carried
+    by the card's creation notes, so the comment is a publication receipt, not
+    external research.
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="relay the release owner's receipt", assignee="dev",
+            created_by="operator",
+            body=f"Publication receipt: {PR_URL}",
+        )
+        kb.add_comment(
+            conn, tid, author="researcher",
+            body=f"Relaying the release owner: this task already published {PR_URL}",
+        )
+        assert kbd.check_respawn_guard(conn, tid, lane="ready") == "active_pr"
+
+
+def test_active_pr_guard_holds_a_mixed_publication_citation_comment(
+    kanban_home: Path,
+) -> None:
+    """Mixed evidence stays protected: one carried URL is enough to hold."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="mixed comment", assignee="dev", created_by="operator",
+            body=f"Publication receipt: {PR_URL}",
+        )
+        kb.add_comment(
+            conn, tid, author="researcher",
+            body=(
+                f"This task already published {PR_URL}; compare "
+                "https://github.com/external/library/pull/1547"
+            ),
+        )
+        assert kbd.check_respawn_guard(conn, tid, lane="ready") == "active_pr"
+
+
+def test_active_pr_guard_yields_the_creators_contract_note_on_a_never_run_card(
+    kanban_home: Path,
+) -> None:
+    """The creator's own PR note is contract, never duplicate-work evidence —
+    even when the creation notes carry the same URL (shape A's merge card).
+    """
+    with kbc.connect() as conn:
+        tid = kb.create_task(
+            conn, title="merge reviewed PR", assignee="dev", created_by="operator",
+            body=f"Merge {PR_URL} into main once green",
+        )
+        kb.add_comment(conn, tid, author="operator", body=f"Merge {PR_URL}")
+        assert kbd.check_respawn_guard(conn, tid, lane="ready") is None
+
+
+# ---------------------------------------------------------------------------
 # Shape (B): a state-based rework rule, independent of comment ordering
 # ---------------------------------------------------------------------------
 

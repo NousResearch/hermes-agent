@@ -138,19 +138,86 @@ def _is_demanded_rework_note(
     urls = _pr_urls_in(body)
     if not urls:
         return False
+    return urls <= _card_carried_pr_urls(
+        conn, task_id, before_comment_id=None, comment_at=comment_at,
+    )
+
+
+def _card_carried_pr_urls(
+    conn: sqlite3.Connection,
+    task_id: str,
+    *,
+    before_comment_id: Optional[int],
+    comment_at: int,
+) -> set[str]:
+    """PR URLs the card itself already carries.
+
+    The card's own records are its creation notes (``tasks.body``), its result,
+    every run's ``summary``/``metadata``, and comments posted up to
+    ``comment_at``. ``before_comment_id`` excludes the comment under test so a
+    citation cannot certify itself by being on the card.
+    """
     known: set[str] = set()
-    for row in conn.execute(
-        "SELECT body FROM task_comments WHERE task_id = ? AND created_at < ?",
-        (task_id, comment_at),
-    ).fetchall():
-        known |= _pr_urls_in(_kb._lossy_text(row["body"]))
+    task = conn.execute(
+        "SELECT body, result FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    if task is not None:
+        known |= _pr_urls_in(_kb._lossy_text(task["body"]))
+        known |= _pr_urls_in(_kb._lossy_text(task["result"]))
     for row in conn.execute(
         "SELECT summary, metadata FROM task_runs WHERE task_id = ?",
         (task_id,),
     ).fetchall():
         known |= _pr_urls_in(_kb._lossy_text(row["summary"]))
         known |= _pr_urls_in(_kb._lossy_text(row["metadata"]))
-    return urls <= known
+    if before_comment_id is None:
+        comment_rows = conn.execute(
+            "SELECT body FROM task_comments WHERE task_id = ? AND created_at < ?",
+            (task_id, comment_at),
+        ).fetchall()
+    else:
+        comment_rows = conn.execute(
+            "SELECT body FROM task_comments WHERE task_id = ? AND created_at <= ? AND id != ?",
+            (task_id, comment_at, before_comment_id),
+        ).fetchall()
+    for row in comment_rows:
+        known |= _pr_urls_in(_kb._lossy_text(row["body"]))
+    return known
+
+
+def _zero_run_comment_is_card_publication(
+    conn: sqlite3.Connection,
+    task_id: str,
+    comment_id: Optional[int],
+    comment_at: int,
+    author: Optional[str],
+    body: str,
+    created_by: Optional[str],
+) -> bool:
+    """True when a PR-bearing comment on a NEVER-RUN card reports the card's PR.
+
+    A card with no executed run has no worker publication to duplicate, so a
+    PR URL in a comment is by default a *citation* (peer research, a related
+    PR) and must not hold the card (#62418 shape A). Two signals keep the
+    guard instead:
+
+    * the comment is the creator's own contract note (the operator naming the
+      PR this card exists to handle) — never duplicate-work evidence; or
+    * at least one of the comment's PR URLs is already carried by the card
+      itself (creation notes, result, run records, or an earlier comment) —
+      a relay or restatement of the card's own publication. Mixed
+      publication/citation comments stay protected: one carried URL is
+      enough to hold.
+    """
+    urls = _pr_urls_in(body)
+    if not urls:
+        return False
+    if created_by and (author or "").strip() == created_by.strip():
+        return False
+    carried = _card_carried_pr_urls(
+        conn, task_id, before_comment_id=comment_id, comment_at=comment_at,
+    )
+    return bool(urls & carried)
 
 
 @dataclass
@@ -1716,16 +1783,23 @@ def check_respawn_guard(
     # 4. GitHub PR URL in a recent comment — prior worker already opened a PR.
     #    A spawn can only duplicate a PR if a worker actually ran on THIS card
     #    (#62418 shape A): with no executed run the URL is card contract — a
-    #    merge-gate/review card, an operator's create-time note — and the card
-    #    must spawn. ``spawn_failed`` and other pre-execution outcomes are not
-    #    "a worker ran", so a failed first spawn cannot arm the 24h guard.
+    #    merge-gate/review card, an operator's create-time note — or a peer's
+    #    citation, and the card must spawn. ``spawn_failed`` and other
+    #    pre-execution outcomes are not "a worker ran", so a failed first spawn
+    #    cannot arm the 24h guard. The zero-run yield is narrowed to citations:
+    #    a comment that relays the card's OWN publication (a PR URL the card
+    #    itself already carries) or is the creator's contract note is still
+    #    classified per comment — see ``_zero_run_comment_is_card_publication``.
     executed_run = conn.execute(
         "SELECT 1 FROM task_runs WHERE task_id = ? "
         "AND outcome IS NOT NULL AND outcome != 'spawn_failed' LIMIT 1",
         (task_id,),
     ).fetchone()
-    if executed_run is None:
-        return None
+    zero_run = executed_run is None
+    creator_row = conn.execute(
+        "SELECT created_by FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    created_by = creator_row["created_by"] if creator_row is not None else None
 
     #    Exception 1 (state, not ordering — #62418 shape B): while the newest
     #    review-trail event is a rework demand, a comment that restates the PR
@@ -1744,12 +1818,18 @@ def check_respawn_guard(
     #    still seen.
     pr_comments = sorted(
         _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
-                    cols=", body", unreadable=now),  # duplicate-PR risk: fail closed
+                    cols=", body, author, id", unreadable=now),  # duplicate-PR risk: fail closed
         key=lambda row: row[0], reverse=True,
     )
     for pr_time, c in pr_comments:
         body = _kb._lossy_text(c["body"])
         if not (body and _RESPAWN_GUARD_PR_URL_RE.search(body)):
+            continue
+        if zero_run and not _zero_run_comment_is_card_publication(
+            conn, task_id, c["id"], pr_time, c["author"], body, created_by,
+        ):
+            # Never-run card: the comment's URLs are none the card itself
+            # carries, so this is a citation, not proof this card opened a PR.
             continue
         if _is_demanded_rework_note(conn, task_id, pr_time, body):
             return None

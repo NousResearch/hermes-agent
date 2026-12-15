@@ -7,6 +7,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { DiffCount } from '@/components/ui/diff-count'
 import { Tip } from '@/components/ui/tooltip'
+import type { HermesReviewFile } from '@/global'
 import { useDelayedTrue } from '@/hooks/use-delayed-true'
 import { useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
@@ -70,18 +71,14 @@ export function ReviewPane() {
   const loading = useStore($reviewLoading)
   const isRepo = useStore($reviewIsRepo)
   const selectedPath = useStore($reviewSelectedPath)
-  const diff = useStore($reviewDiff)
-  const diffLoading = useStore($reviewDiffLoading)
   const revertTarget = useStore($reviewRevertTarget)
   const treeMode = useStore($reviewTreeMode)
   const ignoreWhitespace = useStore($reviewIgnoreWhitespace)
-  const diffWhitespaceHidden = useStore($reviewDiffWhitespaceHidden)
   const scope = useStore($reviewScope)
   // Stage / unstage / revert and the ship bar act on the working tree, so they
   // only apply to the uncommitted scope; branch / last-turn are read-only.
   const isUncommitted = scope === 'uncommitted'
 
-  const diffSize = useReviewDiffSize()
   const selectedFile = files.find(file => file.path === selectedPath)
   const hasFiles = files.length > 0
   // A repo (or a load that may reveal one) gets the header + scope chrome.
@@ -91,7 +88,6 @@ export function ReviewPane() {
   // Delay the skeletons so fast loads (most project switches) just blank → content
   // instead of flashing a jarring loading state.
   const showTreeSkeleton = useDelayedTrue(loading && !hasFiles)
-  const showDiffSkeleton = useDelayedTrue(diffLoading)
 
   return (
     <aside
@@ -127,7 +123,10 @@ export function ReviewPane() {
             <Button
               aria-label={ignoreWhitespace ? c.showWhitespace : c.hideWhitespace}
               aria-pressed={ignoreWhitespace}
-              className={cn(ACTION_BTN, ignoreWhitespace && 'bg-(--ui-control-active-background) text-(--ui-text-primary)')}
+              className={cn(
+                ACTION_BTN,
+                ignoreWhitespace && 'bg-(--ui-control-active-background) text-(--ui-text-primary)'
+              )}
               data-slot="review-ignore-whitespace"
               onClick={toggleReviewIgnoreWhitespace}
               size="icon-xs"
@@ -200,62 +199,7 @@ export function ReviewPane() {
       )}
 
       {/* Selected file's diff — reuses the shiki-highlighted FileDiffPanel. */}
-      {selectedFile && (
-        <div
-          className={cn('flex flex-col border-t border-(--ui-stroke-secondary)', diffSize)}
-          data-slot="review-diff"
-        >
-          <div className="flex items-center gap-1 px-2.5 py-1.5" data-suppress-pane-reveal-side="">
-            <span
-              className="min-w-0 flex-1 truncate font-mono text-[0.66rem] text-(--ui-text-secondary)"
-              title={displayPath(selectedFile.path)}
-            >
-              {displayPath(selectedFile.path)}
-            </span>
-            {ignoreWhitespace && <ReviewWhitespaceChip hidden={diffWhitespaceHidden} path={selectedFile.path} />}
-            <DiffCount added={selectedFile.added} className="text-[0.64rem] leading-4" removed={selectedFile.removed} />
-            {isUncommitted && (
-              <Tip label={selectedFile.staged ? c.unstage : c.stage}>
-                <Button
-                  aria-label={selectedFile.staged ? c.unstage : c.stage}
-                  className={ACTION_BTN}
-                  onClick={() =>
-                    void (
-                      selectedFile.staged ? unstageReviewFile(selectedFile.path) : stageReviewFile(selectedFile.path)
-                    ).catch(err => notifyError(err, c.stage))
-                  }
-                  size="icon-xs"
-                  variant="ghost"
-                >
-                  <Codicon name={selectedFile.staged ? 'remove' : 'add'} size="0.8rem" />
-                </Button>
-              </Tip>
-            )}
-            <Button
-              aria-label={c.close}
-              className={ACTION_BTN}
-              onClick={clearReviewSelection}
-              size="icon-xs"
-              variant="ghost"
-            >
-              <Codicon name="close" size="0.8rem" />
-            </Button>
-          </div>
-          <div className="min-h-0 flex-1 overflow-auto px-1 pb-1">
-            {diffLoading ? (
-              showDiffSkeleton ? (
-                <DiffSkeleton />
-              ) : null
-            ) : diff ? (
-              <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={selectedFile.path} virtualized />
-            ) : (
-              <div className="py-6 text-center text-[0.66rem] text-muted-foreground/60" data-slot="review-diff-empty">
-                {diffWhitespaceHidden ? c.onlyWhitespace : c.noDiff}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      {selectedFile && <ReviewFileDiff file={selectedFile} isUncommitted={isUncommitted} />}
 
       <ReviewShipBar />
 
@@ -284,6 +228,73 @@ export function ReviewPane() {
         title={revertingAll ? c.revertAll : c.revert}
       />
     </aside>
+  )
+}
+
+/** The selected file's diff under the tree: header (path, whitespace mode, raw counts, stage) and
+ *  the highlighted diff body. */
+function ReviewFileDiff({ file, isUncommitted }: { file: HermesReviewFile; isUncommitted: boolean }) {
+  const { t } = useI18n()
+  const c = t.statusStack.coding
+  const diff = useStore($reviewDiff)
+  const diffLoading = useStore($reviewDiffLoading)
+  const ignoreWhitespace = useStore($reviewIgnoreWhitespace)
+  const diffWhitespaceHidden = useStore($reviewDiffWhitespaceHidden)
+  const diffSize = useReviewDiffSize()
+  const showDiffSkeleton = useDelayedTrue(diffLoading)
+
+  return (
+    <div className={cn('flex flex-col border-t border-(--ui-stroke-secondary)', diffSize)} data-slot="review-diff">
+      <div className="flex items-center gap-1 px-2.5 py-1.5" data-suppress-pane-reveal-side="">
+        <span
+          className="min-w-0 flex-1 truncate font-mono text-[0.66rem] text-(--ui-text-secondary)"
+          title={displayPath(file.path)}
+        >
+          {displayPath(file.path)}
+        </span>
+        {ignoreWhitespace && <ReviewWhitespaceChip hidden={diffWhitespaceHidden} path={file.path} />}
+        <DiffCount added={file.added} className="text-[0.64rem] leading-4" removed={file.removed} />
+        {isUncommitted && (
+          <Tip label={file.staged ? c.unstage : c.stage}>
+            <Button
+              aria-label={file.staged ? c.unstage : c.stage}
+              className={ACTION_BTN}
+              onClick={() =>
+                void (file.staged ? unstageReviewFile(file.path) : stageReviewFile(file.path)).catch(err =>
+                  notifyError(err, c.stage)
+                )
+              }
+              size="icon-xs"
+              variant="ghost"
+            >
+              <Codicon name={file.staged ? 'remove' : 'add'} size="0.8rem" />
+            </Button>
+          </Tip>
+        )}
+        <Button
+          aria-label={c.close}
+          className={ACTION_BTN}
+          onClick={clearReviewSelection}
+          size="icon-xs"
+          variant="ghost"
+        >
+          <Codicon name="close" size="0.8rem" />
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto px-1 pb-1">
+        {diffLoading ? (
+          showDiffSkeleton ? (
+            <DiffSkeleton />
+          ) : null
+        ) : diff ? (
+          <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={file.path} virtualized />
+        ) : (
+          <div className="py-6 text-center text-[0.66rem] text-muted-foreground/60" data-slot="review-diff-empty">
+            {diffWhitespaceHidden ? c.onlyWhitespace : c.noDiff}
+          </div>
+        )}
+      </div>
+    </div>
   )
 }
 

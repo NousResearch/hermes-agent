@@ -30,17 +30,17 @@ def seed_repo(root: Path) -> Path:
     env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
     def git(*args: str) -> None:
-        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env=env)
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env=env, timeout=60)
 
     git("init", "-q", "-b", "main")
     git("config", "user.name", "Rig")
     git("config", "user.email", "rig@example.invalid")
-    (root / "guard.js").write_text(BEFORE)
-    (root / "spaces.js").write_text(BEFORE)
+    (root / "guard.js").write_text(BEFORE, encoding="utf-8")
+    (root / "spaces.js").write_text(BEFORE, encoding="utf-8")
     git("add", "-A")
     git("commit", "-q", "-m", "init")
-    (root / "guard.js").write_text(AFTER)
-    (root / "spaces.js").write_text(BEFORE.replace("  ", "\t"))
+    (root / "guard.js").write_text(AFTER, encoding="utf-8")
+    (root / "spaces.js").write_text(BEFORE.replace("  ", "\t"), encoding="utf-8")
     return root
 
 

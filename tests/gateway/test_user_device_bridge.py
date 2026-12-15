@@ -34,7 +34,8 @@ class _DesktopDevice:
         self.env = env  # the environment the "app" runs commands with (None: this process's)
         self.output_cap: int | None = None  # chars of output kept (the app keeps the last ~1 MiB)
         self.forget_on = None  # an exec whose command contains this finds its grant forgotten (an app restart), once
-        self.before_exec: Callable[[str], None] | None = None  # sees each exec's command first (a user's edit)
+        self.before_exec: Callable[[str], str | None] | None = None  # sees each command first; may swap it
+        # (a user's edit meanwhile, or a device whose tool fails whatever its login shell's PATH)
         self.hold_card = None  # an Event: a card asked after the grant was forgotten waits for it (a slow person)
         self.late_answered = threading.Event()  # set once such a held card's answer was delivered
         self.deny = deny
@@ -92,9 +93,10 @@ class _DesktopDevice:
             self.grants.clear()
         if params["grant"] not in self.grants:
             return {"error": {"code": 4403, "message": "no such grant"}}
+        command = params["command"]
         if self.before_exec is not None:
-            self.before_exec(params["command"])
-        argv = ["bash", "-lc" if params.get("login") else "-c", params["command"]]
+            command = self.before_exec(command) or command
+        argv = ["bash", "-lc" if params.get("login") else "-c", command]
         proc = subprocess.Popen(argv, cwd=params.get("cwd") or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, start_new_session=True, text=True, env=self.env)
         self._procs[params["exec_id"]] = proc
@@ -365,16 +367,13 @@ async def test_device_patch_refuses_a_file_edited_between_chunks(device_chat):
 
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
-async def test_device_patch_refuses_a_file_it_cannot_hash(device_chat, tmp_path):
+async def test_device_patch_refuses_a_file_it_cannot_hash(device_chat):
     from gateway import user_device_bridge
 
-    shims = tmp_path / "nohash"
-    shims.mkdir()
-    for name in ("sha256sum", "shasum"):
-        (shims / name).write_text("#!/bin/sh\nexit 1\n")
-        (shims / name).chmod(0o755)
-    env = {**os.environ, "PATH": f"{shims}{os.pathsep}{os.environ.get('PATH', '')}"}
-    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop(), env=env))
+    client = _DesktopDevice(asyncio.get_running_loop())
+    # A shimmed PATH would not hold: macOS's login shell rebuilds PATH (path_helper).
+    client.before_exec = lambda command: "exit 1" if "sha256sum" in command else None
+    chat = await device_chat(client)
     token = user_device_bridge.bind_turn(_turn(chat))
     try:
         target, body, args = _large_device_file(chat)

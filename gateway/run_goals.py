@@ -644,7 +644,7 @@ class GatewayGoalsMixin:
             return
         # A --for limit that passed while the chat was idle (or the gateway down) ends the loop with a notice,
         # never a wakeup turn.
-        expired = await self._run_in_executor_with_context(mgr.expire_if_past)
+        expired = await self._run_in_executor_with_context(mgr.expire_if_past)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if expired["stopped"]:
             await self._send_goal_status_notice(source, expired["message"])
             await self._publish_local_control(source)

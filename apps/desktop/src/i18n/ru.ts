@@ -3858,6 +3858,9 @@ export const ruOverrides = {
     largeTitle: 'Этот файл большой',
     largeBody: (label, size) => `${label} — ${size}. Hermes покажет только первые 512 КБ.`,
     previewAnyway: 'Предпросмотр всё равно',
+    truncated: 'Показаны первые 512 КБ.',
+    noInlineTitle: 'Нет inline-предпросмотра',
+    noInlineBody: mimeType => `${mimeType || 'Этот тип файла'} всё равно можно прикрепить как контекст.`,
     documentApproximate: 'Приблизительный локальный предпросмотр, только чтение',
     documentMacrosBlocked: 'Макросы не запускались',
     documentExternalBlocked: count =>
@@ -3877,9 +3880,6 @@ export const ruOverrides = {
     documentUnreadableTitle: 'Не удаётся прочитать документ',
     documentUnreadableBody: label =>
       `Не удалось распаковать ${label}. Возможно, файл повреждён или его формат не соответствует имени. Откройте его в собственном редакторе.`,
-    truncated: 'Показаны первые 512 КБ.',
-    noInlineTitle: 'Нет inline-предпросмотра',
-    noInlineBody: mimeType => `${mimeType || 'Этот тип файла'} всё равно можно прикрепить как контекст.`,
     edit: 'Изменить',
     editing: 'Изменение',
     unsavedChanges: 'Несохранённые изменения',

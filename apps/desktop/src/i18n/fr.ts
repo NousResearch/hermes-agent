@@ -5202,6 +5202,9 @@ export const frOverrides = {
     largeTitle: 'Ce fichier est volumineux',
     largeBody: (label, size) => `${label} fait ${size}. Hermes n'affichera que les 512 Ko premiers.`,
     previewAnyway: 'Aperçu quand même',
+    truncated: 'Affichage des 512 Ko premiers.',
+    noInlineTitle: 'Aucun aperçu en ligne',
+    noInlineBody: mimeType => `${mimeType || 'Ce type de fichier'} peut tout de même être joint en tant que contexte.`,
     documentApproximate: 'Aperçu local approximatif, lecture seule',
     documentMacrosBlocked: 'Macros non exécutées',
     documentExternalBlocked: count =>
@@ -5221,9 +5224,6 @@ export const frOverrides = {
     documentUnreadableTitle: 'Impossible de lire ce document',
     documentUnreadableBody: label =>
       `${label} n’a pas pu être décompressé. Il est peut-être endommagé ou n’est pas au format qu’indique son nom. Ouvrez-le dans son propre éditeur.`,
-    truncated: 'Affichage des 512 Ko premiers.',
-    noInlineTitle: 'Aucun aperçu en ligne',
-    noInlineBody: mimeType => `${mimeType || 'Ce type de fichier'} peut tout de même être joint en tant que contexte.`,
     edit: 'Modifier',
     editing: 'Modification',
     unsavedChanges: 'Modifications non enregistrées',

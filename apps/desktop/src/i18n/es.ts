@@ -5177,6 +5177,9 @@ export const esOverrides = {
     largeTitle: 'Este archivo es grande',
     largeBody: (label, size) => `${label} pesa ${size}. Hermes solo mostrará los primeros 512 KB.`,
     previewAnyway: 'Previsualizar de todos modos',
+    truncated: 'Mostrando los primeros 512 KB.',
+    noInlineTitle: 'Sin vista previa inline',
+    noInlineBody: mimeType => `${mimeType || 'Este tipo de archivo'} aún puede adjuntarse como contexto.`,
     documentApproximate: 'Vista previa local aproximada, solo lectura',
     documentMacrosBlocked: 'Macros no ejecutadas',
     documentExternalBlocked: count =>
@@ -5196,9 +5199,6 @@ export const esOverrides = {
     documentUnreadableTitle: 'No se puede leer este documento',
     documentUnreadableBody: label =>
       `No se pudo desempaquetar ${label}. Puede estar dañado o no tener el formato que indica su nombre. Ábrelo en su propio editor.`,
-    truncated: 'Mostrando los primeros 512 KB.',
-    noInlineTitle: 'Sin vista previa inline',
-    noInlineBody: mimeType => `${mimeType || 'Este tipo de archivo'} aún puede adjuntarse como contexto.`,
     edit: 'Editar',
     editing: 'Edición',
     unsavedChanges: 'Cambios no guardados',

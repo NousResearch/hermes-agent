@@ -2742,7 +2742,7 @@ class TestNewEndpoints:
     # --- Bulk group/category toggles ---
 
     def test_toggle_skill_category_disables_and_enables(self, monkeypatch):
-        import tools.skills_tool as skills_tool
+        from tools import skills_tool
         from hermes_cli.config import load_config
 
         def _fake_find_all_skills(*, skip_disabled=False, include_gated=False, include_plugin=False):
@@ -2764,7 +2764,7 @@ class TestNewEndpoints:
         assert load_config()["skills"]["disabled"] == []
 
     def test_toggle_skill_category_unknown_returns_400(self, monkeypatch):
-        import tools.skills_tool as skills_tool
+        from tools import skills_tool
 
         monkeypatch.setattr(
             skills_tool,
@@ -2781,7 +2781,7 @@ class TestNewEndpoints:
         # category toggle answered 400 "Unknown skill category" for a section the
         # UI had rendered moments earlier. Membership must come from the
         # unfiltered (include_gated) discovery.
-        import tools.skills_tool as skills_tool
+        from tools import skills_tool
 
         calls: list[dict] = []
 
@@ -2802,7 +2802,7 @@ class TestNewEndpoints:
         # Devops section whenever the Kanban environment goes inactive — while
         # toggle-category keeps accepting it. The gates are offer-time filters
         # for the agent; a config surface lists every discoverable skill.
-        import tools.skills_tool as skills_tool
+        from tools import skills_tool
 
         rows = [
             {"name": "kanban-orchestrator", "description": "a", "category": "devops",
@@ -2828,7 +2828,7 @@ class TestNewEndpoints:
         # neither show nor toggle them. The config surface lists them regardless
         # of offer-time platform gating, like the disk skills above.
         import hermes_cli.plugins as plugins_mod
-        import tools.skills_tool as skills_tool
+        from tools import skills_tool
 
         class _FakeManager:
             def list_plugin_skill_metadata(self):
@@ -2875,7 +2875,7 @@ class TestNewEndpoints:
         only `category == None` — a mixed section under-toggled silently, and
         an all-literal section answered 400 with a dead header. The General
         bucket is the exact mirror of the client's display rule."""
-        import tools.skills_tool as skills_tool
+        from tools import skills_tool
 
         monkeypatch.setattr(
             skills_tool,
@@ -2894,7 +2894,7 @@ class TestNewEndpoints:
     def test_toggle_skill_category_null_alive_on_pure_general_section(self, monkeypatch):
         """A section rendering only literal-'general' skills must not 400 —
         the header is alive because the General bucket includes them."""
-        import tools.skills_tool as skills_tool
+        from tools import skills_tool
 
         monkeypatch.setattr(
             skills_tool,
@@ -2909,7 +2909,7 @@ class TestNewEndpoints:
         assert resp.json()["names"] == ["fmgeneral"]
 
     def test_toggle_skill_category_null_matches_uncategorized(self, monkeypatch):
-        import tools.skills_tool as skills_tool
+        from tools import skills_tool
         from hermes_cli.config import load_config
 
         monkeypatch.setattr(

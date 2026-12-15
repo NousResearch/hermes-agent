@@ -78,8 +78,23 @@ def _merge_list(target: dict[str, Any], key: str, items: list[dict[str, Any]], i
             have.add(ident(item))
 
 
+def _annotations(record: dict[str, Any], local_map: dict[int, int], *fields: str) -> dict[str, Any]:
+    """Only worker-authored annotations contain local ids, never source text or quotes."""
+    result = record.copy()
+    for field in fields:
+        if record.get(field):
+            result[field], unknown = rewrite_citations(record[field], local_map)
+            if unknown:
+                raise SystemExit(f"error: worker {field} cites unassigned ids: {unknown}")
+    return result
+
+
 def _merge_entry(target: dict[str, Any], src: dict[str, Any], local_map: dict[int, int]) -> None:
-    _merge_list(target, "reads", src.get("reads", []), lambda r: (r.get("state"), r.get("via"), r.get("note")))
+    src = _annotations(src, local_map, "origin_reason")
+    if src.get("class"):
+        src["class"] = _annotations(src["class"], local_map, "reason")
+    reads = [_annotations(event, local_map, "note") for event in src.get("reads", [])]
+    _merge_list(target, "reads", reads, lambda r: (r.get("state"), r.get("via"), r.get("note")))
     _merge_list(target, "quotes", src.get("quotes", []), lambda q: match_key(q.get("text", "")))
     for key in ("class", "kind", "alias", "path", "origin_reason"):
         if key in src and key not in target:
@@ -92,7 +107,8 @@ def _merge_entry(target: dict[str, Any], src: dict[str, Any], local_map: dict[in
 def _merge_claims(data: dict[str, Any], claims: list[dict[str, Any]], local_map: dict[int, int]) -> None:
     existing = data.setdefault("claims", [])
     seen = {(c["text"], tuple(c["accounts"])) for c in existing}
-    for claim in claims:
+    for raw in claims:
+        claim = _annotations(raw, local_map, "text", "reason", "resolution")
         accounts = sorted({local_map[a] for a in claim.get("accounts", []) if a in local_map})
         if (claim.get("text"), tuple(accounts)) in seen:
             continue
@@ -202,7 +218,9 @@ def compose_publication(
 ) -> str:
     """The shareable document; ``redact=False`` keeps ledger values for verification."""
     cited = cited_ids(draft_text)
-    listed = cited | (_appendix_refs(data, cited) if limitations else set())
+    appendix = provenance.render_limitations(data, only=cited) if limitations else ""
+    listed = cited | (_appendix_refs(data, cited) if appendix else set())
+    listed.update(cited_ids(appendix))  # Annotations may refer to additional sources.
     sources = sorted(data["sources"], key=lambda s: s["id"])
     body = strip_sources_block(draft_text).rstrip("\n")
     if redact:
@@ -211,7 +229,7 @@ def compose_publication(
     parts = [body]
     if block := render_sources(sources, style=style, only=listed):
         parts.append(block)
-    if limitations and (appendix := provenance.render_limitations(data, only=cited)):
+    if appendix:
         parts.append(appendix)
     if receipt and (page := provenance.render_receipt(data, cited=cited)):
         parts.append(page)

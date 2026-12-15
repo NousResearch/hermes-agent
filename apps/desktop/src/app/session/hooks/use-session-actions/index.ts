@@ -2,6 +2,7 @@ import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef } from 'react'
 
+import { $dismissedMainDraftKey } from '@/app/chat/sidebar/provisional-chats'
 import {
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
@@ -34,7 +35,7 @@ import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
 import { latestSessionTodoSnapshot } from '@/lib/todos'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
-import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
+import { announceGoneSessionDraft, migrateSessionDraft, nextFreshDraftKey } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
 import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
@@ -72,7 +73,6 @@ import {
   ownerLookupSessionRows,
   resolveComposerSessionKey,
   restoreComposerModelSelection,
-  rotateFreshDraftKey,
   sessionPinId,
   setActiveSessionId,
   setActiveSessionStoredIdRotation,
@@ -474,8 +474,9 @@ export function useSessionActions({
         ? normalizeNewChatWorkspaceTarget(draftOptions.workspaceTarget)
         : undefined
 
+      // A machine/profile switch back to an owner picks up the new-chat draft left there.
       if (draftOptions.rotateFreshDraftKey !== false) {
-        rotateFreshDraftKey()
+        nextFreshDraftKey(draftOptions.resumeOwnerDraft, key => key === $dismissedMainDraftKey.get())
       }
 
       resetViewSync()

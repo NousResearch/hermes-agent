@@ -12,6 +12,7 @@ import {
   SOURCE_SWITCH_DIAL_TIMEOUT_MS,
   withTimeout
 } from '@/lib/with-timeout'
+import { parkFreshDraft } from '@/store/composer'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute, refreshDefaultProfile } from '@/store/default-profile'
 import {
@@ -189,7 +190,8 @@ function rehomeNewChatDraft(
   profile: string,
   keepExplicitRoute = false,
   connectionId?: string,
-  preserveRoute = false
+  preserveRoute = false,
+  resumeOwnerDraft?: string
 ): void {
   $newChatProfile.set(profile)
 
@@ -198,7 +200,7 @@ function rehomeNewChatDraft(
   }
 
   captureNewChatSource(connectionId)
-  requestFreshSession({ preserveRoute })
+  requestFreshSession(resumeOwnerDraft ? { preserveRoute, resumeOwnerDraft } : { preserveRoute })
 }
 
 // Returns what puts the current draft back (an explicit agent route and a
@@ -823,10 +825,15 @@ export async function selectConnection(connectionId: string, options: SelectConn
     if (noNewerDraftIntent(draftIntent, ahead)) {
       // The open runtime belongs to the gateway being left; unbind it now, not
       // when the fresh draft renders, so nothing pairs it with the target.
+      // Leaving a new chat: keep its draft for this owner, so switching back resumes it.
+      if (currentConnectionId && !$activeSessionId.get() && !$selectedStoredSessionId.get()) {
+        parkFreshDraft(`${currentConnectionId}::${currentProfile}`)
+      }
+
       setActiveSessionId(null)
       setSelectedStoredSessionId(null)
       const restore = draftBeforePick(ahead)
-      rehomeNewChatDraft(targetProfile, restoreOnBoot, connectionId, options.preserveRoute)
+      rehomeNewChatDraft(targetProfile, restoreOnBoot, connectionId, options.preserveRoute, targetKey)
 
       const rehome: DraftRehome = {
         intent: currentNewChatIntent(),

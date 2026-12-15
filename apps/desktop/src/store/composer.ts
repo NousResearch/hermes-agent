@@ -297,6 +297,58 @@ export const rotateFreshDraftKey = (): string => {
   return key
 }
 
+// New-chat drafts a machine or profile switch left behind, by the owner they were typed for
+// (`<connection>::<profile>`). Switching back to that owner resumes the same draft instead of a
+// blank one; any other owner never sees it. Memory-only, like the attachments it keeps.
+const parkedFreshDrafts = new Map<string, string>()
+
+/** Remember the current new-chat draft as `owner`'s before a switch rotates it away. */
+export function parkFreshDraft(owner: string): void {
+  const key = freshDraftScope()
+
+  for (const [other, parked] of parkedFreshDrafts) {
+    if (parked === key) {
+      parkedFreshDrafts.delete(other)
+    }
+  }
+
+  parkedFreshDrafts.set(owner, key)
+}
+
+/** Make `owner`'s parked new-chat draft the current one again. Only a draft that still holds text or
+ *  files comes back: one sent or emptied since has nothing, and `refuse` vetoes one the user
+ *  dismissed. The parked entry is used up either way. */
+export function resumeParkedFreshDraft(owner: string, refuse?: (key: string) => boolean): boolean {
+  const key = parkedFreshDrafts.get(owner)
+  parkedFreshDrafts.delete(owner)
+
+  if (!key || key === freshDraftScope() || refuse?.(key)) {
+    return false
+  }
+
+  const draft = draftsBySession.get(key)
+
+  if (!draft || (!draft.text.trim() && draft.attachments.length === 0)) {
+    return false
+  }
+
+  $freshDraftKey.set(key)
+  persistString(FRESH_DRAFT_STORAGE_KEY, key)
+
+  return true
+}
+
+/** The fresh-draft key a new-chat request lands on: `resumeOwner`'s parked draft when it still
+ *  holds content (and `refuse` allows it), else a brand-new key. */
+export function nextFreshDraftKey(resumeOwner?: string, refuse?: (key: string) => boolean): string {
+  return resumeOwner && resumeParkedFreshDraft(resumeOwner, refuse) ? freshDraftScope() : rotateFreshDraftKey()
+}
+
+/** Test seam: forget every parked draft. */
+export function resetParkedFreshDrafts(): void {
+  parkedFreshDrafts.clear()
+}
+
 // A draft key belongs to a fresh-chat lifecycle when it is the legacy shared
 // bucket or one of its per-instance successors (`__new__:<uuid>`, #66662).
 export const isFreshDraftScope = (key: string | null | undefined): boolean =>

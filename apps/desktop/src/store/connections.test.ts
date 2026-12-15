@@ -391,9 +391,12 @@ describe('selectConnection', () => {
         await activation
       }
 
-      expect(requestFreshSession.mock.calls).toEqual(
-        Array.from({ length: fail ? 2 : 1 }, () => [{ preserveRoute: true }])
-      )
+      // The switch asks for the target owner's parked new-chat draft; a rollback's give-back
+      // request only keeps the route.
+      expect(requestFreshSession.mock.calls).toEqual([
+        [{ preserveRoute: true, resumeOwnerDraft: 'homelab::research' }],
+        ...(fail ? [[{ preserveRoute: true }]] : [])
+      ])
     }
   )
 

@@ -6,6 +6,9 @@ export interface FreshSessionDraftOptions {
   preserveProfileSwitch?: boolean
   preserveRoute?: boolean
   replaceRoute?: boolean
+  /** `<connection>::<profile>` a machine/profile switch lands on: resume that owner's parked
+   *  new-chat draft instead of rotating to a blank one. */
+  resumeOwnerDraft?: string
   /** Cold reload re-attaches `/` behind a restored stacked tab without fronting `workspace`. */
   revealWorkspace?: boolean
   rotateFreshDraftKey?: boolean

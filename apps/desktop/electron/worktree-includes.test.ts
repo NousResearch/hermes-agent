@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import { test } from 'vitest'
 
-import { addWorktree } from './git-worktree-ops'
+import { addWorktree, previewWorktreeIncludes } from './git-worktree-ops'
 import { includeIsSensitive } from './worktree-includes'
 
 const git = (cwd: string, ...args: string[]) =>
@@ -73,5 +73,39 @@ test('addWorktree places allowed inputs once and never traversal, escapes, track
 
   assert.equal(fs.readFileSync(path.join(second.path, '.env'), 'utf8'), 'TOKEN=synthetic\n')
   assert.ok(second.includes.some(i => i.path === '.env' && i.action === 'copy' && i.sensitive))
+  fs.rmSync(base, { force: true, recursive: true })
+})
+
+test('preview lists candidates before creation: tracked paths skipped, secrets held for approval, nothing written', async () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-preview-')))
+  const repo = path.join(base, 'repo')
+  fs.mkdirSync(repo)
+  git(repo, 'init', '-q', '-b', 'main')
+  fs.mkdirSync(path.join(repo, 'conf'))
+  fs.writeFileSync(path.join(repo, 'conf', 'settings.json'), '{}\n')
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'local.cfg\n.env\ncache/\n')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-q', '-m', 'init')
+  fs.writeFileSync(path.join(repo, 'local.cfg'), 'x=1\n')
+  fs.writeFileSync(path.join(repo, '.env'), 'TOKEN=synthetic\n')
+  fs.mkdirSync(path.join(repo, 'cache'))
+  fs.writeFileSync(path.join(repo, '.worktreeinclude'), 'local.cfg\n.env\ncache\nconf\nconf/settings.json\n../x\nneeded.db\n?maybe.db\n')
+
+  const before = fs.readdirSync(repo).sort()
+  const plan = await previewWorktreeIncludes(repo, 'git')
+  const byPath = Object.fromEntries(plan.map(i => [i.path, `${i.action}:${i.reason}`]))
+
+  assert.deepEqual(byPath, {
+    '../x': 'skip:outside-repo',
+    '.env': 'review:needs-approval',
+    cache: 'link:',
+    conf: 'skip:tracked',
+    'conf/settings.json': 'skip:tracked',
+    'local.cfg': 'copy:',
+    'maybe.db': 'skip:optional-absent',
+    'needed.db': 'missing:absent-in-main-checkout'
+  })
+  assert.deepEqual(fs.readdirSync(repo).sort(), before)
+  assert.ok(!fs.existsSync(path.join(repo, '.worktrees')))
   fs.rmSync(base, { force: true, recursive: true })
 })

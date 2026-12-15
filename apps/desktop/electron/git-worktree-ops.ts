@@ -13,7 +13,7 @@ import {
   statfsFreeBytes,
   worktreeLowDiskError
 } from './worktree-disk-space'
-import { applyWorktreeIncludes } from './worktree-includes'
+import { applyWorktreeIncludes, previewWorktreeIncludes as previewIncludesPlan } from './worktree-includes'
 
 function runGit(gitBin, args, cwd): Promise<string> {
   return execGit(gitBin, args, { cwd, timeoutMs: 30_000 }).then(result => {
@@ -292,6 +292,28 @@ function withIncludes(result, approveSensitive) {
   const approved = Array.isArray(approveSensitive) ? approveSensitive.map(String) : []
 
   return { ...result, includes: applyWorktreeIncludes(result.repoRoot, result.path, approved) }
+}
+
+// The `.worktreeinclude` plan for a worktree not yet created, so the New
+// worktree dialog can show the candidates and ask about credential-like files.
+async function previewWorktreeIncludes(repoPath, gitBin) {
+  if (gitBin === null) {
+    throw new Error('git is not available')
+  }
+
+  const resolved = resolveRequestedPathForIpc(repoPath, { purpose: 'Worktree include preview' })
+  const root = await mainRoot(gitBin, resolved)
+  const draft = previewIncludesPlan(root, () => false)
+  const specs = draft.filter(item => item.action !== 'skip').map(item => `:(literal)${item.path}`)
+  const tracked = specs.length
+    ? (await runGit(gitBin, ['ls-files', '-z', '--', ...specs], root)).split('\0').filter(Boolean)
+    : []
+
+  return previewIncludesPlan(root, entry => {
+    const key = path.normalize(entry).replace(/\\/g, '/').replace(/\/+$/, '')
+
+    return tracked.some(file => file === key || file.startsWith(`${key}/`))
+  })
 }
 
 async function addExistingBranchWorktree(gitBin, root, name, space) {
@@ -650,6 +672,7 @@ export {
   listBranches,
   listWorktrees,
   parseWorktrees,
+  previewWorktreeIncludes,
   removeWorktree,
   sanitizeBranch,
   switchBranch

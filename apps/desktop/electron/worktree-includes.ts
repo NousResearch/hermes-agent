@@ -178,6 +178,24 @@ export function planWorktreeIncludes(root: string, dir: string, approveSensitive
   return plan
 }
 
+// What a NEW worktree of `root` would receive, before it exists: the plan runs
+// against a destination that does not exist yet, and every entry git tracks
+// (an exact path, or a directory holding tracked files) is skipped, because the
+// checkout itself will put it there. The NUL in the stand-in destination makes
+// it a path that can never exist. Nothing is read or written.
+export function previewWorktreeIncludes(root: string, isTracked: (entry: string) => boolean) {
+  const plan = planWorktreeIncludes(root, path.join(root, '.worktrees', '\u0000preview'))
+
+  for (const item of plan) {
+    if (item.reason !== 'duplicate' && item.action !== 'skip' && isTracked(item.path)) {
+      item.action = 'skip'
+      item.reason = 'tracked'
+    }
+  }
+
+  return plan
+}
+
 export function applyWorktreeIncludes(root: string, dir: string, approveSensitive: readonly string[] = []) {
   const plan = planWorktreeIncludes(root, dir, approveSensitive)
 

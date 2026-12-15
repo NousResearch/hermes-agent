@@ -1,3 +1,5 @@
+import './routines.css'
+
 import { useStore } from '@nanostores/react'
 
 import { Button } from '@/components/ui/button'

@@ -23,6 +23,7 @@ import type { CronJob } from '@/types/cron'
 import { mutateAndRefreshCronJobs, pauseResumeAcknowledgement } from '../../cron/cron-actions'
 import { jobState, jobTitle, nextRunOverdueMs, STATE_DOT } from '../../cron/job-state'
 import { isCronRunRow, openCronRun, reconcileCronRunVerdicts } from '../../cron/open-cron-run'
+import { AwaitingRefreshNote } from '../../routines/routine-parts'
 import { SidebarPanelLabel } from '../../shell/sidebar-label'
 
 import { SidebarRowBody, SidebarRowLabel, SidebarRowLead, SidebarRowShell } from './chrome'
@@ -266,7 +267,7 @@ function CronJobSidebarRow({
     const listProfile = getCronJobsSnapshotScope().split('\u0000')[1] || 'all'
 
     try {
-      const { stale } = await mutateAndRefreshCronJobs(
+      const { refreshError, stale } = await mutateAndRefreshCronJobs(
         listProfile,
         () => (isPaused ? resumeCronJob(job.id) : pauseCronJob(job.id)),
         undefined,
@@ -278,6 +279,11 @@ function CronJobSidebarRow({
       }
 
       notify({ kind: 'success', title: isPaused ? c.resumed : c.paused, message: label })
+
+      // The change held but the list could not be re-read: say so (the row carries the note).
+      if (refreshError) {
+        notifyError(refreshError, c.failedLoad)
+      }
     } catch (err) {
       notifyError(err, c.failedUpdate)
     }
@@ -338,6 +344,7 @@ function CronJobSidebarRow({
               <span className="text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums group-hover/cron:hidden">
                 {meta}
               </span>
+              <AwaitingRefreshNote job={job} />
               <div className="hidden items-center gap-0.5 group-hover/cron:flex">
                 <Tip label={c.triggerNow}>
                   <button

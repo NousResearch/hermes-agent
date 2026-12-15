@@ -70,6 +70,7 @@ import {
   type PanelPillTone,
   PanelSectionLabel
 } from '../overlays/panel'
+import { AwaitingRefreshNote } from '../routines/routine-parts'
 import { RoutinesPage } from '../routines/routines-page'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
@@ -960,6 +961,7 @@ function CronJobDetail({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <h3 className="text-[0.95rem] font-semibold tracking-tight text-foreground">{jobTitle(job)}</h3>
             {pills}
+            <AwaitingRefreshNote job={job} />
           </div>
           {actions}
         </div>

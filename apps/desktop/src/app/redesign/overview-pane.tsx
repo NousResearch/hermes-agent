@@ -12,7 +12,7 @@ import { useChatOwner } from '@/app/chat/use-chat-owner'
 import { mutateAndRefreshCronJobs, pauseResumeAcknowledgement, refreshCronJobs } from '@/app/cron/cron-actions'
 import { CRON_ROUTE } from '@/app/routes'
 import { routinePaused, routineTitle } from '@/app/routines/routine-model'
-import { useAgentLabel } from '@/app/routines/routine-parts'
+import { AwaitingRefreshNote, useAgentLabel } from '@/app/routines/routine-parts'
 import { normalizeRoutineConnectionId } from '@/app/routines/routine-source'
 import { useAgentRoutinesState } from '@/app/routines/routines-by-agent'
 import { openRoutineSheet, refOf, selectRoutine } from '@/app/routines/routines-store'
@@ -291,12 +291,17 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
     mark(key, true)
 
     try {
-      await mutateAndRefreshCronJobs(
+      const { refreshError, stale } = await mutateAndRefreshCronJobs(
         listProfile,
         () => (paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)),
         undefined,
         pauseResumeAcknowledgement(job)
       )
+
+      // The change held but the list could not be re-read: say so (the row carries the note).
+      if (!stale && refreshError) {
+        notifyError(refreshError, t.cron.failedLoad)
+      }
     } catch (error) {
       notifyError(error, t.cron.failedUpdate)
     } finally {
@@ -440,6 +445,7 @@ function OverviewRoutinesSection({
                 <button className="portal-overview-row-main" onClick={() => onOpen(job)} type="button">
                   {routineTitle(job)}
                 </button>
+                <AwaitingRefreshNote job={job} />
                 <Switch
                   aria-label={`${paused ? 'Enable' : 'Disable'} ${routineTitle(job)}`}
                   checked={!paused}

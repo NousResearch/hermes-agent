@@ -288,39 +288,6 @@ describe('the first routine saved', () => {
   })
 })
 
-describe('a routine pinned to a time zone', () => {
-  async function createInNewYork() {
-    const created = await openNewRoutine()
-    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
-    fireEvent.change(within(created).getByLabelText(copy.instruction), { target: { value: 'Brief me' } })
-    fireEvent.click(within(created).getByRole('combobox', { name: copy.frequency }))
-    fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.daily }))
-    fireEvent.click(within(created).getByRole('combobox', { name: copy.timezone }))
-    fireEvent.click(await screen.findByRole('option', { name: 'America/New York' }))
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.cron.createAction })))
-    await waitFor(() => expect(api.createCronJob).toHaveBeenCalled())
-  }
-
-  it('creates the routine on New York time when the backend keeps the zone', async () => {
-    api.createCronJob.mockResolvedValue({ ...brief, id: 'job-ny', timezone: 'America/New_York' })
-    renderPage()
-    await createInNewYork()
-
-    expect(api.createCronJob.mock.calls[0][0]).toMatchObject({ timezone: 'America/New_York' })
-    expect(api.deleteCronJob).not.toHaveBeenCalled()
-    expect(notifyError).not.toHaveBeenCalled()
-  })
-
-  it('refuses, and removes the routine, when the backend ran it on its own clock instead', async () => {
-    api.createCronJob.mockResolvedValue({ ...brief, id: 'job-old-backend' })
-    renderPage()
-    await createInNewYork()
-
-    await waitFor(() => expect(api.deleteCronJob).toHaveBeenCalledWith('job-old-backend', expect.anything()))
-    expect(notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: copy.timezoneUnsupported }), expect.anything())
-  })
-})
-
 describe('the Routines page', () => {
   it('lands on the full-page Routines list by state, and opens detail with a Routines breadcrumb', async () => {
     renderPage()

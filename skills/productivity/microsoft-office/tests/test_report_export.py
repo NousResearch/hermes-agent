@@ -258,6 +258,7 @@ def test_incomplete_export_never_changes_previous_snapshot(tmp_path):
     assert Path(result['outputs']['md']['path']).read_text() == 'Updated'
     assert all(p.read_bytes() == data for p, data in before.items())
 
+
 def test_source_titles_cannot_hide_unchecked_images_or_links(tmp_path):
     from report_export import read_docx_links
     _png(tmp_path / 'plot.png')
@@ -269,3 +270,27 @@ def test_source_titles_cannot_hide_unchecked_images_or_links(tmp_path):
     assert links['images'] == 1
     code, result = run(tmp_path, text.replace('plot.png', '../plot.png'), '--formats', 'md')
     assert code == 2 and result.get('error')
+
+@pytest.mark.skipif(not shutil.which('soffice'), reason='LibreOffice not installed')
+def test_reopen_detects_missing_caveat_and_missing_repeated_citation(tmp_path):
+    from report_md import parse_report
+    from report_export import verify_pdf, verify_docx
+    code, result = run(tmp_path, REPORT)
+    assert code == 0, result
+    expected = REPORT + '    > "Small sample. Do not extrapolate."\n'
+    pdf = verify_pdf(parse_report(expected), result['outputs']['pdf']['path'], expected)
+    assert not pdf['verified'] and 'Do not extrapolate.' in pdf['missing_quotes'][0]
+    repeated = REPORT.replace('six-week pilot.[1]', 'six-week pilot.[1][1]')
+    word = verify_docx(parse_report(repeated), result['outputs']['docx']['path'], repeated)
+    assert not word['verified']
+    code, result = run(tmp_path, expected, '--formats', 'pdf')
+    assert code == 0 and result['outputs']['pdf']['supporting_quotes'] == 1
+
+
+def test_broken_optional_import_still_publishes_only_selected_available_formats(tmp_path, monkeypatch):
+    # A present but unusable package must not turn a Markdown fallback into a crash.
+    (tmp_path / 'docx.py').write_text('raise ImportError("missing dependency")')
+    monkeypatch.setenv('PYTHONPATH', str(tmp_path))
+    code, result = run(tmp_path, REPORT)
+    assert code == 0 and set(result['outputs']) == {'md'}
+    assert result['unavailable_codes'] == {'docx': 'python_docx_missing', 'pdf': 'needs_word'}

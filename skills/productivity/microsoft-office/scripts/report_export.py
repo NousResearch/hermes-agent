@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
+import importlib
 import io
 import json
 import logging
@@ -43,9 +43,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
+from collections import Counter
 from pathlib import Path
-from uuid import uuid4
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from report_md import missing_sources, parse_inline, parse_report, raw_link_targets
@@ -60,7 +62,12 @@ _MAX_IMAGE_WIDTH_EMU = 5486400  # 6 in: the body width of a default Word page
 
 
 def _has_module(name):
-    return importlib.util.find_spec(name) is not None
+    # A package can be installed but unusable (e.g. a missing native dependency).
+    try:
+        importlib.import_module(name)
+    except (ImportError, OSError):
+        return False
+    return True
 
 
 _REASONS = {
@@ -75,6 +82,8 @@ def preflight_codes(formats, without_documents=False):
     """Return ({fmt: reason code} for unavailable formats, soffice path) without writing."""
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     codes = {}
+    if not {"docx", "pdf"}.intersection(formats):
+        return {}, None
     if without_documents:
         codes["docx"] = codes["pdf"] = "documents_env_missing"
     elif not _has_module("docx"):
@@ -82,7 +91,7 @@ def preflight_codes(formats, without_documents=False):
         codes["pdf"] = "needs_word"
     elif not soffice:
         codes["pdf"] = "libreoffice_missing"
-    elif not _has_module("pypdf"):
+    elif "pdf" in formats and not _has_module("pypdf"):
         codes["pdf"] = "documents_env_missing"
     return {f: codes[f] for f in formats if f in codes}, soffice
 
@@ -196,19 +205,19 @@ def read_docx_links(path):
     from docx.oxml.ns import qn
     doc = Document(path)
     rels = doc.part.rels
-    external, anchors, bookmarks = set(), set(), set()
+    external, anchors, bookmarks = set(), Counter(), set()
     body = doc.element.body
     for link in body.iter(qn("w:hyperlink")):
         rid = link.get(qn("r:id"))
         if rid and rid in rels:
             external.add(rels[rid].target_ref)
         if link.get(qn("w:anchor")):
-            anchors.add(link.get(qn("w:anchor")))
+            anchors[link.get(qn("w:anchor"))] += 1
     for mark in body.iter(qn("w:bookmarkStart")):
         bookmarks.add(mark.get(qn("w:name")))
     text = "\n".join("".join(t.text or "" for t in p.iter(qn("w:t"))) for p in body.iter(qn("w:p")))
     images = sum(1 for _ in body.iter("{http://schemas.openxmlformats.org/drawingml/2006/picture}pic"))
-    return {"external": external, "anchors": anchors, "bookmarks": bookmarks,
+    return {"external": external, "anchors": set(anchors), "anchor_counts": anchors, "bookmarks": bookmarks,
             "tables": len(doc.tables), "text": text, "images": images}
 
 
@@ -228,12 +237,14 @@ def write_pdf(docx_path, out_dir, soffice):
     return pdf
 
 
-def read_pdf_links(path):
+def read_pdf_links(path, *, page_text=None):
     if not _has_module("pypdf"):
         return None
     from pypdf import PdfReader
     uris, internal, images = set(), 0, 0
     for page in PdfReader(path).pages:
+        if page_text is not None:
+            page_text.append(page.extract_text())
         # Count placements, not resources: the same image may be drawn more
         # than once, including byte-identical charts with different filenames.
         resources = page["/Resources"].get("/XObject", {})
@@ -276,7 +287,8 @@ def verify_docx(report, path, raw_text):
     cited, urls = _expected(report, raw_text)
     missing_urls = sorted(urls - links["external"])
     dangling = sorted(a for a in links["anchors"] if a not in links["bookmarks"])
-    unlinked = [c for c in cited if f"source_{c}" not in links["anchors"]]
+    counts = Counter(r.cite for r in report.all_runs() if r.cite is not None)
+    unlinked = [c for c in cited if links["anchor_counts"][f"source_{c}"] != counts[c]]
     quotes = [q for s in report.sources.values() for q in s.get("quotes", [])]
     lost_quotes = [q for q in quotes if _displayed(q) not in links["text"]]
     want_images = len(report.images())
@@ -288,17 +300,28 @@ def verify_docx(report, path, raw_text):
             "supporting_quotes": len(quotes), "missing_quotes": lost_quotes}
 
 
+def _pdf_text(text):
+    return "".join(unicodedata.normalize("NFKC", text).split())
+
+
 def verify_pdf(report, path, raw_text):
-    links = read_pdf_links(path)
+    quotes = [q for s in report.sources.values() for q in s["quotes"]]
+    pages = []
+    links = read_pdf_links(path, page_text=pages if quotes else None)
     if links is None:
         return {"verified": False, "note": "pypdf is not importable; PDF links not checked"}
     uris, internal, images = links
     _, urls = _expected(report, raw_text)
     found = {_url_key(u) for u in uris}
     missing = sorted(u for u in urls if _url_key(u) not in found)
+    # Line wraps and ligatures change during PDF conversion. Keep punctuation,
+    # signs and digits: a missing qualifier must not pass the reopen check.
+    text = _pdf_text("".join(pages))
+    lost_quotes = [q for q in quotes if _pdf_text(_displayed(q)) not in text]
     expected_internal = report.citation_count()
     want_images = len(report.images())
-    return {"verified": not missing and internal >= expected_internal and images >= want_images,
+    return {"verified": not missing and not lost_quotes and internal >= expected_internal and images >= want_images,
+            "supporting_quotes": len(quotes), "missing_quotes": lost_quotes,
             "images": images, "images_in_report": want_images,
             "link_targets": sorted(uris), "missing_link_targets": missing,
             "citation_links": internal, "citations_in_text": expected_internal}

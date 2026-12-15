@@ -377,6 +377,19 @@ export const jaRedesign: RedesignOverlay = {
       }
     }
   },
+  webhooks: {
+    routine: {
+      destinationRoutine: '既存のルーティンを実行',
+      routine: 'ルーティン',
+      routinePlaceholder: 'ルーティンを選択',
+      noRoutines: 'このエージェントにはまだルーティンがありません。',
+      routineRequired: '実行するルーティンを選択してください',
+      routineHint: 'ルーティン自身の指示、スキル、配信先が適用されます。イベントごとにスケジュールとは別に1回実行されます。',
+      eventContextPlaceholder: 'この実行でルーティンの指示に追加されます（任意）',
+      runsRoutine: '実行するルーティン',
+      missingRoutine: (id: string) => `見つからないルーティン（${id}）`
+    }
+  },
   profiles: {
     close: 'エージェントを閉じる',
     title: 'エージェント',

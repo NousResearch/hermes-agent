@@ -43,6 +43,7 @@ import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
 import { enUpdateWait } from './en_update_wait'
+import { enWebhooks } from './en_webhooks'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
@@ -2917,79 +2918,7 @@ export const en: Translations = {
     platformIntro: {}
   },
 
-  webhooks: {
-    search: 'Search webhooks...',
-    loading: 'Loading webhooks...',
-    loadFailed: 'Webhooks failed to load',
-    subscriptions: (count: number) => `Subscriptions (${count})`,
-    hint: 'Subscription changes hot-reload once the receiver is running. Disabled subscriptions reject incoming events.',
-    empty: 'No webhook subscriptions yet.',
-    disabledTitle: 'Webhook receiver disabled',
-    disabledBody:
-      'Webhooks are their own gateway platform. Enable them here to accept incoming HTTP events; chat channels are only needed when a subscription delivers to Telegram, Discord, Slack, or another channel.',
-    enable: 'Enable webhooks',
-    enabling: 'Enabling...',
-    enabled: (name: string) => `Enabled: "${name}"`,
-    disabled: (name: string) => `Disabled: "${name}"`,
-    enableRow: 'Enable',
-    disableRow: 'Disable',
-    delete: 'Delete',
-    deleting: 'Deleting...',
-    deleted: 'Webhook deleted',
-    deleteTitle: 'Delete webhook',
-    deleteDescPrefix: 'This will permanently remove ',
-    deleteDescSuffix: '. This cannot be undone.',
-    deleteFailed: (name: string) => `Failed to delete "${name}"`,
-    toggleFailed: (name, enabled) => `Failed to turn "${name}" ${enabled ? 'on' : 'off'}`,
-    newSubscription: 'New subscription',
-    restarting: 'Gateway restarting...',
-    restartNeeded: 'Webhooks are enabled, but the gateway still needs a restart before the receiver can come online.',
-    restartGateway: 'Restart gateway',
-    restartingGateway: 'Restarting...',
-    restartFailed: (detail: string) => `Gateway restart failed${detail}`,
-    enabledRestarting: 'Webhooks enabled; gateway restarting...',
-    all: '(all)',
-    deliverOnly: 'deliver only',
-    createdTitle: 'Subscription created',
-    createdSecretHint: 'Copy the secret now — it is only shown once.',
-    webhookUrl: 'Webhook URL',
-    secretOnce: 'Secret (shown once)',
-    done: 'Done',
-    fieldName: 'Name',
-    fieldNamePlaceholder: 'e.g. github-push',
-    fieldDescription: 'Description',
-    fieldDescriptionPlaceholder: 'What this webhook does (optional)',
-    fieldEvents: 'Events',
-    fieldEventsPlaceholder: 'comma-separated, leave empty for all',
-    fieldSkills: 'Skills',
-    fieldSkillsPlaceholder: 'comma-separated skill names (optional)',
-    fieldDeliver: 'Deliver to',
-    fieldDeliverOnly: 'Deliver payload only',
-    fieldSignature: 'Signature',
-    fieldSignatureHint: 'The only signature scheme this route accepts. GitHub, GitLab and Linear deliveries need their own pin.',
-    signatureOptions: {
-      generic: 'Generic (timestamped)',
-      github: 'GitHub',
-      gitlab: 'GitLab',
-      linear: 'Linear'
-    },
-    fieldPrompt: 'Prompt',
-    fieldPromptPlaceholder: 'Instructions for the agent when this webhook fires (optional)',
-    nameRequired: 'Name required',
-    create: 'Create',
-    creating: 'Creating...',
-    created: 'Created',
-    createFailed: (detail: string) => `Failed to create: ${detail}`,
-    copy: 'Copy',
-    deliverOptions: {
-      log: 'Log',
-      telegram: 'Telegram',
-      discord: 'Discord',
-      slack: 'Slack',
-      email: 'Email',
-      github_comment: 'GitHub comment'
-    }
-  },
+  webhooks: enWebhooks,
 
   profiles: {
     close: 'Close profiles',

@@ -523,7 +523,18 @@ export const esRedesign: RedesignOverlay = {
     restartNeeded: 'Los webhooks están activados. Reinicia Hermes para empezar a recibir eventos.',
     restartGateway: 'Reiniciar Hermes',
     restartFailed: detail => `Falló el reinicio de Hermes${detail}`,
-    enabledRestarting: 'Webhooks activados; reiniciando Hermes…'
+    enabledRestarting: 'Webhooks activados; reiniciando Hermes…',
+    routine: {
+      destinationRoutine: 'Ejecutar una rutina existente',
+      routine: 'Rutina',
+      routinePlaceholder: 'Elige una rutina',
+      noRoutines: 'Este agente aún no tiene rutinas.',
+      routineRequired: 'Elige una rutina para ejecutar',
+      routineHint: 'Se aplican las instrucciones, habilidades y entrega propias de la rutina. Cada evento la ejecuta una vez, además de su horario.',
+      eventContextPlaceholder: 'Se añade a las instrucciones de la rutina en esta ejecución (opcional)',
+      runsRoutine: 'Ejecuta la rutina',
+      missingRoutine: (id: string) => `Rutina no encontrada (${id})`
+    }
   },
   profiles: {
     close: 'Cerrar agentes',

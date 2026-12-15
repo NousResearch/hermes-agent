@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   createWebhook: vi.fn(),
   deleteWebhook: vi.fn(),
   setWebhookEnabled: vi.fn(),
+  getCronJobs: vi.fn(),
   runGatewayRestart: vi.fn(),
   notify: vi.fn(),
   notifyError: vi.fn()
@@ -20,7 +21,8 @@ vi.mock('@/hermes', () => ({
   createWebhook: (body: unknown, profile?: string) => mocks.createWebhook(body, profile),
   deleteWebhook: (name: string, profile?: string) => mocks.deleteWebhook(name, profile),
   setWebhookEnabled: (name: string, enabled: boolean, profile?: string) =>
-    mocks.setWebhookEnabled(name, enabled, profile)
+    mocks.setWebhookEnabled(name, enabled, profile),
+  getCronJobs: (profile?: string) => mocks.getCronJobs(profile)
 }))
 
 vi.mock('@/store/profile', async () => {
@@ -86,6 +88,10 @@ beforeEach(() => {
   mocks.deleteWebhook.mockResolvedValue({ ok: true })
   mocks.setWebhookEnabled.mockResolvedValue({ enabled: true, name: 'hook', ok: true })
   mocks.runGatewayRestart.mockResolvedValue(true)
+  mocks.getCronJobs.mockResolvedValue([
+    { enabled: true, id: 'job-triage', name: 'Triage', schedule_display: 'every 1d' },
+    { enabled: true, id: 'job-other', name: 'Weekly digest' }
+  ])
 })
 
 afterEach(() => {
@@ -175,5 +181,76 @@ describe('WebhooksView signature pin', () => {
         'alpha'
       )
     )
+  })
+})
+
+// The base catalog names the classic noun; the redesign overlay says routine. Either shell passes.
+const ROUTINE_OPTION = /run an existing (routine|scheduled job)/i
+const ROUTINE_FIELD = /^(routine|scheduled job)$/i
+const RUNS_ROUTINE = /^runs (routine|scheduled job)$/i
+
+describe('WebhooksView existing routine destination', () => {
+  it('runs the chosen routine by id and hides the fields a routine ignores', async () => {
+    mocks.createWebhook.mockResolvedValue({ secret: 's', url: 'https://alpha.example/hook' })
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: /new subscription/i }))
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'push-hook' } })
+    expect(screen.getByRole('combobox', { name: /^deliver to$/i })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('combobox', { name: /when an event arrives/i }))
+    fireEvent.click(screen.getByRole('option', { name: ROUTINE_OPTION }))
+    // The routine owns delivery and skills; direct delivery cannot also run it.
+    expect(screen.queryByRole('combobox', { name: /^deliver to$/i })).toBeNull()
+    expect(screen.queryByLabelText(/deliver payload only/i)).toBeNull()
+    expect(screen.queryByLabelText(/^skills$/i)).toBeNull()
+
+    // No routine picked yet: nothing is sent.
+    fireEvent.click(screen.getByRole('button', { name: /^create$/i }))
+    expect(mocks.createWebhook).not.toHaveBeenCalled()
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'error' }))
+
+    expect(mocks.getCronJobs).toHaveBeenCalledWith('alpha')
+    const picker = screen.getByRole('combobox', { name: ROUTINE_FIELD }) as HTMLButtonElement
+    await waitFor(() => expect(picker.disabled).toBe(false))
+    fireEvent.click(picker)
+    fireEvent.click(await screen.findByRole('option', { name: 'Triage' }))
+    fireEvent.click(screen.getByRole('button', { name: /^create$/i }))
+
+    await waitFor(() => expect(mocks.createWebhook).toHaveBeenCalledTimes(1))
+    const [body, profile] = mocks.createWebhook.mock.calls[0]
+    expect(profile).toBe('alpha')
+    expect(body).toMatchObject({ cron_job: 'job-triage', name: 'push-hook' })
+    expect(body).not.toHaveProperty('deliver')
+    expect(body).not.toHaveProperty('deliver_only')
+    expect(body).not.toHaveProperty('skills')
+  })
+
+  it('names the routine a route runs instead of a delivery target', async () => {
+    mocks.getWebhooks.mockResolvedValue({
+      enabled: true,
+      subscriptions: [
+        {
+          created_at: null,
+          cron_job: 'job-triage',
+          deliver: 'log',
+          deliver_only: false,
+          description: '',
+          enabled: true,
+          events: ['push'],
+          name: 'push-hook',
+          prompt: '',
+          secret_set: true,
+          signature: 'generic',
+          skills: [],
+          url: 'http://127.0.0.1:8644/webhooks/push-hook'
+        }
+      ]
+    })
+    renderView()
+
+    expect(await screen.findByText(RUNS_ROUTINE)).toBeTruthy()
+    expect(await screen.findByText('Triage')).toBeTruthy()
+    expect(screen.queryByText('Deliver to')).toBeNull()
   })
 })

@@ -498,6 +498,32 @@
   text-align: center;
 }
 
+/* The webhooks that run a routine (routine-webhooks.tsx): name, its events, and Off when disabled. */
+.routines-webhooks-list {
+  display: grid;
+  gap: 0.5rem;
+  padding-block: var(--portal-settings-row-pad);
+}
+
+.routines-webhooks-row {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--portal-type-body-size);
+}
+
+.routines-webhooks-name {
+  color: var(--ui-text-primary);
+  font-weight: var(--portal-weight-medium);
+}
+
+.routines-webhooks-events {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
 .routines-runs-skeleton {
   display: grid;
 }

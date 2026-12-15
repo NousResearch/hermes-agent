@@ -563,7 +563,18 @@ export const frRedesign: RedesignOverlay = {
       "Les webhooks sont activés, mais Hermes a toujours besoin d'un redémarrage avant que le récepteur puisse se connecter.",
     restartGateway: 'Redémarrer Hermes',
     restartFailed: (detail: string) => `Échec du redémarrage de Hermes${detail}`,
-    enabledRestarting: 'Webhooks activés ; redémarrage de Hermes...'
+    enabledRestarting: 'Webhooks activés ; redémarrage de Hermes...',
+    routine: {
+      destinationRoutine: 'Exécuter une routine existante',
+      routine: 'Routine',
+      routinePlaceholder: 'Choisir une routine',
+      noRoutines: "Cet agent n'a pas encore de routine.",
+      routineRequired: 'Choisissez une routine à exécuter',
+      routineHint: "Les instructions, compétences et la livraison de la routine s'appliquent. Chaque événement l'exécute une fois, en plus de sa planification.",
+      eventContextPlaceholder: 'Ajouté aux instructions de la routine pour cette exécution (facultatif)',
+      runsRoutine: 'Exécute la routine',
+      missingRoutine: (id: string) => `Routine introuvable (${id})`
+    }
   },
   profiles: {
     close: 'Fermer les agents',

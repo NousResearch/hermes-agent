@@ -31,6 +31,7 @@ import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
 import { ruUpdateWait } from './ru_update_wait'
+import { ruWebhooks } from './ru_webhooks'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
@@ -2300,79 +2301,7 @@ export const ruOverrides = {
     },
     platformIntro: {}
   },
-  webhooks: {
-    search: 'Поиск вебхуков...',
-    loading: 'Загрузка вебхуков...',
-    loadFailed: 'Не удалось загрузить вебхуки',
-    subscriptions: count => `Подписки (${count})`,
-    hint: 'Изменения подписок применяются на лету, когда приёмник запущен. Отключённые подписки отклоняют входящие события.',
-    empty: 'Подписок вебхуков пока нет.',
-    disabledTitle: 'Приёмник вебхуков отключён',
-    disabledBody:
-      'Вебхуки — это отдельная платформа шлюза. Включите их здесь, чтобы принимать входящие HTTP-события; чат-каналы нужны только когда подписка доставляет в Telegram, Discord, Slack или другой канал.',
-    enable: 'Включить вебхуки',
-    enabling: 'Включение...',
-    enabled: name => `Включено: «${name}»`,
-    disabled: name => `Отключено: «${name}»`,
-    enableRow: 'Включить',
-    disableRow: 'Отключить',
-    delete: 'Удалить',
-    deleting: 'Удаление...',
-    deleted: 'Вебхук удалён',
-    deleteTitle: 'Удалить вебхук',
-    deleteDescPrefix: 'Это навсегда удалит ',
-    deleteDescSuffix: '. Это действие необратимо.',
-    deleteFailed: name => `Не удалось удалить «${name}»`,
-    toggleFailed: (name, enabled) => `Не удалось ${enabled ? 'включить' : 'отключить'} «${name}»`,
-    newSubscription: 'Новая подписка',
-    restarting: 'Перезапуск шлюза...',
-    restartNeeded: 'Вебхуки включены, но шлюз всё ещё нужно перезапустить, чтобы приёмник заработал.',
-    restartGateway: 'Перезапустить шлюз',
-    restartingGateway: 'Перезапуск...',
-    restartFailed: detail => `Не удалось перезапустить шлюз${detail}`,
-    enabledRestarting: 'Вебхуки включены; шлюз перезапускается...',
-    all: '(все)',
-    deliverOnly: 'только доставка',
-    createdTitle: 'Подписка создана',
-    createdSecretHint: 'Скопируйте секрет сейчас — он показывается только один раз.',
-    webhookUrl: 'URL вебхука',
-    secretOnce: 'Секрет (показывается один раз)',
-    done: 'Готово',
-    fieldName: 'Имя',
-    fieldNamePlaceholder: 'например, github-push',
-    fieldDescription: 'Описание',
-    fieldDescriptionPlaceholder: 'Что делает этот вебхук (необязательно)',
-    fieldEvents: 'События',
-    fieldEventsPlaceholder: 'через запятую, пусто — все',
-    fieldSkills: 'Навыки',
-    fieldSkillsPlaceholder: 'имена навыков через запятую (необязательно)',
-    fieldDeliver: 'Доставить в',
-    fieldDeliverOnly: 'Доставлять только payload',
-    fieldSignature: 'Подпись',
-    fieldSignatureHint: 'Единственная схема подписи, которую принимает этот маршрут. Доставкам GitHub, GitLab и Linear нужна своя схема.',
-    signatureOptions: {
-      generic: 'Общая (с меткой времени)',
-      github: 'GitHub',
-      gitlab: 'GitLab',
-      linear: 'Linear'
-    },
-    fieldPrompt: 'Промпт',
-    fieldPromptPlaceholder: 'Инструкции для агента при срабатывании этого вебхука (необязательно)',
-    nameRequired: 'Имя обязательно',
-    create: 'Создать',
-    creating: 'Создание...',
-    created: 'Создано',
-    createFailed: detail => `Не удалось создать: ${detail}`,
-    copy: 'Копировать',
-    deliverOptions: {
-      log: 'Журнал',
-      telegram: 'Telegram',
-      discord: 'Discord',
-      slack: 'Slack',
-      email: 'Email',
-      github_comment: 'Комментарий GitHub'
-    }
-  },
+  webhooks: ruWebhooks,
   profiles: {
     close: 'Закрыть профили',
     remoteOverride: { runHere: 'Запускать на этом компьютере…' },

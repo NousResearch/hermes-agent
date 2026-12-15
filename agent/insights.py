@@ -5,7 +5,7 @@ import contextlib
 import json
 import time
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -30,16 +30,20 @@ def _fmt_est_cost(est_cost: float) -> str:
 
 def _estimate_cost(session_or_model: dict[str, Any] | str, input_tokens: int = 0, output_tokens: int = 0, *, cache_read_tokens: int = 0,
                    cache_write_tokens: int = 0, provider: Optional[str] = None, base_url: Optional[str] = None) -> tuple[float, str]:
-    """Estimate the USD cost for a session row or a model/token tuple."""
+    """Estimate the USD cost for a session row or a model/token tuple. A session row is priced at
+    the rates in force when it started, so a newer declared rate never rewrites past spend."""
+    at = None
     if isinstance(session_or_model, dict):
         s = session_or_model
         model = s.get("model") or ""
         usage = CanonicalUsage(**{k: s.get(k) or 0 for k in _TOKEN_KEYS})
         provider, base_url = s.get("billing_provider"), s.get("billing_base_url")
+        started = coerce_epoch(s.get("started_at"))
+        at = datetime.fromtimestamp(started, UTC) if started else None
     else:
         model = session_or_model or ""
         usage = CanonicalUsage(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
-    result = estimate_usage_cost(model, usage, provider=provider, base_url=base_url)
+    result = estimate_usage_cost(model, usage, provider=provider, base_url=base_url, at=at)
     return float(result.amount_usd or 0.0), result.status
 
 

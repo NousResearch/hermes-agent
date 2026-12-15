@@ -34,7 +34,7 @@ from browser.lightpanda import merge_sane_path
 from browser import sensitive_pages, session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
-from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
+from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, SHOTS_LOG_ENV, harness_command
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -927,9 +927,19 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
         try:
             if sensitive_pages.shield_enabled():
-                return sensitive_pages.guard_exec(
-                    env, task_id or "default", started, lambda: {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)},
-                    discard_roots=[workspace or ""], image_roots=[env.get("BH_TMP_DIR", "")])
+                shots_log = _create_targets_log()
+                if shots_log:
+                    env[SHOTS_LOG_ENV] = shots_log
+                try:
+                    return sensitive_pages.guard_exec(
+                        env, task_id or "default", started,
+                        lambda: {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)},
+                        discard_roots=[workspace or ""], shots_log=shots_log)
+                finally:
+                    env.pop(SHOTS_LOG_ENV, None)
+                    if shots_log:
+                        with contextlib.suppress(OSError):
+                            os.unlink(shots_log)
             return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
         except subprocess.TimeoutExpired:
             return {"error_result": tool_error(

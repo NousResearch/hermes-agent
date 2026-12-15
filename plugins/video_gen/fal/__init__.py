@@ -601,6 +601,16 @@ def _fal_error(error: str, error_type: str, prompt: str, model: str = "", aspect
     return error_response(error=error, error_type=error_type, provider="fal", model=model, prompt=prompt, aspect_ratio=aspect_ratio)
 
 
+def _avatar_input_error(family_id, family, prompt, image_url_norm, end_image_norm, camera_norm, managed):
+    # Avatar-only family: name an unsupported end frame / camera move first, then the missing speech.
+    refusal = _input_refusal(family_id, family, image_url=image_url_norm, end_image_url=end_image_norm, camera_motion=camera_norm,
+                             managed=managed)
+    if refusal:
+        return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
+    return _fal_error(f"FAL family {family_id}: audio_url (the speech) and image_url (the face) are required for a talking avatar.",
+                      "invalid_request", prompt, model=family_id)
+
+
 class FALVideoGenProvider(VideoGenProvider):
     """FAL.ai multi-family backend; routes t2v/i2v on ``image_url`` presence."""
 
@@ -713,13 +723,7 @@ class FALVideoGenProvider(VideoGenProvider):
         managed_gateway = _resolve_managed_fal_video_gateway()
         managed = managed_gateway is not None
         if family.get("audio_input") and not (family["text_endpoint"] or family["image_endpoint"]):
-            # Avatar-only family: name an unsupported end frame / camera move first, then the missing speech.
-            refusal = _input_refusal(family_id, family, image_url=image_url_norm, end_image_url=end_image_norm, camera_motion=camera_norm,
-                                     managed=managed)
-            if refusal:
-                return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
-            return _fal_error(f"FAL family {family_id}: audio_url (the speech) and image_url (the face) are required for a talking avatar.",
-                              "invalid_request", prompt, model=family_id)
+            return _avatar_input_error(family_id, family, prompt, image_url_norm, end_image_norm, camera_norm, managed)
         resolution = resolution or "720p"
         aspect_ratio = aspect_ratio or "16:9"
         # References route to the family's reference-to-video endpoint; anything it cannot honour is refused, never dropped.

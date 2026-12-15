@@ -256,6 +256,17 @@ def test_supply_chain_scan_keeps_the_event_base_when_the_merge_parent_is_unverif
     assert merge != contrib and git(repo, "rev-parse", "HEAD^2").strip() == side
 
 
+@pytest.mark.parametrize("scan", ["patterns", "dependency-bounds"])
+def test_supply_chain_scans_fail_when_the_pr_diff_cannot_be_computed(repo, step, scan):
+    """An unavailable event base with no trusted merge must fail the guard, never scan an empty diff."""
+    head = commit(repo, {"evil.py": "exec(base64." + "b64decode(x))\n", "pyproject.toml": '"a>=1"\n'})
+    failed = step.run(repo, "scan_supply_chain.py", scan, _HERMES_PR_BASE_SHA="d" * 40,
+                      _HERMES_PR_HEAD_SHA=head)
+    assert failed.returncode == 1, failed.stdout
+    assert "::error::git diff" in failed.stdout
+    assert "found" not in step.outputs()
+
+
 def _scan_pr(repo: Path, step: Step, base: str, files: dict[str, str]) -> str:
     """Commit ``files`` on a fresh branch off ``base`` and return the patterns scan's verdict."""
     git(repo, "checkout", "-q", "--detach", base)

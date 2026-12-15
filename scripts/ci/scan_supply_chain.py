@@ -108,20 +108,25 @@ def _pr_range() -> str:
     return f"{pr_base()}...{os.environ['_HERMES_PR_HEAD_SHA']}"
 
 
-def pr_diff(*pathspec: str) -> str:
-    """Three-dot diff of the PR; a git failure yields an empty diff, as ``|| true`` did."""
-    commits = _pr_range()
-    result = subprocess.run(("git", "diff", "--no-renames", commits, "--", *pathspec), stdout=subprocess.PIPE,
-                            stdin=subprocess.DEVNULL, timeout=300, check=False)
+def _git_diff(*args: str) -> str:
+    """``git diff`` output; a failure (base or head unavailable) fails the guard, never an empty diff."""
+    result = subprocess.run(("git", "diff", *args), stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                            timeout=300, check=False)
+    if result.returncode != 0:
+        print(f"::error::git diff {' '.join(args)} failed (exit {result.returncode}); the PR diff "
+              "could not be scanned.")
+        raise SystemExit(1)
     return result.stdout.decode("utf-8", "surrogateescape")
+
+
+def pr_diff(*pathspec: str) -> str:
+    """Three-dot diff of the PR."""
+    return _git_diff("--no-renames", _pr_range(), "--", *pathspec)
 
 
 def pr_renames(*pathspec: str) -> dict[str, str]:
     """Map ``old_path -> new_path`` for files git rename detection identifies in the PR."""
-    commits = _pr_range()
-    result = subprocess.run(("git", "diff", "-M", "--name-status", "-z", commits, "--", *pathspec),
-                            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=300, check=False)
-    tokens = result.stdout.decode("utf-8", "surrogateescape").split("\0")
+    tokens = _git_diff("-M", "--name-status", "-z", _pr_range(), "--", *pathspec).split("\0")
     renames: dict[str, str] = {}
     i = 0
     while i < len(tokens):

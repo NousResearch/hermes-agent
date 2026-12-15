@@ -40,6 +40,8 @@ export interface AnnotateAdjustEngine {
   dropDraft: () => void
   /** Drop saved layers whose comment is gone. */
   keepOnly: (numbers: number[]) => void
+  /** Run `look` against the page's own styles and text, every try taken off for that one moment. */
+  pristine: <T>(el: Element, look: () => T) => T
   /** Values the Adjust fields start from, or null without a live element. */
   read: (el: Element | null) => AnnotateAdjustValues | null
   /** Put every adjusted element back (teardown). */
@@ -190,6 +192,31 @@ export function annotateAdjustKit(
     targets = targets.filter(target => target.layers.length > 0)
   }
 
+  const targetOf = (el: Element) => targets.find(target => target.el === el)
+
+  // Synchronous, so the page never paints the bare element: saved tries stay on screen.
+  const pristine = <T>(el: Element, look: () => T): T => {
+    const target = targetOf(el)
+
+    if (!target || !target.layers.length || !el.isConnected) {
+      return look()
+    }
+
+    const layers = target.layers
+    target.layers = []
+    paint(target)
+
+    try {
+      return look()
+    } finally {
+      target.layers = layers
+      paint(target)
+    }
+  }
+
+  /** What the page itself shows: a second comment on a tried element starts from the page, not the try. */
+  const pageValues = (el: Element) => pristine(el, () => readValues(el))
+
   const reject = (property: string): AnnotateAdjustResult => ({ ok: false, property, reason: 'rejected' })
 
   const check = (
@@ -231,8 +258,6 @@ export function annotateAdjustKit(
     return null
   }
 
-  const targetOf = (el: Element) => targets.find(target => target.el === el)
-
   const adjust = (el: Element | null, request: AnnotateAdjustRequest): AnnotateAdjustResult => {
     if (!el) {
       return { ok: false, reason: 'no-element' }
@@ -269,7 +294,7 @@ export function annotateAdjustKit(
     let draft = target.layers.find(layer => layer.number === null)
 
     if (!draft) {
-      draft = { before: readValues(el), number: null, styles: {} }
+      draft = { before: pageValues(el), number: null, styles: {} }
       target.layers.push(draft)
     }
 
@@ -307,7 +332,7 @@ export function annotateAdjustKit(
     const target = targetOf(el)
     const draft = target ? target.layers.find(layer => layer.number === null) : undefined
 
-    return draft ? draft.before : readValues(el)
+    return draft ? draft.before : pageValues(el)
   }
 
   const commit = (number: number) => {
@@ -359,5 +384,5 @@ export function annotateAdjustKit(
     settle(touched)
   }
 
-  return { adjust, commit, dropDraft, keepOnly, read, restoreAll }
+  return { adjust, commit, dropDraft, keepOnly, pristine, read, restoreAll }
 }

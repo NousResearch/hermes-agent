@@ -181,6 +181,41 @@ describe('annotate adjust (preview-only style and text overrides)', () => {
     api.teardown()
   })
 
+  it('describes a second comment on an adjusted element from the page, not the first try', async () => {
+    const el = heading()
+    el.style.setProperty('font-size', '28px')
+    const api = annotateInPage(document)
+    api.install()
+    pick(api, el)
+    api.adjust({ styles: { 'font-size': '36px' }, text: 'Plans' })
+    api.commitAdjust(1)
+    api.showPins([{ kind: 'element', number: 1, rect: { height: 24, width: 80, x: 10, y: 10 }, selector: '#title' }])
+    api.hideDraft()
+    await api.wait()
+    pick(api, el)
+
+    const second = await api.wait()
+    const original = api.readAdjust()
+    const tried = api.adjust({ styles: { color: 'rgb(0, 0, 200)' } })
+    const identity = second.type === 'pick-element' ? second.identity : null
+
+    expect(identity?.html).toContain('font-size: 28px')
+    expect(identity?.html).not.toContain('important')
+    expect(identity?.css['font-size']).toBe('28px')
+    expect(identity?.text).toBe('Pricing')
+    expect(original?.styles['font-size']).toBe('28px')
+    expect(original?.text).toBe('Pricing')
+    expect(tried.ok && tried.before.styles['font-size']).toBe('28px')
+    // The first saved try stays on screen.
+    expect(el.style.getPropertyValue('font-size')).toBe('36px')
+    expect(el.style.getPropertyPriority('font-size')).toBe('important')
+    expect(el.textContent).toBe('Plans')
+    api.teardown()
+    expect(el.textContent).toBe('Pricing')
+    expect(el.style.getPropertyValue('font-size')).toBe('28px')
+    expect(el.style.getPropertyPriority('font-size')).toBe('')
+  })
+
   it('leaves text the page rewrote after a try alone on cancel', () => {
     const el = heading('Pricing')
     const api = annotateInPage(document)

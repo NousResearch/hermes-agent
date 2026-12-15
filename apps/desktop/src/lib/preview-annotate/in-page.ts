@@ -678,7 +678,8 @@ function annotateInPageCore(doc: Document, secrets: SecretKit, makeAdjust: typeo
     const rect = box(hit)
     liveDraft = { el: hit, page: toPage(rect) }
     lastDraftKey = ''
-    emit({ identity: identityOf(hit), rect, type: 'pick-element' })
+    // Markup and styles as the page has them, without a saved try's overrides.
+    emit({ identity: adjuster.pristine(hit, () => identityOf(hit)), rect, type: 'pick-element' })
   }
 
   const onWheel = (event: WheelEvent) => {

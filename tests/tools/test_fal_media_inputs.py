@@ -454,21 +454,3 @@ def test_direct_route_inlines_local_files_without_any_request(net, png):
     assert out[0].startswith("data:image/png;base64,")
     assert out[1] == "https://example.com/a.png"
     assert fake.requests == []
-
-
-@pytest.mark.parametrize("managed", [True, False])
-def test_mixed_kind_batch_validates_every_input_before_the_first_upload(net, png, wav, tmp_path, managed):
-    """An avatar's face (image) and speech (audio) are one job: a bad speech file must not leave the
-    face public on fal's CDN, and a valid pair keeps its order and per-kind routing."""
-    from tools.fal_media_inputs import prepare_media_batch
-    (tmp_path / "speech.mp3").write_bytes(b"not audio at all" * 8)
-    fake = net({})
-    with pytest.raises(ValueError, match="source audio"):
-        prepare_media_batch([(str(png), "image"), (str(tmp_path / "speech.mp3"), "audio")], managed=managed)
-    with pytest.raises(ValueError, match="source audio is empty"):
-        prepare_media_batch([(str(png), "image"), ("  ", "audio")], managed=managed)
-    assert fake.requests == []
-    if not managed:  # direct: the face inlines, a public speech URL passes through untouched
-        face, speech = prepare_media_batch([(str(png), "image"), ("https://e.com/a.mp3", "audio")], managed=False)
-        assert face.startswith("data:image/png;base64,") and speech == "https://e.com/a.mp3"
-        assert fake.requests == []

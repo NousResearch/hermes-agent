@@ -7,7 +7,7 @@ the same spec through ``capabilities()`` to advertise and refuse params, and thi
 the strict payload the endpoint (and the Nous gateway's per-endpoint schema) accepts.
 
 Media URLs on the managed route must be the caller's own: a local file or ``data:`` URL is
-uploaded first (``tools.fal_media_inputs.prepare_media_batch``, all of a job's media validated before any upload), and a clip from an earlier
+uploaded first (``tools.fal_media_inputs.prepare_media_batch``: all of a job's media validated before any upload, speech before face), and a clip from an earlier
 managed generation is named by its ``source_request_id``. The gateway refuses anything else
 before billing (``FAL_VIDEO_SOURCE_NOT_OWNED``). The direct route takes any fetchable URL.
 """
@@ -71,8 +71,9 @@ def build_media_payload(spec: dict[str, Any], checked: dict[str, Any], *, prompt
     medium of the job (an avatar's face AND speech) is read and validated before any is uploaded;
     public URLs pass through and the gateway checks their ownership. Raises ValueError."""
     params = set(spec["params"])
-    media = [(checked["video_url"], "video")] if spec["kind"] == "video" else [(image_url or "", "image"), (checked["audio_url"], "audio")]
-    urls = prepare_media_batch(media, managed=managed, task_id=task_id)
+    # Speech goes first: if the gateway refuses it (over its audio cap, 413; daily caps, 429) the face was never uploaded.
+    media = [(checked["video_url"], "video")] if spec["kind"] == "video" else [(checked["audio_url"], "audio"), (image_url or "", "image")]
+    urls = prepare_media_batch(media, managed=managed, task_id=task_id)  # every input read + validated before any upload
     payload: dict[str, Any] = {"prompt": prompt}
     if spec["kind"] == "video":
         payload["video_url"] = urls[0]
@@ -80,7 +81,7 @@ def build_media_payload(spec: dict[str, Any], checked: dict[str, Any], *, prompt
         if managed and checked.get("source_request_id"):
             payload["source_request_id"] = checked["source_request_id"]
     else:
-        payload["image_url"], payload["audio_url"] = urls
+        payload["audio_url"], payload["image_url"] = urls
         if "duration" in params and (frames := frames_for_duration(checked.get("duration"))) is not None:
             payload["num_frames"] = frames
         if "seed" in params and checked.get("seed") is not None:

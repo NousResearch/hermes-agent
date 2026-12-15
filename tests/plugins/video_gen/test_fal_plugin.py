@@ -1010,20 +1010,28 @@ class TestMediaInputs:
         calls: list = []
         uploads: list = []
 
+        refused: set = set()  # local values the (fake) gateway answers 413 for
+
         def batch(items, *, managed, task_id=None):
-            uploads.extend((v, k, managed) for v, k in items if not v.startswith("https://"))
-            return [v if v.startswith("https://") else f"https://v3.fal.media/up/{k}" for v, k in items]
+            out = []
+            for v, k in items:  # delivered in order, like the real uploader
+                if v in refused:
+                    raise ValueError(f"Could not upload source {k} through the Nous tool gateway: too large (HTTP 413)")
+                if not v.startswith("https://"):
+                    uploads.append((v, k, managed))
+                out.append(v if v.startswith("https://") else f"https://v3.fal.media/up/{k}")
+            return out
+        monkeypatch.setattr(fal_plugin.media_ops, "prepare_media_batch", batch)
         monkeypatch.setattr(fal_plugin, "_fal_video_available", lambda: True)
         monkeypatch.setattr(fal_plugin, "_load_fal_client", lambda: object())
         monkeypatch.setattr(fal_plugin, "_submit_fal_video_request",
                             lambda ep, args: calls.append((ep, args)) or types.SimpleNamespace(request_id="req-1"))
         monkeypatch.setattr("tools.fal_common.wait_fal_queue_result", lambda h: {"video": {"url": "https://v3.fal.media/o.mp4"}})
-        monkeypatch.setattr(fal_plugin.media_ops, "prepare_media_batch", batch)
-        return fal_plugin, calls, uploads
+        return fal_plugin, calls, uploads, refused
 
     @pytest.mark.parametrize("managed", [False, True])
     def test_grok_edit_sends_only_declared_keys_and_provenance_on_managed(self, submitted, monkeypatch, managed):
-        fal_plugin, calls, uploads = submitted
+        fal_plugin, calls, uploads, _sizes = submitted
         monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: object() if managed else None)
         result = fal_plugin.FALVideoGenProvider().generate(
             "make it snow", model="grok-imagine-1.5", video_url="https://v3.fal.media/prev.mp4", source_request_id="prev-req",
@@ -1039,7 +1047,7 @@ class TestMediaInputs:
         assert calls[-1][1]["video_url"] == "https://v3.fal.media/up/video"
 
     def test_infinitalk_payload_uploads_face_and_speech_together(self, submitted, monkeypatch):
-        fal_plugin, calls, uploads = submitted
+        fal_plugin, calls, uploads, _sizes = submitted
         monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: object())
         result = fal_plugin.FALVideoGenProvider().generate(
             "talks", model="infinitalk", image_url="data:image/png;base64,AA", audio_url="/home/u/voice.mp3", duration=3, seed=7)
@@ -1047,7 +1055,16 @@ class TestMediaInputs:
         # Managed: every media input is an owned upload; 3 s snaps to the 4k+1 frame grid; no resolution = FAL's 480p.
         assert calls == [("fal-ai/infinitalk", {"prompt": "talks", "image_url": "https://v3.fal.media/up/image",
                                                 "audio_url": "https://v3.fal.media/up/audio", "num_frames": 73, "seed": 7})]
-        assert [k for _v, k, _m in uploads] == ["image", "audio"]
+        assert [k for _v, k, _m in uploads] == ["audio", "image"]  # speech first: a refused speech never strands the face
+
+    def test_a_refused_speech_upload_never_strands_the_face(self, submitted, monkeypatch):
+        fal_plugin, calls, uploads, refused = submitted
+        monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: object())
+        refused.add("/home/u/long.wav")
+        result = fal_plugin.FALVideoGenProvider().generate("talks", model="infinitalk", image_url="/home/u/face.png",
+                                                           audio_url="/home/u/long.wav")
+        assert result["success"] is False and "413" in result["error"]
+        assert uploads == [] and calls == []
 
     @pytest.mark.parametrize(("model", "kwargs"), [
         ("grok-imagine-1.5", {"video_url": ""}), ("grok-imagine-1.5", {"video_url": "   "}), ("grok-imagine-1.5", {"video_url": 5}),
@@ -1072,7 +1089,7 @@ class TestMediaInputs:
         ("pixverse-v6", {"audio_url": "https://e/a.mp3", "image_url": "https://e/i.png"}),
     ])
     def test_invalid_media_calls_are_refused_before_any_upload_or_submit(self, submitted, monkeypatch, model, kwargs):
-        fal_plugin, calls, uploads = submitted
+        fal_plugin, calls, uploads, _sizes = submitted
         monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: object())
         result = fal_plugin.FALVideoGenProvider().generate("x", model=model, **kwargs)
         assert result["success"] is False, result

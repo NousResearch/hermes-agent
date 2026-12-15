@@ -282,10 +282,20 @@ export function MaintenancePanel() {
               {mm.debugShareSentDesc}
             </div>
             {share.view_url && (
-              <CopyRow copiedLabel={mm.linkCopied} copyLabel={mm.copyLink} label={mm.debugShareViewLink} value={share.view_url} />
+              <CopyRow
+                copiedLabel={mm.linkCopied}
+                copyLabel={mm.copyLink}
+                label={mm.debugShareViewLink}
+                value={share.view_url}
+              />
             )}
             {share.upload_id && (
-              <CopyRow copiedLabel={mm.idCopied} copyLabel={mm.copyId} label={mm.debugShareReference} value={share.upload_id} />
+              <CopyRow
+                copiedLabel={mm.idCopied}
+                copyLabel={mm.copyId}
+                label={mm.debugShareReference}
+                value={share.upload_id}
+              />
             )}
           </div>
         )}

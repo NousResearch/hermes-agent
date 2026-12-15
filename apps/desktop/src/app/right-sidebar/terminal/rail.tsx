@@ -124,12 +124,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
-        <li
-          className={cn(
-            'relative flex justify-center',
-            horizontal ? 'shrink-0' : 'w-full'
-          )}
-        >
+        <li className={cn('relative flex justify-center', horizontal ? 'shrink-0' : 'w-full')}>
           {/* The vertical rail marks its active tab with an edge bar; the redesign's
               horizontal pills read from their fill alone. */}
           {active && !horizontal && (

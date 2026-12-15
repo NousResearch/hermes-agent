@@ -39,6 +39,10 @@ export function guardedUnread(row: SessionInfo, entry?: UnreadWrite): boolean {
     : row.unread === true
 }
 
+// Keep clicks responsive but send writes for one conversation in order. Each settled
+// request hands the next one its last confirmed value, including on rejection.
+const saving = new Map<string, Promise<boolean>>()
+
 function rowFor(storedId: string) {
   // Messaging rows (telegram, …) live outside recents — resolve across every
   // slice or their unread toggle silently no-ops (#126732).
@@ -70,7 +74,12 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
   }
 
   const storedId = row.id
+  const key = JSON.stringify([ownerKey(row), storedId])
+  const previous = saving.get(key)
+  const settled = Promise.withResolvers<boolean>()
+  saving.set(key, settled.promise)
   const guard = new Map($unreadWriteGuard.get())
+  let confirmed = guardedUnread(row, guard.get(storedId))
   const entry = { at: Date.now(), value: unread, owner: ownerKey(row), pending: true }
   guard.set(storedId, entry)
   $unreadWriteGuard.set(guard)
@@ -84,7 +93,12 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
       ? { connectionId: row.connection_id || undefined, profile: row.profile || 'default' }
       : row.profile
 
+    if (previous) {
+      confirmed = await previous
+    }
+
     await setSessionUnreadRemote(storedId, unread, owner)
+    confirmed = unread
     // Only a subsequent list page can confirm the write, not our own optimistic patch.
     if ($unreadWriteGuard.get().get(storedId) === entry) {
       // A refresh may have replaced the optimistic row while the request was in flight.
@@ -101,8 +115,14 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
     const guard2 = new Map($unreadWriteGuard.get())
     guard2.delete(storedId)
     $unreadWriteGuard.set(guard2)
-    patchUnread(row, !unread)
+    patchUnread(row, confirmed)
     throw err
+  } finally {
+    settled.resolve(confirmed)
+
+    if (saving.get(key) === settled.promise) {
+      saving.delete(key)
+    }
   }
 }
 
@@ -111,7 +131,7 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
 export async function clearUnreadOnOpen(storedId: string): Promise<void> {
   const row = rowFor(storedId)
 
-  if (!row || row.unread !== true) {
+  if (!row || !guardedUnread(row, $unreadWriteGuard.get().get(storedId))) {
     return
   }
 
@@ -126,7 +146,7 @@ export async function clearUnreadOnOpen(storedId: string): Promise<void> {
  *  once at boot, next to watchSessionPins(). Listens to every slice — a
  *  messaging row's confirm arrives on $messagingSessions, never recents. */
 export function watchUnreadWriteGuard(): void {
-  const check = () => {
+  const check = (rows: readonly SessionInfo[], previous: readonly SessionInfo[]) => {
     const guard = $unreadWriteGuard.get()
     let changed = false
 
@@ -135,9 +155,11 @@ export function watchUnreadWriteGuard(): void {
         continue
       }
 
-      const row = ownerLookupSessionRows().find(r => r.id === id && (!entry.owner || entry.owner === ownerKey(r)))
+      // A change to a different slice or sibling cannot confirm our own cached row.
+      const row = rows.find(r => r.id === id && (!entry.owner || entry.owner === ownerKey(r)))
+      const confirmed = row && !previous.includes(row) && row.unread === entry.value
 
-      if (Date.now() - entry.at >= UNREAD_WRITE_GUARD_MS || row?.unread === entry.value) {
+      if (Date.now() - entry.at >= UNREAD_WRITE_GUARD_MS || confirmed) {
         guard.delete(id)
         changed = true
       }

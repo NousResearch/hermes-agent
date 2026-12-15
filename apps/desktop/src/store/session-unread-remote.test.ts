@@ -14,7 +14,7 @@ vi.mock('@/hermes', () => ({
   setSessionUnreadRemote: (id: string, unread: boolean, profile?: Owner) => patch(id, unread, profile)
 }))
 
-import { $sessions } from '@/store/session'
+import { $messagingSessions, $sessions } from '@/store/session'
 
 import { $unreadWriteGuard, clearUnreadOnOpen, markSessionUnread, watchUnreadWriteGuard } from './session-unread-remote'
 
@@ -40,6 +40,29 @@ describe('markSessionUnread', () => {
 
     expect(patch).toHaveBeenCalledWith('a', true, 'work')
     expect($sessions.get().find(s => s.id === 'a')?.unread).toBe(true)
+  })
+
+  it('keeps the write guarded through unrelated slice updates until a new row confirms it', async () => {
+    watchUnreadWriteGuard()
+    $sessions.set([row('a')])
+    await markSessionUnread('a', true)
+    $messagingSessions.set([])
+    $sessions.set([...$sessions.get(), row('b')])
+    $sessions.set([row('a', { unread: false })])
+    expect($unreadWriteGuard.get().get('a')?.value).toBe(true)
+    $sessions.set([row('a', { unread: true })])
+    expect($unreadWriteGuard.get().has('a')).toBe(false)
+  })
+
+  it('restores the last saved state when two quick opposite changes both fail', async () => {
+    $sessions.set([row('a', { unread: false })])
+    patch.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+    const first = markSessionUnread('a', true)
+    const second = markSessionUnread('a', false)
+
+    expect($sessions.get()[0].unread).toBe(false)
+    expect((await Promise.allSettled([first, second])).map(r => r.status)).toEqual(['rejected', 'rejected'])
+    expect($sessions.get()[0].unread).toBe(false)
   })
 
   it('no-ops for a runtime-only session with no persisted row', async () => {

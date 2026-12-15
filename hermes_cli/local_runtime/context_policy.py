@@ -214,7 +214,12 @@ def fit_to_free_memory(plan: LaunchPlan, profile: ModelProfile, live: HardwareBu
                       prefill_only=prefill_only)
     if isinstance(now.decision, WindowDecision) and not now.decision.spilled:
         if now.decision.window >= decision.window:
-            return plan
+            if now.prefill == plan.prefill:
+                return plan
+            # Same window, other microbatch: the planned one no longer fits beside other programs.
+            return LaunchPlan(replace(now.decision, window=decision.window, reasons=[
+                f"{decision.window // 1024}K held at the default microbatch beside other "
+                "programs' GPU memory"]), now.prefill, now.overhead_bytes, now.profile)
         return LaunchPlan(replace(now.decision, reasons=[
             f"{now.decision.window // 1024}K fits beside other programs' GPU memory "
             f"({decision.window // 1024}K would not)"]), now.prefill, now.overhead_bytes, now.profile)

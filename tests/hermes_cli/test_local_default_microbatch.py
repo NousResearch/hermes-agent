@@ -94,3 +94,21 @@ def test_a_launch_measured_at_the_larger_microbatch_never_takes_the_default_one(
     narrowed = fit_to_free_memory(roomy, _model(), replace(card, usable_vram_bytes=_floor_price(prefill=True)),
                                   prefill_only=True)
     assert narrowed.decision.window == FLOOR and _microbatch(narrowed) == str(PREFILL_UBATCH)
+
+
+def test_live_memory_that_holds_only_the_default_microbatch_switches_to_it():
+    """Both microbatches reach the native window on an idle card, so the larger one is planned;
+    when other programs leave room for the default one only, the launch must follow."""
+    model = _model(native=FLOOR)
+    idle = _card(_floor_price(prefill=True) + 6 * GIB)
+    busy = _card(_floor_price(prefill=True) - 1)
+    assert _floor_price(prefill=False) < busy.usable_vram_bytes
+    plan = plan_launch(model, idle)
+    assert _microbatch(plan) == str(PREFILL_UBATCH)
+
+    fitted = fit_to_free_memory(plan, model, busy)
+
+    assert not fitted.decision.spilled and fitted.decision.window == FLOOR
+    assert _microbatch(fitted) is None
+    assert footprint_bytes(fitted.profile, fitted.decision.window,
+                           overhead_bytes=fitted.overhead_bytes) <= busy.usable_vram_bytes

@@ -33,6 +33,7 @@ def _clean_load_failure_buffer():
         _providers_pkg._REPLAYED_COUNT = 0
         _providers_pkg._CONSOLE_SHOWN_COUNT = 0
         _providers_pkg._LOGGING_READY = False
+        _providers_pkg._EVICTED_UNREPLAYED_COUNT = 0
     _saved_discovered = _providers_pkg._discovered
     _providers_pkg._discovered = True
     yield
@@ -41,6 +42,7 @@ def _clean_load_failure_buffer():
         _providers_pkg._REPLAYED_COUNT = 0
         _providers_pkg._CONSOLE_SHOWN_COUNT = 0
         _providers_pkg._LOGGING_READY = False
+        _providers_pkg._EVICTED_UNREPLAYED_COUNT = 0
     _providers_pkg._discovered = _saved_discovered
     sys.modules.pop(f"plugins.model_providers.{BROKEN_PLUGIN_NAME}", None)
 
@@ -344,7 +346,9 @@ def test_replay_cursor_survives_max_rollover(caplog):
 def _property_warned_names(caplog):
     import logging as _logging
 
-    return [r.getMessage() for r in caplog.records if r.levelno >= _logging.WARNING]
+    # Per-failure warnings only: the eviction overflow line is counted separately.
+    return [r.getMessage() for r in caplog.records
+            if r.levelno >= _logging.WARNING and "evicted from the" not in r.getMessage()]
 
 
 def _property_assert_cursor_bounded():
@@ -543,6 +547,27 @@ def test_failures_evicted_before_any_replay_are_still_logged_when_ready(caplog):
     # Not replayed yet: the 2 oldest were evicted and logged on the way out.
     names = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert any("evict-zz-0" in m for m in names) and any("evict-zz-1" in m for m in names)
+
+
+def test_failures_evicted_before_logging_ready_surface_as_overflow_at_replay(caplog):
+    """Eviction while logging is not ready cannot warn then; the count must
+    still surface at replay instead of the oldest failures vanishing."""
+    from providers import MAX_LOAD_FAILURES, mark_logging_ready
+
+    with caplog.at_level(logging.WARNING, logger="providers"):
+        for i in range(MAX_LOAD_FAILURES + 10):
+            _providers_pkg._record_plugin_failure(f"evict-zz-{i}", "bundled", RuntimeError("e"))
+        # Nothing warned yet: logging is not ready, so warnings would hit raw stderr.
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert mark_logging_ready() == MAX_LOAD_FAILURES
+    messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    overflow = [m for m in messages if "evicted" in m]
+    assert len(overflow) == 1 and "10 earlier" in overflow[0]
+    # The 50 survivors replay by name; a second replay adds nothing.
+    assert sum("evict-zz-" in m for m in messages) == MAX_LOAD_FAILURES
+    with caplog.at_level(logging.WARNING, logger="providers"):
+        assert mark_logging_ready() == 0
+    assert [r.getMessage() for r in caplog.records if "evicted" in r.getMessage()] == overflow
 
 
 def test_setup_logging_announces_readiness_to_the_provider_registry(monkeypatch):

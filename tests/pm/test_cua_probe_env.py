@@ -63,7 +63,7 @@ def test_probe_env_never_imports_the_application_graph():
 
 def test_probe_env_survives_a_broken_bot_desktop(monkeypatch):
     """A Bot Desktop failure is not fatal: telemetry off still has to be returned."""
-    import tools.bot_desktop.runtime as bd_runtime
+    import bots.desktop.runtime as bd_runtime
 
     def boom(_env=None):
         raise RuntimeError("no screen")
@@ -84,7 +84,7 @@ def test_probe_env_constant_matches_the_backend_gate():
 def test_child_env_flags(monkeypatch):
     from tools.computer_use import cua_env
 
-    monkeypatch.setattr("tools.bot_desktop.runtime.desktop_env", lambda env=None: dict(env or {}))
+    monkeypatch.setattr("bots.desktop.runtime.desktop_env", lambda env=None: dict(env or {}))
     base = {"WAYLAND_DISPLAY": "wayland-0"}
     on = cua_env.build_child_env(base, telemetry_disabled=False, native_wayland=False)
     assert cua_env.CUA_TELEMETRY_ENV_VAR not in on  # the opt-in is honored by the caller's choice

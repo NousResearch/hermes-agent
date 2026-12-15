@@ -9,11 +9,8 @@ interface SidebarLoadMoreRowProps {
   loading?: boolean
 }
 
-// Compact "load more" affordance shared by recents, messaging, and cron. Kept
-// intentionally identical to workspace "show more" controls (ellipsis button)
-// so pagination reads as one interaction everywhere. It hangs off the list
-// instead of sitting in a row, so it repeats the row's trailing inset
-// (SidebarRowShell's `pr-2`) to stay on the edge the rows stop at.
+// Compact "load more" affordance shared by classic recents, messaging, and cron. The redesigned
+// sidebar pages inside each agent's own fold row instead (simplified-session-list.tsx, HADESK-268).
 export function SidebarLoadMoreRow({ step, onClick, loading = false }: SidebarLoadMoreRowProps) {
   const { t } = useI18n()
   const label = loading ? t.sidebar.loading : step > 0 ? t.sidebar.loadCount(step) : t.sidebar.loadMore

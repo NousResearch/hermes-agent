@@ -421,14 +421,13 @@ def main():
 
     messages = load_transcript(args.transcript, cap_tokens=args.cap_tokens)
     out_dir = Path(args.out)
-    tid = hashlib.md5(f"{args.transcript}@{args.cap_tokens}".encode()).hexdigest()[:10]
+    tid = hashlib.md5(f"{args.transcript}@{args.cap_tokens}".encode(), usedforsecurity=False).hexdigest()[:10]
     qcache = out_dir / f"questions-{tid}.json"
     questions = generate_questions(messages, args.questions, qcache)
     print(f"{len(questions)} questions ready ({qcache})")
 
     summaries = []
     if args.also_uncompacted:
-        spec = {"ctor": {}, "attrs": {"tail_token_budget": 10**9}}
         # control: no compression at all — answer from the full transcript
         context_text = serialize_for_exam(messages, char_cap=900_000)
         results = []

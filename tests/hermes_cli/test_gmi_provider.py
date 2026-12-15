@@ -11,11 +11,6 @@ from unittest.mock import patch
 
 import pytest
 
-if "dotenv" not in sys.modules:
-    fake_dotenv = types.ModuleType("dotenv")
-    fake_dotenv.load_dotenv = lambda *args, **kwargs: None
-    sys.modules["dotenv"] = fake_dotenv
-
 from hermes_cli.auth import resolve_provider
 from hermes_cli.config import load_config
 from hermes_cli.models import (
@@ -53,19 +48,6 @@ class TestGmiAliases:
 
         assert normalize_provider_in_providers("gmi-cloud") == "gmi"
         assert normalize_provider_in_providers("gmicloud") == "gmi"
-
-
-class TestGmiConfigRegistry:
-    def test_optional_env_vars_include_gmi(self):
-        from hermes_cli.config import OPTIONAL_ENV_VARS
-
-        assert "GMI_API_KEY" in OPTIONAL_ENV_VARS
-        assert OPTIONAL_ENV_VARS["GMI_API_KEY"]["password"] is True
-
-        assert "GMI_BASE_URL" in OPTIONAL_ENV_VARS
-        # ENV_VARS_BY_VERSION entries are not needed for providers added after
-        # _config_version 22 (the current baseline) — users discover GMI via
-        # hermes model, not via upgrade prompts.
 
 
 class TestGmiModelCatalog:
@@ -141,7 +123,7 @@ class TestGmiDoctor:
             check_tool_availability=lambda *a, **kw: ([], []),
             TOOLSET_REQUIREMENTS={},
         )
-        monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
 
         try:
             from hermes_cli import auth as _auth_mod

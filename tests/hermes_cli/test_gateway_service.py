@@ -187,8 +187,8 @@ class TestServiceIdentityForForeignHome:
         home = tmp_path / "home"
         home.mkdir()
         monkeypatch.setattr(Path, "home", lambda: home)
-        # The user unit dir follows the ACCOUNT home (#98699), which is read from the environment.
-        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(hermes_constants, "_account_home", lambda: home)  # names services
+        monkeypatch.setenv("HOME", str(home))  # the user unit dir follows it (#98699)
         monkeypatch.delenv("HERMES_REAL_HOME", raising=False)
         monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
         return home
@@ -743,7 +743,6 @@ class TestLaunchdServiceRecovery:
         # _launchd_domain() must return user/<uid>.
         gateway_cli._resolved_launchd_domain = None
         monkeypatch.setattr(os, "getuid", lambda: 501)
-        label = gateway_cli.get_launchd_label()
 
         def fake_run(cmd, check=False, **kwargs):
             if "print" in cmd and "gui/" in " ".join(cmd):
@@ -1545,7 +1544,7 @@ class TestSystemUnitRefreshSyncsHermesHome:
         )
         monkeypatch.setattr(gateway_cli.shutil, "which", lambda cmd: None)
         monkeypatch.setattr(gateway_cli, "get_systemd_unit_path", lambda system=False: unit_path)
-        monkeypatch.setattr(gateway_cli, "_run_systemctl", lambda *a, **k: None)
+        monkeypatch.setattr(gateway_cli, "_run_systemctl", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
         monkeypatch.delenv("HERMES_RESTART_DRAIN_TIMEOUT", raising=False)
 
         # Correct installed unit (operator's HERMES_HOME + drain timeout).
@@ -1558,7 +1557,7 @@ class TestSystemUnitRefreshSyncsHermesHome:
         monkeypatch.setenv("HERMES_HOME", str(root_hermes))
         assert gateway_cli.refresh_systemd_unit_if_needed(system=True) is False
         assert unit_path.read_text(encoding="utf-8") == good_unit
-        assert os.environ["HERMES_HOME"] == str(alice_hermes)
+        assert os.environ["HERMES_HOME"] == str(root_hermes)  # adopted for the refresh only
         assert gateway_cli.systemd_unit_is_current(system=True) is True
 
 
@@ -1608,7 +1607,6 @@ class TestSystemServiceIdentityRootHandling:
         """When root is explicitly passed via --run-as-user root, allow it."""
 
         root_info = pwd.getpwnam("root")
-        root_group = grp.getgrgid(root_info.pw_gid).gr_name
 
         username, _group, home, _uid = gateway_cli._system_service_identity(run_as_user="root")
         assert username == "root"

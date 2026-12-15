@@ -34,7 +34,7 @@ pytestmark = [pytest.mark.platforms("windows"), pytest.mark.integration,
 
 _PAUSED = "Paused gateway profile"
 _RECORD_STEM = ".hermes-update-paused-gateways"  # <stem>.<checkout key>.json, plus <record>.<pid>.<nonce>.claim
-_EARLY, _HELD = "AGENTS.md", "website/package.json"  # checkout order: the early file is written first
+_EARLY, _HELD = "AGENTS.md", "apps/docs/package.json"  # checkout order: the early file is written first
 _PULL_MARKER = "hermes-update-pull"  # hermes_cli._early_recovery.INTERRUPTED_PULL_MARKER, in the git dir
 _RESTORED = "Checkout restored"  # the updater's own in-place restore of git's half-written files
 
@@ -82,7 +82,7 @@ def _update_killed_after_pause(machine) -> tuple[bool, str]:
     deadline = time.monotonic() + 600
     while not seen.is_set() and proc.poll() is None and time.monotonic() < deadline:
         time.sleep(0.05)
-    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=60)
+    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=60, check=False)
     proc.wait(timeout=60)
     return seen.is_set(), "\n".join(lines[-40:])
 

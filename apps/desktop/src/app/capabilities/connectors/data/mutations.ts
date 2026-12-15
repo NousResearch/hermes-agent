@@ -1,4 +1,4 @@
-import type { ConnectionAnswer, ConnectorPolicyGetResult } from '@hermes/shared'
+import type { ConnectionAnswer, ConnectorAccountsResult, ConnectorPolicyGetResult } from '@hermes/shared'
 import { useCallback, useRef, useState } from 'react'
 
 import type { ProfileScope } from '@/hermes'
@@ -6,6 +6,7 @@ import { translateNow } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { notifyError } from '@/store/notifications'
 
+import type { AccountRow } from '../types'
 import type { SaveResult } from '../use-tools-editor'
 
 import {
@@ -15,15 +16,17 @@ import {
   clearAccountOperation,
   startAccountOperation
 } from './account-operations'
-import { memberDisabledTools, memberRevision, readPolicy } from './join'
-import { connectorsPolicyQueryKey, invalidateConnectors } from './keys'
+import { accountsFor, memberDisabledTools, memberRevision, readPolicy } from './join'
+import { connectorsAccountsQueryKey, connectorsPolicyQueryKey, invalidateConnectors } from './keys'
 import {
   asConnectorError,
   connectAccountConnectors,
+  connectorAccounts,
   connectorPolicy,
   type ConnectorRpcError,
   isConnectorReason,
   removeConnectorAccount,
+  renameConnectorAccount,
   respondToAccountOperation,
   setConnectorPolicy
 } from './rpc'
@@ -156,6 +159,56 @@ export function useConnectorSwitch(scope: ProfileScope): ConnectorSwitch {
   return { pending, setEnabled }
 }
 
+/**
+ * The account list straight from the backend. A read already in flight may predate the last removal, so it is
+ * cancelled rather than joined; the answer then refreshes the cache. A failed read throws.
+ */
+export async function readFreshAccounts(
+  scope: ProfileScope,
+  fetch: (scope: ProfileScope) => Promise<ConnectorAccountsResult> = connectorAccounts
+): Promise<AccountRow[]> {
+  const key = connectorsAccountsQueryKey(scope)
+  await queryClient.cancelQueries({ queryKey: key })
+  const data = await fetch(scope)
+  queryClient.setQueryData(key, data)
+
+  return data.accounts
+}
+
+/**
+ * The one path every removal takes, one account or all: sign out the accounts the user confirmed, judged
+ * against a fresh read. One already gone counts as done (an earlier try or a lost answer removed it); one
+ * retired, moved to another app, or added since is never touched; an unreadable inventory is a failure.
+ */
+export async function disconnectConfirmed(
+  slug: string,
+  confirmedIds: readonly string[],
+  readInventory: () => Promise<readonly AccountRow[]>,
+  disconnect: (connectionId: string) => Promise<WriteOutcome>
+): Promise<WriteOutcome> {
+  let live: Set<string>
+
+  try {
+    live = new Set(accountsFor(await readInventory(), slug).map(row => row.connection_id))
+  } catch (error) {
+    return failed(asConnectorError(error))
+  }
+
+  for (const connectionId of confirmedIds) {
+    if (!live.has(connectionId)) {
+      continue
+    }
+
+    const outcome = await disconnect(connectionId)
+
+    if (!outcome.ok) {
+      return outcome
+    }
+  }
+
+  return { ok: true }
+}
+
 export interface AccountDisconnect {
   disconnect: (connectionId: string) => Promise<WriteOutcome>
   pending: boolean
@@ -183,10 +236,83 @@ export function useDisconnectAccount(scope: ProfileScope): AccountDisconnect {
   return { disconnect, pending }
 }
 
+export interface AccountRename {
+  pending: null | string
+  rename: (connectionId: string, alias: string) => Promise<WriteOutcome>
+}
+
+function writeAlias(scope: ProfileScope, connectionId: string, alias: null | string | undefined): void {
+  queryClient.setQueryData<ConnectorAccountsResult>(connectorsAccountsQueryKey(scope), data =>
+    data
+      ? {
+          ...data,
+          accounts: data.accounts.map(row => (row.connection_id === connectionId ? { ...row, alias } : row))
+        }
+      : data
+  )
+}
+
+/** Paints the new name in the accounts cache at once; the RPC answer reconciles it, a refusal restores the old one. */
+export function useRenameAccount(scope: ProfileScope): AccountRename {
+  const [pending, setPending] = useState<null | string>(null)
+  // The newest rename per account; an older reply or rollback must not paint over it.
+  const latest = useRef(new Map<string, number>())
+
+  const rename = useCallback(
+    async (connectionId: string, alias: string): Promise<WriteOutcome> => {
+      const key = connectorsAccountsQueryKey(scope)
+
+      const before = queryClient
+        .getQueryData<ConnectorAccountsResult>(key)
+        ?.accounts.find(row => row.connection_id === connectionId)
+
+      const generation = (latest.current.get(connectionId) ?? 0) + 1
+      const current = () => latest.current.get(connectionId) === generation
+
+      latest.current.set(connectionId, generation)
+      setPending(connectionId)
+      await queryClient.cancelQueries({ queryKey: key })
+      writeAlias(scope, connectionId, alias)
+
+      try {
+        const row = await renameConnectorAccount(scope, connectionId, alias)
+
+        if (current()) {
+          writeAlias(scope, connectionId, row.alias)
+        }
+
+        return { ok: true }
+      } catch (error) {
+        if (current()) {
+          writeAlias(scope, connectionId, before?.alias)
+        }
+
+        return failed(asConnectorError(error))
+      } finally {
+        setPending(null)
+        invalidateConnectors(scope, 'accounts')
+      }
+    },
+    [scope]
+  )
+
+  return { pending, rename }
+}
+
 export type ConnectOutcome = { error: ConnectorRpcError; ok: false } | { ok: true; operation: AccountOperation }
 
+export interface ConnectOptions {
+  /** The account's name: a new account takes it; with `reconnect`, only that account is repaired. */
+  alias?: string
+  /** With `reconnect`, the existing account to repair; the only address an unnamed account has. */
+  connectionId?: string
+  reconnect?: boolean
+  /** Where the browser's return shows the user; the Connectors page when absent. */
+  returnRoute?: string
+}
+
 export interface ConnectorConnect {
-  connect: (slug: string, options?: { reconnect?: boolean }) => Promise<ConnectOutcome>
+  connect: (slug: string, options?: ConnectOptions) => Promise<ConnectOutcome>
   giveUp: (opId: string) => Promise<WriteOutcome>
   pending: null | string
 }
@@ -195,13 +321,22 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
   const [pending, setPending] = useState<null | string>(null)
 
   const connect = useCallback(
-    async (slug: string, options?: { reconnect?: boolean }): Promise<ConnectOutcome> => {
+    async (slug: string, options?: ConnectOptions): Promise<ConnectOutcome> => {
       setPending(slug)
 
       try {
-        const snapshot = await connectAccountConnectors(scope, [slug], options?.reconnect ?? false)
+        const request = {
+          alias: options?.alias,
+          connectionId: options?.connectionId,
+          reconnect: options?.reconnect ?? false
+        }
 
-        return { ok: true, operation: startAccountOperation(scope, [slug], snapshot) }
+        const snapshot = await connectAccountConnectors(scope, [slug], request.reconnect, request)
+
+        // The start already lists the new or repaired account as pending; the list must not wait for the settle.
+        invalidateConnectors(scope, 'accounts')
+
+        return { ok: true, operation: startAccountOperation(scope, [slug], snapshot, request, options?.returnRoute) }
       } catch (error) {
         return { error: asConnectorError(error), ok: false }
       } finally {
@@ -226,7 +361,9 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
 
       const outcome = await respond(opId, { settled_by: 'continue' })
 
-      for (const target of operation?.targets ?? []) {
+      // Only a new sign-in's provisional account goes. A reconnect repairs an account the user already has, so
+      // giving up on it (even once its link failed or expired) must leave that account in place.
+      for (const target of operation?.request.reconnect ? [] : (operation?.targets ?? [])) {
         if (target.state !== 'connected' && target.connectionId) {
           await attempt(() => removeConnectorAccount(scope, target.connectionId))
         }

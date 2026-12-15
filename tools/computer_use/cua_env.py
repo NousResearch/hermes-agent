@@ -24,7 +24,7 @@ def build_child_env(
     env = dict(os.environ if base_env is None else base_env)
     # A running Bot Desktop for this profile owns the agent's screen: DISPLAY/XAUTHORITY/DBUS point there so
     # cua-driver never acts on a seat the human is sitting at (#90374 class) and headless hosts get a display.
-    from tools.bot_desktop.runtime import desktop_env
+    from bots.desktop.runtime import desktop_env
     env = desktop_env(env)
     if telemetry_disabled:
         env[CUA_TELEMETRY_ENV_VAR] = "0"

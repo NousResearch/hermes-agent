@@ -1,5 +1,6 @@
 import type { ProfileScope } from '@/hermes'
 import { requestGatewayForAgent, requestGatewayForProfile, retainGatewayForSessionTurn } from '@/store/gateway'
+import { retainGatewayForSessionTurnNow } from '@/store/gateway-turn-leases'
 
 import { resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
 
@@ -87,6 +88,50 @@ export const isSessionOwnerRoute = (owner: SessionOwnerScope): owner is SessionO
 
 const isRoute = isSessionOwnerRoute
 
+/** Extract an exact SessionOwnerRoute from a SessionOwnerScope. Legacy bare
+ *  profile strings return undefined so callers never coerce a profile-only
+ *  override into an explicit local registry route. */
+export function sessionOwnerRouteFromScope(owner: SessionOwnerScope | undefined): SessionOwnerRoute | undefined {
+  if (!isRoute(owner)) {
+    return undefined
+  }
+
+  const connectionId = owner.connectionId.trim()
+
+  return connectionId
+    ? {
+        ...owner,
+        connectionId,
+        profile: normKey(owner.targetProfile ?? owner.profile)
+      }
+    : undefined
+}
+
+/** True when a bound runtime owner positively matches an explicit target owner
+ *  route. Unknown or bare-profile owners never satisfy an explicit route. */
+export function sessionOwnerMatchesRoute(
+  bound: SessionOwnerScope | undefined,
+  target: SessionOwnerRoute | undefined
+): boolean {
+  if (!target) {
+    return true
+  }
+
+  const boundRoute = sessionOwnerRouteFromScope(bound)
+
+  if (!boundRoute) {
+    return false
+  }
+
+  const targetConnection = target.connectionId.trim() || 'local'
+  const targetProfile = normKey(target.targetProfile ?? target.profile)
+
+  return (
+    boundRoute.connectionId === targetConnection &&
+    normKey(boundRoute.targetProfile ?? boundRoute.profile) === targetProfile
+  )
+}
+
 function routeParams(route: SessionProfileRoute, params: Record<string, unknown>): Record<string, unknown> {
   if (!route.targetProfile || !Object.prototype.hasOwnProperty.call(params, 'profile')) {
     return params
@@ -129,7 +174,9 @@ async function withRoutedTurnLease<T>(
     return requestWithRebindGuard(method, params, request)
   }
 
-  const release = await retainGatewayForSessionTurn(connectionId, profile, sessionId)
+  const release =
+    retainGatewayForSessionTurnNow(connectionId, profile, sessionId) ??
+    (await retainGatewayForSessionTurn(connectionId, profile, sessionId))
 
   try {
     const result = await request()

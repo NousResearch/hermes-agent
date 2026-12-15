@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.secret_scope import load_env_file
+from hermes_cli.profile_env import load_env_file
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STAGE2_HOOK = REPO_ROOT / "docker" / "stage2-hook.sh"
@@ -57,7 +57,7 @@ def _run_sync(stage2_text: str, home: Path, env: dict[str, str | None]) -> subpr
         f"{_path_guard_functions(stage2_text)}\n"
         f"{_sync_block(stage2_text)}\n"
     )
-    return subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=30)
+    return subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=30, check=False)
 
 
 def _assignments(path: Path, name: str) -> list[str]:

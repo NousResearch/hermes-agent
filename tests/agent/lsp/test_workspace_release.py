@@ -22,7 +22,7 @@ MOCK_SERVER = str(Path(__file__).parent / "_mock_lsp_server.py")
 
 def _git(*args: str, cwd: Path) -> str:
     res = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
-                         errors="replace", timeout=60)
+                         errors="replace", timeout=60, check=False)
     assert res.returncode == 0, f"git {' '.join(args)} failed: {res.stderr}"
     return res.stdout.strip()
 
@@ -104,7 +104,7 @@ def _cli_worktree(project, tmp_path, monkeypatch):
 
 
 def _subagent_worktree(project, tmp_path, monkeypatch):
-    from tools.subagent_worktree import finalize_subagent_worktree
+    from agent.subagents.worktree import finalize_subagent_worktree
     wt = _linked_worktree(project, tmp_path)
     info = {"path": str(wt), "branch": "wt/t1", "repo_root": str(project),
             "base_commit": _git("rev-parse", "HEAD", cwd=project)}

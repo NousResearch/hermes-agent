@@ -7,7 +7,7 @@ import { hermesApi } from '@/hermes'
 import { isRemoteGateway } from '@/lib/media'
 import { type MeetInventory, meetInventoryFromRoutes, type MeetRoutesResponse } from '@/lib/meet-modes'
 import { $activeProfile } from '@/store/profile'
-import { $connection } from '@/store/session'
+import { $connection, $gatewayState } from '@/store/session'
 
 /**
  * Backend meeting inventory (installed capture plugins, guaranteed-local
@@ -20,21 +20,42 @@ export function setMeetInventory(inventory: MeetInventory | null): void {
   $meetInventory.set(inventory)
 }
 
+// The latest inventory request: only its answer may land, and only while the
+// gateway it was asked of is still the connected one.
+let inventoryRequest: { profile: string; gateway: string } | null = null
+
 /**
  * Read-only `GET /api/meetings/routes` for `profile`. Any failure (older
  * backend, 404, network) leaves the inventory `null`, so capture stays off.
- * Never installs, enables or starts anything.
+ * A newer request, or a gateway switch, drops a slower answer. Never
+ * installs, enables or starts anything.
  */
 export async function loadMeetInventory(profile: string): Promise<void> {
+  const request = { profile, gateway: meetGatewayIdentity($connection.get()) }
+  const current = () => inventoryRequest === request && meetGatewayIdentity($connection.get()) === request.gateway
+
+  inventoryRequest = request
   $meetInventory.set(null)
 
   try {
     const response = await hermesApi<MeetRoutesResponse>({ path: '/api/meetings/routes', profile })
-    $meetInventory.set(meetInventoryFromRoutes(response, $connection.get()?.mode === 'local' && !isRemoteGateway()))
+
+    if (current()) {
+      $meetInventory.set(meetInventoryFromRoutes(response, $connection.get()?.mode === 'local' && !isRemoteGateway()))
+    }
   } catch {
-    $meetInventory.set(null)
+    if (current()) {
+      $meetInventory.set(null)
+    }
   }
 }
+
+// Another gateway answers for different routes: clear and ask it again.
+$connection.listen(connection => {
+  if (inventoryRequest && meetGatewayIdentity(connection) !== inventoryRequest.gateway) {
+    void loadMeetInventory(inventoryRequest.profile)
+  }
+})
 
 /**
  * Who owns Meet notes and recordings: the agent profile AND the gateway it was
@@ -201,7 +222,8 @@ export async function stopMeetRecording(cause: MeetStopCause = 'user'): Promise<
     return
   }
 
-  patchRecording({ stopCause: cause })
+  // The first cause wins; a later edge during the same stop does not relabel it.
+  patchRecording({ stopCause: current.stopCause ?? cause })
   await activeController.stop()
 }
 
@@ -226,16 +248,31 @@ function watchLifecycle(owner: MeetOwner): () => void {
 
     window.addEventListener('pagehide', onPageHide)
     offs.push(() => window.removeEventListener('pagehide', onPageHide))
-    // A wake from sleep or unlock means the machine slept with the mic open.
-    const offResume = window.hermesDesktop?.onPowerResume?.(() => stopFor('sleep'))
+    const desktop = window.hermesDesktop
+    // Main's powerMonitor `suspend`/`lock-screen`: release the mic as the
+    // episode starts, not on the way back.
+    const offSuspend = desktop?.onPowerSuspend?.(() => stopFor('sleep'))
+    // Presence also reports a lock the OS idle poll notices without an event.
+    const offPresence = desktop?.presence?.onChange(snapshot => {
+      if (snapshot.locked || snapshot.suspended) {
+        stopFor('sleep')
+      }
+    })
+    // A wake or unlock with the mic still open (an older preload without the
+    // suspend push) still ends it.
+    const offResume = desktop?.onPowerResume?.(() => stopFor('sleep'))
 
-    if (offResume) {
-      offs.push(offResume)
+    for (const off of [offSuspend, offPresence, offResume]) {
+      if (off) {
+        offs.push(off)
+      }
     }
   }
 
   offs.push(
     $activeProfile.listen(profile => profile !== owner.profile && stopFor('owner-changed')),
+    // A dropped socket schedules a reconnect but keeps the descriptor.
+    $gatewayState.listen(state => (state === 'closed' || state === 'error') && stopFor('disconnected')),
     $connection.listen(connection => {
       const gateway = meetGatewayIdentity(connection)
 
@@ -302,7 +339,8 @@ export async function startMeetRecording(owner: MeetOwner, readiness: MeetingAud
   }
 
   if (!ok) {
-    patchRecording({ stopCause: 'failed' })
+    // A Stop pressed during the mic prompt already named the cause.
+    patchRecording({ stopCause: $meetRecording.get()?.stopCause ?? 'failed' })
     teardown?.()
     teardown = null
   }
@@ -362,15 +400,26 @@ const CAPTURE_STOP_CAUSE: Record<CaptureStopReason, MeetStopCause | null> = {
   discarded: null
 }
 
+function meetStateFromCapture(snapshot: LocalCaptureSnapshot): MeetRecorderState {
+  switch (snapshot.status) {
+    case 'recording':
+    case 'paused':
+    case 'stopped':
+      return snapshot.status
+    case 'error':
+      return 'failed'
+    case 'stopping':
+      return 'recording'
+    case 'idle':
+      // An attempt stopped before the mic was granted ended with nothing kept.
+      return snapshot.stopReason ? 'stopped' : 'starting'
+    default:
+      return 'starting'
+  }
+}
+
 function meetSnapshotFromCapture(snapshot: LocalCaptureSnapshot): MeetRecorderSnapshot {
-  const state: MeetRecorderState =
-    snapshot.status === 'recording' || snapshot.status === 'paused' || snapshot.status === 'stopped'
-      ? snapshot.status
-      : snapshot.status === 'error'
-        ? 'failed'
-        : snapshot.status === 'stopping'
-          ? 'recording'
-          : 'starting'
+  const state = meetStateFromCapture(snapshot)
 
   return {
     state,

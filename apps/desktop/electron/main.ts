@@ -6018,6 +6018,13 @@ function sendPowerResume() {
   webContents.send('hermes:power-resume')
 }
 
+// Tell every window the machine is about to sleep or the screen just locked,
+// so a live microphone take is released as the episode starts (resume and
+// unlock arrive only on the way back).
+function sendPowerSuspend() {
+  sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:power-suspend', null)
+}
+
 let powerResumeRegistered = false
 
 // Mirror of powerMonitor's AC/battery state, broadcast to every window so
@@ -6052,6 +6059,8 @@ function registerPowerResumeListeners() {
     powerMonitor.on('suspend', () => keepAwake.noteSuspend(powerMonitor.getSystemIdleTime()))
     powerMonitor.on('resume', () => keepAwake.noteResume())
     powerMonitor.on('unlock-screen', sendPowerResume)
+    powerMonitor.on('suspend', sendPowerSuspend)
+    powerMonitor.on('lock-screen', sendPowerSuspend)
     powerMonitor.on('on-battery', () => broadcastBatteryState(true))
     powerMonitor.on('on-ac', () => broadcastBatteryState(false))
     onBatteryPower = powerMonitor.isOnBatteryPower()

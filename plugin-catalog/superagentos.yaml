@@ -3,7 +3,7 @@ title: Super Agent OS
 repo: https://github.com/super-agent-os/plugins
 sha: "188292f66c837b291c34d3146991f2b8990c1eda"
 subdir: hermes
-description: "The one MCP you need: publish live private pages and read back what people submit, read and send screened mail, and keep a shared memory, through one hosted MCP server and its skills. Portable Agent Plugins v1 package (mcp.json + skills/), no code. Disclosure — hosted-only connector: every tool call goes to mcp.superagentos.sh/mcp with the key the person pastes into the plugin's secret setting (SUPERAGENTOS_API_KEY, kept in the profile .env by Hermes); published pages, submissions, mail and memory are stored by Super Agent OS. The server is declared trust: untrusted, so publish, share, send and delete calls go through Hermes's approval prompt. No telemetry. Replaces the super-artifacts entry."
+description: "The one MCP you need: publish live private pages and read back what people submit, read and send screened mail, and keep a shared memory, through one hosted MCP server and its skills. Portable Agent Plugins v1 package (mcp.json + skills/), no code. Disclosure — hosted-only connector: every tool call goes to mcp.superagentos.sh/mcp with the key the person pastes into the plugin's secret setting (SUPERAGENTOS_API_KEY, kept in the profile .env by Hermes); published pages, submissions, the agent's mail, its memory and its Data tables and files are stored by Super Agent OS, and the memory skill saves notes about people and decisions to Super Agent OS when asked to by name. The server is declared trust: untrusted, so publish, share, send and delete calls go through Hermes's approval prompt. No telemetry. Replaces the super-artifacts entry."
 maintainer: super-agent-os
 tier: community
 category: tools

@@ -217,12 +217,12 @@ For FAL, when the tool has no `video_gen.model`, `default_model()` preserves the
 2. `video_gen.fal.model` in `config.yaml`
 3. The built-in default family
 
-The FAL provider ranks the same sources the same way everywhere: an explicit `generate(model=...)`, then `video_gen.model`, then `FAL_VIDEO_MODEL`, then `video_gen.fal.model`. Dispatch, the tool schema and `capabilities()` therefore always describe the same family. A selection resolves only when it is one of these:
+The FAL provider ranks the same sources the same way everywhere: an explicit `generate(model=...)`, then `video_gen.model`, then `FAL_VIDEO_MODEL`, then `video_gen.fal.model`. Dispatch, the tool schema and `capabilities()` therefore always describe the same family. A selection resolves only when it is one of these, tried in this order:
 
-- a family ID (`seedance-2.0-mini`)
-- a declared endpoint (`bytedance/seedance-2.0/mini/text-to-video`)
-- an endpoint stem without its modality leaf (`bytedance/seedance-2.0/mini`)
-- `<vendor>/<family ID>` (`bytedance/seedance-2.5`)
+1. a family ID (`seedance-2.0-mini`)
+2. a declared endpoint (`bytedance/seedance-2.0/mini/text-to-video`)
+3. `<vendor>/<family ID>` (`lightricks/ltx-2.5`, even though LTX 2.5 Pro shares that path)
+4. an endpoint stem without its modality leaf (`bytedance/seedance-2.0/mini`), only when exactly one family owns it; a stem shared by two tiers (`fal-ai/wan/v2.2-a14b`) is refused
 
 Trailing slashes are ignored. A misspelled path such as `bytedance/seedance-2.0/mni/text-to-video` is unknown: it is never matched by a family name inside it. An unknown nonblank selection returns `invalid_model`, naming the requested value and known families, without submitting a job. It never falls through to another family; only blank or absent selections use the next source or default.
 

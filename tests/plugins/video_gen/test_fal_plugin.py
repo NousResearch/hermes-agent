@@ -329,6 +329,31 @@ class TestFamilyKeyNormalization:
                 if endpoint:
                     assert _normalize_family_key(endpoint) == fid, endpoint
 
+    def test_every_accepted_form_resolves_to_its_own_family(self):
+        """Property over the whole catalog: a family's id, endpoints and ``<vendor>/<id>`` alias resolve to that family even
+        when a sibling tier shares the stem (``lightricks/ltx-2.5`` is both LTX 2.5 Fast's and Pro's stem); a stem resolves
+        only when one family owns it; a trailing slash changes nothing; a mangled leaf never resolves."""
+        from collections import defaultdict
+
+        from plugins.video_gen.fal import FAL_FAMILIES, _normalize_family_key
+
+        stems = defaultdict(set)
+        for fid, meta in FAL_FAMILIES.items():
+            for ep in (meta["text_endpoint"], meta["image_endpoint"]):
+                if not ep:
+                    continue
+                assert _normalize_family_key(ep) == fid and _normalize_family_key(ep + "/") == fid, ep
+                assert _normalize_family_key(f"{ep.split('/', 1)[0]}/{fid}") == fid, (ep, fid)
+                for leaf in ("text-to-video", "image-to-video"):
+                    if f"/{leaf}" in ep:
+                        stems[ep[:ep.index(f"/{leaf}")]].add(fid)
+                        assert _normalize_family_key(ep.replace(leaf, leaf[:-1])) is None, ep
+        aliases = {f"{ep.split('/', 1)[0]}/{fid}" for fid, meta in FAL_FAMILIES.items()
+                   for ep in (meta["text_endpoint"], meta["image_endpoint"]) if ep}
+        for stem, owners in stems.items():
+            if stem not in aliases and stem not in FAL_FAMILIES:
+                assert _normalize_family_key(stem) == (next(iter(owners)) if len(owners) == 1 else None), (stem, owners)
+
     def test_bare_and_prefixed_ids_still_resolve(self):
         from plugins.video_gen.fal import _normalize_family_key
 

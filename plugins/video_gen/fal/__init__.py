@@ -3,8 +3,8 @@
 The user picks a **model family** (e.g. "Pixverse v6"); the plugin routes to its text-to-video endpoint without
 ``image_url`` and to its image-to-video endpoint otherwise. Active-family precedence (the first non-blank wins, the same
 order ``video_generate`` dispatch and its schema use): ``model=`` → ``video_gen.model`` → ``FAL_VIDEO_MODEL`` env →
-``video_gen.fal.model`` → ``DEFAULT_MODEL``. A selection is a family id, a declared endpoint, an endpoint stem without its
-modality leaf, or ``<vendor>/<family id>``; anything else is refused, never mapped to another family. Auth via ``FAL_KEY`` or
+``video_gen.fal.model`` → ``DEFAULT_MODEL``. A selection resolves, in this order, as a family id, a declared endpoint,
+``<vendor>/<family id>``, or an endpoint stem without its modality leaf that one family alone owns; anything else is refused, never mapped to another family. Auth via ``FAL_KEY`` or
 the managed Nous gateway; output is an HTTPS URL.
 """
 
@@ -154,20 +154,22 @@ _MODALITY_LEAVES = ("text-to-video", "image-to-video")
 
 
 def _normalize_family_key(c: str) -> Optional[str]:
-    """Family id for a selection, or None. Accepted forms only: a family id, a declared endpoint, an endpoint stem whose next
-    segment is the modality leaf (``bytedance/seedance-2.0/mini``), or ``<vendor>/<family id>`` (``bytedance/seedance-2.5``).
-    Surrounding whitespace and trailing slashes are ignored. No segment scan: ``.../seedance-2.0/mni/...`` must not bill
-    full-price Seedance 2.0."""
+    """Family id for a selection, or None. Accepted forms, tried in this order: a family id, a declared endpoint,
+    ``<vendor>/<family id>`` (``lightricks/ltx-2.5``), then an endpoint stem whose next segment is the modality leaf
+    (``bytedance/seedance-2.0/mini``) when exactly one family owns it. Surrounding whitespace and trailing slashes are
+    ignored. No segment scan: ``.../seedance-2.0/mni/...`` must not bill full-price Seedance 2.0."""
     c = c.strip().rstrip("/")
     if not c or c in FAL_FAMILIES:
         return c or None
     endpoints = [(fid, ep) for fid, meta in FAL_FAMILIES.items()
                  for ep in (meta["text_endpoint"], meta["image_endpoint"]) if isinstance(ep, str)]
     vendor, _, bare = c.partition("/")
-    hits = ({fid for fid, ep in endpoints if c == ep}
-            or {fid for fid, ep in endpoints if ep.startswith(c + "/") and ep[len(c) + 1:].split("/", 1)[0] in _MODALITY_LEAVES}
-            or {fid for fid, ep in endpoints if fid == bare and ep.split("/", 1)[0] == vendor})
-    return hits.pop() if len(hits) == 1 else None  # an ambiguous stem is refused, not guessed
+    for hits in ({fid for fid, ep in endpoints if c == ep},
+                 {fid for fid, ep in endpoints if fid == bare and ep.split("/", 1)[0] == vendor},
+                 {fid for fid, ep in endpoints if ep.startswith(c + "/") and ep[len(c) + 1:].split("/", 1)[0] in _MODALITY_LEAVES}):
+        if hits:
+            return hits.pop() if len(hits) == 1 else None  # an ambiguous stem is refused, not guessed
+    return None
 
 
 def _selected_family(explicit: Optional[str]) -> tuple[str, str]:

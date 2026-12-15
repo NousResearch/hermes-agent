@@ -2,8 +2,10 @@
 a server is Ready only once its own process tree listens, and stop/restart touch only the processes
 the calling profile started for that lane (real git, real servers, real foreign listeners)."""
 
+import concurrent.futures
 import json
 import socket
+import threading
 import subprocess
 import sys
 import textwrap
@@ -44,6 +46,7 @@ SERVER = textwrap.dedent("""
     print("serving", port, flush=True)
     if os.environ.get("THIEF_PIDS"):
         subprocess.Popen([sys.executable, os.environ["THIEF"], str(port), os.environ["THIEF_PIDS"]])
+    time.sleep(float(os.environ.get("ACCEPT_DELAY", "0")))
     httpd.serve_forever()
     threading.Event().wait()
 """)
@@ -99,7 +102,7 @@ def stack(tmp_path):
     (main / "v6only").mkdir()
     (main / "v6only" / "thief.py").write_text(THIEF)
     _procfile(main / "v6only", f"BIND_HOST=:: THIEF=thief.py THIEF_PIDS={tmp_path / 'thieves'} {py} serve.py")
-    _procfile(main / "dual", f"BIND_HOST=:: V6ONLY=0 {py} serve.py")
+    _procfile(main / "dual", f"BIND_HOST=:: V6ONLY=0 ACCEPT_DELAY=5 {py} serve.py")
     _git(main, "init", "-q", "-b", "main")
     _git(main, "add", "-A")
     _git(main, "commit", "-qm", "init")
@@ -257,7 +260,9 @@ def test_ready_needs_our_listener_on_the_url_address_and_lapses_when_it_leaves(s
         v6 = _settled(main, start_server(main, _recipe(main, "v6only").id, approve=True)["id"])
         assert v6["state"] == "failed" and _get(v6["url"]) == "thief"
         # A dual-stack IPv6 wildcard does serve it: verified, it is Ready.
-        dual = _settled(main, start_server(main, _recipe(main, "dual").id, approve=True)["id"])
+        starting = start_server(main, _recipe(main, "dual").id, approve=True)
+        dual = _settled(main, starting["id"])
+        assert dual["process_id"] == starting["process_id"]
         assert dual["state"] == "ready" and _get(dual["url"]) == "dual"
 
         # A Ready server whose listener goes away, while its process lives on, is no longer Ready.
@@ -302,6 +307,40 @@ def test_approving_a_failed_server_again_relaunches_that_server(stack, tmp_path,
     again = restart_server(main, hung["id"], approve=True)
     assert again["id"] == hung["id"] and again["process_id"] != rerun["process_id"]
     assert [s["id"] for s in snapshot(main)["servers"]] == [hung["id"]]
+
+
+@pytest.mark.platforms("posix")
+def test_two_restarts_never_leave_an_untracked_replacement(stack, monkeypatch):
+    main, _ = stack
+    row = _settled(main, start_server(main, _recipe(main).id, approve=True)["id"])
+    killed = threading.Event()
+    release = threading.Event()
+    kill = servers_mod._kill
+
+    def hold_after_kill(server, source):
+        result = kill(server, source)
+        if not killed.is_set():
+            killed.set()
+            assert release.wait(12)
+        return result
+
+    monkeypatch.setattr(servers_mod, "_kill", hold_after_kill)
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        first = pool.submit(restart_server, main, row["id"])
+        assert killed.wait(10)
+        second = pool.submit(restart_server, main, row["id"])
+        try:
+            concurrent.futures.wait([second], timeout=2)
+        finally:
+            release.set()
+        ids = [future.result()["process_id"] for future in (first, second)]
+    stop_servers(main)
+    try:
+        assert all(not (p := process_registry.get(i)) or p.exited for i in ids)
+    finally:
+        for i in ids:
+            if (p := process_registry.get(i)) and not p.exited:
+                process_registry.kill_process(i)
 
 
 @pytest.mark.platforms("posix")

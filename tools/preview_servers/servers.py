@@ -71,6 +71,8 @@ class _Server:
     generation: int = 0
     port_attempts: int = 0
     started_at: float = field(default_factory=time.time)
+    # Acquire before _lock, never while holding it. Unrelated servers can still stop in parallel.
+    lifecycle: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
 
 _lock = threading.Lock()
@@ -166,7 +168,11 @@ def _tree_listens(pid: int | None, port: int) -> bool | None:
         return None
     if listeners & _SERVES_URL:
         return True
-    return _DUAL_STACK_WILDCARD in listeners and _tree_accepts_url(pid, port)
+    if _DUAL_STACK_WILDCARD not in listeners:
+        return False
+    # A bound socket can queue connections before the application starts accepting.
+    # Until we observe the accepted end, neither ownership nor a collision is proven.
+    return True if _tree_accepts_url(pid, port) else None
 
 
 def _accepts(port: int) -> bool:
@@ -178,12 +184,16 @@ def _accepts(port: int) -> bool:
 
 def _holder(pid: int | None, port: int) -> str:
     """``ours`` (our tree listens), ``foreign`` (another process does) or ``none`` yet."""
-    if _tree_listens(pid, port):
+    listening = _tree_listens(pid, port)
+    if listening:
         return "ours"
-    if not _accepts(port):
+    if listening is None or not _accepts(port):
         return "none"
     # Our server may have started listening between the two reads: ask once more before blaming.
-    return "ours" if _tree_listens(pid, port) else "foreign"
+    listening = _tree_listens(pid, port)
+    if listening is None:
+        return "none"
+    return "ours" if listening else "foreign"
 
 
 def _watch(server: _Server, generation: int) -> None:
@@ -246,19 +256,20 @@ def _kept_running(server: _Server, why: str) -> str:
 def _port_taken(server: _Server, generation: int) -> None:
     """Another program listens on our port while our server is still starting: stop OUR process and
     relaunch it on the next port, so the URL shown is never someone else's server."""
-    with _lock:
-        if server.generation != generation or server.state != "starting":
-            return
-        server.generation += 1  # retire this watch before its process goes away
-        retired = server.generation
-    why = _kill(server, "preview.servers.port_taken")
-    with _lock:
-        if server.generation != retired:  # the user restarted or stopped it meanwhile
-            return
-        if why:
-            _kept_running(server, why)
-        elif not _respawn_elsewhere(server):
-            server.state, server.error = "failed", f"port {server.namespace.port} is in use by another process"
+    with server.lifecycle:
+        with _lock:
+            if server.generation != generation or server.state != "starting":
+                return
+            server.generation += 1  # retire this watch before its process goes away
+            retired = server.generation
+        why = _kill(server, "preview.servers.port_taken")
+        with _lock:
+            if server.generation != retired:  # the user restarted or stopped it meanwhile
+                return
+            if why:
+                _kept_running(server, why)
+            elif not _respawn_elsewhere(server):
+                server.state, server.error = "failed", f"port {server.namespace.port} is in use by another process"
 
 
 def _exited_before_ready(server: _Server, generation: int, proc) -> None:
@@ -295,17 +306,18 @@ def _checked_recipe(checkout: str, recipe_id: str, approve: bool) -> Recipe:
 def _relaunch(server: _Server, recipe: Recipe, source: str) -> dict:
     """Stop *server*'s process and start *recipe* in its place: same id, and the same address while
     that is free. A process that would not stop is never replaced by a second copy."""
-    with _lock:
-        server.generation += 1  # retire the old watch before its process goes away
-    why = _kill(server, source)
-    with _lock:
-        if why:
-            raise RuntimeError(_kept_running(server, why))
-        if _servers.get(server.scope, {}).get(server.id) is not server:
-            raise ValueError(f"no server {server.id!r} in {server.checkout}")
-        server.recipe, server.port_attempts = recipe, 0
-        _spawn(server, _live_ports(server.scope, skip=server.id), keep=server.namespace.port)
-        return _row(server)
+    with server.lifecycle:
+        with _lock:
+            if _servers.get(server.scope, {}).get(server.id) is not server:
+                raise ValueError(f"no server {server.id!r} in {server.checkout}")
+            server.generation += 1  # retire the old watch before its process goes away
+        why = _kill(server, source)
+        with _lock:
+            if why:
+                raise RuntimeError(_kept_running(server, why))
+            server.recipe, server.port_attempts = recipe, 0
+            _spawn(server, _live_ports(server.scope, skip=server.id), keep=server.namespace.port)
+            return _row(server)
 
 
 def start_server(cwd: str, recipe_id: str, *, approve: bool = False) -> dict:
@@ -349,19 +361,24 @@ def stop_servers(cwd: str, server_id: str | None = None) -> int:
     with _lock:
         owned = _servers.get(scope, {})
         targets = [owned[server_id]] if server_id in owned else [] if server_id else list(owned.values())
-        for server in targets:
-            server.generation += 1  # retire its watch before the process goes away
     survivors = []
-    for server in targets:  # outside the lock: other checkouts keep listing and starting meanwhile
-        why = _kill(server, "preview.servers.stop")
-        with _lock:
-            if why:
-                survivors.append(f"`{server.recipe.command}` {_kept_running(server, why)}")
-            else:
-                _servers.get(scope, {}).pop(server.id, None)
+    stopped = 0
+    for server in targets:
+        with server.lifecycle:
+            with _lock:
+                if _servers.get(scope, {}).get(server.id) is not server:
+                    continue
+                server.generation += 1  # retire its watch before the process goes away
+            why = _kill(server, "preview.servers.stop")
+            with _lock:
+                if why:
+                    survivors.append(f"`{server.recipe.command}` {_kept_running(server, why)}")
+                else:
+                    _servers[scope].pop(server.id)
+                    stopped += 1
     if survivors:
         raise RuntimeError("; ".join(survivors))
-    return len(targets)
+    return stopped
 
 
 def _lapsed(server: _Server, proc) -> str:

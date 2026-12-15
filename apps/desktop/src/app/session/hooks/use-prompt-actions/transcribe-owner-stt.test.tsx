@@ -1,6 +1,7 @@
 import { cleanup } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { hermesApiAs } from '@/api/client'
 import { transcribeAudio } from '@/hermes'
 import { rememberSttEnabled } from '@/store/voice-prefs'
 
@@ -13,6 +14,11 @@ vi.mock('@/hermes', () => ({
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_800_000,
   setApiRequestProfile: vi.fn(),
   transcribeAudio: vi.fn(async () => ({ transcript: 'hello there' }))
+}))
+
+vi.mock('@/api/client', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  hermesApiAs: vi.fn()
 }))
 
 vi.mock('@/lib/voice-client-direct', () => ({ transcribeAudioClientDirect: vi.fn(async () => null) }))
@@ -36,6 +42,8 @@ it("dictation follows the recording owner's speech-to-text switch, not the app's
   rememberSttEnabled(chatAgent, { stt: { enabled: true } })
   rememberSttEnabled(mutedAgent, { stt: { enabled: false } })
   const clip = new Blob(['x'], { type: 'audio/webm' })
+  let mutedConfig = { stt: { enabled: false } }
+  vi.mocked(hermesApiAs).mockImplementation(async () => mutedConfig as never)
 
   await expect(handle!.transcribeVoiceAudio(clip, chatAgent)).resolves.toBe('hello there')
   expect(transcribeAudio).toHaveBeenCalledWith(expect.any(String), 'audio/webm', chatAgent)
@@ -43,4 +51,9 @@ it("dictation follows the recording owner's speech-to-text switch, not the app's
   vi.mocked(transcribeAudio).mockClear()
   await expect(handle!.transcribeVoiceAudio(clip, mutedAgent)).rejects.toThrow('Speech-to-text is disabled')
   expect(transcribeAudio).not.toHaveBeenCalled()
+
+  // Turned on in that agent's Voice settings: the next take (dictation or Voice Chat) goes through.
+  mutedConfig = { stt: { enabled: true } }
+  await expect(handle!.transcribeVoiceAudio(clip, mutedAgent)).resolves.toBe('hello there')
+  expect(hermesApiAs).toHaveBeenCalledWith(mutedAgent, { path: '/api/config' })
 })

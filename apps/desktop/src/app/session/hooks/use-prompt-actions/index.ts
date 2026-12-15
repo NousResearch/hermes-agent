@@ -4,6 +4,7 @@ import { stripAnsi } from '@hermes/shared/ansi'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
+import { hermesApiAs } from '@/api/client'
 import { type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
@@ -818,7 +819,11 @@ export function usePromptActions({
   const transcribeVoiceAudio = useCallback(
     async (audio: Blob, owner?: ResolvedOwner) => {
       // The recording's own agent decides, not the profile the app's socket serves.
-      if (!(owner ? ownerSttEnabled(owner) : sttEnabled)) {
+      const enabled = owner
+        ? await ownerSttEnabled(owner, () => hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' }))
+        : sttEnabled
+
+      if (!enabled) {
         throw new Error(copy.sttDisabled)
       }
 

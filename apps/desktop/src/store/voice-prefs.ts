@@ -237,9 +237,23 @@ export function rememberSttEnabled(owner: ResolvedOwner, config: ConfigPayload):
   knownSttEnabled.set(recordingCapKey(owner), stt?.enabled !== false)
 }
 
-/** Whether the owner's last loaded config has speech-to-text on; unknown is on (the backend still refuses). */
-export function ownerSttEnabled(owner: ResolvedOwner): boolean {
-  return knownSttEnabled.get(recordingCapKey(owner)) ?? true
+/** Whether the owner has speech-to-text on. A remembered "off" is read again before it refuses,
+ *  so turning it on in Voice settings counts at once; unknown or unreadable is on (the backend
+ *  still refuses on that owner's profile). */
+export async function ownerSttEnabled(owner: ResolvedOwner, readConfig: () => Promise<ConfigPayload>): Promise<boolean> {
+  const key = recordingCapKey(owner)
+
+  if (knownSttEnabled.get(key) !== false) {
+    return true
+  }
+
+  try {
+    rememberSttEnabled(owner, await readConfig())
+  } catch {
+    return true
+  }
+
+  return knownSttEnabled.get(key) !== false
 }
 
 // `voice.thinking_sound` — ambient bubble blips while the agent works during a

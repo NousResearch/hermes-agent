@@ -933,7 +933,7 @@ describe('choosing the machine a routine runs on', () => {
     fireEvent.click(screen.getByRole('option', { name: 'Cloud box' }))
     const create = () => screen.getByRole<HTMLButtonElement>('button', { name: en.cron.createAction })
 
-    expect(await within(created).findByText(copy.hostLacksModel('llama-3', 'Cloud box'))).toBeTruthy()
+    expect(await within(created).findByText(copy.hostLacksModel('llama-3 (custom:local-llm)', 'Cloud box'))).toBeTruthy()
     expect(within(created).getByText(copy.hostLacksSkills('google-workspace', 'Cloud box'))).toBeTruthy()
     expect(create().disabled).toBe(true)
 

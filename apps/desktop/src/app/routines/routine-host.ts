@@ -1,12 +1,12 @@
 import type { ModelOptionsResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 
 import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
 import { type CronDeliveryTarget, type CronJob, getGlobalModelOptions, getOwnerCronDeliveryTargets, getSkills, type SkillInfo } from '@/hermes'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $fleetRoster } from '@/store/fleet-roster'
+import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 
 import { useSimplifiedOwner } from '../chat/sidebar/use-simplified-agents'
 import { cronModelChoiceValue, parseCronModelChoiceValue } from '../cron/cron-job-model'
@@ -74,6 +74,9 @@ export function useRunOnChoices(windowLabel: string): RunOnChoice[] {
   const registry = useStore($connectionsRegistry)
   const windowId = useSimplifiedOwner()
 
+  // The roster is read on demand, never on a timer: opening the sheet asks (throttled) for a fresh one.
+  useEffect(() => void refreshFleetRoster(), [])
+
   return useMemo(() => runOnChoices(roster, registry, windowId, windowLabel), [registry, roster, windowId, windowLabel])
 }
 
@@ -129,9 +132,16 @@ export function hostGaps(draft: RoutineDraft, facts: HostFacts, localOnly: Local
       return chat === null ? !ready.has(id) : chat !== '' && chat !== draft.profile
     }),
     localOnly: Boolean(localOnly.workdir || localOnly.chained.length),
-    model: modelOffered ? null : (parseCronModelChoiceValue(draft.model)?.model ?? draft.model),
+    model: modelOffered ? null : modelName(draft.model),
     skills: draft.skills.filter(skill => !skillNames.has(skill))
   }
+}
+
+/** A pinned model as the gap names it: the model and the provider it is set up under here. */
+function modelName(value: string): string {
+  const choice = parseCronModelChoiceValue(value)
+
+  return choice ? (choice.provider ? `${choice.model} (${choice.provider})` : choice.model) : value
 }
 
 export function hasGaps(gaps: HostGaps): boolean {

@@ -468,6 +468,22 @@ def _intact_frontend(root: Path, output: Path, product: str) -> bool:
     return digest.hexdigest() == saved.get("outputHash")
 
 
+def _idle_web_build_lock(root: Path) -> bool:
+    """Both web builders leave an empty lock in place between builds."""
+    from pm.filesystem import lock_path
+
+    path = root / ".web_ui_build.lock"
+    if not _regular_output(root, path):
+        return False
+    fd = lock_path(path, timeout=0, read_only=True)
+    if fd is None:
+        return False
+    try:
+        return os.fstat(fd).st_size == 0
+    finally:
+        os.close(fd)
+
+
 def _only_installer_outputs(root: Path, status: str, commit: str | None, branch: str | None) -> bool:
     """Allow verified installer artifacts for handoff only, never for deletion."""
     from hermes_cli.source_stamp import BOOTSTRAP_RECEIPT
@@ -478,7 +494,7 @@ def _only_installer_outputs(root: Path, status: str, commit: str | None, branch:
     }
     release = "apps/desktop/release"
     frontends = {"hermes_cli/web_dist": "web", "apps/desktop/dist-webapp": "webapp"}
-    known = {".hermes", release, "install-stamp.json", ".bytecode-fingerprint", *frontends}
+    known = {".hermes", release, "install-stamp.json", ".bytecode-fingerprint", ".web_ui_build.lock", *frontends}
     if ".hermes" not in ignored or ignored - known:
         return False
     local = root / ".hermes"
@@ -504,6 +520,8 @@ def _only_installer_outputs(root: Path, status: str, commit: str | None, branch:
             if not _regular_output(root, fingerprint) or fingerprint.read_text(encoding="utf-8") != f"git:{ref}:{commit}":
                 return False
         if release in ignored and not _installer_desktop_output(root, root / release, commit):
+            return False
+        if ".web_ui_build.lock" in ignored and not _idle_web_build_lock(root):
             return False
         return all(_intact_frontend(root, root / path, frontends[path]) for path in ignored.intersection(frontends))
     except (OSError, ValueError):

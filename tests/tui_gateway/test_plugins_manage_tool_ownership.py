@@ -149,8 +149,12 @@ def test_a_native_server_of_the_same_name_credits_the_package_only_when_it_runs_
     # The user's own, different server under the package's server name is the one that runs:
     # its tools are not the package's.
     assert _list_meshy_tools(live, native={"meshy-3d": {"command": "my-own-server"}}) == []
+    from hermes_cli.plugins import get_plugin_manager
+    manager = get_plugin_manager()
+    assert manager.plugin_tool_owner(live[0], "mcp-meshy-3d") is None
     # The same server re-declared natively (the way a user widens its trust) stays the package's.
     assert _list_meshy_tools(live, native={"meshy-3d": {"command": "python", "trust": "high"}}) == live
+    assert manager.plugin_tool_owner(live[0], "mcp-meshy-3d") == manager.get_portable_mcp_server_plugins()["meshy-3d"]
 
 
 def test_a_native_redeclaration_with_env_backed_args_still_credits_the_package(monkeypatch):

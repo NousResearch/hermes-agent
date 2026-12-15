@@ -58,23 +58,13 @@ def _plugin_server_rows(
     return rows
 
 
-def _server_identity(cfg: object) -> tuple:
-    """What a server config runs: a same-name native entry that runs the same thing is the user
-    widening the package server's trust; anything else is the user's own, different server. Both
-    sides compare after the connect-time ``${VAR}`` expansion (``load_config`` already expanded the
-    native entry; the package's declaration keeps its placeholders until connect)."""
-    cfg = _tools_mod("tools.mcp.transport")._interpolate_env_vars(cfg if isinstance(cfg, dict) else {})
-    args = cfg.get("args") or ()
-    return (str(cfg.get("command") or ""), tuple(str(a) for a in (args if isinstance(args, list) else [args])),
-            str(cfg.get("url") or ""))
-
-
 def _portable_server_tools(manager, native: dict) -> dict[str, set[str]]:
     """Tools each portable package's own MCP servers registered: live connections plus lazily
     cached (not yet connected) ones. A name the user's native config claims for a different server
     credits no package: the native entry is the one that runs (``_portable_mcp_servers``)."""
     store = _tools_mod("tools.mcp.models").get_runtime_store()
     resolve_key = _tools_mod("tools.mcp.models")._resolve_server_key
+    _server_identity = _tools_mod("tools.mcp.transport").server_identity
     declared = manager.get_portable_mcp_servers()
     listed: dict[str, set[str]] = {}
     for server_name, owner in manager.get_portable_mcp_server_plugins().items():

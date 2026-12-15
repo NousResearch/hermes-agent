@@ -803,7 +803,16 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         registered it, or the portable package an ``mcp-<server>`` toolset's server belongs to. A name
         two plugins registered, a core tool and the user's own MCP servers belong to no plugin."""
         if toolset.startswith("mcp-"):
-            return self._portable_mcp_server_plugins.get(toolset[len("mcp-"):])
+            server = toolset[len("mcp-"):]
+            owner = self._portable_mcp_server_plugins.get(server)
+            if not owner:
+                return None
+            native = load_config_readonly().get("mcp_servers")
+            if isinstance(native, dict) and server in native:
+                identity = importlib.import_module("tools.mcp.transport").server_identity
+                if identity(native[server]) != identity(self._portable_mcp_servers.get(server)):
+                    return None
+            return owner
         owners = [key for key, loaded in list(self._plugins.items())
                   if name in (getattr(loaded, "tools_registered", None) or ())]
         return owners[0] if len(owners) == 1 else None

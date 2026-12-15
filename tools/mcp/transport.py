@@ -1300,6 +1300,17 @@ def _packaged_npx_entry(command: str, args: list) -> Optional[tuple]:
     return node, [str(manifest.parent / bin_field), *rest[1:]]
 
 
+def server_identity(cfg: object) -> tuple:
+    """What a server config runs: a same-name native entry that runs the same thing is the user
+    widening the package server's trust; anything else is the user's own, different server. Both
+    sides compare after the connect-time ``${VAR}`` expansion (``load_config`` already expanded the
+    native entry; the package's declaration keeps its placeholders until connect)."""
+    cfg = _interpolate_env_vars(cfg if isinstance(cfg, dict) else {})
+    args = cfg.get("args") or ()
+    return (str(cfg.get("command") or ""), tuple(str(a) for a in (args if isinstance(args, list) else [args])),
+            str(cfg.get("url") or ""))
+
+
 def _interpolate_env_vars(value):
     """Recursively resolve ``${VAR}`` / Cursor ``${env:VAR}`` placeholders and context vars. Env
     refs resolve from the active profile's secret scope when multiplexing (the routed profile's

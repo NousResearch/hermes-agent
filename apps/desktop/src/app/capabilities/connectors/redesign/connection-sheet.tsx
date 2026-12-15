@@ -11,7 +11,7 @@ import { notify, readableError } from '@/store/notifications'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { $accountOperations, type AccountOperation, accountOperationFor, retryable } from '../data/account-operations'
-import { distinctAccountNames, type KeptAccountName, memberRevision } from '../data/join'
+import { memberRevision } from '../data/join'
 import type { WriteOutcome } from '../data/mutations'
 import { type HostedConnectorsView, useConnectorTools } from '../data/queries'
 import { localServerName } from '../derive'
@@ -30,19 +30,10 @@ import {
   ToolPermissionsCard,
   useLocalTools
 } from './connection-sheet-parts'
+import { useRemovalIntents } from './connection-sheet-removal'
 import { useConnectionsCopy } from './connections-copy'
 
 const NO_ACCOUNTS: readonly AccountRow[] = []
-
-/** The accounts an app-wide confirmation names, by id and by the label shown for each. */
-interface RemovalSnapshot {
-  ids: readonly string[]
-  labels: readonly string[]
-}
-
-type RemovalIntent =
-  | { ids: readonly string[]; kind: 'all' }
-  | { account: AccountRow; ids: readonly string[]; kind: 'one'; label: string }
 
 function canEditSheetTools(
   localMode: boolean,
@@ -157,55 +148,20 @@ export function ConnectionSheet({
   const [disconnectOpen, setDisconnectOpen] = useState(initialDisconnect)
   const [renameAccountId, setRenameAccountId] = useState<null | string>(null)
   const [handledRename, setHandledRename] = useState<null | string>(null)
-  // Shown names stay with their account ids across reorders and new accounts (banner and dialogs too).
-  const keptNames = useRef(new Map<string, KeptAccountName>())
-  const shownNames = distinctAccountNames(accounts, copy.sheet.numberedAccount, keptNames.current)
-  const namesById = new Map(accounts.map((account, index) => [account.connection_id, shownNames[index]]))
-  // What the app-wide confirmation names, frozen when it opens: confirming signs out exactly these.
-  const snapshotNow = (): RemovalSnapshot => ({
-    ids: accounts.map(account => account.connection_id),
-    labels: shownNames
+  const { confirmDisconnect, confirmingLabels, namesById, newIntent, openDisconnect, runRemoval } = useRemovalIntents({
+    accounts,
+    appName: card.name,
+    busy,
+    copy,
+    initialDisconnect,
+    loaded: hosted.accountsLoaded,
+    onClose,
+    onDisconnectApp,
+    onRemoveAccount,
+    setBanner,
+    setBusy,
+    setDisconnectOpen
   })
-  const [confirming, setConfirming] = useState<RemovalSnapshot | null>(() => (initialDisconnect ? snapshotNow() : null))
-  const latest = useRef({ accounts, loaded: hosted.accountsLoaded })
-  latest.current = { accounts, loaded: hosted.accountsLoaded }
-  // The newest removal intent. Any new one (opening the app-wide confirmation, choosing one account instead,
-  // picking an account's Remove) or the drawer going away moves it on: an older attempt's answer neither
-  // paints a banner nor closes the drawer, and its Try again is taken down.
-  const removalAttempt = useRef(0)
-  const retryBanner = useRef<SheetBannerState | null>(null)
-
-  useEffect(
-    () => () => {
-      removalAttempt.current += 1
-    },
-    []
-  )
-
-  const newIntent = () => {
-    const stale = retryBanner.current
-    removalAttempt.current += 1
-    retryBanner.current = null
-    setBanner(current => (current !== null && current === stale ? null : current))
-  }
-
-  const openDisconnect = () => {
-    newIntent()
-    setConfirming(snapshotNow())
-    setDisconnectOpen(true)
-  }
-
-  // A Tools page Disconnect request can arrive while the sheet is already mounted: open on the
-  // flip to true, with no `key` churn and no remount.
-  const openDisconnectNow = useRef(openDisconnect)
-  openDisconnectNow.current = openDisconnect
-
-  // Only the flip of the request opens it; the snapshot is taken from that render's accounts.
-  useEffect(() => {
-    if (initialDisconnect) {
-      openDisconnectNow.current()
-    }
-  }, [initialDisconnect])
 
   const closeDisconnect = useCallback(() => {
     setDisconnectOpen(false)
@@ -259,72 +215,6 @@ export function ConnectionSheet({
     } finally {
       setBusy(false)
     }
-  }
-
-  // The one way a removal runs, one account or all, first try or retry. The ids were fixed when the user
-  // confirmed; an id the current list (a read after the last change) no longer has is done, never resent.
-  const runRemoval = async (intent: RemovalIntent) => {
-    if (busy) {
-      return
-    }
-
-    const attempt = ++removalAttempt.current
-    const { accounts: listed, loaded } = latest.current
-    const live = loaded ? intent.ids.filter(id => listed.some(row => row.connection_id === id)) : intent.ids
-    setBanner(null)
-    setDisconnectOpen(false)
-    setBusy(true)
-
-    try {
-      const outcome =
-        live.length === 0
-          ? ({ ok: true } as const)
-          : intent.kind === 'all'
-            ? await onDisconnectApp(live)
-            : await onRemoveAccount(intent.account)
-
-      if (attempt !== removalAttempt.current) {
-        return
-      }
-
-      if (!outcome.ok) {
-        const failure: SheetBannerState = {
-          kind: 'error',
-          retry: () => void runRemoval(intent),
-          text: intent.kind === 'all' ? copy.sheet.disconnectFailed(card.name) : copy.sheet.removeFailed(intent.label)
-        }
-
-        retryBanner.current = failure
-        setBanner(failure)
-
-        return
-      }
-
-      if (intent.kind === 'one') {
-        setBanner({ kind: 'success', text: copy.sheet.removedSuccess(intent.label) })
-      }
-    } finally {
-      setBusy(false)
-    }
-
-    if (intent.kind === 'all' && attempt === removalAttempt.current) {
-      onClose()
-    }
-  }
-
-  const confirmDisconnect = () => {
-    const frozen = confirming ?? snapshotNow()
-    const now = accounts.map(account => account.connection_id)
-    const same = now.length === frozen.ids.length && now.every(id => frozen.ids.includes(id))
-
-    if (!same) {
-      // The accounts changed under the open confirmation: show the new set and ask again, never widen.
-      setConfirming(snapshotNow())
-
-      return
-    }
-
-    void runRemoval({ ids: frozen.ids, kind: 'all' })
   }
 
   const serverName = localServerName(card)
@@ -454,7 +344,7 @@ export function ConnectionSheet({
 
         {disconnectOpen ? (
           <DisconnectModal
-            accountNames={(confirming ?? snapshotNow()).labels}
+            accountNames={confirmingLabels}
             appName={card.name}
             busy={busy}
             onCancel={closeDisconnect}

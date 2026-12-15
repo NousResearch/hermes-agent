@@ -168,10 +168,18 @@ class SubagentRecords:
         _stored(write.document)
         if not self._unchanged(subagent_id, expected):
             return False
-        self._upsert(subagent_id, write, at)
+        self._land_run(subagent_id, write, at)
         if limits is not None:
             self._apply_limits(limits, at)
         return True
+
+    def _land_run(self, subagent_id: str, write: SubagentWrite, now: float) -> None:
+        """Write *write*; a stop marked on the ``running`` row it replaces (``auto_cancel``) turns a resumable write into that cancel."""
+        row = self._row(subagent_id)
+        cancel = row["document"].get("auto_cancel") if row is not None and row["state"] == S.RUNNING else None
+        self._upsert(subagent_id, write, now)
+        if isinstance(cancel, dict) and cancel.get("state"):
+            self.note_subagent(subagent_id=subagent_id, note=cancel.get("note") or "", state=S(cancel["state"]), now=now)
 
     def start_auto_resumed_run(self, *, subagent_id: str, write: SubagentWrite, expected: SubagentRecord, owner_pid: int, now: Optional[float] = None) -> AutoStart:
         at = time.time() if now is None else now
@@ -231,7 +239,7 @@ class SubagentRecords:
             row = self._row(recovery.subagent_id)
             if row is None or row["state"] not in (S.RUNNING, S.CLAIMED) or (row["owner_pid"], row["owner_started_at"]) != (recovery.owner_pid, recovery.owner_started_at):
                 continue
-            self._upsert(recovery.subagent_id, recovery.write, now)
+            self._land_run(recovery.subagent_id, recovery.write, now)
             if limits is not None:
                 self._apply_limits(limits, now)
 
@@ -380,6 +388,9 @@ class SubagentRecords:
         if not selectors:
             return 0
         units = {row["delegation_id"] for row in self._table("async_delegations").values() if any(row[column] == value for column, value in selectors)}
+        for row in self._subagents().values():
+            if not promised_only and row["state"] == S.RUNNING and row["document"].get("unit_id") in units:
+                row["document"]["auto_cancel"] = {"state": S.SUPERSEDED.value, "note": note}
         rows = [row for row in self._subagents().values()
                 if row["state"] == S.CLAIMED or (row["state"] == S.RESUMABLE and (not promised_only or _owed(row))) or (row["state"] == S.EXPIRED and _owed(row))]
         now, moved = time.time(), 0

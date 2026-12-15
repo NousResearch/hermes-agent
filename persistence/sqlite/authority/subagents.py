@@ -131,6 +131,13 @@ def _cancel_manual_claim(conn, sid: str, *, state: SubagentState, note: str, now
                         (SubagentState(state).value, note, now, sid)).rowcount == 1
 
 
+def _land_run_cancel(conn, sid: str, cancel: Any, now: float) -> None:
+    """A session stop marked this row while its run held it (``running`` with ``$.auto_cancel``): a resumable stop
+    the run just wrote lands as that cancel (debt cleared, never retried or given up); any other outcome stands."""
+    if isinstance(cancel, dict) and cancel.get("state"):
+        _note(conn, sid, state=SubagentState(cancel["state"]), note=str(cancel.get("note") or ""), now=now)
+
+
 def _superseded_reason(conn, parent_sid: str) -> Optional[str]:
     """Why the parent no longer wants its child resumed, from the live tip of its compression chain, read on *conn*
     (inside a write transaction nothing the parent does lands between this answer and the write acting on it)."""
@@ -177,12 +184,14 @@ def recover_subagents(conn, recoveries: Sequence[SubagentRecovery], limits: Opti
     """Boot recovery's subagent half, on the recovery's own transaction: each record still held by the same dead owner
     (``running`` or ``claimed``, read inside the write lock) is written as given, the limits applied after each."""
     for recovery in recoveries:
-        got = conn.execute("SELECT state, owner_pid, owner_started_at FROM resumable_subagents WHERE subagent_id=?",
-                           (recovery.subagent_id,)).fetchone()
+        got = conn.execute("SELECT state, owner_pid, owner_started_at, json_extract(record_json, '$.auto_cancel') "
+                           "FROM resumable_subagents WHERE subagent_id=?", (recovery.subagent_id,)).fetchone()
         if got is None or got[0] not in ("running", "claimed") or (got[1], got[2]) != (recovery.owner_pid,
                                                                                        recovery.owner_started_at):
             continue
         _upsert(conn, recovery.subagent_id, recovery.write, now)
+        if got[0] == "running" and got[3]:
+            _land_run_cancel(conn, recovery.subagent_id, json.loads(got[3]), now)
         if limits is not None:
             _apply_limits(conn, limits, now)
 
@@ -304,9 +313,11 @@ class SubagentLedgerVerbs:
                      limits: Optional[SubagentLimits] = None, now: Optional[float] = None) -> bool:
         at = _at(now)
         def _do(conn):
-            if _row(conn, subagent_id) != expected:
+            if (row := _row(conn, subagent_id)) != expected:
                 return False
             _upsert(conn, subagent_id, write, at)
+            if row is not None and row.state == SubagentState.RUNNING:
+                _land_run_cancel(conn, subagent_id, row.document.get("auto_cancel"), at)
             if limits is not None:
                 _apply_limits(conn, limits, at)
             return True
@@ -505,6 +516,11 @@ class SubagentLedgerVerbs:
             where = " OR ".join(f"{col}=?" for col, _ in selectors)
             units = {row[0] for row in conn.execute(f"SELECT delegation_id FROM async_delegations WHERE {where}",
                                                     [val for _, val in selectors])}
+            if units and not promised_only:  # a running child's late resumable stop lands cancelled (not counted)
+                conn.execute("UPDATE resumable_subagents SET record_json=json_set(record_json, '$.auto_cancel', "
+                             "json_object('state', ?, 'note', ?)) WHERE state='running' AND "
+                             f"json_extract(record_json, '$.unit_id') IN ({','.join('?' * len(units))})",
+                             (SubagentState.SUPERSEDED.value, note, *units))
             rows = conn.execute("SELECT subagent_id, json_extract(record_json, '$.unit_id') FROM resumable_subagents "
                                 f"WHERE state='claimed' OR (state='resumable'{owed_only}) "
                                 f"OR (state='expired' AND {OWED_SQL})").fetchall()

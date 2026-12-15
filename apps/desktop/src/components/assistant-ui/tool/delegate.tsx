@@ -18,6 +18,7 @@ import { $subagentsBySession } from '@/store/subagents'
 import { openSessionInNewWindow } from '@/store/windows'
 
 import {
+  delegateProgress,
   type DelegateRow,
   delegateRowsFromCall,
   type DelegateRowStatus,
@@ -132,6 +133,29 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
 }
 
 /**
+ * One line over a multi-task card: how many of the call's children have
+ * settled, how many run, how many still wait. A 40-file fan-out run a few at a
+ * time is a long list; this is the part you read without scrolling it.
+ */
+function DelegateProgressLine({ rows }: { rows: readonly DelegateRow[] }) {
+  const { t } = useI18n()
+  const copy = t.assistant.tool
+  const { done, running, total, waiting } = delegateProgress(rows)
+
+  const parts = [
+    copy.delegateDone(done, total),
+    running > 0 ? copy.delegateRunning(running) : '',
+    waiting > 0 ? copy.delegateWaiting(waiting) : ''
+  ].filter(Boolean)
+
+  return (
+    <div className={cn(SCAFFOLD_META_CLASS, 'px-1')} data-conversation-scaffold="" data-slot="delegate-progress">
+      {parts.join(' · ')}
+    </div>
+  )
+}
+
+/**
  * A `delegate_task` call, as the fan-out it is.
  *
  * The generic tool row can only say "Delegated 2 tasks" and hand over a blob
@@ -159,6 +183,7 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
 
   return (
     <div className="grid grid-cols-1 min-w-0 gap-(--tool-row-gap)" data-delegate-card="" data-slot="tool-block">
+      {rows.length > 1 && <DelegateProgressLine rows={rows} />}
       {rows.map(row => (
         <DelegateRowView key={row.id} row={row} />
       ))}

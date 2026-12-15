@@ -60,6 +60,12 @@ function resultRows(result: unknown): Record<string, unknown>[] {
 // not a success must render as failed — mapping unknown statuses to
 // 'completed' hid timed-out children behind a green check (#73728, #85492).
 function settledRowStatus(status: string): DelegateRowStatus {
+  if (status === 'cancelled' || status === 'interrupted') {
+    // A stopped or never-started child (a fail-fast group, a spend ceiling) is
+    // not a failure of its own: the same reading the subagent store gives it.
+    return 'interrupted'
+  }
+
   return status === '' || status === 'ok' || status === 'completed' ? 'completed' : 'failed'
 }
 
@@ -200,3 +206,34 @@ export function mergeDelegateRows(
 }
 
 export const isDelegateRowLive = (status: DelegateRowStatus): boolean => status === 'running' || status === 'queued'
+
+export interface DelegateProgress {
+  done: number
+  running: number
+  total: number
+  waiting: number
+}
+
+/**
+ * Where one call's fan-out stands, read off its merged rows: every task of the
+ * call is exactly one row, whichever completion unit (`group`) reports it, so
+ * the counts cover the whole call and a replayed completion (a reconnect
+ * re-delivering `subagent.complete`) re-settles a row instead of adding one.
+ * `waiting` is a child with nothing live behind it yet: queued behind the
+ * call's running window, or parked in a reloaded transcript.
+ */
+export function delegateProgress(rows: readonly DelegateRow[]): DelegateProgress {
+  const progress: DelegateProgress = { done: 0, running: 0, total: rows.length, waiting: 0 }
+
+  for (const row of rows) {
+    if (row.status === 'running') {
+      progress.running += 1
+    } else if (row.status === 'queued' || row.status === 'dispatched') {
+      progress.waiting += 1
+    } else {
+      progress.done += 1
+    }
+  }
+
+  return progress
+}

@@ -19,6 +19,7 @@ from hermes_cli.bundle_migration._paths import (
     _profile_homes,
     _text_references_source,
 )
+from hermes_cli.bundle_migration.git_safety import are_generated_launchers
 from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceServiceRef
 import hermes_cli.dashboard_procs as _dashboard_procs
 
@@ -214,7 +215,7 @@ def _posix_wrapper_launches(text: str, managed: Path, name: str) -> bool:
 
 
 def _windows_wrapper_launches(text: str, managed: Path, shim: Path) -> bool:
-    """Only a direct forwarder or mint_launcher's Python invocation proves ownership."""
+    """Legacy forwarders must invoke the matching command directly."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if shim.suffix.lower() == ".ps1":
         if lines and lines[-1].lower() == "exit $lastexitcode":
@@ -225,14 +226,6 @@ def _windows_wrapper_launches(text: str, managed: Path, shim: Path) -> bool:
     else:
         if len(lines) != 2 or lines[0].lower() != "@echo off":
             return False
-        # _launcher_checkout decodes the payload even in comments. Require the
-        # whole command to run that payload, not echo it or pass it as data.
-        bootstrap = re.fullmatch(r'"([^"]+)" -I -c "([^"]+)" %\*', lines[1])
-        if bootstrap and PureWindowsPath(bootstrap[1]).name.lower() == "python.exe":
-            code = bootstrap[2]
-            return code == f"sys.path.insert(0, '{managed}')" or bool(
-                re.fullmatch(r"import base64;\s*exec\(base64\.b64decode\('[A-Za-z0-9+/=]+'\)\)", code)
-            )
         forward = re.fullmatch(r'"(?P<target>[^"]+)" %\*', lines[1])
     if not forward:
         return False
@@ -275,8 +268,13 @@ def is_managed_source_shim(shim: Path, hermes_home: Path, platform: str, *, requ
     root, dangling = _source_root_from_shim(shim, hermes_home)
     if (require_dangling and not dangling) or root is None or _norm_path_key(root) != _norm_path_key(managed):
         return False
-    if shim.is_symlink() or (platform == "win32" and shim.suffix.lower() == ".exe"):
-        return True
+    if shim.is_symlink():
+        return platform != "win32"
+    if platform == "win32" and shim.suffix.lower() in {".exe", ".cmd"}:
+        # User-bin launchers are published separately from the checkout's ignored copies.
+        generated = are_generated_launchers(managed, (shim,))
+        if generated or shim.suffix.lower() == ".exe":
+            return generated
     # Discovery also accepts references in comments and arguments. Automatic
     # repair needs the actual launch command, including on the locked recheck.
     try:

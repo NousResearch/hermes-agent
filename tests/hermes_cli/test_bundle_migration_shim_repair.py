@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _seed_hermes_home
+from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _record_source_python, _seed_hermes_home
 
 
 @pytest.fixture
@@ -28,11 +28,12 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def _win_cmd(home: Path, name: str, checkout: Path) -> Path:
+    from hermes_cli import _launchers
+
     shim = home / "bin" / name
     shim.parent.mkdir(exist_ok=True)
-    shim.write_text(
-        f"@echo off\r\n\"C:\\python.exe\" -I -c \"sys.path.insert(0, '{checkout}')\" %*\r\n", encoding="utf-8"
-    )
+    script = _launchers._launcher_script(shim.stem, checkout, None)
+    shim.write_bytes(_launchers._cmd_launcher_body(_record_source_python(home), script).encode())
     return shim
 
 
@@ -211,7 +212,8 @@ def test_renamed_exe_never_overwrites_an_earlier_backup(env, monkeypatch):
     _, _, home = env
     exe = home / "bin" / "hermes.exe"
     exe.parent.mkdir()
-    with ZipFile(exe, "w") as archive:
+    exe.write_bytes(f"MZ\0#!{_record_source_python(home)} -I\n".encode())
+    with ZipFile(exe, "a") as archive:
         archive.writestr("__main__.py", _launcher_script("hermes", home / "hermes-agent", None))
     stale = exe.read_bytes()
     earlier = exe.with_name(f"hermes.exe.migrated.{os.getpid()}")
@@ -391,12 +393,16 @@ def test_windows_forwarder_and_minted_cmd_are_repaired(env, monkeypatch):
     monkeypatch.setattr(_launchers, "_is_windows", lambda: True)
     monkeypatch.setattr(_launchers, "_load_script_maker", lambda: None)
     monkeypatch.setattr(_launchers, "_store_script_maker", lambda _py: None)
-    cmd = _launchers.mint_launcher("hermes", managed, bin_dir, tmp_path / "Python Tools" / "python.exe", None)
+    python = _record_source_python(home)
+    cmd = _launchers.mint_launcher("hermes", managed, bin_dir, python, None)
     assert cmd is not None and cmd == bin_dir / "hermes.cmd"
     ps1 = bin_dir / "hermes.ps1"
     ps1.write_text(f"& '{managed}/venv/Scripts/hermes.exe' @args\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
     # Discovery can decode the embedded checkout even in a commented-out .cmd.
     original = cmd.read_bytes()
+    script = _launchers._launcher_script("hermes", managed, None) + "\nprint('custom')\n"
+    cmd.write_bytes(_launchers._cmd_launcher_body(python, script).encode())
+    assert _inspect(tmp_path, home, monkeypatch, "win32")["repairable_shims"] == [str(ps1)]
     cmd.write_bytes(original.replace(b'"', b'rem "', 1) + b'"C:\\other\\hermes.exe" %*\r\n')
     assert _inspect(tmp_path, home, monkeypatch, "win32")["repairable_shims"] == [str(ps1)]
     cmd.write_bytes(original)

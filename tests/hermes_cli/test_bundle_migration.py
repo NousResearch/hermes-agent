@@ -24,6 +24,7 @@ from tests.hermes_cli.bundle_migration_test_support import (
     _fake_bundle_root,
     _git,
     _init_source_repo,
+    _record_source_python,
     _seed_hermes_home,
 )
 
@@ -1044,15 +1045,6 @@ def test_desktop_switch_checks_windows_alias_before_removing_source_command(
     assert not shim.exists()
 
 
-def _record_source_python(home: Path) -> Path:
-    store = home / "tools"
-    python = store / "managed" / ("python.exe" if os.name == "nt" else "bin/python3")
-    python.parent.mkdir(parents=True)
-    python.touch()
-    (store / "facts.json").write_text(json.dumps({"packages": {"python": {"entry": "managed"}}}), encoding="utf-8")
-    return python
-
-
 def _v0236_bootstrap(root: Path) -> str:
     # The -c argument from v0.23.6's mint_launcher (a6d60eda2aa6), with only the checkout path removed.
     fixture = Path(__file__).parents[1] / "fixtures" / "legacy_desktop" / "hermes-v0.23.6.txt"
@@ -1115,13 +1107,63 @@ def test_desktop_switch_recognizes_generated_local_launchers_without_permitting_
     assert (local / "hermes").is_file()
 
 
+def _write_windows_launcher(launcher: Path, script: bytes, interpreter: Path) -> None:
+    from zipfile import ZipFile
+
+    from hermes_cli import _launchers
+
+    if launcher.suffix == ".exe":
+        launcher.write_bytes(f"MZ\0#!{interpreter} -I\n".encode())
+        with ZipFile(launcher, "a") as archive:
+            archive.writestr("__main__.py", script)
+    else:
+        launcher.write_text(_launchers._cmd_launcher_body(interpreter, script.decode("utf-8")), encoding="utf-8")
+
+
+@pytest.mark.platforms("any")
+@pytest.mark.parametrize("suffix", [".cmd", ".exe"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "v0.23.6"])
+def test_desktop_switch_verifies_windows_user_bin_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str, legacy: bool,
+) -> None:
+    from hermes_cli import _launchers
+    from hermes_cli.bundle_migration import cleanup, shim_repair
+
+    _, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    _init_source_repo(root)
+    (root / ".git" / "info" / "exclude").write_text(".hermes/\n", encoding="utf-8")
+    monkeypatch.setattr(shim_repair, "bundled_cli_unavailable_reason", lambda *_: None)
+    monkeypatch.setattr(cleanup, "_clean_windows_source_env", lambda *a, **kw: [])
+    python = _record_source_python(home)
+    script = (_v0236_bootstrap(root) if legacy else _launchers._launcher_script("hermes", root, None)).encode()
+    user = home / "bin" / f"hermes{suffix}"
+    local = root / ".hermes" / "bin" / user.name
+    user.parent.mkdir()
+    local.parent.mkdir(parents=True)
+    _write_windows_launcher(local, script, python)
+
+    def switch():
+        return migrate_from_source(
+            source_root=root, hermes_home=home, platform="win32", delete_checkout=False, require_compatible=True,
+        )
+
+    modified = script.replace(b"import os, re, sys", b'import os, re, sys\nos.environ["CUSTOM"] = "1"')
+    for body, interpreter in ((script, tmp_path / "other" / "python.exe"), (modified, python)):
+        _write_windows_launcher(user, body, interpreter)
+        original = user.read_bytes()
+        assert switch().status == "deferred"
+        assert user.read_bytes() == original
+    _write_windows_launcher(user, script, python)
+    assert switch().status == "switched_only"
+    assert local.is_file() and not user.exists()
+
+
 @pytest.mark.parametrize("suffix", [".cmd", ".exe"])
 @pytest.mark.parametrize("legacy", [False, True], ids=["current", "v0.23.6"])
 def test_desktop_switch_requires_unmodified_windows_bootstrap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str, legacy: bool,
 ) -> None:
-    from zipfile import ZipFile
-
     from hermes_cli import _launchers
 
     _, home = _seed_hermes_home(tmp_path, monkeypatch)
@@ -1135,14 +1177,10 @@ def test_desktop_switch_requires_unmodified_windows_bootstrap(
     python = _record_source_python(home)
 
     def eligible(script: bytes, interpreter: Path = python) -> bool:
-        if suffix == ".exe":
-            launcher.write_bytes(f"MZ\0#!{interpreter} -I\n".encode())
-            with ZipFile(launcher, "a") as archive:
-                archive.writestr("__main__.py", script)
-        else:
-            body = _launchers._cmd_launcher_body(interpreter, script.decode("utf-8"))
-            launcher.write_text(body, encoding="utf-8")
-        return inspect_source_install(home).git.safe_to_switch
+        _write_windows_launcher(launcher, script, interpreter)
+        git = inspect_source_install(home).git
+        assert git is not None
+        return git.safe_to_switch
 
     assert eligible(generated)
     assert not eligible(generated.replace(b"import os, re, sys", b'import os, re, sys\nos.environ["CUSTOM"] = "1"'))

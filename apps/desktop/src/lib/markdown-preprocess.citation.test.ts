@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { preprocessMarkdown } from './markdown-preprocess'
+import { collectCitationSources } from './citation-sources'
+import { preprocessMarkdown, replyCitationSources } from './markdown-preprocess'
 
 // Web-citation transport markers (Gemini-style grounding) arrive in model
 // output as private-use-delimited id lists. Desktop must never paint them:
@@ -65,5 +66,24 @@ describe('web citation transport markers', () => {
     expect(preprocessMarkdown(`Both shapes[1] and ${P.E200}citeturn0search0${P.E201} go away.`)).toBe(
       'Both shapes and  go away.'
     )
+  })
+})
+
+describe('reply citation sources', () => {
+  it('resolves every citation link the preprocessor makes, even after a fence repair exposes the Sources list', () => {
+    const reply = [
+      'Ice floats.[1]',
+      '',
+      '```',
+      '',
+      '## Sources',
+      '',
+      '[1] https://example.com/ice — Why ice floats'
+    ].join('\n')
+
+    expect(preprocessMarkdown(reply)).toContain('(#cite/1)')
+    // The raw text still reads the Sources list as code; the renderer's map must not.
+    expect(collectCitationSources(reply).get('1')).toBeFalsy()
+    expect(replyCitationSources(reply).get('1')?.url).toBe('https://example.com/ice')
   })
 })

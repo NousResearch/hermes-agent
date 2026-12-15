@@ -41,6 +41,19 @@ const MAX_EXCERPT_CHARS = 320
 
 export const CITATION_HREF_PREFIX = '#cite/'
 
+/** An inline citation marker (`fact[2]`, `fact[1, 3]`): it follows a word or
+ *  closing punctuation and is not the label of a Markdown link. The one rule
+ *  every reader of reply or report prose uses. */
+export const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
+
+/** The ids one matched marker names, in order. */
+export function citationMarkerIds(marker: string): string[] {
+  return marker
+    .slice(1, -1)
+    .split(',')
+    .map(id => id.trim())
+}
+
 function clip(value: string, max: number): string {
   const trimmed = value.replace(/\s+/g, ' ').trim()
 

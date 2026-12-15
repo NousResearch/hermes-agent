@@ -1,6 +1,8 @@
 import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
 import {
+  CITATION_MARKER_RE,
+  citationMarkerIds,
   citationMarkerMarkdown,
   type CitationSource,
   collectCitationSources,
@@ -182,7 +184,6 @@ const SAFE_HTML_TAG_NAMES = new Set([
 
 type CitationSources = Map<string, CitationSource | null>
 
-const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
 
 // Web-citation transport markers (Gemini-style grounding): private-use
 // delimiters U+E200/U+E201 wrap a `citeturn<n>search<m>` id list, with U+E202
@@ -760,10 +761,7 @@ function rewriteProseSegment(segment: string, sources: CitationSources): string 
               .replace(/`{3,}/g, '')
               .replace(CITATION_TRANSPORT_MARKER_RE, '')
               .replace(CITATION_MARKER_RE, marker => {
-                const ids = marker
-                  .slice(1, -1)
-                  .split(',')
-                  .map(id => id.trim())
+                const ids = citationMarkerIds(marker)
 
                 return ids.every(id => sources.has(id)) ? citationMarkerMarkdown(ids, sources) : ''
               })
@@ -1332,11 +1330,23 @@ function normalizeFenceBlocks(text: string): string {
   return out.join('\n')
 }
 
-export function preprocessMarkdown(text: string): string {
+/** The reply as the renderer reads it: reasoning and preview markers gone,
+ *  backtick noise scrubbed, fences repaired and empty ones dropped. */
+function normalizedReply(text: string): string {
   const cleaned = stripReasoningBlocks(text).replace(PREVIEW_MARKER_RE, '')
-  const scrubbed = scrubBacktickNoise(cleaned)
-  const normalizedFences = normalizeFenceBlocks(scrubbed)
-  const strippedEmptyFences = stripEmptyFenceBlocks(normalizedFences)
+
+  return stripEmptyFenceBlocks(normalizeFenceBlocks(scrubBacktickNoise(cleaned)))
+}
+
+/** The Sources a reply's citation links resolve against, read from the same
+ *  normalized text `preprocessMarkdown` links markers in, so a link it makes
+ *  always finds its source. */
+export function replyCitationSources(text: string): Map<string, CitationSource | null> {
+  return collectCitationSources(normalizedReply(text))
+}
+
+export function preprocessMarkdown(text: string): string {
+  const strippedEmptyFences = normalizedReply(text)
   // Anchors come from the response's `Sources` section only: a marker
   // survives the orphan strip exactly when this response lists a matching
   // `[n] url` entry there (see collectCitationSources).

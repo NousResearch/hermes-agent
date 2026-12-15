@@ -21,6 +21,8 @@ import struct
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from agent.video_gen_provider import prepare_media_batch
+
 KINDS = ("image", "video", "audio")
 # Tool-surface argument names, which are also the managed gateway's public field names.
 TOOL_KEYS = {"image": "reference_image_urls", "video": "reference_video_urls", "audio": "reference_audio_urls"}
@@ -243,16 +245,16 @@ def _check_managed_audio(staged: list[Any]) -> None:
         raise ValueError(f"reference_audio_urls add up to {total:.1f} s; all clips together must be at most 45 s. Trim or drop some.")
 
 
+def _check_staged(staged: list[Any]) -> None:
+    _check_managed_audio([item for item in staged if item.kind == "audio"])
+
+
 def prepare(refs: dict[str, list[str]], *, managed: bool, task_id: Optional[str] = None) -> dict[str, list[str]]:
-    """Turn local paths and ``data:`` URLs into fetchable URLs (managed CDN upload or direct fal storage) with the shared
-    mixed-kind batch: every input of every kind is read, staged and checked before the first upload. Remote ``http(s)``
-    URLs pass through. Raises ``ValueError`` with a message safe to show the model."""
-    from tools.fal_media_inputs import deliver_staged_media, stage_media_batch
+    """Turn local paths and ``data:`` URLs into fetchable URLs (managed CDN upload or direct fal storage) as ONE mixed-kind
+    batch through the core media helper: every input of every kind is read, staged and checked (managed WAV rules
+    included) before the first upload. Remote ``http(s)`` URLs pass through. Raises ``ValueError`` (model-safe)."""
     items = [(value, kind) for kind, values in refs.items() for value in values]
-    with stage_media_batch(items, task_id=task_id) as batch:
-        if managed:
-            _check_managed_audio([item for item in sorted(batch.staged.values(), key=lambda m: m.index) if item.kind == "audio"])
-        urls = iter(deliver_staged_media(batch, managed=managed))
+    urls = iter(prepare_media_batch(items, managed=managed, task_id=task_id, check=_check_staged if managed else None))
     return {kind: [next(urls) for _ in values] for kind, values in refs.items()}
 
 

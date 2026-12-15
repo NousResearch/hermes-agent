@@ -126,9 +126,9 @@ describe('PendingApprovalStack', () => {
           canonicalPromptParams('approval', 'sess-1', { command: 'rm -rf ~/scratch', prompt_id: 'p1', runs_on })
         )
       })
-      render(<PendingApprovalStack />)
+      const { container } = render(<PendingApprovalStack />)
 
-      return document.querySelector('[data-slot="tool-approval-runs-on"]')
+      return container.querySelector('[data-slot="tool-approval-runs-on"]')
     }
 
     const onDevice = card('device')

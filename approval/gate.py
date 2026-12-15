@@ -1076,6 +1076,24 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
     return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
 
 
+def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
+                            *, one_shot: bool, runs_on: str | None, smart_denied: bool) -> dict:
+    """Build display fields from already-redacted command and description."""
+    # Smart DENY overrides are one-operation decisions, so the UI must not offer a
+    # permanent or session scope.
+    data = {
+        "command": command, "pattern_key": pattern_key,
+        "pattern_keys": pattern_keys, "description": description,
+        "allow_permanent": not one_shot,
+        "allow_session": not one_shot,
+    }
+    if runs_on:
+        data["runs_on"] = runs_on
+    if smart_denied:
+        data["smart_denied"] = True
+    return data
+
+
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
@@ -1163,18 +1181,10 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         display_description = redact_approval_display(description)
         notify_cb = _gateway_notify_cb(session_key)
         if notify_cb is not None:
-            # Smart DENY overrides are one-operation decisions, so the UI must not offer a
-            # permanent or session scope.
-            data = {
-                "command": display_command, "pattern_key": pattern_key,
-                "pattern_keys": pattern_keys, "description": display_description,
-                "allow_permanent": not one_shot,
-                "allow_session": not one_shot,
-            }
-            if runs_on:
-                data["runs_on"] = runs_on
-            if smart_denied:
-                data["smart_denied"] = True
+            data = _gateway_command_prompt(
+                display_command, display_description, pattern_key, pattern_keys,
+                one_shot=one_shot, runs_on=runs_on, smart_denied=smart_denied,
+            )
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)
             if decision.get("notify_failed"):
                 return _denied(spec.notify_failed, pattern_key=pattern_key,

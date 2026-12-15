@@ -33,7 +33,7 @@ def _manual_approvals(leg) -> None:
     """Every machine asks before a flagged command (the rig's fake model cannot be the smart judge)."""
     for home in _machine_homes(leg):
         config = home / "config.yaml"
-        text = config.read_text(encoding="utf-8")
+        text = config.read_text(encoding="utf-8-sig")
         if "\napprovals:" not in text:
             config.write_text(text + "approvals:\n  mode: manual\n", encoding="utf-8")
 

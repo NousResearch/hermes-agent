@@ -2,7 +2,8 @@
  * Hosted Webapp first-reply receipt (Portal first-use funnel, step `first_reply`).
  *
  * Portal launches a hosted agent's Webapp with the boolean query marker `hermes_launch=1` when its
- * first-use funnel is enabled. Only on `https://<single-label>.agents.nousresearch.com` does this
+ * first-use funnel is enabled. Off unless the bundle was built with the deploy switch
+ * (`hostedReceiptDeployed`). Only on `https://<single-label>.agents.nousresearch.com` does this
  * module act on it:
  *
  * - `consumeHostedLaunchMarker()` (boot, before the router mounts) strips the marker from the
@@ -27,6 +28,7 @@
 
 import { observeCanonicalAdmissions } from '@/api/canonical-protocol'
 import { translateNow } from '@/i18n'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 
 import { dismissNotification, notify } from './notifications'
 
@@ -37,6 +39,15 @@ export const HOSTED_LAUNCH_TTL_MS = 24 * 60 * 60 * 1000
 export const HOSTED_RECEIPT_NOTICE_ID = 'hosted-first-reply-permission'
 
 const ARMED_KEY = 'hermes.hostedFirstReply.armedUntil'
+
+/**
+ * Deploy switch, off by default: only a Webapp bundle built with
+ * `VITE_HOSTED_FIRST_REPLY_RECEIPT=1` ever arms, asks or sends. Without it the marker is still
+ * stripped from the address bar and nothing else happens.
+ */
+export function hostedReceiptDeployed(): boolean {
+  return import.meta.env.VITE_HOSTED_FIRST_REPLY_RECEIPT === '1'
+}
 const ADMISSIONS_CAP = 64
 const HOSTED_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.agents\.nousresearch\.com$/
 
@@ -57,9 +68,12 @@ export function isHostedAgentOrigin(location: Pick<Location, 'hostname' | 'port'
   return location.protocol === 'https:' && location.port === '' && HOSTED_HOST.test(location.hostname.toLowerCase())
 }
 
-/** A browser tab (not native Desktop's Electron renderer) on a hosted agent origin. */
+/**
+ * A browser tab (not native Desktop's Electron renderer) on a hosted agent origin. The Webapp's
+ * browser bridge installs `window.hermesDesktop` too, so the renderer host decides, not that global.
+ */
 function hostedWebappTab(): boolean {
-  return typeof window !== 'undefined' && !window.hermesDesktop && isHostedAgentOrigin(window.location)
+  return typeof window !== 'undefined' && isBrowserHostedDesktop() && isHostedAgentOrigin(window.location)
 }
 
 function privacySignalSet(): boolean {
@@ -154,7 +168,7 @@ export function consumeHostedLaunchMarker(now = Date.now()): boolean {
     const nextHash = strippedHashQuery === null ? hash : `${hash.slice(0, queryAt)}${strippedHashQuery}`
     window.history.replaceState(window.history.state, '', `${pathname}${strippedSearch ?? search}${nextHash}`)
 
-    if ((marker !== '1' && hashMarker !== '1') || privacySignalSet()) {
+    if (!hostedReceiptDeployed() || (marker !== '1' && hashMarker !== '1') || privacySignalSet()) {
       return false
     }
 

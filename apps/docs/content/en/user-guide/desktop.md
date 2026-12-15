@@ -418,7 +418,9 @@ terminal rail lists them under **Project commands**, each with its folder, the n
 environment variables it sets and how its last run in *this* worktree ended (passed, or the exit
 code). `cwd` is a folder inside the worktree (never absolute or `..`); `platforms` (Node names:
 `linux`, `darwin`, `win32`) hides a command elsewhere; `label`, `cwd`, `env` and `platforms` are
-optional. An entry that breaks a rule is ignored and counted, never guessed at.
+optional. An entry that breaks a rule (including more than 64 `env` settings) is ignored and
+counted, never guessed at or trimmed. A file added while Desktop is open shows up when you return
+to the window or reach for **+**.
 
 Nothing in the file runs until you have reviewed it: the first pick (or **Review project
 commands…**) shows every command with its folder and environment, and **Trust these commands**
@@ -427,7 +429,7 @@ changes, the menu says **Commands changed** and the next run asks for a review a
 command opens a new terminal tab on This device that runs it once through your terminal shell
 (the same startup files as an interactive tab) and keeps its output after it exits; run it again
 from the menu. Each worktree keeps its own result, so the same test command in two worktrees shows
-two statuses. A command whose folder does not exist refuses to start rather than running from your
+two statuses, and every Desktop window shows the same results. A command whose folder does not exist refuses to start rather than running from your
 home folder. Project commands are not offered while the terminal runs on an SSH or remote machine.
 
 **Per-machine terminals.** Each terminal tab runs on the machine it was opened on, and keeps running there

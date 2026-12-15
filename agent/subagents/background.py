@@ -670,6 +670,11 @@ def failed_delegations_for_session(
     with _DB_LOCK, _ledger() as store:
         rows = store.coordination.list_finished_delegations(
             origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id, limit=limit, now=now)
+    return failed_delegation_rows(rows, limit=limit)
+
+
+def failed_delegation_rows(rows, *, limit: int = 20) -> list[dict[str, Any]]:
+    """Project the caller's profile-scoped finished rows without opening another store."""
     failed: list[dict[str, Any]] = []
     for row in rows:
         delegation_id, state, dispatched_at, completed_at = row.delegation_id, row.state, row.dispatched_at, row.completed_at

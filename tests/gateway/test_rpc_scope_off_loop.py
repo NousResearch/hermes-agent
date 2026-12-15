@@ -84,6 +84,28 @@ async def test_async_owner_scope_keeps_owner_scope_for_unrouted_owners(tmp_path)
             assert _bound() == expected
 
 
+@pytest.mark.asyncio
+async def test_roster_recovers_only_its_own_finished_children_after_reload(monkeypatch):
+    import time
+    from agent.subagents import background as bg
+
+    api, connection, ref, _lock = _ancillary_fixture(monkeypatch)
+    monkeypatch.setattr(api, "_require_current_route", lambda *a, **kw: None)
+    monkeypatch.setattr(api, "_owner_objects", lambda *a, **kw: (None, []))
+    for parent in ("s1", "other"):
+        did = f"task-{parent}"
+        bg._persist_dispatch({"delegation_id": did, "session_key": "", "origin_ui_session_id": "",
+                              "parent_session_id": parent, "dispatched_at": time.time(), "goal": parent})
+        bg._persist_completion({"delegation_id": did, "status": "completed", "completed_at": time.time()},
+                               {"results": [{"status": "error", "child_session_id": "child-" + parent,
+                                             "stop_receipt": {"succeeded": 1}}]})
+    with bg._ledger() as store:
+        connection.authority.persistence = store
+        result = await api.read(connection, ref, {"session_id": "s1"}, kind="subagents")
+    assert [(d["child_session_id"], d["stop_receipt"]) for d in result["delegations"]] == [
+        ("child-s1", {"succeeded": 1})]
+
+
 class _RecordingLock:
     """``event_stream.lock`` stand-in: records the thread that takes it, optionally runs a hook first."""
 

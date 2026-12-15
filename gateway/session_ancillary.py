@@ -319,7 +319,14 @@ async def read(connection, ref, params, *, kind):
                 return _read_tail_file(params['subagent_id'], path)
             lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
             stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
-            return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
+            projection = locked_projection(
+                authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
+            if kind == 'subagents':
+                # Read through the authorized profile's own store, outside the live event lock.
+                from agent.subagents.background import failed_delegation_rows
+                rows = authority.persistence.coordination.list_finished_delegations(parent_session_id=target)
+                projection['delegations'] = failed_delegation_rows(rows)
+            return projection
 
         return _while_live(authority, live, ref, run)
     return await asyncio.to_thread(project)
@@ -358,7 +365,7 @@ def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, tar
     _require_current_route(authority, ref, target=target)
     agent, records = _owner_objects(authority, ref, include_fallback_evicted=kind == 'subagents', stored=stored)
     if kind == 'subagents':
-        return {'subagents': [subagent_row(record) for record in records], 'delegations': []}
+        return {'subagents': [subagent_row(record) for record in records]}
     if kind == 'tail':
         return subagent_tail(records, params['subagent_id'])
     return {'processes': process_snapshot(authority, ref, agent, records, lineage)}

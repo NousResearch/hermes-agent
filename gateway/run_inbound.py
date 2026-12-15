@@ -1313,7 +1313,7 @@ class GatewayInboundMixin(
         self, authority: Any, event: MessageEvent, source: SessionSource, _quick_key: str, busy: bool,
     ) -> tuple[bool, Optional[str]]:
         """The authority-owned path of ``_hm_authority_admission`` (not inside a FIFO execution)."""
-        from gateway.session_ingress import admit_message
+        from gateway.session_ingress import admit_message, holds_native_admission
         # The durable FIFO only orders turns; busy_input_mode still decides what a follow-up
         # does to the RUNNING one (steer into it, redirect it, or end it so the FIFO advances).
         # Without this, ``interrupt`` degrades to ``queue`` behind a turn that may hang for
@@ -1321,8 +1321,11 @@ class GatewayInboundMixin(
         # A bare "yes"/"no" to a blocking dangerous-command approval answers it (#46866):
         # never an interrupt (read as deny) nor a queued turn (auto-deny deadlock).
         # A turn a slash command produced (``/queue yes``) is never live typing.
+        # A copy of an already admitted message (provider redelivery, Slack ``message_changed`` of an
+        # old root) is resolved or refused by admission below: it never steers or ends the running turn.
         if busy and (await self._route_plaintext_approval_while_busy(event, _quick_key)
-                     or await self._hm_busy_preempt(event, source, _quick_key)):
+                     or (not await holds_native_admission(authority, event)
+                         and await self._hm_busy_preempt(event, source, _quick_key))):
             return True, None
         _consumed, _consumer_reply = await self._hm_post_admission_consume(event, source, _quick_key)
         if _consumed:

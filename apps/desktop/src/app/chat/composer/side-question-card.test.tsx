@@ -84,4 +84,31 @@ describe('SideQuestionCard', () => {
     act(() => rerender(<Pane sessionId="chat-a" />))
     expect(card()).not.toBeNull()
   })
+  it('starts a fresh question when another chat stages the same message id and excerpt', () => {
+    stageSideQuestion(STAGED)
+    const { rerender } = render(<Pane sessionId="chat-a" />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'typed in chat a' } })
+
+    act(() => {
+      stageSideQuestion({ ...STAGED, sessionId: 'chat-b' })
+      rerender(<Pane sessionId="chat-b" />)
+    })
+
+    expect(screen.getByRole('textbox')).toHaveProperty('value', '')
+  })
+
+  it('refuses a submit whose staged entry was replaced after render', () => {
+    stageSideQuestion(STAGED)
+    render(<Pane sessionId="chat-a" />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'stale?' } })
+    const form = card()!
+
+    // The store moves on (same pane, other chat) before React re-renders this card: write the
+    // atom's value without notifying, so the mounted card still holds its render-time props.
+    ;($stagedSideQuestions as unknown as { value: object }).value = { 'pane-a': { ...STAGED, sessionId: 'chat-b' } }
+    expect(card()).toBe(form)
+    fireEvent.submit(form)
+
+    expect(submits).toHaveLength(0)
+  })
 })

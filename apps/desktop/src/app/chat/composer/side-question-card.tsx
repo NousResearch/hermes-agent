@@ -28,7 +28,13 @@ export function SideQuestionCard({ sessionId }: { sessionId: null | string | und
   const staged = stagedSideQuestionFor(useStore($stagedSideQuestions), surfaceId, sessionId)
 
   return staged ? (
-    <StagedCard key={`${staged.messageId}:${staged.excerpt}`} sessionId={sessionId} staged={staged} />
+    // Keyed by pane AND chat too: another chat staging the same message id and excerpt is a
+    // new card, never the old one with its typed question.
+    <StagedCard
+      key={`${staged.surfaceId}:${staged.sessionId}:${staged.messageId}:${staged.excerpt}`}
+      sessionId={sessionId}
+      staged={staged}
+    />
   ) : null
 }
 
@@ -48,9 +54,12 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
   const ask = (event: FormEvent) => {
     event.preventDefault()
 
-    // The pane may have moved to another chat since the card rendered; the
-    // question belongs to the chat the excerpt came from, so it never crosses.
-    if (!question.trim() || sessionId !== staged.sessionId) {
+    // The pane may have moved to another chat, or the excerpt been replaced, since
+    // this card rendered: send only while the store still holds THIS staged entry
+    // for the chat the pane shows now, so a question never crosses chats.
+    const current = stagedSideQuestionFor($stagedSideQuestions.get(), staged.surfaceId, sessionId)
+
+    if (!question.trim() || current !== staged) {
       return
     }
 

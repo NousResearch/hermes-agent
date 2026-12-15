@@ -19,6 +19,7 @@ export const frPromptCache: PromptCacheCopy = {
     `Reconstructions attendues : ${expected} · échecs inattendus : ${surprises}`,
   missLastTokens: (read, written) =>
     `${read} lus · ${written} jetons écrits (selon le fournisseur)`,
+  missWriteUnknown: "non indiqué",
   missWritten: (tokens) =>
     `${tokens} jetons écrits par des échecs inattendus (selon le fournisseur)`,
   missRecached: (tokens) =>

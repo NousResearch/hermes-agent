@@ -35,7 +35,7 @@ class PromptCacheMissReport(Result):
     cause: str
     confidence: str
     read_tokens: int
-    write_tokens: int
+    write_tokens: int | None = None  # None: the reply named no write counter
     prompt_tokens: int
     diverged_at: str
 
@@ -53,7 +53,8 @@ class PromptCacheMiss(Result):
     """``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger.
     ``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is
     ``main`` or ``child`` (a subagent's own agent). ``written_tokens`` is what the provider reported
-    writing on unexpected misses, ``recached_tokens`` Hermes' estimate of what they did not read."""
+    writing on unexpected misses (``writes_unknown`` of them named no write counter), ``recached_tokens``
+    Hermes' estimate of what they did not read."""
 
     scope: str
     observed: str
@@ -62,6 +63,7 @@ class PromptCacheMiss(Result):
     surprises: int
     recached_tokens: int
     written_tokens: int = 0
+    writes_unknown: int = 0
     last: PromptCacheMissReport | None = None
     children: PromptCacheMissChildren | None = None
 

@@ -76,9 +76,11 @@ class CanonicalUsage:
     # Messages wire) ``cache_creation.ephemeral_5m/1h_input_tokens``, OpenAI Responses
     # ``cache_write_tokens_details.ttl_30m/12h_tokens``. ``(("1h", 4096),)``; empty = not reported.
     cache_write_by_ttl: tuple[tuple[str, int], ...] = ()
-    # The reply named a cache read or write counter at all, zero included (``cache_usage_reported``): an
-    # explicit ``cached_tokens: 0`` is a cold read, a reply without the field cannot tell a hit from a miss.
+    # The reply named a cache READ counter, zero included (``cache_usage_reported``): an explicit
+    # ``cached_tokens: 0`` is a cold read, a reply without it cannot tell a hit from a miss (a write counter
+    # alone says nothing about reads). ``cache_write_reported`` is the same for the write counter.
     cache_reported: bool = field(default=False, compare=False)
+    cache_write_reported: bool = field(default=False, compare=False)
 
     @property
     def prompt_tokens(self) -> int:
@@ -100,7 +102,7 @@ class CanonicalUsage:
         })
 
 
-_PER_RESPONSE_FIELDS = frozenset({"raw_usage", "cache_write_by_ttl", "cache_reported"})
+_PER_RESPONSE_FIELDS = frozenset({"raw_usage", "cache_write_by_ttl", "cache_reported", "cache_write_reported"})
 
 
 @dataclass(frozen=True)
@@ -749,11 +751,14 @@ def _field_present(obj: Any, path: tuple[str, ...]) -> bool:
     return isinstance(obj, (int, float)) and not isinstance(obj, bool)
 
 
-def cache_usage_reported(response_usage: Any, *, provider: Optional[str] = None, api_mode: Optional[str] = None) -> bool:
-    """The reply names a cache read or write counter at all, zero included: an explicit ``cached_tokens: 0``
-    is a cold read, while a reply with no cache field cannot tell a hit from a miss."""
-    _, _, reads, writes = _usage_shape(provider, api_mode)
-    return bool(response_usage) and any(_field_present(response_usage, path) for path in (*reads, *writes))
+def cache_usage_reported(response_usage: Any, *, provider: Optional[str] = None, api_mode: Optional[str] = None,
+                         writes: bool = False) -> bool:
+    """The reply names a cache read counter (``writes=True``: a write counter) at all, zero included: an
+    explicit ``cached_tokens: 0`` is a cold read, while a reply with no such field cannot tell a hit from a
+    miss."""
+    _, _, read_paths, write_paths = _usage_shape(provider, api_mode)
+    paths = write_paths if writes else read_paths
+    return bool(response_usage) and any(_field_present(response_usage, path) for path in paths)
 
 
 def normalize_usage(
@@ -807,6 +812,7 @@ def normalize_usage(
         raw_usage=dict(u) if isinstance(u, dict) else (u.model_dump() if callable(getattr(u, 'model_dump', None)) else None),
         cache_write_by_ttl=cache_write_tiers(u),
         cache_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode),
+        cache_write_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode, writes=True),
     )
 
 

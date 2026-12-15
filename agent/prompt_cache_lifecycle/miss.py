@@ -35,6 +35,8 @@ from collections import OrderedDict
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Optional
 
+from hermes_constants import get_hermes_home
+
 logger = logging.getLogger(__name__)
 
 #: A reply that reads less than this share of what the previous request had cached is a miss.
@@ -75,7 +77,7 @@ class MissReport:
     cause: str
     confidence: str  # expected | likely | possible | unknown
     read_tokens: int
-    write_tokens: int
+    write_tokens: Optional[int]  # None: the reply named no write counter
     prompt_tokens: int
     diverged_at: str
 
@@ -103,6 +105,7 @@ class MissLedger:
     surprises: int = 0
     recached_tokens: int = 0  # estimate: prompt tokens surprise misses did not read
     written_tokens: int = 0  # what the provider reported writing on surprise misses
+    writes_unknown: int = 0  # surprise misses whose reply named no write counter
     last: Optional[MissReport] = None
     children: Optional[ChildTally] = None
     answered: Optional[RequestFacts] = field(default=None, repr=False)
@@ -114,34 +117,40 @@ class MissLedger:
             return None
         return {"scope": self.scope, "observed": self.observed, "requests": self.requests,
                 "expected": self.expected, "surprises": self.surprises, "recached_tokens": self.recached_tokens,
-                "written_tokens": self.written_tokens,
+                "written_tokens": self.written_tokens, "writes_unknown": self.writes_unknown,
                 "last": asdict(self.last) if self.last is not None else None,
                 "children": self.children.payload() if self.children is not None else None}
 
 
 _ATTR = "_prompt_cache_miss_ledger"
-#: Ledgers by session id, so an agent rebuilt for the same conversation (a compaction or model switch
-#: evicts the old one) keeps the history and can still see the miss its rewrite causes.
-_BY_SESSION: OrderedDict[str, MissLedger] = OrderedDict()
+#: Ledgers by (profile home, session id), so an agent rebuilt for the same conversation (a compaction or
+#: model switch evicts the old one) keeps the history and can still see the miss its rewrite causes, while
+#: another profile's chat with the same session id never reads it.
+_BY_SESSION: OrderedDict[tuple[str, str], MissLedger] = OrderedDict()
 _BY_SESSION_CAP = 512
 _BY_SESSION_LOCK = threading.Lock()
+
+
+def _session_key(agent: Any) -> Optional[tuple[str, str]]:
+    session_id = str(getattr(agent, "session_id", "") or "")
+    return (str(get_hermes_home()), session_id) if session_id else None
 
 
 def _ledger(agent: Any) -> MissLedger:
     ledger = getattr(agent, _ATTR, None)
     if isinstance(ledger, MissLedger):
         return ledger
-    session_id = str(getattr(agent, "session_id", "") or "")
+    key = _session_key(agent)
     with _BY_SESSION_LOCK:
-        ledger = _BY_SESSION.get(session_id) if session_id else None
+        ledger = _BY_SESSION.get(key) if key else None
         if ledger is None:
             ledger = MissLedger(scope=_scope(agent))
-            if session_id:
-                _BY_SESSION[session_id] = ledger
+            if key:
+                _BY_SESSION[key] = ledger
                 while len(_BY_SESSION) > _BY_SESSION_CAP:
                     _BY_SESSION.popitem(last=False)
-        elif session_id:
-            _BY_SESSION.move_to_end(session_id)
+        elif key:
+            _BY_SESSION.move_to_end(key)
     setattr(agent, _ATTR, ledger)
     return ledger
 
@@ -267,16 +276,17 @@ def _cause(previous: RequestFacts, current: RequestFacts) -> tuple[str, str, str
 _CONFIDENCE = {"expected": "expected", "expired": "possible", UNEXPLAINED: "unknown"}
 
 
-def classify(ledger: MissLedger, current: RequestFacts, *, read: int, write: int, prompt: int,
+def classify(ledger: MissLedger, current: RequestFacts, *, read: int, write: Optional[int], prompt: int,
              reported: bool = True) -> Optional[MissReport]:
     """Fold one answered request into ``ledger`` (pure: no agent, no clock); the new miss, if any.
-    ``reported`` is False when the reply named no cache counter (zeros then mean nothing)."""
+    ``reported`` is False when the reply named no cache READ counter (a zero read then means nothing, even
+    beside a write); ``write`` is None when it named no write counter (unknown, never a reported zero)."""
     previous, cached = ledger.answered, ledger.answered_cached
     ledger.in_flight, ledger.requests, ledger.scope = None, ledger.requests + 1, current.scope
     if not reported:
         ledger.observed = "unreported"
         return None  # the baseline stays the last reply that reported its cache
-    ledger.answered, ledger.answered_cached = current, read + write
+    ledger.answered, ledger.answered_cached = current, read + (write or 0)
     if previous is None or cached <= 0:
         ledger.observed = "first"
         return None
@@ -290,7 +300,8 @@ def classify(ledger: MissLedger, current: RequestFacts, *, read: int, write: int
     else:
         ledger.surprises += 1
         ledger.recached_tokens += max(0, prompt - read)
-        ledger.written_tokens += write
+        ledger.written_tokens += write or 0
+        ledger.writes_unknown += write is None
     confidence = "expected" if kind == "expected" else _CONFIDENCE.get(cause, "likely")
     ledger.last = MissReport(at=current.sent_at, kind=kind, cause=cause, confidence=confidence, read_tokens=read,
                              write_tokens=write, prompt_tokens=prompt, diverged_at=point)
@@ -307,7 +318,7 @@ def _fold_child(agent: Any, report: MissReport) -> None:
         tally.expected += 1
     else:
         tally.surprises += 1
-        tally.written_tokens += report.write_tokens
+        tally.written_tokens += report.write_tokens or 0
     tally.last = report
 
 
@@ -319,9 +330,11 @@ def observe_response(agent: Any, usage: Any, *, upstream: Optional[str] = None) 
         if current is None:
             return
         read = int(getattr(usage, "cache_read_tokens", 0) or 0)
-        write = int(getattr(usage, "cache_write_tokens", 0) or 0)
+        write: Optional[int] = int(getattr(usage, "cache_write_tokens", 0) or 0)
         prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
-        reported = bool(getattr(usage, "cache_reported", read + write > 0))
+        reported = bool(getattr(usage, "cache_reported", read > 0))
+        if not getattr(usage, "cache_write_reported", bool(write)):
+            write = None
         report = classify(ledger, replace(current, upstream=upstream), read=read, write=write, prompt=prompt,
                           reported=reported)
         if report is not None and current.scope == "child":
@@ -336,8 +349,9 @@ def miss_payload(agent: Any) -> Optional[dict[str, Any]]:
         return None
     ledger = getattr(agent, _ATTR, None)
     if not isinstance(ledger, MissLedger):
+        key = _session_key(agent)
         with _BY_SESSION_LOCK:
-            ledger = _BY_SESSION.get(str(getattr(agent, "session_id", "") or ""))
+            ledger = _BY_SESSION.get(key) if key else None
     return ledger.payload() if isinstance(ledger, MissLedger) else None
 
 

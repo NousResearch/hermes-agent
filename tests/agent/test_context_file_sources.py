@@ -113,3 +113,38 @@ def test_truncation_marker_names_the_omitted_sections_only():
     marker = out[out.index("[...truncated"):out.index("]", out.index("[...truncated"))]
     assert "Lost section; Lost subsection" in marker
     assert "Kept head" not in marker and "Kept tail" not in marker and "shell comment" not in marker
+
+
+def test_manifest_reports_what_loaded_when_it_loaded_not_what_disk_says_now(project, tmp_path_factory):
+    """/context reads the record taken when the prompt was built plus each nested AGENTS.md the session actually
+    pulled in on first touch; a later edit or a file created after the build is never reported as loaded."""
+    from types import SimpleNamespace
+
+    from agent.context_file_sources import context_file_sources_for_agent, record_loaded_context_sources
+    from agent.subdirectory_hints import SubdirectoryHintTracker
+
+    (project / "AGENTS.md").write_text("root rules")
+    (project / "svc").mkdir()
+    (project / "svc" / "AGENTS.md").write_text("svc rules")
+    (project / "svc" / "CLAUDE.md").write_text("ignored: AGENTS.md wins in svc")
+    home = tmp_path_factory.mktemp("home")
+    agent = SimpleNamespace(skip_context_files=False, platform="cli", _context_cwd_is_launch_artifact=False,
+                            _subdirectory_hints=SubdirectoryHintTracker(str(project)))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("agent.runtime_cwd.resolve_context_cwd", lambda **_k: project)
+        mp.setattr("agent.system_prompt._agent_home", lambda _a: home)
+        record_loaded_context_sources(agent)
+        assert agent._subdirectory_hints.check_tool_call("read_file", {"path": str(project / "svc" / "x.py")})
+        (project / "AGENTS.md").write_text("root rules, edited after the prompt was built")
+        (project / "CLAUDE.md").write_text("created after the build")
+        entries = _by_label(context_file_sources_for_agent(agent))
+
+    root = entries["AGENTS.md"]
+    assert root["scope"] == "startup" and root["loaded"] and root["status"] == "changed" and len(root["digest"]) == 12
+    assert entries["CLAUDE.md"]["loaded"] is False and entries["CLAUDE.md"]["status"] == "added"
+    svc = entries["svc/AGENTS.md"]
+    assert svc["scope"] == "subdirectory" and svc["loaded"] and svc["status"] == "loaded" and "read_file" in svc["reason"]
+    assert "svc/CLAUDE.md" not in entries
+    assert all("content" not in e for e in entries.values())
+    lines = "\n".join(render_context_file_lines(list(entries.values())))
+    assert "svc/AGENTS.md" in lines and "read_file" in lines and "changed on disk" in lines and root["digest"][:8] in lines

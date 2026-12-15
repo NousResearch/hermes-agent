@@ -7,6 +7,11 @@ shadowed by a higher-priority context type, blocked by the injection scan (or, f
 flagged but loaded), empty/unreadable, skipped by the containment check, or suppressed by the install-tree guard. Nothing here builds a prompt or touches the truncation-warning ContextVar, so it
 is free of cache impact.
 
+For a live agent the manifest is the record taken when its prompt was built (``record_loaded_context_sources``)
+plus every nested hint file the session pulled in on first touch (``SubdirectoryHintTracker.loaded_sources``),
+reconciled against disk: a loaded file edited since is ``changed`` (the session keeps the copy it loaded) and
+one that appeared after the build is ``added`` (never loaded). Entries carry a content digest, never content.
+
 Approximations (the manifest re-derives, it does not re-render): the truncation check sizes the raw
 ``## label`` section, so a .hermes.md whose YAML frontmatter the builder strips can read a few chars larger
 here, and the AGENTS.md directory-chain cap (applied to the merged chain after per-file caps) is not modelled.
@@ -14,12 +19,16 @@ here, and the AGENTS.md directory-chain cap (applied to the merged chain after p
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent import prompt_builder as _pb
 from agent.model_metadata import estimate_tokens_rough
+
+logger = logging.getLogger(__name__)
 
 # status -> (glyph, note shown after the token count; "" = none)
 _STATUS_DISPLAY = {
@@ -32,13 +41,28 @@ _STATUS_DISPLAY = {
     "unreadable": ("✗", "not loaded — could not be read"),
     "skipped": ("✗", "not loaded — resolves outside the project or to a protected file"),
     "suppressed": ("○", "not loaded — cwd fell back to the Hermes install tree"),
+    "changed": ("◑", "loaded — changed on disk since; this session keeps the loaded copy"),
+    "added": ("○", "not loaded — appeared after this session's prompt was built"),
+    "duplicate": ("○", "not loaded — same content already loaded"),
+}
+
+# Why a startup file is in the prompt, by discovery type (``prompt_builder._CONTEXT_FILE_CANDIDATES``).
+_STARTUP_REASONS = {
+    "hermes_md": "nearest .hermes.md up to the git root", "agents_md": "AGENTS.md chain, git root to cwd",
+    "claude_md": "CLAUDE.md in cwd", "cursorrules": "cursor rules in cwd", "soul": "profile identity",
 }
 
 
-def _entry(label: str, path: Path, content: str, status: str) -> dict[str, Any]:
+def content_digest(content: str) -> str:
+    """Short sha256 of a context file's text: identifies the loaded revision without carrying its content."""
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:12] if content else ""
+
+
+def _entry(label: str, path: Path, content: str, status: str, kind: str = "") -> dict[str, Any]:
     return {
         "label": label, "path": str(path), "chars": len(content), "est_tokens": estimate_tokens_rough(content),
-        "loaded": status in ("loaded", "truncated", "flagged"), "status": status,
+        "loaded": status in ("loaded", "truncated", "flagged", "changed"), "status": status,
+        "digest": content_digest(content), "scope": "startup", "reason": _STARTUP_REASONS.get(kind, ""),
     }
 
 
@@ -86,7 +110,7 @@ def list_context_file_sources(
             status = _loaded_status(content, len(f"## {label}\n\n{content}"), max_chars)
         else:
             status = "shadowed"
-        sources.append(_entry(label, path, content, status))
+        sources.append(_entry(label, path, content, status, kind))
 
     if not skip_soul:
         home = Path(home_override) if home_override is not None else _pb.get_hermes_home()
@@ -95,15 +119,13 @@ def list_context_file_sources(
             content = _pb._read_context_file(soul_path) or ""  # None only with a containment root
             status = (_loaded_status(content, len(content), max_chars, user_authored=True) if content
                       else _empty_status(soul_path))
-            sources.append(_entry("SOUL.md", soul_path, content, status))
+            sources.append(_entry("SOUL.md", soul_path, content, status, "soul"))
     return sources
 
 
-def context_file_sources_for_agent(agent: Any) -> list[dict[str, Any]]:
-    """The manifest for a live agent, resolved exactly like ``agent.system_prompt._context_files_part``
+def _disk_sources_for_agent(agent: Any) -> list[dict[str, Any]]:
+    """The manifest as disk reads now, resolved exactly like ``agent.system_prompt._context_files_part``
     (session cwd, install-tree policy per platform, the agent's own profile home)."""
-    if getattr(agent, "skip_context_files", False):
-        return []
     from agent.runtime_cwd import resolve_context_cwd
     from agent.system_prompt import _agent_home
     launch_artifact = getattr(agent, "_context_cwd_is_launch_artifact", False)
@@ -115,6 +137,45 @@ def context_file_sources_for_agent(agent: Any) -> list[dict[str, Any]]:
     )
 
 
+def record_loaded_context_sources(agent: Any) -> None:
+    """Remember which context files this agent's prompt was just built from (called by the prompt build).
+    In-memory only: nothing reaches the prompt; a failure leaves ``/context`` on its disk-read fallback."""
+    if getattr(agent, "skip_context_files", False):
+        return
+    try:
+        agent._context_sources_at_load = _disk_sources_for_agent(agent)
+    except Exception as exc:  # observability must never break a prompt build
+        logger.debug("could not record loaded context sources: %s", exc)
+
+
+def _reconciled(recorded: list[dict[str, Any]], now: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*recorded* (load time) against *now* (disk): a loaded file whose digest moved is ``changed``; a file
+    disk shows with content that the record never saw is ``added``. Everything else keeps its load-time status."""
+    current = {src["path"]: src for src in now}
+    out = []
+    for src in recorded:
+        later = current.get(src["path"])
+        if src.get("loaded") and later is not None and later.get("digest") != src.get("digest"):
+            src = {**src, "status": "changed"}
+        out.append(src)
+    seen = {src["path"] for src in recorded}
+    out += [{**src, "status": "added", "loaded": False} for src in now if src["path"] not in seen and src["chars"]]
+    return out
+
+
+def context_file_sources_for_agent(agent: Any) -> list[dict[str, Any]]:
+    """The manifest for a live agent: the load-time record (startup files, then nested files loaded on first
+    touch) reconciled against disk. Without a record (a resumed session reusing its stored prompt) it falls
+    back to the disk read, which is what that prompt was built from unless files moved since."""
+    if getattr(agent, "skip_context_files", False):
+        return []
+    now = _disk_sources_for_agent(agent)
+    recorded = getattr(agent, "_context_sources_at_load", None)
+    sources = _reconciled(recorded, now) if isinstance(recorded, list) else now
+    tracker = getattr(agent, "_subdirectory_hints", None)
+    return sources + [dict(src) for src in getattr(tracker, "loaded_sources", ())]
+
+
 def render_context_file_lines(sources: list[dict[str, Any]]) -> list[str]:
     """Plain-text ``Context files`` block for ``/context``; [] when nothing was found."""
     if not sources:
@@ -123,6 +184,12 @@ def render_context_file_lines(sources: list[dict[str, Any]]) -> list[str]:
     lines = ["Context files"]
     for src in sources:
         glyph, note = _STATUS_DISPLAY.get(str(src.get("status") or ""), ("•", ""))
+        if src.get("scope") == "subdirectory" and src.get("loaded"):
+            note = f"{note}; " if note else ""
+            note += str(src.get("reason") or "loaded on first touch")
+        if src.get("loaded") and src.get("digest"):
+            note = f"{note} · " if note else ""
+            note += f"sha256:{str(src['digest'])[:8]}"
         suffix = f"  ({note})" if note else ""
         lines.append(f"{glyph} {src.get('label') or ''!s:<{width}} ~{int(src.get('est_tokens') or 0):>9,} tokens{suffix}")
     return lines

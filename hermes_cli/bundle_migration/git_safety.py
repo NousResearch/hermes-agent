@@ -339,19 +339,20 @@ def _default_path_redirects_outside_home(default_candidate: Path, hermes_home: P
     return _norm_path_key(default_candidate) != os.path.normcase(str(expected))
 
 
-def _generated_launcher(path: Path, root: Path) -> bool:
+def _generated_launcher(path: Path, root: Path, python: Path) -> bool:
     from hermes_cli import _launchers
 
     if _is_link_or_junction(path) or not path.is_file() or path.stem not in _launchers.WINDOWS_BIN_LAUNCHERS:
         return False
     # Rebuild from the bundled template. Never run code from the checkout to verify it.
-    python = _launchers._launcher_python(path)
-    if not python:
-        return False
     script = _launchers._launcher_script(path.stem, root, None)
     if path.suffix == ".exe":
         with ZipFile(path) as archive:
-            return archive.namelist() == ["__main__.py"] and archive.read("__main__.py") == script.encode()
+            return (
+                _launchers._launcher_python(path) == python
+                and archive.namelist() == ["__main__.py"]
+                and archive.read("__main__.py") == script.encode()
+            )
     if path.suffix == ".cmd":
         encoded = base64.b64encode(script.encode()).decode("ascii")
         code = f"import base64; exec(base64.b64decode('{encoded}'))"
@@ -365,6 +366,9 @@ def _generated_launcher(path: Path, root: Path) -> bool:
 
 def _only_generated_launchers(root: Path, status: str) -> bool:
     """The installer publishes inside the ignored .hermes/ directory. Never waive deletion safety."""
+    from hermes_cli import _launchers
+    from pm.environments import store_root
+
     ignored = {
         _unquote_git_path(line[3:]).rstrip("/") for line in status.splitlines()
         if line.startswith("!! ") and not _is_disposable_ignored_path(line[3:])
@@ -376,9 +380,11 @@ def _only_generated_launchers(root: Path, status: str) -> bool:
     try:
         if _is_link_or_junction(local) or _is_link_or_junction(commands) or set(local.iterdir()) != {commands}:
             return False
+        # Read the source store's pin, not an inherited Desktop runtime or the launcher itself.
+        python = _launchers._store_python(store_root(root, honor_runtime_override=False))
         files = list(commands.iterdir())
-        return bool(files) and all(_generated_launcher(path, root) for path in files)
-    except (OSError, ValueError, BadZipFile, RuntimeError):
+        return python is not None and bool(files) and all(_generated_launcher(path, root, python) for path in files)
+    except (OSError, ValueError, BadZipFile, RuntimeError, TypeError, AttributeError):
         return False
 
 

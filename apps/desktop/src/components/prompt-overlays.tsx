@@ -3,6 +3,7 @@
 import { useStore } from '@nanostores/react'
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
 
+import { PreviewDownloadQueue } from '@/app/chat/right-rail/preview-download-review'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -614,10 +615,15 @@ export function PromptOverlays({ sessionId }: { sessionId: string | null }) {
 }
 
 /** The window's sessionless prompts (a Bot Screen install's sudo card is raised by the
- *  connection, not by a turn). Each window shell mounts it once, outside any chat, so the
+ *  connection, not by a turn; a held in-app browser download whose page left this window). Each window shell mounts it once, outside any chat, so the
  *  Bots view can answer it. */
 export function AppPromptOverlays() {
-  return <PromptDialogs sessionId={null} />
+  return (
+    <>
+      <PromptDialogs sessionId={null} />
+      <PreviewDownloadQueue />
+    </>
+  )
 }
 
 function PromptDialogs({ sessionId }: { sessionId: string | null }) {

@@ -12,13 +12,14 @@ type Handler = (event: { sender: { id: number } }, payload: unknown) => unknown
 const roots: string[] = []
 
 // IPC handlers register once per process, so each case loads a fresh module.
-async function rig() {
+async function rig(downloadsRoot?: string) {
   vi.resetModules()
-  const { installPreviewDownloadReview, PREVIEW_DOWNLOAD_DECIDE, PREVIEW_DOWNLOAD_REVEAL } = await import('./preview-downloads')
+  const { installPreviewDownloadReview, PREVIEW_DOWNLOAD_DECIDE, PREVIEW_DOWNLOAD_FORGET, PREVIEW_DOWNLOAD_REVEAL } =
+    await import('./preview-downloads')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-downloads-'))
   roots.push(root)
-  const downloads = path.join(root, 'Downloads')
-  fs.mkdirSync(downloads)
+  const downloads = downloadsRoot ?? path.join(root, 'Downloads')
+  fs.mkdirSync(downloads, { recursive: true })
   const handlers = new Map<string, Handler>()
   const revealed: string[] = []
   const sent: PreviewDownloadView[] = []
@@ -75,8 +76,11 @@ async function rig() {
     handlers.get(PREVIEW_DOWNLOAD_DECIDE)!({ sender: { id: senderId } }, { action, id })
 
   const reveal = (id: string) => handlers.get(PREVIEW_DOWNLOAD_REVEAL)!({ sender: { id: 7 } }, { id })
+  const forget = (senderId: number, id: string) => handlers.get(PREVIEW_DOWNLOAD_FORGET)!({ sender: { id: senderId } }, { id })
+  const settled = (id: string) =>
+    vi.waitFor(() => expect(['saved', 'failed']).toContain(sent.filter(view => view.id === id).at(-1)?.state))
 
-  return { decide, downloads, reveal, revealed, sent, start }
+  return { decide, downloads, forget, reveal, revealed, sent, settled, staging: deps.stagingDir(), start }
 }
 
 afterEach(() => {
@@ -108,6 +112,7 @@ describe('installPreviewDownloadReview', () => {
     expect(download.calls).not.toContain('resume')
 
     expect(r.decide(7, card.id, 'save')).toBe(true)
+    await r.settled(card.id)
     expect(r.sent.at(-1)).toMatchObject({ savedName: 'report (1).pdf', state: 'saved' })
     expect(fs.readFileSync(path.join(r.downloads, 'report.pdf'), 'utf8')).toBe('older report')
     expect(fs.readFileSync(path.join(r.downloads, 'report (1).pdf'), 'utf8')).toBe('PDF')
@@ -117,6 +122,39 @@ describe('installPreviewDownloadReview', () => {
     expect(r.revealed).toEqual([path.join(r.downloads, 'report (1).pdf')])
     // A decided download cannot be decided again.
     expect(r.decide(7, card.id, 'discard')).toBe(false)
+
+    // Dismissing the settled card forgets it in Electron too; only its own window may.
+    expect(r.forget(99, card.id)).toBe(false)
+    expect(r.forget(7, card.id)).toBe(true)
+    expect(r.reveal(card.id)).toBe(false)
+    expect(r.forget(7, card.id)).toBe(false)
+  })
+
+  // Real files on two Linux filesystems: staging under TMPDIR, Downloads on the tmpfs at /dev/shm.
+  const shm = '/dev/shm'
+  const crossDevice = fs.existsSync(shm) && fs.statSync(shm).dev !== fs.statSync(os.tmpdir()).dev
+
+  it.skipIf(!crossDevice)('saves across filesystems without blocking and without overwriting', async () => {
+    const downloads = fs.mkdtempSync(path.join(shm, 'hermes-preview-downloads-'))
+    roots.push(downloads)
+    const r = await rig(downloads)
+    fs.writeFileSync(path.join(downloads, 'big.bin.pdf'), 'older')
+    const body = 'x'.repeat(48 * 1024 * 1024)
+    const card = (r.start('big.bin.pdf', 'application/pdf', ['https://example.com/big'], body), r.sent.at(-1)!)
+    let ticks = 0
+    const timer = setInterval(() => (ticks += 1), 0)
+
+    expect(r.decide(7, card.id, 'save')).toBe(true)
+    // The decision returns before the copy: the main process keeps serving other windows.
+    const ticksAtDecision = ticks
+    await r.settled(card.id)
+    clearInterval(timer)
+
+    expect(r.sent.at(-1)).toMatchObject({ savedName: 'big.bin (1).pdf', state: 'saved' })
+    expect(ticks).toBeGreaterThan(ticksAtDecision)
+    expect(fs.readFileSync(path.join(downloads, 'big.bin.pdf'), 'utf8')).toBe('older')
+    expect(fs.statSync(path.join(downloads, 'big.bin (1).pdf')).size).toBe(body.length)
+    expect(fs.readdirSync(r.staging)).toEqual([])
   })
 
   it('flags a file that can run code and discards it without anything reaching Downloads', async () => {

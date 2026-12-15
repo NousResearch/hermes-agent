@@ -630,6 +630,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   previewDownloads: {
     decide: (id, action) => ipcRenderer.invoke('hermes:preview-download:decide', { action, id }),
     reveal: id => ipcRenderer.invoke('hermes:preview-download:reveal', { id }),
+    forget: id => ipcRenderer.invoke('hermes:preview-download:forget', { id }),
     onChange: callback => {
       const listener = (_event, view) => callback(view)
       ipcRenderer.on('hermes:preview-download', listener)

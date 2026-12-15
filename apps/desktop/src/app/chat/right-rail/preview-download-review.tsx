@@ -6,9 +6,11 @@ import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import {
+  $mountedPreviewGuests,
   $previewDownloads,
   decidePreviewDownload,
   dismissPreviewDownload,
+  mountPreviewGuest,
   revealPreviewDownload,
   watchPreviewDownloads
 } from '@/store/preview-downloads'
@@ -128,6 +130,17 @@ function DownloadCard({ view }: { view: PreviewDownloadView }) {
   )
 }
 
+function DownloadList({ views }: { views: PreviewDownloadView[] }) {
+  // Bounded and scrollable: older cards (and their buttons) stay reachable under newer ones.
+  return (
+    <div className="pointer-events-auto flex max-h-full min-h-0 flex-col gap-2 overflow-y-auto" data-slot="preview-downloads-list">
+      {views.map(view => (
+        <DownloadCard key={view.id} view={view} />
+      ))}
+    </div>
+  )
+}
+
 /** Review cards for the downloads this pane's in-app browser page started. `contentRef` is the
  *  pane body holding that page's `<webview>`. */
 export function PreviewDownloadReview({ contentRef }: { contentRef: RefObject<HTMLElement | null> }) {
@@ -136,6 +149,9 @@ export function PreviewDownloadReview({ contentRef }: { contentRef: RefObject<HT
   useEffect(() => watchPreviewDownloads(), [])
 
   const guestId = guestIdOf(contentRef.current)
+
+  useEffect(() => (guestId === null ? undefined : mountPreviewGuest(guestId)), [guestId])
+
   const mine = Object.values(downloads).filter(view => view.guestId === guestId)
 
   if (!mine.length) {
@@ -143,10 +159,37 @@ export function PreviewDownloadReview({ contentRef }: { contentRef: RefObject<HT
   }
 
   return (
-    <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex flex-col gap-2" data-slot="preview-downloads">
-      {mine.map(view => (
-        <DownloadCard key={view.id} view={view} />
-      ))}
+    <div
+      className="pointer-events-none absolute inset-3 z-20 flex flex-col justify-end"
+      data-slot="preview-downloads"
+    >
+      <DownloadList views={mine} />
+    </div>
+  )
+}
+
+/** The window's own queue for downloads whose page is no longer in a pane here (its tab popped
+ *  out to another window, was closed, or docked back as a new page). Electron reports a download
+ *  only to the window that received it and accepts its decision only from there, so the card stays
+ *  in that window rather than following the page. Each window shell mounts this once. */
+export function PreviewDownloadQueue() {
+  const downloads = useStore($previewDownloads)
+  const mounted = useStore($mountedPreviewGuests)
+
+  useEffect(() => watchPreviewDownloads(), [])
+
+  const orphaned = Object.values(downloads).filter(view => !mounted.has(view.guestId))
+
+  if (!orphaned.length) {
+    return null
+  }
+
+  return (
+    <div
+      className="pointer-events-none fixed right-4 bottom-4 z-40 flex max-h-[60vh] w-80 flex-col justify-end"
+      data-slot="preview-downloads-window"
+    >
+      <DownloadList views={orphaned} />
     </div>
   )
 }

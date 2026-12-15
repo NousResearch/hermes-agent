@@ -29,5 +29,7 @@ export interface PreviewDownloadBridge {
   decide: (id: string, action: PreviewDownloadAction) => Promise<boolean>
   /** Show a saved download in the system file manager. Downloads are never opened. */
   reveal: (id: string) => Promise<boolean>
+  /** Drop a settled download (saved, discarded, failed) from Electron's records. */
+  forget: (id: string) => Promise<boolean>
   onChange: (callback: (view: PreviewDownloadView) => void) => () => void
 }

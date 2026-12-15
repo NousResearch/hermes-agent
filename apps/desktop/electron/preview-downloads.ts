@@ -26,6 +26,7 @@ import type { PreviewDownloadAction, PreviewDownloadState, PreviewDownloadView }
 export const PREVIEW_DOWNLOAD_CHANNEL = 'hermes:preview-download'
 export const PREVIEW_DOWNLOAD_DECIDE = 'hermes:preview-download:decide'
 export const PREVIEW_DOWNLOAD_REVEAL = 'hermes:preview-download:reveal'
+export const PREVIEW_DOWNLOAD_FORGET = 'hermes:preview-download:forget'
 
 // Programs, installers, scripts, shortcuts and mountable images: opening any of them can run code.
 const ACTIVE_EXTENSIONS = new Set([
@@ -97,41 +98,53 @@ export function candidateNames(filename: string): (index: number) => string {
   return index => (index === 0 ? `${stem}${extension}` : `${stem} (${index})${extension}`)
 }
 
-/** Move `from` into `dir` without ever replacing a file there; returns the final path. */
-export function placeWithoutOverwrite(from: string, dir: string, filename: string): string {
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code
+
+/** Put `from` at `target` only if nothing is there yet. False when the name is taken. A hard link
+ *  refuses an existing target; across filesystems (Downloads on another drive or a network folder)
+ *  an exclusive copy does, off the main thread so a large file never stalls the app. */
+async function placeAt(from: string, target: string): Promise<boolean> {
+  try {
+    await fs.promises.link(from, target)
+
+    return true
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') {
+      return false
+    }
+
+    if (!['EXDEV', 'EPERM', 'ENOTSUP'].includes(errorCode(error) ?? '')) {
+      throw error
+    }
+  }
+
+  try {
+    await fs.promises.copyFile(from, target, fs.constants.COPYFILE_EXCL)
+
+    return true
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') {
+      return false
+    }
+
+    // The exclusive copy created `target`, so a half-written file there is ours to remove.
+    await fs.promises.rm(target, { force: true })
+    throw error
+  }
+}
+
+/** Move `from` into `dir` without ever replacing a file there; resolves to the final path. */
+export async function placeWithoutOverwrite(from: string, dir: string, filename: string): Promise<string> {
   const nameAt = candidateNames(path.basename(filename) || 'download')
 
   for (let index = 0; index < 1000; index += 1) {
     const target = path.join(dir, nameAt(index))
 
-    try {
-      // A hard link refuses an existing target, so a same-named file is never replaced.
-      fs.linkSync(from, target)
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
+    if (await placeAt(from, target)) {
+      await fs.promises.rm(from, { force: true })
 
-      if (code === 'EEXIST') {
-        continue
-      }
-
-      if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOTSUP') {
-        throw error
-      }
-
-      try {
-        fs.copyFileSync(from, target, fs.constants.COPYFILE_EXCL)
-      } catch (copyError) {
-        if ((copyError as NodeJS.ErrnoException).code === 'EEXIST') {
-          continue
-        }
-
-        throw copyError
-      }
+      return target
     }
-
-    fs.rmSync(from, { force: true })
-
-    return target
   }
 
   throw new Error(`no free name for ${filename} in ${dir}`)
@@ -146,7 +159,8 @@ export interface PreviewDownloadDeps {
 
 interface PendingDownload {
   view: PreviewDownloadView
-  item: DownloadItem
+  /** Dropped once the transfer ends, so a settled card holds no Chromium download. */
+  item: DownloadItem | null
   host: WebContents
   stagedPath: string
   stagedComplete: boolean
@@ -155,6 +169,7 @@ interface PendingDownload {
 
 const pending = new Map<string, PendingDownload>()
 const reviewedSessions = new WeakSet<Session>()
+const watchedHosts = new WeakSet<WebContents>()
 let handlersFor: null | PreviewDownloadDeps = null
 
 function electronDeps(): PreviewDownloadDeps {
@@ -174,17 +189,19 @@ function publish(entry: PendingDownload, state: PreviewDownloadState, extra: Par
   }
 }
 
-function finishSave(entry: PendingDownload, deps: PreviewDownloadDeps) {
+async function finishSave(entry: PendingDownload, deps: PreviewDownloadDeps) {
   try {
-    entry.savedPath = placeWithoutOverwrite(entry.stagedPath, deps.downloadsDir(), entry.view.filename)
+    entry.savedPath = await placeWithoutOverwrite(entry.stagedPath, deps.downloadsDir(), entry.view.filename)
     publish(entry, 'saved', { savedName: path.basename(entry.savedPath) })
   } catch {
-    fs.rmSync(entry.stagedPath, { force: true })
+    await fs.promises.rm(entry.stagedPath, { force: true })
     publish(entry, 'failed')
   }
 }
 
 function onItemDone(entry: PendingDownload, state: string, deps: PreviewDownloadDeps) {
+  entry.item = null
+
   if (state !== 'completed') {
     fs.rmSync(entry.stagedPath, { force: true })
 
@@ -199,7 +216,7 @@ function onItemDone(entry: PendingDownload, state: string, deps: PreviewDownload
 
   // A small file can finish before the pause lands: it stays staged until the person decides.
   if (entry.view.state === 'saving') {
-    finishSave(entry, deps)
+    void finishSave(entry, deps)
   }
 }
 
@@ -214,7 +231,7 @@ function decide(entry: PendingDownload, action: PreviewDownloadAction, deps: Pre
     if (entry.stagedComplete) {
       fs.rmSync(entry.stagedPath, { force: true })
     } else {
-      entry.item.cancel()
+      entry.item?.cancel()
     }
 
     return true
@@ -223,13 +240,15 @@ function decide(entry: PendingDownload, action: PreviewDownloadAction, deps: Pre
   publish(entry, 'saving')
 
   if (entry.stagedComplete) {
-    finishSave(entry, deps)
+    void finishSave(entry, deps)
   } else {
-    entry.item.resume()
+    entry.item?.resume()
   }
 
   return true
 }
+
+const SETTLED = new Set<PreviewDownloadState>(['discarded', 'failed', 'saved'])
 
 function ownedEntry(event: IpcMainInvokeEvent, payload: unknown): null | PendingDownload {
   const id = typeof (payload as { id?: unknown })?.id === 'string' ? (payload as { id: string }).id : ''
@@ -263,6 +282,18 @@ function registerHandlers(deps: PreviewDownloadDeps) {
 
     return true
   })
+  // A dismissed card is forgotten here too, so a long-lived window keeps no settled downloads.
+  deps.registerHandler(PREVIEW_DOWNLOAD_FORGET, (event, payload) => {
+    const entry = ownedEntry(event, payload)
+
+    if (!entry || !SETTLED.has(entry.view.state)) {
+      return false
+    }
+
+    pending.delete(entry.view.id)
+
+    return true
+  })
 }
 
 function discardForHost(host: WebContents) {
@@ -272,7 +303,7 @@ function discardForHost(host: WebContents) {
 
       if (entry.view.state === 'review' || entry.view.state === 'saving') {
         entry.view = { ...entry.view, state: 'discarded' }
-        entry.item.cancel()
+        entry.item?.cancel()
         fs.rmSync(entry.stagedPath, { force: true })
       }
     }
@@ -311,7 +342,8 @@ function stage(item: DownloadItem, guest: WebContents, host: WebContents, deps: 
   pending.set(id, entry)
   item.once('done', (_event, state) => onItemDone(entry, state, deps))
 
-  if (![...pending.values()].some(other => other !== entry && other.host === host)) {
+  if (!watchedHosts.has(host)) {
+    watchedHosts.add(host)
     host.once('destroyed', () => discardForHost(host))
   }
 

@@ -10,13 +10,8 @@ import { $sessionStates, $sessionTiles, storedSessionIdForRuntimeId } from '@/st
 
 import type { QueueEditState } from './composer-utils'
 import { DetachedWorkerPause } from './detached-worker-pause'
-import {
-  cancelQueuedPrompt,
-  discardLostPrompt,
-  type LostSteerOutcome,
-  resumeParkedQueue,
-  steerQueuedPromptReconciled
-} from './discard-lost-prompt'
+import { cancelQueuedPrompt, discardLostPrompt, resumeParkedQueue } from './discard-lost-prompt'
+import { type LostSteerOutcome, steerQueuedPromptReconciled } from './lost-steer-receipt'
 import { QueuePanel } from './queue-panel'
 
 /** The notice for a Steer whose acknowledgement was lost and whose turn then ended. It reports

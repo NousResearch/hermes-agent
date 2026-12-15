@@ -1,3 +1,4 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -7,11 +8,20 @@ import { en } from '@/i18n/en'
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { reconcilePendingSubmissions } from '@/store/pending-submissions'
-import { $sessions } from '@/store/session'
+import { $gatewayState, $sessions } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
 
 import { renderComposerQueueSlot } from './queue-slot'
 
-afterEach(() => { cleanup(); $queuedPromptsBySession.set({}); $sessions.set([]); clearNotifications(); localStorage.clear() })
+afterEach(() => {
+  cleanup()
+  $queuedPromptsBySession.set({})
+  $sessions.set([])
+  $sessionStates.set({})
+  $gatewayState.set('idle')
+  clearNotifications()
+  localStorage.clear()
+})
 
 function makeInputs(
   request = vi.fn(async () => ({})),
@@ -349,4 +359,105 @@ it('a refused steer whose receipt shows the card still queued keeps the plain fa
   const notice = await steerWithLostAck(params => ({ admission_id: params.admission_id, status: 'queued' }))
 
   expect(notice).toMatchObject({ kind: 'error', title: en.composer.queueStuckTitle })
+})
+
+// The first read cannot close delivery (offline, still queued under a live turn, in transfer): the
+// card is read again when its turn settles or the owner reconnects. Never re-sent, never "not sent".
+const working = (busy: boolean) => $sessionStates.set({ 'runtime-1': { busy, storedSessionId: 'stored' } as never })
+
+async function steerWithOpenDelivery(steerError: unknown, receipts: (() => unknown)[]) {
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'adm-1', status: 'queued', user: 'later please', controls: ['steer', 'replace'] }
+  ])
+  const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+    if (method === 'prompt.steer_queued') {
+      throw steerError
+    }
+
+    const next = receipts.shift()
+
+    return next ? { admission_id: params.admission_id, ...(next() as object) } : new Promise(() => undefined)
+  })
+  renderSlot(request as never)
+  await expand()
+  fireEvent.click(rowButtons('later please').getByRole('button', { name: en.composer.queueSteer }))
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+
+  return request
+}
+
+const methods = (request: ReturnType<typeof vi.fn>) => request.mock.calls.map(([method]) => method)
+const lost = new Error('gateway connection closed')
+
+it('a lost ack read as in transfer is read again when the turn settles, never reported not sent', async () => {
+  working(true)
+  const listeners = $gatewayState.lc
+  const request = await steerWithOpenDelivery(lost, [
+    () => ({ status: 'started' }),
+    () => ({ status: 'terminal', outcome: 'interrupted', steer_evidence: 'needs_confirmation' })
+  ])
+
+  // A second Steer while it is open joins it: no second send.
+  fireEvent.click(rowButtons('later please').getByRole('button', { name: en.composer.queueSteer }))
+  await Promise.resolve()
+  expect($notifications.get()).toEqual([])
+  expect(methods(request)).toEqual(['prompt.steer_queued', 'prompt.receipt'])
+
+  working(false)
+  await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+  expect($notifications.get()[0]).toMatchObject({ kind: 'warning', title: en.composer.steerUnansweredTitle })
+  expect(methods(request)).toEqual(['prompt.steer_queued', 'prompt.receipt', 'prompt.receipt'])
+  expect($gatewayState.lc).toBe(listeners)
+})
+
+it('a lost ack whose receipt is unreachable is read again on reconnect', async () => {
+  $gatewayState.set('closed')
+  const request = await steerWithOpenDelivery(lost, [
+    () => {
+      throw new Error('offline')
+    },
+    () => ({ status: 'terminal', outcome: 'steered' })
+  ])
+  await Promise.resolve()
+  expect($notifications.get()).toEqual([])
+
+  $gatewayState.set('open')
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+  await Promise.resolve()
+  expect($notifications.get()).toEqual([]) // it landed: nothing to report
+})
+
+it('a lost ack still queued under a live turn is not reported until the turn settles', async () => {
+  working(true)
+  const request = await steerWithOpenDelivery(lost, [() => ({ status: 'queued' }), () => ({ status: 'queued' })])
+  await Promise.resolve()
+  expect($notifications.get()).toEqual([])
+
+  working(false)
+  await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+  expect($notifications.get()[0]).toMatchObject({ kind: 'error', title: en.composer.queueStuckTitle })
+  expect(methods(request)).toEqual(['prompt.steer_queued', 'prompt.receipt', 'prompt.receipt'])
+})
+
+it('an owner refusal is not sent at once, even under a live turn', async () => {
+  working(true)
+  const refused = new JsonRpcGatewayError('steer_unavailable', { code: 4001, data: { reason: 'steer_unavailable' } })
+  const request = await steerWithOpenDelivery(refused, [() => ({ status: 'queued' })])
+
+  await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+  expect($notifications.get()[0]).toMatchObject({ kind: 'error', title: en.composer.queueStuckTitle })
+  expect(methods(request)).toEqual(['prompt.steer_queued', 'prompt.receipt'])
+})
+
+it('a pending recheck whose chat changes owner reports unconfirmed and reads no more', async () => {
+  working(true)
+  const listeners = $gatewayState.lc
+  const request = await steerWithOpenDelivery(lost, [() => ({ status: 'started' })])
+  await Promise.resolve()
+
+  $sessions.set([{ id: 'stored', connection_id: 'elsewhere', profile: 'other' }] as never)
+  await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+  expect($notifications.get()[0]).toMatchObject({ kind: 'warning', title: en.composer.steerUnknownTitle })
+  expect(methods(request)).toEqual(['prompt.steer_queued', 'prompt.receipt'])
+  expect($gatewayState.lc).toBe(listeners)
 })

@@ -14,6 +14,7 @@
  * in a scope (the baseline): a run first seen while still running notifies
  * when it completes; nothing replays on launch, reconnect or profile switch.
  */
+import { randomUuid } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { INBOX_ROUTE } from '@/app/routes'
@@ -60,6 +61,8 @@ interface InboxListResponse {
   retained_count?: number
   /** The next page's `before`; null on the last page, absent from an older backend. */
   next_cursor?: null | string
+  /** Echo of a one-result lookup (`session_id` param); absent from an older backend. */
+  session_id?: null | string
 }
 
 interface InboxReviewResponse {
@@ -187,7 +190,9 @@ function announce(fresh: InboxItem[]): void {
   // owner, so the click opens that run (`resolveInboxAlert`). The Inbox route
   // stays the fallback for a window that never saw this alert.
   const owner = currentScope()
-  const notifyId = single ? `inbox:${first.session_id}:${(alertSerial += 1)}` : undefined
+  // Unique per renderer load: a counter restarts at 1 after a reload, so an
+  // older OS notification clicked later could name a newer alert's target.
+  const notifyId = single ? `inbox:${ALERT_NONCE}:${(alertSerial += 1)}` : undefined
 
   const fired = dispatchNativeNotification({
     activate: INBOX_ROUTE,
@@ -200,13 +205,7 @@ function announce(fresh: InboxItem[]): void {
   })
 
   if (fired && notifyId) {
-    alertTargets.set(notifyId, {
-      connectionId: owner.connectionId,
-      deliveredAt: first.delivered_at,
-      jobId: first.job_id,
-      profile: owner.profile,
-      sessionId: first.session_id
-    })
+    alertTargets.set(notifyId, { connectionId: owner.connectionId, profile: owner.profile, sessionId: first.session_id })
 
     while (alertTargets.size > MAX_ALERT_TARGETS) {
       alertTargets.delete(alertTargets.keys().next().value as string)
@@ -217,8 +216,6 @@ function announce(fresh: InboxItem[]): void {
 /** The exact result one single-result alert names, with the inbox it came from. */
 interface InboxAlertTarget {
   connectionId: null | string
-  deliveredAt: number
-  jobId: string
   profile: string
   sessionId: string
 }
@@ -226,6 +223,7 @@ interface InboxAlertTarget {
 // Clicks arrive long after the alert; keep the newest few targets only.
 const MAX_ALERT_TARGETS = 50
 const alertTargets = new Map<string, InboxAlertTarget>()
+const ALERT_NONCE = randomUuid()
 let alertSerial = 0
 
 /** Whether this window raised the single-result alert `notifyId` names. */
@@ -239,17 +237,24 @@ export type InboxAlertResolution =
   /** Land on the Inbox and say why the exact result could not be opened. */
   | { kind: 'inbox'; reason: 'otherOwner' | 'removed' | 'unavailable'; profile: string }
 
+const ownerOnScreen = (target: InboxAlertTarget) => {
+  const now = currentScope()
+
+  return now.connectionId === target.connectionId && now.profile === target.profile
+}
+
 /**
  * Where a click on a single-result alert goes. Null when the notify id names
  * no inbox alert of this window (a batch, a plugin, an alert from another
- * window): the caller keeps the default Inbox navigation.
+ * window or an earlier renderer load): the caller keeps the Inbox navigation.
  *
- * Every read is the alert owner's own `inbox.list`: a result of another agent
- * or connection is never looked up through the scope on screen now, and the
- * owner's list is only read while that owner is the scope on screen (else the
- * click lands on the Inbox with `otherOwner`). A compressed run moves its
- * Inbox marker to the continuation child, so a missing id is matched by its
- * marker (job and delivery time) before it counts as removed.
+ * The read is the alert owner's own `inbox.list {session_id}`, answered by the
+ * backend through the run's compression lineage: the item at its live tip, or
+ * nothing once the run is gone. Only a reply echoing that id counts (an older
+ * backend's newest page proves neither a successor nor a deletion), and the
+ * owner must be the scope on screen both before the read and when it answers:
+ * a switch meanwhile lands on the Inbox with `otherOwner`, never opens the
+ * result in the agent now on screen.
  */
 export async function resolveInboxAlert(notifyId: null | string | undefined): Promise<InboxAlertResolution | null> {
   const target = notifyId ? alertTargets.get(notifyId) : undefined
@@ -258,33 +263,37 @@ export async function resolveInboxAlert(notifyId: null | string | undefined): Pr
     return null
   }
 
-  const now = currentScope()
+  const otherOwner = { kind: 'inbox', profile: target.profile, reason: 'otherOwner' } as const
+  const unavailable = { kind: 'inbox', profile: target.profile, reason: 'unavailable' } as const
 
-  if (now.connectionId !== target.connectionId || now.profile !== target.profile) {
-    return { kind: 'inbox', profile: target.profile, reason: 'otherOwner' }
+  if (!ownerOnScreen(target)) {
+    return otherOwner
   }
 
-  let items: InboxItem[]
+  let response: InboxListResponse
 
   try {
-    const response = await requestGatewayForAgent<InboxListResponse>(target.connectionId, target.profile, 'inbox.list', {
-      limit: INBOX_LIST_LIMIT
+    response = await requestGatewayForAgent<InboxListResponse>(target.connectionId, target.profile, 'inbox.list', {
+      limit: 1,
+      session_id: target.sessionId
     })
-
-    items = response.items ?? []
   } catch {
-    return { kind: 'inbox', profile: target.profile, reason: 'unavailable' }
+    return ownerOnScreen(target) ? unavailable : otherOwner
   }
 
-  const item =
-    items.find(entry => entry.session_id === target.sessionId) ??
-    items.find(entry => entry.job_id === target.jobId && entry.delivered_at === target.deliveredAt)
-
-  if (!item) {
-    return { kind: 'inbox', profile: target.profile, reason: 'removed' }
+  if (!ownerOnScreen(target)) {
+    return otherOwner
   }
 
-  return { item, kind: 'open', profile: target.profile }
+  const items = response?.items ?? []
+
+  if (response?.session_id !== target.sessionId || items.length > 1) {
+    return unavailable
+  }
+
+  return items[0]
+    ? { item: items[0], kind: 'open', profile: target.profile }
+    : { kind: 'inbox', profile: target.profile, reason: 'removed' }
 }
 
 /** A listed item with the reviews we wrote and no page has confirmed yet (a page read before the

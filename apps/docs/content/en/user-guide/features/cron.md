@@ -793,7 +793,8 @@ never repeats a row below. A refresh re-reads every page you have loaded, so a r
 reviewed on another device updates in place instead of lingering. Archiving a run keeps it in the
 Inbox with an **Archived** chip; restoring it does not count it twice; deleting it removes it from
 the list and the counts, so every counted result is one you can open. Clients calling `inbox.list` directly can also ask for `filter: "unread"` or
-`"needs_review"`.
+`"needs_review"`, or pass `session_id` to get that one run's item (at its compression continuation
+when it was compressed; an empty list once it is deleted; the reply echoes the `session_id`).
 
 **Read vs. reviewed.** Opening a result marks it read, but only once its own transcript is on
 screen as that agent's session (the chat pane, or a focused tab bound to that run): an open that
@@ -811,7 +812,10 @@ that exact run, even when other results landed after it; a notification for seve
 once opens the Inbox. If the run was compressed since, the click opens its continuation. If the
 run was removed, belongs to an agent other than the one on screen, or the agent's Inbox can't be
 checked, the click opens the Inbox and a short notice says why. The click only reads the Inbox of
-the agent the result came from.
+the agent the result came from, and asks the gateway for that one run, so a result older than the
+newest page still opens, and a different run of the same job is never opened in its place. If you
+switch agents while the click is being checked, nothing opens in the new agent. A notification
+raised before the app restarted opens the Inbox.
 
 **Default.** A job created from a Desktop or Web chat that is not the canonical Bot Chat, with
 `deliver` omitted or `origin`, delivers to `inbox`. Before this, such a job wrote its result

@@ -515,6 +515,19 @@ describe('single-result alert click target', () => {
       .map(([input]) => input as { notifyId?: string; tag?: string })
       .find(input => input.tag === `inbox:${sessionId}`)?.notifyId
 
+  // The backend's one-result answer: the run's item at its live compression tip, or none.
+  const serveLookup = (sessionId: string, items: InboxItem[]) =>
+    requestGatewayForAgent.mockImplementationOnce(async () => ({ items, session_id: sessionId, unread_count: 0 }))
+
+  async function alertFor(sessionId: string, over: Partial<InboxItem> = {}) {
+    serveList([])
+    await refreshInbox()
+    serveList([item(sessionId, over)])
+    await refreshInbox()
+
+    return alertIdFor(sessionId)
+  }
+
   beforeEach(() => dispatchNativeNotification.mockReturnValue(true))
 
   it('opens the exact first result after a second alert lands, and keeps a batch on the Inbox', async () => {
@@ -526,11 +539,14 @@ describe('single-result alert click target', () => {
     serveList([item('b', { delivered_at: 2 }), item('a', { delivered_at: 1 })])
     await refreshInbox()
 
-    serveList([item('b', { delivered_at: 2 }), item('a', { delivered_at: 1 })])
+    serveLookup('a', [item('a', { delivered_at: 1 })])
     const first = await resolveInboxAlert(alertIdFor('a'))
 
     expect(first).toMatchObject({ item: { session_id: 'a' }, kind: 'open', profile: 'default' })
-    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.list', { limit: 200 })
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.list', {
+      limit: 1,
+      session_id: 'a'
+    })
 
     // Two results in one refresh: one batch alert with no exact target.
     serveList([item('c'), item('d'), item('b'), item('a')])
@@ -542,32 +558,67 @@ describe('single-result alert click target', () => {
     expect(await resolveInboxAlert(batch.notifyId)).toBeNull()
   })
 
-  it('follows a compressed continuation, and lands a removed result on its owner inbox with a reason', async () => {
-    serveList([])
-    await refreshInbox()
-    serveList([item('a', { delivered_at: 5 })])
-    await refreshInbox()
-    const id = alertIdFor('a')
+  it('opens the successor the backend resolved through lineage, and calls a run removed only on its word', async () => {
+    const id = await alertFor('a', { delivered_at: 5 })
 
-    // Compression moved the marker to the continuation child.
-    serveList([item('a-cont', { delivered_at: 5, job_id: 'job-a' })])
-    expect(await resolveInboxAlert(id)).toMatchObject({ item: { session_id: 'a-cont' }, kind: 'open' })
+    serveLookup('a', [item('a-2', { delivered_at: 5, job_id: 'job-a' })])
+    expect(await resolveInboxAlert(id)).toMatchObject({ item: { session_id: 'a-2' }, kind: 'open' })
 
-    serveList([])
+    serveLookup('a', [])
     expect(await resolveInboxAlert(id)).toEqual({ kind: 'inbox', profile: 'default', reason: 'removed' })
   })
 
-  it('never reads another profile: a click after a switch lands on the Inbox naming the owner', async () => {
+  it('a newest page is no proof: a same-stamp sibling is not opened and a missing id is not removed', async () => {
+    const id = await alertFor('a', { delivered_at: 5 })
+
+    // An older backend ignores the lookup and answers its newest page (no echo).
+    serveList([item('twin', { delivered_at: 5, job_id: 'job-a' })])
+    expect(await resolveInboxAlert(id)).toEqual({ kind: 'inbox', profile: 'default', reason: 'unavailable' })
     serveList([])
-    await refreshInbox()
-    serveList([item('a')])
-    await refreshInbox()
-    const id = alertIdFor('a')
+    expect(await resolveInboxAlert(id)).toEqual({ kind: 'inbox', profile: 'default', reason: 'unavailable' })
+  })
+
+  it('an owner switch during the lookup never opens the result in the agent now on screen', async () => {
+    const id = await alertFor('a')
+
+    requestGatewayForAgent.mockImplementationOnce(async () => {
+      $activeGatewayProfile.set('other')
+
+      return { items: [item('a')], session_id: 'a', unread_count: 0 }
+    })
+
+    expect(await resolveInboxAlert(id)).toEqual({ kind: 'inbox', profile: 'default', reason: 'otherOwner' })
+  })
+
+  it('never reads another profile: a click after a switch lands on the Inbox naming the owner', async () => {
+    const id = await alertFor('a')
 
     $activeGatewayProfile.set('other')
     requestGatewayForAgent.mockClear()
 
     expect(await resolveInboxAlert(id)).toEqual({ kind: 'inbox', profile: 'default', reason: 'otherOwner' })
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
+  })
+
+  it('a renderer reload never reuses an alert id, so an old notification cannot name a new target', async () => {
+    // Each load raises the first alert of its life for the same run; the ids must still differ.
+    const raiseInFreshLoad = async () => {
+      vi.resetModules()
+      const load = await import('./inbox')
+      dispatchNativeNotification.mockClear()
+      serveList([])
+      await load.refreshInbox()
+      serveList([item('a')])
+      await load.refreshInbox()
+      load._resetInboxForTests()
+
+      return { id: alertIdFor('a'), load }
+    }
+
+    const before = await raiseInFreshLoad()
+    const after = await raiseInFreshLoad()
+
+    expect(after.id).toBeTruthy()
+    expect(after.id).not.toBe(before.id)
   })
 })

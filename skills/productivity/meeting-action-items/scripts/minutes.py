@@ -35,6 +35,7 @@ PRIVATE_PATTERNS = (
     ("embedded reference", re.compile(r"[<>\r\n]|\]\s*[(:\[]|\[\[|(?:^|\s)(?:\.{1,2}/|\\\\)")),
     ("link", re.compile(r"\b[a-z][a-z0-9+.-]*://|\bwww\.", re.IGNORECASE)),
     ("file path", re.compile(r"(^|[\s(\"'])(~/|/[^\s]|[A-Za-z]:[\\/])")),
+    ("relative path", re.compile(r"(?:^|[^\w])(?:[\w.-]+[\\/])+[\w.-]+\.[a-zA-Z0-9]{1,12}\b")),
     ("transcript anchor", re.compile(r"\[\d{1,2}:\d{2}(?::\d{2})?\]|\btranscript\b|\brecording\b", re.IGNORECASE)),
     ("token", re.compile(r"\b(?:token|sig|key|secret)=|\b[A-Za-z0-9_-]{32,}\b", re.IGNORECASE)),
 )
@@ -97,7 +98,8 @@ def _leak_reason(text: str, private: list[str], source_refs: list[str]) -> str |
     for reason, pattern in PRIVATE_PATTERNS:
         if pattern.search(text):
             return reason
-    if any(ref and ref in text for ref in source_refs):
+    if any((ref in text if len(ref) >= 4 else re.search(rf"(?<!\w){re.escape(ref)}(?!\w)", text))
+           for ref in source_refs):
         return "source reference"
     if _quotes_private(text, private):
         return "private note"
@@ -181,7 +183,7 @@ def _refresh_conflicts(ws: Path, cur: dict, new: dict, private: list[str]) -> li
                                 if prev.get(k) != action[k])
             conflicts.append(f"{action['id']}: approved action changed ({changed}); "
                              "share approval dropped, re-approve it")
-    for key, field in (("decisions", "text"), ("actions", "outcome")):
+    for key, field in (("decisions", "text"), ("actions", "outcome"), ("questions", "text")):
         for item in new[key]:
             if _quotes_private(item[field], private):
                 item["private_note"] = True
@@ -267,9 +269,17 @@ def cmd_approve_action(args) -> None:
 
 def _source_refs(ws: Path, cur: dict) -> list[str]:
     refs = [str(v) for src in _read_json(ws / SOURCES, []) for v in (src.values() if isinstance(src, dict) else [src])]
-    for key in ("decisions", "actions"):
+    for key in ("decisions", "actions", "questions"):
         refs += [str(item.get("source", "")) for item in cur["generated"][key]]
-    return [r for r in refs if len(r) >= 4]
+    return [r.strip() for r in refs if r.strip()]
+
+
+def _field_leak(fields: list[str], private: list[str], refs: list[str]) -> str | None:
+    # Joining fields can hide a private substring; also catch a quote split across cells.
+    for value in [*fields, " ".join(fields)]:
+        if reason := _leak_reason(value, private, refs):
+            return reason
+    return None
 
 
 def build_projection(ws: Path) -> tuple[str, list[str]]:
@@ -282,7 +292,7 @@ def build_projection(ws: Path) -> tuple[str, list[str]]:
     approved = _read_json(ws / SHARE, {}).get("approved_actions", {})
     withheld = [f"{len(private)} private note line(s)", "all transcript pointers and source anchors"]
     header = f"{cur['title']} - {cur['date']}"
-    if reason := _leak_reason(header, private, refs):
+    if reason := _field_leak([cur["title"], cur["date"]], private, refs):
         withheld.append(f"meeting heading: {reason}")
         header = "Meeting minutes"
     lines = [f"# {header}", "", "## Decisions"]
@@ -296,7 +306,7 @@ def build_projection(ws: Path) -> tuple[str, list[str]]:
     for a in cur["generated"]["actions"]:
         why = ("not approved" if approved.get(a["id"]) != _action_fp(a) else
                "private note" if a.get("private_note") else
-               _leak_reason(" ".join((a["outcome"], a["owner"], a["due"])), private, refs))
+               _field_leak([a["outcome"], a["owner"], a["due"]], private, refs))
         if why:
             withheld.append(f"{a['id']}: {why}")
         else:
@@ -342,12 +352,13 @@ def cmd_export(args) -> None:
     try:
         approval = json.loads(claimed.read_text(encoding="utf-8"))
         text, _ = build_projection(ws)
-        if approval["digest"] != _sha(text.encode("utf-8")):
+        payload = text.encode("utf-8")
+        if approval["digest"] != _sha(payload):
             raise Refused("export refused: minutes changed after approval; preview and approve again")
         if time.time() - approval["at"] > APPROVAL_TTL_S:
             raise Refused("export refused: approval expired; preview and approve again")
-        with open(out, "x", encoding="utf-8") as fh:  # never overwrite an earlier export
-            fh.write(text)
+        with open(out, "xb") as fh:  # exclusive; no Windows newline translation
+            fh.write(payload)
     except FileExistsError:
         raise Refused(f"export refused: {out} already exists") from None
     finally:

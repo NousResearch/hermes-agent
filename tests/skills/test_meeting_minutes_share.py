@@ -1,4 +1,5 @@
 """Invariants for the meeting-action-items minutes CLI (real subprocess runs)."""
+import hashlib
 import json
 import subprocess
 import sys
@@ -89,6 +90,30 @@ def test_export_needs_fresh_single_use_approval_of_exact_preview(tmp_path):
     _run("approve", ws, "--digest", digest)
     _run("export", ws, "--out", out)
     assert "no fresh approval" in _run("export", ws, "--out", tmp_path / "again.md", check=False)
+    assert hashlib.sha256(out.read_bytes()).hexdigest() == digest
     text = out.read_text(encoding="utf-8")
     assert "agenda.md" not in text
+
+    concern = "Legal sign-off may slip past the beta"
+    (ws / "notes.md").write_text("[share] See S4\n[share] See Qsource123\n[share] See docs/meet.vtt\n", encoding="utf-8")
+    data["questions"] = [{"id": "Q1", "text": concern, "source": "Qsource123"}]
+    data["actions"][0].update(outcome=concern, source="S4")
+    gen.write_text(json.dumps(data), encoding="utf-8")
+    _run("refresh", ws, "--generated", gen)
+    minutes = ws / "minutes.json"
+    cur = json.loads(minutes.read_text(encoding="utf-8"))
+    cur["title"] = concern
+    minutes.write_text(json.dumps(cur), encoding="utf-8")
+    _run("approve-action", ws, "A1")
+    before = _run("preview", ws)
+    assert concern in before
+    _run("approve", ws, "--digest", before.rsplit("digest: ", 1)[1].strip())
+    with (ws / "notes.md").open("a", encoding="utf-8") as fh:
+        fh.write(NOTE)
+    after = _run("preview", ws).split("-" * 72)[1]
+    assert all(value not in after for value in (concern, "S4", "Qsource123", "docs/meet.vtt"))
+    blocked = tmp_path / "blocked.md"
+    assert "changed after approval" in _run("export", ws, "--out", blocked, check=False)
+    assert not blocked.exists()
+    assert "Q1: repeats" in _run("refresh", ws, "--generated", gen)
     assert r"Send invite list \| updated | Priya | 2027-02-20" in text

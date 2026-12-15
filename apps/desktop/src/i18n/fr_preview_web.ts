@@ -67,5 +67,22 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `${label} rempli. Vérifiez le formulaire, puis connectez-vous.`,
   vaultFillFailed: 'Impossible de remplir l’identifiant',
   vaultLoadFailed: 'Impossible de charger les identifiants enregistrés',
-  vaultPageNotReady: 'La page est encore en cours de chargement. Réessayez une fois terminée.'
+  vaultPageNotReady: 'La page est encore en cours de chargement. Réessayez une fois terminée.',
+  siteData: 'Données du site…',
+  siteDataTitle: site => `Données du site ${site}`,
+  siteDataLoading: 'Vérification de ce que ce site a stocké…',
+  siteDataNone: 'Cette page n’a aucun site dont effacer les données.',
+  siteDataCookies: count => (count === 0 ? 'Aucun cookie de ce site n’est stocké dans cet onglet du navigateur.' : count === 1 ? '1 cookie de ce site est stocké dans cet onglet du navigateur, plus le stockage éventuel de la page.' : `${count} cookies de ce site sont stockés dans cet onglet du navigateur, plus le stockage éventuel de la page.`),
+  siteDataImported: count => (count === 1 ? '1 d’entre eux provient de votre import des connexions du navigateur.' : `${count} d’entre eux proviennent de votre import des connexions du navigateur.`),
+  siteDataScope: agent => `Seul l’onglet du navigateur de ${agent} est concerné. Les autres sites et les autres agents restent connectés.`,
+  siteDataVault: 'Les identifiants enregistrés dans le Credential Vault ne sont pas supprimés. Le bouton clé peut toujours les remplir.',
+  siteDataReimportOn: 'L’import des connexions du navigateur est activé : le prochain réimport reconnectera ce site.',
+  siteDataReimportOff: 'L’import des connexions du navigateur est désactivé : rien ne reconnectera ce site.',
+  siteDataReimportExcluded: 'Ce site est exclu des imports de connexions du navigateur.',
+  siteDataKeepOut: 'Exclure ce site des futurs imports de connexions',
+  siteDataClear: 'Effacer les données du site',
+  siteDataClearing: 'Effacement…',
+  siteDataCleared: site => `${site} effacé`,
+  siteDataClearedMessage: count => (count === 1 ? '1 cookie et le stockage de la page ont été supprimés, puis la page a été rechargée.' : `${count} cookies et le stockage de la page ont été supprimés, puis la page a été rechargée.`),
+  siteDataFailed: 'Impossible d’effacer les données du site'
 }

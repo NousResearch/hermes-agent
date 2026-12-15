@@ -343,9 +343,22 @@ function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
  *  workspace bucket (#150283 F2) — never the shared default jar, which would expose the default
  *  profile's sign-ins to a named profile's draft workspace. */
 function previewPartitionForTab(sessionId: null | string | undefined, tabId?: null | string): string {
-  const sessionProfile = knownSessionProfile(ownerLookupSessionRows(), currentSessionId(sessionId))
+  return previewPartitionForProfile(previewProfileForTab(sessionId, tabId))
+}
 
-  return previewPartitionForProfile(sessionProfile ?? previewTabOwnerProfile(tabId))
+/** The owning profile whose jar the tab rides (see previewPartitionForTab); Site data clears in that jar. */
+function previewProfileForTab(sessionId: null | string | undefined, tabId?: null | string): string {
+  return knownSessionProfile(ownerLookupSessionRows(), currentSessionId(sessionId)) ?? previewTabOwnerProfile(tabId)
+}
+
+/** A Browser tab's jar owner, for the bar's Site data; file and HTML previews have no site jar. */
+function browserTabProfile(target: PreviewTarget, sessionId: null | string | undefined, tabId?: string): string | undefined {
+  return target.kind === 'url' ? previewProfileForTab(sessionId, tabId) : undefined
+}
+
+/** Pop out applies to a Browser tab in the main window that can open a browser window. */
+function browserTabPopOut(target: PreviewTarget, tabId?: string): (() => void) | undefined {
+  return target.kind !== 'url' || isBrowserWindow() || !tabId || !canOpenBrowserWindow() ? undefined : () => popOutBrowserTab(tabId)
 }
 
 /** Figma L4's floating comment pill: over the page (not in the bar), so the
@@ -1488,15 +1501,12 @@ export function PreviewPane({
             onNavigate={navigateTo}
             onOpenExternal={externalOpenerFor(currentUrl)}
             onPopIn={isBrowserWindow() ? () => window.close() : undefined}
-            onPopOut={
-              target.kind !== 'url' || isBrowserWindow() || !tabId || !canOpenBrowserWindow()
-                ? undefined
-                : () => popOutBrowserTab(tabId)
-            }
+            onPopOut={browserTabPopOut(target, tabId)}
             onReload={reloadPreview}
             onToggleAnnotate={toggleAnnotate}
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
+            profile={browserTabProfile(target, ownerSessionIdRef.current, tabId)}
             tabId={tabId}
             url={currentUrl}
           />

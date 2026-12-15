@@ -68,5 +68,22 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `Se rellenó ${label}. Revisa el formulario y luego inicia sesión.`,
   vaultFillFailed: 'No se pudo rellenar el inicio de sesión',
   vaultLoadFailed: 'No se pudieron cargar los inicios de sesión guardados',
-  vaultPageNotReady: 'La página aún se está cargando. Vuelve a intentarlo cuando termine.'
+  vaultPageNotReady: 'La página aún se está cargando. Vuelve a intentarlo cuando termine.',
+  siteData: 'Datos del sitio…',
+  siteDataTitle: site => `Datos del sitio de ${site}`,
+  siteDataLoading: 'Comprobando qué guardó este sitio…',
+  siteDataNone: 'Esta página no tiene ningún sitio cuyos datos borrar.',
+  siteDataCookies: count => (count === 0 ? 'No hay cookies de este sitio guardadas en esta pestaña del navegador.' : count === 1 ? 'Hay 1 cookie de este sitio guardada en esta pestaña del navegador, más el almacenamiento de la página.' : `Hay ${count} cookies de este sitio guardadas en esta pestaña del navegador, más el almacenamiento de la página.`),
+  siteDataImported: count => (count === 1 ? '1 de ellas vino de tu importación de sesiones del navegador.' : `${count} de ellas vinieron de tu importación de sesiones del navegador.`),
+  siteDataScope: agent => `Solo se ve afectada la pestaña del navegador de ${agent}. Otros sitios y otros agentes siguen con la sesión iniciada.`,
+  siteDataVault: 'Los inicios de sesión guardados en el Credential Vault no se eliminan. El botón de llave puede seguir rellenándolos.',
+  siteDataReimportOn: 'La importación de sesiones del navegador está activada, así que la próxima reimportación volverá a iniciar sesión en este sitio.',
+  siteDataReimportOff: 'La importación de sesiones del navegador está desactivada, así que nada volverá a iniciar sesión en este sitio.',
+  siteDataReimportExcluded: 'Este sitio queda fuera de las importaciones de sesiones del navegador.',
+  siteDataKeepOut: 'Dejar este sitio fuera de futuras importaciones de sesiones',
+  siteDataClear: 'Borrar datos del sitio',
+  siteDataClearing: 'Borrando…',
+  siteDataCleared: site => `${site} borrado`,
+  siteDataClearedMessage: count => (count === 1 ? 'Se eliminó 1 cookie y el almacenamiento de la página, y se recargó.' : `Se eliminaron ${count} cookies y el almacenamiento de la página, y se recargó.`),
+  siteDataFailed: 'No se pudieron borrar los datos del sitio'
 }

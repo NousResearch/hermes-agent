@@ -20,6 +20,13 @@ import path from 'node:path'
 import { type CookiesSetDetails, ipcMain, type Session, session } from 'electron'
 
 import { previewPartitionForProfile } from './preview-guest-throttle'
+import {
+  clearSiteData,
+  inspectSiteData,
+  isExcludedCookie,
+  PREVIEW_SITE_EXCLUSIONS_FILE,
+  PreviewSiteExclusions
+} from './preview-site-data'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
 const EXPORT_TIMEOUT_MS = 90_000
@@ -391,6 +398,8 @@ export interface PreviewSigninsDeps {
    *  import, consent-off and rename/delete touch only its jar, never another profile's. */
   session: (profile: string) => Session
   store: PreviewSigninsRecord
+  /** Sites the user kept out of real-profile imports, per profile (cleared from the Browser bar). */
+  exclusions: PreviewSiteExclusions
   /** The owning profile and whether its resolved backend is on THIS machine (main computes both). */
   resolveRoute: (
     sender: Electron.WebContents,
@@ -457,10 +466,14 @@ export async function syncPreviewSignins(
     return empty('error', { error: verdict.error })
   }
 
-  const { imported, failed } = await applyImportedSignins(jar, deps.store, key, verdict.cookies)
-  deps.log(`[preview-signins] imported ${imported} cookie(s) for "${key}" (${failed} failed, ${verdict.skipped ?? 0} skipped)`)
+  // A site the user cleared and kept out of imports stays signed out: its cookies never reach the jar.
+  const excludedHosts = deps.exclusions.hosts(key)
+  const cookies = verdict.cookies.filter(cookie => !isExcludedCookie(String(cookie?.domain ?? ''), excludedHosts))
+  const skipped = (verdict.skipped ?? 0) + verdict.cookies.length - cookies.length
+  const { imported, failed } = await applyImportedSignins(jar, deps.store, key, cookies)
+  deps.log(`[preview-signins] imported ${imported} cookie(s) for "${key}" (${failed} failed, ${skipped} skipped)`)
 
-  return empty('imported', { imported, failed, skipped: verdict.skipped ?? 0 })
+  return empty('imported', { imported, failed, skipped })
 }
 
 /** Rename hook (P2-7): move a profile's imported-sign-ins record and jar from old→new, following the
@@ -468,7 +481,7 @@ export async function syncPreviewSignins(
  *  the new jar from the recorded identities (values are not in the record, so a jar-to-jar copy reads
  *  the live cookie) and clearing the old jar. */
 export async function migratePreviewSigninsForProfile(
-  deps: Pick<PreviewSigninsDeps, 'session' | 'store' | 'log'>,
+  deps: Pick<PreviewSigninsDeps, 'exclusions' | 'session' | 'store' | 'log'>,
   oldProfile: string,
   newProfile: string
 ): Promise<void> {
@@ -479,6 +492,7 @@ export async function migratePreviewSigninsForProfile(
     return
   }
 
+  deps.exclusions.move(from, to)
   const record = deps.store.read()
   const mine = Array.isArray(record[from]) ? record[from] : []
 
@@ -528,10 +542,11 @@ export async function migratePreviewSigninsForProfile(
 /** Delete hook (P2-7): drop a profile's record and clear its jar, following the
  *  `dropTilesForProfile`/`dropPreviewTabsForProfile` family. */
 export async function dropPreviewSigninsForProfile(
-  deps: Pick<PreviewSigninsDeps, 'session' | 'store' | 'log'>,
+  deps: Pick<PreviewSigninsDeps, 'exclusions' | 'session' | 'store' | 'log'>,
   profile: string
 ): Promise<void> {
   const key = previewRecordKey(profile)
+  deps.exclusions.move(key, null)
   const cleared = await clearImportedSignins(deps.session(key), deps.store, key)
 
   if (cleared) {
@@ -549,6 +564,7 @@ export function registerPreviewSignins(opts: {
   registerPreviewSigninsIpc(ipcMain, {
     session: (profile: string) => session.fromPartition(previewPartitionForProfile(profile)),
     store: new PreviewSigninsRecord(path.join(opts.userData, PREVIEW_SIGNINS_RECORD_FILE)),
+    exclusions: new PreviewSiteExclusions(path.join(opts.userData, PREVIEW_SITE_EXCLUSIONS_FILE)),
     resolveRoute: opts.resolveRoute,
     exportSignins: opts.exportSignins,
     log: opts.log
@@ -594,6 +610,33 @@ export function registerPreviewSigninsIpc(ipc: Pick<Electron.IpcMain, 'handle'>,
         return { ok: false }
       }
     )
+  })
+
+  // Per-site data for the Browser bar: the profile names the jar the tab rides (the renderer picks the
+  // webview partition from the same key), the url names the site. Serialized with imports so a clear
+  // never interleaves with a re-import of the same jar.
+  const siteRequest = (payload: unknown) => {
+    const body = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+    const key = previewRecordKey(typeof body.profile === 'string' ? body.profile : null)
+
+    return { exclude: body.exclude === true, jar: deps.session(key), key, url: typeof body.url === 'string' ? body.url : '' }
+  }
+
+  ipc.handle('hermes:preview-site-data:inspect', (_event, payload: unknown) => {
+    const { jar, key, url } = siteRequest(payload)
+
+    return serialize(() => inspectSiteData(jar, deps.store, deps.exclusions, key, url))
+  })
+
+  ipc.handle('hermes:preview-site-data:clear', (_event, payload: unknown) => {
+    const { exclude, jar, key, url } = siteRequest(payload)
+
+    return serialize(async () => {
+      const result = await clearSiteData(jar, deps.store, deps.exclusions, key, url, exclude)
+      deps.log(`[preview-signins] cleared ${result.cleared} cookie(s) for a site in "${key}"${exclude ? ' (kept out of imports)' : ''}`)
+
+      return result
+    })
   })
 
   ipc.handle('hermes:preview-signins:profile-deleted', (_event, payload: unknown) => {

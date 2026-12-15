@@ -11,7 +11,7 @@ export const zhPluginActivity: PluginActivityTranslations = {
   activityReviewTools: '工具',
   activityReviewServers: '服务器',
   activityReviewSettings: '设置',
-  activityReviewNothing: '没有依赖它的工具、服务器或设置。',
+  activityReviewNothing: '未列出此插件的工具、服务器或设置。',
   activityReviewConfirm: '关闭',
   activityReviewDesktopAllProfiles:
     '它的 Desktop 部分也会关闭。该部分由整个应用共享，所有智能体都会失去它。',

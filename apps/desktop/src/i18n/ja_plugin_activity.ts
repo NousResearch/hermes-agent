@@ -11,7 +11,7 @@ export const jaPluginActivity: PluginActivityTranslations = {
   activityReviewTools: 'ツール',
   activityReviewServers: 'サーバー',
   activityReviewSettings: '設定',
-  activityReviewNothing: '依存しているツール・サーバー・設定はありません。',
+  activityReviewNothing: 'このプラグインのツール、サーバー、設定は一覧に表示されていません。',
   activityReviewConfirm: 'オフにする',
   activityReviewDesktopAllProfiles:
     'Desktop 側の部分もオフになります。この部分はアプリ全体で共有されているため、すべてのエージェントで使えなくなります。',

@@ -11,7 +11,7 @@ export const enPluginActivity: PluginActivityTranslations = {
   activityReviewTools: 'Tools',
   activityReviewServers: 'Servers',
   activityReviewSettings: 'Settings',
-  activityReviewNothing: 'No tools, servers or settings depend on it.',
+  activityReviewNothing: 'No tools, servers or settings are listed for this plugin.',
   activityReviewConfirm: 'Turn off',
   activityReviewDesktopAllProfiles:
     'Its Desktop part is turned off too. That part is shared by the whole app, so every agent loses it.',

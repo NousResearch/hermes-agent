@@ -11,7 +11,7 @@ export const esPluginActivity: PluginActivityTranslations = {
   activityReviewTools: 'Herramientas',
   activityReviewServers: 'Servidores',
   activityReviewSettings: 'Ajustes',
-  activityReviewNothing: 'Ninguna herramienta, servidor ni ajuste depende de él.',
+  activityReviewNothing: 'No se muestran herramientas, servidores ni ajustes para este complemento.',
   activityReviewConfirm: 'Desactivar',
   activityReviewDesktopAllProfiles:
     'También se desactiva su parte de Desktop. Esa parte la comparte toda la aplicación, así que todos los agentes la pierden.',

@@ -11,7 +11,7 @@ export const zhHantPluginActivity: PluginActivityTranslations = {
   activityReviewTools: '工具',
   activityReviewServers: '伺服器',
   activityReviewSettings: '設定',
-  activityReviewNothing: '沒有依賴它的工具、伺服器或設定。',
+  activityReviewNothing: '未列出此外掛的工具、伺服器或設定。',
   activityReviewConfirm: '關閉',
   activityReviewDesktopAllProfiles:
     '它的 Desktop 部分也會關閉。該部分由整個應用程式共用，所有代理都會失去它。',

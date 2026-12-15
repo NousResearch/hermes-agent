@@ -11,7 +11,7 @@ export const frPluginActivity: PluginActivityTranslations = {
   activityReviewTools: 'Outils',
   activityReviewServers: 'Serveurs',
   activityReviewSettings: 'Paramètres',
-  activityReviewNothing: 'Aucun outil, serveur ou paramètre n\'en dépend.',
+  activityReviewNothing: 'Aucun outil, serveur ou paramètre n’est répertorié pour ce plugin.',
   activityReviewConfirm: 'Désactiver',
   activityReviewDesktopAllProfiles:
     'Sa partie Desktop est aussi désactivée. Elle est partagée par toute l\'application : tous les agents la perdent.',

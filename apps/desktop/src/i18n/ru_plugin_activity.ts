@@ -11,7 +11,7 @@ export const ruPluginActivity: PluginActivityTranslations = {
   activityReviewTools: 'Инструменты',
   activityReviewServers: 'Серверы',
   activityReviewSettings: 'Настройки',
-  activityReviewNothing: 'От него не зависят инструменты, серверы или настройки.',
+  activityReviewNothing: 'Для этого плагина не указаны инструменты, серверы или настройки.',
   activityReviewConfirm: 'Отключить',
   activityReviewDesktopAllProfiles:
     'Его часть для Desktop тоже отключится. Она общая для всего приложения, поэтому её лишатся все агенты.',

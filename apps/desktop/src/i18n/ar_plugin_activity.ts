@@ -11,7 +11,7 @@ export const arPluginActivity: PluginActivityTranslations = {
   activityReviewTools: 'الأدوات',
   activityReviewServers: 'الخوادم',
   activityReviewSettings: 'الإعدادات',
-  activityReviewNothing: 'لا تعتمد عليها أي أدوات أو خوادم أو إعدادات.',
+  activityReviewNothing: 'لم تُدرج أي أدوات أو خوادم أو إعدادات لهذه الإضافة.',
   activityReviewConfirm: 'إيقاف',
   activityReviewDesktopAllProfiles:
     'سيتم إيقاف جزء Desktop الخاص به أيضًا. هذا الجزء مشترك في التطبيق كله، لذا سيفقده جميع الوكلاء.',

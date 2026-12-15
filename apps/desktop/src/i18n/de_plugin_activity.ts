@@ -11,7 +11,7 @@ export const dePluginActivity: PluginActivityTranslations = {
   activityReviewTools: 'Werkzeuge',
   activityReviewServers: 'Server',
   activityReviewSettings: 'Einstellungen',
-  activityReviewNothing: 'Keine Werkzeuge, Server oder Einstellungen hängen davon ab.',
+  activityReviewNothing: 'Für dieses Plugin sind keine Werkzeuge, Server oder Einstellungen aufgeführt.',
   activityReviewConfirm: 'Ausschalten',
   activityReviewDesktopAllProfiles:
     'Sein Desktop-Teil wird ebenfalls ausgeschaltet. Dieser Teil gilt für die ganze App, also verlieren ihn alle Agenten.',

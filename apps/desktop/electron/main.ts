@@ -12678,9 +12678,7 @@ function spawnQuickEntryWindow() {
     }
   })
 
-  // Replay the last known gateway state as soon as the page can hear it — a
-  // freshly spawned quick window must not sit "disconnected" when the primary
-  // renderer already reported a live gateway.
+  // Preload buffers this snapshot until the Quick Entry composer mounts.
   win.webContents.on('did-finish-load', () => {
     if (!win.isDestroyed() && quickEntryLastState) {
       win.webContents.send('hermes:quick-entry:state', quickEntryLastState)
@@ -15954,12 +15952,8 @@ ipcMain.on('hermes:quick-entry:ack', (event, payload) => {
   quickEntrySubmitRelay.acknowledge(payload?.correlationId, payload?.result)
 })
 
-// Primary renderer → main → quick window: gateway connection state + the
-// recent-session list for the target picker. Cached so a quick window spawned
-// AFTER the last push still boots from truth instead of "disconnected".
+// Cache connection state and recent chats only from the primary renderer.
 ipcMain.on('hermes:quick-entry:state', (event, payload) => {
-  // Only the primary renderer owns this truth — the quick window runs the full
-  // app graph, so an unguarded handler lets any window overwrite the cache.
   if (!mainWindow || event.sender !== mainWindow.webContents) {
     return
   }

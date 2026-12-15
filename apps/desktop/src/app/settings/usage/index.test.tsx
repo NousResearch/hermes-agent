@@ -56,7 +56,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('./load', () => ({ loadUsageAnalytics: mocks.loadUsageAnalytics }))
 
-const routineMocks = vi.hoisted(() => ({ loadRoutineUsage: vi.fn(async () => ({ rows: [], unavailable: false })) }))
+const routineMocks = vi.hoisted(() => ({ loadRoutineUsage: vi.fn(async () => ({ missingAgents: [] as string[], rows: [], unavailable: false })) }))
 
 vi.mock('./routine-load', () => ({ loadRoutineUsage: routineMocks.loadRoutineUsage }))
 
@@ -118,4 +118,15 @@ it('the page refresh re-reads the routines ranked below the chat totals, not onl
 
   await waitFor(() => expect(mocks.loadUsageAnalytics).toHaveBeenCalledTimes(2))
   await waitFor(() => expect(routineMocks.loadRoutineUsage).toHaveBeenCalledTimes(2))
+})
+
+it('warns that the routine ranking leaves out an agent whose read failed', async () => {
+  routineMocks.loadRoutineUsage.mockResolvedValueOnce({ missingAgents: ['Research'], rows: [], unavailable: false })
+  render(
+    <MemoryRouter>
+      <UsageSettings />
+    </MemoryRouter>
+  )
+
+  expect(await screen.findByText('Routines on Research could not be read, so they are missing from this list.')).toBeTruthy()
 })

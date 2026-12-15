@@ -57,6 +57,8 @@ export interface RoutineCostCopy {
   historyLimited: string
   noneInPeriod: string
   unavailable: string
+  /** Some agents' reads failed, so their routines are missing from the ranking. */
+  missingAgents: (agents: string) => string
   pause: string
   paused: string
   pauseConfirm: (name: string) => string
@@ -107,6 +109,7 @@ const en: RoutineCostCopy = {
   historyLimited: 'Older attempts were pruned, so check counts may be low.',
   noneInPeriod: 'No routine ran in this period.',
   unavailable: 'Routine usage needs a newer Hermes on this machine.',
+  missingAgents: agents => `Routines on ${agents} could not be read, so they are missing from this list.`,
   pause: 'Pause',
   paused: 'Paused',
   pauseConfirm: name => `Pause ${name}?`,
@@ -155,6 +158,7 @@ const fr: RoutineCostCopy = {
   historyLimited: 'Les anciennes tentatives ont été purgées : le nombre de vérifications peut être sous-estimé.',
   noneInPeriod: "Aucune routine ne s'est exécutée sur cette période.",
   unavailable: "L'utilisation des routines nécessite une version plus récente de Hermes sur cette machine.",
+  missingAgents: agents => `Les routines de ${agents} n'ont pas pu être lues : elles manquent dans cette liste.`,
   pause: 'Suspendre',
   paused: 'Suspendue',
   pauseConfirm: name => `Suspendre ${name} ?`,
@@ -203,6 +207,7 @@ const de: RoutineCostCopy = {
   historyLimited: 'Ältere Versuche wurden bereinigt, die Zahl der Prüfungen kann daher zu niedrig sein.',
   noneInPeriod: 'In diesem Zeitraum lief keine Routine.',
   unavailable: 'Die Routinen-Nutzung erfordert eine neuere Hermes-Version auf diesem Rechner.',
+  missingAgents: agents => `Die Routinen von ${agents} konnten nicht gelesen werden und fehlen in dieser Liste.`,
   pause: 'Pausieren',
   paused: 'Pausiert',
   pauseConfirm: name => `${name} pausieren?`,
@@ -251,6 +256,7 @@ const es: RoutineCostCopy = {
   historyLimited: 'Se depuraron los intentos antiguos, así que el número de comprobaciones puede ser menor.',
   noneInPeriod: 'Ninguna rutina se ejecutó en este periodo.',
   unavailable: 'El uso de las rutinas requiere una versión más reciente de Hermes en este equipo.',
+  missingAgents: agents => `No se pudieron leer las rutinas de ${agents}, así que faltan en esta lista.`,
   pause: 'Pausar',
   paused: 'En pausa',
   pauseConfirm: name => `¿Pausar ${name}?`,
@@ -297,6 +303,7 @@ const ja: RoutineCostCopy = {
   historyLimited: '古い試行は削除されたため、チェック数が少なく表示されることがあります。',
   noneInPeriod: 'この期間に実行されたルーティンはありません。',
   unavailable: 'ルーティンの使用量を表示するには、このマシンの Hermes を更新してください。',
+  missingAgents: agents => `${agents} のルーティンを読み込めなかったため、この一覧には含まれていません。`,
   pause: '一時停止',
   paused: '一時停止中',
   pauseConfirm: name => `${name}を一時停止しますか？`,
@@ -343,6 +350,7 @@ const zh: RoutineCostCopy = {
   historyLimited: '较早的尝试已被清理，检查次数可能偏少。',
   noneInPeriod: '此期间没有运行任何例行任务。',
   unavailable: '查看例行任务用量需要此机器上更新版本的 Hermes。',
+  missingAgents: agents => `无法读取 ${agents} 的例行任务，因此它们未列在此列表中。`,
   pause: '暂停',
   paused: '已暂停',
   pauseConfirm: name => `暂停 ${name}？`,
@@ -389,6 +397,7 @@ const zhHant: RoutineCostCopy = {
   historyLimited: '較早的嘗試已被清除，檢查次數可能偏少。',
   noneInPeriod: '此期間沒有執行任何例行工作。',
   unavailable: '查看例行工作用量需要此電腦上較新版本的 Hermes。',
+  missingAgents: agents => `無法讀取 ${agents} 的例行工作，因此它們未列在此清單中。`,
   pause: '暫停',
   paused: '已暫停',
   pauseConfirm: name => `暫停 ${name}？`,
@@ -450,6 +459,7 @@ const ru: RoutineCostCopy = {
   historyLimited: 'Старые попытки удалены, поэтому число проверок может быть занижено.',
   noneInPeriod: 'За этот период не запускалась ни одна регулярная задача.',
   unavailable: 'Для расхода регулярных задач нужна более новая версия Hermes на этом компьютере.',
+  missingAgents: agents => `Не удалось прочитать регулярные задачи ${agents}, поэтому их нет в этом списке.`,
   pause: 'Приостановить',
   paused: 'Приостановлена',
   pauseConfirm: name => `Приостановить «${name}»?`,
@@ -496,6 +506,7 @@ const ar: RoutineCostCopy = {
   historyLimited: 'حُذفت المحاولات الأقدم، لذا قد يكون عدد عمليات التحقق أقل من الفعلي.',
   noneInPeriod: 'لم تعمل أي مهمة روتينية في هذه الفترة.',
   unavailable: 'يتطلب استخدام المهام الروتينية إصدارًا أحدث من Hermes على هذا الجهاز.',
+  missingAgents: agents => `تعذّرت قراءة المهام الروتينية لدى ${agents}، لذا فهي غير موجودة في هذه القائمة.`,
   pause: 'إيقاف مؤقت',
   paused: 'متوقفة مؤقتًا',
   pauseConfirm: name => `إيقاف ${name} مؤقتًا؟`,

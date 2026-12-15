@@ -88,6 +88,11 @@ export function RoutineUsageCard({ period, scopes }: RoutineUsageCardProps) {
         </h2>
         <p className="usage-routines-description">{copy.cardDescription}</p>
       </div>
+      {result && !result.unavailable && result.missingAgents.length > 0 && (
+        <p className="usage-routines-note" data-routine-missing="">
+          {copy.missingAgents(result.missingAgents.join(', '))}
+        </p>
+      )}
       {!result || result.unavailable ? (
         <p className="usage-routines-note">{copy.unavailable}</p>
       ) : ran.length === 0 ? (

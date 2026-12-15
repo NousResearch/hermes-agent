@@ -35,14 +35,18 @@ const refuse = async () => {
   throw new Error('404')
 }
 
-it('keeps the agents that answered when one fails', async () => {
+it('keeps the agents that answered when one fails, and names the one missing from the ranking', async () => {
   getCronUsage.mockResolvedValueOnce([row('a1')]).mockImplementationOnce(refuse)
 
-  expect(await loadRoutineUsage(7, [HOME, WORK])).toMatchObject({ rows: [{ job_id: 'a1' }], unavailable: false })
+  expect(await loadRoutineUsage(7, [HOME, WORK])).toMatchObject({
+    missingAgents: ['Work'],
+    rows: [{ job_id: 'a1' }],
+    unavailable: false
+  })
 })
 
 it('says routine usage is unavailable only when every agent refused the read', async () => {
   getCronUsage.mockImplementationOnce(refuse).mockImplementationOnce(refuse)
 
-  expect(await loadRoutineUsage(7, [HOME, WORK])).toEqual({ rows: [], unavailable: true })
+  expect(await loadRoutineUsage(7, [HOME, WORK])).toEqual({ missingAgents: ['Hermes', 'Work'], rows: [], unavailable: true })
 })

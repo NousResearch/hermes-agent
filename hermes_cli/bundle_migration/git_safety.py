@@ -451,7 +451,9 @@ def _intact_frontend(root: Path, output: Path, product: str) -> bool:
     pending = children(output)
     while pending:
         path = pending.pop()
-        if path in (marker, receipt) or path.name in {".DS_Store", ".localized", "Thumbs.db", "Desktop.ini"}:
+        if path in (marker, receipt) or path.name.startswith("._"):
+            continue
+        if path.name in {".DS_Store", ".localized", "Thumbs.db", "Desktop.ini"}:
             continue
         if _is_link_or_junction(path):
             return False

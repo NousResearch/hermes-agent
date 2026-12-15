@@ -1293,6 +1293,8 @@ def test_installer_desktop_output_allows_switch_but_never_checkout_deletion(
         }
         (output / "hermes-build.json").write_text(json.dumps(receipt_data), encoding="utf-8")
         assert inspect().safe_to_switch
+        (output / "assets" / "._bundle.js").write_bytes(b"AppleDouble metadata")
+        assert inspect().safe_to_switch
         (output / "assets" / "bundle.js").write_bytes(b"edited")
         assert not inspect().safe_to_switch
         (output / "assets" / "bundle.js").write_bytes(b"ready")

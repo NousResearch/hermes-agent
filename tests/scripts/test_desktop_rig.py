@@ -58,7 +58,7 @@ def test_a_run_owns_its_tree_and_slots_until_down(tmp_path: Path):
         trees.git("worktree", "remove", "--force", str(slot))
 
 
-def test_allocated_ports_are_bindable_and_never_busy_or_taken():
+def test_allocated_ports_are_bindable_and_never_busy_or_taken(monkeypatch):
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     low = probe.getsockname()[1]
@@ -80,12 +80,23 @@ def test_allocated_ports_are_bindable_and_never_busy_or_taken():
     busy = {sock.getsockname()[1] for sock in listeners}
     assert busy, "no port in the window could be held"
     taken = {low + 12, low + 14}
+    # Record what the real probe answered at allocation time. Probing the chosen ports again
+    # afterwards would race any other process on the runner that binds one in between.
+    real_port_is_free = procs.port_is_free
+    probes: dict[int, bool] = {}
+
+    def recording_port_is_free(port: int) -> bool:
+        probes[port] = real_port_is_free(port)
+        return probes[port]
+
+    monkeypatch.setattr(procs, "port_is_free", recording_port_is_free)
     try:
         chosen = procs.allocate_ports(3, taken, low=low, high=low + 30)
 
         assert len(set(chosen)) == 3
         assert not set(chosen) & (busy | taken)
-        assert all(procs.port_is_free(port) for port in chosen)
+        assert all(probes.get(port) is True for port in chosen), probes
+        assert not any(probes.get(port) for port in busy), probes
     finally:
         for sock in listeners:
             sock.close()

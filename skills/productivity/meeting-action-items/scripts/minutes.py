@@ -32,6 +32,7 @@ SHARE_MARK = "[share]"
 APPROVAL_TTL_S = 15 * 60
 # Fields that let a reader traverse back to private material.
 PRIVATE_PATTERNS = (
+    ("embedded reference", re.compile(r"[<>\r\n]|\]\s*[(:\[]|\[\[|(?:^|\s)(?:\.{1,2}/|\\\\)")),
     ("link", re.compile(r"\b[a-z][a-z0-9+.-]*://|\bwww\.", re.IGNORECASE)),
     ("file path", re.compile(r"(^|[\s(\"'])(~/|/[\w.-]+/|[A-Za-z]:\\)")),
     ("transcript anchor", re.compile(r"\[\d{1,2}:\d{2}(?::\d{2})?\]|\btranscript\b|\brecording\b", re.IGNORECASE)),
@@ -77,7 +78,7 @@ def _notes(ws: Path) -> tuple[list[str], list[str]]:
     path = ws / NOTES
     for raw in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
         line = raw.strip().lstrip("-* ").strip()
-        if not line or line.startswith("#"):
+        if not line or line == "# My notes (private unless a line starts with [share])":
             continue
         if line.lower().startswith(SHARE_MARK):
             shared.append(line[len(SHARE_MARK):].strip())
@@ -88,7 +89,8 @@ def _notes(ws: Path) -> tuple[list[str], list[str]]:
 
 def _quotes_private(text: str, private: list[str]) -> bool:
     body = _norm(text)
-    return any(len(n) >= 12 and (n in body or body in n) for n in map(_norm, private) if n)
+    return any(f" {n} " in f" {body} " or (len(body) >= 12 and body in n)
+               for n in map(_norm, private) if n)
 
 
 def _leak_reason(text: str, private: list[str], source_refs: list[str]) -> str | None:
@@ -213,14 +215,22 @@ def cmd_show(args) -> None:
     for line in shared:
         print(f"  [share]   {line}")
     print("\n## Generated minutes")
+
+    def personal(row, field):
+        return row.get("private_note") or _quotes_private(row[field], private)
+
     for d in cur["generated"]["decisions"]:
-        tag = " (your note, not an attendee)" if d.get("private_note") else ""
+        tag = " (your note, not an attendee)" if personal(d, "text") else ""
         print(f"  {d['id']} decision: {d['text']}{tag}  <- {d['source']}")
     for a in cur["generated"]["actions"]:
+        if personal(a, "outcome"):
+            print(f"  {a['id']} your note, not an attendee action: {a['outcome']}")
+            continue
         ok = "approved" if approved.get(a["id"]) == _action_fp(a) else "not approved"
         print(f"  {a['id']} action: {a['outcome']} | owner {a['owner']} | due {a['due']} [{ok}]  <- {a['source']}")
     for q in cur["generated"]["questions"]:
-        print(f"  {q['id']} open: {q['text']}")
+        label = "your note, not an attendee question" if personal(q, "text") else "open"
+        print(f"  {q['id']} {label}: {q['text']}")
     print("\n## Transcript pointers (private)")
     for src in _read_json(ws / SOURCES, []):
         print(f"  {src}")
@@ -254,7 +264,11 @@ def build_projection(ws: Path) -> tuple[str, list[str]]:
     refs = _source_refs(ws, cur)
     approved = _read_json(ws / SHARE, {}).get("approved_actions", {})
     withheld = [f"{len(private)} private note line(s)", "all transcript pointers and source anchors"]
-    lines = [f"# {cur['title']} - {cur['date']}", "", "## Decisions"]
+    header = f"{cur['title']} - {cur['date']}"
+    if reason := _leak_reason(header, private, refs):
+        withheld.append(f"meeting heading: {reason}")
+        header = "Meeting minutes"
+    lines = [f"# {header}", "", "## Decisions"]
     for d in cur["generated"]["decisions"]:
         why = "private note" if d.get("private_note") else _leak_reason(d["text"], private, refs)
         if why:

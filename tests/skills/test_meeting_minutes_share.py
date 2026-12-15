@@ -45,11 +45,21 @@ def test_refresh_keeps_private_note_and_share_projection_excludes_private(tmp_pa
     out = _run("refresh", ws, "--generated", gen, "--sources", srcs)
     assert "D3: repeats your private note" in out
     assert (ws / "notes.md").read_bytes() == before
+    with (ws / "notes.md").open("a", encoding="utf-8") as fh:
+        fh.write("# Project Owl\n[share] [slides](../internal.pdf)\n")
+    data = json.loads(gen.read_text(encoding="utf-8"))
+    data["decisions"].append({"id": "D4", "text": "Discuss Project Owl", "source": "S4"})
+    gen.write_text(json.dumps(data), encoding="utf-8")
+    _run("refresh", ws, "--generated", gen)
+    minutes = ws / "minutes.json"
+    cur = json.loads(minutes.read_text(encoding="utf-8"))
+    cur["title"] = "Budget https://private.example/export"
+    minutes.write_text(json.dumps(cur), encoding="utf-8")
     _run("approve-action", ws, "A1")
     preview = _run("preview", ws)
     shared = preview.split("-" * 72)[1]
     assert "Ship the beta on March 3" in shared and "Send invite list" in shared
-    for private in ("Legal sign-off", "://", "token", "00:0", "/srv/rec", "Draft pricing FAQ"):
+    for private in ("Project Owl", "internal.pdf", "private.example", "Legal sign-off", "://", "token", "00:0", "/srv/rec", "Draft pricing FAQ"):
         assert private not in shared, private
 
 

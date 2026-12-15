@@ -74,7 +74,8 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
 
     def _effective_reply_prefix(self) -> str:
         """Prefix for outgoing replies in self-chat mode (Cloud API overrides to ``""``)."""
-        if (_get_wsecret("WHATSAPP_MODE", default="self-chat") or "self-chat") != "self-chat":
+        # Normalized like the bridge: " Self-Chat " selects self-chat there too.
+        if str(_get_wsecret("WHATSAPP_MODE", default="self-chat") or "self-chat").strip().lower() != "self-chat":
             return ""
         if self._reply_prefix is not None:
             return self._reply_prefix.replace("\\n", "\n")

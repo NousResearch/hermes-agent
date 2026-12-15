@@ -159,7 +159,11 @@ try {
 // any local process can POST /send on this port, so every API route demands this bearer and
 // /auth-proof lets the adapter verify a listener knows the secret before handing it over.
 const BRIDGE_TOKEN = process.env.HERMES_WHATSAPP_BRIDGE_TOKEN || '';
-const WHATSAPP_MODE = getArg('mode', process.env.WHATSAPP_MODE || 'self-chat'); // "bot" or "self-chat"
+// Normalize like the policy settings below: a stray " Self-Chat " / "BOT"
+// must select the same mode everywhere. Case-sensitive checks used to
+// create a hybrid (e.g. uppercase self-chat admitted non-owner group
+// traffic while other branches treated it as neither mode).
+const WHATSAPP_MODE = String(getArg('mode', process.env.WHATSAPP_MODE || 'self-chat')).trim().toLowerCase(); // "bot" or "self-chat"
 const WHATSAPP_DM_POLICY = String(process.env.WHATSAPP_DM_POLICY || 'open').trim().toLowerCase();
 const WHATSAPP_GROUP_POLICY = String(process.env.WHATSAPP_GROUP_POLICY || 'pairing').trim().toLowerCase();
 const ALLOWED_USERS = parseAllowedUsers(process.env.WHATSAPP_ALLOWED_USERS || '');
@@ -1385,11 +1389,17 @@ if (PAIR_ONLY) {
     console.log(`📁 Session stored in: ${SESSION_DIR}`);
     if (ALLOWED_USERS.size > 0) {
       console.log(`🔒 Allowed users: ${Array.from(ALLOWED_USERS).join(', ')}`);
-    } else if (WHATSAPP_MODE === 'self-chat' && WHATSAPP_GROUP_POLICY === 'allowlist') {
+    }
+    // Independent of the allowed-users line above: solo-group operators
+    // commonly set both, and the empty-allowlist guidance below is how
+    // they learn the group JID to configure.
+    if (WHATSAPP_MODE === 'self-chat' && WHATSAPP_GROUP_POLICY === 'allowlist') {
       console.log(`🔒 Solo-group mode — only your own messages in allowlisted groups are processed; self-chat DMs are ignored.`);
       if (GROUP_ALLOWED_USERS.size === 0) {
         console.log(`   No group allowlisted yet: send a message in your solo group and read its JID from the solo_group_not_allowlisted line in bridge.log, then set WHATSAPP_GROUP_ALLOWED_USERS and restart.`);
       }
+    } else if (ALLOWED_USERS.size > 0) {
+      // Allowed-users line already printed; nothing more to explain.
     } else if (WHATSAPP_MODE === 'self-chat') {
       console.log(`🔒 Self-chat mode — only your own messages to yourself are processed.`);
     } else if (WHATSAPP_MODE === 'bot' && WHATSAPP_DM_POLICY === 'pairing') {

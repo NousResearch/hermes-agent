@@ -11,6 +11,7 @@ import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
+import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { UserDeviceBridge } from '../electron/user-device/bridge-types'
@@ -223,6 +224,11 @@ declare global {
         ackSubmit: (correlationId: string, result: QuickEntrySubmitResult) => void
         // Quick window → main: hide without sending (Escape / blur).
         dismiss: () => void
+        // Quick window only: other apps' windows by name, a capture of the one
+        // picked (owner-bound, single-use), and dropping a removed capture.
+        listWindows: () => Promise<QuickEntryWindowList>
+        captureWindow: (choiceId: string) => Promise<QuickEntryWindowCaptureResult>
+        releaseWindow: (attachmentId: string) => Promise<void>
         // Primary renderer → main → quick window: gateway connection state +
         // the recent-session options. Main caches the latest push and replays
         // it to a quick window spawned later.

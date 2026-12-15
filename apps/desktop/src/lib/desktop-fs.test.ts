@@ -27,6 +27,7 @@ import {
 } from './desktop-fs'
 import { isBrowserHostedDesktop } from './platform'
 import { markRemoteFsRenameSupport, resetRemoteFsRenameSupport } from './remote-fs-rename'
+import { exportReport, preflightReportExport } from './report-export'
 
 const readDir = vi.fn(async () => ({ entries: [{ name: 'local', path: '/local', isDirectory: true }] }))
 const readFileText = vi.fn(async (): Promise<unknown> => ({ path: '/local/file.txt', text: 'local', byteSize: 5 }))
@@ -97,6 +98,25 @@ describe('desktop filesystem facade', () => {
     delete document.documentElement.dataset.hermesDesktopHost
     setDesktopFsRemotePicker(null)
     resetRemoteFsRenameSupport()
+  })
+
+  it('budgets both export helper calls plus transport time without changing other file deadlines', async () => {
+    const scope = { owner: { connectionId: 'gateway-a', profile: 'work' }, sessionId: 'session-1' }
+    api.mockResolvedValueOnce({ formats: {} }).mockResolvedValueOnce({ ok: true })
+    await preflightReportExport('/report.md', scope)
+    await exportReport('/report.md', 'Approved', ['pdf'], scope)
+    await createRemoteDir('/work/new')
+
+    expect(api).toHaveBeenCalledTimes(3)
+    expect(api.mock.calls[0][0]).not.toHaveProperty('timeoutMs')
+    expect(api.mock.calls[1][0]).toMatchObject({
+      ...scope.owner,
+      body: { content: 'Approved', formats: ['pdf'], path: '/report.md', session_id: 'session-1' },
+      method: 'POST',
+      path: '/api/fs/export-report',
+      timeoutMs: 660_000
+    })
+    expect(api.mock.calls[2][0]).not.toHaveProperty('timeoutMs')
   })
 
   it('uses local Electron filesystem methods in local mode', async () => {

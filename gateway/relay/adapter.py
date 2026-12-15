@@ -1063,8 +1063,8 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         except Exception:
             pass
 
-    def _with_scope(self, chat_id: str, metadata: Optional[dict[str, Any]]) -> dict[str, Any]:
-        return with_cached_scope(self, chat_id, metadata)
+    def _with_scope(self, chat_id: str, metadata: Optional[dict[str, Any]], platform=None) -> dict[str, Any]:
+        return with_cached_scope(self, chat_id, metadata, platform)
 
     def _final_delivery_metadata(self, source, metadata):
         metadata = dict(metadata or {})
@@ -1216,7 +1216,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         self._stamp_slack_unfurl(platform_value, _sfp_metadata)
         _sfp_metadata = self._with_format_hints_for_platform(platform_value, _sfp_metadata)
         if not replay:
-            _sfp_metadata = self._with_scope(chat_id, _sfp_metadata)
+            _sfp_metadata = self._with_scope(chat_id, _sfp_metadata, platform_value)
         result = await self._transport.send_outbound(
             {
                 "op": "send",
@@ -1670,7 +1670,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             "source_url": source_url,
             "content": caption or "",
             "reply_to": effective_reply_to,
-            "metadata": self._with_scope(chat_id, media_metadata),
+            "metadata": self._with_scope(chat_id, media_metadata, platform),
         }
         if filename:
             action["filename"] = filename

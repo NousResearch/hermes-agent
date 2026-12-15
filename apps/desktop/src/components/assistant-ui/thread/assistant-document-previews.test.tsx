@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope, setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import { LocalFilePreview } from '@/app/chat/right-rail/preview-file'
 import { PreviewPane } from '@/app/chat/right-rail/preview-pane'
+import { captureExportOwner, openExported } from '@/app/chat/right-rail/report-export-menu'
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import type { HermesApiRequest, HermesConnection } from '@/global'
@@ -317,6 +318,89 @@ it('retains an unsaved HTML draft when another session reads the same path', asy
   }
 })
 
+it('watches and refreshes the full HTML of the owning document when two sessions share a path', async () => {
+  const desktop = window.hermesDesktop
+  const { dataset } = globalThis.document.documentElement
+  const host = dataset.hermesDesktopHost
+  const path = '/workspace/report.html'
+  const url = `file://${path}`
+  const target = { kind: 'file', label: 'report.html', path, previewKind: 'html', source: path, transient: true, url } as const
+  const api = vi.fn(async (request: HermesApiRequest) => ({ mimeType: 'text/html', text: `<p>${request.profile}</p>` }))
+  const watchPreviewFile = vi.fn(async (_url: string, scope: { sessionId: string }) => ({ id: scope.sessionId, path }))
+  let changed!: (event: { id: string; path: string; url: string }) => void
+  dataset.hermesDesktopHost = 'browser'
+  window.hermesDesktop = {
+    ...desktop,
+    api,
+    watchPreviewFile,
+    onPreviewFileChanged: callback => {
+      changed = callback
+      return vi.fn()
+    }
+  } as typeof desktop
+
+  try {
+    const pane = render(null)
+    for (const sessionId of ['first', 'second']) {
+      const owner = { connectionId: `gateway-${sessionId}`, profile: `writer-${sessionId}` }
+      const documentScope = { owner, sessionId }
+      const readPath = `/api/fs/read-text?path=${encodeURIComponent(path)}&session_id=${sessionId}&full_html=true`
+      const checkReads = () => {
+        const reads = api.mock.calls.filter(([request]) => request.path.startsWith('/api/fs/'))
+        expect(reads.length).toBeGreaterThan(0)
+        for (const [request] of reads) {
+          expect(request).toMatchObject({ ...owner, path: readPath })
+        }
+      }
+
+      await act(async () => pane.rerender(<PreviewPane sessionId={sessionId} target={{ ...target, documentScope }} />))
+      expect(watchPreviewFile).toHaveBeenLastCalledWith(url, { ...owner, sessionId })
+      checkReads()
+      api.mockClear()
+      act(() => changed({ id: sessionId, path, url }))
+      await waitFor(checkReads)
+      api.mockClear()
+    }
+  } finally {
+    cleanup()
+    window.hermesDesktop = desktop
+    if (host === undefined) {
+      delete dataset.hermesDesktopHost
+    } else {
+      dataset.hermesDesktopHost = host
+    }
+  }
+})
+
+it.each([
+  ['md', 'read-text'],
+  ['pdf', 'read-data-url']
+])('reads a document card’s exported %s on the gateway that created it', async (extension, endpoint) => {
+  const desktop = window.hermesDesktop
+  const owner = { connectionId: 'export-gateway', profile: 'writer' }
+  const sessionId = 'export-session'
+  const path = `/workspace/export/report.${extension}`
+  const api = vi.fn(async () => ({ byteSize: 6, dataUrl: 'data:application/pdf;base64,JVBERi0=', text: 'Report' }))
+  window.hermesDesktop = { ...desktop, api } as typeof desktop
+
+  try {
+    await openExported(path, captureExportOwner({ owner, sessionId }))
+    const [tab] = $previewTabs.get()
+    expect(tab).toMatchObject({ connectionId: owner.connectionId, sessionId })
+    // Resolving the path can read it too. Check the actual pane's read separately.
+    api.mockClear()
+    await act(async () => {
+      render(<LocalFilePreview reloadKey={0} sessionId={tab!.sessionId} target={tab!.target} />)
+    })
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ ...owner, path: `/api/fs/${endpoint}?path=${encodeURIComponent(path)}&session_id=${sessionId}` })
+    )
+  } finally {
+    cleanup()
+    window.hermesDesktop = desktop
+  }
+})
+
 it('reads a profile-only history card from its primary even while another gateway is in front', async () => {
   const sid = 'history-only'
   const desktop = window.hermesDesktop
@@ -405,6 +489,9 @@ it('opens a document on the connection and profile that own the displayed turn',
     if (request.path.startsWith('/api/fs/read-text?')) {
       return { path, text, language: 'markdown', byteSize: text.length }
     }
+    if (request.path.startsWith('/api/fs/export-report/preflight?')) {
+      return { formats: {} }
+    }
     if (request.path.startsWith('/api/git/file-diff?')) {
       return {
         diff: 'diff --git a/architecture.md b/architecture.md\n--- a/architecture.md\n+++ b/architecture.md\n@@ -1 +1 @@\n-# Draft\n+# Updated owned report\n'
@@ -453,6 +540,18 @@ it('opens a document on the connection and profile that own the displayed turn',
     }
     expect(screen.queryByRole('button', { name: 'DIFF' })).toBeNull()
     expect(normalizePreviewTarget).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(screen.getByTestId('report-export-trigger'), { key: 'Enter' })
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: origin,
+          path: `/api/fs/export-report/preflight?path=${encodeURIComponent(path)}&session_id=${sid}`,
+          profile
+        })
+      )
+    )
+    fireEvent.keyDown(globalThis.document.activeElement!, { key: 'Escape' })
 
     $sessions.set([{ id: sid, profile, connection_id: origin } as SessionInfo])
     api.mockClear()

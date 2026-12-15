@@ -1,5 +1,5 @@
 import type { AppendMessage } from '@assistant-ui/react'
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
 
 import { translateNow, type Translations } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -319,7 +319,7 @@ export function isAdmittedSubmissionConflict(error: unknown): boolean {
 // backends older than that contract. Deterministic until the owner lets go —
 // Retry reproduces it, so the card offers "Start new session" instead.
 export function isSessionNotOwnedError(error: unknown): boolean {
-  const reason = error instanceof JsonRpcGatewayError ? (error.data as { reason?: unknown } | undefined)?.reason : null
+  const reason = jsonRpcErrorReason(error)
 
   return reason === 'SESSION_NOT_OWNED' || /already has a live owner/i.test(error instanceof Error ? error.message : '')
 }
@@ -327,7 +327,7 @@ export function isSessionNotOwnedError(error: unknown): boolean {
 // prompt.submit refused because the gateway that owns this chat is mid-turn and could not queue
 // the send (4090 / SESSION_OWNER_BUSY, #140385). Transient: the turn ends on its own.
 export function isSessionOwnerBusyError(error: unknown): boolean {
-  return gatewayReason(error) === 'SESSION_OWNER_BUSY'
+  return jsonRpcErrorReason(error) === 'SESSION_OWNER_BUSY'
 }
 
 // The refused send's staged images are gone server-side: SESSION_OWNER_BUSY unstages them (#140968),
@@ -338,8 +338,10 @@ export function refusalDroppedImages(error: unknown): boolean {
   )
 }
 
-function gatewayReason(error: unknown): unknown {
-  return error instanceof JsonRpcGatewayError ? (error.data as { reason?: unknown } | undefined)?.reason : undefined
+// 4090 covers both a refusal and a forward whose receipt was lost after a
+// possible commit. The error card and Quick Entry must agree before offering Retry.
+function isUnconfirmedForward(error: unknown): boolean {
+  return jsonRpcErrorReason(error) === 'SESSION_OWNER_UNCONFIRMED'
 }
 
 // The error card's surface for an ownership refusal: another surface owns the session (#106217,
@@ -347,17 +349,17 @@ function gatewayReason(error: unknown): unknown {
 // queue the send (#140385, transient: Retry once the turn ends), or the chat is stored history
 // nothing can continue (deterministic). Empty for any other error.
 export function ownershipErrorSurface(error: unknown): { errorSurface?: ErrorSurface } {
+  if (isUnconfirmedForward(error)) {
+    // The owner may already hold the send: a Retry would run a second copy.
+    return { errorSurface: { layer: 'gateway', code: 'SESSION_OWNER_UNCONFIRMED', retryable: false } }
+  }
+
   if (isSessionNotOwnedError(error)) {
     return { errorSurface: { layer: 'gateway', code: 'SESSION_NOT_OWNED', retryable: false } }
   }
 
-  if (gatewayReason(error) === 'session_read_only') {
+  if (jsonRpcErrorReason(error) === 'session_read_only') {
     return { errorSurface: { layer: 'gateway', code: 'session_read_only', retryable: false } }
-  }
-
-  if (gatewayReason(error) === 'SESSION_OWNER_UNCONFIRMED') {
-    // The owner may already hold the send: a Retry would run a second copy.
-    return { errorSurface: { layer: 'gateway', code: 'SESSION_OWNER_UNCONFIRMED', retryable: false } }
   }
 
   return isSessionOwnerBusyError(error)
@@ -904,6 +906,8 @@ export interface SubmitTextOptions {
    *  from the foreground session. Never called for a rejected or aborted
    *  submit, and never for slash commands, which never reach prompt.submit. */
   onAccepted?: (identity: { runtimeSessionId: string; storedSessionId: null | string }) => void
+  /** A prompt was dispatched but no admission or definite refusal came back. */
+  onDeliveryUnknown?: () => void
   /** Runtime session id to submit into. Queue drains pass this so a
    *  backgrounded/source session cannot be replaced by the current foreground
    *  session between enqueue and drain. */
@@ -929,6 +933,21 @@ function isApiTextRefusal(error: unknown): boolean {
     error.code === 4000 &&
     error.message.startsWith('invalid params for prompt.submit: api_text:')
   )
+}
+
+/** Distinguish lost receipts from explicit RPC refusals before a caller offers a resend. */
+export function reportUncertainDelivery(error: unknown, options?: SubmitTextOptions) {
+  if (isUnconfirmedForward(error)) {
+    options?.onDeliveryUnknown?.()
+
+    return
+  }
+  if (error instanceof JsonRpcGatewayError && typeof error.code === 'number' && error.code >= 4000 && error.code < 5000) {
+    return
+  }
+  if (!isSessionBusyError(error) && !isSessionNotFoundError(error)) {
+    options?.onDeliveryUnknown?.()
+  }
 }
 
 /**

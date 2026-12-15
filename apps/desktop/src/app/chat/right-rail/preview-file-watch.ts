@@ -10,10 +10,11 @@ import {
   isDesktopFsRemoteMode,
   isReadFileErrorResult,
   previewFileScope,
-  readDesktopFileDataUrl
+  readDesktopFileDataUrl,
+  readDesktopFileText
 } from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
-import { remoteHtmlPreviewDocument, validatedRemoteHtmlDataUrl } from '@/lib/local-preview'
+import { remoteHtmlPreviewDocument, sanitizeRemoteHtml, validatedRemoteHtmlDataUrl } from '@/lib/local-preview'
 import type { PreviewTarget } from '@/store/preview'
 import { $connection } from '@/store/session'
 
@@ -157,6 +158,43 @@ export function usePreviewFileWatch(
   }, [appendConsoleEntry, copy, documentScope, fsScopeKey, reloadPreview, sessionId, target.kind, target.url])
 }
 
+// Transient targets start in source mode. Only an explicit Preview selection
+// requests full markup. Never put that payload in the tab store or editor.
+function useFullHtml(target: PreviewTarget, key: string, enabled: boolean, reload: number, scope: DesktopFsSessionScope) {
+  const [snapshot, setSnapshot] = useState<{ key: string; document: string | null }>()
+
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
+    let active = true
+
+    const accept = (document: string | null) => {
+      if (active) {
+        // As with inline HTML, a failed refresh keeps this file's last good
+        // document. Never reuse it across files, sessions or connections.
+        setSnapshot(previous => (!document && previous?.key === key ? previous : { key, document }))
+      }
+    }
+
+    void readDesktopFileText(target.path || target.source, scope, true)
+      .then(result => {
+        // An older gateway ignores full_html and sends only the first 512 KiB.
+        const valid = !result.truncated && !result.binary && result.mimeType === 'text/html'
+
+        accept(active && valid ? sanitizeRemoteHtml(result.text) : null)
+      })
+      .catch(() => accept(null))
+
+    return () => {
+      active = false
+    }
+  }, [enabled, key, reload, scope, target.path, target.source])
+
+  return snapshot?.key === key ? snapshot : undefined
+}
+
 /** Keeps an authenticated remote/browser HTML preview's sanitized `srcDoc` fresh
  *  when `reload()` is called after a file-change event, without mutating `$previewTabs`. */
 export function useRemoteHtmlPreviewData(
@@ -166,6 +204,7 @@ export function useRemoteHtmlPreviewData(
 ): {
   dataUrl: string | undefined
   document: null | string
+  fullRead: boolean
   reload: () => void
 } {
   const documentScope = target.documentScope
@@ -175,12 +214,14 @@ export function useRemoteHtmlPreviewData(
   const [reloadState, setReloadState] = useState<{ forKey: string; seq: number }>({ forKey: '', seq: 0 })
   const [refreshed, setRefreshed] = useState<{ dataUrl: string; forKey: string } | null>(null)
 
+  const full = useFullHtml(target, key, isRemoteHtml && !target.dataUrl, reloadState.seq, scope)
+
   const reload = useCallback(() => {
     setReloadState(prev => ({ forKey: key, seq: prev.seq + 1 }))
   }, [key])
 
   useEffect(() => {
-    if (!isRemoteHtml || reloadState.seq === 0 || reloadState.forKey !== key) {
+    if (!isRemoteHtml || !target.dataUrl || reloadState.seq === 0 || reloadState.forKey !== key) {
       return
     }
 
@@ -215,7 +256,7 @@ export function useRemoteHtmlPreviewData(
   const dataUrl = refreshed?.forKey === key ? refreshed.dataUrl : target.dataUrl
   const document = useMemo(() => (isRemoteHtml && dataUrl ? remoteHtmlPreviewDocument(dataUrl) : null), [dataUrl, isRemoteHtml])
 
-  return { dataUrl, document, reload }
+  return { dataUrl, document: full?.document ?? document, fullRead: Boolean(full), reload }
 }
 
 /** Handles watch-driven background refreshes for `LocalFilePreview`: while the
@@ -265,14 +306,14 @@ export async function resolveBinaryPreviewDataUrl(
   filePath: string,
   initialDataUrl: string | undefined,
   forceRefresh: boolean,
-  sessionId?: string
+  scope: DesktopFsSessionScope
 ): Promise<string> {
   if (!forceRefresh && initialDataUrl) {
     return initialDataUrl
   }
 
   if (filePath && !/^(?:data:|blob:)/i.test(filePath)) {
-    return readDesktopFileDataUrl(filePath, { sessionId })
+    return readDesktopFileDataUrl(filePath, scope)
   }
 
   return initialDataUrl || ''

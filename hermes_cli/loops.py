@@ -101,6 +101,18 @@ def parse_loop_args(text: str) -> dict[str, Any]:
     if not raw:
         return {**result, "error": "empty"}
 
+    # Validate before stripping other flags: --for --forever must not create an uncapped loop.
+    for_seconds = 0
+    deadlines = list(re.finditer(r"(?<!\S)--for(?=\s|=|$)", raw))
+    if deadlines:
+        match = re.match(r"\s+(\S+)", raw[deadlines[0].end():])
+        if len(deadlines) != 1 or not match:
+            return {**result, "error": "Use --for once with a duration like 30m, 2h or 1d."}
+        for_seconds = parse_interval_token(match.group(1)) or 0
+        if not for_seconds:
+            return {**result, "error": f"--for expects a duration like 30m, 2h or 1d, got {match.group(1)!r}"}
+        raw = (raw[:deadlines[0].start()] + raw[deadlines[0].end() + match.end():]).strip()
+
     # --forever (no run cap) and --later (first run after one interval) are standalone words anywhere.
     for flag in ("forever", "later"):
         stripped = re.sub(rf"(?:^|\s)--{flag}(?=\s|$)", " ", raw).strip()
@@ -118,14 +130,6 @@ def parse_loop_args(text: str) -> dict[str, Any]:
         except ValueError:
             return {**result, "error": f"--times expects a positive integer, got {m_times.group(1)!r}"}
         raw = (raw[: m_times.start()] + raw[m_times.end():]).strip()
-
-    for_seconds = 0
-    m_for = re.search(r"(?:^|\s)--for\s+(\S+)", raw)
-    if m_for:
-        for_seconds = parse_interval_token(m_for.group(1)) or 0
-        if not for_seconds:
-            return {**result, "error": f"--for expects a duration like 30m, 2h or 1d, got {m_for.group(1)!r}"}
-        raw = (raw[: m_for.start()] + raw[m_for.end():]).strip()
 
     m_until = re.search(r"\s--until\s+(.+)$", raw, re.DOTALL)
     if m_until:
@@ -557,6 +561,17 @@ class LoopManager:
                           f"{_ticks_label(s.ticks_fired)}; no wakeup ran past it.")
 
     def fire_tick(self) -> Optional[str]:
+        """Compatibility entry point for callers that only consume a wakeup."""
+        return self.claim_tick().get("wakeup")
+
+    def claim_tick(self) -> dict[str, Any]:
+        """Claim a due tick or return its final notice to the winning driver."""
+        decision = self.expire_if_past()
+        if not decision["stopped"]:
+            decision["wakeup"] = self._claim_wakeup()
+        return decision
+
+    def _claim_wakeup(self) -> Optional[str]:
         """Claim a due tick; returns the message to inject, or None.
 
         The message is the wakeup-framed prompt, or the raw command when the loop's prompt is
@@ -566,13 +581,12 @@ class LoopManager:
         admits the tick as a turn names that turn with it, so no other turn can complete the tick and a
         loop changed since this manager read it is never overwritten (None: someone else won).
         """
-        if self.expire_if_past()["stopped"]:
-            return None
-        s = self._state  # a lost expiry write reloaded the row
-        if s is None or not self.is_due() or s.expired():
-            return None
+        s = self._state
+        now = time.time()
+        if s is None or not self.is_due(now) or s.expired(now):
+            return None  # If the clock crossed the deadline, leave the notice for the next scan.
         s.ticks_fired += 1
-        s.last_fired_at = time.time()
+        s.last_fired_at = now
         s.awaiting_response, s.queued_turn = True, uuid.uuid4().hex
         # Provisional schedule from NOW: complete_tick reschedules from turn end, but if the
         # process dies mid-turn this keeps the persisted loop from being 'due' in a tight loop.

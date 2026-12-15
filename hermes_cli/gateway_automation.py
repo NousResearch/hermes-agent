@@ -216,6 +216,9 @@ class GatewayLoopManager(_Remote):
     def clear(self):
         return bool(self._rpc("clear"))
 
+    def claim_tick(self):
+        return self._rpc("claim_tick") or {}
+
     def fire_tick(self):
         return self._rpc("fire_tick")
 

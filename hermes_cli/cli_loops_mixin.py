@@ -773,7 +773,9 @@ class CLILoopsMixin:
                 return
         except Exception:
             pass
-        wakeup = mgr.fire_tick()
+        decision = mgr.claim_tick()
+        _print_decision_message(decision)
+        wakeup = decision.get("wakeup")
         if not wakeup:
             return
         try:

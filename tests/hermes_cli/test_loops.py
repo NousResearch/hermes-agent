@@ -642,6 +642,17 @@ class TestDispatchLoopCommand:
 
 
 class TestWallClockExpiry:
+    def test_invalid_deadline_never_replaces_an_existing_loop(self, hermes_home):
+        from hermes_cli.loops import LoopManager, dispatch_loop_command, load_loop
+
+        mgr = LoopManager("deadline-parse")
+        assert dispatch_loop_command(mgr, "5m poll --forever --for 2h")["created"]
+        original = load_loop("deadline-parse")
+        for bad in ("--for", "--for --forever", "--for --later 1h", "--for 1m --for 2h", "--for=1h"):
+            result = dispatch_loop_command(mgr, f"5m replace {bad}")
+            assert not result["created"] and "--for" in result["output"], bad
+            assert load_loop("deadline-parse") == original
+
     def test_session_waking_past_limit_ends_loop_without_a_wakeup(self, hermes_home):
         """A dormant session resumed after its --for limit fires nothing, even with ticks left, and
         /loop resume does not revive it."""

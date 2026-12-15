@@ -138,6 +138,9 @@ async def test_idle_loop_tick_runs_as_a_fifo_turn_not_beside_it(monkeypatch):
         def expire_if_past(self):
             return {'stopped': False}
 
+        def claim_tick(self):
+            return {"wakeup": self.fire_tick()}
+
         def fire_tick(self):
             return 'loop tick prompt'
 

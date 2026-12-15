@@ -1,12 +1,15 @@
 //! Server-side request forgery (SSRF) protections.
 //!
 //! [`SsrfPolicy::validate_url`] only approves `http`/`https` URLs without embedded
-//! credentials whose destination host is a public, non-sensitive address: loopback,
-//! private, link-local, CGNAT, multicast, documentation, benchmarking, and reserved
-//! ranges (for both IPv4 and IPv6) plus cloud metadata endpoints are refused unless
-//! the caller explicitly opts into private-address targeting with `allow_private`.
-//! Hostnames are matched with any fully-qualified trailing dots stripped, so
-//! `http://localhost./` is refused just like `http://localhost/`.
+//! credentials whose destination host has valid syntax and is a public, non-sensitive
+//! address. IDNA-normalized domain names must contain dot-separated `[a-z0-9_-]`
+//! labels of 1–63 bytes, with at most 253 bytes in total and one optional trailing
+//! dot. Loopback, private, link-local, CGNAT, multicast, documentation, benchmarking,
+//! and reserved ranges (for both IPv4 and IPv6) plus cloud metadata endpoints are
+//! refused unless the caller explicitly opts into private-address targeting with
+//! `allow_private`. Host syntax is enforced even with that opt-in, so malformed names
+//! cannot bypass validation. `http://localhost./` is refused just like
+//! `http://localhost/`.
 //!
 //! [`SsrfPolicy::validate_url`] inspects only the *literal* host of the URL. For
 //! DNS rebinding protection, pair it with [`SsrfPolicy::resolve_and_validate_url`],
@@ -157,6 +160,11 @@ impl SsrfPolicy {
             .host()
             .ok_or_else(|| SecurityViolation::Ssrf(format!("URL '{raw}' has no host component")))?;
 
+        if let Some(reason) = Self::rejection_for_host_syntax(raw, &host) {
+            tracing::warn!(url = raw, %reason, "URL rejected by SSRF policy");
+            return Err(SecurityViolation::Ssrf(reason).into());
+        }
+
         if allow_private {
             return Ok(url);
         }
@@ -165,10 +173,11 @@ impl SsrfPolicy {
             Host::Ipv4(addr) => Self::rejection_for_ip(IpAddr::V4(addr)),
             Host::Ipv6(addr) => Self::rejection_for_ip(IpAddr::V6(addr)),
             Host::Domain(domain) => {
-                // Fully-qualified names carry a trailing dot (`localhost.`); strip
-                // all of them before suffix matching so `http://localhost./` and
-                // `http://metadata.google.internal./` cannot sneak past the blocklist.
-                let lowercase = domain.trim_end_matches('.').to_ascii_lowercase();
+                // Fully-qualified names carry one optional trailing dot (`localhost.`).
+                let lowercase = domain
+                    .strip_suffix('.')
+                    .unwrap_or(domain)
+                    .to_ascii_lowercase();
                 BLOCKED_HOST_SUFFIXES
                     .iter()
                     .find(|suffix| lowercase == **suffix || lowercase.ends_with(&**suffix))
@@ -182,6 +191,54 @@ impl SsrfPolicy {
             }
             None => Ok(url),
         }
+    }
+
+    fn rejection_for_host_syntax(raw: &str, host: &Host<&str>) -> Option<String> {
+        let Some((raw_scheme, remainder)) = raw.split_once("://") else {
+            return Some("URL authority must be introduced by '//'".to_owned());
+        };
+        if !raw_scheme.eq_ignore_ascii_case("http") && !raw_scheme.eq_ignore_ascii_case("https") {
+            return Some("URL authority must be introduced by '//'".to_owned());
+        }
+        let authority_end = remainder.find(['/', '?', '#']).unwrap_or(remainder.len());
+        let authority = &remainder[..authority_end];
+        if authority.is_empty() {
+            return Some("URL has no host component".to_owned());
+        }
+        if authority.contains('@') {
+            return Some("URL must not embed username or password credentials".to_owned());
+        }
+        if authority
+            .chars()
+            .any(|ch| ch == '\\' || ch == '%' || ch.is_control() || ch.is_whitespace())
+        {
+            return Some(
+                "URL authority must not contain backslashes, percent-escapes, controls, or whitespace"
+                    .to_owned(),
+            );
+        }
+
+        let Host::Domain(domain) = host else {
+            return None;
+        };
+        let domain = domain.strip_suffix('.').unwrap_or(domain);
+        if domain.is_empty() || domain.len() > 253 {
+            return Some(format!("hostname '{domain}' has an invalid length"));
+        }
+        if domain.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || !label.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'-' | b'_')
+                })
+        }) {
+            return Some(format!(
+                "hostname '{domain}' must contain only 1-63 byte labels of [a-z0-9_-]"
+            ));
+        }
+        None
     }
 
     /// Validate a literal IP address for outbound connections.

@@ -957,6 +957,166 @@ mod tests {
     }
 
     #[test]
+    fn ssrf_refuses_every_forbidden_ascii_character_in_a_host() {
+        let forbidden = (0u8..128).filter(|byte| {
+            !byte.is_ascii_alphanumeric()
+                && !matches!(*byte, b'.' | b'_' | b'-' | b'/' | b'?' | b'#')
+        });
+        for byte in forbidden {
+            let ch = char::from(byte);
+            let raw = format!("https://ba{ch}d.example/a.wav");
+            for allow_private in [false, true] {
+                assert!(
+                    SsrfPolicy::validate_url(&raw, allow_private).is_err(),
+                    "ASCII {byte} ({ch:?}) passed with allow_private={allow_private}: {raw:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ssrf_authority_delimiters_end_the_host() {
+        for delimiter in ['/', '?', '#'] {
+            let raw = format!("https://bad{delimiter}x.example/a");
+            for allow_private in [false, true] {
+                assert!(
+                    SsrfPolicy::validate_url(&raw, allow_private).is_ok(),
+                    "delimiter {delimiter:?} with allow_private={allow_private}: {raw}"
+                );
+            }
+        }
+        for raw in ["https://good.example?x=1", "https://good.example#frag"] {
+            assert!(SsrfPolicy::validate_url(raw, false).is_ok(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn ssrf_refuses_malformed_hosts_regardless_of_allow_private() {
+        let too_long_label = "a".repeat(64);
+        let too_long_domain = ["a"; 4].map(|label| label.repeat(63)).join(".");
+        assert_eq!(too_long_domain.len(), 255);
+        let malformed = vec![
+            "https://<host>/a".to_owned(),
+            "https://bad|host/a".to_owned(),
+            "https://bad^host/a".to_owned(),
+            "https://".to_owned(),
+            "https:///a".to_owned(),
+            "https://a..b/a".to_owned(),
+            "https://.a/a".to_owned(),
+            "https://./a".to_owned(),
+            "https://example.com../a".to_owned(),
+            format!("https://{too_long_label}.example/a"),
+            format!("https://{too_long_domain}/a"),
+            "https://[::1/a".to_owned(),
+            "https://[not-ipv6]/a".to_owned(),
+            "https://[v1.x]/a".to_owned(),
+            "https://[1.2.3.4]/a".to_owned(),
+            "https://h:99999/a".to_owned(),
+            "https://h:abc/a".to_owned(),
+            "https://user@h/a".to_owned(),
+            "https://h\\x/a".to_owned(),
+            "ftp://h/a".to_owned(),
+            "https://xn--/a".to_owned(),
+            "https://xn--a-.example/a".to_owned(),
+            "https://xn--zz.example/a".to_owned(),
+            "https:example.com/a".to_owned(),
+            "https:\\\\example.com/a".to_owned(),
+            // Decoy "://" in path, query, or fragment must never bypass scheme/authority checks.
+            "https:\\\\good.example/a?x=://ok".to_owned(),
+            "https:\\good.example/a?x=://ok".to_owned(),
+            "https:/good.example/a?x=://ok".to_owned(),
+            "https:good.example/a?x=://ok".to_owned(),
+            "https:good.example\\evil?x=://ok".to_owned(),
+            "https:/\t/good\t.example\r\n/a?x=://ok".to_owned(),
+            "https:\\\\good\t.example\\bad?x=://ok".to_owned(),
+            "https:\\\\[2606:4700:4700::1111]\\x?a=://ok".to_owned(),
+            "https:\t//good.example/a?x=://ok".to_owned(),
+            "https:good.example/a#://ok".to_owned(),
+            "https:\\\\good.example/://ok".to_owned(),
+            // Leading C0/whitespace and scheme-embedded control bytes.
+            " https://good.example/a".to_owned(),
+            "\thttps://good.example/a".to_owned(),
+            "\nhttps://good.example/a".to_owned(),
+            "\x00https://good.example/a".to_owned(),
+            "ht\ttps://good.example/a".to_owned(),
+            "ht\ntps://good.example/a".to_owned(),
+            "ht\rtps://good.example/a".to_owned(),
+            "https\t://good.example/a".to_owned(),
+            // Empty userinfo stripped by WHATWG parser.
+            "https://@good.example/a".to_owned(),
+            "https://:@good.example/a".to_owned(),
+            "https://@127.0.0.1/".to_owned(),
+            "https://:@127.0.0.1/".to_owned(),
+            // Percent-encoded host bytes decoded by WHATWG parser.
+            "https://%67ood.example/a".to_owned(),
+            "https://ba%61d.example/a".to_owned(),
+            "https://good%2eexample/a".to_owned(),
+            "https://good.example%2e/a".to_owned(),
+            "https://127%2e0%2e0%2e1/a".to_owned(),
+        ];
+        for raw in malformed {
+            for allow_private in [false, true] {
+                assert!(
+                    SsrfPolicy::validate_url(&raw, allow_private).is_err(),
+                    "malformed URL passed with allow_private={allow_private}: {raw:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ssrf_url_parser_rejects_malformed_punycode_a_labels() {
+        for raw in [
+            "https://xn--/a",
+            "https://xn--a-.example/a",
+            "https://xn--zz.example/a",
+        ] {
+            assert!(url::Url::parse(raw).is_err(), "url crate accepted {raw}");
+        }
+    }
+
+    #[test]
+    fn ssrf_accepts_well_formed_hosts_without_inspecting_path_or_query() {
+        let max_domain = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "a".repeat(63),
+            "a".repeat(63),
+            "a".repeat(61)
+        );
+        assert_eq!(max_domain.len(), 253);
+        let valid = vec![
+            "https://cdn.example.com/speech.wav?X-Amz-Signature=ab%2Fc&X-Amz-Expires=600&x=a|b^c<d>"
+                .to_owned(),
+            "https://v3b.fal.media/files/b/0a/x_video.mp4".to_owned(),
+            "https://bücher.example/a.png".to_owned(),
+            "https://例え.テスト/a.png".to_owned(),
+            "https://xn--bcher-kva.example/a".to_owned(),
+            "https://1.2.3.4/a".to_owned(),
+            "https://[2606:4700:4700::1111]:8443/a".to_owned(),
+            "https://my_bucket.s3.example/a".to_owned(),
+            "https://example.com./a".to_owned(),
+            "HTTPS://EXAMPLE.COM/A".to_owned(),
+            format!("https://{max_domain}/a"),
+        ];
+        for raw in valid {
+            for allow_private in [false, true] {
+                assert!(
+                    SsrfPolicy::validate_url(&raw, allow_private).is_ok(),
+                    "valid URL refused with allow_private={allow_private}: {raw}"
+                );
+            }
+        }
+        for raw in [
+            "https://[::1]/a",
+            "http://localhost:8080/a",
+            "https://[2001:db8::1]:8443/a",
+        ] {
+            assert!(SsrfPolicy::validate_url(raw, true).is_ok(), "{raw}");
+        }
+    }
+
+    #[test]
     fn ssrf_validate_ip_rejects_and_accepts_direct_addresses() {
         for raw in [
             "127.0.0.1",

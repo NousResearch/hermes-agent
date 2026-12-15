@@ -75,7 +75,26 @@ def test_outsiders_blocked_cards_pins_and_ordinary_cards_stay_untouched(board):
         assert sc.claim_next(conn, "alice", board="plain").reason == "not_in_pool"
 
 
-@pytest.mark.parametrize("change", ["set_model", "skills", "assign", "block", "new_parent", "pool_rm"])
+def _set_skills(conn, tid):
+    conn.execute("UPDATE tasks SET skills = ? WHERE id = ?", ('["secret-skill"]', tid))
+    conn.commit()
+
+
+def _add_blocker(conn, tid):
+    kb.link_tasks(conn, kb.create_task(conn, title="new blocker"), tid)
+
+
+_CONCURRENT_CHANGES = {
+    "set_model": lambda c, tid, board: kb.set_model_override(c, tid, "m-big"),
+    "skills": lambda c, tid, board: _set_skills(c, tid),
+    "assign": lambda c, tid, board: kb.assign_task(c, tid, "carol"),
+    "block": lambda c, tid, board: kb.block_task(c, tid, reason="hold"),
+    "new_parent": lambda c, tid, board: _add_blocker(c, tid),
+    "pool_rm": lambda c, tid, board: sc.remove_pool_member(board, "alice"),
+}
+
+
+@pytest.mark.parametrize("change", sorted(_CONCURRENT_CHANGES))
 def test_eligibility_change_between_selection_and_claim_is_rechecked_in_txn(board, monkeypatch, change):
     """A concurrent writer that lands after candidate selection but before the claim
     transaction (set-model, skill pin, assignment, block, new blocker, pool removal)
@@ -86,20 +105,7 @@ def test_eligibility_change_between_selection_and_claim_is_rechecked_in_txn(boar
 
     def racing_take(conn, task_id, *args, **kwargs):
         with kbc.connect_closing(board=board) as other:  # separate writer, own connection
-            if change == "set_model":
-                kb.set_model_override(other, task_id, "m-big")
-            elif change == "skills":
-                other.execute("UPDATE tasks SET skills = ? WHERE id = ?", ('["secret-skill"]', task_id))
-                other.commit()
-            elif change == "assign":
-                kb.assign_task(other, task_id, "carol")
-            elif change == "block":
-                kb.block_task(other, task_id, reason="hold")
-            elif change == "new_parent":
-                parent = kb.create_task(other, title="new blocker")
-                kb.link_tasks(other, parent, task_id)
-            elif change == "pool_rm":
-                sc.remove_pool_member(board, "alice")
+            _CONCURRENT_CHANGES[change](other, task_id, board)
         return real_take(conn, task_id, *args, **kwargs)
 
     monkeypatch.setattr(sc, "_try_take", racing_take)

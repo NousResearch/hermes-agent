@@ -15,6 +15,9 @@ approval:
   denied: "      ✗ Elutasítva"
   cancelled: "      ✗ Megszakítva"
   blocklist_message: "Ez a parancs a feltétel nélküli tiltólistán van, és nem hagyható jóvá."
+  browser_handback_title: "Visszaadod a böngészőt?"
+  browser_handback_message: "Visszaadod a böngészőt a Hermesnek? Védett oldal: {pages}"
+  browser_handback_description: "A Hermes leállította a böngésző olvasását és vezérlését, mert ez az oldal jelszót, kártyát vagy egyszer használatos kódot kér. Ezt a lépést végezd el magad a böngészőben. Az Engedélyezés után a Hermes csak az itt felsorolt oldalakat olvashatja és használhatja újra, beleértve mindazt, ami még látható rajtuk; az Elutasítás rejtve tartja őket."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,jóváhagy,igen,oké,rendben,i"
     deny: "deny,no,reject,cancel,n,elutasít,nem,mégse,megszakít"

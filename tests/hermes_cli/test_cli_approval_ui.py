@@ -1,3 +1,4 @@
+import os
 import queue
 import threading
 import time
@@ -91,6 +92,28 @@ class TestCliApprovalUi:
 
         assert cli._approval_state is not None
         assert cli._approval_state["choices"] == ["once", "deny"]
+
+        cli._approval_state["response_queue"].put("deny")
+        thread.join(timeout=2)
+        assert result["value"] == "deny"
+
+    def test_consent_that_is_not_a_command_shows_its_own_title(self):
+        """A card fill, browser handback or memory write passes ``title``; the panel must not call it a
+        dangerous command."""
+        from approval.prompt import _ask_human
+        from tests.waiting import wait_until
+
+        cli = _make_cli_stub()
+        result = {}
+        thread = threading.Thread(target=lambda: result.update(value=_ask_human(
+            "Hand the browser back to Hermes? Protected page: http://shop.test/login", "finish it yourself",
+            30, False, cli._approval_callback, False, False, title="Hand the browser back?")), daemon=True)
+        thread.start()
+        wait_until(lambda: cli._approval_state, what="approval panel")
+        with patch("cli.shutil.get_terminal_size", return_value=os.terminal_size((100, 40))):
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+        assert "Hand the browser back?" in rendered
+        assert t("cli.tui.approval_title") not in rendered
 
         cli._approval_state["response_queue"].put("deny")
         thread.join(timeout=2)

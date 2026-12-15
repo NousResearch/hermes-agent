@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
+from agent.i18n import t
+
 logger = logging.getLogger(__name__)
 
 SHIELD_MODE = "shield"
@@ -309,13 +311,10 @@ def _unapproved(verdict: ShieldVerdict, task_key: str) -> list[SensitiveFrame]:
 def _ask_handback(frames: list[SensitiveFrame]) -> bool:
     """Ask the user to finish the sensitive step themselves and hand the browser back."""
     from approval.prompt import request_elicitation_consent
-    pages = "; ".join(f.describe() for f in frames[:4])
+    pages = ", ".join(dict.fromkeys(f.key for f in frames))
     return request_elicitation_consent(
-        f"Hand the browser back to Hermes? Open: {pages}",
-        "Hermes stopped reading and controlling the browser because this page asks for a password, card or "
-        "one-time code. Finish that step yourself in the browser. Allow lets Hermes read and use only the "
-        "pages listed here again, including anything still shown on them; Deny keeps them hidden.",
-        surface="browser-sensitive-page", title="Hand the browser back?") == "accept"
+        t("approval.browser_handback_message", pages=pages), t("approval.browser_handback_description"),
+        surface="browser-sensitive-page", title=t("approval.browser_handback_title")) == "accept"
 
 
 def _walk(root: str) -> list[str]:

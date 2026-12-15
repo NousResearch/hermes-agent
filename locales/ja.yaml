@@ -15,6 +15,9 @@ approval:
   denied: "      ✗ 拒否しました"
   cancelled: "      ✗ キャンセルしました"
   blocklist_message: "このコマンドは無条件ブロックリストに含まれており、承認できません。"
+  browser_handback_title: "ブラウザを戻しますか？"
+  browser_handback_message: "ブラウザを Hermes に戻しますか？保護されたページ: {pages}"
+  browser_handback_description: "このページがパスワード、カード、またはワンタイムコードを求めているため、Hermes はブラウザの読み取りと操作を停止しました。その手順はブラウザでご自身で完了してください。許可すると、Hermes はここに表示されたページだけを再び読み取り・操作できます（そのページにまだ表示されている内容を含みます）。拒否すると非表示のままです。"
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,承認,はい,了解,許可,実行,確認"
     deny: "deny,no,reject,cancel,n,拒否,いいえ,却下,キャンセル,だめ"

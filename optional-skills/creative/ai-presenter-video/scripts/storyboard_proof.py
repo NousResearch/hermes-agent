@@ -31,6 +31,7 @@ import argparse
 import hashlib
 import html
 import json
+import math
 import re
 import sys
 from datetime import UTC, datetime
@@ -90,6 +91,14 @@ def visual_status(visual: dict[str, Any], base: Path) -> dict[str, Any]:
             "depicts": depicts, "label": label}
 
 
+def positive_number(value: Any) -> float:
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return 0.0
+    return number if math.isfinite(number) and number > 0 and not isinstance(value, bool) else 0.0
+
+
 def scene_report(scene: dict[str, Any], facts: dict[str, str], approved: dict[str, Any],
                  wps: float, base: Path) -> dict[str, Any]:
     sid = str(scene.get("id") or "?")
@@ -105,7 +114,7 @@ def scene_report(scene: dict[str, Any], facts: dict[str, str], approved: dict[st
     narration = str(scene.get("narration") or "").strip()
     words = len(narration.split())
     est = round(words / wps, 2) if wps > 0 else 0.0
-    duration = float(scene.get("duration_s") or 0)
+    duration = positive_number(scene.get("duration_s"))
     if not narration:
         errors.append("narration is empty")
     elif duration <= 0:
@@ -128,9 +137,11 @@ def build_report(board_path: Path) -> dict[str, Any]:
     facts = load_facts(board, base)
     review = board.get("review") or {}
     approved = review.get("fact_hashes") or {} if review.get("status") == "approved" else {}
-    wps = float(board.get("words_per_second") or DEFAULT_WPS)
+    wps = positive_number(board.get("words_per_second", DEFAULT_WPS))
     scenes = [scene_report(s, facts, approved, wps, base) for s in board.get("scenes") or []]
     errors = [f"{s['id']}: {e}" for s in scenes for e in s["errors"]]
+    if not wps:
+        errors.append("words_per_second must be finite and positive")
     if not scenes:
         errors.append("storyboard has no scenes")
     ids = [s["id"] for s in scenes]
@@ -176,9 +187,19 @@ def write_reports(board_path: Path, report: dict[str, Any]) -> None:
     write_atomic(reports / "storyboard_proof.md", render_markdown(report))
 
 
+def checked_path(board_path: Path) -> Path:
+    return board_path.parent / "qa" / "reports" / "storyboard_checked.sha256"
+
+
+def proof_digest(report: dict[str, Any]) -> str:
+    inputs = [report["board_sha256"], [s["fact_hashes"] for s in report["scenes"]]]
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+
 def cmd_check(board_path: Path) -> int:
     report = build_report(board_path)
     write_reports(board_path, report)
+    write_atomic(checked_path(board_path), proof_digest(report) if report["ok"] else "")
     print(json.dumps({k: v for k, v in report.items() if k != "scenes"}, indent=2))
     return 0 if report["ok"] else 1
 
@@ -196,6 +217,10 @@ def cmd_approve(board_path: Path, note: str) -> int:
         print("REFUSED: fix proof errors before approval:\n- " + "\n- ".join(report["errors"]),
               file=sys.stderr)
         return 1
+    checked = checked_path(board_path)
+    if not checked.is_file() or checked.read_text(encoding="utf-8") != proof_digest(report):
+        print("REFUSED: run check and review the current proof before approval", file=sys.stderr)
+        return 1
     pins = {s["id"]: s["fact_hashes"] for s in report["scenes"]}
     set_review(board_path, {"status": "approved", "note": note, "fact_hashes": pins,
                             "board_sha256": report["board_sha256"],
@@ -205,7 +230,8 @@ def cmd_approve(board_path: Path, note: str) -> int:
 
 def cmd_reject(board_path: Path, note: str) -> int:
     set_review(board_path, {"status": "rejected", "note": note})
-    cmd_check(board_path)
+    write_reports(board_path, build_report(board_path))
+    checked_path(board_path).unlink(missing_ok=True)
     print("Rejected: no generation was requested; revise the storyboard and re-run check.")
     return 0
 

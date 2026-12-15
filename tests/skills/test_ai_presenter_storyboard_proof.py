@@ -1,6 +1,7 @@
 """Recap storyboard proof: source changes mark scenes stale, missing photos are
 labelled placeholders, and a rejected proof keeps paid generation blocked."""
 import json
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -41,6 +42,7 @@ def _trip(tmp_path: Path) -> Path:
 
 def test_approval_is_bound_to_scene_content_order_and_media(tmp_path):
     board = _trip(tmp_path)
+    assert _run("check", str(board)).returncode == 0
     assert _run("approve", str(board)).returncode == 0
     original = board.read_text(encoding="utf-8")
     for edit in (lambda scenes: scenes.reverse(), lambda scenes: scenes.pop(),
@@ -56,6 +58,7 @@ def test_approval_is_bound_to_scene_content_order_and_media(tmp_path):
 
 def test_hotel_change_stales_only_dependent_scene_and_missing_photo_is_placeholder(tmp_path):
     board = _trip(tmp_path)
+    assert _run("check", str(board)).returncode == 0
     assert _run("approve", str(board)).returncode == 0
     report = json.loads((tmp_path / "qa/reports/storyboard_proof.json").read_text(encoding="utf-8-sig"))
     s2 = report["scenes"][1]["visual"]
@@ -75,7 +78,7 @@ def test_hotel_change_stales_only_dependent_scene_and_missing_photo_is_placehold
     assert "PLACEHOLDER" in page and "hotel.jpg" not in page
 
 
-def test_rejected_or_generic_proof_blocks_preflight_remote_generation(tmp_path):
+def test_rejected_or_generic_proof_blocks_preflight_remote_generation(tmp_path, monkeypatch):
     board = _trip(tmp_path)
     data = json.loads(board.read_text(encoding="utf-8-sig"))
     data["scenes"].append({"id": "s4", "facts": [], "duration_s": 2, "caption": "Fun!",
@@ -86,20 +89,34 @@ def test_rejected_or_generic_proof_blocks_preflight_remote_generation(tmp_path):
     assert "narration needs" in refused.stderr
 
     assert _run("reject", str(board), "--note", "too generic").returncode == 0
-    image = tmp_path / "presenter.png"
-    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=600x600",
-                    "-frames:v", "1", str(image)], check=True, stdin=subprocess.DEVNULL)
-    job = {"input": {"topic": "trip recap", "presenter_image": str(image),
-                     "rights_confirmed": True, "adult_presenter_confirmed": True,
-                     "remote_upload_approved": True, "supporting_media": []},
-           "manual_input_review": {"image_viewed": True, "single_clear_face": True,
-                                   "image_has_no_unwanted_text": True},
-           "creative": {"duration_target_s": 30, "width": 1080, "height": 1920, "fps": 30},
-           "artifacts": {"storyboard": "storyboard.json"}}
-    (tmp_path / "job.json").write_text(json.dumps(job), encoding="utf-8")
-    pre = subprocess.run([sys.executable, str(SCRIPTS / "preflight.py"),
-                          str(tmp_path / "job.json")], capture_output=True, text=True,
-                         encoding="utf-8", stdin=subprocess.DEVNULL, check=False)
-    out = json.loads(pre.stdout)
-    assert out["ok"] is True and out["remote_ready"] is False
-    assert any("storyboard proof is rejected" in b for b in out["remote_blockers"])
+    # Exercise the same preflight decision without requiring a media decoder.
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    check = runpy.run_path(str(SCRIPTS / "preflight.py"))["check_storyboard"]
+    blockers = []
+    check({"artifacts": {"storyboard": "storyboard.json"}}, tmp_path, {}, blockers)
+    assert any("storyboard proof is rejected" in b for b in blockers)
+
+
+def test_approve_requires_the_checked_inputs(tmp_path):
+    board = _trip(tmp_path)
+    assert _run("approve", str(board)).returncode == 1
+    for path in (board, tmp_path / "source.md", tmp_path / "media/beach.jpg"):
+        assert _run("check", str(board)).returncode == 0
+        path.write_bytes(path.read_bytes().replace(b"Barcelona", b"Madrid") if path != board.parent / "media/beach.jpg"
+                         else b"new image")
+        assert _run("approve", str(board)).returncode == 1
+    assert _run("check", str(board)).returncode == 0
+    assert _run("approve", str(board)).returncode == 0
+
+
+def test_timing_must_be_positive_and_finite(tmp_path):
+    board = _trip(tmp_path)
+    original = board.read_text(encoding="utf-8")
+    for key in ("duration_s", "words_per_second"):
+        for value in (-1, 0, "NaN", "Infinity"):
+            data = json.loads(original)
+            target = data if key == "words_per_second" else data["scenes"][0]
+            target[key] = value
+            board.write_text(json.dumps(data), encoding="utf-8")
+            result = _run("check", str(board))
+            assert result.returncode == 1 and key in result.stdout

@@ -53,7 +53,9 @@ client.close()
   call `thread.discardLostTurn(error)`; send the prompt again with `run` if it still matters.
 - **Releasing threads.** The client keeps each thread it started or resumed so it can follow it across
   reconnects. `thread.release()` forgets a finished one and drops its gateway subscription; a
-  long-running integration that opens a thread per job should release it afterwards.
+  long-running integration that opens a thread per job should release it afterwards. Wait for all
+  `run()` calls to settle first, including prompts still being submitted. A released thread cannot
+  accept new prompts. If the approval callback throws or rejects, the client answers `deny`.
 - **Compatibility.** Each gateway is checked before use. One this version cannot work with is refused
   with an `IncompatibleGatewayError` that says what to update, and the client stops instead of
   retrying.

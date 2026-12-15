@@ -267,6 +267,8 @@ export class Thread {
   /** Approvals of the open turns: the cached answer (the callback runs once per prompt) and whether
    *  it is being sent. Dropped when the last open turn settles. */
   private readonly approvals = new Map<string, { choice: Promise<ApprovalChoice>; sending: boolean }>()
+  private submitting = 0
+  private released = false
   private subscribedOn = -1
   private subscriptionId: string | undefined
   private resubscribing: Promise<void> | undefined
@@ -278,7 +280,16 @@ export class Thread {
   /** Send `text` as the next prompt. Prompts queue in order; each resolves when its turn ends, and rejects
    *  with `LostTurnError` when a gateway restart lost it (see `discardLostTurn`). */
   async run(text: string, options: RunOptions = {}): Promise<TurnResult> {
-    const receipt = await this.submit(text)
+    if (this.released) { throw new Error(`Thread ${this.id} was released.`) }
+    this.submitting++
+    let receipt
+
+    try {
+      receipt = await this.submit(text)
+    } finally {
+      this.submitting--
+    }
+
     const admissionId = receipt.admission_id
     const result = new Promise<TurnResult>((settle, fail) =>
       this.turns.set(admissionId, { fail, onText: options.onText, settle, streamed: '' }))
@@ -298,6 +309,7 @@ export class Thread {
   /** Acknowledge a turn a gateway restart lost so the prompts queued behind it run. It is never re-run;
    *  send it again with `run` if it still matters. */
   async discardLostTurn(lost: Pick<LostTurnError, 'admissionId' | 'executionGeneration'>): Promise<void> {
+    if (this.released) { throw new Error(`Thread ${this.id} was released.`) }
     if (lost.executionGeneration === null) { throw new Error(`Turn ${lost.admissionId} has no generation to acknowledge.`) }
     const generation = lost.executionGeneration
 
@@ -312,7 +324,11 @@ export class Thread {
   /** Stop following this conversation: the client forgets it and the gateway drops this subscription.
    *  Refused while a turn is running (cancel or await it first). */
   release() {
-    if (this.turns.size) { throw new Error(`Thread ${this.id} still has ${this.turns.size} running turn(s).`) }
+    if (this.released) { return }
+    const active = this.turns.size + this.submitting
+
+    if (active) { throw new Error(`Thread ${this.id} still has ${active} running turn(s).`) }
+    this.released = true
     this.client.forget(this)
     this.approvals.clear()
     const subscription = this.subscriptionId
@@ -377,7 +393,8 @@ export class Thread {
         return this.client.call('prompt.cancel', { admission_id: admissionId, session_id: this.id })
       }, open)
 
-      if (receipt) { this.settle(receipt) }
+      // Cancel returns status only. A completed turn can already have a saved reply.
+      if (receipt && open()) { this.check(admissionId) }
     } catch {
       if (open()) { this.check(admissionId) }
     }
@@ -430,7 +447,7 @@ export class Thread {
       const request: ApprovalRequest = { choices: prompt.choices ?? ['once', 'deny'], command: prompt.command,
         description: prompt.description, promptId, threadId: this.id }
 
-      record = { choice: Promise.resolve(this.onApproval?.(request) ?? 'deny').catch(() => 'deny'), sending: false }
+      record = { choice: Promise.resolve().then(() => this.onApproval?.(request) ?? 'deny').catch(() => 'deny'), sending: false }
       this.approvals.set(promptId, record)
     }
     const answer = record

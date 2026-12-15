@@ -131,6 +131,40 @@ it('asks the approval callback once per prompt and answers the gateway with its 
   client.close()
 })
 
+it('denies a synchronous approval error and keeps the saved reply when Stop races completion', async () => {
+  gateway()
+  GatewaySocket.answers['approval.respond'] = () => ({ prompt_id: 'P1', status: 'resolved' })
+  GatewaySocket.answers['prompt.cancel'] = () => ({ admission_id: 'A1', outcome: 'completed', status: 'terminal' })
+  GatewaySocket.answers['prompt.receipt'] = () => ({ admission_id: 'A1', outcome: 'completed', result: { final_response: 'saved reply' }, status: 'terminal' })
+  const client = await HermesClient.connect({ attach: grant, onApproval: () => { throw new Error('dialog unavailable') } })
+  const thread = await client.startThread()
+  const stop = new AbortController()
+  const turn = thread.run('work', { signal: stop.signal })
+
+  await vi.waitFor(() => expect(sentOf('prompt.submit')).toHaveLength(1))
+  GatewaySocket.all[0]!.event({ payload: { choices: ['once', 'deny'], execution_generation: 3, prompt_id: 'P1' }, session_id: 'S1', type: 'approval.request' })
+  await vi.waitFor(() => expect(sentOf('approval.respond')[0]?.params).toMatchObject({ choice: 'deny' }))
+  stop.abort()
+  await expect(turn).resolves.toMatchObject({ outcome: 'completed', text: 'saved reply' })
+  client.close()
+})
+
+it('protects pending admission and refuses reuse of a released thread', async () => {
+  gateway()
+  GatewaySocket.answers['prompt.submit'] = () => ({ admission_id: 'A1', status: 'terminal' })
+  GatewaySocket.answers['prompt.receipt'] = () => ({ admission_id: 'A1', outcome: 'completed', status: 'terminal' })
+  const client = await HermesClient.connect({ attach: grant })
+  const thread = await client.startThread()
+  const turn = thread.run('work')
+
+  expect(() => thread.release()).toThrow(/running/)
+  await turn
+  thread.release()
+  await expect(thread.run('again')).rejects.toThrow(/released/)
+  expect(sentOf('prompt.submit')).toHaveLength(1)
+  client.close()
+})
+
 it('refuses a gateway missing a required capability, with the fix, and never redials it', async () => {
   gateway(['event-replay-v1'])
   const connect = vi.fn(grant)

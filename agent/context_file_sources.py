@@ -144,8 +144,8 @@ def record_loaded_context_sources(agent: Any) -> None:
         return
     try:
         agent._context_sources_at_load = _disk_sources_for_agent(agent)
-    except Exception as exc:  # observability must never break a prompt build
-        logger.debug("could not record loaded context sources: %s", exc)
+    except Exception:  # health: allow BLE001 -- observability must never break a prompt build
+        logger.debug("could not record loaded context sources", exc_info=True)
 
 
 def _reconciled(recorded: list[dict[str, Any]], now: list[dict[str, Any]]) -> list[dict[str, Any]]:

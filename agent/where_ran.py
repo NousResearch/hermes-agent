@@ -1,8 +1,8 @@
 """Where a session's work actually ran: an observed receipt of model destinations and tool hosts.
 
 Each surface that does work for a session notes it here as it happens: the main loop's model calls
-(``turn_usage.record_response_usage`` on success, ``turn_api_error.handle_api_error`` on a failed
-attempt), auxiliary model calls (``auxiliary_hooks``), tool calls (``tool_executor``: the terminal
+(``turn_usage.record_response_usage`` on success; a failed attempt in ``turn_api_error.handle_api_error``,
+or in the streaming layer when it retries the attempt itself), auxiliary model calls (``auxiliary_hooks``), tool calls (``tool_executor``: the terminal
 backend a host tool ran on, or the kind of service a tool reaches) and the subagents a turn spawned
 (``subagents/results``). ``receipt`` rolls the session (plus its children) up into steps with a place
 (this computer / your network / cloud / unknown) and a charge, and ``receipt_lines`` renders them for
@@ -38,8 +38,11 @@ __all__ = [
     "Verdict",
     "agent_receipt_lines",
     "link_child",
+    "note_failed_attempt",
     "note_model_call",
     "note_tool_call",
+    "note_tool_place",
+    "note_unseen_failure",
     "receipt",
     "receipt_lines",
     "session_receipt",
@@ -167,6 +170,38 @@ def note_model_call(
         if cost_usd:
             step.cost_usd += float(cost_usd)
         step.included = step.included or cost_status == "included"
+
+
+def _note_agent_failure(agent: Any) -> None:
+    note_model_call(str(getattr(agent, "session_id", "") or ""), kind="planner", model=str(getattr(agent, "model", "") or ""),
+                    base_url=str(getattr(agent, "base_url", "") or ""), ok=False)
+
+
+def note_failed_attempt(agent: Any) -> None:
+    """A main-loop attempt *agent* sent that failed and reached the turn's retry loop: listed, never priced."""
+    _note_agent_failure(agent)
+
+
+def note_unseen_failure(agent: Any, result: dict, retry: bool) -> bool:
+    """After a failed streaming attempt (``retry``: the stream layer reopens it): note it when the turn's retry
+    loop will never see it, because it is retried here or answered by the non-streaming re-issue (no error left
+    in *result*). One that propagates is noted by :func:`note_failed_attempt`. Returns *retry*."""
+    if retry or result.get("error") is None:
+        _note_agent_failure(agent)
+    return retry
+
+
+def note_tool_place(agent: Any, tool_name: str, args: dict, task_id: str) -> None:
+    """One tool call *agent* ran: a host tool's terminal backend (``device="user"`` is the user's computer),
+    else the kind of service the tool reaches."""
+    backend = None
+    if tool_name in HOST_TOOLS:
+        if args.get("device") == "user":
+            backend = "device"
+        else:
+            from terminal_backends.workspace_paths import _terminal_env_type_for_task  # health: allow PLC0415 -- terminal backends import the tools layer
+            backend = _terminal_env_type_for_task(task_id or "default")
+    note_tool_call(str(getattr(agent, "session_id", "") or ""), tool_name, backend)
 
 
 def tool_step(tool_name: str, backend: Optional[str]) -> Optional[tuple[str, str, Place]]:

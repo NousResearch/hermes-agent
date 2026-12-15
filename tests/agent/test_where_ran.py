@@ -4,11 +4,12 @@ observed, and a failed attempt is visible without an invented charge."""
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 from hypothesis import given, strategies as st
 
 from agent.where_ran import (
-    Verdict, link_child, note_model_call, note_tool_call, receipt, receipt_lines, session_receipt,
+    Verdict, link_child, note_model_call, note_tool_call, note_unseen_failure, receipt, receipt_lines, session_receipt,
 )
 
 _ENDPOINTS = {
@@ -59,7 +60,11 @@ def test_local_badge_only_when_every_observed_step_is_local(planner, side, child
 def test_failed_paid_attempt_stays_visible_without_a_charge_and_unrecorded_work_is_unknown():
     sid = _sid()
     cloud = _ENDPOINTS["cloud"]
-    note_model_call(sid, kind="planner", model="paid-model", base_url=cloud, ok=False)
+    agent = SimpleNamespace(session_id=sid, model="paid-model", base_url=cloud)
+    # A streamed attempt answered by the non-streaming re-issue never reaches the turn's retry loop: noted here.
+    # One that propagates (an error left in the result) is noted once by the loop, not twice.
+    assert note_unseen_failure(agent, {"error": None}, False) is False
+    note_unseen_failure(agent, {"error": RuntimeError("503")}, False)
     rec = receipt(sid)
     (step,) = rec.steps
     assert (step.calls, step.failed, step.cost_usd) == (0, 1, 0.0)

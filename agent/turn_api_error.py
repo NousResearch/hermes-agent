@@ -21,7 +21,7 @@ from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
-from agent.where_ran import note_model_call
+from agent.where_ran import note_failed_attempt
 from agent.turn_recovery import (
     abort_turn_on_interrupt, compute_error_backoff, free_tier_cooldown_ends_turn,
     interruptible_backoff_sleep, log_api_error_attempt,
@@ -86,9 +86,7 @@ def handle_api_error(
         thinking_spinner = None
     if agent.thinking_callback:
         agent.thinking_callback("")
-    # The attempt reached (or tried to reach) this route and failed: listed, never priced.
-    note_model_call(getattr(agent, "session_id", "") or "", kind="planner", model=str(getattr(agent, "model", "") or ""),
-                    base_url=str(getattr(agent, "base_url", "") or ""), ok=False)
+    note_failed_attempt(agent)
 
     _recovered, active_system_prompt = recover_before_classification(
         agent, api_error, messages=messages, api_messages=api_messages, api_kwargs=api_kwargs,

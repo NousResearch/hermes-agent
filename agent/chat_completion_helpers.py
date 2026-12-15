@@ -32,6 +32,7 @@ from agent.error_classifier import (
     _extract_status_code)
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
+from agent.where_ran import note_unseen_failure
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
@@ -3470,9 +3471,8 @@ class _StreamingCall(StreamingWaitMonitor):
         )
 
     def _handle_stream_error(self, e: Exception, attempt: int, max_retries: int) -> bool:
-        """Classify a failed attempt: True = retry; False = stop with
-        ``result["error"]`` set (unless our own interrupt force-closed the
-        socket). Runs inside the ``except`` so ``logger.exception`` works."""
+        """Classify a failed attempt: True = retry; False = stop with ``result["error"]`` set (unless our own
+        interrupt force-closed the socket). Runs inside the ``except`` so ``logger.exception`` works."""
         import httpx as _httpx
         # Our own interrupt force-close: no retry/fallback/"reconnecting" (the
         # poll loop raises InterruptedError).
@@ -3647,7 +3647,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 except Exception as e:
                     self._released_attempt = stream_attempt_id  # unwound: kills during the backoff are not wedge kills
                     self._close_managed_stream()
-                    if not self._handle_stream_error(e, _stream_attempt, _max_stream_retries):
+                    if not note_unseen_failure(self.agent, self.result, self._handle_stream_error(e, _stream_attempt, _max_stream_retries)):
                         return
                     if self._route_switched_under_request():
                         self.result["error"] = e

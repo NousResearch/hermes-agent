@@ -46,7 +46,7 @@ from agent.inline_tool_executors import (
 )
 from agent.message_metadata import stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
-from agent.where_ran import HOST_TOOLS, note_tool_call
+from agent.where_ran import note_tool_place
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
     _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
@@ -1070,23 +1070,11 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
                     agent._checkpoint_mgr.ensure_checkpoint(cwd, f"before terminal: {command[:60]}")
 
 
-def _note_tool_place(agent, ref: _ToolCallRef) -> None:
-    """Note where this tool call ran on the session's "where it ran" receipt: a host tool's terminal
-    backend (``device="user"`` is the user's computer), else the kind of service the tool reaches."""
-    backend = None
-    if ref.name in HOST_TOOLS:
-        if ref.args.get("device") == "user":
-            backend = "device"
-        else:
-            from terminal_backends.workspace_paths import _terminal_env_type_for_task
-            backend = _terminal_env_type_for_task(ref.task_id or "default")
-    note_tool_call(str(getattr(agent, "session_id", "") or ""), ref.name, backend)
-
-
 def _emit_tool_complete_and_risk(agent, ref: _ToolCallRef, result, risk_metadata, blocked: bool) -> None:
-    """Fire ``tool_complete_callback`` (unless blocked) then the ``tool.output_risk`` projection."""
+    """Fire ``tool_complete_callback`` (unless blocked) then the ``tool.output_risk`` projection; a call
+    that ran goes on the session's "where it ran" receipt."""
     if not blocked:
-        _note_tool_place(agent, ref)
+        note_tool_place(agent, ref.name, ref.args, ref.task_id)
     if not blocked and agent.tool_complete_callback:
         try:
             display_args = _redact_tool_args_for_display(ref.name, ref.args) or ref.args

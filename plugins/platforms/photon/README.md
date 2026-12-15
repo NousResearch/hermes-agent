@@ -125,7 +125,7 @@ All env vars are documented in `plugin.yaml`. The most important:
 | `PHOTON_MAX_INLINE_ATTACHMENT_BYTES` | 20 MB           | Max inbound attachment size the sidecar reads & inlines |
 | `PHOTON_TELEMETRY`        | false                      | Spectrum SDK telemetry — toggle with `hermes photon telemetry on\|off` (restart the gateway to apply) |
 | `PHOTON_MARKDOWN`         | true                       | Send agent replies as markdown (iMessage renders natively). `false` strips formatting to plain text |
-| `PHOTON_REACTIONS`        | false                      | Tapback 👀/👍/👎 as processing status; tapbacks on bot messages reach the agent as `reaction:added:<emoji>` |
+| `PHOTON_REACTIONS`        | false                      | Tapback 👀/👍/👎 as processing status; tapbacks on bot messages reach the agent as `reaction:added:<emoji>` (approval prompts take 👍/👎 regardless) |
 
 ## Attachments & limitations
 
@@ -163,6 +163,14 @@ All env vars are documented in `plugin.yaml`. The most important:
   restart is best-effort — the live reaction handle is lost, so a stale
   tapback heals when the next reaction replaces it. Group spaces stay
   reachable across restarts via spectrum-ts' `space.get` rehydration.
+- **Command approvals take a tapback.** The approval prompt is plain text.
+  Tap 👍 on it to approve once, or 👎 to deny; typed `/approve`, `/approve
+  session`, `/approve always` and `/deny` still work and are listed in the
+  prompt. This works whether or not `PHOTON_REACTIONS` is set, and only the
+  newest prompt per session is live. The tapper needs the same authority as
+  for typed `/approve` (`approvals.approvers`). Other emoji on the prompt are
+  ignored. A prompt that shows only part of the command offers Deny only. A
+  prompt expires after `approvals.timeout`.
 - **Read receipts are supported.** The sidecar marks an inbound iMessage read
   after forwarding it to Hermes, so the sender sees `Read` without waiting for
   a model/tool turn. Inbound receipts for Hermes-sent messages are consumed as

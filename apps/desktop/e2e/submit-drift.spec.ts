@@ -3,13 +3,12 @@
  * must not make the desktop silently drop the prompt before prompt.submit.
  */
 
-import { test, expect } from './test'
-
 import {
   type MockBackendFixture,
   setupMockBackend,
   waitForAppReady,
 } from './fixtures'
+import { expect, test } from './test'
 
 const PROMPT = 'E2E route token drift must still submit this prompt.'
 

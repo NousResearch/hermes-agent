@@ -3,7 +3,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
-import { $desktopOnboarding, type DesktopOnboardingState, type OnboardingContext } from '@/store/onboarding'
+import {
+  $desktopOnboarding,
+  type DesktopOnboardingState,
+  type OnboardingContext,
+  startCliSignIn
+} from '@/store/onboarding'
+import { makeOAuthProvider } from '@/test/oauth-provider'
 
 import { FlowPanel } from './flow'
 
@@ -144,5 +150,103 @@ describe('ConfirmingModelPanel sign-in result', () => {
 
     expect(screen.getByText('someone@example.com')).toBeTruthy()
     expect(screen.getByText('Your apps moved.')).toBeTruthy()
+  })
+})
+
+describe('external CLI sign-in step', () => {
+  const longCommand = '/Users/someone/.nvm/current/bin/claude auth login'
+
+  beforeEach(() => {
+    $desktopOnboarding.set({
+      ...confirmingModelState(),
+      flow: {
+        copied: false,
+        provider: {
+          cli_command: longCommand,
+          docs_url: '',
+          flow: 'external',
+          id: 'claude-subscription-directsdk-experimental',
+          name: 'Claude Subscription DirectSDK (Experimental)',
+          status: { logged_in: false }
+        },
+        status: 'external_pending'
+      }
+    })
+  })
+
+  it('keeps the command selectable and the Copy and continue actions rendered', () => {
+    render(<Harness />)
+
+    const command = screen.getByText(longCommand, { exact: false }).closest('code')
+
+    const selectable = command?.querySelector('[data-selectable-text="true"]')
+
+    // Only the command is selectable: a copied "$" prompt would not run in a shell.
+    expect(selectable?.textContent).toBe(longCommand)
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: "I've signed in" })).toBeTruthy()
+  })
+})
+
+describe('discontinued Qwen OAuth sign-in step', () => {
+  it('says the login was discontinued and to pick an API-key Qwen provider, not that it signs in itself', () => {
+    $desktopOnboarding.set({
+      ...confirmingModelState(),
+      flow: {
+        copied: false,
+        provider: {
+          cli_command: 'hermes model',
+          completion: 'saved_model',
+          docs_url: '',
+          flow: 'external',
+          id: 'qwen-oauth',
+          name: 'Qwen (legacy Qwen CLI login, discontinued)',
+          status: { logged_in: false }
+        },
+        status: 'external_pending'
+      }
+    })
+
+    render(<Harness />)
+
+    expect(screen.getByText(/Qwen OAuth sign-in was discontinued/)).toBeTruthy()
+    expect(screen.getByText(/pick an API-key Qwen provider/)).toBeTruthy()
+    expect(screen.queryByText(/signs in through its own CLI/)).toBeNull()
+  })
+})
+
+describe('a failed CLI account sign-in', () => {
+  it('Try again signs the same account in again, never the profile\'s own login', async () => {
+    const starts: unknown[] = []
+    const claude = {
+      ...makeOAuthProvider('claude-cli', 'Claude'),
+      cli_login: { accounts: true },
+      flow: 'external' as const
+    }
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
+        api: async ({ body, path }: { body?: unknown; path: string }) => {
+          if (path.endsWith('/start')) {
+            starts.push(body)
+
+            return { account: (body as { account: string }).account, expires_in: 900, flow: 'cli_login', poll_interval: 1, session_id: `s${starts.length}` }
+          }
+
+          if (path.includes('/poll/')) {
+            return { error_message: 'Login failed', status: 'error' }
+          }
+
+          return { ok: true }
+        }
+      }
+    })
+
+    await startCliSignIn(claude, ctx, 'acc001')
+    await waitFor(() => expect($desktopOnboarding.get().flow.status).toBe('error'))
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(starts).toEqual([{ account: 'acc001' }, { account: 'acc001' }]))
   })
 })

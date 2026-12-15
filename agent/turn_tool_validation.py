@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.message_metadata import append_message
-from agent.message_sanitization import (close_interrupted_tool_sequence, coalesce_tool_call_id,
-                                          normalize_provider_tool_call_ids)
+from agent.message_sanitization import close_interrupted_tool_sequence, normalize_provider_tool_call_ids
+from session_rules.turns import coalesce_tool_call_id
 from agent.turn_failure_copy import site_copy, stamp_failure
 from hermes_constants import FINISH_REASON_LENGTH
 
@@ -53,6 +53,31 @@ def _append_tool_error_results(messages, tool_calls, content_for) -> None:
         })
 
 
+def _route_deferred_call(agent, tc) -> bool:
+    """Rewrite a call to a deferred tool by its real name into the ``tool_call`` bridge call, so
+    the executor's scope check, schema probe and hooks run on it as on a model-written one."""
+    from agent.tool_executor import _canonical_tool_name, _tool_search_scoped_names
+    from tools.tool_search_catalog import TOOL_CALL_NAME
+
+    # A legacy alias (``process``) names a deferred tool too, and hints still spell it that way.
+    name = _canonical_tool_name(tc.function.name)
+    if TOOL_CALL_NAME not in agent.valid_tool_names or name not in _tool_search_scoped_names(agent):
+        return False
+    args = tc.function.arguments or "{}"
+    if isinstance(args, str):
+        try:
+            args = json.loads(args.strip() or "{}")
+        except json.JSONDecodeError:
+            return False
+    if not isinstance(args, dict):
+        return False
+    tc.function.name = TOOL_CALL_NAME
+    tc.function.arguments = json.dumps({"calls": [{"name": name, "arguments": args}]}, ensure_ascii=False)
+    agent._vprint(f"{agent.log_prefix}🔧 Routed deferred tool '{name}' through '{TOOL_CALL_NAME}'",
+                  force=True, diagnostic=True)
+    return True
+
+
 def _partial_exit(agent, messages, conversation_history, api_call_count, final_response: str) -> dict[str, Any]:
     """Terminal partial result. Prior retries or an earlier tool batch leave a tool-result
     tail; close it as interrupt aborts do so the next turn is not tool→user (#48879).
@@ -81,7 +106,9 @@ def validate_tool_calls(
     from agent.conversation_loop import _invalid_tool_name_error_content
 
     tool_calls = assistant_message.tool_calls
-    valid_names = agent.valid_tool_names
+    # The reserved client video_read tool is never offered as a function; only its Responses items produce it.
+    from agent.transports.video_read import VIDEO_READ_TOOL
+    valid_names = {*agent.valid_tool_names, VIDEO_READ_TOOL}
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ToolValidationVerdict:
         return ToolValidationVerdict(action=action, result=result, mixed_invalid_batch=_mixed_invalid_batch)
@@ -97,17 +124,28 @@ def validate_tool_calls(
     }
     agent._uniquify_tool_call_ids(tool_calls, taken=taken)
     normalize_provider_tool_call_ids(tool_calls)
+    # Normalization can turn a provider id into a digest already used by an
+    # earlier turn. Repair against persisted history again in that namespace.
+    agent._uniquify_tool_call_ids(tool_calls, taken=taken)
 
     # Repair mismatched tool names before validating (model hallucinations).
     repaired_ids = set()
     for tc in tool_calls:
         if tc.function.name not in valid_names:
+            if _route_deferred_call(agent, tc):
+                repaired_ids.add(id(tc))
+                continue
             repaired = agent._repair_tool_call(tc.function.name)
             if repaired:
                 agent._vprint(f"{agent.log_prefix}🔧 Auto-repaired tool name: '{tc.function.name}' -> '{repaired}'",
                               force=True, diagnostic=True)
                 tc.function.name = repaired
                 repaired_ids.add(id(tc))
+    # Signed-thinking turns replay the native sidecar blocks, not tool_calls: every rename must reach them.
+    if repaired_ids and (provider_data := getattr(assistant_message, "provider_data", None)):
+        from agent.tool_call_batches import replace_native_tool_blocks
+        replace_native_tool_blocks(provider_data, {coalesce_tool_call_id(tc): [tc] for tc in tool_calls
+                                                   if id(tc) in repaired_ids})
     # Counted here, before any exit or normalization, so every emitted call is seen once as the model sent it.
     from hermes_cli.observability.shared_metrics_model import record_tool_call_quality
     record_tool_call_quality(agent, tool_calls, repaired_ids)

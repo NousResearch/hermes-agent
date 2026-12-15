@@ -30,6 +30,7 @@ export const esDesktopCommands = {
   historyYou: 'Tú',
   historyHermes: 'Hermes',
   saveUsage: 'uso: /save [json|md|html] [filename] [redact]',
+  backupUsage: 'uso: /backup export [profile] | /backup import — /backup snapshot se ejecuta en la terminal',
   saveLegacyRefused:
     'No guardado: esta pasarela no puede exportar una copia censurada, con nombre o que no sea JSON. Actualiza la pasarela o ejecuta /save sin opciones para escribir el JSON sin procesar en el host de la pasarela.',
   savedOnHost: (path: string) => `Guardado en el host de la pasarela: ${path}`,

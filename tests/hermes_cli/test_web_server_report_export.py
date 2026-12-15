@@ -74,13 +74,16 @@ def test_without_a_documents_environment_markdown_is_kept_and_the_rest_explained
     assert record["outputs"]["md"]["path"] == "review.md" and str(report.parent) not in json.dumps(record)
 
 
-def test_dangling_citation_is_refused_with_or_without_the_documents_environment(client, report, monkeypatch):
-    dangling = APPROVED.replace("fell 32%.[1]", "fell 32%.[2]")
+@pytest.mark.parametrize("dangling", [
+    APPROVED.replace("fell 32%.[1]", "fell 32%.[2]"),
+    "Finding [^1].\n\n[^1]: https://example.org/study — Pilot\n\nLimits:\n\n> Excludes rollout costs [37].",
+])
+def test_dangling_citation_is_refused_with_or_without_the_documents_environment(client, report, monkeypatch, dangling):
     for python in (lambda: None, lambda: sys.executable):
         monkeypatch.setattr(report_export, "_documents_python", python)
         resp = client.post("/api/fs/export-report", json={"path": str(report), "content": dangling})
         assert resp.status_code == 422 and "citations without a Sources entry" in resp.text, resp.text
-        assert not (report.parent / "review-export").exists()
+        assert not list(report.parent.glob("review-export*"))
 
 
 def test_every_helper_write_passes_the_save_checks(client, report):

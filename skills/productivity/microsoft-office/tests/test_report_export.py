@@ -419,3 +419,50 @@ def test_table_does_not_swallow_piped_list_quote_or_fenced_example():
         report = parse_report('X | Y\n---|---\n-5 | 6\n' + following)
         assert len(report.blocks[0].rows) == 2, following
         assert len(report.blocks) == 2, following
+
+
+FOOTNOTE_QUOTE = """# Pilot
+
+Finding [^1].
+
+[^1]: https://example.org/study — Pilot
+
+Limits of these findings:
+
+> Excludes rollout costs [^2].
+
+[^2]: https://example.org/costs — Cost appendix
+"""
+
+
+@pytest.mark.parametrize('fmt', ['docx', 'pdf'])
+def test_blockquote_after_footnote_keeps_its_own_citation(tmp_path, fmt):
+    from report_export import read_docx_links, read_pdf_links
+    if fmt == 'pdf' and not shutil.which('soffice'):
+        pytest.skip('LibreOffice not installed')
+    code, result = run(tmp_path, FOOTNOTE_QUOTE, '--formats', fmt)
+    assert code == 0, result
+    output = result['outputs'][fmt]
+    if fmt == 'docx':
+        doc = read_docx_links(output['path'])
+        assert doc['anchor_counts'] == {'source_1': 1, 'source_2': 1}
+        assert 'Excludes rollout costs [2].' in doc['text']
+    else:
+        _, internal, _ = read_pdf_links(output['path'])
+        assert internal == 2
+    assert output['supporting_quotes'] == 0
+
+
+def test_unresolved_citation_in_ordinary_blockquote_refuses_publication(tmp_path):
+    code, result = run(tmp_path, FOOTNOTE_QUOTE.replace('costs [^2]', 'costs [37]'))
+    assert code == 2 and '[37]' in result['error']
+    assert not (tmp_path / 'out').exists()
+
+
+def test_only_ledger_evidence_suppresses_literal_citations():
+    from report_md import parse_report
+    report = parse_report('## Sources\n[1] https://example.org/study\n'
+                          '    > "Verbatim [7]."\nCaveat.\n> See [2].\n'
+                          '[2] https://example.org/costs\n')
+    assert report.sources[1]['quotes'] == ['"Verbatim [7]."']
+    assert report.cited_ids() == [2]

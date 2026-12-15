@@ -6,7 +6,7 @@ Understands the subset research reports use: ATX headings, paragraphs,
 bullet and numbered lists, pipe tables, **bold**, *italic*, [text](url)
 links, ![alt](path) images, numeric citations ``[n]`` (or footnote references ``[^n]``), and the
 Sources block the grounded-citations ledger renders (``[n] URL — title``)
-or footnote definitions (``[^n]: URL — title``), with the ``> "quote"``
+or footnote definitions (``[^n]: URL — title``), with the indented ``> "quote"``
 lines ``sources.py render --style evidence`` prints under a source kept as
 that source's supporting quotes. Stdlib only.
 """
@@ -216,7 +216,7 @@ def _source_block(sid, source):
     return Block("source", runs, source_id=sid)
 
 
-def _take_quote(lines, i, source, blocks):
+def _take_evidence(lines, i, source, blocks):
     # The evidence renderer prefixes only the first line of a verbatim quote.
     quote = lines[i].strip()[1:].strip()
     if quote.startswith('"'):
@@ -244,7 +244,7 @@ def parse_report(text: str) -> Report:
     """Split a Markdown report into blocks plus its Sources mapping."""
     lines = text.splitlines()
     blocks, sources, para, problems = [], {}, [], []
-    in_sources, last, i = False, None, 0
+    in_sources, evidence_source, i = False, None, 0
     while i < len(lines):
         line = lines[i]
         entry = _source_entry(line)
@@ -257,15 +257,24 @@ def parse_report(text: str) -> Report:
             _flush(blocks, para)
             if entry[0] in sources:
                 problems.append(f"duplicate source ID [{entry[0]}]")
-            last, sources[entry[0]] = entry[0], entry[1]
-            blocks.append(_source_block(last, sources[last]))
-        elif last is not None and line.strip().startswith(">"):
+            sid, source = entry
+            sources[sid] = source
+            blocks.append(_source_block(sid, source))
+            # Only the ledger's Sources section owns evidence. Standalone
+            # footnote definitions register a destination, not a quote scope.
+            evidence_source = source if in_sources else None
+        elif line.lstrip().startswith(">"):
             _flush(blocks, para)
-            i = _take_quote(lines, i, sources[last], blocks)
+            # render_sources(style="evidence") indents its verbatim quotes.
+            # Ordinary Markdown blockquotes contain live citations, even here.
+            if evidence_source is not None and line.expandtabs(4).startswith("    "):
+                i = _take_evidence(lines, i, evidence_source, blocks)
+            else:
+                blocks.append(Block("quote", parse_inline(line.strip()[1:].strip())))
         elif _starts_sources(lines, i):
             _flush(blocks, para)
             blocks.append(_list_or_heading(line) or Block("heading", parse_inline(line.strip()), level=2))
-            in_sources, last = True, None
+            in_sources, evidence_source = True, None
         elif not line.strip():
             _flush(blocks, para)
         elif "|" in line and i + 1 < len(lines) and _TABLE_RULE.match(lines[i + 1]):
@@ -279,7 +288,7 @@ def parse_report(text: str) -> Report:
             else:
                 _flush(blocks, para)
                 if block.kind == "heading":
-                    in_sources, last = False, None
+                    in_sources, evidence_source = False, None
                 blocks.append(block)
         i += 1
     _flush(blocks, para)

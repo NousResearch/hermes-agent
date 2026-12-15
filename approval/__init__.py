@@ -9,6 +9,7 @@
 - ``human_wait``: per-session accounting of time spent waiting on a person.
 - ``notify_lease``: the dispatch-owned approval transport for background children.
 - ``provenance``: why a flagged command ran without a prompt.
+- ``repeat_denials``: an operation the person denied, refused again until they next instruct the agent.
 - ``yolo``: the session ``/yolo`` toggle, restore and carry contract.
 - ``clarify_gateway``: the gateway-side clarify queue; ``clarify_batch`` is a batch clarify's terminal result.
 - ``slash_confirm``: the gateway-side slash-command confirmation prompt.

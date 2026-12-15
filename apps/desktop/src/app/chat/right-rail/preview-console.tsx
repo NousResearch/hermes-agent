@@ -10,7 +10,7 @@ import { Activity, PanelBottom, Send, Trash2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { notify } from '@/store/notifications'
 
-import type { ConsoleEntry, NetworkWatchState, PreviewConsoleState } from './preview-console-state'
+import type { ConsoleEntry, FailedRequest, NetworkWatchState, PreviewConsoleState } from './preview-console-state'
 import { formatFailedRequest, withoutScheme } from './preview-network'
 
 /**
@@ -69,6 +69,7 @@ export function useFrameStore<T>(
 }
 
 const isEmptyLogList = (logs: ConsoleEntry[]) => logs.length === 0
+const isEmptyRequestList = (requests: FailedRequest[]) => requests.length === 0
 
 const consoleLevelLabel: Record<number, string> = {
   0: 'log',
@@ -190,8 +191,8 @@ function ConsoleRow({ copyText, log, onSend, onToggleSelect, selected }: Console
   )
 }
 
-const STRIP_BUTTON =
-  'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40'
+const HEADER_BUTTON =
+  'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md p-1 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40'
 
 const STRIP_ICON_BUTTON =
   'inline-flex shrink-0 items-center rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40'
@@ -221,18 +222,21 @@ function NetworkWatchToggle({ consoleState, onToggle }: { consoleState: PreviewC
   const minutesLeft = useMinutesLeft(watch)
   const active = watch.status !== 'off'
 
+  // Icon-only while off so the header fits a 22rem pane in any locale; the
+  // remaining time is the one word it shows while on.
   return (
     <Tip label={active ? copy.stopHint : copy.startHint}>
       <button
+        aria-label={copy.toggle}
         aria-pressed={active}
-        className={cn(STRIP_BUTTON, active && 'bg-accent/60 text-foreground')}
+        className={cn(HEADER_BUTTON, active && 'bg-accent/60 text-foreground')}
         data-testid="preview-network-toggle"
         disabled={watch.status === 'starting'}
         onClick={onToggle}
         type="button"
       >
         <Activity className="size-3" />
-        {watch.status === 'on' ? copy.watching(minutesLeft) : copy.toggle}
+        {watch.status === 'on' && <span className="max-w-20 truncate">{copy.watching(minutesLeft)}</span>}
       </button>
     </Tip>
   )
@@ -241,7 +245,8 @@ function NetworkWatchToggle({ consoleState, onToggle }: { consoleState: PreviewC
 function FailedRequestStrip({ consoleState }: { consoleState: PreviewConsoleState }) {
   const { t } = useI18n()
   const copy = t.preview.console.network
-  const requests = useStore(consoleState.$requests)
+  // A page re-requesting a missing asset fails in bursts; paint once per frame.
+  const requests = useFrameStore(consoleState.$requests, isEmptyRequestList)
   const watch = useStore(consoleState.$networkWatch)
 
   if (watch.status === 'off' && requests.length === 0 && !watch.error) {
@@ -413,37 +418,40 @@ export function PreviewConsolePanel({
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+        <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap" data-slot="preview-console-actions">
           {onToggleNetworkWatch && <NetworkWatchToggle consoleState={consoleState} onToggle={onToggleNetworkWatch} />}
-          <button
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
-            disabled={sendableLogs.length === 0}
-            onClick={() => sendLogsToComposer(sendableLogs)}
-            type="button"
-          >
-            <Send className="size-3" />
-            {copy.sendToChat}
-          </button>
+          <Tip label={copy.sendToChat}>
+            <button
+              aria-label={copy.sendToChat}
+              className={HEADER_BUTTON}
+              disabled={sendableLogs.length === 0}
+              onClick={() => sendLogsToComposer(sendableLogs)}
+              type="button"
+            >
+              <Send className="size-3" />
+            </button>
+          </Tip>
           <CopyButton
             appearance="inline"
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+            className={HEADER_BUTTON}
             disabled={sendableLogs.length === 0}
             errorMessage={copy.copyFailed}
             iconClassName="size-3"
             label={visibleSelection.length > 0 ? copy.copySelected : copy.copyAll}
+            showLabel={false}
             text={() => formatConsoleEntries(sendableLogs)}
-          >
-            {copy.copy}
-          </CopyButton>
-          <button
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
-            disabled={logs.length === 0}
-            onClick={consoleState.clear}
-            type="button"
-          >
-            <Trash2 className="size-3" />
-            {copy.clear}
-          </button>
+          />
+          <Tip label={copy.clear}>
+            <button
+              aria-label={copy.clear}
+              className={HEADER_BUTTON}
+              disabled={logs.length === 0}
+              onClick={consoleState.clear}
+              type="button"
+            >
+              <Trash2 className="size-3" />
+            </button>
+          </Tip>
         </div>
       </div>
       <FailedRequestStrip consoleState={consoleState} />

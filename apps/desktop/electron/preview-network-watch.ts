@@ -38,10 +38,14 @@ export interface GuestDebugger {
   attach: (protocolVersion?: string) => void
   detach: () => void
   isAttached: () => boolean
-  off: (event: 'detach' | 'message', listener: (...args: any[]) => void) => unknown
-  on: (event: 'detach' | 'message', listener: (...args: any[]) => void) => unknown
+  off(event: 'detach', listener: () => void): unknown
+  off(event: 'message', listener: DebuggerMessageListener): unknown
+  on(event: 'detach', listener: () => void): unknown
+  on(event: 'message', listener: DebuggerMessageListener): unknown
   sendCommand: (method: string, params?: Record<string, unknown>) => Promise<unknown>
 }
+
+type DebuggerMessageListener = (event: unknown, method: string, params: unknown) => void
 
 /** A URL as the strip may show it: scheme, host and path. Credentials, the
  *  query and the fragment are dropped; a dropped query leaves a `?…` mark so
@@ -72,86 +76,176 @@ interface PendingRequest {
   url: string
 }
 
-function describeInitiator(initiator: any): string | undefined {
-  if (!initiator || typeof initiator.type !== 'string') {
+/** The fields the watch reads from CDP's `Network.Initiator`. */
+interface CdpInitiator {
+  stack?: { callFrames: Array<{ url: string }> }
+  type: string
+  url?: string
+}
+
+/** The four Network events the watch handles, narrowed to the fields it reads. */
+type NetworkMessage =
+  | {
+      method: 'Network.requestWillBeSent'
+      params: { initiator?: CdpInitiator; request: { method: string; url: string }; requestId: string; type?: string }
+    }
+  | { method: 'Network.responseReceived'; params: { requestId: string; response: { status: number } } }
+  | {
+      method: 'Network.loadingFailed'
+      params: { blockedReason?: string; canceled: boolean; errorText: string; requestId: string }
+    }
+  | { method: 'Network.loadingFinished'; params: { requestId: string } }
+
+type NetworkMethod = NetworkMessage['method']
+type ParamsOf<M extends NetworkMethod> = Extract<NetworkMessage, { method: M }>['params']
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
+const stringOr = (value: unknown, fallback = ''): string => (typeof value === 'string' ? value : fallback)
+const optionalString = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
+
+function readInitiator(value: unknown): CdpInitiator | undefined {
+  if (!isRecord(value) || typeof value.type !== 'string') {
     return undefined
   }
 
-  const frameUrl = initiator.stack?.callFrames?.find((frame: any) => frame?.url)?.url
-  const source = typeof initiator.url === 'string' && initiator.url ? initiator.url : frameUrl
-  const where = typeof source === 'string' ? sanitizeRequestUrl(source) : ''
+  const stack = isRecord(value.stack) && Array.isArray(value.stack.callFrames) ? value.stack.callFrames : []
+
+  return {
+    stack: { callFrames: stack.map(frame => ({ url: stringOr(isRecord(frame) ? frame.url : undefined) })) },
+    type: value.type,
+    url: optionalString(value.url)
+  }
+}
+
+/**
+ * The one unchecked conversion: the debugger's `(method, params: unknown)` into a
+ * typed message, or null for a method the watch ignores or a message without a
+ * request id.
+ */
+export function readNetworkMessage(method: string, raw: unknown): NetworkMessage | null {
+  const params = isRecord(raw) ? raw : {}
+  const requestId = typeof params.requestId === 'string' ? params.requestId : null
+
+  if (requestId === null) {
+    return null
+  }
+
+  switch (method) {
+    case 'Network.requestWillBeSent': {
+      const request = isRecord(params.request) ? params.request : {}
+
+      return {
+        method,
+        params: {
+          initiator: readInitiator(params.initiator),
+          request: { method: stringOr(request.method, 'GET'), url: stringOr(request.url) },
+          requestId,
+          type: optionalString(params.type)
+        }
+      }
+    }
+
+    case 'Network.responseReceived': {
+      const status = isRecord(params.response) ? Number(params.response.status) : NaN
+
+      return { method, params: { requestId, response: { status } } }
+    }
+
+    case 'Network.loadingFailed':
+      return {
+        method,
+        params: {
+          blockedReason: optionalString(params.blockedReason),
+          canceled: params.canceled === true,
+          errorText: stringOr(params.errorText),
+          requestId
+        }
+      }
+
+    case 'Network.loadingFinished':
+      return { method, params: { requestId } }
+
+    default:
+      return null
+  }
+}
+
+function describeInitiator(initiator: CdpInitiator | undefined): string | undefined {
+  if (!initiator) {
+    return undefined
+  }
+
+  const source = initiator.url || initiator.stack?.callFrames.find(frame => frame.url)?.url
+  const where = source ? sanitizeRequestUrl(source) : ''
 
   return where ? `${initiator.type} ${where}` : initiator.type
 }
 
-type MessageHandler = (pending: Map<string, PendingRequest>, params: any) => PreviewFailedRequest | null
+type Pending = Map<string, PendingRequest>
 
-function failureFrom(pending: Map<string, PendingRequest>, requestId: string, extra: Partial<PreviewFailedRequest>) {
+function failureFrom(pending: Pending, requestId: string, extra: Partial<PreviewFailedRequest>) {
   const request = pending.get(requestId)
   pending.delete(requestId)
 
   return request ? { ...request, ...extra } : null
 }
 
-const MESSAGE_HANDLERS = new Map<string, MessageHandler>([
-  [
-    'Network.requestWillBeSent',
-    (pending, params) => {
-      const url = String(params?.request?.url || '')
+const MESSAGE_HANDLERS: {
+  [M in NetworkMethod]: (pending: Pending, params: ParamsOf<M>) => PreviewFailedRequest | null
+} = {
+  'Network.requestWillBeSent': (pending, params) => {
+    const { url } = params.request
 
-      // data:/blob: loads never fail on the network, and the pending map is
-      // bounded so a page that never finishes requests cannot grow it.
-      if (!/^(https?|file):/i.test(url) || pending.size >= MAX_PENDING_REQUESTS) {
-        return null
-      }
+    // data:/blob: loads never fail on the network, and the pending map is
+    // bounded so a page that never finishes requests cannot grow it.
+    if (!/^(https?|file):/i.test(url) || pending.size >= MAX_PENDING_REQUESTS) {
+      return null
+    }
 
-      pending.set(String(params.requestId), {
-        initiator: describeInitiator(params.initiator),
-        method: String(params.request.method || 'GET').toUpperCase(),
-        type: typeof params.type === 'string' ? params.type : undefined,
-        url: sanitizeRequestUrl(url)
-      })
+    pending.set(params.requestId, {
+      initiator: describeInitiator(params.initiator),
+      method: (params.request.method || 'GET').toUpperCase(),
+      type: params.type,
+      url: sanitizeRequestUrl(url)
+    })
+
+    return null
+  },
+  'Network.responseReceived': (pending, params) => {
+    const { status } = params.response
+
+    return status >= 400 ? failureFrom(pending, params.requestId, { status }) : null
+  },
+  'Network.loadingFailed': (pending, params) => {
+    // A cancelled load (navigation away, aborted fetch) is the page's own
+    // choice, not a failure worth a row.
+    if (params.canceled) {
+      pending.delete(params.requestId)
 
       return null
     }
-  ],
-  [
-    'Network.responseReceived',
-    (pending, params) => {
-      const status = Number(params?.response?.status)
 
-      if (!(status >= 400)) {
-        return null
-      }
+    const error = params.blockedReason ? `blocked:${params.blockedReason}` : params.errorText || 'failed'
 
-      return failureFrom(pending, String(params.requestId), { status })
-    }
-  ],
-  [
-    'Network.loadingFailed',
-    (pending, params) => {
-      // A cancelled load (navigation away, aborted fetch) is the page's own
-      // choice, not a failure worth a row.
-      if (params?.canceled) {
-        pending.delete(String(params.requestId))
+    return failureFrom(pending, params.requestId, { error })
+  },
+  'Network.loadingFinished': (pending, params) => {
+    pending.delete(params.requestId)
 
-        return null
-      }
+    return null
+  }
+}
 
-      const error = String(params?.blockedReason ? `blocked:${params.blockedReason}` : params?.errorText || 'failed')
+function handleNetworkMessage(pending: Pending, message: NetworkMessage): PreviewFailedRequest | null {
+  // The mapped table keeps each handler paired with its own params; TypeScript
+  // cannot correlate the union member here, so the pairing is asserted once.
+  const handler = MESSAGE_HANDLERS[message.method] as (
+    pending: Pending,
+    params: NetworkMessage['params']
+  ) => PreviewFailedRequest | null
 
-      return failureFrom(pending, String(params.requestId), { error })
-    }
-  ],
-  [
-    'Network.loadingFinished',
-    (pending, params) => {
-      pending.delete(String(params?.requestId))
-
-      return null
-    }
-  ]
-])
+  return handler(pending, message.params)
+}
 
 export interface PreviewNetworkWatch {
   expiresAt: number
@@ -175,8 +269,9 @@ export function startPreviewNetworkWatch(
   const pending = new Map<string, PendingRequest>()
   let ended = false
 
-  const onMessage = (_event: unknown, method: string, params: unknown) => {
-    const request = MESSAGE_HANDLERS.get(method)?.(pending, params)
+  const onMessage: DebuggerMessageListener = (_event, method, params) => {
+    const message = readNetworkMessage(method, params)
+    const request = message ? handleNetworkMessage(pending, message) : null
 
     if (request && !ended) {
       emit({ kind: 'request', request })
@@ -220,8 +315,12 @@ export function startPreviewNetworkWatch(
   return { expiresAt: (options.now ?? Date.now)() + durationMs, stop: () => finish('stopped') }
 }
 
-/** Watches keyed by guest id, one per guest, owned by the host that started it. */
-const watches = new Map<number, { host: WebContents; watch: PreviewNetworkWatch }>()
+/**
+ * Watches keyed by guest id, one per guest, owned by the host that started it.
+ * `watchId` is the host's own id for that watch: every event carries it, so a
+ * host that stops and restarts a watch can drop the late `ended` of the old one.
+ */
+const watches = new Map<number, { host: WebContents; watch: PreviewNetworkWatch; watchId: number }>()
 
 /** A host renderer may only watch a `<webview>` guest it embeds. */
 export function ownedPreviewGuest(host: WebContents, guest: null | undefined | WebContents): null | WebContents {
@@ -234,35 +333,52 @@ export function ownedPreviewGuest(host: WebContents, guest: null | undefined | W
 
 export const PREVIEW_NETWORK_EVENT_CHANNEL = 'hermes:preview-network:event'
 
-export function startOwnedPreviewNetworkWatch(host: WebContents, guest: WebContents): { expiresAt: number } {
+export function startOwnedPreviewNetworkWatch(
+  host: WebContents,
+  guest: WebContents,
+  watchId: number
+): { expiresAt: number } {
   const current = watches.get(guest.id)
 
   if (current) {
+    if (current.host !== host) {
+      throw new Error('Another window is watching this page')
+    }
+
+    // The host re-asked for the watch it already has: adopt its new id.
+    current.watchId = watchId
+
     return { expiresAt: current.watch.expiresAt }
   }
 
   const guestId = guest.id
+  const onDestroyed = () => watches.get(guestId)?.watch.stop()
 
   const watch = startPreviewNetworkWatch(guest.debugger as unknown as GuestDebugger, event => {
+    // Read at send time: a re-ask may have re-tagged this watch.
+    const id = watches.get(guestId)?.watchId ?? watchId
+
     if (event.kind === 'ended') {
+      guest.off('destroyed', onDestroyed)
       watches.delete(guestId)
     }
 
     if (!host.isDestroyed()) {
-      host.send(PREVIEW_NETWORK_EVENT_CHANNEL, { event, webContentsId: guestId })
+      host.send(PREVIEW_NETWORK_EVENT_CHANNEL, { event, watchId: id, webContentsId: guestId })
     }
   })
 
-  watches.set(guestId, { host, watch })
-  guest.once('destroyed', () => watches.get(guestId)?.watch.stop())
+  watches.set(guestId, { host, watch, watchId })
+  guest.once('destroyed', onDestroyed)
 
   return { expiresAt: watch.expiresAt }
 }
 
-export function stopOwnedPreviewNetworkWatch(host: WebContents, guestId: number): void {
+/** Stop the host's watch on `guestId`, only if it is still the one named `watchId`. */
+export function stopOwnedPreviewNetworkWatch(host: WebContents, guestId: number, watchId: number): void {
   const current = watches.get(guestId)
 
-  if (current && current.host === host) {
+  if (current && current.host === host && current.watchId === watchId) {
     current.watch.stop()
   }
 }

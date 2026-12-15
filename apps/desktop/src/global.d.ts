@@ -528,8 +528,9 @@ declare global {
       executePreviewGuestScript?: (token: number, code: string) => Promise<unknown>
       /** Opt-in, time-bounded failed-request watch on one preview guest this window embeds. */
       previewNetwork?: {
-        start: (webContentsId: number) => Promise<{ expiresAt: number }>
-        stop: (webContentsId: number) => Promise<void>
+        /** `watchId` is the renderer's id for this watch; main tags each event with it. */
+        start: (webContentsId: number, watchId: number) => Promise<{ expiresAt: number }>
+        stop: (webContentsId: number, watchId: number) => Promise<void>
         onEvent: (callback: (payload: unknown) => void) => () => void
       }
       openExternal: (url: string) => Promise<void>

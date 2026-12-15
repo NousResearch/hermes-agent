@@ -9,8 +9,12 @@
 
 import type { FailedRequest, FailedRequestInput, PreviewConsoleState } from './preview-console-state'
 
-const tabsByGuest = new Map<number, PreviewConsoleState>()
+/** Each watched guest's tab, and the id of the watch it started there. */
+const tabsByGuest = new Map<number, { state: PreviewConsoleState; watchId: number }>()
 let stopListening: (() => void) | null = null
+let lastWatchId = 0
+
+type NetworkEventTarget = { watchId: number; webContentsId: number }
 
 const optionalString = (value: unknown): string | undefined =>
   typeof value === 'string' && value ? value.slice(0, 600) : undefined
@@ -18,16 +22,23 @@ const optionalString = (value: unknown): string | undefined =>
 /** Parse main's event payload where it enters the renderer. */
 export function parseNetworkEvent(
   payload: unknown
-): null | { ended: true; webContentsId: number } | { request: FailedRequestInput; webContentsId: number } {
-  const record = payload as { event?: { kind?: unknown; request?: Record<string, unknown> }; webContentsId?: unknown }
+): null | (NetworkEventTarget & ({ ended: true } | { request: FailedRequestInput })) {
+  const record = payload as {
+    event?: { kind?: unknown; request?: Record<string, unknown> }
+    watchId?: unknown
+    webContentsId?: unknown
+  }
   const webContentsId = record?.webContentsId
+  const watchId = record?.watchId
 
-  if (!Number.isSafeInteger(webContentsId) || !record.event) {
+  if (!Number.isSafeInteger(webContentsId) || !Number.isSafeInteger(watchId) || !record.event) {
     return null
   }
 
+  const target = { watchId: watchId as number, webContentsId: webContentsId as number }
+
   if (record.event.kind === 'ended') {
-    return { ended: true, webContentsId: webContentsId as number }
+    return { ...target, ended: true }
   }
 
   const request = record.event.request
@@ -40,6 +51,7 @@ export function parseNetworkEvent(
   const status = Number(request.status)
 
   return {
+    ...target,
     request: {
       error: optionalString(request.error),
       initiator: optionalString(request.initiator),
@@ -47,8 +59,7 @@ export function parseNetworkEvent(
       status: Number.isInteger(status) ? status : undefined,
       type: optionalString(request.type),
       url
-    },
-    webContentsId: webContentsId as number
+    }
   }
 }
 
@@ -60,20 +71,22 @@ function ensureListening() {
   stopListening =
     window.hermesDesktop?.previewNetwork?.onEvent(payload => {
       const parsed = parseNetworkEvent(payload)
-      const state = parsed ? tabsByGuest.get(parsed.webContentsId) : undefined
+      const tab = parsed ? tabsByGuest.get(parsed.webContentsId) : undefined
 
-      if (!parsed || !state) {
+      // Events of an earlier watch on this guest (a stop answered after the
+      // restart) belong to nobody now.
+      if (!parsed || !tab || tab.watchId !== parsed.watchId) {
         return
       }
 
       if ('ended' in parsed) {
         tabsByGuest.delete(parsed.webContentsId)
-        state.setNetworkWatch({ status: 'off' })
+        tab.state.setNetworkWatch({ status: 'off' })
 
         return
       }
 
-      state.appendRequest(parsed.request)
+      tab.state.appendRequest(parsed.request)
     }) ?? null
 }
 
@@ -90,16 +103,22 @@ export async function startPreviewNetworkWatch(webContentsId: number, state: Pre
   }
 
   ensureListening()
-  tabsByGuest.set(webContentsId, state)
+  const tab = { state, watchId: ++lastWatchId }
+  tabsByGuest.set(webContentsId, tab)
   state.setNetworkWatch({ status: 'starting' })
 
   try {
-    const { expiresAt } = await bridge.start(webContentsId)
+    const { expiresAt } = await bridge.start(webContentsId, tab.watchId)
 
-    if (tabsByGuest.get(webContentsId) === state) {
+    if (tabsByGuest.get(webContentsId) === tab) {
       state.setNetworkWatch({ expiresAt, status: 'on' })
     }
   } catch (error) {
+    // A failed start the tab already stopped or replaced changes nothing.
+    if (tabsByGuest.get(webContentsId) !== tab) {
+      return
+    }
+
     tabsByGuest.delete(webContentsId)
     state.setNetworkWatch({ error: error instanceof Error ? error.message : String(error), status: 'off' })
   }
@@ -107,13 +126,15 @@ export async function startPreviewNetworkWatch(webContentsId: number, state: Pre
 
 /** Stop the tab's watch (toggle off, or its guest is going away). */
 export function stopPreviewNetworkWatch(webContentsId: number, state: PreviewConsoleState): void {
-  if (tabsByGuest.get(webContentsId) !== state) {
+  const tab = tabsByGuest.get(webContentsId)
+
+  if (tab?.state !== state) {
     return
   }
 
   tabsByGuest.delete(webContentsId)
   state.setNetworkWatch({ status: 'off' })
-  void window.hermesDesktop?.previewNetwork?.stop(webContentsId).catch(() => undefined)
+  void window.hermesDesktop?.previewNetwork?.stop(webContentsId, tab.watchId).catch(() => undefined)
 }
 
 /** The guest id of a mounted `<webview>`, or null before it attaches. */
@@ -158,7 +179,9 @@ export function networkWatchToggle(
   webviewRef: { current: null | { getWebContentsId?: () => number } },
   state: PreviewConsoleState
 ): (() => void) | undefined {
-  return usesWebview && previewNetworkAvailable() ? () => togglePreviewNetworkWatch(webviewRef.current, state) : undefined
+  return usesWebview && previewNetworkAvailable()
+    ? () => togglePreviewNetworkWatch(webviewRef.current, state)
+    : undefined
 }
 
 /** One line for the strip's copy and the chat draft: no query, headers or body ever reach it. */

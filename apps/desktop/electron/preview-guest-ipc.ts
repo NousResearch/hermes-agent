@@ -52,21 +52,21 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
   })
 
   // The console's opt-in failed-request watch, scoped to one guest the sender embeds.
-  ipcMain.handle('hermes:preview-network:start', (event, webContentsId: unknown) => {
+  ipcMain.handle('hermes:preview-network:start', (event, webContentsId: unknown, watchId: unknown) => {
     const guest = Number.isSafeInteger(webContentsId)
       ? ownedPreviewGuest(event.sender, webContents.fromId(webContentsId as number))
       : null
 
-    if (!guest) {
+    if (!guest || !Number.isSafeInteger(watchId)) {
       throw new Error('Invalid preview guest')
     }
 
-    return startOwnedPreviewNetworkWatch(event.sender, guest)
+    return startOwnedPreviewNetworkWatch(event.sender, guest, watchId as number)
   })
 
-  ipcMain.handle('hermes:preview-network:stop', (event, webContentsId: unknown) => {
-    if (Number.isSafeInteger(webContentsId)) {
-      stopOwnedPreviewNetworkWatch(event.sender, webContentsId as number)
+  ipcMain.handle('hermes:preview-network:stop', (event, webContentsId: unknown, watchId: unknown) => {
+    if (Number.isSafeInteger(webContentsId) && Number.isSafeInteger(watchId)) {
+      stopOwnedPreviewNetworkWatch(event.sender, webContentsId as number, watchId as number)
     }
   })
 

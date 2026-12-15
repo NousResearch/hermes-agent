@@ -1,8 +1,16 @@
 import { EventEmitter } from 'node:events'
 
+import type { WebContents } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { type GuestDebugger, type PreviewNetworkEvent, startPreviewNetworkWatch } from './preview-network-watch'
+import {
+  type GuestDebugger,
+  PREVIEW_NETWORK_EVENT_CHANNEL,
+  type PreviewNetworkEvent,
+  startOwnedPreviewNetworkWatch,
+  startPreviewNetworkWatch,
+  stopOwnedPreviewNetworkWatch
+} from './preview-network-watch'
 
 const SECRETS = ['QUERY-SECRET', 'COOKIE-SECRET', 'HEADER-SECRET', 'BODY-SECRET', 'user:pass']
 
@@ -47,13 +55,24 @@ describe('startPreviewNetworkWatch', () => {
     const events: PreviewNetworkEvent[] = []
     startPreviewNetworkWatch(guest, event => events.push(event))
 
-    guest.cdp('Network.requestWillBeSent', sent('1', 'http://127.0.0.1:5173/assets/photo.png?token=QUERY-SECRET', { type: 'Image' }))
-    guest.cdp('Network.responseReceived', { requestId: '1', response: { headers: { 'Set-Cookie': 'sid=COOKIE-SECRET' }, status: 404 } })
+    guest.cdp(
+      'Network.requestWillBeSent',
+      sent('1', 'http://127.0.0.1:5173/assets/photo.png?token=QUERY-SECRET', { type: 'Image' })
+    )
+    guest.cdp('Network.responseReceived', {
+      requestId: '1',
+      response: { headers: { 'Set-Cookie': 'sid=COOKIE-SECRET' }, status: 404 }
+    })
     guest.cdp(
       'Network.requestWillBeSent',
       sent('2', 'https://user:pass@api.example.test/stock#frag', {
         initiator: { stack: { callFrames: [{ url: 'http://127.0.0.1:5173/app.js?v=QUERY-SECRET' }] }, type: 'script' },
-        request: { headers: {}, method: 'POST', postData: 'BODY-SECRET', url: 'https://user:pass@api.example.test/stock#frag' },
+        request: {
+          headers: {},
+          method: 'POST',
+          postData: 'BODY-SECRET',
+          url: 'https://user:pass@api.example.test/stock#frag'
+        },
         type: 'Fetch'
       })
     )
@@ -122,5 +141,31 @@ describe('startPreviewNetworkWatch', () => {
     guest.cdp('Network.requestWillBeSent', sent('9', 'http://127.0.0.1:5173/late.png'))
     guest.cdp('Network.responseReceived', { requestId: '9', response: { status: 404 } })
     expect(events).toHaveLength(1)
+  })
+
+  it('tags every event with the watch id and drops its guest listener when the watch ends', () => {
+    const sentEvents: unknown[] = []
+    const host = {
+      isDestroyed: () => false,
+      send: (_channel: string, payload: unknown) => sentEvents.push([_channel, payload])
+    }
+    const guest = Object.assign(new EventEmitter(), { debugger: new FakeDebugger(), id: 7 })
+    const asContents = (value: object) => value as unknown as WebContents
+
+    for (const watchId of [1, 2, 3]) {
+      startOwnedPreviewNetworkWatch(asContents(host), asContents(guest), watchId)
+      // A stop naming an older watch leaves the current one running.
+      stopOwnedPreviewNetworkWatch(asContents(host), 7, watchId - 1)
+      expect(guest.debugger.isAttached()).toBe(true)
+      stopOwnedPreviewNetworkWatch(asContents(host), 7, watchId)
+    }
+
+    expect(guest.listenerCount('destroyed')).toBe(0)
+    expect(sentEvents).toEqual(
+      [1, 2, 3].map(watchId => [
+        PREVIEW_NETWORK_EVENT_CHANNEL,
+        { event: { kind: 'ended', reason: 'stopped' }, watchId, webContentsId: 7 }
+      ])
+    )
   })
 })

@@ -481,8 +481,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   endPreviewGuestActivity: token => ipcRenderer.invoke('hermes:preview-guest-activity:end', token),
   executePreviewGuestScript: (token, code) => ipcRenderer.invoke('hermes:preview-guest-activity:script', token, code),
   previewNetwork: {
-    start: (webContentsId: number) => ipcRenderer.invoke('hermes:preview-network:start', webContentsId),
-    stop: (webContentsId: number) => ipcRenderer.invoke('hermes:preview-network:stop', webContentsId),
+    start: (webContentsId: number, watchId: number) =>
+      ipcRenderer.invoke('hermes:preview-network:start', webContentsId, watchId),
+    stop: (webContentsId: number, watchId: number) =>
+      ipcRenderer.invoke('hermes:preview-network:stop', webContentsId, watchId),
     onEvent: (callback: (payload: unknown) => void) => {
       const listener = (_event: unknown, payload: unknown) => callback(payload)
       ipcRenderer.on('hermes:preview-network:event', listener)

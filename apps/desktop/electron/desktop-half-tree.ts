@@ -61,20 +61,26 @@ async function treeListing(folder: string, skip: ReadonlySet<string>): Promise<M
 }
 
 /** Same bytes, read in chunks so a large file is never held twice in memory. Unreadable is no match. */
-async function sameBytes(a: string, b: string): Promise<boolean> {
+async function sameBytes(a: string, b: string, size: number): Promise<boolean> {
   let left: fs.promises.FileHandle | undefined
   let right: fs.promises.FileHandle | undefined
 
   try {
     left = await fs.promises.open(a, 'r')
     right = await fs.promises.open(b, 'r')
-    const leftChunk = Buffer.alloc(COMPARE_CHUNK)
-    const rightChunk = Buffer.alloc(COMPARE_CHUNK)
+    // Most assets are small. Use the listing only to size the buffers, never
+    // to infer EOF. Keep a usable read size even if an empty file has grown.
+    const chunkSize = Math.min(COMPARE_CHUNK, Math.max(4096, size))
+    const leftChunk = Buffer.alloc(chunkSize)
+    const rightChunk = Buffer.alloc(chunkSize)
 
     for (;;) {
-      const [l, r] = await Promise.all([left.read(leftChunk, 0, COMPARE_CHUNK), right.read(rightChunk, 0, COMPARE_CHUNK)])
+      const [l, r] = await Promise.all([left.read(leftChunk, 0, chunkSize), right.read(rightChunk, 0, chunkSize)])
 
-      if (l.bytesRead !== r.bytesRead || !leftChunk.subarray(0, l.bytesRead).equals(rightChunk.subarray(0, r.bytesRead))) {
+      if (
+        l.bytesRead !== r.bytesRead ||
+        !leftChunk.subarray(0, l.bytesRead).equals(rightChunk.subarray(0, r.bytesRead))
+      ) {
         return false
       }
 
@@ -114,8 +120,8 @@ export async function copyHolds(
     return false
   }
 
-  for (const [rel, [kind]] of listing) {
-    if (!(await sameEntry(kind, sourceDir, target, rel))) {
+  for (const [rel, entry] of listing) {
+    if (!(await sameEntry(entry, sourceDir, target, rel))) {
       return false
     }
   }
@@ -147,9 +153,7 @@ async function sameUnresolvedLink(
   ])
 
   return (
-    sourceDir !== null &&
-    copyDir !== null &&
-    path.resolve(sourceDir, sourceText) === path.resolve(copyDir, copyText)
+    sourceDir !== null && copyDir !== null && path.resolve(sourceDir, sourceText) === path.resolve(copyDir, copyText)
   )
 }
 
@@ -159,12 +163,12 @@ async function sameUnresolvedLink(
  *  resolved, and a checkout that repoints `plugin.js` at another build must still be re-copied. A link that
  *  resolves on neither side (dangling or looping) holds by its text alone (`sameUnresolvedLink`; the
  *  gateway's `_same_entry`). */
-async function sameEntry(kind: TreeEntry[0], sourceDir: string, target: string, rel: string): Promise<boolean> {
+async function sameEntry([kind, size]: TreeEntry, sourceDir: string, target: string, rel: string): Promise<boolean> {
   const source = path.join(sourceDir, rel)
   const copy = path.join(target, rel)
 
   if (kind === 'file') {
-    return sameBytes(source, copy)
+    return sameBytes(source, copy, size)
   }
 
   const [sourceReal, copyReal, half] = await Promise.all([
@@ -203,5 +207,5 @@ async function sameEntry(kind: TreeEntry[0], sourceDir: string, target: string, 
     fs.promises.stat(copy).catch(() => null)
   ])
 
-  return sourceStat?.isFile() && copyStat?.isFile() ? sameBytes(source, copy) : false
+  return sourceStat?.isFile() && copyStat?.isFile() ? sameBytes(source, copy, sourceStat.size) : false
 }

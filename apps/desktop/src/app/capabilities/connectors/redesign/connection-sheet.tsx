@@ -11,7 +11,7 @@ import { notify, readableError } from '@/store/notifications'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { $accountOperations, type AccountOperation, accountOperationFor, retryable } from '../data/account-operations'
-import { accountName, memberRevision } from '../data/join'
+import { accountName, distinctAccountNames, memberRevision } from '../data/join'
 import type { WriteOutcome } from '../data/mutations'
 import { type HostedConnectorsView, useConnectorTools } from '../data/queries'
 import { localServerName } from '../derive'
@@ -56,7 +56,8 @@ export interface ConnectionSheetProps {
   initialDisconnect?: boolean
   onClose: () => void
   onConnect: (alias?: string) => Promise<WriteOutcome | void>
-  onDisconnectApp: () => Promise<WriteOutcome>
+  /** Signs out the accounts the confirmation named; a retry repeats that same set. */
+  onDisconnectApp: (connectionIds: readonly string[]) => Promise<WriteOutcome>
   /** The tools page opened the drawer's confirmation; clearing it keeps the parent key in sync. */
   onDisconnectDismiss?: () => void
   /** "Remove one account instead": the disconnect request is done, but the drawer stays open on its accounts. */
@@ -146,6 +147,24 @@ export function ConnectionSheet({
   const [disconnectOpen, setDisconnectOpen] = useState(initialDisconnect)
   const [renameAccountId, setRenameAccountId] = useState<null | string>(null)
   const [handledRename, setHandledRename] = useState<null | string>(null)
+  // The newest app-wide disconnect attempt. Choosing another way out, or the drawer going away, moves it
+  // on, so an older attempt's answer neither paints a banner nor closes the drawer.
+  const disconnectAttempt = useRef(0)
+  const disconnectBanner = useRef<SheetBannerState | null>(null)
+
+  useEffect(
+    () => () => {
+      disconnectAttempt.current += 1
+    },
+    []
+  )
+
+  const dropDisconnectIntent = () => {
+    const stale = disconnectBanner.current
+    disconnectAttempt.current += 1
+    disconnectBanner.current = null
+    setBanner(current => (current !== null && current === stale ? null : current))
+  }
 
   // A Tools page Disconnect request can arrive while the sheet is already mounted: open on the
   // flip to true, with no `key` churn and no remount.
@@ -237,24 +256,32 @@ export function ConnectionSheet({
     }
   }
 
-  const disconnectApp = async () => {
+  const disconnectApp = async (connectionIds: readonly string[]) => {
     if (busy) {
       return
     }
 
+    const attempt = ++disconnectAttempt.current
     setBanner(null)
     setDisconnectOpen(false)
     setBusy(true)
 
     try {
-      const outcome = await onDisconnectApp()
+      const outcome = await onDisconnectApp(connectionIds)
+
+      if (attempt !== disconnectAttempt.current) {
+        return
+      }
 
       if (!outcome.ok) {
-        setBanner({
+        const failure: SheetBannerState = {
           kind: 'error',
-          retry: () => void disconnectApp(),
+          retry: () => void disconnectApp(connectionIds),
           text: copy.sheet.disconnectFailed(card.name)
-        })
+        }
+
+        disconnectBanner.current = failure
+        setBanner(failure)
 
         return
       }
@@ -262,7 +289,9 @@ export function ConnectionSheet({
       setBusy(false)
     }
 
-    onClose()
+    if (attempt === disconnectAttempt.current) {
+      onClose()
+    }
   }
 
   const serverName = localServerName(card)
@@ -388,13 +417,15 @@ export function ConnectionSheet({
 
         {disconnectOpen ? (
           <DisconnectModal
-            accountNames={accounts.map(accountName)}
+            accountNames={distinctAccountNames(accounts, copy.sheet.numberedAccount)}
             appName={card.name}
             busy={busy}
             onCancel={closeDisconnect}
             onChooseOne={() => {
               // Not closeDisconnect: a Tools page request would return to Tools and close this drawer.
               setDisconnectOpen(false)
+              // The failed app-wide attempt is no longer what the user wants: its Try again must not linger.
+              dropDisconnectIntent()
               onDisconnectChooseOne?.()
               sheet.current?.focus()
               // The Accounts card lists a Remove for each one.
@@ -404,7 +435,7 @@ export function ConnectionSheet({
                   ?.scrollIntoView({ block: 'center' })
               })
             }}
-            onConfirm={() => void disconnectApp()}
+            onConfirm={() => void disconnectApp(accounts.map(account => account.connection_id))}
             showKeeps
           />
         ) : null}

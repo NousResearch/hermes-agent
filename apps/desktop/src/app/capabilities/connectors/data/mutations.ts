@@ -157,6 +157,39 @@ export function useConnectorSwitch(scope: ProfileScope): ConnectorSwitch {
   return { pending, setEnabled }
 }
 
+/**
+ * Signs out the accounts a confirmation named, judged against a fresh read: one already gone counts as done
+ * (an earlier try or a lost answer removed it), one added since is never touched, and an unreadable
+ * inventory is a failure, never success.
+ */
+export async function disconnectConfirmed(
+  confirmedIds: readonly string[],
+  readInventory: () => Promise<readonly { connection_id: string }[]>,
+  disconnect: (connectionId: string) => Promise<WriteOutcome>
+): Promise<WriteOutcome> {
+  let present: Set<string>
+
+  try {
+    present = new Set((await readInventory()).map(row => row.connection_id))
+  } catch (error) {
+    return failed(asConnectorError(error))
+  }
+
+  for (const connectionId of confirmedIds) {
+    if (!present.has(connectionId)) {
+      continue
+    }
+
+    const outcome = await disconnect(connectionId)
+
+    if (!outcome.ok) {
+      return outcome
+    }
+  }
+
+  return { ok: true }
+}
+
 export interface AccountDisconnect {
   disconnect: (connectionId: string) => Promise<WriteOutcome>
   pending: boolean

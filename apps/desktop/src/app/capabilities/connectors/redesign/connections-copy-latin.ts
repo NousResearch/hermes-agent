@@ -159,6 +159,7 @@ export const fr: ConnectionsCopy = {
     close: 'Fermer',
     connected: 'Connectée',
     connectedOn: date => `Connecté le ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Impossible de déconnecter ${app}. Vérifiez votre connexion et `,
     facetDescriptions: {
       destructive: 'Suppression définitive',
@@ -425,6 +426,7 @@ export const de: ConnectionsCopy = {
     close: 'Schließen',
     connected: 'Verbunden',
     connectedOn: date => `Verbunden am ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Verbindung zu ${app} konnte nicht getrennt werden. Prüfe deine Verbindung und `,
     facetDescriptions: {
       destructive: 'Endgültig löschen',
@@ -693,6 +695,7 @@ export const es: ConnectionsCopy = {
     close: 'Cerrar',
     connected: 'Conectada',
     connectedOn: date => `Conectada el ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `No se pudo desconectar ${app}. Comprueba tu conexión y `,
     facetDescriptions: {
       destructive: 'Eliminación permanente',

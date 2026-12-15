@@ -128,6 +128,8 @@ export interface ConnectionsCopy {
     close: string
     connected: string
     connectedOn: (date: string) => string
+    /** An account name several accounts share, numbered in list order. */
+    numberedAccount: (name: string, n: number) => string
     disconnectFailed: (app: string) => string
     facetDescriptions: Record<ToolFacet, string>
     finishSignIn: string
@@ -363,6 +365,7 @@ export const en: ConnectionsCopy = {
     close: 'Close',
     connected: 'Connected',
     connectedOn: date => `Connected ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Couldn’t disconnect ${app}. Check your connection and `,
     facetDescriptions: {
       destructive: 'Permanent deletion',

@@ -29,7 +29,13 @@ import { canReauthenticate, okProbe, type Probe } from '../../mcp/mcp-status'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { type AccountOperation, retryable, syncAccountOperation } from '../data/account-operations'
 import { aliasProblem, type AliasProblem } from '../data/alias'
-import { accountName, type ConnectorPolicyView, connectorToolRows, memberRevision } from '../data/join'
+import {
+  accountName,
+  type ConnectorPolicyView,
+  connectorToolRows,
+  distinctAccountNames,
+  memberRevision
+} from '../data/join'
 import { useConnectorToolsSave, type WriteOutcome } from '../data/mutations'
 import type { ConnectorToolsView } from '../data/queries'
 import { localServerName, localWord } from '../derive'
@@ -513,11 +519,14 @@ export function AvailabilitySection({
 function AccountRowView({
   account,
   locale,
+  name,
   onRemove,
   onRename
 }: {
   account: AccountRow
   locale: string
+  /** Its shown name, numbered when another account shares it. */
+  name: string
   onRemove: () => void
   onRename: () => void
 }) {
@@ -527,9 +536,7 @@ function AccountRowView({
   return (
     <li className="conn-account-row flex items-center gap-3 border-t border-(--portal-stroke-divider) py-2 first:border-t-0">
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
-          {accountName(account)}
-        </p>
+        <p className="truncate text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">{name}</p>
         <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
           {copy.sheet.connectedOn(formatDate(new Date(account.created_at), locale))}
         </p>
@@ -719,12 +726,13 @@ export function HostedAccountsCard({
   }
 
   const title = accounts.length === 1 ? copy.sheet.account : copy.sheet.accounts
+  const shownNames = distinctAccountNames(accounts, copy.sheet.numberedAccount)
 
   return (
     <section className={cn(CARD, 'conn-card-accounts')}>
       <h3 className={CARD_TITLE}>{title}</h3>
       <ul className="mt-1">
-        {accounts.map(account =>
+        {accounts.map((account, index) =>
           edit?.connectionId === account.connection_id ? (
             <li className="border-t border-(--portal-stroke-divider) first:border-t-0" key={account.connection_id}>
               <AliasEditor
@@ -747,6 +755,7 @@ export function HostedAccountsCard({
               account={account}
               key={account.connection_id}
               locale={locale}
+              name={shownNames[index]}
               onRemove={() => {
                 setEdit(null)
                 setRemoving(account)

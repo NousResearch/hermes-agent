@@ -145,6 +145,38 @@ export const isRetired = (account: AccountRow): boolean => account.disabled === 
 
 export const accountName = (account: ConnectorAccountRow): string => text(account.alias) ?? account.label
 
+/**
+ * Each account's shown name, in list order. A name two or more accounts share gets a number, skipping any
+ * numbered form another account already uses, so no two accounts ever read the same.
+ */
+export function distinctAccountNames(
+  accounts: readonly ConnectorAccountRow[],
+  numbered: (name: string, n: number) => string
+): string[] {
+  const names = accounts.map(accountName)
+  const taken = new Set(names)
+  const next = new Map<string, number>()
+
+  return names.map(name => {
+    if (names.indexOf(name) === names.lastIndexOf(name)) {
+      return name
+    }
+
+    let n = next.get(name) ?? 1
+    let shown = numbered(name, n)
+
+    while (taken.has(shown)) {
+      n += 1
+      shown = numbered(name, n)
+    }
+
+    next.set(name, n + 1)
+    taken.add(shown)
+
+    return shown
+  })
+}
+
 const rank = (account: ConnectorAccountRow) => (account.active ? 0 : 1)
 
 /** One app's live accounts, active first, then newest. Retired accounts are left out. */

@@ -159,6 +159,7 @@ export const ja: ConnectionsCopy = {
     close: '閉じる',
     connected: '接続済み',
     connectedOn: date => `${date} に接続`,
+    numberedAccount: (name, n) => `${name}（${n}）`,
     disconnectFailed: app => `${app} を切断できませんでした。接続を確認して、`,
     facetDescriptions: {
       destructive: '完全削除',
@@ -427,6 +428,7 @@ export const zh: ConnectionsCopy = {
     close: '关闭',
     connected: '已连接',
     connectedOn: date => `连接于 ${date}`,
+    numberedAccount: (name, n) => `${name}（${n}）`,
     disconnectFailed: app => `无法断开 ${app}。请检查连接并 `,
     facetDescriptions: {
       destructive: '永久删除',
@@ -693,6 +695,7 @@ export const zhHant: ConnectionsCopy = {
     close: '關閉',
     connected: '已連線',
     connectedOn: date => `已於 ${date} 連線`,
+    numberedAccount: (name, n) => `${name}（${n}）`,
     disconnectFailed: app => `無法中斷 ${app} 的連線。請檢查你的連線並 `,
     facetDescriptions: {
       destructive: '永久刪除',
@@ -978,6 +981,7 @@ export const ru: ConnectionsCopy = {
     close: 'Закрыть',
     connected: 'Подключено',
     connectedOn: date => `Подключено ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Не удалось отключить ${app}. Проверьте подключение и `,
     facetDescriptions: {
       destructive: 'Безвозвратное удаление',
@@ -1246,6 +1250,7 @@ export const ar: ConnectionsCopy = {
     close: 'إغلاق',
     connected: 'متصل',
     connectedOn: date => `متصل في ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `تعذّر قطع اتصال ${app}. تحقق من اتصالك و`,
     facetDescriptions: {
       destructive: 'حذف دائم',

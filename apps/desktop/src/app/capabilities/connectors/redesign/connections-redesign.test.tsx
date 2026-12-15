@@ -656,6 +656,73 @@ describe('ConnectionSheet', () => {
     expect(onDisconnectApp).not.toHaveBeenCalled()
   })
 
+  it('drops a failed app-wide disconnect once the user chooses to remove one account instead', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const onDisconnectApp = vi.fn(fail)
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [WORK, personal], connected: true }),
+      hosted: hostedView({ accounts: [WORK, personal], listSlugs: new Set(['gmail']) }),
+      initialDisconnect: true,
+      onDisconnectApp
+    })
+
+    fireEvent.click(
+      within(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).getByRole('button', { name: 'Disconnect' })
+    )
+    expect((await screen.findByRole('alert')).textContent).toContain('Couldn’t disconnect Gmail')
+    // The confirmation names exactly the accounts it showed; a retry may never widen that set.
+    expect(onDisconnectApp).toHaveBeenCalledWith(['ca_work', 'ca_personal'])
+
+    fireEvent.pointerDown(
+      within(screen.getByRole('dialog', { name: 'Gmail' })).getAllByRole('button', { name: 'More options' })[0],
+      {
+        button: 0,
+        ctrlKey: false,
+        pointerType: 'mouse'
+      }
+    )
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Disconnect/ }))
+    fireEvent.click(
+      within(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).getByRole('button', {
+        name: 'Remove one account instead'
+      })
+    )
+
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(onDisconnectApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a disconnect answer that lands after the drawer went away', async () => {
+    let settle: (outcome: WriteOutcome) => void = () => undefined
+    const onClose = vi.fn()
+    const view = renderSheet({
+      initialDisconnect: true,
+      onClose,
+      onDisconnectApp: () => new Promise<WriteOutcome>(resolve => (settle = resolve))
+    })
+
+    fireEvent.click(
+      within(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).getByRole('button', { name: 'Disconnect' })
+    )
+    view.unmount()
+    await act(async () => settle({ ok: true }))
+
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('tells apart accounts that share an unnamed label', () => {
+    const first: AccountRow = { ...WORK, alias: null, connection_id: 'ca_a', label: 'Gmail' }
+    const second: AccountRow = { ...first, active: false, connection_id: 'ca_b' }
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [first, second], connected: true }),
+      hosted: hostedView({ accounts: [first, second], listSlugs: new Set(['gmail']) }),
+      initialDisconnect: true
+    })
+
+    const confirm = screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })
+    expect(confirm.textContent).toContain('Accounts that stop working: “Gmail (1)” and “Gmail (2)”.')
+  })
+
   it('asks the parent to clear its disconnect state when the confirmation is canceled', () => {
     const onDisconnectDismiss = vi.fn()
     renderSheet({ initialDisconnect: true, onDisconnectDismiss })

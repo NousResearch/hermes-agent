@@ -63,7 +63,7 @@ import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { type DocumentPreviewState, documentPreviewView, loadDocumentPreviewState } from './preview-document'
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
-import { PDF_ANNOTATION_COPY_EN, PdfAnnotationAction } from './preview-pdf-annotation'
+import { PdfAnnotationAction } from './preview-pdf-annotation'
 import { ReportExportMenu } from './report-export-menu'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
@@ -944,6 +944,23 @@ function FilePreviewWarning({ target, state, onSelectRendered, showSource }: {
   )
 }
 
+// A loaded PDF: the browser's own viewer, with the annotate action above it when the file belongs to
+// a chat that can take the quoted passage.
+function PdfFilePreview({ dataUrl, filePath, label, pdfUrl, sessionId }: {
+  dataUrl: string
+  filePath: ReturnType<typeof filePathForTarget>
+  label: string
+  pdfUrl: string
+  sessionId?: string
+}) {
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden bg-transparent">
+      {sessionId && filePath && <PdfAnnotationAction dataUrl={dataUrl} owner={sessionId} path={filePath} />}
+      <iframe aria-label={label} className="min-h-0 w-full flex-1 border-0 bg-white" src={pdfUrl} title={label} />
+    </div>
+  )
+}
+
 export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, target }: {
   autoReloadKey?: number
   initialSource?: boolean
@@ -1420,26 +1437,13 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   if (isPdf && state.dataUrl && pdfUrl) {
     return (
-      <div className="flex h-full w-full flex-col overflow-hidden bg-transparent">
-        {sessionId && filePath && (
-          <PdfAnnotationAction
-            copy={{
-              ...PDF_ANNOTATION_COPY_EN,
-              documentSelectionFull: t.preview.documentSelectionFull,
-              documentSelectionNoChat: t.preview.documentSelectionNoChat
-            }}
-            dataUrl={state.dataUrl}
-            owner={sessionId}
-            path={filePath}
-          />
-        )}
-        <iframe
-          aria-label={target.label}
-          className="min-h-0 w-full flex-1 border-0 bg-white"
-          src={pdfUrl}
-          title={target.label}
-        />
-      </div>
+      <PdfFilePreview
+        dataUrl={state.dataUrl}
+        filePath={filePath}
+        label={target.label}
+        pdfUrl={pdfUrl}
+        sessionId={sessionId}
+      />
     )
   }
 

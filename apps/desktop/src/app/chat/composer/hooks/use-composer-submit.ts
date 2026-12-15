@@ -665,6 +665,19 @@ export function useComposerSubmit({
       return
     }
 
+    if (routeSubmittedDraft(text, payloadPresent, parked)) {
+      refocusAfterSend(editorHadFocus)
+    }
+  }
+
+  // Where a draft goes once nothing above took it: a queued-row edit saves, a running turn takes it
+  // (steer or queue), an empty send drains the queue, anything else goes now. Returns false when a
+  // busy submit was refused and must not refocus the input.
+  const routeSubmittedDraft = (
+    text: string,
+    payloadPresent: boolean,
+    parked: ReturnType<typeof answerParkedCardWithDraft>
+  ): boolean => {
     // Approval / sudo / secret prompts also park the turn inside a tool batch,
     // but typing CANNOT answer them (no message text approves a command or
     // supplies a password), so there is no skip-and-steer path: a steer would
@@ -678,16 +691,14 @@ export function useComposerSubmit({
     if (queueEdit) {
       exitQueuedEdit('save')
     } else if (busy) {
-      if (!submitWhileBusy(text, payloadPresent, blockingPrompt)) {
-        return
-      }
+      return submitWhileBusy(text, payloadPresent, blockingPrompt)
     } else if (!payloadPresent && queuedPrompts.length > 0) {
       void drainNextQueued()
     } else if (payloadPresent) {
       sendDraftNow(text)
     }
 
-    refocusAfterSend(editorHadFocus)
+    return true
   }
 
   const sendDraftNow = (text: string) => {

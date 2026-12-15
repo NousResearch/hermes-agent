@@ -1,7 +1,9 @@
-import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
+import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { readDocumentBytesFor } from '@/app/chat/composer/document-selection-send'
 import { requestComposerFocus } from '@/app/chat/composer/focus'
+import { useI18n } from '@/i18n'
+import { en } from '@/i18n/en'
 import type { Translations } from '@/i18n/types'
 import {
   anchorFromPdfSelection,
@@ -120,22 +122,30 @@ export async function addPdfAnnotation(request: PdfAnnotationRequest): Promise<P
   return addDocumentSelection(owner, anchor)
 }
 
-/** English copy; the parent integration moves these under `preview.pdfAnnotation*` in the catalogs. */
-export const PDF_ANNOTATION_COPY_EN = {
-  add: 'Add to chat',
-  cancel: 'Cancel',
-  hint: 'The PDF viewer cannot share its selection. Type the page and paste the passage; it is sent as typed by you, for an annotation only.',
-  invalidPage: (max: number) => `Enter a page number from 1 to ${max}.`,
-  open: 'Annotate a passage',
-  pageLabel: 'Page',
-  quoteEmpty: 'Paste or type the passage to annotate.',
-  quoteLabel: 'Passage, as it appears in the PDF',
-  quoteLong: (max: number) => `Keep the passage to ${max} characters or fewer.`,
-  stale: 'This file changed since the preview loaded. Reload the preview, then try again.'
+/** The form's copy, from the active catalog's `preview.pdfAnnotation*` keys (Cancel is `common.cancel`). */
+export function pdfAnnotationCopy(t: Pick<Translations, 'common' | 'preview'>) {
+  const { preview } = t
+
+  return {
+    add: preview.pdfAnnotationAdd,
+    cancel: t.common.cancel,
+    documentSelectionFull: preview.documentSelectionFull,
+    documentSelectionNoChat: preview.documentSelectionNoChat,
+    hint: preview.pdfAnnotationHint,
+    invalidPage: preview.pdfAnnotationInvalidPage,
+    open: preview.pdfAnnotationOpen,
+    pageLabel: preview.pdfAnnotationPageLabel,
+    quoteEmpty: preview.pdfAnnotationQuoteEmpty,
+    quoteLabel: preview.pdfAnnotationQuoteLabel,
+    quoteLong: preview.pdfAnnotationQuoteLong,
+    stale: preview.pdfAnnotationStale
+  }
 }
 
-export type PdfAnnotationCopy = typeof PDF_ANNOTATION_COPY_EN &
-  Pick<Translations['preview'], 'documentSelectionFull' | 'documentSelectionNoChat'>
+export type PdfAnnotationCopy = ReturnType<typeof pdfAnnotationCopy>
+
+/** The English copy, for callers and tests that pin it. */
+export const PDF_ANNOTATION_COPY_EN: PdfAnnotationCopy = pdfAnnotationCopy(en)
 
 function resultMessage(result: PdfAnnotationResult, copy: PdfAnnotationCopy): null | string {
   switch (result) {
@@ -158,13 +168,14 @@ function resultMessage(result: PdfAnnotationResult, copy: PdfAnnotationCopy): nu
 }
 
 export function PdfAnnotationAction({
-  copy,
+  copy: copyOverrides,
   dataUrl,
   owner,
   path,
   read
 }: {
-  copy: PdfAnnotationCopy
+  /** Overrides on the active locale's copy (tests); the form reads the catalog by default. */
+  copy?: Partial<PdfAnnotationCopy>
   dataUrl: string
   /** The chat that owns this preview tab: the chip goes to its composer only. */
   owner: string
@@ -172,6 +183,8 @@ export function PdfAnnotationAction({
   /** Injected for tests; defaults to the owner's file bridge. */
   read?: (path: string) => Promise<Uint8Array | null>
 }) {
+  const { t } = useI18n()
+  const copy = useMemo(() => ({ ...pdfAnnotationCopy(t), ...copyOverrides }), [t, copyOverrides])
   const [open, setOpen] = useState(false)
   const [pageText, setPageText] = useState('')
   const [quote, setQuote] = useState('')

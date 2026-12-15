@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { I18nProvider } from '@/i18n'
+import { ja } from '@/i18n/ja'
 import { describeDocumentAnchor, DOCUMENT_EXCERPT_MAX_CHARS } from '@/lib/document-anchor'
 import { $documentSelections, documentSelectionsFor } from '@/store/document-selections'
 
@@ -173,4 +175,18 @@ it('shows the page error inline and refuses a preview reloaded while the file wa
     )
   )
   expect($documentSelections.get()).toEqual({})
+})
+
+it('renders the form in the active locale, not English', () => {
+  const { container } = render(
+    <I18nProvider configClient={null} initialLocale="ja">
+      <PdfAnnotationAction dataUrl={DATA_URL} owner={OWNER} path={PATH} read={readAs(PDF)} />
+    </I18nProvider>
+  )
+
+  const open = container.querySelector('[data-slot="pdf-annotation-open"]') as HTMLButtonElement
+  expect(open.textContent).toBe(ja.preview.pdfAnnotationOpen)
+  fireEvent.click(open)
+  expect(container.textContent).toContain(ja.preview.pdfAnnotationHint)
+  expect(container.querySelector('[data-slot="pdf-annotation-add"]')?.textContent).toBe(ja.preview.pdfAnnotationAdd)
 })

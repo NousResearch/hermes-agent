@@ -271,6 +271,100 @@ function shapeLocation(shape: Element, slide: Element): ShapeLocation | null {
   }
 }
 
+/** Spreadsheet: cells → A1 range on one sheet. */
+function sheetRangeLocation(startCell: Element, endCell: Element, sheet: Element): DocumentAnchorLocation | null {
+  const cellRange = sheet === endCell.closest('[data-anchor^="sheet"]') ? sheetRange(startCell, endCell) : null
+
+  return cellRange
+    ? {
+        anchorId: sheet.getAttribute('data-anchor') ?? '',
+        kind: 'range',
+        range: cellRange,
+        sheetName: sheet.getAttribute('data-sheet-name') ?? ''
+      }
+    : null
+}
+
+/** Slide: one shape on one slide, with character offsets inside that shape. */
+function shapeRangeLocation(
+  range: Range,
+  text: string,
+  shape: Element,
+  slide: Element,
+  endElement: Element
+): DocumentAnchorLocation | null {
+  const endShape = endElement.closest('[data-shape-id]')
+  const location = shapeLocation(shape, slide)
+
+  if (!location || !endShape || endShape.closest('[data-anchor^="slide"]') !== slide) {
+    return null
+  }
+
+  if (endShape.getAttribute('data-shape-id') !== shape.getAttribute('data-shape-id')) {
+    return null
+  }
+
+  // A shape renders as several sibling blocks (one per paragraph); offsets
+  // count through every block of that shape in order.
+  const blocks = Array.from(slide.querySelectorAll(`[data-shape-id="${quoteAttr(location.shapeId)}"]`))
+  const before = blocks
+    .slice(0, blocks.indexOf(shape))
+    .reduce((sum, block) => sum + (block.textContent ?? '').length, 0)
+  const start = before + textOffsetWithin(shape, range.startContainer, range.startOffset)
+
+  return { ...location, end: start + text.length, start }
+}
+
+/** Word: one paragraph or one table. */
+function blockRangeLocation(
+  range: Range,
+  text: string,
+  startElement: Element,
+  endElement: Element
+): DocumentAnchorLocation | null {
+  const block = startElement.closest(BLOCK_SELECTOR)
+
+  if (!block || endElement.closest(BLOCK_SELECTOR) !== block) {
+    return null
+  }
+
+  const start = textOffsetWithin(block, range.startContainer, range.startOffset)
+  const paraId = block.getAttribute('data-para-id') ?? undefined
+
+  return {
+    anchorId: block.getAttribute('data-anchor') ?? '',
+    end: start + text.length,
+    kind: 'block',
+    start,
+    ...(paraId ? { paraId } : {})
+  }
+}
+
+/** Route a selection to the sheet, slide or Word locator by where it starts. */
+function locationOfRange(
+  range: Range,
+  text: string,
+  startElement: Element,
+  endElement: Element
+): DocumentAnchorLocation | null {
+  const startCell = startElement.closest('[data-cell]')
+  const endCell = endElement.closest('[data-cell]')
+  const sheet = startCell?.closest('[data-anchor^="sheet"]')
+
+  if (startCell && endCell && sheet) {
+    return sheetRangeLocation(startCell, endCell, sheet)
+  }
+
+  const shape = startElement.closest('[data-shape-id]')
+  const slide = shape?.closest('[data-anchor^="slide"]')
+
+  if (shape && slide) {
+    return shapeRangeLocation(range, text, shape, slide, endElement)
+  }
+
+  return blockRangeLocation(range, text, startElement, endElement)
+}
+
 /**
  * Anchor a text selection inside a rendered document. Returns null when the
  * selection is outside a preview, collapsed, or crosses objects (two
@@ -294,81 +388,9 @@ export function anchorFromDocumentRange(range: Range, options: CaptureOptions = 
 
   const globalStart = textOffsetWithin(root, range.startContainer, range.startOffset)
   const occurrence = countOccurrences(root.textContent ?? '', text, globalStart)
+  const location = locationOfRange(range, text, startElement, endElement)
 
-  // Spreadsheet: cells → A1 range on one sheet.
-  const startCell = startElement.closest('[data-cell]')
-  const endCell = endElement.closest('[data-cell]')
-  const sheet = startCell?.closest('[data-anchor^="sheet"]')
-
-  if (startCell && endCell && sheet) {
-    const cellRange = sheet === endCell.closest('[data-anchor^="sheet"]') ? sheetRange(startCell, endCell) : null
-
-    return cellRange
-      ? finish(
-          source,
-          {
-            anchorId: sheet.getAttribute('data-anchor') ?? '',
-            kind: 'range',
-            range: cellRange,
-            sheetName: sheet.getAttribute('data-sheet-name') ?? ''
-          },
-          text,
-          occurrence,
-          options
-        )
-      : null
-  }
-
-  // Slide: one shape on one slide, with character offsets inside that shape.
-  const shape = startElement.closest('[data-shape-id]')
-  const slide = shape?.closest('[data-anchor^="slide"]')
-
-  if (shape && slide) {
-    const endShape = endElement.closest('[data-shape-id]')
-    const location = shapeLocation(shape, slide)
-
-    if (!location || !endShape || endShape.closest('[data-anchor^="slide"]') !== slide) {
-      return null
-    }
-
-    if (endShape.getAttribute('data-shape-id') !== shape.getAttribute('data-shape-id')) {
-      return null
-    }
-
-    // A shape renders as several sibling blocks (one per paragraph); offsets
-    // count through every block of that shape in order.
-    const blocks = Array.from(slide.querySelectorAll(`[data-shape-id="${quoteAttr(location.shapeId)}"]`))
-    const before = blocks
-      .slice(0, blocks.indexOf(shape))
-      .reduce((sum, block) => sum + (block.textContent ?? '').length, 0)
-    const start = before + textOffsetWithin(shape, range.startContainer, range.startOffset)
-
-    return finish(source, { ...location, end: start + text.length, start }, text, occurrence, options)
-  }
-
-  // Word: one paragraph or one table.
-  const block = startElement.closest(BLOCK_SELECTOR)
-
-  if (!block || endElement.closest(BLOCK_SELECTOR) !== block) {
-    return null
-  }
-
-  const start = textOffsetWithin(block, range.startContainer, range.startOffset)
-  const paraId = block.getAttribute('data-para-id') ?? undefined
-
-  return finish(
-    source,
-    {
-      anchorId: block.getAttribute('data-anchor') ?? '',
-      end: start + text.length,
-      kind: 'block',
-      start,
-      ...(paraId ? { paraId } : {})
-    },
-    text,
-    occurrence,
-    options
-  )
+  return location ? finish(source, location, text, occurrence, options) : null
 }
 
 /**

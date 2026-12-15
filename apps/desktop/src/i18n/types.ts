@@ -4098,6 +4098,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     documentSelectionFull: (limit: number) => string
     documentSelectionNarrower: string
     documentSelectionNoChat: string
+    pdfAnnotationAdd: string
+    pdfAnnotationHint: string
+    pdfAnnotationInvalidPage: (max: number) => string
+    pdfAnnotationOpen: string
+    pdfAnnotationPageLabel: string
+    pdfAnnotationQuoteEmpty: string
+    pdfAnnotationQuoteLabel: string
+    pdfAnnotationQuoteLong: (max: number) => string
+    pdfAnnotationStale: string
     documentEncryptedTitle: string
     documentEncryptedBody: (label: string) => string
     documentTooLargeTitle: string

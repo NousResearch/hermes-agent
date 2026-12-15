@@ -1020,9 +1020,9 @@ def _build_dynamic_image_schema() -> dict[str, Any]:
     )
     info = _active_image_capabilities()
     max_refs = int(info.get("max_reference_images") or 0)
-    # ``max_source_images`` is a combined cap (image_url + references), so the array gets one less.
+    # ``max_source_images`` is a combined cap (image_url + references). The array keeps the full
+    # reference cap because references alone may fill it; the handler enforces the combined total.
     max_total = int(info.get("max_source_images") or 0)
-    refs_max_items = max_total - 1 if max_total else max_refs
     can_edit = "image" in set(info.get("modalities") or ["text"])
     static_props = IMAGE_GENERATE_SCHEMA["parameters"]["properties"]
     properties: dict[str, Any] = {
@@ -1047,11 +1047,12 @@ def _build_dynamic_image_schema() -> dict[str, Any]:
             )
         if max_refs > 1:
             if max_total:
-                refs_desc += f" At most {max_total} images in total, counting image_url."
+                refs_desc += (f" At most {max_total} images in total, counting image_url "
+                              f"(without image_url, up to {min(max_refs, max_total)} references).")
             properties["reference_image_urls"] = {
                 "type": "array",
                 "items": {"type": "string"},
-                "maxItems": refs_max_items,
+                "maxItems": max_refs,
                 "description": refs_desc,
             }
     else:

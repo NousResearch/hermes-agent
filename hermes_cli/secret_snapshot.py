@@ -102,14 +102,13 @@ def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home
             provenance[name] = layer
     _expand_winning_templates(home, values, provenance, managed_applied=layers[Layer.MANAGED_DOTENV].keys(),
                               process_home=process_home, template_env=template_env)
-    from hermes_cli.env_loader import cleaned_credential  # as the load leaves os.environ: no copy-paste non-ASCII
+    from hermes_cli.env_loader import cleaned_credential
 
-    values = {name: cleaned_credential(name, value) for name, value in values.items()}
-    # A source fills a name the .env leaves empty as well as one it lacks: the load treats both as unset, after
-    # it cleans the value.
+    # A source fills a name the .env leaves empty as well as one it lacks: the load treats both as unset, once
+    # it cleans the value. The values stay as written: only the readers clean them (``prefer_profile_value``).
     for name, value in layers[Layer.SOURCE_FILL].items():
-        if provenance.get(name) is Layer.PROFILE_DOTENV and values[name] == "":
-            values[name], provenance[name] = cleaned_credential(name, value), Layer.SOURCE_FILL
+        if provenance.get(name) is Layer.PROFILE_DOTENV and cleaned_credential(name, values[name]) == "":
+            values[name], provenance[name] = value, Layer.SOURCE_FILL
     return ProfileSecretSnapshot(home, values, provenance)
 
 
@@ -137,10 +136,12 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
 
 def prefer_profile_value(name: str, values: Mapping[str, str],
                          fallback: Callable[[str], Optional[str]]) -> Optional[str]:
-    """*name* from a profile's snapshot *values*, else *fallback* (the scope-aware environ read); a blank value
-    counts as unset. An unresolved ``op://`` reference yields to a set fallback (``op run`` resolves only into
-    the process env)."""
-    value = values.get(name) or ""
+    """*name* from a profile's snapshot *values*, cleaned as the load leaves ``os.environ`` (a credential's
+    copy-paste non-ASCII stripped), else *fallback* (the scope-aware environ read); a blank value counts as unset.
+    An unresolved ``op://`` reference yields to a set fallback (``op run`` resolves only into the process env)."""
+    from hermes_cli.env_loader import cleaned_credential
+
+    value = cleaned_credential(name, values.get(name) or "")
     if value.lstrip().startswith("op://"):
         return fallback(name) or value
     return value if value.strip() else fallback(name)

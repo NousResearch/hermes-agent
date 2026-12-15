@@ -49,6 +49,9 @@ _refused: dict[Any, frozenset] = {}
 _refused_by: dict[tuple, set] = {}
 _FENCED_FIELDS = ("session_key", "parent_session_id")
 
+ADMISSION_FAILED = "admission_failed"
+ADMISSION_ERROR = ("Failed to schedule async delegation: could not confirm durable registration. "
+                   "Background work was not started.")
 _DEFAULT_MAX_ASYNC_CHILDREN = 3
 # Completed records retained (in memory and in the ledger) for status queries.
 _MAX_RETAINED_COMPLETED = 50
@@ -175,7 +178,10 @@ def _persist_dispatch(record: dict[str, Any]) -> None:
             parent_session_id=record.get("parent_session_id"), dispatched_at=record["dispatched_at"],
             owner=OwnerStamp(pid=os.getpid(), started_at=owner_started_at), task=task_payload,
             origin_session_id=record.get("origin_session_id", ""))
-    _prune_durable_records()
+    try:
+        _prune_durable_records()
+    except Exception:  # health: allow BLE001 -- cleanup cannot invalidate a committed dispatch
+        logger.warning("Failed to prune delegation history after admitting %s", record["delegation_id"], exc_info=True)
 
 
 def _prune_durable_records() -> None:
@@ -798,8 +804,7 @@ def _batch_status(combined: dict[str, Any]) -> str:
 
 def _drop_unsubmitted(delegation_id: str) -> None:
     """Undo a record inserted BEFORE its worker was submitted: release its capacity slot, then
-    retract the durable row. A failed persist (a full disk) may leave no row to retract, so a
-    retraction failure is not an error — the leaked slot it would otherwise pin is."""
+    retract the confirmed durable row. Never use this for an unconfirmed registration."""
     with _records_lock:
         _records.pop(delegation_id, None)
     try:
@@ -821,6 +826,37 @@ def _dispatch(**kwargs) -> dict[str, Any]:
         return _dispatch_admitted(**kwargs)
 
 
+def _register_dispatch(
+    record: dict[str, Any], max_async_children: int, capacity_error: str,
+) -> tuple[int, Optional[dict[str, str]]]:
+    delegation_id = record["delegation_id"]
+    failed = {"status": "rejected", "reason": ADMISSION_FAILED, "error": ADMISSION_ERROR}
+    try:
+        worker_ledger()  # refuse unbound workers before publishing a live record
+        with _records_lock:
+            if any((field, record[field]) in _refused_by for field in _FENCED_FIELDS):
+                return 0, {"status": "rejected", "error": "This session was closed (exit or /new): no new background work."}
+            if delegation_id in _records:
+                return 0, failed
+            active_slots = {r.get("slot_key") or r["delegation_id"] for r in _records.values()
+                            if r.get("status") in _ACTIVE_STATES}
+            if record["slot_key"] not in active_slots and len(active_slots) >= max_async_children:
+                return 0, {"status": "rejected", "error": capacity_error}
+            _records[delegation_id] = record
+            live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
+        _persist_dispatch(record)
+    except BaseException as exc:
+        # A worker RPC can fail after commit. Unwind only this local slot, never delete an unconfirmed row.
+        with _records_lock:
+            if _records.get(delegation_id) is record:
+                del _records[delegation_id]
+        if not isinstance(exc, Exception):
+            raise
+        logger.exception("Could not register background delegation %s", delegation_id)
+        return 0, failed
+    return live_units, None
+
+
 def _dispatch_admitted(
     *, delegation_id: str, goal: str, goals: Optional[list[str]], context: Optional[str],
     toolsets: Optional[list[str]], role: str, model: Optional[str], session_key: str,
@@ -836,7 +872,6 @@ def _dispatch_admitted(
     can't pile up unbounded background work. ``slot_key`` names the pool slot the unit occupies
     (default: its own id); the units of one delegate_task call share the first unit's id so
     splitting a call into per-group completions never consumes more capacity than the call did."""
-    worker_ledger()  # refuse unbound workers before publishing a live record
     is_batch = goals is not None
     label = " batch" if is_batch else ""
     classify = _batch_status if is_batch else (lambda r: r.get("status") or "completed")
@@ -860,16 +895,10 @@ def _dispatch_admitted(
         # Stale-monitor bookkeeping (see _stale_monitor_loop).
         "_progress_token": None, "_progress_ts": dispatched_at, "_interrupted_at": None,
         "_home": hermes_home_key(get_hermes_home())}  # the profile that dispatched it (``active_count(home=...)``)
-    with _records_lock:
-        if any((field, record[field]) in _refused_by for field in _FENCED_FIELDS):
-            return {"status": "rejected", "error": "This session was closed (exit or /new): no new background work."}
-        active_slots = {r.get("slot_key") or r["delegation_id"] for r in _records.values() if r.get("status") in _ACTIVE_STATES}
-        if record["slot_key"] not in active_slots and len(active_slots) >= max_async_children:
-            return {"status": "rejected", "error": capacity_error}
-        _records[delegation_id] = record
-        live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
+    live_units, refusal = _register_dispatch(record, max_async_children, capacity_error)
+    if refusal is not None:
+        return refusal
     try:
-        _persist_dispatch(record)
         # Units of one call share a slot, so units can exceed slots: size the pool by units or a
         # unit queues behind a full pool and the stale monitor kills it before its child ever starts.
         executor = _get_executor(max(max_async_children, live_units))
@@ -877,8 +906,6 @@ def _dispatch_admitted(
         from approval.notify_lease import acquire, run as run_with_notify_lease
         lease = acquire(session_key)
     except Exception as exc:  # health: allow BLE001 -- the slot is released; the caller gets the rejection
-        # A full disk (or any storage failure) after the capacity insert must release the slot:
-        # a leaked slot permanently narrows the pool for every later delegation.
         _drop_unsubmitted(delegation_id)
         logger.warning("Async delegation%s %s could not be admitted: %s", label, delegation_id, exc)
         return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
@@ -939,7 +966,8 @@ def dispatch_async_delegation(
     ``session_key``/``parent_session_id`` are captured on the parent thread (the worker carries
     no contextvars) and route the completion back to the spawning session.
     ``progress_fn() -> (token, in_tool)`` enables stale monitoring; omitted = unmonitored.
-    Returns ``{"status": "dispatched", "delegation_id"}`` or ``{"status": "rejected", "error"}``."""
+    Returns ``{"status": "dispatched", "delegation_id"}`` or ``{"status": "rejected", "error"}``.
+    A rejection with ``reason="admission_failed"`` must not be retried inline."""
     delegation_id = _new_delegation_id()
     handle = _dispatch(
         delegation_id=delegation_id, goal=goal, goals=None, context=context,

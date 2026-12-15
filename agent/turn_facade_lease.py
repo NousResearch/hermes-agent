@@ -28,6 +28,7 @@ _REASON_LEASE_LOST = "session turn lease lost"
 
 LEASE_TTL_SECONDS = 300.0
 LEASE_WAIT_SECONDS = 1800.0
+STOPPED_BEFORE_START = "Stopped before this turn started. Your message was not processed."
 # SessionDB's default write patience: a renewal waits this long for the write lock, never past the authority.
 _REFRESH_WRITE_PATIENCE_S = 20.0
 # Headroom before expiry for one BEGIN IMMEDIATE blocked in the writer's 1s busy handler, plus jitter.
@@ -510,8 +511,7 @@ def _lease_not_acquired_result(agent, session_id: str, conversation_history, *, 
             "final_response": (
                 "Stopped waiting for another Hermes process on this session. "
                 "Your message was not processed."
-                if waited else
-                "Stopped before this turn started. Your message was not processed."
+                if waited else STOPPED_BEFORE_START
             ),
             **base,
             "interrupted": True,

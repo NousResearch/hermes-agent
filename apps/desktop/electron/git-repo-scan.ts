@@ -83,7 +83,11 @@ export function repoScanPathIsWithin(candidate: string, parent: string, options:
     return false
   }
 
-  const relative = pathApi.relative(parentPath.key, candidatePath.key)
+  return isWithin(candidatePath, parentPath, pathApi)
+}
+
+function isWithin(candidate: NormalizedScanPath, parent: NormalizedScanPath, pathApi: path.PlatformPath): boolean {
+  const relative = pathApi.relative(parent.key, candidate.key)
 
   return (
     relative === '' || (relative !== '..' && !relative.startsWith(`..${pathApi.sep}`) && !pathApi.isAbsolute(relative))
@@ -118,30 +122,35 @@ export async function scanGitRepos(roots: string[], options: RepoScanOptions = {
 
   const maxDepthValue = Number(options.maxDepth)
   const maxDepth = Number.isFinite(maxDepthValue) && maxDepthValue >= 0 ? maxDepthValue : DEFAULT_MAX_DEPTH
-  const pathOptions: RepoScanPathOptions = options.platform ? { platform: options.platform } : {}
-  const requestedRoots = Array.isArray(roots) && roots.length > 0 ? roots : [os.homedir()]
+  const platform = options.platform ?? process.platform
+  const pathApi = pathApiFor(platform)
+  const pathOptions = { platform, homeDir: os.homedir() }
 
   const searchRoots = [
     ...new Map(
-      requestedRoots
+      roots
         .map(root => normalizeRepoScanPath(root, pathOptions))
         .filter((entry): entry is NormalizedScanPath => entry !== null)
         .map(entry => [entry.key, entry.value])
     ).values()
   ]
 
+  // Containment historically normalizes the resolved exclusion again. Resolving
+  // ".." can expose trailing whitespace that the second pass trims.
   const exclusions = (options.excludePaths ?? [])
-    .map(excluded => normalizeRepoScanPath(excluded, pathOptions))
+    .map(excluded => {
+      const resolved = normalizeRepoScanPath(excluded, pathOptions)
+
+      return resolved && normalizeRepoScanPath(resolved.value, pathOptions)
+    })
     .filter((entry): entry is NormalizedScanPath => entry !== null)
 
   const found = new Map<string, { root: string; label: string }>()
 
-  function isExcluded(candidate: string): boolean {
-    return exclusions.some(excluded => repoScanPathIsWithin(candidate, excluded.value, pathOptions))
-  }
+  async function visit(dir: string, depth: number, next: string[]): Promise<void> {
+    const candidate = exclusions.length ? normalizeRepoScanPath(dir, pathOptions) : null
 
-  async function walk(dir: string, depth: number): Promise<void> {
-    if (depth > maxDepth || isExcluded(dir)) {
+    if (candidate && exclusions.some(excluded => isWithin(candidate, excluded, pathApi))) {
       return
     }
 
@@ -162,7 +171,7 @@ export async function scanGitRepos(roots: string[], options: RepoScanOptions = {
         return
       }
 
-      const normalized = normalizeRepoScanPath(dir, pathOptions)
+      const normalized = candidate ?? normalizeRepoScanPath(dir, pathOptions)
 
       if (normalized) {
         found.set(normalized.key, {
@@ -174,30 +183,34 @@ export async function scanGitRepos(roots: string[], options: RepoScanOptions = {
       return
     }
 
-    const skipTccProtectedPaths = (pathOptions.platform ?? process.platform) === 'darwin'
+    if (depth + 1 > maxDepth) {
+      return
+    }
 
-    const subdirs = entries
-      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !JUNK_DIRS.has(entry.name))
-      .filter(entry => {
-        if (!skipTccProtectedPaths) {
-          return true
-        }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || JUNK_DIRS.has(entry.name)) {
+        continue
+      }
 
-        // Depth-0 children of a scan root only: a nested dir named "Music"
-        // inside a project is fine, and an explicitly supplied media root
-        // arrives AS a root (never as a depth-0 child), so it still scans.
-        if (depth === 0 && MEDIA_ROOT_DIRS.has(entry.name)) {
-          return false
-        }
+      // Explicit media roots and nested folders named Music remain scannable.
+      if (platform === 'darwin' && ((depth === 0 && MEDIA_ROOT_DIRS.has(entry.name)) || isLibraryPackage(entry.name))) {
+        continue
+      }
 
-        return !isLibraryPackage(entry.name)
-      })
-      .map(entry => path.join(dir, entry.name))
-
-    await mapLimit(subdirs, MAX_CONCURRENCY, subdir => walk(subdir, depth + 1))
+      next.push(path.join(dir, entry.name))
+    }
   }
 
-  await mapLimit(searchRoots, MAX_CONCURRENCY, root => walk(root, 0))
+  // A separate pool per directory multiplies the budget at every branch.
+  // Share one pool across all roots and parents at the same depth.
+  let level = searchRoots
+
+  for (let depth = 0; level.length; depth += 1) {
+    const next: string[] = []
+
+    await mapLimit(level, MAX_CONCURRENCY, dir => visit(dir, depth, next))
+    level = next
+  }
 
   return [...found.values()]
 }

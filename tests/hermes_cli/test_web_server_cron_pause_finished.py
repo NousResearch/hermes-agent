@@ -54,6 +54,23 @@ async def test_paused_draft_replay_is_atomic_and_profile_local(isolated_profiles
 
 
 @pytest.mark.asyncio
+async def test_paused_draft_checks_resolved_route_before_writing(isolated_profiles, monkeypatch):
+    monkeypatch.setattr("hermes_cli.install_identity.get_install_id", lambda: "machine-a")
+    app = FastAPI()
+    app.include_router(_rt_cron.router)
+    path = "/api/cron/jobs/paused/b957cb03-5399-49a9-9419-290c4217afeb"
+    draft = {"prompt": "Check mail", "schedule": "every 1h", "paused": True}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        target = (await client.get(path, params={"profile": "worker_alpha"})).json()
+        assert target == {"install_id": "machine-a", "profile": "worker_alpha"}
+        params = {"profile": "worker_alpha", "expected_profile": target["profile"], "expected_install": target["install_id"]}
+        for mismatch in ({"profile": "default"}, {"expected_install": "machine-b"}):
+            assert (await client.post(path, params={**params, **mismatch}, json=draft)).status_code == 409
+        assert (await client.get("/api/cron/jobs")).json() == []
+        assert (await client.post(path, params=params, json=draft)).json()["profile"] == "worker_alpha"
+
+
+@pytest.mark.asyncio
 async def test_deleted_paused_draft_cannot_be_recreated_on_retry(isolated_profiles):
     app = FastAPI()
     app.include_router(_rt_cron.router)

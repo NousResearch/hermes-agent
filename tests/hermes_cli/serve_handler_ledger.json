@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 378
+   "undecided": 379
   },
   "rpc": {
    "authority": 125,
@@ -70,6 +70,7 @@
   {"current_path": "hermes_cli.web_routers.cron:list_cron_blueprints", "decision": "undecided", "handler": "GET /api/cron/blueprints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:get_cron_delivery_targets", "decision": "undecided", "handler": "GET /api/cron/delivery-targets", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:list_cron_jobs", "decision": "undecided", "handler": "GET /api/cron/jobs", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cron:paused_cron_target", "decision": "undecided", "handler": "GET /api/cron/jobs/paused/{draft_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:get_cron_job", "decision": "undecided", "handler": "GET /api/cron/jobs/{job_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:list_cron_job_runs", "decision": "undecided", "handler": "GET /api/cron/jobs/{job_id}/runs", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_curator_status", "decision": "undecided", "handler": "GET /api/curator", "kind": "http", "ref": ""},

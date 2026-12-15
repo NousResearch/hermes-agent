@@ -80,7 +80,17 @@ export function NewTerminalButton({ className, horizontal = false }: { className
   )
 
   if (!choices.length && !project.state) {
-    return <li className={cn("flex justify-center", horizontal ? "shrink-0" : "w-full")}>{tipped(button)}</li>
+    // No menu to open yet: reaching for + re-reads, so a commands file added since shows its chevron.
+    return (
+      <li
+        className={cn("flex justify-center", horizontal ? "shrink-0" : "w-full")}
+        data-slot="terminal-new"
+        onFocus={project.refresh}
+        onPointerEnter={project.refresh}
+      >
+        {tipped(button)}
+      </li>
+    )
   }
 
   const items = (Item: typeof ContextMenuItem | typeof DropdownMenuItem): ReactNode =>

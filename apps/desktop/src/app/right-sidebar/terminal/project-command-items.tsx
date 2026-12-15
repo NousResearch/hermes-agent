@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
@@ -32,30 +32,46 @@ function lastRun(result: ProjectCommandResult | undefined, copy: ProjectCommands
 }
 
 /** The session folder's project commands, when its shell would run on This device. `refresh`
- *  re-reads the file (the menu calls it on open, so an edit shows without a restart). */
+ *  re-reads the file (the menu calls it on open, so an edit shows without a restart); a window
+ *  focus re-reads too, so a file added since shows up without changing folders.
+ *
+ *  `cwd` is the folder the shown commands were read from, so a row runs where its commands came
+ *  from. Only the newest read may land, and only while the session is still in its folder: a
+ *  slow read for an earlier folder never replaces a newer one's commands. */
 export function useProjectCommands(): { cwd: string; refresh: () => void; state: null | ProjectCommandsState } {
   const cwd = useStore($currentCwd)
   const gateway = useStore($defaultTerminalGateway)
-  const local = !runsElsewhere(gateway)
-  const [state, setState] = useState<null | ProjectCommandsState>(null)
+  const source = runsElsewhere(gateway) ? '' : cwd
+  const [shown, setShown] = useState<{ cwd: string; state: null | ProjectCommandsState }>({ cwd: '', state: null })
+  const latest = useRef(0)
 
   const refresh = useCallback(() => {
-    let current = true
+    const request = ++latest.current
 
-    if (!local || !cwd) {
-      setState(null)
-    } else {
-      void readProjectCommands(cwd).then(next => current && setState(next))
+    if (!source) {
+      setShown({ cwd: '', state: null })
+
+      return
     }
 
-    return () => {
-      current = false
-    }
-  }, [cwd, local])
+    void readProjectCommands(source).then(state => {
+      if (request === latest.current) {
+        setShown({ cwd: source, state })
+      }
+    })
+  }, [source])
 
-  useEffect(refresh, [refresh])
+  // A folder change re-runs this, whose read supersedes every one still in flight.
+  useEffect(() => {
+    refresh()
+    window.addEventListener('focus', refresh)
 
-  return { cwd, refresh: () => void refresh(), state }
+    return () => window.removeEventListener('focus', refresh)
+  }, [refresh])
+
+  const current = shown.cwd === source && Boolean(source)
+
+  return { cwd: current ? shown.cwd : '', refresh, state: current ? shown.state : null }
 }
 
 function CommandRow({ command, cwd, root }: { command: ProjectCommand; cwd: string; root: string }) {

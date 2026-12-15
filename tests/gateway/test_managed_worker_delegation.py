@@ -139,12 +139,20 @@ def test_owner_restart_mid_child_retires_the_child_and_never_replays_it(tmp_path
             owner.wait(timeout=10)
         peer.release.set()
         with daemon(ROOT, home, env, barrier=False):
-            states = dict(_rows(home, 'SELECT kind, status FROM worker_executions'))
+            # Boot resumes the lost turn once (its own -r1 worker); this client's launch credentials
+            # died with the owner, so that worker cannot start and the turn waits for /discard again.
+            resumed = "SELECT status FROM worker_executions WHERE execution_id LIKE '%-r1'"
+            asyncio.run(async_wait_until(lambda: _rows(home, resumed) == [('terminal',)] and _rows(
+                home, "SELECT status FROM session_admissions WHERE request_id='run'") == [('unknown',)],
+                timeout=60, interval=.1, what='the resume attempt to settle'))
+            states = _rows(home, 'SELECT kind, status FROM worker_executions ORDER BY rowid')
+            attempt = _rows(home, "SELECT json_extract(payload_json, '$.crash_resume_v1.attempt') FROM session_admissions")
     finally:
         peer.release.set()
         peer.shutdown()
         peer.server_close()
-    assert states == {'compute': 'unknown', 'child': 'terminal'}, states
+    assert states == [('compute', 'terminal'), ('child', 'terminal'), ('compute', 'terminal')], states
+    assert attempt == [(1,)], attempt
     assert _rows(home, "SELECT s.end_reason FROM worker_executions w JOIN sessions s ON s.id=w.session_id "
                        "WHERE w.kind='child'") == [('agent_close',)]
     # The lost turn is not replayed: the parent never got a child result to finish on.

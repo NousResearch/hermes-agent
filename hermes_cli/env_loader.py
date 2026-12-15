@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import hashlib
 import io
 import itertools
 import logging
@@ -74,6 +75,10 @@ _SECRET_SOURCE_RESTORE_BY_HOME: dict[str, dict[str, str]] = {}
 # cleared by a per-home ``reset_secret_source_cache``: it describes ``os.environ``, which a reset does not
 # touch, and the next pass needs it to revoke.
 _SECRET_SOURCE_WRITES_BY_HOME: dict[str, dict[str, tuple[str, str, str | None]]] = {}
+# Per home: (source name, env name) → value for each name a source supplied but the shell/.env already
+# held (``skipped_existing``), so a failed re-pull keeps masking it. Mask bookkeeping only, never an owned
+# write (nothing here is revoked from os.environ); keyed by source because several can skip one name.
+_SKIPPED_SOURCE_VALUES_BY_HOME: dict[str, dict[tuple[str, str], str]] = {}
 # Per home: YAML-bridge claims a source released when it supplied the name (applied OR skipped as equal)
 # — name → (source name, bridge marker digest). Revoking that source hands the value back to the bridge
 # while it is still the bridged value, or a later YAML tightening would read it as the operator's.
@@ -93,6 +98,9 @@ _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 # One process-wide record (not per home/project scope): the environ is process-wide, so alternating
 # callers (gateway with a project .env, cron without; home A then B) must peel each other's output too.
 _DOTENV_PUBLISHED: dict[str, tuple[str | None, str, int]] = {}
+# /reload is a separate publisher. Keep only receipts, not a second secret
+# store; do not change dotenv interpolation, launch ownership or reload policy.
+_RELOAD_RECEIPTS: dict[str, bytes] = {}
 _DOTENV_PASSES = itertools.count()
 _DOTENV_LOCK = threading.RLock()
 # The environment this process was launched with, copied by the first ``load_hermes_dotenv()`` (every entry
@@ -339,6 +347,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         _SECRET_SOURCE_VALUES_BY_HOME.clear()
         _SECRET_SOURCE_RESTORE_BY_HOME.clear()
         _SECRET_SOURCE_WRITES_BY_HOME.clear()
+        _SKIPPED_SOURCE_VALUES_BY_HOME.clear()
         _RELEASED_BRIDGE_CLAIMS_BY_HOME.clear()
         return
     home_key = hermes_home_key(hermes_home)
@@ -464,14 +473,34 @@ def _capture_launch_environ() -> None:
             _LAUNCH_ENVIRON = dict(os.environ)
 
 
+def _reload_published_names(env: dict[str, str]) -> frozenset[str]:
+    """For launch capture under the publication lock: keep provenance, not previous grants."""
+    return frozenset(name for name, digest in _RELOAD_RECEIPTS.items()
+                     if name in env and hashlib.sha256(os.fsencode(env[name])).digest() == digest)
+
+
+def is_dotenv_publication(name: str, value: str) -> bool:
+    """A multiplexed RPC may still see the launch publication after the live one rotated."""
+    with _DOTENV_LOCK:
+        if (value in dotenv_published_values(name)
+                or _RELOAD_RECEIPTS.get(name) == hashlib.sha256(os.fsencode(value)).digest()):
+            return True
+    policy = _launch_policy()
+    return policy is not None and policy._launch_env_dotenv_publication(name, value)
+
+
 def publish_env_changes(before: dict[str, str], staged: dict[str, str], dotenv_names: set[str]) -> int:
     """Make ``os.environ`` go from *before* to *staged* and return how many names changed. New values are
     set before any name is removed, so a concurrent reader never sees a name missing that *staged* keeps.
     A name neither set before nor read from ``.env`` (a first-time default backfill) is not counted."""
     changed = {name for name in before.keys() | staged.keys() if staged.get(name) != before.get(name)}
-    os.environ.update({name: staged[name] for name in changed if name in staged})
-    for name in changed - staged.keys():
-        os.environ.pop(name, None)
+    with _DOTENV_LOCK:
+        for name in dotenv_names & staged.keys():
+            _RELOAD_RECEIPTS[name] = hashlib.sha256(os.fsencode(staged[name])).digest()
+        # Launch capture takes this lock to freeze the environment and its provenance together.
+        os.environ.update({name: staged[name] for name in changed if name in staged})
+        for name in changed - staged.keys():
+            os.environ.pop(name, None)
     return sum(name in before or name in dotenv_names for name in changed)
 
 
@@ -1347,7 +1376,7 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     _record_secret_source_writes(home_key, report, supplied, environ_before, staged, launch_env_captured)
     if values:
         _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
-    _publish_live_source_values(home_key, home_path, values)
+    _publish_live_source_values(home_key, home_path, values, report.sources)
     _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = {
         n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
 
@@ -1381,17 +1410,32 @@ def _record_released_bridge_claims(home_key: str, report, supplied: set[str], en
         _RELEASED_BRIDGE_CLAIMS_BY_HOME.pop(home_key, None)
 
 
-def _publish_live_source_values(home_key: str, home_path: Path, values: dict[str, str]) -> None:
+def _publish_live_source_values(home_key: str, home_path: Path, values: dict[str, str], sources=()) -> None:
     """Hand the redactor every source value live in ``os.environ`` for this home. A source whose re-pull
     FAILED keeps its earlier write (not a revocation), so its value must stay masked: publish every
-    recorded write still holding its value, not only this pass's supplied names. Revoked writes were
-    already dropped from the record, so they unregister here — an empty set included."""
+    recorded write still holding its value, not only this pass's supplied names. The same holds for a
+    value the source supplied but the shell/.env already held (``skipped_existing``): it is no recorded
+    write, so *sources* (this pass's report) carries it forward for a failed source while still live.
+    Revoked writes were already dropped from the record and a removed/disabled source is not in
+    *sources*, so both unregister here — an empty set included."""
     from agent.redact_secret_sources import publish_secret_source_values
 
-    live = {name: rec[1] for name, rec in _SECRET_SOURCE_WRITES_BY_HOME.get(home_key, {}).items()
-            if os.environ.get(name) == rec[1]}
-    live.update(values)
-    publish_secret_source_values(home_path, live)
+    failed = {src.name for src in sources if not src.result.ok}
+    # Concurrent refreshes must not publish the gap between taking and replacing the skipped values.
+    with _DOTENV_LOCK:
+        previous = _SKIPPED_SOURCE_VALUES_BY_HOME.pop(home_key, {})
+        skipped = {(source, name): value for (source, name), value in previous.items()
+                   if source in failed and os.environ.get(name) == value}
+        skipped.update({(src.name, name): values[name] for src in sources
+                        for name in src.skipped_existing if name in values})
+        if skipped:
+            _SKIPPED_SOURCE_VALUES_BY_HOME[home_key] = skipped
+
+        live = {name: rec[1] for name, rec in _SECRET_SOURCE_WRITES_BY_HOME.get(home_key, {}).items()
+                if os.environ.get(name) == rec[1]}
+        live.update({name: value for (_, name), value in skipped.items()})
+        live.update(values)
+        publish_secret_source_values(home_path, live)
 
 
 def _published_value(name: str, staged: dict) -> str | None:

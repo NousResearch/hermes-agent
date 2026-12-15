@@ -75,9 +75,9 @@ Nous Research 自家的 **Hermes 4** 系列（Hermes-4-70B、Hermes-4-405B）通
 但**不建议在 Hermes Agent 内部使用它们**。Hermes 4 针对对话和推理进行了调优，而非 agent 所依赖的高频工具调用循环。请将它们用于研究工作流，或通过[订阅代理](../user-guide/features/subscription-proxy.md)从其他工具调用——但在 agent 场景下，请从目录中选择前沿 agentic 模型：
 
 ```bash
-/model anthropic/claude-sonnet-4.6     # 最佳通用 agentic 模型
-/model openai/gpt-5.4                  # 强推理 + 工具调用
-/model google/gemini-2.5-pro           # 超大上下文窗口
+/model anthropic/claude-sonnet-5.5     # 最佳通用 agentic 模型
+/model openai/gpt-6.2-sol              # 强推理 + 工具调用
+/model google/gemini-3.8-flash         # 超大上下文窗口
 /model deepseek/deepseek-v3.2          # 高性价比代码模型
 ```
 
@@ -158,9 +158,9 @@ hermes portal open       # 在浏览器中打开订阅管理页面
 在会话中：
 
 ```bash
-/model anthropic/claude-sonnet-4.6
-/model openai/gpt-5.4
-/model google/gemini-2.5-pro
+/model anthropic/claude-sonnet-5.5
+/model openai/gpt-6.2-sol
+/model google/gemini-3.8-flash
 ```
 
 或打开选择器：
@@ -204,7 +204,7 @@ Tool Gateway 是按工具单独选择启用的，而非全部或全不。完整�
 ```yaml
 model:
   provider: nous
-  default: anthropic/claude-sonnet-4.6     # 或你选择的其他模型
+  default: anthropic/claude-sonnet-5.5     # 或你选择的其他模型
   base_url: https://inference.nousresearch.com/v1
 ```
 
@@ -253,7 +253,7 @@ hermes portal
 Portal 会为每个模型选择合适的后端——部分模型通过 OpenRouter 路由，其他模型则通过专有或备用提供商——因此 OpenRouter 支持的大多数模型通常都可用。如果某个模型未出现在 `/model` 中，可直接尝试 OpenRouter 风格的 slug：
 
 ```bash
-/model anthropic/claude-opus-4.6
+/model anthropic/claude-opus-5.5
 ```
 
 如果某个模型确实缺失，请[提交 issue](https://github.com/NousResearch/hermes-agent/issues)——我们将 Portal 目录同步至 Hermes，缺口通常意味着可以更新的路由配置。

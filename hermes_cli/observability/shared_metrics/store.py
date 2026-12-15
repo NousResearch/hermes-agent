@@ -19,7 +19,7 @@ from hermes_cli.sqlite_util import add_column_if_missing, write_txn
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write
 
-from .shared_metrics_contract import (
+from ..shared_metrics_contract import (
     CLIENT_ACTIVE_METRIC,
     COUNTER_METRICS,
     FEATURE_ADOPTION_METRIC,
@@ -30,7 +30,8 @@ from .shared_metrics_contract import (
     client_resource_is_valid,
     counter_dimensions_are_valid,
 )
-from .shared_metrics_drift import conform_counter_dimensions, counter_dimensions_shape_is_known
+from .delivery import DELIVERY_METRIC, CounterWrite, bound_deferred_writes, delivery_dimensions
+from ..shared_metrics_drift import conform_counter_dimensions, counter_dimensions_shape_is_known
 
 
 _PACKAGE_SCHEMA_VERSION = "hermes.shared_metrics.v4"
@@ -121,6 +122,7 @@ _PENDING_PERIOD_COUNT_SQL = """
                 SELECT COUNT(*) AS period_count FROM (
                     SELECT period_start, hermes_version, os_family, architecture, install_method
                     FROM counter_aggregates WHERE value > packaged_value
+                      AND metric_name != 'hermes.telemetry.delivery'
                     GROUP BY period_start, hermes_version, os_family, architecture, install_method
                 )
                 """
@@ -152,6 +154,9 @@ _SEND_COLUMNS = (
     # on it, so a claimant whose lease lapsed loses authority the moment another process
     # reclaims (else a suspended sender double-POSTs).
     ("claim_token", "TEXT"),
+    # Consecutive transient failures (transport, 5xx, 429, 403/404). They do not spend the claim
+    # budget (send_attempts); they stretch the backoff so an outage costs few requests.
+    ("transient_failures", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 logger = logging.getLogger(__name__)
@@ -160,7 +165,24 @@ logger = logging.getLogger(__name__)
 # ones no runtime owns alike (the root profile's host-level active-profiles accumulator, the Desktop
 # store). ``os._exit`` skips each store's atexit drain, so a hard exit drains this set instead.
 _DEFERRING_STORES: list[SharedMetricsStore] = []
-_DEFERRING_STORES_LOCK = threading.Lock()
+_DEFERRING_STORES_LOCK = threading.Condition()
+_IN_FLIGHT: dict[SharedMetricsStore, int] = {}
+
+
+@contextmanager
+def _writing_batch(store: SharedMetricsStore) -> Iterator[None]:
+    # Publish ownership before detaching rows, including the very first write. Do not
+    # hold the condition during SQLite work or while acquiring a store's queue lock.
+    with _DEFERRING_STORES_LOCK:
+        _IN_FLIGHT[store] = _IN_FLIGHT.get(store, 0) + 1
+    try:
+        yield
+    finally:
+        with _DEFERRING_STORES_LOCK:
+            _IN_FLIGHT[store] -= 1
+            if not _IN_FLIGHT[store]:
+                del _IN_FLIGHT[store]
+                _DEFERRING_STORES_LOCK.notify_all()
 
 
 def drain_deferring_stores(deadline: float) -> None:
@@ -168,8 +190,11 @@ def drain_deferring_stores(deadline: float) -> None:
     than ``deadline`` (``time.monotonic``). Each deferred write runs against the store that deferred
     it, so one profile's rows never land in another's database."""
     with _DEFERRING_STORES_LOCK:
-        stores = list(_DEFERRING_STORES)
+        stores = dict.fromkeys([*_DEFERRING_STORES, *_IN_FLIGHT])
     for store in stores:
+        with _DEFERRING_STORES_LOCK:
+            if store in _IN_FLIGHT:
+                _DEFERRING_STORES_LOCK.wait_for(lambda: store not in _IN_FLIGHT, deadline - time.monotonic())
         remaining_ms = int((deadline - time.monotonic()) * 1000)
         if remaining_ms <= 0:
             return
@@ -219,6 +244,10 @@ class SharedMetricsStore:
         self._deferred: list[Callable[[sqlite3.Connection], None]] = []
         self._deferred_lock = threading.Lock()
         self._drain_at_exit = False
+        # Deferred operations the bounded queue had to drop, recorded as delivery ``overflow``
+        # inside the next write that commits (never through the busy queue itself).
+        self._overflow_lost = 0
+        self._overflow_resource: dict[str, str] | None = None
 
     def record_model_call(self, dimensions: dict[str, str], resource: dict[str, str]) -> None:
         """Increment the terminal model-call counter for the current UTC day."""
@@ -290,8 +319,13 @@ class SharedMetricsStore:
         ):
             raise ValueError(f"Unsupported amount for shared metric: {metric_name}")
         period_start = _utc_now().date().isoformat()
-        self._write_or_defer(lambda connection: self._record_counter_in_transaction(
-            connection, metric_name, dimensions, resource, period_start, amount
+        self._overflow_resource = resource
+        self._write_or_defer(CounterWrite(
+            lambda connection, total: self._record_counter_in_transaction(
+                connection, metric_name, dimensions, resource, period_start, total
+            ),
+            (period_start, metric_name, _compact_json(dimensions), *(resource[c] for c in _RESOURCE_COLUMNS)),
+            amount,
         ))
 
     def update_rollup_state(
@@ -394,6 +428,18 @@ class SharedMetricsStore:
             ).fetchall()
         return frozenset(row["key"][len(prefix):] for row in rows)
 
+    def record_once_ever(
+        self, state_key: str, metric_name: str, dimensions: dict[str, str], resource: dict[str, str],
+    ) -> bool:
+        """Claim ``state_key`` and record the row in ONE transaction (never deferred: a busy store
+        raises, so the caller can retry). True when this call recorded it, False if already claimed."""
+        return self._record_once_ever(state_key, metric_name, dimensions, resource)
+
+    def forget_latches(self, prefix: str) -> None:
+        """Drop every once-ever claim under ``prefix`` (collection turned off for this profile)."""
+        with self._write() as connection:
+            connection.execute("DELETE FROM telemetry_state WHERE key LIKE ?", (f"{prefix}%",))
+
     def _record_once_ever(
         self, state_key: str, metric_name: str, dimensions: dict[str, str], resource: dict[str, str],
     ) -> bool:
@@ -453,17 +499,27 @@ class SharedMetricsStore:
         """Run ``write`` (after any deferred ones) in one write transaction. A store another writer
         holds past the short busy timeout keeps them in memory for the next write or process exit
         instead of losing them or stalling the caller."""
+        with _writing_batch(self):
+            self._write_batch(write)
+
+    def _write_batch(self, write: Callable[[sqlite3.Connection], None]) -> None:
         with self._deferred_lock:
             pending, self._deferred = [*self._deferred, write], []
+        claimed, resource = self._claim_overflow()
         try:
-            with self._write() as connection:
-                for item in pending:
-                    item(connection)
+            try:
+                with self._write() as connection:
+                    for item in pending:
+                        item(connection)
+                    self._record_overflow(connection, claimed, resource)
+            except BaseException:
+                self._restore_overflow(claimed)  # rolled back: the batch was not recorded
+                raise
         except sqlite3.OperationalError as exc:
             busy = "locked" in str(exc) or "busy" in str(exc)
             with self._deferred_lock:
                 # A failure that is not contention drops only this write: the earlier ones stay queued.
-                self._deferred = [*(pending if busy else pending[:-1]), *self._deferred][-_DEFERRED_WRITES_MAX:]
+                self._requeue([*(pending if busy else pending[:-1]), *self._deferred])
                 register, self._drain_at_exit = not self._drain_at_exit, True
             if register:
                 atexit.register(self.drain_deferred)
@@ -472,20 +528,82 @@ class SharedMetricsStore:
             if not busy:
                 raise
 
+    def _requeue(self, pending: list[Callable[[sqlite3.Connection], None]]) -> None:
+        """Store the deferred queue under its bound (caller holds ``_deferred_lock``): additive
+        counters fold by key first; only what still does not fit is dropped, counted and logged."""
+        self._deferred, lost = bound_deferred_writes(pending, _DEFERRED_WRITES_MAX)
+        if lost:
+            self._overflow_lost += lost
+            logger.warning("Shared-metrics store stayed busy; dropped %d deferred updates", lost)
+
+    def _claim_overflow(self) -> tuple[int, dict[str, str] | None]:
+        """Take the whole uncounted overflow batch (and the resource it is counted under) under
+        ``_deferred_lock`` before a write.
+
+        The caller records exactly this batch inside its transaction and, if that transaction does
+        not commit, gives it back via ``_restore_overflow``. Claiming before the write (rather than
+        subtracting after the commit, outside the database lock) means two concurrent writers can
+        never both record the same loss, and the balance never goes negative."""
+        with self._deferred_lock:
+            resource = self._overflow_resource
+            if resource is None or self._overflow_lost <= 0:
+                return 0, resource
+            claimed, self._overflow_lost = self._overflow_lost, 0
+            return claimed, resource
+
+    def _restore_overflow(self, claimed: int) -> None:
+        """Return a claimed batch whose transaction rolled back, so a later write records it."""
+        if claimed:
+            with self._deferred_lock:
+                self._overflow_lost += claimed
+
+    def _record_overflow(
+        self, connection: sqlite3.Connection, claimed: int, resource: dict[str, str] | None
+    ) -> None:
+        """Count a claimed batch of dropped deferred operations inside a write that commits anyway."""
+        if claimed <= 0 or resource is None:
+            return
+        self._record_counter_in_transaction(
+            connection, DELIVERY_METRIC, delivery_dimensions("overflow"), resource,
+            _utc_now().date().isoformat(), claimed,
+        )
+
+    def record_delivery(
+        self, connection: sqlite3.Connection, event: str, resource: dict[str, str] | None
+    ) -> None:
+        """Count one delivery outcome inside the caller's transaction (the send-state change it
+        describes commits with it, so a superseded claimant records nothing)."""
+        if resource is None or not client_resource_is_valid(resource):
+            return
+        self._record_counter_in_transaction(
+            connection, DELIVERY_METRIC, delivery_dimensions(event), resource,
+            _utc_now().date().isoformat(),
+        )
+
     def drain_deferred(self, busy_timeout_ms: int = _SCHEMA_BUSY_TIMEOUT_MS) -> None:
         """Write the deferred writes (process exit / export waits longer than the user's path does)."""
+        with _writing_batch(self):
+            self._drain_batch(busy_timeout_ms)
+
+    def _drain_batch(self, busy_timeout_ms: int) -> None:
         with self._deferred_lock:
             pending, self._deferred = self._deferred, []
         if not pending:
             return
+        claimed, resource = self._claim_overflow()
         try:
-            with self._write(busy_timeout_ms=busy_timeout_ms) as connection:
-                for item in pending:
-                    item(connection)
+            try:
+                with self._write(busy_timeout_ms=busy_timeout_ms) as connection:
+                    for item in pending:
+                        item(connection)
+                    self._record_overflow(connection, claimed, resource)
+            except BaseException:
+                self._restore_overflow(claimed)  # rolled back: the batch was not recorded
+                raise
         except Exception as exc:
             if isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc) or "busy" in str(exc)):
                 with self._deferred_lock:  # still contended: keep them for the next write or exit drain
-                    self._deferred = [*pending, *self._deferred][-_DEFERRED_WRITES_MAX:]
+                    self._requeue([*pending, *self._deferred])
                 return
             logger.warning("Unable to write %d deferred shared-metrics updates", len(pending), exc_info=True)
 
@@ -625,10 +743,13 @@ class SharedMetricsStore:
         period_row = connection.execute(
             """
                 SELECT period_start, hermes_version, os_family, architecture, install_method
-                FROM counter_aggregates WHERE value > packaged_value
+                FROM counter_aggregates WHERE value > packaged_value AND metric_name != ?
                 ORDER BY period_start, hermes_version, os_family, architecture, install_method
                 LIMIT 1
-                """
+                """,
+            # Delivery health is not activity: a period holding only delivery rows opens no
+            # package (else every send schedules the next one); they ride a period with activity.
+            (DELIVERY_METRIC,),
         ).fetchone()
         if period_row is None or not period_row["period_start"]:
             return None
@@ -784,6 +905,8 @@ class SharedMetricsStore:
                 )
 
         with self._write() as connection:
+            if removable_package_ids:
+                self._count_expired_unsent(connection, removable_package_ids, cutoff_timestamp)
             # A package the ingest accepted or refused is never sent again, and its outbox file is
             # the local history copy, so the database drops its duplicate of the body.
             connection.execute(
@@ -800,11 +923,35 @@ class SharedMetricsStore:
             connection.execute(
                 """
                     DELETE FROM counter_aggregates
-                    WHERE period_start < ? AND value = packaged_value AND NOT EXISTS (
+                    WHERE period_start < ? AND (value = packaged_value OR metric_name = ?) AND NOT EXISTS (
                         SELECT 1 FROM package_outbox WHERE exported_at IS NULL
                           AND substr(package_outbox.period_start, 1, 10)
                               = counter_aggregates.period_start
                     )
                     """,
-                (cutoff.date().isoformat(),),
+                (cutoff.date().isoformat(), DELIVERY_METRIC),
             )
+
+    def _count_expired_unsent(
+        self, connection: sqlite3.Connection, package_ids: list[str], cutoff_timestamp: str
+    ) -> None:
+        """Record ``expired`` for each package retention removes while it was still owed to the
+        service: never sent, never refused, and inside a send-consent window (a package the user
+        never agreed to send is not a delivery failure)."""
+        from ..shared_metrics_sender import CONSENT_GATE_SQL
+
+        placeholders = ",".join("?" for _ in package_ids)
+        rows = connection.execute(
+            f"SELECT payload_json FROM package_outbox WHERE package_id IN ({placeholders})"
+            " AND exported_at IS NOT NULL AND exported_at < ?"
+            " AND (send_state IS NULL OR send_state = 'pending') AND " + CONSENT_GATE_SQL,
+            (*package_ids, cutoff_timestamp),
+        ).fetchall()
+        resource = self._overflow_resource
+        for row in rows:
+            if resource is None:
+                try:
+                    resource = json.loads(row["payload_json"]).get("resource")
+                except (TypeError, ValueError, AttributeError):
+                    resource = None
+            self.record_delivery(connection, "expired", resource)

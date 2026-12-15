@@ -1,5 +1,7 @@
 import './library.css'
 
+import type { KeptApp } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
 import { type ComponentProps, type ReactNode, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
@@ -12,6 +14,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { isMarkdownDocumentPath } from '@/lib/media'
 import { normalize } from '@/lib/text'
+import { $keptApps } from '@/store/kept-apps'
 
 import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
@@ -21,6 +24,7 @@ import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyT
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
+import { KeptAppsList, KeptAppView } from './library-apps'
 import { ImageGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { ImageLightbox, ImagePreview } from './library-image-view'
@@ -34,6 +38,9 @@ const ALL_IMAGES = 4
 const ALL_ROWS = 6
 /** All's table strips, each the head of its own tab. */
 const TABLE_KINDS = ['file', 'link'] as const
+/** The item kinds plus the apps the agent's pages were kept as (library-apps.tsx). */
+type LibraryTab = 'apps' | ArtifactFilter
+const LIBRARY_TABS: readonly LibraryTab[] = [...ARTIFACT_FILTERS, 'apps']
 
 // Filter tabs now render horizontally via Foundations 03.1 PageTabs (HADESK-265 §6).
 
@@ -226,10 +233,20 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const copy = useLibraryCopy()
   const navigate = useNavigate()
   const index = useItemIndex()
-  const [tab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
-  const [queries, setQueries] = useState<Record<ArtifactFilter, string>>({ all: '', image: '', file: '', link: '' })
-  const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
+  const [tab, setTab] = useRouteEnumParam('tab', LIBRARY_TABS, 'all')
+  const [queries, setQueries] = useState<Record<LibraryTab, string>>({
+    all: '',
+    image: '',
+    file: '',
+    link: '',
+    apps: ''
+  })
+  const [pages, setPages] = useState<Record<LibraryTab, number>>({ all: 1, image: 1, file: 1, link: 1, apps: 1 })
   const [preview, setPreview] = useState<null | string>(null)
+  const [openApp, setOpenApp] = useState<KeptApp | null>(null)
+  const keptApps = useStore($keptApps)
+  const appsCopy = t.artifactPreview.keepApp
+  const tabLabel = tab === 'apps' ? appsCopy.tab : copy.tabs[tab]
   const [lightbox, setLightbox] = useState(false)
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
   const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
@@ -254,11 +271,15 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   }, [chats, items, query, tab])
 
   const counts = useMemo(() => {
-    const count = (kind: ArtifactFilter) =>
-      kind === 'all' ? items.length : items.filter(item => item.kind === kind).length
+    const count = (kind: LibraryTab) =>
+      kind === 'apps'
+        ? keptApps.apps.length
+        : kind === 'all'
+          ? items.length
+          : items.filter(item => item.kind === kind).length
 
-    return Object.fromEntries(ARTIFACT_FILTERS.map(kind => [kind, count(kind)])) as Record<ArtifactFilter, number>
-  }, [items])
+    return Object.fromEntries(LIBRARY_TABS.map(kind => [kind, count(kind)])) as Record<LibraryTab, number>
+  }, [items, keptApps.apps.length])
 
   const pageCount = Math.max(
     1,
@@ -271,6 +292,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // The full-window view lives inside a preview: closing the preview closes it too.
   const closePreview = useCallback(() => {
     setPreview(null)
+    setOpenApp(null)
     setLightbox(false)
     const opener = openerRef.current
     openerRef.current = null
@@ -300,7 +322,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     closePreview()
   }
   const selectTab = useCallback(
-    (next: ArtifactFilter) => {
+    (next: LibraryTab) => {
       closePreview()
       setTab(next)
     },
@@ -350,7 +372,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const search = (
     <SearchField
-      aria-label={copy.search[tab]}
+      aria-label={tab === 'apps' ? appsCopy.search : copy.search[tab]}
       containerClassName="library-search"
       escapeClears
       inputRef={searchRef}
@@ -358,13 +380,13 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         setQueries(current => ({ ...current, [tab]: value }))
         setPages(current => ({ ...current, [tab]: 1 }))
       }}
-      placeholder={copy.search[tab]}
+      placeholder={tab === 'apps' ? appsCopy.search : copy.search[tab]}
       value={queries[tab]}
       variant="box"
     />
   )
 
-  const body = (
+  const body = tab !== 'apps' && (
     <LibraryBody
       chats={chats}
       images={images}
@@ -384,21 +406,28 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const tabItems = useMemo(
     () =>
-      ARTIFACT_FILTERS.map(kind => ({
+      LIBRARY_TABS.map(kind => ({
         id: kind,
-        label: copy.tabs[kind],
-        meta: loading ? null : counts[kind]
+        label: kind === 'apps' ? appsCopy.tab : copy.tabs[kind],
+        meta: kind === 'apps' ? (keptApps.loaded ? counts.apps : null) : loading ? null : counts[kind]
       })),
-    [copy.tabs, counts, loading]
+    [appsCopy.tab, copy.tabs, counts, keptApps.loaded, loading]
   )
 
   return (
     <section {...props} aria-label={t.simplifiedAgents.library} className="library-page" data-page-surface="">
       <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
-        {viewImage ? (
+        {openApp ? (
+          <KeptAppView
+            app={keptApps.apps.find(app => app.id === openApp.id) ?? openApp}
+            backLabel={appsCopy.tab}
+            key={openApp.id}
+            onBack={closePreview}
+          />
+        ) : viewImage ? (
           <ImagePreview
             {...viewImage}
-            backLabel={copy.tabs[tab]}
+            backLabel={tabLabel}
             enlargeRef={enlargeRef}
             onBack={closePreview}
             onEnlarge={() => setLightbox(true)}
@@ -406,7 +435,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           />
         ) : previewMarkdown ? (
           <MarkdownPreviewView
-            backLabel={copy.tabs[tab]}
+            backLabel={tabLabel}
             chats={chats}
             item={previewMarkdown}
             key={previewMarkdown.id}
@@ -424,7 +453,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               tabs={
                 <PageTabs
                   label={t.simplifiedAgents.library}
-                  onChange={id => selectTab(id as ArtifactFilter)}
+                  onChange={id => selectTab(id as LibraryTab)}
                   tabs={tabItems}
                   value={tab}
                 />
@@ -434,14 +463,18 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               {search}
               {refresh}
             </PageStickyBar>
-            <LibraryState
-              body={body}
-              error={index.error}
-              loading={loading}
-              noMatches={query ? queries[tab] : ''}
-              onRetry={() => void index.refresh()}
-              shown={images.length + rows.length}
-            />
+            {tab === 'apps' ? (
+              <KeptAppsList onOpen={app => setOpenApp(app)} query={query} />
+            ) : (
+              <LibraryState
+                body={body}
+                error={index.error}
+                loading={loading}
+                noMatches={query ? queries[tab] : ''}
+                onRetry={() => void index.refresh()}
+                shown={images.length + rows.length}
+              />
+            )}
           </>
         )}
       </div>

@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantKeptApps } from './zh-hant_kept_apps'
 import { zhHantReportExport } from './zh-hant_report_export'
 
 export const zhHantArtifacts = {
@@ -54,7 +55,8 @@ export const zhHantArtifacts = {
     openInBrowser: '在瀏覽器中開啟',
     openInBrowserFailed: '無法在瀏覽器中開啟',
     missingTitle: '產物無法使用',
-    missingBody: '此產物已不在本機註冊表中。'
+    missingBody: '此產物已不在本機註冊表中。',
+    keepApp: zhHantKeptApps
   },
 
   preview: {

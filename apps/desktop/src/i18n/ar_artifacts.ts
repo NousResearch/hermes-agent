@@ -1,3 +1,4 @@
+import { arKeptApps } from './ar_kept_apps'
 import { arReportExport } from './ar_report_export'
 import type { TranslationOverrides } from './define-locale'
 
@@ -52,7 +53,8 @@ export const arArtifacts = {
     openInBrowser: 'فتح في المتصفح',
     openInBrowserFailed: 'تعذّر الفتح في المتصفح',
     missingTitle: 'الناتج غير متاح',
-    missingBody: 'لم يعد هذا الناتج موجودًا في السجل المحلي.'
+    missingBody: 'لم يعد هذا الناتج موجودًا في السجل المحلي.',
+    keepApp: arKeptApps
   },
   preview: {
     tab: 'معاينة',

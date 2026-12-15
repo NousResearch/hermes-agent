@@ -214,7 +214,9 @@ const REDESIGN_ONLY_BASE = [
   'firstRun.guide.',
   'settings.appearance.redesign.',
   'skills.openToolLibrary',
-  'skills.inventoryScopeHint'
+  'skills.inventoryScopeHint',
+  // Keep as app is offered only in the redesign, whose Library holds the Apps tab.
+  'artifactPreview.keepApp.'
 ]
 
 // Words that exist only in the redesign (Machines names a Hermes gateway there): classic must not gain

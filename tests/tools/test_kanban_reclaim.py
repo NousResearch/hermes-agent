@@ -57,7 +57,7 @@ def _reclaim(tid, **args):
 @pytest.mark.parametrize("park", [False, True])
 def test_orchestrator_reclaims_and_optionally_parks(board, worker_signal, park):
     from tools.registry import registry
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     kb, conn, tid = board
     names = {row["function"]["name"] for row in registry.get_definitions(
@@ -100,7 +100,7 @@ def test_idle_card_is_not_reclaimed_or_parked(board, worker_signal, park):
 def test_reclaim_refuses_workers_and_delegated_children(board, worker_signal, monkeypatch, caller):
     from agent.delegation_context import delegated_child_context
     from tools.registry import registry
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     kb, conn, tid = board
     assert kb.claim_task(conn, tid)

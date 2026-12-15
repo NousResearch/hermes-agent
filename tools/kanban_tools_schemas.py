@@ -538,7 +538,7 @@ KANBAN_RECLAIM_SCHEMA = _schema(
     {
         "task_id": _prop("string", "Running task id to reclaim."),
         "reason": _prop("string", "Why this worker's claim should be released."),
-        "park": {**_prop("boolean", "Block the card after reclaiming it; defaults to false."),
+        "park": {**_prop("boolean", "Block the card after reclaiming it."),
                  "default": False},
     },
     ["task_id", "reason"],

@@ -27,6 +27,13 @@ describe('a popped-out Browser sized by a turn', () => {
     expect(requestPopoutPreviewAct).toHaveBeenCalledWith({ kind: 'viewport', reset: true }, owner)
   })
 
+  it('is reset at once when Stop landed before the pop-out answered', () => {
+    $sessionStates.set({ 'rt-1': { busy: false } } as never)
+    notePopoutViewport(owner)
+    expect(requestPopoutPreviewAct).toHaveBeenCalledTimes(1)
+    expect(requestPopoutPreviewAct).toHaveBeenCalledWith({ kind: 'viewport', reset: true }, owner)
+  })
+
   it('is left alone after the agent reset it itself', () => {
     notePopoutViewport(owner)
     forgetPopoutViewport(owner)

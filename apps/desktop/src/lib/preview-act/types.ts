@@ -132,7 +132,7 @@ export interface PreviewActResult {
   viewport?: {
     dpr: number
     height: number
-    offenders: { right: number; what: string }[]
+    offenders: { left: number; right: number; what: string }[]
     overflowX: number
     width: number
   }

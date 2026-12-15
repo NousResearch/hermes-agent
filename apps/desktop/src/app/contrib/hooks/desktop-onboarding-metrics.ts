@@ -17,7 +17,8 @@
 import { closeOnboardingStep, type DesktopFirstUseStep, recordDislike, recordOnboarding } from '@/store/desktop-metrics'
 import { $freeTierSignIn, type FreeTierSignInState } from '@/store/free-tier-sign-in'
 import { $desktopOnboarding, type DesktopOnboardingState } from '@/store/onboarding'
-import { $onboardingPhase, type OnboardingPhase } from '@/store/onboarding-phase'
+import { $onboardingPhase, $setupGuidePhase, type OnboardingPhase } from '@/store/onboarding-phase'
+import { $setupGuideRerun } from '@/store/setup-guide'
 
 const OAUTH_PENDING = new Set(['awaiting_user', 'error', 'external_pending', 'polling', 'starting', 'submitting'])
 const OAUTH_RETURNED = new Set(['cli_account_done', 'confirming_model', 'success'])
@@ -54,7 +55,9 @@ export function noteFirstReply(): void {
 }
 
 function oauthFunnel(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
-  if (next.flow.status === 'starting') {
+  // A sign-in begins when the flow first leaves rest for a pending state (`starting`, or straight to
+  // `external_pending` when the browser hand-off opens first).
+  if (OAUTH_PENDING.has(next.flow.status) && next.flow.status !== 'error' && !OAUTH_PENDING.has(prev.flow.status)) {
     noteFirstUseChoice(next.flow.provider.id === HOSTED_PROVIDER ? 'hosted' : 'other')
     authStart()
   } else if (OAUTH_RETURNED.has(next.flow.status) && OAUTH_PENDING.has(prev.flow.status)) {
@@ -75,21 +78,19 @@ function firstUseTransition(prev: DesktopOnboardingState, next: DesktopOnboardin
   }
 
   // The agent becomes usable on the picker, on the free tier, or later from Settings (after "choose later").
-  if ((next.configured === true && prev.configured === false) || (next.freeTierReady && !prev.freeTierReady)) {
+  if ((next.configured === true && prev.configured !== true) || (next.freeTierReady && !prev.freeTierReady)) {
     agentReady()
   }
 
-  if (prev.manual || next.manual) {
-    return
-  }
-
-  if (next.configured === false && prev.configured !== false && !next.firstRunSkipped) {
+  if (next.configured === false && prev.configured !== false && !next.firstRunSkipped && !next.manual) {
     firstExposure()
   }
 
+  // A manual picker (opened from the guide or the free-tier screen) still counts its choice: the
+  // order gate keeps it to an attempt that had a first exposure and no choice yet.
   const nextStep = providerStepFor(next)
 
-  if (next.configured === false && nextStep && nextStep !== providerStepFor(prev)) {
+  if (nextStep && nextStep !== providerStepFor(prev) && (next.configured === false || next.manual)) {
     noteFirstUseChoice(nextStep === 'provider_local' ? 'local' : 'other')
   }
 
@@ -188,6 +189,21 @@ export function guidePhaseTransition(prev: OnboardingPhase, next: OnboardingPhas
   }
 }
 
+/** Redesign setup guide: a first-run showing (never a Settings rerun) is a first exposure, and an
+ *  agent that was already usable when it showed is ready at once. */
+export function setupGuideTransition(prev: OnboardingPhase, next: OnboardingPhase): void {
+  if (prev === next || next !== 'shown' || $setupGuideRerun.get()) {
+    return
+  }
+
+  firstExposure()
+  const onboarding = $desktopOnboarding.get()
+
+  if (onboarding.configured === true || onboarding.freeTierReady) {
+    agentReady()
+  }
+}
+
 const SIGN_IN_OPEN = new Set(['code', 'failed', 'finishing', 'requested', 'setting_up'])
 
 export function signInTransition(prev: FreeTierSignInState, next: FreeTierSignInState): void {
@@ -223,6 +239,7 @@ export function signInTransition(prev: FreeTierSignInState, next: FreeTierSignIn
 export function observeOnboardingMetrics(): () => void {
   let onboarding = $desktopOnboarding.get()
   let phase = $onboardingPhase.get()
+  let guide = $setupGuidePhase.get()
   let signIn = $freeTierSignIn.get()
 
   const stops = [
@@ -237,6 +254,12 @@ export function observeOnboardingMetrics(): () => void {
 
       phase = next
       guidePhaseTransition(prev, next)
+    }),
+    $setupGuidePhase.listen(next => {
+      const prev = guide
+
+      guide = next
+      setupGuideTransition(prev, next)
     }),
     $freeTierSignIn.listen(next => {
       const prev = signIn

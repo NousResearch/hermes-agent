@@ -799,7 +799,13 @@ function mergeMeta(stored: MetricsMeta, view: MetricsMeta, base: MetricsMeta): M
     day: view.day,
     onboarding: {
       open,
-      sent: [...new Set([...stored.onboarding.sent, ...view.onboarding.sent])]
+      // Three-way like `open`: a key this window un-latched (an undelivered first-use step) stays out.
+      sent: [
+        ...new Set([
+          ...stored.onboarding.sent.filter(key => view.onboarding.sent.includes(key) || !base.onboarding.sent.includes(key)),
+          ...view.onboarding.sent
+        ])
+      ]
     },
     v: 1
   }
@@ -1447,13 +1453,71 @@ function updateOnboarding(
  *  reached but not completed is remembered; if it is still open on a later
  *  load, it was abandoned. */
 export function recordOnboarding(step: DesktopOnboardingStep, event: DesktopOnboardingEvent, order?: OnboardingOrder): void {
-  if (heldForConsent(() => recordOnboarding(step, event, order))) {
+  const owner = scope
+
+  // A held transition replays only for the profile it happened on, never under another one.
+  if (heldForConsent(() => scope === owner && recordOnboarding(step, event, order))) {
     return
   }
 
   void withMetaState(current => updateOnboarding(current, step, event, order), fresh => {
-    if (fresh) {
+    if (!fresh) {
+      return
+    }
+
+    if (FIRST_USE_STEPS.has(step)) {
+      sendFirstUse(step, event)
+    } else {
       send('shared_metrics.desktop_onboarding', { event, step })
+    }
+  })
+}
+
+let firstUseChain: Promise<void> = Promise.resolve()
+
+/** First-use steps depend on each other in the backend latch, so they go out one at a time, each
+ *  after the previous one settled, to the requester and profile that recorded it. One that is not
+ *  delivered (consent withdrawn, the profile or gateway switched, the call failed) is un-latched for
+ *  that profile so a later attempt can record it again instead of every child step being dropped. */
+function sendFirstUse(step: DesktopOnboardingStep, event: DesktopOnboardingEvent): void {
+  const owner = scope
+  const requester = request
+  const key = `${step}:${event}`
+
+  if (!requester) {
+    send('shared_metrics.desktop_onboarding', { event, step })
+
+    return
+  }
+
+  const deliverable = () =>
+    scope === owner && request === requester && desktopMetricsEnabled() && $desktopMetricsGate.get() === 'on'
+
+  firstUseChain = firstUseChain.then(async () => {
+    if (!deliverable()) {
+      forgetFirstUse(owner, key)
+
+      return
+    }
+
+    try {
+      await requester('shared_metrics.desktop_onboarding', { event, step })
+    } catch {
+      forgetFirstUse(owner, key)
+    }
+  })
+}
+
+function forgetFirstUse(owner: string, key: string): void {
+  if (scope !== owner) {
+    return
+  }
+
+  void withMetaState(current => {
+    const at = current.onboarding.sent.indexOf(key)
+
+    if (at >= 0) {
+      current.onboarding.sent.splice(at, 1)
     }
   })
 }

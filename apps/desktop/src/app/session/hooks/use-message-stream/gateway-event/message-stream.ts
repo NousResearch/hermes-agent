@@ -474,7 +474,11 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
 
       // A task finished in this chat (an answer, not an error or a stop): the starter ideas count it.
       if (finalText.trim()) {
-        noteFirstReply()
+        // Only the focused agent's own turn: another profile's reply must not land in this one's funnel.
+        if (ctx.fromActiveSource()) {
+          noteFirstReply()
+        }
+
         noteTaskFinished($sessionStates.get()[sessionId]?.storedSessionId ?? sessionId)
       }
     }

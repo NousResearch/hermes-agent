@@ -7086,6 +7086,7 @@
     "statusStack.coding.commentOutdatedHint",
     "statusStack.coding.commentPlaceholder",
     "statusStack.coding.commentsCount",
+    "statusStack.coding.commentsNotRechecked",
     "statusStack.coding.commentsSelected",
     "statusStack.coding.commit",
     "statusStack.coding.commitAndPush",

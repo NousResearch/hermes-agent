@@ -7,7 +7,7 @@ import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { $reviewFiles, $reviewScopeCwd, $reviewScopeTarget, openReview } from '@/store/review'
 import { $reviewCommentDraft, $reviewComments, type ReviewComment } from '@/store/review-comments'
-import { $currentCwd } from '@/store/session'
+import { $currentCwd, $selectedStoredSessionId } from '@/store/session'
 
 import { ReviewComments } from './review-comments'
 
@@ -128,6 +128,58 @@ describe('sending a chosen subset of review notes', () => {
     expect(requestComposerSubmit).not.toHaveBeenCalled()
     expect(requestComposerInsertAcked).not.toHaveBeenCalled()
     expect($reviewComments.get().map(comment => comment.id)).toEqual(['b1'])
+  })
+
+  // Two chats take turns in the main slot on one checkout: the target is
+  // 'main' both times, but A's hand-off must not land in B.
+  it.each([
+    ['Send comments to Hermes', 'send'],
+    ['Edit in composer instead of sending', 'edit']
+  ])('a delayed %s for main chat A never goes to main chat B', async (label, _kind) => {
+    const read = deferred<string>()
+    stubBridge(vi.fn(() => read.promise))
+    $currentCwd.set('/repo')
+    $selectedStoredSessionId.set('A')
+    $reviewFiles.set([{ added: 1, path: 'src/math.ts', removed: 0, staged: false, status: 'M' } as HermesReviewFile])
+    $reviewComments.set([{ ...note('a', 'src/math.ts', 2, 'guard NaN'), anchor: ANCHOR }])
+    renderComments()
+
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    $selectedStoredSessionId.set('B')
+    read.resolve('')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(requestComposerSubmit).not.toHaveBeenCalled()
+    expect(requestComposerInsertAcked).not.toHaveBeenCalled()
+    expect($reviewComments.get().map(comment => comment.id)).toEqual(['a'])
+    $selectedStoredSessionId.set(null)
+  })
+
+  // A failed re-read must not send the old snippet as if it were current.
+  it.each([
+    ['Send comments to Hermes', 'send'],
+    ['Edit in composer instead of sending', 'edit']
+  ])('%s sends nothing and keeps every note when a noted file cannot be re-read', async (label, _kind) => {
+    stubBridge(vi.fn(async () => Promise.reject(new Error('git failed'))))
+    $currentCwd.set('/repo')
+    $reviewFiles.set([{ added: 1, path: 'src/math.ts', removed: 0, staged: false, status: 'M' } as HermesReviewFile])
+    $reviewComments.set([
+      { ...note('a', 'src/math.ts', 2, 'guard NaN'), anchor: ANCHOR },
+      note('c', 'src/format.ts', 1, 'rename')
+    ])
+    renderComments()
+
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(requestComposerSubmit).not.toHaveBeenCalled()
+    expect(requestComposerInsertAcked).not.toHaveBeenCalled()
+    expect($reviewComments.get().map(comment => [comment.id, Boolean(comment.stale)])).toEqual([
+      ['a', false],
+      ['c', false]
+    ])
   })
 
   it('sends nothing when every checked note was removed during the re-check', async () => {

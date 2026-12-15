@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesReviewFile } from '@/global'
 import type { SessionInfo } from '@/types/hermes'
 
+import { $activeGatewayProfile, $newChatProfile } from './profile'
 import {
   $reviewFiles,
   $reviewOpen,
@@ -94,6 +95,8 @@ beforeEach(() => {
   $reviewScopeTarget.set('main')
   $sessions.set([])
   $selectedStoredSessionId.set(null)
+  $newChatProfile.set(null)
+  $activeGatewayProfile.set('default')
 })
 
 afterEach(() => {
@@ -257,6 +260,36 @@ describe('viewed marks follow the revision that was read', () => {
     )
 
     expect(byProfile).toEqual({ alpha: ['a.ts', 'b.ts'], beta: ['a.ts'] })
+  })
+
+  it("keeps a draft's marks with the agent chosen for it through a profile switch, the save and a reopen", async () => {
+    stubRepo({ 'a.ts': { blobs: '1111111..aaaaaaa' }, 'b.ts': { blobs: '2222222..bbbbbbb' } })
+    // An unsaved main chat whose agent is beta; the window's agent is default.
+    $newChatProfile.set('beta')
+    openReview('/repo', 'main')
+    await settle()
+    await markViewed('a.ts')
+
+    // Switching the draft to gamma shows gamma's (empty) marks; back to beta restores a.ts.
+    $newChatProfile.set('gamma')
+    await settle()
+    expect($reviewViewedPaths.get().size).toBe(0)
+    $newChatProfile.set('beta')
+    await settle()
+    expect([...$reviewViewedPaths.get()]).toEqual(['a.ts'])
+
+    // The first send saves the draft as a beta chat: the marks stay.
+    $sessions.set([{ id: 'N', profile: 'beta' }] as unknown as SessionInfo[])
+    $selectedStoredSessionId.set('N')
+    $newChatProfile.set(null)
+    await settle()
+    expect([...$reviewViewedPaths.get()]).toEqual(['a.ts'])
+
+    closeReview()
+    openReview('/repo', 'main')
+    await settle()
+    expect([...$reviewViewedPaths.get()]).toEqual(['a.ts'])
+    expect(Object.keys($reviewViewedMarks.get()).map(key => key.split('\u001f')[0])).toEqual(['beta'])
   })
 
   it('keeps marks per profile: a profile delete drops only its own, a rename moves them', async () => {

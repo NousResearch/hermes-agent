@@ -4010,6 +4010,8 @@ export const en: Translations = {
       sendComments: 'Send comments to Hermes',
       editCommentsInComposer: 'Edit in composer instead of sending',
       commentsSelected: (selected: number, total: number) => `${selected} of ${total} comments selected`,
+      commentsNotRechecked: (files: string) =>
+        `Couldn't re-check the comments on ${files} against the current code. Nothing was sent; your comments are kept. Try again.`,
       includeCommentInSend: 'Include in the next send',
       commentOutdated: 'Outdated',
       commentOutdatedHint: 'The code under this comment changed after you wrote it. It is sent marked as outdated.',

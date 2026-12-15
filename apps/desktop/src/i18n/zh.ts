@@ -3929,6 +3929,7 @@ export const zhOverrides = {
       sendComments: '将评论发送给 Hermes',
       editCommentsInComposer: '在输入框中编辑而不发送',
       commentsSelected: (selected, total) => `已选择 ${selected}/${total} 条评论`,
+      commentsNotRechecked: files => `无法根据当前代码重新检查 ${files} 上的评论。未发送任何内容，评论已保留。请重试。`,
       includeCommentInSend: '包含在下次发送中',
       commentOutdated: '已过时',
       commentOutdatedHint: '此评论所指的代码在撰写后已更改，发送时会标记为已过时。',

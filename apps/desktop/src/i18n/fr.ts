@@ -4495,6 +4495,8 @@ export const frOverrides = {
       sendComments: 'Envoyer les commentaires à Hermes',
       editCommentsInComposer: 'Modifier dans la zone de saisie au lieu d\'envoyer',
       commentsSelected: (selected, total) => `${selected} commentaire(s) sur ${total} sélectionné(s)`,
+      commentsNotRechecked: files =>
+        `Impossible de revérifier les commentaires sur ${files} par rapport au code actuel. Rien n'a été envoyé ; vos commentaires sont conservés. Réessayez.`,
       includeCommentInSend: 'Inclure dans le prochain envoi',
       commentOutdated: 'Obsolète',
       commentOutdatedHint: 'Le code visé par ce commentaire a changé depuis. Il est envoyé marqué comme obsolète.',

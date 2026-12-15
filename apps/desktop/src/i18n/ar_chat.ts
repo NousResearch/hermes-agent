@@ -404,6 +404,8 @@ export const arChat = {
       sendComments: 'إرسال التعليقات إلى Hermes',
       editCommentsInComposer: 'تحرير في مربع الكتابة بدلاً من الإرسال',
       commentsSelected: (selected, total) => `${selected} من ${total} تعليقات محددة`,
+      commentsNotRechecked: files =>
+        `تعذّر التحقق من التعليقات على ${files} مقابل الشيفرة الحالية. لم يُرسل شيء، وتعليقاتك محفوظة. حاول مرة أخرى.`,
       includeCommentInSend: 'تضمين في الإرسال التالي',
       commentOutdated: 'قديم',
       commentOutdatedHint: 'تغيّر الكود تحت هذا التعليق بعد كتابته. سيُرسل مع وسم «قديم».',

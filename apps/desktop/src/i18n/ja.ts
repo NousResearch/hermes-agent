@@ -3080,6 +3080,8 @@ export const jaOverrides = {
       sendComments: 'コメントを Hermes に送信',
       editCommentsInComposer: '送信せずに入力欄で編集',
       commentsSelected: (selected, total) => `${total} 件中 ${selected} 件のコメントを選択`,
+      commentsNotRechecked: files =>
+        `${files} のコメントを現在のコードと照合できませんでした。何も送信されていません。コメントは保持されています。もう一度お試しください。`,
       includeCommentInSend: '次の送信に含める',
       commentOutdated: '古い',
       commentOutdatedHint: 'このコメントの対象コードは書いた後に変更されました。古いコメントとして送信されます。',

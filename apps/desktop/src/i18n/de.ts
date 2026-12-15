@@ -4487,6 +4487,8 @@ export const deOverrides = {
       sendComments: 'Kommentare an Hermes senden',
       editCommentsInComposer: 'Im Eingabefeld bearbeiten statt senden',
       commentsSelected: (selected, total) => `${selected} von ${total} Kommentaren ausgewählt`,
+      commentsNotRechecked: files =>
+        `Die Kommentare zu ${files} konnten nicht mit dem aktuellen Code abgeglichen werden. Nichts wurde gesendet; deine Kommentare bleiben erhalten. Versuche es erneut.`,
       includeCommentInSend: 'Beim nächsten Senden mitschicken',
       commentOutdated: 'Veraltet',
       commentOutdatedHint: 'Der Code unter diesem Kommentar hat sich seitdem geändert. Er wird als veraltet markiert gesendet.',

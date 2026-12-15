@@ -110,6 +110,14 @@ function draftOwner(
     : { connectionId: activeConnectionId, profile: normalizeProfileKey(pinned || activeProfile) }
 }
 
+/** The agent an unsaved new chat (a draft) belongs to: its routed owner, else the
+ *  `pinNewChatProfile` pin, else the window's agent. Same resolution as a focused draft. */
+export const $draftAgentProfile = computed(
+  [$newChatRoute, $newChatProfile, $newChatConnectionId, $activeGatewayProfile, $connection],
+  (_route, pinned, _pinnedConnection, activeProfile, connection) =>
+    draftOwner(pinned, activeProfile, connection).profile
+)
+
 /** The focused agent's profile: the owner's, else the focused row's stamp, else the window's agent. */
 export const $focusedAgentProfile = computed(
   [$focusedAgentOwner, $focusedStoredSessionId, $sessions, $activeGatewayProfile],

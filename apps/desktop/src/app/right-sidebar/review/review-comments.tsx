@@ -143,6 +143,12 @@ export function ReviewComments() {
       return
     }
 
+    if ('unreadable' in handoff) {
+      notifyError(new Error(c.commentsNotRechecked(handoff.unreadable.join(', '))), c.sendComments)
+
+      return
+    }
+
     if (!requestComposerSubmit(handoff.prompt, { target: handoff.target })) {
       notifyError(new Error(c.agentShipUnavailable), c.sendComments)
 
@@ -158,6 +164,12 @@ export function ReviewComments() {
     const handoff = await prepareReviewCommentHandoff(reviewCommentReader())
 
     if (!handoff) {
+      return
+    }
+
+    if ('unreadable' in handoff) {
+      notifyError(new Error(c.commentsNotRechecked(handoff.unreadable.join(', '))), c.editCommentsInComposer)
+
       return
     }
 

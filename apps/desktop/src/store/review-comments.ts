@@ -203,9 +203,11 @@ export interface ReviewCommentReader {
 /** Re-read the diff of every file that carries a note and re-check the
  *  notes against it, so a send never quotes a line the agent has since
  *  rewritten without saying so. A read that returns after the review moved
- *  to another chat, repo, checkout or scope is dropped. */
-export async function verifyReviewComments(reader: ReviewCommentReader): Promise<void> {
+ *  to another chat, repo, checkout or scope is dropped. Returns the files
+ *  that could not be re-read: their notes are unchecked, not current. */
+export async function verifyReviewComments(reader: ReviewCommentReader): Promise<string[]> {
   const owner = reader.owner()
+  const unreadable: string[] = []
 
   const paths = [
     ...new Set(
@@ -220,11 +222,15 @@ export async function verifyReviewComments(reader: ReviewCommentReader): Promise
     paths.map(async path => {
       const diff = await reader.read(path)
 
-      if (diff !== null && reader.owner() === owner) {
+      if (diff === null) {
+        unreadable.push(path)
+      } else if (reader.owner() === owner) {
         reconcileReviewComments(path, diff)
       }
     })
   )
+
+  return unreadable.sort()
 }
 
 export interface ReviewCommentHandoff {
@@ -233,13 +239,22 @@ export interface ReviewCommentHandoff {
   target: string
 }
 
+/** The checked notes could not all be re-checked (a file's diff failed to
+ *  read): nothing goes, every note stays queued for a retry. */
+export interface ReviewCommentHandoffBlocked {
+  unreadable: string[]
+}
+
 /** The checked notes, re-checked against their current diffs, as one prompt
  *  for the chat the review belongs to. The owner and the checked note ids
  *  are taken at the click: null when the review moved to another chat,
  *  repo, checkout or scope during the re-check, or when none of those notes
  *  is left, so a send never carries another review's notes or an empty
- *  wrapper. */
-export async function prepareReviewCommentHandoff(reader: ReviewCommentReader): Promise<null | ReviewCommentHandoff> {
+ *  wrapper. When a checked note's file could not be re-read, nothing goes
+ *  (`unreadable`): its old snippet would otherwise be sent as current. */
+export async function prepareReviewCommentHandoff(
+  reader: ReviewCommentReader
+): Promise<null | ReviewCommentHandoff | ReviewCommentHandoffBlocked> {
   const owner = reader.owner()
   const ids = new Set(reviewCommentBatch().map(comment => comment.id))
 
@@ -247,9 +262,14 @@ export async function prepareReviewCommentHandoff(reader: ReviewCommentReader): 
     return null
   }
 
-  await verifyReviewComments(reader)
+  const unreadable = await verifyReviewComments(reader)
 
   const batch = reader.owner() === owner ? $reviewComments.get().filter(comment => ids.has(comment.id)) : []
+  const blocked = unreadable.filter(path => batch.some(comment => comment.anchor && comment.path === path))
+
+  if (blocked.length > 0) {
+    return { unreadable: blocked }
+  }
 
   return batch.length > 0
     ? { ids: batch.map(comment => comment.id), prompt: formatReviewCommentsPrompt(batch), target: reader.target }

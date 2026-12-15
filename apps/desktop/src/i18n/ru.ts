@@ -3285,6 +3285,8 @@ export const ruOverrides = {
       sendComments: 'Отправить комментарии Hermes',
       editCommentsInComposer: 'Изменить в поле ввода вместо отправки',
       commentsSelected: (selected, total) => `Выбрано комментариев: ${selected} из ${total}`,
+      commentsNotRechecked: files =>
+        `Не удалось сверить комментарии к ${files} с текущим кодом. Ничего не отправлено, комментарии сохранены. Повторите попытку.`,
       includeCommentInSend: 'Включить в следующую отправку',
       commentOutdated: 'Устарел',
       commentOutdatedHint: 'Код под этим комментарием изменился после его написания. Он будет отправлен с пометкой «устарел».',

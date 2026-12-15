@@ -4478,6 +4478,8 @@ export const esOverrides = {
       sendComments: 'Enviar comentarios a Hermes',
       editCommentsInComposer: 'Editar en el cuadro de mensaje en lugar de enviar',
       commentsSelected: (selected, total) => `${selected} de ${total} comentarios seleccionados`,
+      commentsNotRechecked: files =>
+        `No se pudieron volver a comprobar los comentarios de ${files} con el código actual. No se envió nada; tus comentarios se conservan. Inténtalo de nuevo.`,
       includeCommentInSend: 'Incluir en el próximo envío',
       commentOutdated: 'Desactualizado',
       commentOutdatedHint: 'El código de este comentario cambió después de escribirlo. Se envía marcado como desactualizado.',

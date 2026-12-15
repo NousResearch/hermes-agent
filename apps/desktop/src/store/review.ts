@@ -12,6 +12,7 @@ import { modeBound } from '@/store/interface-mode'
 
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
+import { $draftAgentProfile } from './focused-agent'
 import { $activeGatewayProfile } from './profile'
 import { stampSessionPrBranch } from './pull-requests'
 import { clearReviewComments, reconcileReviewComments, type ReviewCommentReader } from './review-comments'
@@ -113,7 +114,9 @@ function reviewCommentOwner(): string {
   const cwd = repoCwd() ?? ''
   const branch = cwd ? (repoStatusForCwd(cwd).get()?.branch ?? '') : ''
 
-  return [$reviewScopeTarget.get(), cwd, branch, $reviewScope.get()].join('\0')
+  // The 'main' target is whichever chat is in the main slot: the chat id
+  // (and, for a draft, its agent) tells two main chats in one checkout apart.
+  return [$reviewScopeTarget.get(), reviewOwnerChatId() ?? '', $reviewOwnerProfile.get(), cwd, branch, $reviewScope.get()].join('\0')
 }
 
 /** How the comment store re-reads a noted file: from the pane's repo and
@@ -149,14 +152,12 @@ export const $reviewViewedPaths = computed(
   }
 )
 
-/** The agent of the chat the pane belongs to (its pinned tile, else the main
- *  chat), not whichever chat has focus: a pane pinned to A keeps A's marks
- *  while B is focused. */
-function reviewOwnerProfile(): string {
+/** The stored id of the chat the pane belongs to: its pinned tile, else the
+ *  main chat (null while the main chat is an unsaved draft). */
+function reviewOwnerChatId(): null | string {
   const target = $reviewScopeTarget.get()
-  const owner = target.startsWith('tile:') ? target.slice('tile:'.length) : $selectedStoredSessionId.get()
 
-  return rememberedSessionProfile($sessions.get(), owner, $activeGatewayProfile.get())
+  return target.startsWith('tile:') ? target.slice('tile:'.length) : $selectedStoredSessionId.get()
 }
 
 // Which review the marks belong to: the owning chat's agent, the checked-out
@@ -164,7 +165,7 @@ function reviewOwnerProfile(): string {
 function viewedKeysFor(cwd: string): { branchKey: string; key: string } {
   const branch = repoStatusForCwd(cwd).get()?.branch ?? ''
   const pr = shipInfoBranch === branch ? $reviewShipInfo.get().pr : null
-  const profile = reviewOwnerProfile()
+  const profile = $reviewOwnerProfile.get()
   const keyFor = (review: string) => reviewViewedScopeKey(profile, cwd, $reviewScope.get(), review)
   const branchKey = keyFor(branch)
 
@@ -238,6 +239,19 @@ export const $reviewScopeCwd = atom<null | string>(null)
 // surface, but its "let the agent ship it" action must return to the session
 // whose worktree the user is reviewing, not broadcast to every mounted tile.
 export const $reviewScopeTarget = atom('main')
+
+/** The agent of the chat the pane belongs to (its pinned tile, else the main
+ *  chat), not whichever chat has focus: a pane pinned to A keeps A's marks
+ *  while B is focused. An unsaved draft belongs to the agent it will be sent
+ *  to (its route or pinned new-chat profile), not the window's agent. */
+export const $reviewOwnerProfile = computed(
+  [$reviewScopeTarget, $selectedStoredSessionId, $sessions, $activeGatewayProfile, $draftAgentProfile],
+  (target, selected, sessions, activeProfile, draftProfile) => {
+    const owner = target.startsWith('tile:') ? target.slice('tile:'.length) : selected
+
+    return owner ? rememberedSessionProfile(sessions, owner, activeProfile) : draftProfile
+  }
+)
 
 /** The stored id of the chat the open pane belongs to when that chat is NOT the focused one, else
  *  null. A pane opened for a tile stays pinned to it, and a main-chat pane stays on the main chat,
@@ -908,6 +922,17 @@ $reviewDiff.subscribe(diff => {
     if ($reviewRevisions.get()[path] !== revision) {
       $reviewRevisions.set({ ...$reviewRevisions.get(), [path]: revision })
     }
+  }
+})
+
+// The pane's chat changed agent (a draft switched profile, or was saved under
+// it): its marks move to that agent's key. A read still in flight for the old
+// key is dropped by syncPaneViewed's key check.
+$reviewOwnerProfile.subscribe(() => {
+  const ctx = reviewCtx()
+
+  if (ctx && $reviewOpen.get() && $reviewViewedKey.get() !== viewedKeysFor(ctx.cwd).key) {
+    void syncPaneViewed($reviewFiles.get(), ctx, () => repoCwd() === ctx.cwd)
   }
 })
 

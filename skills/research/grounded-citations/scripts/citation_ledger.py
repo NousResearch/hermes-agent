@@ -272,20 +272,41 @@ def _sources_header_index(lines: list[str]) -> int:
     return header_idx
 
 
+_QUOTE_PREFIX_RE = re.compile(r"^(?:[ \t]*>)+")
+
+
 def draft_lines(lines: Iterable[str]) -> Iterable[tuple[str, bool]]:
     """Pair each line with whether it can contain citations, preserving line endings."""
     fence = ""
+    fence_depth = 0
     for line in lines:
-        marker = _FENCE_RE.match(line)
+        prefix = _QUOTE_PREFIX_RE.match(line)
+        depth = prefix[0].count(">") if prefix else 0
+        if depth < fence_depth:
+            fence = ""  # Leaving a blockquote ends even an unclosed fenced block.
+        content = line[prefix.end():] if prefix else line
+        marker = _FENCE_RE.match(content)
         if fence:
-            if marker and marker[1].startswith(fence) and not line[marker.end():].strip(" \t\r\n"):
+            if (
+                depth == fence_depth and marker and marker[1].startswith(fence)
+                and not content[marker.end():].strip(" \t\r\n")
+            ):
                 fence = ""
             yield line, False
-        elif marker and (marker[1][0] == "~" or "`" not in line[marker.end():]):
-            fence = marker[1]
+        elif marker and (marker[1][0] == "~" or "`" not in content[marker.end():]):
+            fence, fence_depth = marker[1], depth
             yield line, False
         else:
             yield line, True
+
+
+def draft_parts(lines: Iterable[str], *, include_code: bool = True) -> Iterable[tuple[str, str]]:
+    """Yield citation-bearing prose followed by literal URL or fenced code."""
+    for line, visible in draft_lines(lines):
+        if visible:
+            yield from provenance.annotation_parts(line)
+        elif include_code:
+            yield "", line
 
 
 def split_draft(text: str) -> tuple[str, dict[int, str]]:
@@ -307,8 +328,12 @@ def split_draft(text: str) -> tuple[str, dict[int, str]]:
         body_lines = lines[:header_idx]
     else:
         body_lines = lines
-    prose = [line for line, visible in draft_lines(body_lines) if visible]
-    return "\n".join(prose), listed
+    # Keep URL tokens for sentence coverage, but not their bracketed array keys.
+    prose = "".join(
+        part + url.replace("[", "%5B")
+        for part, url in draft_parts((line + "\n" for line in body_lines), include_code=False)
+    )
+    return prose.removesuffix("\n"), listed
 
 
 def strip_sources_block(text: str) -> str:

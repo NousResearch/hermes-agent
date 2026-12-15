@@ -783,6 +783,25 @@ def test_unrendered_origin_reason_cannot_publish_a_private_input(sources_mod, tm
     assert "Confidential input" not in text and "[4]" not in text
 
 
+@pytest.mark.parametrize("literal", [
+    "Read https://example.org/results?filter[1]=X and [results](https://example.org/?filter[99]=Y)",
+    "> ```py\n> x[1] = a[99]\n> ```",
+    "> > ~~~\n> > x[1] = a[99]\n> Prose resumes here.",
+])
+def test_worker_draft_literals_are_neither_rewritten_nor_counted(sources_mod, tmp_path: Path, literal: str) -> None:
+    report = ["--report", str(tmp_path)]
+    sources_mod.main([*report, "add", "https://anchor.example"])
+    sources_mod.main([*report, "--worker", "w", "add", "https://worker.example"])
+    draft, out = tmp_path / "draft.md", tmp_path / "out.md"
+    draft.write_text(f"{literal}\nProse [1].", encoding="utf-8")
+    assert sources_mod.main([*report, "merge", "--rewrite", f"w={draft}"]) == 0
+    text = draft.read_text(encoding="utf-8")
+    assert text == f"{literal}\nProse [2]."
+    assert sources_mod.cited_ids(text) == {2}
+    assert sources_mod.main([*report, "publish", str(draft), "--out", str(out)]) == 0
+    assert "anchor.example" not in out.read_text(encoding="utf-8")
+
+
 def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path: Path, monkeypatch, capsys) -> None:
     """Concurrent reports never share ids, a profile reset cannot reach them,
     and merged worker drafts resolve to the report's own ids."""

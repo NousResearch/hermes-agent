@@ -108,7 +108,7 @@ export function peekOwnerIndex(owner: string): OwnerIndex {
   lastStored.set(owner, stored)
 
   const read: OwnerIndex = {
-    snapshot: decodeSnapshot(stored),
+    snapshot: permittedSnapshot(decodeSnapshot(stored)),
     refreshing: false,
     error: null,
     failures: []
@@ -138,7 +138,7 @@ export function ownerIndex(owner: string): OwnerIndex {
 }
 
 function setSnapshot(owner: string, update: (snapshot: ItemIndexSnapshot) => ItemIndexSnapshot): void {
-  const snapshot = update(ownerIndex(owner).snapshot)
+  const snapshot = permittedSnapshot(update(ownerIndex(owner).snapshot))
 
   setOwner(owner, { snapshot })
   schedulePersist(owner)
@@ -196,7 +196,7 @@ export function persistOwner(owner: string): void {
   const key = storageKey(owner)
   const stored = readKey(key)
   const theirs = stored === lastStored.get(owner) ? emptySnapshot() : decodeSnapshot(stored)
-  const merged = mergeSnapshots(theirs, held.snapshot, Date.now())
+  const merged = permittedSnapshot(mergeSnapshots(theirs, held.snapshot, Date.now()))
   const encoded = encodeSnapshot(merged)
 
   if (encoded !== stored) {
@@ -288,7 +288,9 @@ function installListeners(): void {
     }
 
     if (owner && held) {
-      setOwner(owner, { snapshot: mergeSnapshots(held.snapshot, decodeSnapshot(event.newValue), Date.now()) })
+      setOwner(owner, {
+        snapshot: permittedSnapshot(mergeSnapshots(held.snapshot, decodeSnapshot(event.newValue), Date.now()))
+      })
     }
   })
 
@@ -312,27 +314,56 @@ export const $indexUploads = persistentAtom('hermes.desktop.library.indexUploads
 const indexable = (items: ArtifactRecord[]) =>
   $indexUploads.get() ? items : items.filter(item => artifactOrigin(item) === 'generated')
 
-/** Opt in or out of indexing uploads. Out forgets every upload already kept (stored copies too); in
- *  reads the chats again, since their cached records were taken without uploads. */
-export function setIndexUploads(on: boolean): void {
-  $indexUploads.set(on)
+/** Apply consent after merging too: another window may have kept an older snapshot. */
+function permittedSnapshot(snapshot: ItemIndexSnapshot): ItemIndexSnapshot {
+  if ($indexUploads.get()) {
+    return snapshot
+  }
+
+  let chats = snapshot.chats
+  for (const [key, chat] of Object.entries(snapshot.chats)) {
+    if (chat.items.some(item => artifactOrigin(item) !== 'generated')) {
+      if (chats === snapshot.chats) {
+        chats = { ...chats }
+      }
+      chats[key] = { ...chat, items: indexable(chat.items), marker: null }
+    }
+  }
+
+  return chats === snapshot.chats ? snapshot : { ...snapshot, chats }
+}
+
+// Apply changes from other windows as well as the local switch.
+$indexUploads.listen(on => {
+  hydrated.clear()
+  if (!on) {
+    const owners = readJson<unknown>(OWNERS_KEY)
+    for (const owner of Array.isArray(owners) ? owners : []) {
+      if (typeof owner !== 'string' || $itemIndex.get()[owner]) {
+        continue
+      }
+      const stored = readKey(storageKey(owner))
+      const snapshot = decodeSnapshot(stored)
+      const clean = permittedSnapshot(snapshot)
+      if (clean !== snapshot) {
+        writeKey(storageKey(owner), encodeSnapshot(clean))
+      }
+    }
+  }
 
   for (const owner of Object.keys($itemIndex.get())) {
     setSnapshot(owner, current => ({
       ...current,
-      chats: Object.fromEntries(
-        Object.entries(current.chats).map(([key, chat]) => [
-          key,
-          on ? { ...chat, marker: null } : { ...chat, items: indexable(chat.items) }
-        ])
-      )
+      chats: Object.fromEntries(Object.entries(current.chats).map(([key, chat]) => [key, { ...chat, marker: null }]))
     }))
-
     if (!on) {
       persistOwner(owner)
     }
   }
+})
 
+export function setIndexUploads(on: boolean): void {
+  $indexUploads.set(on)
   if (on) {
     void refreshItemIndex()
   }

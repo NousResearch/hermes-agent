@@ -85,11 +85,18 @@ it('uploads stay out of the index and its stored snapshot until the user opts in
   persistOwner('local')
   expect(window.localStorage.getItem('hermes:item-index:v1:local')).toContain('budget.xlsx')
 
+  // A different machine is still on disk but hasn't been opened in this window.
+  const snapshot = window.localStorage.getItem('hermes:item-index:v1:local')!
+  window.localStorage.setItem('hermes:item-index:v1:remote', snapshot)
+  window.localStorage.setItem('hermes:item-index:owners', JSON.stringify(['remote', 'local']))
+
   // Opting out again forgets them, stored copy included.
   fireEvent.click(screen.getByRole('switch', { name: 'Include my uploads' }))
   await waitFor(() => expect(screen.queryByRole('button', { name: 'budget.xlsx' })).toBeNull())
   persistOwner('local')
   expect(window.localStorage.getItem('hermes:item-index:v1:local')).not.toContain('budget.xlsx')
+  expect(window.localStorage.getItem('hermes:item-index:v1:remote')).not.toContain('budget.xlsx')
+  expect(window.localStorage.getItem('hermes:item-index:v1:remote')).toContain('summary.pdf')
 })
 
 it('a connection switch clears the origin and format facets and shows only the new machine’s items', async () => {

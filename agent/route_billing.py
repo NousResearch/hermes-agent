@@ -217,14 +217,36 @@ def _host_port(parts: Any) -> str:
 def url_secret_digest(url: str) -> str:
     """Digest of the parts of a URL that ``public_endpoint`` drops (userinfo, query): a relay can pick
     the paying account from ``?key=`` or ``user:token@``, so they identify the payer without being shown."""
-    from urllib.parse import parse_qsl, urlsplit
+    from urllib.parse import urlsplit
     try:
         parts = urlsplit(str(url or "").strip())
         userinfo = parts.netloc.rpartition("@")[0] if "@" in parts.netloc else ""
-        query = "&".join(f"{k}={v}" for k, v in sorted(parse_qsl(parts.query, keep_blank_values=True)))
+        query = "&".join(f"{k}={v}" for k, v in sorted(sent_query(parts.query).items()))
     except ValueError:
         return ""
     return _digest(f"{userinfo}?{query}") if (userinfo or query) else ""
+
+
+def sent_query(query: str) -> dict[str, str]:
+    """The query an OpenAI-wire client sends for a URL's query string: the first value of each key, as
+    the client builders move it into ``default_query``. A repeated key's other values are never sent."""
+    from urllib.parse import parse_qs
+    return {k: v[0] for k, v in parse_qs(query).items()}
+
+
+def client_url(base_url: str, default_query: Any = None) -> str:
+    """The URL a built client sends to: its stripped ``base_url`` with its ``default_query`` put back, so
+    the payer the runtime checks is the payer the preview (which reads the configured URL) showed."""
+    from urllib.parse import urlencode, urlsplit, urlunsplit
+    base_url = str(base_url or "")
+    if not (isinstance(default_query, dict) and default_query):
+        return base_url
+    try:
+        parts = urlsplit(base_url)
+    except ValueError:
+        return base_url
+    query = {**sent_query(parts.query), **{str(k): str(v) for k, v in default_query.items()}}
+    return urlunsplit(parts._replace(query=urlencode(query)))
 
 
 def bind_url_secrets(digest: str, url: str) -> str:

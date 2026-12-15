@@ -47,8 +47,20 @@ class _Handler(BaseHTTPRequestHandler):
         self._reply({"object": "list", "data": [{"id": "m", "object": "model"}]})
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        request = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         cast(_Relay, self.server).paths.append(self.path)
+        if request.get("stream"):
+            chunks = [{"choices": [{"index": 0, "delta": {"role": "assistant", "content": "relay answered"}}]},
+                      {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                       "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}]
+            body = "".join(f"data: {json.dumps({'id': 'c1', 'object': 'chat.completion.chunk', 'created': 0, 'model': 'm', **c})}\n\n"
+                           for c in chunks) + "data: [DONE]\n\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body.encode())))
+            self.end_headers()
+            self.wfile.write(body.encode())
+            return
         self._reply({"id": "c1", "object": "chat.completion", "created": 0, "model": "m",
                      "choices": [{"index": 0, "finish_reason": "stop",
                                   "message": {"role": "assistant", "content": "relay answered"}}],

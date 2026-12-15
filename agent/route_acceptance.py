@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from agent.route_billing import (
-    PAID_CLASSES, RouteBilling, RoutePreviewRow, bind_url_secrets, credential_digest, payer_key, route_billing,
-    row_payer_key,
+    PAID_CLASSES, RouteBilling, RoutePreviewRow, bind_url_secrets, client_url, credential_digest, payer_key,
+    route_billing, row_payer_key,
 )
 
 _STORE_NAME = "paid_route_acceptance.json"
@@ -119,7 +119,7 @@ def rotation_refused(agent: Any, entry: Any) -> bool:
         return False
     from hermes_cli.runtime_provider import _pool_entry_api_key, _pool_entry_base_url
     message = refusal(role="rotated credential", provider=str(agent.provider or ""), model=str(agent.model or ""),
-                      base_url=_pool_entry_base_url(entry) or str(agent.base_url or ""),
+                      base_url=_pool_entry_base_url(entry) or _agent_url(agent),
                       credential=_pool_entry_api_key(entry), api_mode=str(agent.api_mode or ""))
     if message:
         from agent.fallback_notice import announce_fallback_switch
@@ -132,4 +132,10 @@ def enforce_agent_route(agent: Any) -> None:
     if not acceptance_required():
         return
     enforce(role="model", provider=str(agent.provider or ""), model=str(agent.model or ""),
-            base_url=str(agent.base_url or ""), credential=agent.api_key, api_mode=str(agent.api_mode or ""))
+            base_url=_agent_url(agent), credential=agent.api_key, api_mode=str(agent.api_mode or ""))
+
+
+def _agent_url(agent: Any) -> str:
+    """The URL the agent's client sends to: the client builders keep a ``?key=`` in ``default_query``."""
+    kwargs = getattr(agent, "_client_kwargs", None)
+    return client_url(str(agent.base_url or ""), kwargs.get("default_query") if isinstance(kwargs, dict) else None)

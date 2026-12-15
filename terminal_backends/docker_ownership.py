@@ -156,14 +156,16 @@ def _walk(docker_exe: str, target: list[str], mounts: list[tuple[str, str]], inf
 
 def _docker(docker_exe: str, target: list[str], argv: list[str], deadline: float, **kwargs):
     """Run *argv* in *target*. A timeout only kills the CLI, so a named throwaway is removed then
-    instead of running on with the sandbox volumes."""
+    instead of running on with the sandbox volumes (``-v``: an explicit ``rm`` skips what ``--rm``
+    would have done, so the throwaway's own anonymous volumes go with it; the sandbox's volumes
+    are still held by the sandbox container and stay)."""
     try:
         stdin = kwargs.pop("stdin", None if "input" in kwargs else subprocess.DEVNULL)
         return subprocess.run([docker_exe, *target, *argv], capture_output=True, stdin=stdin,
                               timeout=max(1.0, deadline - time.monotonic()), check=False, **kwargs)
     except subprocess.TimeoutExpired:
         if "--name" in target:
-            run_capture([docker_exe, "rm", "-f", target[target.index("--name") + 1]], timeout=10)
+            run_capture([docker_exe, "rm", "-f", "-v", target[target.index("--name") + 1]], timeout=10)
         raise
 
 

@@ -1,0 +1,72 @@
+{
+  "width": 1920,
+  "height": 1080,
+  "background": "#0e023b",
+  "ink": "#e3e3e3",
+  "wing": {
+    "widthPct": 29,
+    "dotSize": 2,
+    "offsetXPct": -8,
+    "offsetYPct": 0,
+    "source": "redither",
+    "gain": 0.9,
+    "floor": 0.15,
+    "gamma": 1.5
+  },
+  "flap": {
+    "enabled": true,
+    "flapsPerLoop": 1,
+    "amplitudeDeg": 1,
+    "dihedralDeg": 3,
+    "downstrokeSnap": 0.11,
+    "outerBendDeg": 7,
+    "outerLagDeg": 51,
+    "wristAtPct": 22,
+    "twistDeg": 3.5,
+    "viewTiltDeg": -62,
+    "cameraDistance": 4,
+    "lighting": 1,
+    "shoulderXPct": 2,
+    "shoulderYPct": 50
+  },
+  "dissolve": {
+    "strengthPct": 37,
+    "raggedPct": 82,
+    "clumpsPct": 23,
+    "clumpSize": 6.5,
+    "fromAngleDeg": 36,
+    "regions": "whole",
+    "mask": null
+  },
+  "particles": {
+    "amountPct": 87,
+    "windSpeed": 2.3,
+    "gust": 2,
+    "lift": 1.9,
+    "spread": 2.9,
+    "waveHeight": 1.6,
+    "waveLength": 25,
+    "wavesPerLoop": 1,
+    "flutter": 0.6,
+    "lifeSec": 1.7,
+    "lifeVariationPct": 36,
+    "goneByPctToEdge": 40,
+    "fadeInPct": 12,
+    "fade": "smooth"
+  },
+  "emission": {
+    "mode": "downstroke",
+    "burstEveryNFlaps": 7,
+    "burstAtPct": 12,
+    "burstLengthPct": 35,
+    "shedPerBurstPct": 56,
+    "burstLifeSec": 3.5,
+    "tricklePct": 30,
+    "fling": 1.35,
+    "flingDragSec": 0.3
+  },
+  "loop": {
+    "durationSec": 2,
+    "seed": 7
+  }
+}

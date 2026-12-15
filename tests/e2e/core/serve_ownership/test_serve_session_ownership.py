@@ -1,18 +1,16 @@
 """Acceptance harness: ``hermes serve`` beside a running gateway that owns the same profile.
 
-Refs #145171 (EP-2, EP-3). After #106742 the gateway owns sessions for local surfaces, but
-``hermes serve`` still runs agents in its own process when the gateway's ledger holds no work for
-the session. Three gaps, one cell each:
+Refs #145171 (EP-2, EP-3). A standalone ``hermes serve`` with ``dashboard.sessions`` unset pipes each
+``/api/ws`` socket to the gateway (``hermes_cli.web_server_session_relay``), so one cell each proves:
 
-1. a prompt sent through serve's ``/api/ws`` is not admitted through the gateway's session
-   authority (no ``session_admissions`` row);
-2. the turn executes in the serve process (the model is called from serve's socket);
-3. SIGTERM to serve mid-turn loses the turn (no reply is ever persisted).
+1. a prompt sent through serve's ``/api/ws`` is admitted through the gateway's session authority
+   (a ``session_admissions`` row);
+2. the turn executes in the gateway (the model is called from the gateway's socket);
+3. SIGTERM to serve mid-turn does not lose the turn (the reply is persisted).
 
-Each gap is a ``known_failure`` (reason ``serve-cutover:``): it XFAILs while main fails exactly that
-way and passes once the serve cutover lands; delete the wrappers then. The control cell proves the
-same observables pass for a turn the gateway's own ``/api/ws`` admits, and the ``relayed`` cells prove
-them, with no wrapper, for a serve started with ``dashboard.sessions: gateway``. Real processes: a
+The control cell proves the same observables for a turn the gateway's own ``/api/ws`` admits. The
+``legacy`` cell proves the opt-out (``dashboard.sessions: legacy``) still runs the turn in serve's own
+process, and an old Desktop shell's own pool backend keeps the in-process dispatcher. Real processes: a
 ``hermes gateway run`` and a ``hermes serve`` in one hermetic home, a loopback model that holds the
 turn open (so "mid-turn" is deterministic) and names the process that called it. Boot failures and
 timeouts fail loudly; they are never mistaken for a gap.
@@ -37,7 +35,6 @@ from typing import Any, Callable
 import pytest
 from websockets.sync.client import connect
 
-from tests.e2e.core._pending_fixes import known_failure
 from tests.e2e.core.chaos._helpers import (
     hermetic_env, kill_tagged, new_tag, persisted_messages, python_exe, write_chaos_home)
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, _handler_for
@@ -50,7 +47,6 @@ pytestmark = [pytest.mark.platforms("linux"),  # caller attribution reads /proc/
 BOOT_S = 180.0
 TURN_S = 90.0
 REPLY = "serve-ownership-reply"
-REASON = "serve-cutover: hermes serve still runs turns in-process beside the gateway (#145171 EP-3)"
 
 
 class _Model(FakeLLMServer):
@@ -263,16 +259,18 @@ def scenario(tmp_path_factory: pytest.TempPathFactory):
             fact["replied"] = _replied(db, stored)
             return fact
 
+        # dashboard.sessions unset (the default, read once at serve startup): the socket is piped to the
+        # running gateway, which admits and runs the turn and finishes it after serve is gone.
         facts["serve"] = serve_turn("serve", "serve turn")
-        # The same turn with dashboard.sessions: gateway (read once at serve startup): the socket is piped
-        # to the running gateway, which admits and runs the turn and finishes it after serve is gone.
+        # The opt-out: dashboard.sessions: legacy keeps the turn in serve's own process.
         config = hermes_home / "config.yaml"
-        config.write_text(config.read_text(encoding="utf-8") + "dashboard:\n  sessions: gateway\n", encoding="utf-8")
-        facts["relayed"] = serve_turn("relayed", "relayed turn")
+        default_config = config.read_text(encoding="utf-8")
+        config.write_text(default_config + "dashboard:\n  sessions: legacy\n", encoding="utf-8")
+        facts["legacy"] = serve_turn("legacy", "legacy turn")
+        config.write_text(default_config, encoding="utf-8")
 
         # An old Desktop shell's own pool backend (HERMES_DESKTOP=1 + its per-spawn token) keeps the
-        # in-process dispatcher even with the relay switched on (config above): its renderer may speak
-        # only that wire.
+        # in-process dispatcher with the relay on (the default again): its renderer may speak only that wire.
         pool_log, pool_token = root / "pool.log", secrets.token_urlsafe(24)
         with open(pool_log, "wb") as pool_out:
             pool = model.procs["pool"] = subprocess.Popen(
@@ -311,34 +309,25 @@ def test_control_gateway_turn_is_admitted_and_runs_in_the_gateway(scenario) -> N
 
 def test_serve_prompt_is_admitted_through_the_gateway(scenario) -> None:
     s = scenario["serve"]
-    with known_failure(r"not admitted through the gateway", REASON):
-        assert s["admissions"], (f"serve /api/ws prompt.submit was not admitted through the gateway's session "
-                                 f"authority: no session_admissions row for {s['sid']}")
+    assert s["admissions"], (f"serve /api/ws prompt.submit was not admitted through the gateway's session "
+                             f"authority: no session_admissions row for {s['sid']}")
 
 
 def test_serve_turn_executes_in_the_gateway(scenario) -> None:
     s = scenario["serve"]
-    with known_failure(r"executed in the serve process", REASON):
-        assert s["caller"] == "gateway", f"the turn executed in the {s['caller']} process, not the gateway"
+    assert s["caller"] == "gateway", f"the turn executed in the {s['caller']} process, not the gateway"
 
 
 def test_serve_sigterm_mid_turn_completes_on_the_gateway(scenario) -> None:
     s = scenario["serve"]
-    with known_failure(r"lost when serve got SIGTERM", REASON):
-        assert s["replied"], (f"the turn was lost when serve got SIGTERM mid-turn (serve rc={s['rc']}): "
-                              f"no assistant reply persisted for {s['sid']}")
-
-
-def test_relayed_serve_prompt_is_admitted_and_runs_in_the_gateway(scenario) -> None:
-    s = scenario["relayed"]
-    assert s["admissions"], f"relayed prompt.submit left no session_admissions row for {s['sid']}"
-    assert s["caller"] == "gateway", f"the relayed turn executed in the {s['caller']} process, not the gateway"
-
-
-def test_relayed_serve_sigterm_mid_turn_completes_on_the_gateway(scenario) -> None:
-    s = scenario["relayed"]
-    assert s["replied"], (f"the relayed turn was lost when serve got SIGTERM mid-turn (serve rc={s['rc']}): "
+    assert s["replied"], (f"the turn was lost when serve got SIGTERM mid-turn (serve rc={s['rc']}): "
                           f"no assistant reply persisted for {s['sid']}")
+
+
+def test_legacy_opt_out_keeps_the_turn_in_serve(scenario) -> None:
+    s = scenario["legacy"]
+    assert s["caller"] == "legacy", f"the legacy turn executed in the {s['caller']} process, not serve"
+    assert not s["admissions"], f"the legacy turn was admitted through the gateway: {s['admissions']}"
 
 
 def test_desktop_pool_backend_keeps_the_in_process_dispatcher(scenario) -> None:

@@ -4,6 +4,15 @@ import { translateNow } from '@/i18n'
 import { stableArray } from '@/lib/stable-array'
 import { type TodoItem, type TodoStatus, todoTree } from '@/lib/todos'
 
+import {
+  $heldBackgroundByStoredId,
+  hasBackgroundHold,
+  type HeldBackgroundItem,
+  holdBackgroundRows,
+  pruneBackgroundSettled,
+  recordBackgroundSettled,
+  releaseBackgroundHold
+} from './durable-status-holds'
 import { $gateway } from './gateway'
 import { $goalsBySession, type GoalStatus } from './goals'
 import {
@@ -28,9 +37,11 @@ import {
 import { $sessions, lineageAliases } from './session'
 import { ambientRequestFor, sessionRebindCount } from './session-gone-latch'
 import { $sessionStates, requestForOwnedSession } from './session-states'
+import { $storedIdByRuntime } from './stored-id-by-runtime'
 import { $subagentsBySession, type SubagentProgress } from './subagents'
 import { $todosBySession } from './todos'
 
+export { $backgroundSettledAtByRuntime } from './durable-status-holds'
 export { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 
 /** Composer status stack feed — merged todos, subagents, background per session. */
@@ -49,6 +60,10 @@ export interface ComposerStatusItem {
   id: string
   /** background process: captured stdout/stderr tail for the inline viewer. */
   output?: string
+  /** A durable projection row standing in for roster-reported work whose live
+   *  runtime rows have not arrived yet. Placeholders are display-only: no
+   *  Stop/Output/terminal action may fire with their synthetic id. */
+  placeholder?: boolean
   /** subagent: its own stored session id — row click opens that session window
    *  (livestreamed by the gateway's child-session mirror). */
   sessionId?: string
@@ -67,6 +82,111 @@ export const $backgroundStatusBySession = atom<Record<string, ComposerStatusItem
 // the snapshot's stamp forward; they are not new backend data.
 const backgroundWrittenAt = new WeakMap<readonly ComposerStatusItem[], number>()
 
+/** Snapshot arrival time behind a live background list, or undefined when a
+ *  local event/removal owns it. Read by the durable stored-id projection so an
+ *  unrelated todo/goal/subagent update never refreshes a row's freshness. */
+export function backgroundSnapshotWrittenAt(items: readonly ComposerStatusItem[]): number | undefined {
+  return backgroundWrittenAt.get(items)
+}
+
+const runningBackgroundRows = (items: readonly ComposerStatusItem[] | undefined): HeldBackgroundItem[] =>
+  (items ?? []).filter(
+    (item): item is ComposerStatusItem & { state: 'running'; type: 'background' } =>
+      item.type === 'background' && item.state === 'running'
+  )
+
+const storedIdForRuntime = (runtimeId: string): string => $sessionStates.get()[runtimeId]?.storedSessionId ?? runtimeId
+
+/** A runtime's snapshot with no RUNNING row is authoritative evidence the
+ *  stored conversation has nothing left to retain. Release the matching hold. */
+export function noteBackgroundSettled(
+  sid: string,
+  items: readonly ComposerStatusItem[],
+  previousItems: readonly ComposerStatusItem[] = []
+): void {
+  if (!sid || items.some(item => item.state === 'running')) {
+    return
+  }
+
+  const storedId = storedIdForRuntime(sid)
+  const hadRunning = previousItems.some(item => item.type === 'background' && item.state === 'running')
+  const held = hasBackgroundHold(storedId)
+
+  // An idle poll for a runtime that never ran anything (and has no hold to
+  // release) is not a transition; writing it would churn the map forever.
+  if (!hadRunning && !held) {
+    return
+  }
+
+  releaseBackgroundHold(storedId)
+  recordBackgroundSettled(sid, Date.now())
+}
+
+// Keep holds in sync with the actual transitions rather than deriving them
+// inside the projection, which must stay a pure read of the atoms.
+$backgroundStatusBySession.listen((statusItems, previous) => {
+  for (const [runtimeId, items] of Object.entries(statusItems)) {
+    if (items === previous[runtimeId]) {
+      continue
+    }
+
+    const running = runningBackgroundRows(items)
+
+    if (running.length === 0) {
+      // Absence here is not proof of idle (a rebind clears the runtime feed
+      // before the new one reports); settle / roster reads own release.
+      continue
+    }
+
+    const writtenAt = backgroundSnapshotWrittenAt(items) ?? 0
+    holdBackgroundRows(storedIdForRuntime(runtimeId), running, writtenAt)
+  }
+})
+
+// A runtime disappearing or changing its stored binding is exactly the rebind
+// window holds exist for: capture its live rows before the mapping is gone.
+$storedIdByRuntime.listen((bindings, previous) => {
+  const background = $backgroundStatusBySession.get()
+
+  for (const [runtimeId, prevStoredId] of Object.entries(previous)) {
+    const stillPresent = runtimeId in bindings
+    const nextStoredId = bindings[runtimeId]
+
+    if (!stillPresent) {
+      pruneBackgroundSettled(runtimeId)
+    }
+
+    if (stillPresent && nextStoredId === prevStoredId) {
+      continue
+    }
+
+    const running = runningBackgroundRows(background[runtimeId])
+
+    if (running.length > 0) {
+      holdBackgroundRows(prevStoredId ?? runtimeId, running, backgroundSnapshotWrittenAt(background[runtimeId]) ?? 0)
+    }
+  }
+
+  // A hold captured under a runtime id migrates once the state names its
+  // stored conversation.
+  for (const [runtimeId, nextStoredId] of Object.entries(bindings)) {
+    if (
+      (runtimeId in previous && previous[runtimeId] === nextStoredId) ||
+      !nextStoredId ||
+      runtimeId === nextStoredId
+    ) {
+      continue
+    }
+
+    const held = $heldBackgroundByStoredId.get()[runtimeId]
+
+    if (held) {
+      holdBackgroundRows(nextStoredId, held.items, held.heardAt, held.touchedAt)
+      releaseBackgroundHold(runtimeId)
+    }
+  }
+})
+
 // Stored session ids that have at least one RUNNING background process. The
 // sidebar row reads this for a hollow dot — distinct from the filled dot of an
 // active LLM turn — so the user can tell at a glance "this session has
@@ -74,22 +194,19 @@ const backgroundWrittenAt = new WeakMap<readonly ComposerStatusItem[], number>()
 //
 // $backgroundStatusBySession is keyed by RUNTIME session id (gateway events
 // and process.list both speak that); the sidebar row knows only the STORED id.
-// $sessionStates bridges the two: runtime id → state.storedSessionId, then
-// lineageAliases covers whichever tip of that conversation a surface holds.
-// Perf: recomputes on every $sessionStates change (message deltas, tens/sec),
-// but the background-running set rarely moves. `stableArray` keeps the prior
-// reference when unchanged so rows reading this don't re-render per token.
+// $storedIdByRuntime bridges the two without firing on streamed message deltas,
+// then lineageAliases covers whichever tip of that conversation a surface holds.
 let backgroundRunningIds: readonly string[] = []
 export const $backgroundRunningSessionIds = computed(
   [
     $backgroundStatusBySession,
-    $sessionStates,
+    $storedIdByRuntime,
     $sessions,
     $portalProjectSessions,
     $liveWorkRoster,
     $liveWorkRosterRoutes
   ],
-  (bg, states, sessions, projectSessions, roster, routes) => {
+  (bg, bindings, sessions, projectSessions, roster, routes) => {
     const ids = new Set<string>()
     const eventFedAt = new Map<string, number>()
     const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
@@ -101,7 +218,7 @@ export const $backgroundRunningSessionIds = computed(
 
       // Same fresh-chat fallback as the working/attention projections: before a
       // conversation is persisted its runtime id is the id surfaces key on.
-      const aliases = lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, lineageRows)
+      const aliases = lineageAliases(bindings[runtimeId] ?? runtimeId, lineageRows)
 
       if (hasAmbiguousRosterRoute(aliases, routes)) {
         continue
@@ -224,20 +341,26 @@ const goalToItem = (goal: { detail?: string; status: GoalStatus; title: string }
 // levels: an unchanged session keeps its previous array (and item objects),
 // and a fully-unchanged map keeps its previous reference so `computed` skips
 // the notify entirely ("preserve reference identity on no-ops").
-const sameStatusItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
+// `output` is intentionally omitted: StatusItemRow never displays it, so
+// log-byte churn in `process.list` must not invalidate `$statusItemsBySession`
+// or `$durableStatusItemsByStoredSession` every 5s.
+export const sameStatusItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
   a.id === b.id &&
   a.type === b.type &&
   a.state === b.state &&
   a.title === b.title &&
-  a.output === b.output &&
   a.exitCode === b.exitCode &&
   a.currentTool === b.currentTool &&
   a.goalStatus === b.goalStatus &&
   a.todoStatus === b.todoStatus &&
   a.depth === b.depth &&
-  a.sessionId === b.sessionId
+  a.sessionId === b.sessionId &&
+  a.placeholder === b.placeholder
 
-const stabilizeItems = (prev: ComposerStatusItem[] | undefined, next: ComposerStatusItem[]): ComposerStatusItem[] => {
+export const stabilizeItems = (
+  prev: ComposerStatusItem[] | undefined,
+  next: ComposerStatusItem[]
+): ComposerStatusItem[] => {
   if (!prev) {
     return next
   }
@@ -415,6 +538,11 @@ export function reconcileBackgroundProcesses(sid: string, procs: GatewayProcessE
 
   const next = [...kept, ...fresh.values()]
 
+  // A snapshot with no RUNNING row is authoritative proof the session has no
+  // live background process. Record when it arrived so the durable stored-id
+  // projection can release a held row from a previous runtime binding.
+  noteBackgroundSettled(sid, next, prev)
+
   // Dismissals only need remembering while the registry still reports the id.
   if (dismissed) {
     const reported = new Set(procs.map(proc => proc.session_id))
@@ -570,11 +698,10 @@ export function dismissBackgroundProcess(sid: string, id: string) {
 
   const list = $backgroundStatusBySession.get()[sid] ?? []
 
-  writeBackground(
-    sid,
-    list.filter(item => item.id !== id),
-    backgroundWrittenAt.get(list)
-  )
+  const remaining = list.filter(item => item.id !== id)
+
+  writeBackground(sid, remaining, backgroundWrittenAt.get(list))
+  noteBackgroundSettled(sid, remaining, list)
 }
 
 /** X on a running row: kill the process for real, THEN drop the row. Only drop
@@ -661,4 +788,5 @@ export function resetSessionBackground(sid: string) {
 
   dismissedBySession.set(sid, dismissed)
   writeBackground(sid, [], undefined)
+  noteBackgroundSettled(sid, [], list)
 }

@@ -15,6 +15,8 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
+from gateway.session_context import mask_session_context
+
 if TYPE_CHECKING:
     from cron.scheduler_delivery import _TargetDelivery
 
@@ -27,6 +29,7 @@ logger = logging.getLogger("cron.scheduler")
 _PRE_SEND_LIVE_REJECTIONS = frozenset({"Not connected"})
 
 
+@mask_session_context()
 def _standalone_send(
     t: _TargetDelivery, content: str, media_files: list) -> tuple[Any, Optional[str]]:
     """Run the standalone sender for one target: ``(result, None)`` or ``(None, error)`` (already
@@ -55,7 +58,7 @@ def _standalone_send(
 
     def _failed(e) -> tuple[None, str]:
         msg = f"delivery to {t.where} failed: {e}"
-        logger.error("Job '%s': %s", job["id"], msg, exc_info=True)
+        logger.error("Job '%s': %s", job["id"], msg, exc_info=e)
         # An exception escaping the sender says nothing about what already went out, unless it
         # proves the request never left.
         from gateway.platforms._shared import request_never_left

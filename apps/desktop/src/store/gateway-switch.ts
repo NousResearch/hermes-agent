@@ -1,11 +1,15 @@
 import { atom } from 'nanostores'
 
+import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import { resetLiveRuntimeTracking } from '@/app/contrib/hooks/use-background-sync'
 import { resetSidebarBatchCapability } from '@/hermes'
+import { resetGithubPrPreviews } from '@/lib/github-pr-links'
+import { resetLinearIssuePreviews } from '@/lib/linear-issue-links'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { clearArtifactRegistry } from '@/store/artifacts'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
+import { bumpPrimaryGatewayGeneration } from '@/store/gateway-primary-route'
 import { resetSessionsLimit } from '@/store/layout'
 import { resetLiveSync } from '@/store/live-sync'
 import { resetPendingOnboardingDecision } from '@/store/onboarding-run'
@@ -36,8 +40,10 @@ import {
 import { clearAllSessionControl } from '@/store/session-control'
 import { resetSessionPinMirror } from '@/store/session-pin-sync'
 import { clearAllSessionStates } from '@/store/session-states'
+import { resetSidebarSnapshotLiveState } from '@/store/sidebar-snapshot'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
 import { clearAllSessionTodos } from '@/store/todos'
+import { clearToolOutputExpansions } from '@/store/tool-output-expansion'
 import { clearTranscriptTailPaging } from '@/store/transcript-tail'
 import { clearTranscriptTails } from '@/store/transcript-tail-cache'
 
@@ -210,6 +216,9 @@ export function recoverActiveSourceAfterFailedGatewaySwitch(token: GatewaySwitch
  * alone so the user stays where they were (e.g. mid-Gateway settings).
  */
 export function wipeSessionListsForGatewaySwitch(): void {
+  // Advance the primary generation so bare-profile rows stamped on the outgoing
+  // backend stay fenced even when a soft switch reuses the client/descriptor.
+  bumpPrimaryGatewayGeneration()
   // The next backend is a different runtime — don't carry the old one's
   // "batched sidebar endpoint missing" capability verdict across the switch.
   resetSidebarBatchCapability()
@@ -226,6 +235,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // Project ids belong to the outgoing backend's projects.db; a scope left
   // entered would root the next draft's cwd in the old source's project.
   exitProjectScope()
+  resetSidebarSnapshotLiveState()
   setSessions([])
   // Reset AFTER the wipe: the wipe's empty payload schedules a sweep, and
   // resetting first would leave that timer live — sweeping every stored id
@@ -303,9 +313,14 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // owner, so a survivor from the old backend would sit beside the new one and
   // fail the unique-match lookup that shows "Show earlier".
   clearTranscriptTails()
+  clearLatestSessionMessagesPrefetch()
   clearTranscriptTailPaging()
+  clearToolOutputExpansions()
 
   // Narrowed: account/marketplace/onboarding caches are global, not gateway-
   // scoped, so a mode swap must not refetch them.
   invalidateProfileScopedQueries()
+  // PR and Linear issue link previews hold another gateway's answers (private ones included): drop them.
+  resetGithubPrPreviews()
+  resetLinearIssuePreviews()
 }

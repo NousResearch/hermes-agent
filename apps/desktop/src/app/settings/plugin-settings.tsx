@@ -44,7 +44,7 @@ import { CAPABILITIES_ROUTE } from '../routes'
 import { PluginSettingsForm } from './plugin-settings-form'
 import { EmptyState, ListRowSkeleton, SectionHeading, SettingsContent } from './primitives'
 import { SettingsProfileScope, settingsScopeProfile, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
-import { SettingsFooter, SettingsPageDescription } from './settings-card'
+import { SettingsCard, SettingsCardSkeleton, SettingsFooter, SettingsPageDescription } from './settings-card'
 import { useSettingsGatewayRequest } from './settings-owner-request'
 
 /** Opens Settings ▸ Plugins at a route; `null` = the overview. */
@@ -312,6 +312,30 @@ function PluginSettingsOverview({
       )}
       {entries.length === 0 ? (
         <EmptyState title={copy.empty} />
+      ) : redesign ? (
+        <SettingsCard>
+          {entries.map(entry => {
+            const Icon = entryIcon(entry)
+            const pages = entry.children.length + 1
+
+            return (
+              <button
+                className="global-settings-link-row portal-row-bleed-hover settings-home-row"
+                data-testid={`plugin-settings-row-${entry.uid}`}
+                key={entry.uid}
+                onClick={() => onOpen(pluginSettingsRouteOf(entry))}
+                type="button"
+              >
+                <Icon aria-hidden className="settings-home-row-icon" />
+                <span className="global-settings-link-row-text">
+                  <span className="global-settings-link-row-title">{entry.title}</span>
+                </span>
+                {pages > 1 && <span className="global-settings-link-row-meta">{copy.pageCount(pages)}</span>}
+                <Codicon aria-hidden name="chevron-right" />
+              </button>
+            )
+          })}
+        </SettingsCard>
       ) : (
         <div className="mt-2 grid overflow-hidden rounded-lg border border-(--ui-stroke-tertiary)">
           {entries.map(entry => {
@@ -355,14 +379,20 @@ function PluginSettingsOverview({
 }
 
 function PluginSettingsLoading() {
+  const redesign = usePortalShell()
+
   return (
     <SettingsContent>
       <SettingsProfileScope className="mb-5" />
-      <div className="grid gap-1">
-        <ListRowSkeleton />
-        <ListRowSkeleton />
-        <ListRowSkeleton />
-      </div>
+      {redesign ? (
+        <SettingsCardSkeleton rows={3} />
+      ) : (
+        <div className="grid gap-1">
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+          <ListRowSkeleton />
+        </div>
+      )}
     </SettingsContent>
   )
 }

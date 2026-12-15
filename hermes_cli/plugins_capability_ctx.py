@@ -86,7 +86,7 @@ class PluginCapabilityCtxMixin:
                 logger.info("Plugin %s called ctx.fork_session without the %s capability; returning None",
                             self.plugin_id, SESSION_FORK_CAPABILITY)
             return None
-        owned = [key for key, entry in self._manager._aux_tasks.items() if entry.get("plugin") == self.plugin_id]
+        owned = [key for key, entry in list(self._manager._aux_tasks.items()) if entry.get("plugin") == self.plugin_id]
         live = self._manager._plugins.get(self.plugin_id)
         return start_session_fork(
             token, prompt, plugin_id=self.plugin_id, home=self._manager.home_path, tools=tools,

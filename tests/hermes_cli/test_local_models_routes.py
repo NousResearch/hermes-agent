@@ -166,6 +166,25 @@ def test_hardware_plain_facts(client):
     assert "gpu_name" in data and "gpu_util_percent" in data and "vram_used_bytes" in data
 
 
+def test_hardware_on_the_cpu_engine_reads_like_a_machine_without_a_gpu(client, monkeypatch):
+    """The CPU engine's budget is system RAM, so the card's memory reading must not be set against it."""
+    from hermes_cli.local_runtime import hardware
+    from hermes_cli.local_runtime.estimator import HardwareBudget
+
+    gib = 1 << 30
+    budget = HardwareBudget(usable_vram_bytes=51 * gib, total_device_bytes=64 * gib, ram_available_bytes=0,
+                            uma=True, cpu_engine=True)
+    monkeypatch.setattr(hardware, "probe_budget", lambda **_: budget)
+    monkeypatch.setattr(hardware, "_ram_bytes", lambda: (64 * gib, 50 * gib))
+    monkeypatch.setattr(hardware, "_cached_nvidia_gpu_query", lambda *_, **__: {
+        "gpu_name": "NVIDIA RTX PRO 6000", "gpu_util_percent": 7, "used_bytes": 80 * gib,
+        "total_bytes": 96 * gib, "free_bytes": 16 * gib})
+
+    data = client.get("/api/local-models/hardware").json()
+    assert data["vram_total_bytes"] == 64 * gib
+    assert data["gpu_name"] is None and data["vram_used_bytes"] is None and data["gpu_util_percent"] is None
+
+
 # ── catalog ──────────────────────────────────────────────────
 
 

@@ -1,8 +1,8 @@
 import './connections.css'
 
 import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
 
+import { PageBreadcrumb } from '../../../redesign/page-breadcrumb'
 import { PageCard, PageSection } from '../../../redesign/page-section'
 import { cardKey } from '../derive'
 import type { ConnectorCardModel } from '../types'
@@ -50,22 +50,26 @@ export function ConnectionsCategoryDetail({
 
   return (
     <div className="conn-page" data-conn-mode={mode} data-owns-header="true">
-      <button className="conn-back-link" onClick={onBack} type="button">
-        <Codicon aria-hidden className="conn-back-glyph" name="arrow-left" size="0.875rem" />
-        <span>{copy.filters.backToConnections}</span>
-      </button>
-
-      <header className="conn-header">
-        <h1 className="conn-title">{copy.categories[category].name}</h1>
-        <p className="conn-subtitle">
-          {copy.categories[category].subtitle}
-          <span aria-hidden className="conn-subtitle-divider">
-            {' '}
-            ·{' '}
-          </span>
-          {copy.filters.resultCount(categoryCards.length)}
-        </p>
-      </header>
+      <div className="conn-page-head">
+        <PageBreadcrumb
+          items={[
+            { label: copy.page.title, onClick: onBack },
+            { label: copy.categories[category].name }
+          ]}
+          label={copy.page.title}
+        />
+        <header className="conn-header">
+          <h1 className="conn-title">{copy.categories[category].name}</h1>
+          <p className="conn-subtitle">
+            {copy.categories[category].subtitle}
+            <span aria-hidden className="conn-subtitle-divider">
+              {' '}
+              ·{' '}
+            </span>
+            {copy.filters.resultCount(categoryCards.length)}
+          </p>
+        </header>
+      </div>
 
       <ConnectionsToolbar
         cards={categoryCards}

@@ -15,7 +15,7 @@ import json
 import logging
 import queue
 import threading
-from typing import Optional
+from typing import Any, Optional
 
 try:
     from websockets.sync.client import connect as ws_connect
@@ -34,14 +34,23 @@ class WsPublisherTransport:
     def __init__(self, url: str, *, connect_timeout: float = 2.0) -> None:
         self._url = url
         self._lock = threading.Lock()
-        self._ws: Optional[object] = None
+        self._ws: Any = None
         self._dead = ws_connect is None
         self._q: queue.Queue[object] = queue.Queue(maxsize=_QUEUE_MAX)
         self._worker: Optional[threading.Thread] = None
         if ws_connect is None or self._dead:
             return
+        from agent.proxy_bypass import loopback_connect_kwargs
+        from hermes_cli.gateway_client import gateway_owner_keepalive
+
         try:
-            self._ws = ws_connect(url, open_timeout=connect_timeout, max_size=None)
+            self._ws = ws_connect(
+                url,
+                open_timeout=connect_timeout,
+                max_size=None,
+                **loopback_connect_kwargs(url),
+                **gateway_owner_keepalive(url),
+            )
         except Exception as exc:
             _log.debug("event publisher connect failed: %s", exc)
             self._dead = True
@@ -56,14 +65,22 @@ class WsPublisherTransport:
                 return
             if not isinstance(item, str) or self._ws is None:
                 continue
+            ws = None
             try:
                 with self._lock:
-                    if self._ws is not None:
-                        self._ws.send(item)  # type: ignore[union-attr]
+                    ws = self._ws
+                    if ws is not None:
+                        ws.send(item)  # type: ignore[union-attr]
             except Exception as exc:
                 _log.debug("event publisher write failed: %s", exc)
-                self._dead = True
-                self._ws = None
+                with self._lock:
+                    self._dead = True
+                    ws = self._ws or ws
+                    self._ws = None
+                if ws is not None:
+                    with contextlib.suppress(Exception):
+                        ws.close()  # type: ignore[union-attr]
+                return
 
     def write(self, obj: dict) -> bool:
         if self._dead or self._ws is None or self._worker is None:

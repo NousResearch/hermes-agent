@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { within } from '@testing-library/dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 

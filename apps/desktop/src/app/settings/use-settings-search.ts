@@ -6,7 +6,7 @@ import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { getEnvVars, getHermesConfigSchema } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { type IconComponent, Monitor, Package, Settings2, Wrench } from '@/lib/icons'
+import { type IconComponent, Monitor, Package, Settings2, SlidersHorizontal, Wrench } from '@/lib/icons'
 import { type AgentPluginRow, isDesktopRelevantPlugin } from '@/store/agent-plugins'
 import { $activeConnectionId } from '@/store/connections'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -126,10 +126,11 @@ export function useSettingsSearchCatalog(enabled: boolean) {
   const credentialEntries = buildCredentialSearchEntries(
     envVarsFetching || envVarsError ? null : envVars,
     {
+      custom: t.settings.nav.keysCustom,
       settings: t.settings.nav.keysSettings,
       tools: t.settings.nav.keysTools
     },
-    { settings: Settings2, tools: Wrench }
+    { custom: SlidersHorizontal, settings: Settings2, tools: Wrench }
   )
 
   const pageLabels: Record<string, string> = t.settings.nav

@@ -89,14 +89,19 @@ _ENV_RECREATED_NOTE = (
 )
 
 
-def _cwd_fallback_note(fallback: Any) -> str | None:
-    """Model-facing notice that the working directory was gone and the command ran elsewhere."""
+def _cwd_fallback_note(fallback: Any, ran: str = "command") -> str | None:
+    """Model-facing notice that the working directory was gone and the command (or whatever *ran*
+    names: ``execute_code`` passes ``script``) ran elsewhere."""
     if not isinstance(fallback, dict) or not fallback.get("used"):
         return None
+    # A script is told what moves the next script on every surface: its kernel keeps an
+    # os.chdir(), while a terminal `cd` does not reach scripts in every kind of session.
+    remedy = ("use absolute paths, or `os.chdir()` to the intended directory in the script" if ran == "script"
+              else "`cd` to the intended directory explicitly")
     return (
         f"Working directory {fallback.get('requested')} no longer exists or is not accessible; "
-        f"this command ran in {fallback['used']} instead, so relative paths resolved there. "
-        "Check where you are before anything destructive and `cd` to the intended directory explicitly."
+        f"this {ran} ran in {fallback['used']} instead, so relative paths resolved there. "
+        f"Check where you are before anything destructive and {remedy}."
     )
 
 

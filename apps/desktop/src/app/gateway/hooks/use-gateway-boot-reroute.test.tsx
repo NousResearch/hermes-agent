@@ -28,7 +28,6 @@ import {
   setPrimaryGatewayConnectionId
 } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
-import { noteGatewaySocketState } from '@/store/gateway-socket-states'
 import { $gatewaySwitching, beginGatewaySwitch, endGatewaySwitch } from '@/store/gateway-switch'
 import { clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles, ensureGatewayAgent, ensureGatewayProfile } from '@/store/profile'
@@ -43,6 +42,7 @@ import {
 import { $sessionTiles } from '@/store/session-states'
 
 import { FakeWebSocket } from '../../../test/fake-gateway-socket'
+import { sharedHistoryCases } from '../../../test/shared-history'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { useGatewayBoot } from './use-gateway-boot'
@@ -400,34 +400,28 @@ it.each(['pooled', 'pooledError', 'pooledPick', 'early', 'late'])('handles unres
   expect(replies).toHaveLength(1)
 })
 
-it.each(['bare', 'exact'])('loads %s history on the first shared pick', async door => {
-  resetPromptHistoryCache()
-  const host = { ...primaryConn, connectionId: 'local', mode: 'local', registryScoped: true }
-  const work = { ...host, profile: 'work', sharedPrimary: true }
-  const desktop = fakeDesktop()
-  desktop.getConnection.mockImplementation(async profile => (profile === 'work' ? work : host))
-  ;(window as { hermesDesktop?: unknown }).hermesDesktop = { ...desktop, getConnectionFor: async () => work }
-  render(<Harness />)
-  await flushAsync()
-  vi.useRealTimers()
-  const owner = door === 'bare' ? 'work' : { connectionId: 'local', profile: 'work' }
+describe('shared history', () => {
+  sharedHistoryCases(async () => {
+    const host = { ...primaryConn, connectionId: 'local', mode: 'local', registryScoped: true }
+    const work = { ...host, profile: 'work', sharedPrimary: true }
+    const desktop = fakeDesktop()
+    const lookup = vi.fn(async () => work)
+    desktop.getConnection.mockImplementation(async profile => {
+      if (profile === 'coder') {
+        return coderConn
+      }
 
-  if (typeof owner === 'string') {
-    await ensureGatewayProfile(owner)
-  } else {
-    await ensureGatewayAgent(owner.connectionId, owner.profile)
-  }
+      return profile === 'work' ? lookup() : host
+    })
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { ...desktop, getConnectionFor: lookup }
+    render(<Harness />)
+    await flushAsync()
 
-  expect(isActivePrimary()).toBe(true)
-  const gateway = activeGateway()!
-  const request = vi.spyOn(gateway, 'request').mockResolvedValueOnce({ entries: ['from work'] })
-  loadPromptHistory(gateway, owner, 'work')
-  loadPromptHistory(gateway, owner, 'work')
-
-  // Unrelated socket activity must not invalidate a reply from this live dial.
-  noteGatewaySocketState()
-  await vi.waitFor(() => expect(promptHistoryEntries(owner, 'work', gateway)).toEqual(['from work']))
-  expect(request).toHaveBeenCalledExactlyOnceWith('prompt.history.list', { profile: 'work' })
+    return () => {
+      lookup.mockImplementation(() => new Promise(() => {}))
+      connectionApplied?.({ profile: 'work' })
+    }
+  })
 })
 
 it.each(['primary', 'request', 'secondary', 'leased', 'wake', 'active'])(

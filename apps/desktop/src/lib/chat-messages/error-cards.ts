@@ -57,7 +57,8 @@ export function retireSupersededErrorCards(
     }
 
     const turnRow = askedRow ?? message.rowId
-    const laterPrompt = index < lastUserIndex || (latestRow !== undefined && turnRow !== undefined && latestRow > turnRow)
+    const laterPrompt =
+      index < lastUserIndex || (latestRow !== undefined && turnRow !== undefined && latestRow > turnRow)
 
     const stale =
       message.role === 'assistant' &&

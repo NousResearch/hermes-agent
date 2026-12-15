@@ -89,7 +89,13 @@ export interface ConnectorReason {
 }
 
 export type ConnectorVerb =
-  'authenticate' | 'connect' | 'openLogs' | 'reconnect' | 'stopWaiting' | 'tryAgain' | 'turnBackOn'
+  | 'authenticate'
+  | 'connect'
+  | 'openLogs'
+  | 'reconnect'
+  | 'stopWaiting'
+  | 'tryAgain'
+  | 'turnBackOn'
 
 export interface ConnectorWayHosted {
   accountLabel?: string
@@ -190,7 +196,15 @@ export interface ToolsFilter {
 }
 
 export type ToolsEditorPhase =
-  'conflict' | 'gone' | 'loading' | 'needsAuth' | 'off' | 'ready' | 'saving' | 'signedOut' | 'unavailable'
+  | 'conflict'
+  | 'gone'
+  | 'loading'
+  | 'needsAuth'
+  | 'off'
+  | 'ready'
+  | 'saving'
+  | 'signedOut'
+  | 'unavailable'
 
 export type ToolsEditorStatus = Extract<
   ToolsEditorPhase,

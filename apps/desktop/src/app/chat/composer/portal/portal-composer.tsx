@@ -27,7 +27,7 @@ import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
 import { PortalVoiceStrip, useAgentName } from './portal-voice-strip'
 import type { PortalComposerProps } from './types'
 import { usePortalAnnouncements } from './use-portal-announcements'
-import { usePortalComposerGrown } from './use-portal-composer-grown'
+import { usePortalComposerExpanded } from './use-portal-composer-grown'
 import { usePortalVoiceMetrics } from './use-portal-voice-metrics'
 
 
@@ -145,7 +145,7 @@ export function PortalComposer(props: PortalComposerProps) {
     dictation.status === 'transcribing' ? selector.composer.text.length : -1
   )
   const getDraftLength = useCallback(() => aui.composer().getState().text.length, [aui])
-  const grown = usePortalComposerGrown(editorRef, attachments.length)
+  const grown = usePortalComposerExpanded(editorRef, attachments.length)
   const agent = useAgentName(effectiveProfile, effectiveConnectionId)
   const [touched, setTouched] = useState(false)
   const dictating = dictation.status !== 'idle'

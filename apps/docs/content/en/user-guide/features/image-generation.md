@@ -1,13 +1,13 @@
 ---
 title: Image Generation
-description: Generate images via FAL.ai — 11 models including FLUX 2, GPT Image (1.5 & 2), Nano Banana Pro, Ideogram, Recraft V4 Pro, Krea 2, and more, selectable via `hermes tools`.
+description: Generate images via FAL.ai — models including FLUX 2, GPT Image (1.5 & 2), Nano Banana Pro, Nano Banana 3, Ideogram, Recraft V4 Pro, Krea 2, and more, selectable via `hermes tools`.
 sidebar_label: Image Generation
 sidebar_position: 6
 ---
 
 # Image Generation
 
-Hermes Agent generates images from text prompts via FAL.ai. Eleven models are supported out of the box, each with different speed, quality, and cost tradeoffs. The active model is user-configurable via `hermes tools` and persists in `config.yaml`.
+Hermes Agent generates images from text prompts via FAL.ai. The models below are supported out of the box, each with different speed, quality, and cost tradeoffs. The active model is user-configurable via `hermes tools` and persists in `config.yaml`.
 
 ## Supported Models
 
@@ -17,6 +17,7 @@ Hermes Agent generates images from text prompts via FAL.ai. Eleven models are su
 | `fal-ai/flux-2-pro` | ~6s | Studio photorealism | $0.03/MP |
 | `fal-ai/z-image/turbo` | ~2s | Bilingual EN/CN, 6B params | $0.005/MP |
 | `fal-ai/nano-banana-pro` | ~8s | Gemini 3 Pro, reasoning depth, text rendering | $0.15/image (1K) |
+| `google/nano-banana-3` | ~20s | Gemini's newest image model, precise multi-image edits | ~$0.05/image (1K) |
 | `fal-ai/gpt-image-1.5` | ~15s | Prompt adherence | $0.034/image |
 | `fal-ai/gpt-image-2` | ~20s | SOTA text rendering + CJK, world-aware photorealism | $0.04–0.06/image |
 | `fal-ai/ideogram/v3` | ~5s | Best typography | $0.03–0.09/image |
@@ -105,6 +106,10 @@ image_gen:
 ### GPT-Image Quality
 
 The `fal-ai/gpt-image-1.5` and `fal-ai/gpt-image-2` request quality is pinned to `medium` (~$0.034–$0.06/image at 1024×1024). We don't expose the `low` / `high` tiers as a user-facing option so that Nous Portal billing stays predictable across all users — the cost spread between tiers is 3–22×. If you want a cheaper option, pick Klein 9B or Z-Image Turbo; if you want higher quality, use Nano Banana Pro or Recraft V4 Pro.
+
+### Nano Banana 3 Settings
+
+`google/nano-banana-3` is billed by tokens (prompt, thinking and output image), so Hermes pins its cost settings: `resolution: 1K`, `thinking_level: medium` and `limit_generations: true` (without that last one the model can return, and bill, more images than you asked for). Callers cannot override them. Pass `image_url` plus `reference_image_urls` to edit with up to 14 images in total; Hermes then calls `google/nano-banana-3/edit`. On the Nous Subscription it needs a paid subscription: the free tool pool does not cover it.
 
 ### Meta Model API: Muse Image
 
@@ -300,7 +305,7 @@ Two inputs drive the edit:
 
 | Backend | Image-to-image | Reference cap | How |
 |---|---|---|---|
-| **FAL.ai** (edit-capable models below) | ✓ | up to 16 (per model) | routes to the model's `/edit` endpoint |
+| **FAL.ai** (edit-capable models below) | ✓ | up to 16 (per model) | routes to the model's `/edit` endpoint; on the Nous Tool Gateway (paid plans) local files are uploaded to FAL's CDN at full size (see the note below), otherwise they are embedded in the request and downscaled to fit 3.5 MB in total |
 | **OpenAI** (GPT Image 2 / 2.5 Flare / Sunburst) | ✓ | up to 16 | `images.edit()` |
 | **xAI** (Grok Imagine) | ✓ | 1 | `/v1/images/edits` (`grok-imagine-image-quality`) |
 | **Krea** (`Krea 3`) | ✓ | up to 4 | instruction-following edit of the pictures given (`image_urls`); local files are embedded in the request, up to 3 MB in total |
@@ -313,6 +318,12 @@ FAL models with an editing endpoint: `flux-2/klein/9b`, `flux-2-pro`,
 `qwen-image`, plus GPT Image 2.5 Flare and Sunburst above. Pure text-to-image FAL models (`z-image/turbo`, `recraft`,
 `krea/*`) reject image inputs with a clear error pointing you at an
 edit-capable model.
+
+:::note[FAL on the Nous Tool Gateway: uploaded files are public by link for 24 hours]
+
+On a paid Nous plan, a local image (and, for video generation, a local start or end frame) is uploaded to FAL's CDN before the job runs. Anyone who has the returned link can open the file until FAL deletes it 24 hours later. The upload is named neutrally (`image.png`), so your local file name is not published. Uploads count against the gateway's per-account daily limits. Images over 50 MB are downscaled before upload. To keep a file off the CDN, use your own `FAL_KEY` (images are then sent inside the request) or pass a URL you host.
+
+:::
 
 :::note[OpenAI (Codex auth): the backend decides quality and size]
 

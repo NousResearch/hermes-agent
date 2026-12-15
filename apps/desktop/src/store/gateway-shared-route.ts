@@ -3,6 +3,7 @@ import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeou
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { normKey } from '@/store/gateway-socket-entry'
+import { noteGatewaySocketState } from '@/store/gateway-socket-states'
 
 // True when `profile`'s backend route resolves to the SHARED primary backend
 // (global-remote case 3 in resolveProfileBackendRoute). Both shared-primary and
@@ -65,9 +66,15 @@ export const primaryIdentity = (scope: string): PrimaryIdentity => ({
 })
 
 export function forgetPrimaryRiders(scopes: string[]): void {
+  const changed = scopes.some(scope => isPrimaryRider(scope))
+
   for (const scope of scopes) {
     primaryRiders.delete(scope)
     routeGenerations.set(scope, (routeGenerations.get(scope) ?? 0) + 1)
+  }
+
+  if (changed) {
+    noteGatewaySocketState()
   }
 }
 
@@ -79,10 +86,16 @@ export function notePrimaryRider(owner: PrimaryIdentity, scope: string, rides: b
     return rides
   }
 
+  const changed = rides !== isPrimaryRider(scope, current)
+
   if (rides) {
     primaryRiders.set(scope, owner)
   } else {
     primaryRiders.delete(scope)
+  }
+
+  if (changed) {
+    noteGatewaySocketState()
   }
 
   return rides

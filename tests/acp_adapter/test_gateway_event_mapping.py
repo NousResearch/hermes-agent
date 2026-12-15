@@ -192,3 +192,14 @@ async def test_a_terminal_receipt_finishes_the_reply_like_message_complete():
     assert chunks[1].message_id and chunks[1].message_id != chunks[2].message_id
     closed = [u for u in sent if u.session_update == 'tool_call_update']
     assert [(u.tool_call_id, u.status) for u in closed] == [('c1', 'failed')]
+
+
+@pytest.mark.asyncio
+async def test_fallback_notices_are_separate_from_reply_text():
+    editor = agent()
+    for kind, text in [("fallback", "Using backup"), ("lifecycle", "Retrying"),
+                       ("lifecycle", "✅ Primary model restored: primary"), ("fallback", None)]:
+        await project(editor, "status.update", {"kind": kind, "text": text})
+    assert [update.content.text.strip() for update in updates(editor)] == [
+        "Using backup", "✅ Primary model restored: primary"]
+    assert not editor._streamed

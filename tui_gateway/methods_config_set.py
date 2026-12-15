@@ -123,13 +123,9 @@ def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed):
     only moment a confirm round-trip is possible; an unconfirmed stashed pick is dropped at turn
     start) — on a warning nothing is stashed."""
     from hermes_cli.model_switch import resolve_persist_behavior
-    # A persisting pick that writes a pinned key is refused NOW, not acked and dropped at turn start.
-    # resolve_persist_behavior, not --global alone: persist_switch_by_default counts. Only the keys it
-    # always writes: a conditional clear depends on the route resolved at turn start, where
-    # _apply_model_switch checks the exact plan before anything is switched or saved.
-    if not getattr(parsed, "is_reset", False) and resolve_persist_behavior(
-            parsed.is_global, parsed.is_session, is_once=parsed.is_once, explicit_provider=parsed.explicit_provider):
-        _refuse_managed_model_pick(getattr(parsed, "reasoning_effort", ""))
+    # NOTE: we no longer refuse managed-key picks here. The gateway behavior is to warn via
+    # notification but allow the session override to persist (managed keys only win on restart).
+    # _apply_model_switch will emit the managed-key notification at turn start.
     try:
         pending_model = parsed.model_input
     except Exception:

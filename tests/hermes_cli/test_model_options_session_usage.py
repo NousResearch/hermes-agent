@@ -368,3 +368,88 @@ def test_unproven_automatic_row_does_not_authorize_either_destination(calls, tmp
     (home / "auth.json").write_text(json.dumps({"credential_pool": {slug: [entry]}}))
     assert not destination_bound(slug, DEFAULT_CODEX_BASE_URL, B)
     assert not destination_bound(slug, MIRROR, B)
+
+
+@pytest.mark.parametrize("conflict", ["sibling", "openrouter", "triple"])
+def test_codex_session_requires_one_owner_across_aliases(calls, tmp_path, monkeypatch, conflict):
+    from agent.allowance.route import destination_bound
+
+    home = tmp_path / "profile"
+    home.mkdir(exist_ok=True)
+    slug = "openai-codex"
+    aliases = (MIRROR, MIRROR + "/codex")
+    providers = {slug: {"base_url": aliases[1], "api_key": B}}
+    config = home / "config.yaml"
+    config.write_text(json.dumps({"providers": providers}))
+
+    def get(url, headers, **kwargs):
+        calls.append(url)
+        return {"rate_limit": {"primary_window": {"used_percent": 42, "limit_window_seconds": 18000}}}
+
+    monkeypatch.setattr(account_usage, "_get_json", get)
+    row(B, aliases[0], slug)
+    join()
+    assert row(B, aliases[1], slug)["windows"][0]["used_percent"] == 42
+    calls.clear()
+    providers[conflict] = {"base_url": aliases[0], "api_key": A}
+    if conflict == "triple":
+        manual = {"source": "manual:device_code", "base_url": MIRROR, "access_token": B, "auth_type": "oauth"}
+        (home / "auth.json").write_text(json.dumps({"credential_pool": {slug: [manual]}}))
+        providers["openrouter"] = {"base_url": aliases[0], "api_key": B}
+    config.write_text(json.dumps({"providers": providers}))
+    for url in aliases:
+        for key in (A, B):
+            assert not destination_bound(slug, url, key)
+            assert not row(key, url, slug)
+    join()
+    assert not calls
+
+
+@pytest.mark.parametrize("initial_load", [True, False])
+def test_numbered_env_removal_revokes_warm_and_cold_usage(calls, tmp_path, monkeypatch, initial_load):
+    import os
+
+    from hermes_cli import env_loader
+    from hermes_cli.config import reload_env
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    home = tmp_path / "profile"
+    home.mkdir(exist_ok=True)
+    name = "OPENROUTER_API_KEY_2"
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr(env_loader, "_LAUNCH_ENVIRON", {"OPENROUTER_API_KEY": A})
+    monkeypatch.setattr(env_loader, "_DOTENV_PUBLISHED", {})
+    monkeypatch.setattr(env_loader, "_RELOAD_RECEIPTS", {})
+    monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", set())
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", A)
+    path = home / ".env"
+    path.write_text(f"{name}={B}\n")
+    if initial_load:
+        env_loader.load_hermes_dotenv(hermes_home=home, project_env=home / "absent", load_external_secrets=False)
+    else:
+        reload_env()
+    resolve_runtime_provider(requested="openrouter", target_model="openai/gpt-4o")
+    row(B, NATIVE)
+    join()
+    assert len(row(B, NATIVE)["accounts"]) == 2
+    calls.clear()
+    path.write_text("")
+    reload_env()
+    assert os.environ.get(name) == B  # reload policy is not changed by the picker
+    assert not row(B, NATIVE)
+    assert all(not acct["windows"] for acct in row(A, NATIVE)["accounts"] if acct["label"] == name)
+    join()
+    assert not calls
+    rotated = "sk-or-v1-synthetic-C"
+    path.write_text(f"{name}={rotated}\n")
+    reload_env()
+    row(rotated, NATIVE)
+    join()
+    assert [key for _, key, _ in calls] == [rotated, rotated]
+    calls.clear()
+    path.write_text("")
+    reload_env()
+    assert not row(rotated, NATIVE)
+    assert not calls

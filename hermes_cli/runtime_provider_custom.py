@@ -733,13 +733,24 @@ def owned_config_url_credential(
     return _owning_entry_credential(rp, base_url)
 
 
-def declared_endpoint_key(provider: str, base_url: str, config: dict[str, Any]) -> str:
-    """Read only the exact endpoint owner's static declaration; never mint or infer a key."""
-    from hermes_cli.config_providers import _entries_for_route
+def declared_endpoint_key(provider: str, base_url: str, config: dict[str, Any]) -> str | None:
+    """No declaration returns None. Ambiguous or unusable declarations veto automatic reads."""
+    from hermes_cli.config_providers import get_compatible_custom_providers
     from hermes_cli.providers import _is_static_canonical
 
-    # Bare inference may choose a first match. Automatic reads need a unique owner.
-    matches = list(_entries_for_route(base_url, None, config))
+    def destination(url: str) -> str:
+        if provider == "openai-codex":
+            from agent.account_usage import _codex_backend_urls
+            return _codex_backend_urls(url)[0]
+        return url.rstrip("/")
+
+    # Count owners before checking credentials or provider, using the same
+    # usage endpoint as the fetcher. Never select the first matching alias.
+    target = destination(base_url)
+    matches = [entry for entry in get_compatible_custom_providers(config)
+               if (url := _clean(entry.get("base_url"))) and _route_key(destination(url)) == _route_key(target)]
+    if not matches:
+        return None
     if len(matches) != 1:
         return ""
     entry = matches[0]
@@ -749,7 +760,7 @@ def declared_endpoint_key(provider: str, base_url: str, config: dict[str, Any]) 
     owner = normalize_provider(_clean(entry.get("provider_key")) or name, overlay_profiles=[])
     if _is_static_canonical(owner) and owner != provider:
         return ""
-    if _clean(entry.get("key_cmd")) or _clean(entry.get("base_url")).rstrip("/") != base_url:
+    if _clean(entry.get("key_cmd")) or destination(_clean(entry.get("base_url"))) != target:
         return ""
     return _entry_credential(_rp(), entry, name)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import hashlib
 import io
 import itertools
 import logging
@@ -93,6 +94,9 @@ _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 # One process-wide record (not per home/project scope): the environ is process-wide, so alternating
 # callers (gateway with a project .env, cron without; home A then B) must peel each other's output too.
 _DOTENV_PUBLISHED: dict[str, tuple[str | None, str, int]] = {}
+# /reload is a separate publisher. Keep only receipts, not a second secret
+# store; do not change dotenv interpolation, launch ownership or reload policy.
+_RELOAD_RECEIPTS: dict[str, bytes] = {}
 _DOTENV_PASSES = itertools.count()
 _DOTENV_LOCK = threading.RLock()
 # The environment this process was launched with, copied by the first ``load_hermes_dotenv()`` (every entry
@@ -464,11 +468,21 @@ def _capture_launch_environ() -> None:
             _LAUNCH_ENVIRON = dict(os.environ)
 
 
+def is_dotenv_publication(name: str, value: str) -> bool:
+    """Is this still a value published by a dotenv load or an explicit /reload?"""
+    with _DOTENV_LOCK:
+        return (value in dotenv_published_values(name)
+                or _RELOAD_RECEIPTS.get(name) == hashlib.sha256(os.fsencode(value)).digest())
+
+
 def publish_env_changes(before: dict[str, str], staged: dict[str, str], dotenv_names: set[str]) -> int:
     """Make ``os.environ`` go from *before* to *staged* and return how many names changed. New values are
     set before any name is removed, so a concurrent reader never sees a name missing that *staged* keeps.
     A name neither set before nor read from ``.env`` (a first-time default backfill) is not counted."""
     changed = {name for name in before.keys() | staged.keys() if staged.get(name) != before.get(name)}
+    with _DOTENV_LOCK:
+        for name in dotenv_names & staged.keys():
+            _RELOAD_RECEIPTS[name] = hashlib.sha256(os.fsencode(staged[name])).digest()
     os.environ.update({name: staged[name] for name in changed if name in staged})
     for name in changed - staged.keys():
         os.environ.pop(name, None)

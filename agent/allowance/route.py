@@ -65,15 +65,27 @@ def _native_grant(provider: str, token: str) -> bool:
     return False
 
 
-def _declared_mirror(provider: str, url: str, token: str) -> bool:
+def _declared_mirror(provider: str, url: str) -> str | None:
     from hermes_cli.config_store import ConfigStore
     from hermes_cli.runtime_provider_custom import declared_endpoint_key
 
     config = ConfigStore.active().read(readonly=True, backup=False)
-    candidates = [url]
-    if provider == "openai-codex":
-        candidates.append(url.removesuffix("/codex") if url.endswith("/codex") else url + "/codex")
-    return any(declared_endpoint_key(provider, candidate, config) == token for candidate in candidates)
+    return declared_endpoint_key(provider, url, config)
+
+
+def _current_env_binding(name: str, token: str) -> bool:
+    """A removed dotenv assignment can survive in both the process and the RPC scope."""
+    from agent.credential_pool import get_env_prefer_dotenv
+    from hermes_cli.env_loader import is_dotenv_publication
+    from hermes_cli.secret_snapshot import build_profile_secret_snapshot
+    from hermes_constants import get_hermes_home
+
+    if get_env_prefer_dotenv(name) != token:
+        return False
+    if not is_dotenv_publication(name, token):
+        return True  # shell or independently rotated scoped credential
+    # Re-attest the value without the possibly frozen launch environment.
+    return build_profile_secret_snapshot(get_hermes_home()).values.get(name) == token
 
 
 def _pool_grant(provider: str, endpoint: str, token: str, row: dict) -> bool:
@@ -95,12 +107,11 @@ def _pool_grant(provider: str, endpoint: str, token: str, row: dict) -> bool:
         return False
     if not re.fullmatch(r"env:OPENROUTER_API_KEY(?:_(?:[2-9]|[1-9][0-9]+))?", source):
         return False
-    from agent.credential_pool import get_env_prefer_dotenv
     from hermes_cli.runtime_provider import has_usable_secret
     from hermes_cli.runtime_provider_backends import openrouter_usage_route
 
     # The seeder always records the native URL, even under a mirror override.
-    return (has_usable_secret(token) and get_env_prefer_dotenv(source.removeprefix("env:")) == token
+    return (has_usable_secret(token) and _current_env_binding(source.removeprefix("env:"), token)
             and not endpoint_id(provider, openrouter_usage_route()[1]))
 
 
@@ -114,10 +125,14 @@ def destination_bound(provider: str, base_url: str | None, token: str) -> bool:
         if not token or parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
             return False
         endpoint = endpoint_id(provider, url)
+        if endpoint:
+            declared = _declared_mirror(provider, url)
+            if declared is not None:
+                return declared == token
         rows = read_credential_pool().get(provider, [])
         if any(_pool_grant(provider, endpoint, token, row) for row in rows):
             return True
-        return _declared_mirror(provider, url, token) if endpoint else _native_grant(provider, token)
+        return not endpoint and _native_grant(provider, token)
     except Exception:  # health: allow BLE001 -- no usable declaration means no automatic request
         return False
 

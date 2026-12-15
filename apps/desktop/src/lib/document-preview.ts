@@ -71,6 +71,8 @@ export const DOCUMENT_PREVIEW_MAX_BYTES = 16 * 1024 * 1024
 /** Zip-bomb guard: the sum of the parts we inflate. */
 const MAX_UNCOMPRESSED_BYTES = 96 * 1024 * 1024
 const MAX_ANCHORS = 4000
+/** Total `text:s` spaces one ODF document may expand to. */
+const MAX_ODF_EXPANDED_SPACES = 1_000_000
 const OLE_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]
 
 /** Why a container could not be rendered; the pane picks its fallback copy from this. */
@@ -182,6 +184,7 @@ function wantedPart(name: string): boolean {
   return (
     name === '[Content_Types].xml' ||
     name === 'content.xml' ||
+    name === 'META-INF/manifest.xml' ||
     name === 'word/document.xml' ||
     name === 'word/styles.xml' ||
     name === 'xl/workbook.xml' ||
@@ -281,6 +284,17 @@ export function renderDocumentPreview(bytes: Uint8Array, path: string): Document
     throw new DocumentPreviewError(
       `${ext.toUpperCase()} expands past the ${MAX_UNCOMPRESSED_BYTES / (1024 * 1024)} MB inline preview limit.`,
       'too-large'
+    )
+  }
+
+  // A password-protected ODF stays a ZIP; only its manifest says the parts are
+  // ciphertext, which would otherwise surface as "not well-formed XML".
+  const manifest = zip['META-INF/manifest.xml']
+
+  if (manifest && /<(?:[\w.-]+:)?encryption-data\b/.test(strFromU8(manifest))) {
+    throw new DocumentPreviewError(
+      `This ${ext} is password-protected. Hermes does not decrypt documents for preview — open it in its editor.`,
+      'encrypted'
     )
   }
 
@@ -464,8 +478,12 @@ function readRelationships(zip: Record<string, Uint8Array>, part: string, base: 
 
 interface DocxContext {
   anchors: DocumentAnchor[]
+  /** Relationship id → image part; encoded lazily, once per part, by `docxImageFor`. */
   images: Map<string, string>
+  encoded: Map<string, string>
   imageBudget: number
+  truncated: boolean
+  zip: Record<string, Uint8Array>
   paragraphs: number
   tables: number
 }
@@ -481,14 +499,17 @@ function renderWordDocument(zip: Record<string, Uint8Array>): RenderedBody {
   const body = firstNamed(document.documentElement, 'body', W_NS) ?? document.documentElement
   const context: DocxContext = {
     anchors: [],
+    encoded: new Map(),
     imageBudget: MAX_IMAGES_BYTES,
+    truncated: false,
     images: docxImages(zip),
     paragraphs: 0,
-    tables: 0
+    tables: 0,
+    zip
   }
   const blocks = renderDocxBlocks(body, context)
 
-  return { anchors: context.anchors, html: blocks, truncated: false }
+  return { anchors: context.anchors, html: blocks, truncated: context.truncated }
 }
 
 function docxImages(zip: Record<string, Uint8Array>): Map<string, string> {
@@ -504,11 +525,13 @@ function docxImages(zip: Record<string, Uint8Array>): Map<string, string> {
 
     const bytes = zip[part]
 
-    if (!bytes || bytes.byteLength > MAX_IMAGE_BYTES) {
+    if (!bytes) {
       continue
     }
 
-    images.set(id, `data:${mime};base64,${toBase64(bytes)}`)
+    // Only the part name: thousands of ids may point at one image, and most
+    // relationships are never drawn, so encoding waits for a real reference.
+    images.set(id, part)
   }
 
   return images
@@ -761,13 +784,27 @@ function docxImageFor(relId: string, context: DocxContext): string {
     return ''
   }
 
-  const dataUrl = context.images.get(relId)
+  const part = context.images.get(relId)
+  const bytes = part ? context.zip[part] : undefined
 
-  if (!dataUrl || context.imageBudget <= 0) {
+  // Every drawn copy repeats the data URL in the fragment, so each one is
+  // charged, and the charge lands before any base64 string is built.
+  if (!part || !bytes) {
     return ''
   }
 
-  context.imageBudget -= Math.floor((dataUrl.length * 3) / 4)
+  if (bytes.byteLength > MAX_IMAGE_BYTES || bytes.byteLength > context.imageBudget) {
+    context.truncated = true
+    return ''
+  }
+
+  context.imageBudget -= bytes.byteLength
+  let dataUrl = context.encoded.get(part)
+
+  if (!dataUrl) {
+    dataUrl = `data:${IMAGE_MIME[documentPreviewExtension(part)]};base64,${toBase64(bytes)}`
+    context.encoded.set(part, dataUrl)
+  }
 
   return `<img class="doc-image" alt="" src="${dataUrl}"/>`
 }
@@ -817,10 +854,52 @@ interface SpreadsheetStyles {
   customFormats: Map<number, string>
 }
 
-const BUILTIN_DATE_FORMAT_IDS = new Set([
-  14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56,
-  57, 58
-])
+/** What a date/time number format shows; `auto` = locale-dependent built-in (date, plus time when present). */
+interface SerialFormat {
+  ampm: boolean
+  auto: boolean
+  date: boolean
+  /** `[h]`/`[m]`/`[s]`: a duration counted past 24 h, never a calendar date. */
+  elapsed: '' | 'h' | 'm' | 's'
+  /** Digits after the seconds (`ss.0` = 1). */
+  fraction: number
+  /** `mm:ss` shows no hour field. */
+  hours: boolean
+  seconds: boolean
+  time: boolean
+}
+
+// ECMA-376 §18.8.30 built-ins. 27–31, 34–36 and 50–58 differ per locale (dates in
+// one, times in another), so they take the `auto` shape.
+const BUILTIN_SERIAL_FORMATS: Record<number, string> = {
+  14: 'yyyy-mm-dd',
+  15: 'd-mmm-yy',
+  16: 'd-mmm',
+  17: 'mmm-yy',
+  18: 'h:mm AM/PM',
+  19: 'h:mm:ss AM/PM',
+  20: 'h:mm',
+  21: 'h:mm:ss',
+  22: 'yyyy-mm-dd h:mm',
+  32: 'h:mm',
+  33: 'h:mm:ss',
+  45: 'mm:ss',
+  46: '[h]:mm:ss',
+  47: 'mm:ss.0'
+}
+
+const LOCALE_SERIAL_FORMAT_IDS = new Set([27, 28, 29, 30, 31, 34, 35, 36, 50, 51, 52, 53, 54, 55, 56, 57, 58])
+
+const AUTO_SERIAL_FORMAT: SerialFormat = {
+  ampm: false,
+  auto: true,
+  date: true,
+  elapsed: '',
+  fraction: 0,
+  hours: true,
+  seconds: false,
+  time: false
+}
 
 function readSpreadsheetStyles(zip: Record<string, Uint8Array>): SpreadsheetStyles {
   const source = zip['xl/styles.xml']
@@ -846,47 +925,141 @@ function readSpreadsheetStyles(zip: Record<string, Uint8Array>): SpreadsheetStyl
   return { customFormats, formats }
 }
 
-function isDateFormat(formatId: number, styles: SpreadsheetStyles): boolean {
-  if (BUILTIN_DATE_FORMAT_IDS.has(formatId)) {
-    return true
-  }
+/** `workbookPr date1904` moves serial 0 from 1900-01-00 to 1904-01-01. */
+function usesDate1904(workbook: Document): boolean {
+  const flag = descendantsNamed(workbook.documentElement, 'workbookPr')[0]?.getAttribute('date1904') ?? ''
 
-  const code = styles.customFormats.get(formatId)
-
-  if (!code) {
-    return false
-  }
-
-  // Drop literals and locale blocks: only the token region decides.
-  const tokens = code
-    .replace(/"[^"]*"/g, '')
-    .replace(/\[[^\]]*\]/g, '')
-    .replace(/[\\_*]./g, '')
-
-  return /[ymdhs]/i.test(tokens) && !/[#0]/.test(tokens.replace(/[ymdhs]/gi, ''))
+  return flag === '1' || flag.toLowerCase() === 'true'
 }
 
-function excelSerial(value: number): string {
-  if (!Number.isFinite(value)) {
-    return ''
+function serialFormatFor(formatId: number, styles: SpreadsheetStyles): null | SerialFormat {
+  const code = styles.customFormats.get(formatId) ?? BUILTIN_SERIAL_FORMATS[formatId]
+
+  if (code !== undefined) {
+    return parseSerialFormat(code)
   }
 
-  const days = value - 25569
-  const date = new Date(Math.round(days * 86400000))
+  return LOCALE_SERIAL_FORMAT_IDS.has(formatId) ? AUTO_SERIAL_FORMAT : null
+}
 
-  if (Number.isNaN(date.getTime())) {
-    return String(value)
+function parseSerialFormat(code: string): null | SerialFormat {
+  // Only the first (positive) section decides; literals, escapes and padding never do.
+  const section = (code.match(/^(?:"[^"]*"|\\.|[^;])*/)?.[0] ?? '').replace(/"[^"]*"/g, '').replace(/[\\_*]./g, '')
+  const elapsed = (/\[(h+|m+|s+)\]/i.exec(section)?.[1][0].toLowerCase() ?? '') as SerialFormat['elapsed']
+  const ampm = /AM\/PM|A\/P/i.test(section)
+  // Locale and colour blocks drop out; `[h]`-style duration brackets stay.
+  const tokens = section
+    .replace(/\[(?!(?:h+|m+|s+)\])[^\]]*\]/gi, '')
+    .replace(/AM\/PM|A\/P/gi, '')
+    .toLowerCase()
+  const fraction = /(?:s+|\[s+\])\.(0+)/.exec(tokens)?.[1].length ?? 0
+
+  if (!/[ymdhs]/.test(tokens) || /[#0?]/.test(tokens.replace(/(?:s+|\[s+\])\.0+/g, '').replace(/[ymdhs]/g, ''))) {
+    return null
   }
 
-  const pad = (input: number) => String(input).padStart(2, '0')
-  const day = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`
-  const fraction = Math.abs(days - Math.floor(days))
+  const time = /[hs]/.test(tokens) || elapsed !== ''
 
-  if (fraction < 1 / 86400) {
-    return day
+  return {
+    ampm,
+    auto: false,
+    // 'm' is a month unless it sits beside hours or seconds.
+    date: /[yd]/.test(tokens) || (/m/.test(tokens) && !time),
+    elapsed,
+    fraction,
+    hours: /h/.test(tokens),
+    seconds: /s/.test(tokens),
+    time
+  }
+}
+
+const pad2 = (input: number) => String(input).padStart(2, '0')
+
+/** Excel serial day → `YYYY-MM-DD`, honouring the 1900 system's fictitious 1900-02-29. */
+function serialDay(day: number, date1904: boolean): null | string {
+  if (!date1904 && day === 0) {
+    return '1900-01-00'
   }
 
-  return `${day} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`
+  if (!date1904 && day === 60) {
+    return '1900-02-29'
+  }
+
+  const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, day < 60 ? 31 : 30)
+  const date = new Date(epoch + day * 86400000)
+  const year = date.getUTCFullYear()
+
+  if (Number.isNaN(date.getTime()) || year > 9999) {
+    return null
+  }
+
+  return `${year}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`
+}
+
+function clockText(seconds: number, fraction: string, format: SerialFormat): string {
+  const hours = Math.floor(seconds / 3600)
+  const minutes = pad2(Math.floor((seconds % 3600) / 60))
+  const tail = format.seconds ? `:${pad2(seconds % 60)}${fraction}` : ''
+
+  if (!format.hours) {
+    return `${minutes}${tail}`
+  }
+
+  if (format.ampm) {
+    return `${hours % 12 || 12}:${minutes}${tail} ${hours < 12 ? 'AM' : 'PM'}`
+  }
+
+  return `${pad2(hours)}:${minutes}${tail}`
+}
+
+function elapsedText(seconds: number, fraction: string, format: SerialFormat): string {
+  const tail = format.seconds ? `:${pad2(seconds % 60)}${fraction}` : ''
+
+  if (format.elapsed === 'h') {
+    return `${Math.floor(seconds / 3600)}:${pad2(Math.floor((seconds % 3600) / 60))}${tail}`
+  }
+
+  if (format.elapsed === 'm') {
+    return `${Math.floor(seconds / 60)}${tail}`
+  }
+
+  return `${seconds}${fraction}`
+}
+
+/** A serial number as its format shows it, or null when Excel would show `####`. */
+function formatSerial(value: number, format: SerialFormat, date1904: boolean): null | string {
+  const scale = 10 ** format.fraction
+  const units = Math.round(Math.abs(value) * 86400 * scale)
+  const seconds = Math.floor(units / scale)
+  const fraction = format.fraction > 0 ? `.${String(units % scale).padStart(format.fraction, '0')}` : ''
+
+  if (format.elapsed) {
+    return `${value < 0 ? '-' : ''}${elapsedText(seconds, fraction, format)}`
+  }
+
+  if (value < 0) {
+    return null
+  }
+
+  const day = format.date && !format.time && !format.auto ? Math.floor(value) : Math.floor(seconds / 86400)
+  const clock = seconds % 86400
+  const parts: string[] = []
+
+  if (format.date) {
+    const text = serialDay(day, date1904)
+
+    if (text === null) {
+      return null
+    }
+
+    parts.push(text)
+  }
+
+  if (format.time || (format.auto && (clock > 0 || units % scale > 0))) {
+    parts.push(clockText(clock, fraction, format))
+  }
+
+  return parts.join(' ')
 }
 
 function columnIndex(reference: string): number {
@@ -929,6 +1102,7 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): RenderedBody {
   const relationships = readRelationships(zip, 'xl/_rels/workbook.xml.rels', 'xl/workbook.xml')
   const sharedStrings = readSharedStrings(zip)
   const styles = readSpreadsheetStyles(zip)
+  const date1904 = usesDate1904(workbook)
   const sheets = descendantsNamed(workbook.documentElement, 'sheet')
   const out: string[] = []
   const anchors: DocumentAnchor[] = []
@@ -951,7 +1125,7 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): RenderedBody {
 
     for (const row of rows.slice(0, MAX_SHEET_ROWS)) {
       const cells = descendantsNamed(row, 'c')
-      const values: Array<{ html: string; numeric: boolean; ref: string }> = []
+      const values: Array<RenderedCell & { ref: string }> = []
 
       for (const cell of cells) {
         const index = columnIndex(cell.getAttribute('r') ?? '')
@@ -962,7 +1136,7 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): RenderedBody {
         }
 
         columns = Math.max(columns, index + 1)
-        values[index] = { ...renderCell(cell, sharedStrings, styles), ref: cell.getAttribute('r') ?? '' }
+        values[index] = { ...renderCell(cell, sharedStrings, styles, date1904), ref: cell.getAttribute('r') ?? '' }
       }
 
       const rowNumber = escapeHtml(row.getAttribute('r') ?? '')
@@ -975,8 +1149,8 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): RenderedBody {
 
         const cellRef = /^[A-Z]{1,3}[0-9]{1,7}$/i.test(value.ref) ? ` data-cell="${value.ref.toUpperCase()}"` : ''
 
-        return value.numeric
-          ? `<td class="doc-number"${cellRef}>${value.html}</td>`
+        return value.className
+          ? `<td class="${value.className}"${cellRef}>${value.html}</td>`
           : `<td${cellRef}>${value.html}</td>`
       })
 
@@ -1009,55 +1183,84 @@ function renderSpreadsheet(zip: Record<string, Uint8Array>): RenderedBody {
   return { anchors, html: out.join(''), truncated }
 }
 
+interface RenderedCell {
+  /** `doc-number` right-aligns figures; `doc-formula` marks a formula whose result was never saved. */
+  className: '' | 'doc-formula' | 'doc-number'
+  html: string
+}
+
+const textCell = (text: string): RenderedCell => ({ className: '', html: escapeHtml(text) })
+
 function renderCell(
   cell: Element,
   sharedStrings: string[],
-  styles: SpreadsheetStyles
-): { html: string; numeric: boolean } {
+  styles: SpreadsheetStyles,
+  date1904: boolean
+): RenderedCell {
   const type = cell.getAttribute('t') ?? ''
-  const raw = descendantsNamed(cell, 'v')[0]?.textContent ?? ''
+  const cached = descendantsNamed(cell, 'v')[0]
+  const raw = cached?.textContent ?? ''
 
   if (type === 's') {
-    return { html: escapeHtml(sharedStrings[Number(raw)] ?? ''), numeric: false }
+    return textCell(sharedStrings[Number(raw)] ?? '')
   }
 
   if (type === 'inlineStr') {
-    const text = descendantsNamed(cell, 't')
-      .map(node => node.textContent ?? '')
-      .join('')
-
-    return { html: escapeHtml(text), numeric: false }
+    return textCell(
+      descendantsNamed(cell, 't')
+        .map(node => node.textContent ?? '')
+        .join('')
+    )
   }
 
-  if (type === 'b') {
-    return { html: raw === '1' ? 'TRUE' : raw === '0' ? 'FALSE' : escapeHtml(raw), numeric: false }
+  // A formula's string result (`str`, an empty one included), an error, or an
+  // ISO date cell is stored text: a style never turns it into a number.
+  if (type === 'str' && cached) {
+    return textCell(raw)
+  }
+
+  if (type === 'b' && raw !== '') {
+    return textCell(raw === '1' ? 'TRUE' : raw === '0' ? 'FALSE' : raw)
+  }
+
+  if (type === 'e' || type === 'd') {
+    return textCell(raw)
   }
 
   if (raw === '') {
-    return { html: '', numeric: false }
+    const formula = descendantsNamed(cell, 'f')[0]
+
+    // Saved without a calculated result (openpyxl never computes one): show the
+    // formula itself rather than an empty cell. Shared-formula followers carry
+    // no text of their own. Nothing is evaluated.
+    return formula
+      ? { className: 'doc-formula', html: escapeHtml(`=${formula.textContent?.trim() || '…'}`) }
+      : textCell('')
   }
 
+  return renderNumericCell(cell, raw, styles, date1904)
+}
+
+function renderNumericCell(cell: Element, raw: string, styles: SpreadsheetStyles, date1904: boolean): RenderedCell {
   const styleIndex = Number(cell.getAttribute('s') ?? '-1')
+  const numeric = Number(raw)
+
+  if (raw.trim() === '' || !Number.isFinite(numeric)) {
+    return textCell(raw)
+  }
 
   if (Number.isInteger(styleIndex) && styleIndex >= 0 && styleIndex < styles.formats.length) {
-    if (isDateFormat(styles.formats[styleIndex], styles)) {
-      const serial = Number(raw)
+    const format = serialFormatFor(styles.formats[styleIndex], styles)
+    const text = format ? formatSerial(numeric, format, date1904) : null
 
-      if (Number.isFinite(serial)) {
-        return { html: escapeHtml(excelSerial(serial)), numeric: true }
-      }
+    if (text !== null) {
+      return { className: 'doc-number', html: escapeHtml(text) }
     }
   }
 
   // Raw stored digits: an accountant wants the exact figure, not a rounded or
   // locale-reformatted string.
-  const numeric = Number(raw)
-
-  if (Number.isFinite(numeric) && raw.trim() !== '') {
-    return { html: escapeHtml(raw), numeric: true }
-  }
-
-  return { html: escapeHtml(raw), numeric: false }
+  return { className: 'doc-number', html: escapeHtml(raw) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1223,6 +1426,19 @@ const ODF_OFFICE_NS = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0'
 const ODF_TEXT_NS = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0'
 const ODF_TABLE_NS = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0'
 
+/** Shared work cap for one ODF render. Repeat attributes are plain numbers, so a
+ *  tiny `content.xml` can ask for millions of cells; every emitted cell and every
+ *  character of cell markup is charged here, and any cut flips `truncated`. */
+interface OdfBudget {
+  cells: number
+  chars: number
+  truncated: boolean
+}
+
+const MAX_ODF_CELLS = MAX_SHEETS * MAX_SHEET_ROWS * MAX_SHEET_COLUMNS
+const MAX_ODF_CELL_CHARS = 8 * 1024 * 1024
+const MAX_ODF_SPACES = 256
+
 function renderOpenDocument(zip: Record<string, Uint8Array>, ext: string): Omit<RenderedBody, 'anchors'> {
   const document = parseXmlPart(strFromU8(zip['content.xml']), 'content.xml')
   const body = descendantsNamed(document.documentElement, 'body', new Set([ODF_OFFICE_NS]))[0]
@@ -1237,21 +1453,23 @@ function renderOpenDocument(zip: Record<string, Uint8Array>, ext: string): Omit<
     return { html: '', truncated: false }
   }
 
+  const budget: OdfBudget = { cells: MAX_ODF_CELLS, chars: MAX_ODF_CELL_CHARS, truncated: false }
+  let html: string
+
   if (root.localName === 'spreadsheet') {
-    return { html: renderOdfSpreadsheet(root), truncated: false }
+    html = renderOdfSpreadsheet(root, budget)
+  } else if (root.localName === 'presentation') {
+    html = renderOdfPresentation(root, budget)
+  } else {
+    const blocks: string[] = []
+    collectOdfBlocks(root, blocks, ext, budget)
+    html = blocks.join('')
   }
 
-  if (root.localName === 'presentation') {
-    return { html: renderOdfPresentation(root), truncated: false }
-  }
-
-  const blocks: string[] = []
-  collectOdfBlocks(root, blocks, ext)
-
-  return { html: blocks.join(''), truncated: false }
+  return { html, truncated: budget.truncated || odfSpacesClipped.has(document) }
 }
 
-function collectOdfBlocks(container: Element, out: string[], ext: string): void {
+function collectOdfBlocks(container: Element, out: string[], ext: string, budget: OdfBudget): void {
   let listDepth = 0
 
   for (const child of childElements(container)) {
@@ -1280,7 +1498,7 @@ function collectOdfBlocks(container: Element, out: string[], ext: string): void 
           }
 
           const inner: string[] = []
-          collectOdfBlocks(item, inner, ext)
+          collectOdfBlocks(item, inner, ext, budget)
           items.push(`<li>${inner.join('')}</li>`)
         }
 
@@ -1288,16 +1506,44 @@ function collectOdfBlocks(container: Element, out: string[], ext: string): void 
         break
       }
       case 'table': {
-        out.push(renderOdfTable(child, ext))
+        out.push(renderOdfTable(child, ext, budget))
         break
       }
       default:
         if (child.localName !== 'table-of-content' && child.localName !== 'tracked-changes') {
-          collectOdfBlocks(child, out, ext)
+          collectOdfBlocks(child, out, ext, budget)
         }
         break
     }
   }
+}
+
+/** `<text:s text:c="N"/>` expands to N spaces; a few bytes of markup could
+ *  otherwise allocate hundreds of megabytes on the window's thread. Spaces
+ *  already expanded are tracked per parsed `content.xml`. */
+const odfSpacesUsed = new WeakMap<Document, number>()
+const odfSpacesClipped = new WeakSet<Document>()
+
+function odfSpaceCount(element: Element): number {
+  const declared = Number(attrValue(element, 'c') || '1')
+  const count = Number.isFinite(declared) && declared >= 1 ? Math.floor(declared) : 1
+  const owner = element.ownerDocument
+  const used = (odfSpacesUsed.get(owner) ?? 0) + count
+
+  if (used > MAX_ODF_EXPANDED_SPACES) {
+    throw new DocumentPreviewError(
+      `This document expands past the ${MAX_ODF_EXPANDED_SPACES.toLocaleString('en-US')}-space inline preview limit.`,
+      'too-large'
+    )
+  }
+
+  odfSpacesUsed.set(owner, used)
+
+  if (count > MAX_ODF_SPACES) {
+    odfSpacesClipped.add(owner)
+  }
+
+  return Math.min(count, MAX_ODF_SPACES)
 }
 
 function renderOdfText(node: Element): string {
@@ -1318,7 +1564,7 @@ function renderOdfText(node: Element): string {
 
       switch (child.localName) {
         case 's':
-          parts.push(' '.repeat(Number(attrValue(child, 'c') || '1') || 1))
+          parts.push(' '.repeat(odfSpaceCount(child)))
           break
         case 'tab':
           parts.push('<span class="doc-tab"></span>')
@@ -1333,13 +1579,6 @@ function renderOdfText(node: Element): string {
               : renderOdfText(child)
           )
           break
-        case 'a':
-        case 'note':
-        case 'ruby':
-        case 'meta':
-        case 'bookmark':
-          parts.push(renderOdfText(child))
-          break
         default:
           parts.push(renderOdfText(child))
           break
@@ -1352,72 +1591,265 @@ function renderOdfText(node: Element): string {
   return parts.join('')
 }
 
-function renderOdfTable(table: Element, ext: string): string {
-  const name = table.getAttributeNS(ODF_TABLE_NS, 'name') ?? ''
-  const rows = childElements(table).filter(child => child.localName === 'table-row')
-  const rendered = rows.map(row => {
-    const cells: string[] = []
+/** Parses an ODF repeat/count attribute: a positive integer, at most `max`. */
+function odfCount(raw: string, max: number): number {
+  const value = Math.floor(Number(raw || '1'))
 
-    for (const cell of childElements(row)) {
-      if (cell.localName !== 'table-cell' && cell.localName !== 'covered-table-cell') {
-        continue
+  return Number.isFinite(value) && value >= 1 ? Math.min(value, max) : 1
+}
+
+/** ODF row containers: header rows, plain row blocks and (nested) row groups. */
+const ODF_ROW_CONTAINERS = new Set(['table-header-rows', 'table-rows', 'table-row-group'])
+
+/** Every `table-row` of a table in document order, row groups flattened. */
+function odfTableRows(container: Element, out: Element[] = []): Element[] {
+  for (const child of childElements(container)) {
+    if (child.localName === 'table-row') {
+      out.push(child)
+    } else if (ODF_ROW_CONTAINERS.has(child.localName)) {
+      odfTableRows(child, out)
+    }
+  }
+
+  return out
+}
+
+interface OdfCellMarkup {
+  /** Rendered `<td>`, or '' for a cell with nothing to show. */
+  td: string
+}
+
+interface OdfTableLayout {
+  /** Logical (1-based) row number and its padded cells. */
+  rows: Array<{ cells: string[]; number: number }>
+}
+
+const isOdfCell = (element: Element) => element.localName === 'table-cell' || element.localName === 'covered-table-cell'
+
+/** Expands one row's repeated cells into at most `maxColumns` slots. Empty
+ *  cells are only materialized when content follows them, so the 1000-wide
+ *  trailing blank run LibreOffice writes costs nothing. */
+function layOutOdfCells(
+  row: Element,
+  maxColumns: number,
+  renderCell: (cell: Element) => OdfCellMarkup,
+  budget: OdfBudget
+): string[] {
+  const cells: string[] = []
+  const slots = childElements(row).filter(isOdfCell)
+  let pendingBlank = 0
+
+  for (const [position, cell] of slots.entries()) {
+    const repeat = odfCount(attrValue(cell, 'number-columns-repeated'), Number.MAX_SAFE_INTEGER)
+    const { td } = renderCell(cell)
+
+    if (!td) {
+      pendingBlank += repeat
+      continue
+    }
+
+    if (cells.length + pendingBlank >= maxColumns) {
+      budget.truncated = true
+
+      return cells
+    }
+
+    cells.push(...Array.from({ length: pendingBlank }, () => '<td></td>'))
+    pendingBlank = 0
+    const room = maxColumns - cells.length
+    cells.push(...Array.from({ length: Math.min(repeat, room) }, () => td))
+
+    if (repeat > room) {
+      budget.truncated = true
+    }
+
+    if (cells.length >= maxColumns) {
+      // Later cells sit past the column cap; that is a cut only if one has content.
+      if (slots.slice(position + 1).some(next => renderCell(next).td)) {
+        budget.truncated = true
       }
 
-      const repeat = Math.min(64, Number(attrValue(cell, 'number-columns-repeated') || '1') || 1)
-      const blocks: string[] = []
-      collectOdfBlocks(cell, blocks, ext)
-      const html = blocks.join('') || escapeHtml(cell.getAttributeNS(ODF_OFFICE_NS, 'value') ?? '')
+      return cells
+    }
+  }
 
-      for (let index = 0; index < repeat; index += 1) {
-        cells.push(`<td>${html}</td>`)
+  return cells
+}
+
+/** Lays out an ODF table within `maxRows` x `maxColumns` and the shared budget:
+ *  `number-rows-repeated` expands to real rows with real row numbers, grouped
+ *  and header rows are included, blank runs only appear when content follows,
+ *  and every row is padded to the widest one so columns stay aligned. */
+function layOutOdfTable(
+  table: Element,
+  maxRows: number,
+  maxColumns: number,
+  renderCell: (cell: Element) => OdfCellMarkup,
+  budget: OdfBudget
+): OdfTableLayout {
+  const rows: OdfTableLayout['rows'] = []
+  let consumed = 0
+  let pendingBlank = 0
+  let width = 0
+
+  // Charge one row against the cap; false means stop laying out.
+  const emit = (cells: string[], number: number): boolean => {
+    const nextWidth = Math.max(width, cells.length)
+    const padding = odfPadding(nextWidth - cells.length)
+    const cost = Math.max(1, cells.length + Number(Boolean(padding)))
+    const chars = cells.reduce((sum, td) => sum + td.length, padding.length)
+    const extra = nextWidth > width ? wideningCost(rows, width, nextWidth) : { cells: 0, chars: 0 }
+
+    if (rows.length >= maxRows || budget.cells < cost + extra.cells || budget.chars < chars + extra.chars) {
+      budget.truncated = true
+
+      return false
+    }
+
+    budget.cells -= cost + extra.cells
+    budget.chars -= chars + extra.chars
+    width = nextWidth
+    rows.push({ cells, number })
+
+    return true
+  }
+
+  for (const row of odfTableRows(table)) {
+    const repeat = odfCount(attrValue(row, 'number-rows-repeated'), Number.MAX_SAFE_INTEGER)
+    const cells = layOutOdfCells(row, maxColumns, renderCell, budget)
+
+    if (cells.length === 0) {
+      pendingBlank += repeat
+      consumed += repeat
+      continue
+    }
+
+    for (let offset = pendingBlank; offset > 0; offset -= 1) {
+      if (!emit([], consumed - offset + 1)) {
+        return pad(rows, width)
       }
     }
 
-    return `<tr>${cells.join('')}</tr>`
-  })
+    pendingBlank = 0
 
+    for (let index = 0; index < repeat; index += 1) {
+      if (!emit(cells, consumed + index + 1)) {
+        return pad(rows, width)
+      }
+    }
+
+    consumed += repeat
+  }
+
+  return pad(rows, width)
+}
+
+function odfPadding(missing: number): string {
+  if (!missing) {
+    return ''
+  }
+  return missing === 1 ? '<td></td>' : `<td colspan="${missing}"></td>`
+}
+
+// Width only grows, at most MAX_SHEET_COLUMNS times. Reserve the difference
+// before accepting a wider row so a rejected row never changes earlier rows.
+function wideningCost(rows: OdfTableLayout['rows'], width: number, nextWidth: number) {
+  let cells = 0
+  let chars = 0
+  for (const row of rows) {
+    const size = row.cells.length
+    // Empty rows already reserved one cell in emit.
+    if (size && size === width) {
+      cells += 1
+    }
+    chars += odfPadding(nextWidth - size).length - odfPadding(width - size).length
+  }
+  return { cells, chars }
+}
+
+/** Pads short rows with one spanning blank cell, so columns line up at O(1) cost. */
+function pad(rows: OdfTableLayout['rows'], width: number): OdfTableLayout {
+  return {
+    rows: rows.map(row => {
+      const missing = width - row.cells.length
+
+      return {
+        cells: missing > 0 ? [...row.cells, odfPadding(missing)] : row.cells,
+        number: row.number
+      }
+    })
+  }
+}
+
+function renderOdfTable(table: Element, ext: string, budget: OdfBudget): string {
+  const name = table.getAttributeNS(ODF_TABLE_NS, 'name') ?? ''
+  const cache = new Map<Element, OdfCellMarkup>()
+
+  const renderCell = (cell: Element): OdfCellMarkup => {
+    let markup = cache.get(cell)
+
+    if (!markup) {
+      const blocks: string[] = []
+      collectOdfBlocks(cell, blocks, ext, budget)
+      const html = blocks.join('') || escapeHtml(cell.getAttributeNS(ODF_OFFICE_NS, 'value') ?? '')
+      markup = { td: html ? `<td>${html}</td>` : '' }
+      cache.set(cell, markup)
+    }
+
+    return markup
+  }
+
+  const { rows } = layOutOdfTable(table, Number.MAX_SAFE_INTEGER, MAX_SHEET_COLUMNS, renderCell, budget)
+  const rendered = rows.map(row => `<tr>${row.cells.join('')}</tr>`)
   const caption = name ? `<caption>${escapeHtml(name)}</caption>` : ''
 
   return `<table class="doc-table">${caption}<tbody>${rendered.join('')}</tbody></table>`
 }
 
-function renderOdfSpreadsheet(root: Element): string {
-  const out: string[] = []
+const ODF_NUMERIC_TYPES = new Set(['currency', 'float', 'percentage'])
 
-  for (const table of childElements(root)) {
-    if (table.localName !== 'table') {
-      continue
+function renderOdfSheetCell(cell: Element): OdfCellMarkup {
+  const value = cell.getAttributeNS(ODF_OFFICE_NS, 'value') ?? ''
+  const text = descendantsNamed(cell, 'p', new Set([ODF_TEXT_NS]))
+    .map(node => renderOdfText(node))
+    .join(' ')
+  const html = text || escapeHtml(value)
+
+  if (!html) {
+    return { td: '' }
+  }
+
+  return {
+    td: ODF_NUMERIC_TYPES.has(cell.getAttributeNS(ODF_OFFICE_NS, 'value-type') ?? '')
+      ? `<td class="doc-number">${html}</td>`
+      : `<td>${html}</td>`
+  }
+}
+
+function renderOdfSpreadsheet(root: Element, budget: OdfBudget): string {
+  const out: string[] = []
+  const tables = childElements(root).filter(child => child.localName === 'table')
+  const cache = new Map<Element, OdfCellMarkup>()
+
+  const renderCell = (cell: Element): OdfCellMarkup => {
+    let markup = cache.get(cell)
+
+    if (!markup) {
+      markup = renderOdfSheetCell(cell)
+      cache.set(cell, markup)
     }
 
+    return markup
+  }
+
+  if (tables.length > MAX_SHEETS) {
+    budget.truncated = true
+  }
+
+  for (const table of tables.slice(0, MAX_SHEETS)) {
     const name = escapeHtml(table.getAttributeNS(ODF_TABLE_NS, 'name') ?? 'Sheet')
-    const rows = childElements(table).filter(child => child.localName === 'table-row')
-    const rendered = rows.slice(0, MAX_SHEET_ROWS).map((row, index) => {
-      const cells: string[] = []
-
-      for (const cell of childElements(row)) {
-        if (cell.localName !== 'table-cell' && cell.localName !== 'covered-table-cell') {
-          continue
-        }
-
-        const repeat = Math.min(MAX_SHEET_COLUMNS, Number(attrValue(cell, 'number-columns-repeated') || '1') || 1)
-        const valueType = cell.getAttributeNS(ODF_OFFICE_NS, 'value-type') ?? ''
-        const value = cell.getAttributeNS(ODF_OFFICE_NS, 'value') ?? ''
-        const text = descendantsNamed(cell, 'p', new Set([ODF_TEXT_NS]))
-          .map(node => renderOdfText(node))
-          .join(' ')
-        const html = (text || value) !== '' ? text || escapeHtml(value) : ''
-
-        for (let repeatIndex = 0; repeatIndex < repeat; repeatIndex += 1) {
-          cells.push(
-            valueType === 'float' || valueType === 'currency' || valueType === 'percentage'
-              ? `<td class="doc-number">${html}</td>`
-              : `<td>${html}</td>`
-          )
-        }
-      }
-
-      return `<tr><th class="doc-rownum">${index + 1}</th>${cells.join('')}</tr>`
-    })
+    const { rows } = layOutOdfTable(table, MAX_SHEET_ROWS, MAX_SHEET_COLUMNS, renderCell, budget)
+    const rendered = rows.map(row => `<tr><th class="doc-rownum">${row.number}</th>${row.cells.join('')}</tr>`)
 
     out.push(
       `<section class="doc-sheet"><h2>${name}</h2><table class="doc-table doc-spreadsheet"><tbody>${rendered.join('')}</tbody></table></section>`
@@ -1431,24 +1863,23 @@ function renderOdfSpreadsheet(root: Element): string {
   return out.join('')
 }
 
-function renderOdfPresentation(root: Element): string {
+function renderOdfPresentation(root: Element, budget: OdfBudget): string {
   const out: string[] = []
-  let index = 0
+  const pages = childElements(root).filter(child => child.localName === 'page')
 
-  for (const page of childElements(root)) {
-    if (page.localName !== 'page') {
-      continue
-    }
+  if (pages.length > MAX_SLIDES) {
+    budget.truncated = true
+  }
 
-    index += 1
-    const name = page.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:drawing:1.0', 'name') ?? `#${index}`
+  pages.slice(0, MAX_SLIDES).forEach((page, position) => {
+    const name = page.getAttributeNS('urn:oasis:names:tc:opendocument:xmlns:drawing:1.0', 'name') ?? `#${position + 1}`
     const blocks: string[] = []
-    collectOdfBlocks(page, blocks, '.odp')
+    collectOdfBlocks(page, blocks, '.odp', budget)
 
     out.push(
       `<section class="doc-slide"><div class="doc-slide-label">${escapeHtml(name)}</div>${blocks.join('')}</section>`
     )
-  }
+  })
 
   return out.join('')
 }

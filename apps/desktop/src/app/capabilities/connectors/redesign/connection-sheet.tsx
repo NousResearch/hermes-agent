@@ -385,10 +385,21 @@ export function ConnectionSheet({
 
         {disconnectOpen ? (
           <DisconnectModal
+            accountNames={accounts.map(accountName)}
             appName={card.name}
             busy={busy}
             onCancel={closeDisconnect}
+            onChooseOne={() => {
+              closeDisconnect()
+              // The Accounts card lists a Remove for each one.
+              requestAnimationFrame(() => {
+                document
+                  .querySelector<HTMLElement>('[data-slot="connection-sheet"] .conn-card-accounts')
+                  ?.scrollIntoView({ block: 'center' })
+              })
+            }}
             onConfirm={() => void disconnectApp()}
+            showKeeps
           />
         ) : null}
       </SheetContent>

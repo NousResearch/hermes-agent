@@ -42,9 +42,14 @@ export interface ConnectionsCopy {
   }
   categories: Record<ConnectionCategoryId, { name: string; subtitle: string }>
   disconnect: {
+    /** The accounts an app-level disconnect signs out, by name. */
+    accounts: (names: string) => string
     body: (name: string) => string
     cancel: string
+    chooseOne: string
     confirm: string
+    /** What disconnecting leaves behind: nothing in Hermes is deleted, and the app's own grant list. */
+    keeps: (name: string) => string
     title: (name: string) => string
   }
   errors: {
@@ -266,9 +271,13 @@ export const en: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Accounts that stop working: ${names}.`,
     body: name => `Every agent loses access to ${name}. You can connect again anytime.`,
     cancel: 'Cancel',
+    chooseOne: 'Remove one account instead',
     confirm: 'Disconnect',
+    keeps: name =>
+      `Disconnecting deletes nothing in Hermes: chats and files that already used ${name} stay until you delete them. To make sure ${name} no longer lists Hermes, check the security settings of your ${name} account.`,
     title: name => `Disconnect ${name}?`
   },
   errors: {

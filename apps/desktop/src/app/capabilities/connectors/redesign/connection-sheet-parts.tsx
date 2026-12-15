@@ -588,6 +588,9 @@ function RemoveAccountCard({
     >
       <h3 className={CARD_TITLE}>{copy.sheet.removeAccountTitle(alias)}</h3>
       <p className={CARD_BODY}>{copy.sheet.removeAccountBody(appName)}</p>
+      <p className={CARD_BODY} data-slot="disconnect-keeps">
+        {copy.disconnect.keeps(appName)}
+      </p>
       <div className="conn-sheet-actions mt-3">
         <Button
           className="bg-(--portal-surface-danger-solid) text-(--portal-text-on-danger) hover:opacity-90"
@@ -1289,20 +1292,33 @@ export function ToolPermissionsCard({
 }
 
 export function DisconnectModal({
+  accountNames = [],
   appName,
   body,
   busy,
   onCancel,
-  onConfirm
+  onChooseOne,
+  onConfirm,
+  showKeeps = false
 }: {
+  /** The accounts this disconnect signs out, named so none of them leaves by surprise. */
+  accountNames?: readonly string[]
   appName: string
   /** What disconnecting takes away, when it is not the app's tools. */
   body?: string
   busy: boolean
   onCancel: () => void
+  /** Offered when several accounts are connected: go remove just one of them instead. */
+  onChooseOne?: () => void
   onConfirm: () => void
+  /** Say what disconnecting leaves behind (Hermes deletes nothing; the app keeps its own grant list). */
+  showKeeps?: boolean
 }) {
   const copy = useConnectionsCopy()
+  const { locale } = useI18n()
+  const names = new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(
+    accountNames.map(name => `“${name}”`)
+  )
 
   return (
     <div className="conn-sheet-modal-layer absolute inset-0 z-10 flex justify-end">
@@ -1324,6 +1340,27 @@ export function DisconnectModal({
         <p className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)">
           {body ?? copy.disconnect.body(appName)}
         </p>
+        {accountNames.length > 0 ? (
+          <p
+            className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-secondary)"
+            data-slot="disconnect-accounts"
+          >
+            {copy.disconnect.accounts(names)}
+          </p>
+        ) : null}
+        {showKeeps ? (
+          <p
+            className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)"
+            data-slot="disconnect-keeps"
+          >
+            {copy.disconnect.keeps(appName)}
+          </p>
+        ) : null}
+        {onChooseOne && accountNames.length > 1 ? (
+          <Button className="conn-section-link mt-3 self-start" disabled={busy} onClick={onChooseOne} size="inline">
+            {copy.disconnect.chooseOne}
+          </Button>
+        ) : null}
         <div className="conn-sheet-actions mt-auto pt-6">
           <Button
             className="bg-(--portal-surface-danger-solid) text-(--portal-text-on-danger) hover:opacity-90"

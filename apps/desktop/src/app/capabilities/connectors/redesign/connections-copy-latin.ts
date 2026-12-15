@@ -68,9 +68,13 @@ export const fr: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Comptes qui cessent de fonctionner : ${names}.`,
     body: name => `${name} cessera de fonctionner dans la conversation jusqu’à ce que vous le reconnectiez.`,
     cancel: 'Annuler',
+    chooseOne: 'Supprimer un seul compte',
     confirm: 'Déconnecter',
+    keeps: name =>
+      `La déconnexion ne supprime rien dans Hermes : les conversations et fichiers qui ont déjà utilisé ${name} restent jusqu’à ce que vous les supprimiez. Pour vérifier que ${name} ne liste plus Hermes, consultez les paramètres de sécurité de votre compte ${name}.`,
     title: name => `Déconnecter ${name} ?`
   },
   errors: {
@@ -330,9 +334,13 @@ export const de: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Konten, die nicht mehr funktionieren: ${names}.`,
     body: name => `${name} funktioniert nicht mehr im Chat, bis du es erneut verbindest.`,
     cancel: 'Abbrechen',
+    chooseOne: 'Stattdessen ein Konto entfernen',
     confirm: 'Trennen',
+    keeps: name =>
+      `Trennen löscht nichts in Hermes: Chats und Dateien, die ${name} bereits genutzt haben, bleiben, bis du sie löschst. Ob ${name} Hermes nicht mehr auflistet, siehst du in den Sicherheitseinstellungen deines ${name}-Kontos.`,
     title: name => `${name} trennen?`
   },
   errors: {
@@ -594,9 +602,13 @@ export const es: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Cuentas que dejarán de funcionar: ${names}.`,
     body: name => `${name} dejará de funcionar en el chat hasta que la vuelvas a conectar.`,
     cancel: 'Cancelar',
+    chooseOne: 'Quitar solo una cuenta',
     confirm: 'Desconectar',
+    keeps: name =>
+      `Desconectar no borra nada en Hermes: los chats y archivos que ya usaron ${name} se quedan hasta que los borres. Para comprobar que ${name} ya no muestra Hermes, revisa la configuración de seguridad de tu cuenta de ${name}.`,
     title: name => `¿Desconectar ${name}?`
   },
   errors: {

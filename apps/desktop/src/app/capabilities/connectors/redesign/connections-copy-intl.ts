@@ -68,9 +68,13 @@ export const ja: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `使えなくなるアカウント: ${names}`,
     body: name => `再接続するまで、${name} はチャットで使えなくなります。`,
     cancel: 'キャンセル',
+    chooseOne: '1 つのアカウントだけ削除する',
     confirm: '切断',
+    keeps: name =>
+      `切断しても Hermes 内のものは削除されません。${name} を使ったチャットやファイルは、あなたが削除するまで残ります。${name} に Hermes が表示されなくなったかは、${name} アカウントのセキュリティ設定で確認してください。`,
     title: name => `${name} を切断しますか？`
   },
   errors: {
@@ -332,9 +336,13 @@ export const zh: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `将停止工作的账户：${names}。`,
     body: name => `在你重新连接之前，${name} 将无法在对话中使用。`,
     cancel: '取消',
+    chooseOne: '只移除一个账户',
     confirm: '断开连接',
+    keeps: name =>
+      `断开连接不会删除 Hermes 中的任何内容：已使用 ${name} 的对话和文件会保留，直到你删除它们。要确认 ${name} 不再列出 Hermes，请查看你的 ${name} 账户的安全设置。`,
     title: name => `断开 ${name}？`
   },
   errors: {
@@ -594,9 +602,13 @@ export const zhHant: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `將停止運作的帳戶：${names}。`,
     body: name => `在你重新連線之前，${name} 將無法在對話中使用。`,
     cancel: '取消',
+    chooseOne: '只移除一個帳戶',
     confirm: '中斷連線',
+    keeps: name =>
+      `中斷連線不會刪除 Hermes 中的任何內容：已使用 ${name} 的對話和檔案會保留，直到你刪除它們。要確認 ${name} 不再列出 Hermes，請查看你的 ${name} 帳戶的安全性設定。`,
     title: name => `中斷 ${name} 的連線？`
   },
   errors: {
@@ -873,9 +885,13 @@ export const ru: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Аккаунты, которые перестанут работать: ${names}.`,
     body: name => `${name} перестанет работать в чате, пока вы снова его не подключите.`,
     cancel: 'Отмена',
+    chooseOne: 'Удалить только один аккаунт',
     confirm: 'Отключить',
+    keeps: name =>
+      `Отключение ничего не удаляет в Hermes: чаты и файлы, где уже использовался ${name}, остаются, пока вы их не удалите. Чтобы убедиться, что ${name} больше не показывает Hermes, проверьте настройки безопасности своего аккаунта ${name}.`,
     title: name => `Отключить ${name}?`
   },
   errors: {
@@ -1139,9 +1155,13 @@ export const ar: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `الحسابات التي ستتوقف عن العمل: ${names}.`,
     body: name => `سيتوقف ${name} عن العمل في المحادثة حتى تعيد الاتصال به.`,
     cancel: 'إلغاء',
+    chooseOne: 'إزالة حساب واحد بدلًا من ذلك',
     confirm: 'قطع الاتصال',
+    keeps: name =>
+      `قطع الاتصال لا يحذف شيئًا في Hermes: تبقى المحادثات والملفات التي استخدمت ${name} حتى تحذفها. للتأكد من أن ${name} لم يعد يعرض Hermes، راجع إعدادات الأمان في حسابك على ${name}.`,
     title: name => `قطع اتصال ${name}؟`
   },
   errors: {

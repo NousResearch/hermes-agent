@@ -26,8 +26,11 @@ from gateway.config import (
 )
 
 
-@pytest.mark.parametrize("legacy_extra, yaml_extra", [(None, {}), ({}, None), ({}, {}), ("bad", [])])
-def test_platform_extra_does_not_discard_yaml_switches(tmp_path, monkeypatch, legacy_extra, yaml_extra):
+@pytest.mark.parametrize("legacy_extra", [None, "bad", [1], {}])
+def test_a_malformed_legacy_extra_does_not_discard_yaml_switches(tmp_path, monkeypatch, legacy_extra):
+    """A non-mapping ``extra`` in legacy gateway.json is coerced, as ``PlatformConfig.from_dict``
+    does, so config.yaml's off switches survive. A malformed ``extra`` in config.yaml itself still
+    drops the YAML layer (``test_malformed_platform_extra_drops_the_yaml_layer_for_both_readers``)."""
     import json
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -35,7 +38,7 @@ def test_platform_extra_does_not_discard_yaml_switches(tmp_path, monkeypatch, le
     telegram = {"enabled": True, "token": "legacy", "extra": legacy_extra}
     (tmp_path / "gateway.json").write_text(json.dumps({"platforms": {"telegram": telegram}}))
     (tmp_path / "config.yaml").write_text(json.dumps({"platforms": {
-        "telegram": {"enabled": False, "extra": yaml_extra}, "discord": {"enabled": False},
+        "telegram": {"enabled": False, "extra": {}}, "discord": {"enabled": False},
     }}))
     bots = load_gateway_config().platforms
     assert not bots[Platform.TELEGRAM].enabled

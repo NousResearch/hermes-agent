@@ -4,10 +4,9 @@ import type { Translations } from './types'
 export const esPreviewTable: Translations['preview']['table'] = {
   summary: (rows, columns) =>
     `${rows === 1 ? '1 fila' : `${rows.toLocaleString('es')} filas`} · ${columns === 1 ? '1 columna' : `${columns.toLocaleString('es')} columnas`}`,
-  clipped: (shownRows, totalRows, shownColumns, totalColumns) =>
-    shownColumns < totalColumns
-      ? `Mostrando ${shownRows.toLocaleString('es')} de ${totalRows.toLocaleString('es')} filas, ${shownColumns} de ${totalColumns} columnas`
-      : `Mostrando ${shownRows.toLocaleString('es')} de ${totalRows.toLocaleString('es')} filas`,
+  range: (first, last, total) =>
+    `Filas ${first.toLocaleString('es')}–${last.toLocaleString('es')} de ${total.toLocaleString('es')}`,
+  columnsClipped: (shown, total) => `Mostrando ${shown.toLocaleString('es')} de ${total.toLocaleString('es')} columnas`,
   partialFile: 'Los recuentos solo cubren la parte cargada del archivo.',
   viewOnly: 'Ordenar solo cambia esta vista; el archivo no se modifica.',
   empty: 'El archivo está vacío.',

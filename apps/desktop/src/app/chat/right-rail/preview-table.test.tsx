@@ -1,9 +1,9 @@
 import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
-import { DelimitedTablePreview, TABLE_MAX_ROWS } from './preview-table'
+import { DelimitedTablePreview, TABLE_OVERSCAN_ROWS } from './preview-table'
 
 function renderTable(text: string, truncated = false) {
   return render(
@@ -12,6 +12,16 @@ function renderTable(text: string, truncated = false) {
     </I18nProvider>
   )
 }
+
+// jsdom has no layout: give the scroller a 600 px viewport and each drawn row 25 px.
+beforeEach(() => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute('data-table-scroller') ? 600 : this.hasAttribute('data-index') ? 25 : 0
+  })
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800)
+})
+
+afterEach(() => vi.restoreAllMocks())
 
 const columnText = (container: HTMLElement, index: number) =>
   [...container.querySelectorAll('tbody tr')].map(row => row.querySelectorAll('td')[index]?.textContent)
@@ -34,13 +44,36 @@ describe('DelimitedTablePreview', () => {
     expect(columnText(container, 1)).toEqual(['10', '2'])
   })
 
-  it('reports shown versus total rows on a large table', () => {
-    const body = Array.from({ length: 1200 }, (_, index) => `${index},x`).join('\n')
-    const { container } = renderTable(`n,label\n${body}\n`)
+  describe('on a long table', () => {
+    const scrollTo = (scroller: HTMLElement, top: number) => {
+      Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: top })
+      fireEvent.scroll(scroller)
+    }
 
-    expect(container.querySelectorAll('tbody tr')).toHaveLength(TABLE_MAX_ROWS)
-    expect(container.querySelector('[data-table-summary]')?.textContent).toBe('1,200 rows · 2 columns')
-    expect(container.querySelector('[data-table-clipped]')?.textContent).toBe('Showing 500 of 1,200 rows')
+    const rowIds = (container: HTMLElement) =>
+      [...container.querySelectorAll('tbody tr[data-row-id]')].map(row => Number(row.getAttribute('data-row-id')))
+
+    it('reaches every loaded row by scrolling, in file order, with a bounded DOM', () => {
+      const body = Array.from({ length: 1200 }, (_, index) => `${index + 1},x`).join('\n')
+      const { container } = renderTable(`n,label\n${body}\n`)
+      const scroller = container.querySelector<HTMLElement>('[data-table-scroller]')!
+      const bound = Math.ceil(600 / 25) + 2 * TABLE_OVERSCAN_ROWS + 2
+
+      expect(container.querySelector('[data-table-summary]')?.textContent).toBe('1,200 rows · 2 columns')
+      expect(container.querySelector('[data-table-range]')?.textContent).toMatch(/^Rows 1–2\d of 1,200$/)
+      expect(container.querySelectorAll('tbody tr[data-row-id]').length).toBeLessThanOrEqual(bound)
+
+      // Row 501 of the unsorted file, then the very last record.
+      scrollTo(scroller, 30 + 500 * 25)
+      expect(rowIds(container)).toContain(501)
+      expect(container.querySelector('[data-table-range]')?.textContent).toMatch(/^Rows 50\d–52\d of 1,200$/)
+      expect(container.querySelectorAll('tbody tr[data-row-id]').length).toBeLessThanOrEqual(bound)
+
+      scrollTo(scroller, 30 + 1200 * 25 - 600)
+      expect(rowIds(container).at(-1)).toBe(1200)
+      expect(container.querySelector('[data-table-range]')?.textContent).toMatch(/^Rows 1,1\d\d–1,200 of 1,200$/)
+      expect(container.querySelectorAll('tbody tr[data-row-id]').length).toBeLessThanOrEqual(bound)
+    })
   })
 
   it('says the counts are partial when only the head of the file was read', () => {

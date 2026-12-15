@@ -3,10 +3,9 @@ import type { Translations } from './types'
 // The CSV/TSV table view in the file preview (`preview.table`).
 export const jaPreviewTable: Translations['preview']['table'] = {
   summary: (rows, columns) => `${rows.toLocaleString('ja')} 行 · ${columns.toLocaleString('ja')} 列`,
-  clipped: (shownRows, totalRows, shownColumns, totalColumns) =>
-    shownColumns < totalColumns
-      ? `${totalRows.toLocaleString('ja')} 行中 ${shownRows.toLocaleString('ja')} 行、${totalColumns} 列中 ${shownColumns} 列を表示`
-      : `${totalRows.toLocaleString('ja')} 行中 ${shownRows.toLocaleString('ja')} 行を表示`,
+  range: (first, last, total) =>
+    `${total.toLocaleString('ja')} 行中 ${first.toLocaleString('ja')}–${last.toLocaleString('ja')} 行目`,
+  columnsClipped: (shown, total) => `${total.toLocaleString('ja')} 列中 ${shown.toLocaleString('ja')} 列を表示`,
   partialFile: '件数は読み込まれた部分だけを数えています。',
   viewOnly: '並べ替えはこの表示だけに適用され、ファイルは変更されません。',
   empty: 'ファイルは空です。',

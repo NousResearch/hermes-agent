@@ -15,10 +15,9 @@ function plural(n: number, one: string, few: string, many: string): string {
 export const ruPreviewTable: Translations['preview']['table'] = {
   summary: (rows, columns) =>
     `${rows.toLocaleString('ru')} ${plural(rows, 'строка', 'строки', 'строк')} · ${columns.toLocaleString('ru')} ${plural(columns, 'столбец', 'столбца', 'столбцов')}`,
-  clipped: (shownRows, totalRows, shownColumns, totalColumns) =>
-    shownColumns < totalColumns
-      ? `Показано ${shownRows.toLocaleString('ru')} из ${totalRows.toLocaleString('ru')} строк, ${shownColumns} из ${totalColumns} столбцов`
-      : `Показано ${shownRows.toLocaleString('ru')} из ${totalRows.toLocaleString('ru')} строк`,
+  range: (first, last, total) =>
+    `Строки ${first.toLocaleString('ru')}–${last.toLocaleString('ru')} из ${total.toLocaleString('ru')}`,
+  columnsClipped: (shown, total) => `Показано ${shown.toLocaleString('ru')} из ${total.toLocaleString('ru')} столбцов`,
   partialFile: 'Подсчёт охватывает только загруженную часть файла.',
   viewOnly: 'Сортировка меняет только этот вид; файл не изменяется.',
   empty: 'Файл пуст.',

@@ -3,12 +3,15 @@
 Writes two synthetic CSVs into the run dir and opens each in the preview rail the way a
 file link does. ``orders.csv`` has identifier zeros (``007``), amounts 2 and 10, a
 missing cell and a quoted empty string; the leg clicks the ``amount`` header and records
-the order. ``events.csv`` has 1,200 records and records the status line:
+the order. ``events.csv`` has 1,200 records: without sorting, the leg scrolls the table
+itself (keyboard End, then Page Up) and records that rows 501 and 1,200 are reachable,
+the status line's range and how many rows are mounted at each stop:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/csv_table_sort.py \\
         --expect "main.table=False" --expect "head.table=True" \\
         --expect "head.amount_sorted=2,10,25.5,missing" --expect "head.ids_sorted=010,007,100,001" \\
-        --expect "head.large_clipped=Showing 500 of 1,200 rows"
+        --expect "head.row501_reachable=True" --expect "head.row1200_reachable=True" \\
+        --expect "head.dom_bounded=True"
 
 ``CSV_TABLE_VIDEO=<dir>`` also records the page into ``<dir>/<leg>/``.
 """
@@ -109,20 +112,50 @@ def _drive(leg, orders: Path, events: Path) -> None:
     leg.shot("orders-sorted-desc")
 
     open_in_preview(leg, events)
-    leg.wait_for(f"(() => {{ const t = {ACTIVE_TABLE}; return !!(t && t.querySelector('[data-table-clipped]')) }})()",
+    leg.wait_for(f"(() => {{ const t = {ACTIVE_TABLE}; return !!(t && t.querySelector('[data-table-range]')) }})()",
                  60, "the events table")
     leg.hold(2.0)
     leg.record("large_summary", active(leg, "t?.querySelector('[data-table-summary]')?.innerText.trim() ?? ''"))
-    leg.record("large_clipped", active(leg, "t?.querySelector('[data-table-clipped]')?.innerText.trim() ?? ''"))
-    leg.record("large_drawn", active(leg, "t ? t.querySelectorAll('tbody tr').length : 0"))
     leg.record("tables_mounted", leg.eval("document.querySelectorAll('[data-preview-table]').length"))
-    # The 500-row bound is a hard cap, not virtualization: scroll the unsorted view to its
-    # end and record the last row reachable there and whether record 501 can be reached.
-    active(leg, "(() => { let e = t; while (e && e.scrollHeight <= e.clientHeight) e = e.parentElement;"
-                " if (e) e.scrollTop = e.scrollHeight; return true })()")
-    leg.hold(1.0)
-    leg.record("large_sorted", active(leg, "t ? [...t.querySelectorAll('th[aria-sort]')].some(h => h.getAttribute('aria-sort') !== 'none') : null"))
-    leg.record("large_last_row", active(leg, "t ? [...t.querySelectorAll('tbody tr')].at(-1)?.dataset.rowId ?? '' : ''"))
-    leg.record("row501_reachable", active(leg, "!!(t && t.querySelector('tbody tr[data-row-id=\"501\"]'))"))
-    leg.shot("events-end")
+    mounted = [_stop(leg, "top")]
     leg.shot("events")
+    # Unsorted, keyboard only: focus the table's scroller and press End (the last record),
+    # then walk back with Page Up until record 501 is on screen.
+    active(leg, "(t?.querySelector('[data-table-scroller]')?.focus(), true)")
+    _key(leg, "End", 35)
+    leg.hold(1.0)
+    mounted.append(_stop(leg, "end"))
+    leg.record("row1200_reachable", bool(active(leg, f"{IN_VIEW}.includes('1200')")))
+    leg.shot("events-end")
+    for _ in range(80):
+        if active(leg, f"{IN_VIEW}.includes('501')"):
+            break
+        _key(leg, "PageUp", 33)
+        leg.hold(0.15)
+    leg.hold(1.0)
+    mounted.append(_stop(leg, "row501"))
+    leg.record("row501_reachable", bool(active(leg, f"{IN_VIEW}.includes('501')")))
+    leg.record("large_sorted", active(leg, "t ? [...t.querySelectorAll('th[aria-sort]')].some(h => h.getAttribute('aria-sort') !== 'none') : null"))
+    leg.record("dom_rows_max", max(mounted))
+    leg.record("dom_bounded", max(mounted) < 120)
+    leg.shot("events-row501")
+
+
+# Record ids of rows actually visible under the sticky header (not overscan).
+IN_VIEW = ("(() => { const s = t?.querySelector('[data-table-scroller]'); if (!s) return [];"
+           " const r = s.getBoundingClientRect(); const head = t.querySelector('thead').getBoundingClientRect().bottom;"
+           " return [...t.querySelectorAll('tbody tr[data-row-id]')].filter(e => { const b = e.getBoundingClientRect();"
+           " return b.bottom > head + 2 && b.top < r.bottom - 2 }).map(e => e.dataset.rowId) })()")
+
+
+def _key(leg, key: str, code: int) -> None:
+    for kind in ("keyDown", "keyUp"):
+        leg.cdp("Input.dispatchKeyEvent", type=kind, key=key, code=key, windowsVirtualKeyCode=code)
+
+
+def _stop(leg, name: str) -> int:
+    """Record the status line's range and the mounted row count at one scroll stop."""
+    leg.record(f"range_{name}", active(leg, "t?.querySelector('[data-table-range]')?.innerText.trim() ?? ''"))
+    count = int(active(leg, "t ? t.querySelectorAll('tbody tr[data-row-id]').length : 0") or 0)
+    leg.record(f"dom_rows_{name}", count)
+    return count

@@ -64,7 +64,6 @@ export const frGatewayHost: GatewayHostTranslations = {
       `La connexion via ${providers} peut admettre plus d'un compte. Toute personne connectée agit en votre nom, avec les mêmes discussions, la même mémoire, le même agent et le même terminal. Donnez à chacun son propre profil ou sa propre instance Hermes.`,
     multiAccountDocs: 'Un seul propriétaire par Hermes',
     handoff: {
-      menuItem: 'Continuer sur un autre appareil',
       title: 'Continuer sur un autre appareil',
       description: 'Scannez le code avec votre téléphone ou ouvrez le lien sur un autre ordinateur. Vous vous y connectez comme d’habitude ; le lien indique seulement quelle discussion ouvrir.',
       loading: 'Création du lien…',

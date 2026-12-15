@@ -63,7 +63,6 @@ export const esGatewayHost: GatewayHostTranslations = {
       `El inicio de sesión con ${providers} puede admitir más de una cuenta. Quien inicia sesión actúa como tú, con los mismos chats, memoria, agente y terminal. Da a cada persona su propio perfil o instancia de Hermes.`,
     multiAccountDocs: 'Un solo dueño por Hermes',
     handoff: {
-      menuItem: 'Continuar en otro dispositivo',
       title: 'Continuar en otro dispositivo',
       description: 'Escanea el código con tu móvil o abre el enlace en otro ordenador. Allí inicias sesión como siempre; el enlace solo indica qué chat abrir.',
       loading: 'Creando un enlace…',

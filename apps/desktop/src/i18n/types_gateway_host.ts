@@ -74,7 +74,6 @@ export interface WebAccessTranslations {
 }
 
 export interface SessionHandoffTranslations {
-  menuItem: string
   title: string
   description: string
   loading: string

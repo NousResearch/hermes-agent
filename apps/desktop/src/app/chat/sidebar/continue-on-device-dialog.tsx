@@ -80,7 +80,7 @@ export function useContinueOnDeviceAction({
         {
           disabled: !sessionId,
           icon: 'device-mobile',
-          label: t.settings.gateway.webAccess.handoff.menuItem,
+          label: t.sidebar.row.continueOnDevice,
           onSelect: () => {
             triggerHaptic('selection')
             setOpen(true)

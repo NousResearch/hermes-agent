@@ -92,7 +92,6 @@ vi.mock('@/i18n', () => ({
         save: 'Save'
       },
       errors: { genericFailure: 'Something went wrong' },
-      settings: { gateway: { webAccess: { handoff: { menuItem: 'Continue on another device' } } } },
       sidebar: {
         projects: {
           menuAppearance: 'Appearance',
@@ -106,6 +105,7 @@ vi.mock('@/i18n', () => ({
           archive: 'Archive',
           alreadyOpen: 'Already open',
           branchFrom: 'Branch from here',
+          continueOnDevice: 'Continue on another device',
           copyId: 'Copy ID',
           copyIdFailed: 'Failed to copy ID',
           deleteDesc: (title: string) => `Delete ${title}?`,

@@ -1175,7 +1175,6 @@ export const zhHantSettings = {
           `透過 ${providers} 登入可能允許多個帳戶進入。每個登入的人都以你的身分操作，使用相同的聊天、記憶、代理和終端機。請為每個人提供獨立的設定檔或 Hermes 執行個體。`,
         multiAccountDocs: '每個 Hermes 只有一個擁有者',
         handoff: {
-          menuItem: '在其他裝置上繼續',
           title: '在其他裝置上繼續',
           description: '用手機掃描 QR 碼，或在另一台電腦上開啟連結。你在那裡照常登入；連結只指明要開啟哪個對話。',
           loading: '正在產生連結…',

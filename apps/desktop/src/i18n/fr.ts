@@ -4048,6 +4048,7 @@ export const frOverrides = {
       rollupWorking: count => `${count} en cours`,
       rollupRunning: count => `${count} actif`,
       handoffOrigin: platform => `Transférée depuis ${platform}`,
+      continueOnDevice: 'Continuer sur un autre appareil',
       ownedByProfile: profile => `Profil : ${profile}`,
       renamed: 'Renommée',
       renameFailed: 'Échec du renommage',

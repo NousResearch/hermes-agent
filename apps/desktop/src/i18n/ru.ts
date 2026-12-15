@@ -2846,6 +2846,7 @@ export const ruOverrides = {
       rollupWorking: count => `${count} работает`,
       rollupRunning: count => `${count} в работе`,
       handoffOrigin: platform => `Передано из ${platform}`,
+      continueOnDevice: 'Продолжить на другом устройстве',
       ownedByProfile: profile => `Профиль: ${profile}`,
       renamed: 'Переименовано',
       renameFailed: 'Переименование не удалось',

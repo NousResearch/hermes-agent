@@ -3527,6 +3527,7 @@ export const en: Translations = {
       rollupWorking: count => `${count} working`,
       rollupRunning: count => `${count} running`,
       handoffOrigin: platform => `Handed off from ${platform}`,
+      continueOnDevice: 'Continue on another device',
       ownedByProfile: profile => `Profile: ${profile}`,
       renamed: 'Renamed',
       renameFailed: 'Rename failed',

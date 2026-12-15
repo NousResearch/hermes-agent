@@ -4033,6 +4033,7 @@ export const esOverrides = {
       rollupWorking: count => `${count} trabajando`,
       rollupRunning: count => `${count} en curso`,
       handoffOrigin: platform => `Transferido desde ${platform}`,
+      continueOnDevice: 'Continuar en otro dispositivo',
       ownedByProfile: profile => `Perfil: ${profile}`,
       renamed: 'Renombrada',
       renameFailed: 'No se pudo renombrar',

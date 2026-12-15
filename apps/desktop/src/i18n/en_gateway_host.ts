@@ -60,7 +60,6 @@ export const enGatewayHost: GatewayHostTranslations = {
       `Sign-in through ${providers} can let in more than one account. Everyone who signs in acts as you, with the same chats, memory, agent and terminal. Give each person their own profile or Hermes instance.`,
     multiAccountDocs: 'One owner per Hermes',
     handoff: {
-      menuItem: 'Continue on another device',
       title: 'Continue on another device',
       description: 'Scan the code with your phone, or open the link on another computer. You sign in there as usual; the link only says which chat to open.',
       loading: 'Making a link…',

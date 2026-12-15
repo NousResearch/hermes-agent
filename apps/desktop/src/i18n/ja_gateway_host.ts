@@ -57,7 +57,6 @@ export const jaGatewayHost: GatewayHostTranslations = {
       `${providers} によるサインインでは複数のアカウントが入れる場合があります。サインインした人は全員あなたとして動作し、同じチャット、メモリー、エージェント、ターミナルを使います。一人ひとりに専用のプロファイルまたは Hermes インスタンスを用意してください。`,
     multiAccountDocs: 'Hermes の所有者は一人',
     handoff: {
-      menuItem: '別のデバイスで続ける',
       title: '別のデバイスで続ける',
       description: 'スマートフォンでコードを読み取るか、別のコンピューターでリンクを開いてください。そこではいつもどおりサインインします。リンクが伝えるのは開くチャットだけです。',
       loading: 'リンクを作成しています…',

@@ -57,7 +57,6 @@ export const zhGatewayHost: GatewayHostTranslations = {
       `通过 ${providers} 登录可能允许多个账户进入。每个登录的人都以你的身份操作，使用相同的聊天、记忆、智能体和终端。请为每个人提供独立的配置文件或 Hermes 实例。`,
     multiAccountDocs: '每个 Hermes 只有一个所有者',
     handoff: {
-      menuItem: '在其他设备上继续',
       title: '在其他设备上继续',
       description: '用手机扫描二维码，或在另一台电脑上打开链接。你在那里照常登录；链接只指明要打开哪个对话。',
       loading: '正在生成链接…',

@@ -256,6 +256,7 @@ export const zhHantChrome = {
       rollupWorking: count => `${count} 個處理中`,
       rollupRunning: count => `${count} 個執行中`,
       handoffOrigin: platform => `從 ${platform} 轉接`,
+      continueOnDevice: '在其他裝置上繼續',
       ownedByProfile: profile => `設定檔：${profile}`,
       renamed: '已重新命名',
       renameFailed: '重新命名失敗',

@@ -64,7 +64,6 @@ export const deGatewayHost: GatewayHostTranslations = {
       `Die Anmeldung über ${providers} kann mehr als ein Konto zulassen. Wer sich anmeldet, handelt als du, mit denselben Chats, demselben Gedächtnis, demselben Agenten und demselben Terminal. Gib jeder Person ein eigenes Profil oder eine eigene Hermes-Instanz.`,
     multiAccountDocs: 'Ein Besitzer pro Hermes',
     handoff: {
-      menuItem: 'Auf anderem Gerät fortsetzen',
       title: 'Auf anderem Gerät fortsetzen',
       description:
         'Scanne den Code mit deinem Handy oder öffne den Link auf einem anderen Computer. Dort meldest du dich wie gewohnt an; der Link sagt nur, welcher Chat geöffnet wird.',

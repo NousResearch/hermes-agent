@@ -3491,6 +3491,7 @@ export const zhOverrides = {
       rollupWorking: count => `${count} 个处理中`,
       rollupRunning: count => `${count} 个运行中`,
       handoffOrigin: platform => `从 ${platform} 转接`,
+      continueOnDevice: '在其他设备上继续',
       ownedByProfile: profile => `配置档：${profile}`,
       renamed: '已重命名',
       renameFailed: '重命名失败',

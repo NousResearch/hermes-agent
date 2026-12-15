@@ -1020,9 +1020,16 @@ def _record_source_python(home: Path) -> Path:
     return python
 
 
+def _v0236_bootstrap(root: Path) -> str:
+    # The -c argument from v0.23.6's mint_launcher (a6d60eda2aa6), with only the checkout path removed.
+    fixture = Path(__file__).parents[1] / "fixtures" / "legacy_desktop" / "hermes-v0.23.6.txt"
+    return fixture.read_text(encoding="utf-8").replace("__CHECKOUT_ROOT__", repr(str(root.resolve())))
+
+
 @pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "v0.23.6"])
 def test_desktop_switch_recognizes_generated_local_launchers_without_permitting_deletion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool,
 ) -> None:
     from hermes_cli import _launchers
     from pm import environments
@@ -1035,8 +1042,15 @@ def test_desktop_switch_recognizes_generated_local_launchers_without_permitting_
     local.mkdir(parents=True)
     commands = (*_launchers.WINDOWS_BIN_LAUNCHERS, "hermes-agent")
     python = _record_source_python(home)
-    for name in _launchers.WINDOWS_BIN_LAUNCHERS:
-        assert _launchers.mint_launcher(name, root, local, python, None)
+
+    def mint_hermes(interpreter: Path) -> None:
+        if legacy:
+            assert _launchers._mint_shell_launcher("hermes", local, interpreter, _v0236_bootstrap(root))
+        else:
+            assert _launchers.mint_launcher("hermes", root, local, interpreter, None)
+
+    mint_hermes(python)
+    assert _launchers.mint_launcher("hermes-acp", root, local, python, None)
     user_bin = fake_home / ".local" / "bin"
     _launchers._publish_conveniences(root, user_bin, commands)
     payload = _fake_bundle_root(tmp_path).parent / "bin"
@@ -1059,7 +1073,7 @@ def test_desktop_switch_recognizes_generated_local_launchers_without_permitting_
     assert switch().status == "deferred"
     launcher.write_bytes(original.replace(b"import os, re, sys", b'import os, re, sys\nos.environ["CUSTOM"] = "1"'))
     assert switch().status == "deferred"
-    assert _launchers.mint_launcher("hermes", root, local, Path(sys.executable), None)
+    mint_hermes(Path(sys.executable))
     assert switch().status == "deferred"
     launcher.write_bytes(original)
     assert not inspect_source_install(home).can_delete_checkout
@@ -1069,8 +1083,9 @@ def test_desktop_switch_recognizes_generated_local_launchers_without_permitting_
 
 
 @pytest.mark.parametrize("suffix", [".cmd", ".exe"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "v0.23.6"])
 def test_desktop_switch_requires_unmodified_windows_bootstrap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str, legacy: bool,
 ) -> None:
     from zipfile import ZipFile
 
@@ -1082,7 +1097,7 @@ def test_desktop_switch_requires_unmodified_windows_bootstrap(
     (root / ".git" / "info" / "exclude").write_text(".hermes/\n", encoding="utf-8")
     launcher = root / ".hermes" / "bin" / f"hermes{suffix}"
     launcher.parent.mkdir(parents=True)
-    generated = _launchers._launcher_script("hermes", root, None).encode()
+    generated = (_v0236_bootstrap(root) if legacy else _launchers._launcher_script("hermes", root, None)).encode()
 
     python = _record_source_python(home)
 

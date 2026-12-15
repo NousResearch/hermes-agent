@@ -480,6 +480,16 @@ def _cmd_launcher_body(python_exe: Path, script: str) -> str:
     )
 
 
+# This is the one fragment that differs in the v0.23.6 launcher recognized by Desktop.
+_MODULE_EVICTION = """\
+    # Same atomic-snapshot eviction as plugins_loader._evict_modules: a comprehension
+    # walks the live dict and can race a concurrent import (#132259).
+    for name in list(sys.modules):
+        if name.split('.')[0] in ('hermes_cli', 'hermes_bootstrap', 'hermes_constants', 'pm'):
+            sys.modules.pop(name, None)
+"""
+
+
 # A killed move can tear the repair's own code (``hermes_bootstrap``, ``hermes_cli``). With the
 # marker still there, a launcher whose checkout import failed runs the copy of the repair that the
 # updater published beside the marker (``update_cmd_commit.publish_recovery_closure``) once every
@@ -558,11 +568,7 @@ def _hermes_closure_repair():
             shutil.rmtree(staging, ignore_errors=True)
         if not verified():
             return
-    # Same atomic-snapshot eviction as plugins_loader._evict_modules: a comprehension
-    # walks the live dict and can race a concurrent import (#132259).
-    for name in list(sys.modules):
-        if name.split('.')[0] in ('hermes_cli', 'hermes_bootstrap', 'hermes_constants', 'pm'):
-            sys.modules.pop(name, None)
+""" + _MODULE_EVICTION + """\
     tree = os.path.normcase(os.path.realpath(root))
     sys.path[:] = [str(closure)] + [p for p in sys.path if p and os.path.normcase(os.path.realpath(p)) != tree
                                     and not os.path.normcase(os.path.realpath(p)).startswith(tree + os.sep)]

@@ -338,28 +338,36 @@ def _default_path_redirects_outside_home(default_candidate: Path, hermes_home: P
     return _norm_path_key(default_candidate) != os.path.normcase(str(expected))
 
 
+# Comparison only: v0.23.6 predates the snapshot fix in 283116f8d1e. Never publish this loop.
+_V0236_MODULE_EVICTION = """\
+    for name in [n for n in sys.modules if n.split('.')[0] in ('hermes_cli', 'hermes_bootstrap', 'hermes_constants', 'pm')]:
+        del sys.modules[name]
+"""
+
+
 def _generated_launcher(path: Path, root: Path, python: Path) -> bool:
     from hermes_cli import _launchers
 
     if _is_link_or_junction(path) or not path.is_file() or path.stem not in _launchers.WINDOWS_BIN_LAUNCHERS:
         return False
-    # Rebuild from the bundled template. Never run code from the checkout to verify it.
-    script = _launchers._launcher_script(path.stem, root, None)
+    # Vary only the trusted bundled template. Never normalize or run the checkout's script.
+    current = _launchers._launcher_script(path.stem, root, None)
+    scripts = (current, current.replace(_launchers._MODULE_EVICTION, _V0236_MODULE_EVICTION))
     if path.suffix == ".exe":
         with ZipFile(path) as archive:
             return (
                 _launchers._launcher_python(path) == python
                 and archive.namelist() == ["__main__.py"]
-                and archive.read("__main__.py") == script.encode()
+                and archive.read("__main__.py") in (script.encode() for script in scripts)
             )
     if path.suffix == ".cmd":
-        expected = _launchers._cmd_launcher_body(python, script).splitlines()
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
-        return [line for line in lines if line] == expected
+        lines = [line for line in path.read_text(encoding="utf-8-sig").splitlines() if line]
+        return any(lines == _launchers._cmd_launcher_body(python, script).splitlines() for script in scripts)
     if path.suffix:
         return False
-    command = shlex.join([str(python), "-I", "-c", script])
-    return path.read_bytes() == f'#!/bin/sh\nexec {command} "$@"\n'.encode()
+    body = path.read_bytes()
+    commands = (shlex.join([str(python), "-I", "-c", script]) for script in scripts)
+    return any(body == f'#!/bin/sh\nexec {command} "$@"\n'.encode() for command in commands)
 
 
 def _only_generated_launchers(root: Path, status: str) -> bool:

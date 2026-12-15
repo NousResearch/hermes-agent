@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
 import { persistStore } from '@/lib/persist-store'
+import { type Codec, persistentAtom } from '@/lib/persisted'
 import { persistString, storedString } from '@/lib/storage'
 
 const STORAGE_KEY = 'hermes.desktop.completionSoundVariantId'
@@ -52,21 +53,15 @@ export function setCompletionSoundVariantId(variantId: number) {
   $completionSoundVariantId.set(resolveCompletionSoundVariantId(variantId))
 }
 
-function loadVolume(): number {
-  const stored = storedString(VOLUME_STORAGE_KEY)
-
-  return stored !== null
-    ? resolveCompletionSoundVolume(Number.parseInt(stored, 10))
-    : DEFAULT_COMPLETION_SOUND_VOLUME
+/** Volume is a stored percentage clamped to its range; absent/unparseable keeps the default. */
+const volumeCodec: Codec<number> = {
+  decode: raw => resolveCompletionSoundVolume(Number.parseInt(raw, 10)),
+  encode: volume => String(volume)
 }
 
-export const $completionSoundVolume = atom(loadVolume())
-
-persistStore(
-  $completionSoundVolume,
-  (volume, options) => persistString(VOLUME_STORAGE_KEY, String(volume), options),
-  DEFAULT_COMPLETION_SOUND_VOLUME
-)
+// `persistentAtom`, not `persistStore`: the volume key is a shared preference (#145213), and only
+// this form adopts a peer window's value live — setting 0% elsewhere must silence cues here too.
+export const $completionSoundVolume = persistentAtom(VOLUME_STORAGE_KEY, DEFAULT_COMPLETION_SOUND_VOLUME, volumeCodec)
 
 export function setCompletionSoundVolume(volume: number) {
   $completionSoundVolume.set(resolveCompletionSoundVolume(volume))

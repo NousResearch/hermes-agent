@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, useEffect, useState } from 'react'
+import { type ComponentProps, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -47,6 +47,19 @@ import { forHost, useSettingsPagesCopy } from './settings-pages-copy'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
 const CAPTION = 'text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)'
+
+/** Keys a range input moves on. Only these can change the volume, so only these may preview:
+ *  Tab/Shift moving focus onto the slider, or an arrow at a bound, must stay silent. */
+const SLIDER_ADJUST_KEYS: Record<string, true> = {
+  ArrowDown: true,
+  ArrowLeft: true,
+  ArrowRight: true,
+  ArrowUp: true,
+  End: true,
+  Home: true,
+  PageDown: true,
+  PageUp: true
+}
 
 function Caption({ className, ...props }: ComponentProps<'p'>) {
   return <p className={cn(CAPTION, className)} {...props} />
@@ -156,6 +169,8 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
   const muted = useStore($hapticsMuted)
   const completionSoundVariantId = useStore($completionSoundVariantId)
   const completionSoundVolume = useStore($completionSoundVolume)
+  // Value the volume slider had when a key went down, so key-up previews only when that key moved it.
+  const keyDownVolume = useRef<number | null>(null)
   const copy = t.settings.notifications
   const pages = useSettingsPagesCopy()
   const showAlerts = subpage === undefined || subpage === 'alerts'
@@ -284,8 +299,16 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
                 setCompletionSoundVolume(Number(event.target.value))
                 triggerHaptic('selection')
               }}
+              onKeyDown={event => {
+                keyDownVolume.current = SLIDER_ADJUST_KEYS[event.key] === true ? completionSoundVolume : null
+              }}
               onKeyUp={() => {
-                if (completionSoundVolume > 0) {
+                const before = keyDownVolume.current
+
+                keyDownVolume.current = null
+
+                // A key that changed nothing (Tab onto the field, Shift, an arrow at a bound) is silent.
+                if (before !== null && before !== completionSoundVolume && completionSoundVolume > 0) {
                   previewCompletionSound()
                 }
               }}

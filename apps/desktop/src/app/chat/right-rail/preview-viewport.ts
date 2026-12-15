@@ -238,6 +238,23 @@ function overflowNote(seen: PreviewViewportMeasure): string {
   return `Horizontal overflow: the page is ${seen.overflowX}px wider than the viewport${who ? ` — ${who}` : ''}.`
 }
 
+/** size=reset: give the pane back (this chat's leases only) and say what the page measures. */
+async function resetPreviewViewport(
+  tabId: string,
+  run: PreviewScriptRunner,
+  runtimeId: string | undefined
+): Promise<PreviewActResult> {
+  const { heldBy, restored } = resetViewports(tabId, runtimeId)
+  const seen = await measureSettled(run, null)
+
+  return {
+    acted: restored ? 'restored the pane size' : 'the pane was already at its own size',
+    note: heldBy ? `This tab is held at ${heldBy} by another chat's check; that size was left alone.` : undefined,
+    success: true,
+    viewport: seen ?? undefined
+  }
+}
+
 /** drive_preview action=viewport: set (or reset) the active tab's viewport and
  *  answer with what the page then measures. */
 export async function actOnPreviewViewport(action: PreviewActAction, owner?: PreviewOwner): Promise<PreviewActResult> {
@@ -251,15 +268,7 @@ export async function actOnPreviewViewport(action: PreviewActAction, owner?: Pre
   const runtimeId = ownerIdentity(owner ?? null).runtimeId ?? undefined
 
   if (action.reset) {
-    const { heldBy, restored } = resetViewports(tab.id, runtimeId)
-    const seen = await measureSettled(run, null)
-
-    return {
-      acted: restored ? 'restored the pane size' : 'the pane was already at its own size',
-      note: heldBy ? `This tab is held at ${heldBy} by another chat's check; that size was left alone.` : undefined,
-      success: true,
-      viewport: seen ?? undefined
-    }
+    return resetPreviewViewport(tab.id, run, runtimeId)
   }
 
   const { height, width } = action

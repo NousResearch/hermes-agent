@@ -18,14 +18,23 @@ export interface ChatNoticeOwner {
  * The composer's free-tier verdict for THIS chat. A notice belongs to the one
  * backend whose `free_tier.status` read produced it, so a paused Cloud trial
  * never disarms a local (or other remote) chat — which is exactly what "Start a
- * free local chat" opens (Figma §4.2c). An unknown owner falls back to the
- * connection in front, the same active/default pair the read was made under.
+ * free local chat" opens (Figma §4.2c).
+ *
+ * `surfaceConnectionId` is the surface's OWN route: the primary route's owner,
+ * or a tile's scoped connection. It outranks the list-row lookup because a
+ * local row can share an id with a routed remote chat — choosing the row's
+ * connection there would disagree with ChatRuntimeBoundary, which trusts the
+ * route. An unknown owner falls back to the connection in front, the same
+ * active/default pair the read was made under.
  */
-export function useFreeTierChatOwner(selectedSessionId: null | string): ChatNoticeOwner {
+export function useFreeTierChatOwner(
+  selectedSessionId: null | string,
+  surfaceConnectionId?: null | string
+): ChatNoticeOwner {
   const chatOwner = useChatOwner(selectedSessionId)
   const connection = useStore($connection)
   const ambient = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')
-  const ownerConnectionId = chatOwner.connectionId ?? (ambient || null)
+  const ownerConnectionId = surfaceConnectionId || chatOwner.connectionId || (ambient || null)
   const readOnly = Boolean(useStore(limitCardNoticeForOwner(ownerConnectionId)))
 
   return { ownerConnectionId, readOnly, writable: !readOnly }

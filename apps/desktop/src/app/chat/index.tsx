@@ -73,7 +73,8 @@ import {
   useComposerSurfaceId
 } from './composer/scope'
 import { useSwitchSendTarget } from './composer/send-target-hint'
-import { useFreeTierChatOwner, whenWritable, writableActions } from './free-tier-composer'
+import { whenWritable, writableActions } from './free-tier-composer'
+import { useFreeTierChatSurface } from './free-tier-surface'
 import { useHistoryWindow } from './history-window'
 import { type DroppedFile } from './hooks/use-composer-actions'
 import { useComposerScopeMigration } from './hooks/use-composer-scope-migration'
@@ -81,7 +82,7 @@ import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
 import { useChatLanding, useClassicIntro, useComposerLanding } from './landing'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
-import { isRouteSessionMismatch, routeOwnerForPrimarySession } from './route-session-state'
+import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { useSessionView } from './session-view'
@@ -665,7 +666,8 @@ const ChatViewContent = memo(function ChatViewContent({
     routedSessionView: isRoutedSessionView
   })
 
-  const { ownerConnectionId, readOnly: readOnlyByFreeTier, writable } = useFreeTierChatOwner(selectedSessionId)
+  const chatOwner = useFreeTierChatSurface(isPrimary, selectedSessionId, composerScope.connectionId)
+  const { ownerConnectionId, readOnly: readOnlyByFreeTier, routeOwner, writable } = chatOwner
   const composerEmpty = composerShowsEmpty(messagesEmpty, routedHasHistory, loadingSession)
   const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)
 
@@ -746,7 +748,7 @@ const ChatViewContent = memo(function ChatViewContent({
         onReload={onReload}
         onThreadMessagesChange={onThreadMessagesChange}
         readOnly={readOnlyByFreeTier}
-        routeOwner={routeOwnerForPrimarySession(isPrimary, selectedSessionId, location)}
+        routeOwner={routeOwner}
         suppressMessages={routeSessionMismatch}
       >
         <div

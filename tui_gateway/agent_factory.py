@@ -337,11 +337,20 @@ def _load_memory_notifications() -> str:
 _TOOL_PROGRESS_MODES = frozenset({"off", "new", "all", "verbose"})
 
 
-def _load_tool_progress_mode() -> str:
+def _load_tool_progress_mode(profile_home: str | None = None) -> str:
+    """``display.tool_progress`` for the SESSION's profile (HX002 again: unbound, it is the
+    launcher's). ``HERMES_TUI_TOOL_PROGRESS`` keeps precedence over either read."""
     env = os.environ.get("HERMES_TUI_TOOL_PROGRESS", "").strip().lower()
     if env in _TOOL_PROGRESS_MODES:
         return env
-    raw = _display_cfg().get("tool_progress", "all")
+    if profile_home:
+        with _session_profile_runtime_scope({"profile_home": str(profile_home)}):
+            return _tool_progress_mode_of(_display_cfg())
+    return _tool_progress_mode_of(_display_cfg())
+
+
+def _tool_progress_mode_of(display: dict) -> str:
+    raw = display.get("tool_progress", "all")
     if isinstance(raw, bool):
         return "all" if raw else "off"
     mode = str(raw or "all").strip().lower()

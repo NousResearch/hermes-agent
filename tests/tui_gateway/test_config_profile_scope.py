@@ -22,25 +22,30 @@ LAUNCH_ROOTS = ["/workspace/default"]
 WORKER_ROOTS = ["/workspace/code"]
 
 
-def _write_cfg(home: Path, cwd: str, roots: list[str], *, show_reasoning: bool = True) -> None:
+def _write_cfg(home: Path, cwd: str, roots: list[str], *, show_reasoning: bool = True,
+               tool_progress: str = "all") -> None:
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text(
         yaml.safe_dump(
             {
                 "terminal": {"cwd": cwd},
                 "desktop": {"repo_scan_roots": list(roots)},
-                "display": {"busy_input_mode": "queue", "show_reasoning": show_reasoning},
+                "display": {"busy_input_mode": "queue", "show_reasoning": show_reasoning,
+                            "tool_progress": tool_progress},
             }
         ),
         encoding="utf-8",
     )
 
 
-def _homes(tmp_path: Path, *, launch_reasoning: bool = True, worker_reasoning: bool = True) -> tuple[Path, Path]:
+def _homes(tmp_path: Path, *, launch_reasoning: bool = True, worker_reasoning: bool = True,
+           launch_tool_progress: str = "all", worker_tool_progress: str = "all") -> tuple[Path, Path]:
     launch = tmp_path / "launch"
     worker = tmp_path / "profiles" / "code"
-    _write_cfg(launch, LAUNCH_CWD, LAUNCH_ROOTS, show_reasoning=launch_reasoning)
-    _write_cfg(worker, WORKER_CWD, WORKER_ROOTS, show_reasoning=worker_reasoning)
+    _write_cfg(launch, LAUNCH_CWD, LAUNCH_ROOTS, show_reasoning=launch_reasoning,
+               tool_progress=launch_tool_progress)
+    _write_cfg(worker, WORKER_CWD, WORKER_ROOTS, show_reasoning=worker_reasoning,
+               tool_progress=worker_tool_progress)
     return launch, worker
 
 
@@ -230,6 +235,49 @@ def test_session_create_records_the_hosted_profiles_show_reasoning(tmp_path, mon
     )
     sid = resp["result"]["session_id"]
     try:
+        assert server._sessions[sid]["show_reasoning"] is True
+    finally:
+        with server._sessions_lock:
+            server._sessions.pop(sid, None)
+
+
+def test_tool_progress_follows_the_sessions_profile_not_the_launcher(tmp_path, monkeypatch):
+    """The same HX002 read as ``show_reasoning``, one line further down: ``tool_progress`` is
+    ``off`` for a hosted profile whose own config says ``verbose``, so ``_on_tool_start`` sends no
+    ``tool.start`` for a regular tool."""
+    launch, worker = _homes(tmp_path, launch_tool_progress="off", worker_tool_progress="verbose")
+    _bind_homes(monkeypatch, launch, worker)
+    monkeypatch.delenv("HERMES_TUI_TOOL_PROGRESS", raising=False)
+
+    assert server._load_tool_progress_mode() == "off", "the launcher keeps its own display flag"
+    assert server._load_tool_progress_mode(str(worker)) == "verbose", (
+        "a session record for a hosted profile reads THAT profile's display config"
+    )
+
+
+def test_tool_progress_env_still_wins_over_the_profile(tmp_path, monkeypatch):
+    launch, worker = _homes(tmp_path, launch_tool_progress="off", worker_tool_progress="verbose")
+    _bind_homes(monkeypatch, launch, worker)
+    monkeypatch.setenv("HERMES_TUI_TOOL_PROGRESS", "all")
+
+    assert server._load_tool_progress_mode() == "all"
+    assert server._load_tool_progress_mode(str(worker)) == "all"
+
+
+def test_session_create_records_the_hosted_profiles_tool_progress(tmp_path, monkeypatch):
+    launch, worker = _homes(tmp_path, launch_reasoning=False, worker_reasoning=True,
+                            launch_tool_progress="off", worker_tool_progress="verbose")
+    _bind_homes(monkeypatch, launch, worker)
+    monkeypatch.delenv("HERMES_TUI_TOOL_PROGRESS", raising=False)
+    monkeypatch.setattr(server, "_schedule_agent_build", lambda _sid: None)
+    monkeypatch.setattr(server, "_schedule_session_cap_enforcement", lambda: None)
+
+    resp = server._methods["session.create"](
+        "rid-create", {"profile": "code", "source": "tui", "cwd": str(tmp_path)}
+    )
+    sid = resp["result"]["session_id"]
+    try:
+        assert server._sessions[sid]["tool_progress_mode"] == "verbose"
         assert server._sessions[sid]["show_reasoning"] is True
     finally:
         with server._sessions_lock:

@@ -10,6 +10,11 @@ it was decided on, so a duplicate tap or a stale client's reopen is reported (``
 of undoing a newer decision, and a result filed again keeps its decision (the marker is rewritten, the
 review key is not).
 
+Reading has its own revision (``READ``: ``{revision, at}``), bumped by every applied ``inbox.read``. A
+receipt names the ``read_revision`` the client displayed, so a delayed receipt cannot clear a mark-unread
+another client made after it: read then unread again leaves the same visible ``unread`` with a newer
+revision (an ABA a boolean compare misses). A client that names no revision (an older one) still applies.
+
 Every filed result stays listed until its session is deleted: a page is one store read (``marker_listing``
 walks a delivery-time index from the cursor and stops at the page), its filter runs in that read, and
 the unread and needs-review counts are one aggregate over every live result, so none ages out behind a
@@ -51,9 +56,12 @@ LIST_LIMIT, LIST_MAX = 50, 200
 CONTINUED = 'cron_inbox_continued'
 # The review decision beside the marker: ``{reviewed, revision, at}``.
 REVIEW = 'cron_inbox_review'
+# The read-state revision beside the marker: ``{revision, at}``, distinct from the review decision.
+READ = 'cron_inbox_read'
 FILTERS = ('all', 'unread', 'needs_review')
-# One gateway owns a home (multiplex-only), so a process lock makes a review's read-check-write atomic.
-_REVIEW_LOCK = threading.Lock()
+# One gateway owns a home (multiplex-only), so a process lock makes a review's or a receipt's
+# read-check-write atomic; both patch the same ``model_config``, so they share it.
+_WRITE_LOCK = threading.Lock()
 
 
 def handlers(connection):
@@ -83,12 +91,14 @@ def _row_item(row):
     """The Inbox item of a listed marked row (``KeyedSessionRow``: the store derived read and review)."""
     marker, stored_review = row.model_config[INBOX_MARKER], row.model_config.get(REVIEW)
     decision = stored_review if isinstance(stored_review, dict) else {}
+    stored_read = row.model_config.get(READ)
+    read_state = stored_read if isinstance(stored_read, dict) else {}
     return {'session_id': str(row.session_id), 'job_id': str(marker.get('job_id') or ''),
             'job_name': str(marker.get('job_name') or marker.get('job_id') or ''),
             'delivered_at': float(marker.get('delivered_at') or 0), 'preview': str(marker.get('preview') or ''),
             'unread': row.unread, 'running': row.running, 'archived': row.archived,
             'reviewed': bool(decision.get('reviewed')), 'review_revision': int(decision.get('revision') or 0),
-            'needs_review': row.needs_review}
+            'needs_review': row.needs_review, 'read_revision': int(read_state.get('revision') or 0)}
 
 
 def _cursor(row):
@@ -138,24 +148,35 @@ async def list_items(connection, ref, params):
     return await asyncio.to_thread(_list, authority_persistence(connection.authority), limit, before, wanted)
 
 
-def _mark(store, session_id, read):
-    if _item(store, session_id) is None:
-        raise AuthorityRefusal('not_found')
-    store.sessions.set_read(session_id, read)
-    return {'session_id': session_id, 'unread': not read}
+def _mark(store, session_id, read, seen=None):
+    """Write a receipt (or a mark-unread) unless *seen*, the read revision the client displayed, is
+    older than the stored one: then report the current state unapplied."""
+    with _WRITE_LOCK:
+        item = _item(store, session_id)
+        if item is None:
+            raise AuthorityRefusal('not_found')
+        current = item['read_revision']
+        if seen is not None and seen != current:
+            return {'session_id': session_id, 'unread': item['unread'], 'read_revision': current,
+                    'applied': False}
+        store.sessions.set_read(session_id, read)
+        store.sessions.patch_model_config_at_tip(session_id, {READ: {'revision': current + 1, 'at': time.time()}})
+        return {'session_id': session_id, 'unread': not read, 'read_revision': current + 1, 'applied': True}
 
 
 async def mark_read(connection, ref, params):
     if 'session:control' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    read = params.get('read', True)
-    if not isinstance(params.get('session_id'), str) or type(read) is not bool:
+    read, seen = params.get('read', True), params.get('read_revision')
+    if not isinstance(params.get('session_id'), str) or type(read) is not bool \
+            or (seen is not None and (type(seen) is not int or seen < 0)):
         raise AuthorityRefusal('invalid_params')
-    return await asyncio.to_thread(_mark, authority_persistence(connection.authority), params['session_id'], read)
+    return await asyncio.to_thread(_mark, authority_persistence(connection.authority), params['session_id'],
+                                   read, seen)
 
 
 def _review(store, session_id, reviewed, revision):
-    with _REVIEW_LOCK:
+    with _WRITE_LOCK:
         item = _item(store, session_id)
         if item is None:
             raise AuthorityRefusal('not_found')

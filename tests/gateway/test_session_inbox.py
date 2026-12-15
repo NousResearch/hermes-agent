@@ -60,9 +60,10 @@ async def test_inbox_lists_a_filed_run_unread_and_marks_it_read(owner, tmp_path)
     assert listed['unread_count'] == 1
     assert listed['items'] == [{'session_id': sid, 'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0,
                                 'preview': 'Remember standup', 'unread': True, 'running': False, 'archived': False,
-                                'reviewed': False, 'review_revision': 0, 'needs_review': True}]
+                                'reviewed': False, 'review_revision': 0, 'needs_review': True, 'read_revision': 0}]
 
-    assert await mark_read(connection, None, {'session_id': sid}) == {'session_id': sid, 'unread': False}
+    assert await mark_read(connection, None, {'session_id': sid}) == {
+        'session_id': sid, 'unread': False, 'read_revision': 1, 'applied': True}
     assert (await list_items(connection, None, {}))['unread_count'] == 0
 
 
@@ -430,3 +431,32 @@ async def test_an_archived_result_stays_listed_and_restoring_never_double_counts
     owner.persistence.sessions.set_archived(sid, False)
     listed = await list_items(connection, None, {})
     assert (_ids(listed), listed['unread_count'], listed['items'][0]['archived']) == ([sid], 1, False)
+
+
+@pytest.mark.asyncio
+async def test_a_delayed_read_receipt_never_clears_a_newer_mark_unread(owner, tmp_path):
+    """Two clients: the Desktop shows an unread result, the phone reads it and marks it unread again
+    (the same visible state), then the Desktop's delayed receipt lands. It names the read revision it saw,
+    so it is reported unapplied and the result stays unread; a receipt for the revision on screen applies,
+    and a client that names no revision still marks it read."""
+    from gateway.session_inbox import list_items, mark_read
+    desktop, phone = _connection(owner), _connection(owner, desktop_local=False)
+    sid = _filed_run(owner, tmp_path)
+    seen = (await list_items(desktop, None, {}))['items'][0]
+    assert seen['unread'] is True
+
+    await mark_read(phone, None, {'session_id': sid})
+    await mark_read(phone, None, {'session_id': sid, 'read': False})
+    fresh = (await list_items(phone, None, {}))['items'][0]
+    assert fresh['unread'] is True and fresh['read_revision'] > seen['read_revision']
+
+    stale = await mark_read(desktop, None, {'session_id': sid, 'read_revision': seen['read_revision']})
+    assert stale == {'session_id': sid, 'unread': True, 'read_revision': fresh['read_revision'], 'applied': False}
+    assert (await list_items(phone, None, {}))['unread_count'] == 1
+
+    current = await mark_read(desktop, None, {'session_id': sid, 'read_revision': fresh['read_revision']})
+    assert current == {'session_id': sid, 'unread': False, 'read_revision': fresh['read_revision'] + 1,
+                       'applied': True}
+    await mark_read(phone, None, {'session_id': sid, 'read': False})
+    assert (await mark_read(desktop, None, {'session_id': sid}))['applied'] is True  # an older client
+    assert (await list_items(phone, None, {}))['unread_count'] == 0

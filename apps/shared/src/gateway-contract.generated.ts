@@ -5444,15 +5444,19 @@ export interface InboxItem {
   reviewed: boolean
   review_revision: number
   needs_review: boolean
+  read_revision: number
 }
 export interface InboxReadParams {
   profile?: string | null
   session_id: string
   read?: boolean
+  read_revision?: number | null
 }
 export interface InboxReadResult {
   session_id: string
   unread: boolean
+  read_revision: number
+  applied: boolean
 }
 export interface InboxReviewParams {
   profile?: string | null
@@ -7765,7 +7769,7 @@ export interface CanonicalRpcMethods {
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first, one page at a time (before = the previous page's next_cursor). */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
-  /** Mark one Inbox item read (or unread): the session's shared last_read_at watermark. */
+  /** Mark one Inbox item read (or unread): the session's shared last_read_at watermark, unless read_revision names an older read state than the stored one. */
   'inbox.read': { params: InboxReadParams; result: InboxReadResult }
   /** Mark a finished Inbox item Reviewed, or reopen it as Needs review; separate from read. */
   'inbox.review': { params: InboxReviewParams; result: InboxReviewResult }

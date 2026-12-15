@@ -23502,6 +23502,10 @@
           "needs_review": {
             "title": "Needs Review",
             "type": "boolean"
+          },
+          "read_revision": {
+            "title": "Read Revision",
+            "type": "integer"
           }
         },
         "required": [
@@ -23515,7 +23519,8 @@
           "archived",
           "reviewed",
           "review_revision",
-          "needs_review"
+          "needs_review",
+          "read_revision"
         ],
         "title": "InboxItem",
         "type": "object"
@@ -23633,6 +23638,18 @@
             "default": true,
             "title": "Read",
             "type": "boolean"
+          },
+          "read_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Read Revision"
           }
         },
         "required": [
@@ -23651,11 +23668,21 @@
           "unread": {
             "title": "Unread",
             "type": "boolean"
+          },
+          "read_revision": {
+            "title": "Read Revision",
+            "type": "integer"
+          },
+          "applied": {
+            "title": "Applied",
+            "type": "boolean"
           }
         },
         "required": [
           "session_id",
-          "unread"
+          "unread",
+          "read_revision",
+          "applied"
         ],
         "title": "InboxReadResult",
         "type": "object"
@@ -55029,7 +55056,7 @@
     },
     {
       "name": "inbox.read",
-      "summary": "Mark one Inbox item read (or unread): the session's shared last_read_at watermark.",
+      "summary": "Mark one Inbox item read (or unread): the session's shared last_read_at watermark, unless read_revision names an older read state than the stored one.",
       "params": [
         {
           "name": "params",

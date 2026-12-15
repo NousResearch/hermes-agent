@@ -48,6 +48,8 @@ export interface InboxItem {
   reviewed?: boolean
   review_revision?: number
   needs_review?: boolean
+  /** Bumped by every applied `inbox.read`; absent from an older backend. */
+  read_revision?: number
 }
 
 interface InboxListResponse {
@@ -70,6 +72,9 @@ interface InboxReviewResponse {
 interface InboxReadResponse {
   session_id: string
   unread: boolean
+  /** Absent from an older backend, which applies every write. */
+  read_revision?: number
+  applied?: boolean
 }
 
 // One page: the server's `LIST_MAX` (gateway/session_inbox.py). Older results load a page at a time,
@@ -342,9 +347,12 @@ function paintUnread(sessionId: string, unread: boolean): boolean {
 }
 
 /** Mark one run read (or unread): paint now, write `inbox.read`, roll back if
- *  the backend refuses. No-op when the row is unknown or already in that state. */
-export async function markInboxItemRead(sessionId: string, read = true): Promise<void> {
+ *  the backend refuses. No-op when the row is unknown or already in that state.
+ *  The write names *seen*, the read revision the user acted on (default: the row's), so a mark-unread
+ *  another client made since comes back unapplied and the row shows it again. */
+export async function markInboxItemRead(sessionId: string, read = true, seen?: number): Promise<void> {
   const { connectionId, profile, scope } = currentScope()
+  const revision = seen ?? $inboxItems.get().find(row => row.session_id === sessionId)?.read_revision
 
   if (state.scope !== scope || !paintUnread(sessionId, !read)) {
     return
@@ -353,10 +361,18 @@ export async function markInboxItemRead(sessionId: string, read = true): Promise
   state.pendingWrites.set(sessionId, !read)
 
   try {
-    await requestGatewayForAgent<InboxReadResponse>(connectionId, profile, 'inbox.read', {
+    const response = await requestGatewayForAgent<InboxReadResponse>(connectionId, profile, 'inbox.read', {
       read,
-      session_id: sessionId
+      session_id: sessionId,
+      ...(revision === undefined ? {} : { read_revision: revision })
     })
+
+    if (!isLive(scope) || response?.applied !== false) {
+      return
+    }
+
+    state.pendingWrites.delete(sessionId)
+    paintUnread(sessionId, response.unread)
   } catch (error) {
     if (!isLive(scope)) {
       return
@@ -467,12 +483,14 @@ export async function reviewInboxItem(sessionId: string, reviewed: boolean): Pro
  *  drops it). It waits beside the sidebar's own clear for the same chat, never replacing it. */
 export function markInboxItemReadOnceDisplayed(sessionId: string, onError: (error: unknown) => void): void {
   const { profile, scope: opened } = currentScope()
+  // The read state the user opened, not the one current when the transcript finally shows.
+  const seen = $inboxItems.get().find(row => row.session_id === sessionId)?.read_revision
 
   whenSessionDisplayed(
     sessionId,
     () => {
       if (currentScope().scope === opened) {
-        markInboxItemRead(sessionId).catch(onError)
+        markInboxItemRead(sessionId, true, seen).catch(onError)
       }
     },
     { owner: { profile }, purpose: 'inbox' }

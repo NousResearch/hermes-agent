@@ -561,6 +561,8 @@ class InboxItem(Result):
     reviewed: bool
     review_revision: int
     needs_review: bool
+    # Bumped by every applied inbox.read; a receipt names the one it displayed.
+    read_revision: int
 
 
 class InboxListResult(Result):
@@ -580,15 +582,20 @@ canonical_method("inbox.list", params=InboxListParams, result=InboxListResult,
 class InboxReadParams(ProfileParams):
     session_id: str
     read: bool = True
+    # The read_revision the client displayed; a write on an older one is not applied. Omitted = applied.
+    read_revision: int | None = None
 
 
 class InboxReadResult(Result):
     session_id: str
     unread: bool
+    read_revision: int
+    applied: bool
 
 
 canonical_method("inbox.read", params=InboxReadParams, result=InboxReadResult,
-                 doc="Mark one Inbox item read (or unread): the session's shared last_read_at watermark.")
+                 doc="Mark one Inbox item read (or unread): the session's shared last_read_at watermark, "
+                     "unless read_revision names an older read state than the stored one.")
 
 
 class InboxReviewParams(ProfileParams):

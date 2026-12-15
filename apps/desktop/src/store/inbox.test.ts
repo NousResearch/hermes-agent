@@ -260,6 +260,30 @@ describe('inbox store', () => {
     expect(onError).not.toHaveBeenCalled()
   })
 
+  it('names the read revision it opened, and shows a newer mark-unread when the receipt is not applied', async () => {
+    serveList([item('a', { read_revision: 4 })])
+    await refreshInbox()
+    markInboxItemReadOnceDisplayed('a', vi.fn())
+
+    // Another client reads it and marks it unread again while the transcript loads: same unread, rev 6.
+    serveList([item('a', { read_revision: 6 })])
+    await refreshInbox()
+
+    requestGatewayForAgent.mockResolvedValueOnce({ applied: false, read_revision: 6, session_id: 'a', unread: true })
+    displayed.get('a')?.()
+    await vi.waitFor(() => expect($inboxItems.get()[0].unread).toBe(true))
+
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.read', {
+      read: true,
+      read_revision: 4,
+      session_id: 'a'
+    })
+    expect($inboxUnreadCount.get()).toBe(1)
+    serveList([item('a', { read_revision: 6 })])
+    await refreshInbox()
+    expect($inboxItems.get()[0].unread).toBe(true) // no pending write left to paint read over it
+  })
+
   it('pages older results under the loaded ones and keeps them through a refresh', async () => {
     requestGatewayForAgent.mockResolvedValueOnce({
       items: [item('c'), item('b')],

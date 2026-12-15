@@ -67,6 +67,12 @@ export interface DocumentSelectionAnchor {
   intent: DocumentAnchorIntent
   location: DocumentAnchorLocation
   path: string
+  /**
+   * Who located the selection. Absent = captured from the rendered document.
+   * `user-provided` = the user typed the page and quote (the native PDF viewer
+   * reports neither), so nothing about them was checked against the file text.
+   */
+  provenance?: 'user-provided'
   version: 1
 }
 
@@ -224,6 +230,7 @@ function sheetRange(startCell: Element, endCell: Element): string | null {
 interface CaptureOptions {
   /** Defaults to 'edit' for Office files; PDFs always default to 'annotate'. */
   intent?: DocumentAnchorIntent
+  provenance?: DocumentSelectionAnchor['provenance']
 }
 
 function finish(
@@ -241,6 +248,7 @@ function finish(
     location,
     occurrence,
     path: source.path,
+    ...(options.provenance ? { provenance: options.provenance } : {}),
     version: 1
   }
 }
@@ -586,7 +594,10 @@ export async function requireCurrentDocumentAnchors(
 
 /** Stable key for de-duplicating chips: same file version, same object, same span. */
 export function documentAnchorKey(anchor: DocumentSelectionAnchor): string {
-  return JSON.stringify([anchor.path, anchor.fingerprint.sha256, anchor.location, anchor.occurrence.index])
+  const key: unknown[] = [anchor.path, anchor.fingerprint.sha256, anchor.location, anchor.occurrence.index]
+
+  // A PDF page carries no offsets, so two different quotes on one page differ only by text.
+  return JSON.stringify(anchor.location.kind === 'pdf-page' ? [...key, anchor.excerpt] : key)
 }
 
 function ordinal(value: number): string {
@@ -631,10 +642,15 @@ export function describeDocumentAnchor(anchor: DocumentSelectionAnchor): string 
       ? 'annotate only: add a comment or highlight, do not rewrite the file'
       : 'edit this object only'
   const clipped = anchor.excerpt.length < anchor.excerptLength ? ' (excerpt clipped)' : ''
+  const provenance =
+    anchor.provenance === 'user-provided'
+      ? ['Location and text were typed by the user, not read from the file: find the quote on that page first.']
+      : []
 
   return [
     `Document selection in ${anchor.path} — ${where}${which}.`,
     `File version sha256:${anchor.fingerprint.sha256.slice(0, 16)} (${anchor.fingerprint.byteSize} bytes); ${intent}.`,
+    ...provenance,
     `Selected text in ${name}${clipped}:`,
     ...anchor.excerpt.split('\n').map(line => `> ${line}`)
   ].join('\n')

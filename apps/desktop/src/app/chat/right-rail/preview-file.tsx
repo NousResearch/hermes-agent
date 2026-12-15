@@ -63,6 +63,7 @@ import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { type DocumentPreviewState, documentPreviewView, loadDocumentPreviewState } from './preview-document'
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { PDF_ANNOTATION_COPY_EN, PdfAnnotationAction } from './preview-pdf-annotation'
 import { ReportExportMenu } from './report-export-menu'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
@@ -1419,10 +1420,22 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   if (isPdf && state.dataUrl && pdfUrl) {
     return (
-      <div className="h-full w-full overflow-hidden bg-transparent">
+      <div className="flex h-full w-full flex-col overflow-hidden bg-transparent">
+        {sessionId && filePath && (
+          <PdfAnnotationAction
+            copy={{
+              ...PDF_ANNOTATION_COPY_EN,
+              documentSelectionFull: t.preview.documentSelectionFull,
+              documentSelectionNoChat: t.preview.documentSelectionNoChat
+            }}
+            dataUrl={state.dataUrl}
+            owner={sessionId}
+            path={filePath}
+          />
+        )}
         <iframe
           aria-label={target.label}
-          className="h-full w-full border-0 bg-white"
+          className="min-h-0 w-full flex-1 border-0 bg-white"
           src={pdfUrl}
           title={target.label}
         />

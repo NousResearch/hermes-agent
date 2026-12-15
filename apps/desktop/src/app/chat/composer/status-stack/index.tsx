@@ -43,7 +43,7 @@ import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from '
 import { PreviewStatusRow } from './preview-row'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
-import { SnapshotRetry } from './snapshot-retry'
+import { snapshotRetrySections } from './snapshot-retry'
 import { StatusItemRow } from './status-row'
 import { SeededSubagentSection } from './subagent-section'
 import { insertTasksLine, useSimpleTasks } from './tasks-running-line'
@@ -318,9 +318,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
     })
   }
 
-  if (snapshotRetry) {
-    sections.push({ key: 'snapshot-retry', node: <SnapshotRetry {...snapshotRetry} /> })
-  }
+  sections.push(...snapshotRetrySections(snapshotRetry))
 
   insertTasksLine(sections, tasks)
 

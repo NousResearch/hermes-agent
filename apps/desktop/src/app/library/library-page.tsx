@@ -521,7 +521,17 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           <>
             <PageHeader description={t.pageDescriptions.library} title={t.simplifiedAgents.library} />
             <PageHeaderSentinel ref={setSentinelNode} />
+            {/* The tab bar keeps row 1 to itself; search, the upload switch, both facets and
+                Refresh share the bar's wrapping second row, so translated labels and compact
+                widths wrap the tools instead of crushing the search or pushing Refresh off-page. */}
             <PageStickyBar
+              secondary={
+                <div className="portal-page-sticky-controls portal-page-sticky-controls-secondary library-tools">
+                  {search}
+                  {facets}
+                  {refresh}
+                </div>
+              }
               showTitle={stickyPinned}
               tabs={
                 <PageTabs
@@ -532,11 +542,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
                 />
               }
               title={t.simplifiedAgents.library}
-            >
-              {search}
-              {facets}
-              {refresh}
-            </PageStickyBar>
+            />
             <LibraryState
               body={body}
               error={index.error}

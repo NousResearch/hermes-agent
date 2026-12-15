@@ -82,6 +82,26 @@ it('counts each kind in the horizontal tab bar and pages the images 24 at a time
   expect(screen.getAllByRole('button', { name: /^shot-\d+\.png/ })).toHaveLength(6)
 })
 
+it('keeps the tabs alone on the bar’s first row and wraps search, facets and Refresh on its second', async () => {
+  const { container } = mount()
+
+  const tabs = await screen.findByRole('tablist', { name: 'Library' })
+  const bar = container.querySelector('[data-slot="page-sticky-bar"]')!
+  const first = bar.querySelector('[data-slot="page-sticky-row"]')!
+  const second = bar.querySelector('[data-slot="page-sticky-row-secondary"]')!
+
+  expect(first.contains(tabs)).toBe(true)
+  expect(first.querySelector('input, [role="combobox"], [role="switch"]')).toBeNull()
+
+  const tools = within(second as HTMLElement)
+  expect(tools.getByLabelText('Search library')).toBeTruthy()
+  expect(tools.getByRole('switch', { name: 'Include my uploads' })).toBeTruthy()
+  expect(tools.getByRole('combobox', { name: 'Origin' })).toBeTruthy()
+  expect(tools.getByRole('combobox', { name: 'Format' })).toBeTruthy()
+  expect(tools.getByRole('button', { name: 'Refresh' })).toBeTruthy()
+  expect(second.firstElementChild?.classList.contains('portal-page-sticky-controls-secondary')).toBe(true)
+})
+
 it('opens an item’s chat on the machine and profile that own it', async () => {
   mount('/?tab=file')
 

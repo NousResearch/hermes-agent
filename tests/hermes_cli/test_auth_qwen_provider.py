@@ -168,7 +168,7 @@ def test_model_flow_qwen_oauth_stale_token_shows_reauth_guidance(qwen_env, monke
         "hermes_cli.auth._refresh_qwen_cli_tokens",
         lambda *args, **kwargs: (_ for _ in ()).throw(
             AuthError(
-                "Qwen refresh rejected. Re-run 'qwen auth qwen-oauth'.",
+                "Qwen refresh rejected.",
                 provider="qwen-oauth",
                 code="qwen_refresh_failed",
             )
@@ -191,5 +191,43 @@ def test_model_flow_qwen_oauth_stale_token_shows_reauth_guidance(qwen_env, monke
 
     out = capsys.readouterr().out
     assert "Qwen refresh rejected" in out
+    assert "Alibaba Cloud (Token Plan)" in out
     assert prompt_called["value"] is False
     assert update_called["value"] is False
+
+
+def test_qwen_refresh_rejection_names_api_key_providers(qwen_env):
+    """A rejected refresh keeps its error code and the server body, and names the live alternatives."""
+    from hermes_cli.auth import _refresh_qwen_cli_tokens
+
+    class _Rejected:
+        status_code = 405
+        text = "blocked"
+
+    with patch("hermes_cli.auth_qwen.httpx.post", return_value=_Rejected()):
+        with pytest.raises(AuthError) as excinfo:
+            _refresh_qwen_cli_tokens(_make_qwen_tokens())
+    assert excinfo.value.code == "qwen_refresh_failed"
+    message = str(excinfo.value)
+    assert "Alibaba Cloud (Token Plan)" in message and "Response: blocked" in message
+    assert "qwen auth" not in message
+
+
+def test_model_flow_qwen_oauth_missing_creds_points_at_api_key_providers(qwen_env, monkeypatch, capsys):
+    """No oauth_creds.json: the flow names the live alternatives, not the removed `qwen auth` command."""
+    from hermes_cli.model_setup_flows import _model_flow_qwen_oauth
+
+    prompt_called = {"value": False}
+    monkeypatch.setattr(
+        "hermes_cli.auth._prompt_model_selection",
+        lambda *args, **kwargs: prompt_called.__setitem__("value", True),
+    )
+
+    _model_flow_qwen_oauth({}, current_model="qwen3-coder-plus")
+
+    out = capsys.readouterr().out
+    assert "discontinued on 2026-04-15" in out
+    assert "Alibaba Cloud (Token Plan)" in out and "Alibaba Cloud (Coding Plan)" in out
+    assert "qwen auth" not in out
+    assert out.count("discontinued on 2026-04-15") == 1
+    assert prompt_called["value"] is False

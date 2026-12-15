@@ -60,7 +60,7 @@ class SyntheticHeavyAgent:
     def clear_interrupt(self) -> None:
         self._interrupt.clear()
 
-    def interrupt(self) -> None:
+    def interrupt(self, message: str | None = None) -> None:
         self._interrupt.set()
 
     close = interrupt

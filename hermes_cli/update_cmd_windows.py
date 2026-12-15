@@ -14,7 +14,9 @@ import sys
 import time as _time
 from datetime import datetime, timezone, UTC
 from pathlib import Path
+from typing import Any, Callable
 
+from agent.deadline import poll_until
 from hermes_cli.update_cmd_common import _best_effort
 
 logger = logging.getLogger("hermes_cli.update_cmd")  # log-record parity with the origin module
@@ -89,7 +91,7 @@ def _wait_for_windows_update_gateway_exit(pids: list[int], *, timeout: float) ->
         remaining = {pid for pid in remaining if _alive(pid)}
         return not remaining
 
-    _poll_until(_all_gone, max(timeout, 0.0), 0.25)
+    poll_until(_all_gone, max(timeout, 0.0), 0.25)
     return {pid for pid in remaining if _alive(pid)}
 
 
@@ -209,7 +211,7 @@ def _cwd_prefix(proc) -> str:
 
 _HOLDER_VALUE_FLAGS_FALLBACK = frozenset({
     "--profile", "-p", "--config", "--model", "-m", "--provider", "--reasoning", "--toolsets", "-t",
-    "--skills", "-s", "--continue", "-c", "--resume", "-r", "--oneshot", "-z", "--in", "--usage-file",
+    "--skills", "-s", "--continue", "-c", "--resume", "-r", "--oneshot", "-z", "--in", "--usage-file", "--cpu-profile",
 })
 _holder_value_flags_cache: frozenset | None = None
 
@@ -281,6 +283,9 @@ def _hermes_holder_subcommand(cmdline: str) -> str | None:
         elif token.startswith("-"):
             i += 1
         else:
+            # ``dashboard password`` sets the sign-in and exits: never a dashboard server to scan, stop or reap.
+            if token.lower() == "dashboard" and tokens[i + 1:i + 2] and tokens[i + 1].lower() == "password":
+                return "dashboard-password"
             return token.lower()
     return None
 
@@ -693,16 +698,6 @@ def _original_process_is_alive(psutil, pid: int, create_time: float) -> bool:
     return abs(current - create_time) <= 0.001
 
 
-def _poll_until(condition, timeout: float, interval: float = 0.2) -> bool:
-    """Poll *condition* every *interval* seconds until true (True) or *timeout* elapses (False)."""
-    deadline = _time.monotonic() + timeout
-    while _time.monotonic() < deadline:
-        if condition():
-            return True
-        _time.sleep(interval)
-    return False
-
-
 def _process_create_time(psutil, pid: int, label: str) -> float:
     """``create_time`` of *pid*; unreadable identity aborts the stop (RuntimeError)."""
     try:
@@ -748,7 +743,7 @@ def _stop_windows_gateway_service(
     def _alive() -> list[int]:
         return [pid for pid, create_time in expected_processes if _original_process_is_alive(psutil, pid, create_time)]
 
-    if _poll_until(lambda: service.status() == "stopped" and not _alive(), timeout):
+    if poll_until(lambda: service.status() == "stopped" and not _alive(), timeout, 0.2):
         return
     if service.status() != "stopped":
         raise RuntimeError(f"Windows service {name} did not stop within {timeout:.0f}s; venv mutation unsafe.")
@@ -760,7 +755,7 @@ def _start_windows_gateway_service(name: str, *, timeout: float = 30.0) -> None:
     """Start one previously paused Windows service and verify it is running."""
     service = _win_service(name)[1]
     _sc_exe("start", name, service, "running")
-    if not _poll_until(lambda: service.status() == "running", timeout):
+    if not poll_until(lambda: service.status() == "running", timeout, 0.2):
         raise RuntimeError(f"Windows service {name} did not start within {timeout:.0f}s")
 
 
@@ -775,7 +770,7 @@ def _restore_windows_gateway_service(name: str, *, timeout: float = 60.0) -> Non
             _start_windows_gateway_service(name)
         return status in ("running", "stopped")
 
-    if not _poll_until(_settled, timeout):
+    if not poll_until(_settled, timeout, 0.2):
         raise RuntimeError(f"Windows service {name} did not reach a restorable state within {timeout:.0f}s")
 
 
@@ -846,7 +841,7 @@ def _pause_windows_gateway_services(service_gateways, token: dict, profiles: dic
         return token
     except Exception as exc:
         restore_names = ([current_service_name] if current_service_name else []) + list(reversed(paused_services))
-        rollback: list[tuple[str, object]] = [(n, lambda n=n: _restore_windows_gateway_service(n)) for n in dict.fromkeys(restore_names)]
+        rollback: list[tuple[str, Callable[[], Any]]] = [(n, lambda n=n: _restore_windows_gateway_service(n)) for n in dict.fromkeys(restore_names)]
         if profiles or unmapped:
             rollback.append(("ordinary gateways", lambda: _resume_windows_gateways_after_update(token)))
         rollback_failures = []
@@ -971,12 +966,18 @@ def _pause_windows_gateways_for_update() -> dict | None:
     if None in homes.values():
         raise RuntimeError("Could not prove the Hermes home of unmapped gateway PID(s) "
                            + ", ".join(str(p) for p, h in homes.items() if h is None) + "; nothing was stopped")
-    unmapped = [
-        {"pid": int(pid), "argv": _try_call(lambda p=int(pid): _capture_gateway_argv(p),
-                                            "Could not capture argv for unmapped gateway %s: %s", int(pid)),
-         "home": homes[int(pid)], "ct": born[int(pid)]}
-        for pid in unmapped_pids
-    ]
+    # Settle host identity now too, from THIS gateway's own identity (the live host record only when it
+    # names this pid, else its proven home): a selector-less host argv is only recognisable while its
+    # record is live, and the replay runs after the kill. Without it the relaunch followed the sticky
+    # ``active_profile`` and the host stayed down (#132645).
+    from hermes_cli.gateway_restart_env import restart_argv_is_host_gateway
+    unmapped = []
+    for pid in unmapped_pids:
+        argv = _try_call(lambda p=int(pid): _capture_gateway_argv(p),
+                         "Could not capture argv for unmapped gateway %s: %s", int(pid))
+        host = _try_call(lambda a=argv, p=int(pid): restart_argv_is_host_gateway(list(a), pid=p, home=homes[p]),
+                         "Could not classify unmapped gateway %s: %s", int(pid)) if argv else None
+        unmapped.append({"pid": int(pid), "argv": argv, "home": homes[int(pid)], "ct": born[int(pid)], "host": host})
     intended = {
         "resume_needed": True, "unmapped_pids": unmapped_pids, "unmapped": unmapped,
         "profiles": {str(profile_processes[pid].profile): int(pid) for pid in running_pids
@@ -1374,9 +1375,18 @@ def _relaunch_paused_gateways(profiles: dict, unmapped: list) -> tuple[dict, lis
     launched_unmapped = []
     for entry in unmapped:
         argv, old_pid = entry.get("argv"), entry.get("pid")
-        # On the paused runtime's home (None on a pre-home record: the updater's own home, as before).
-        if argv and old_pid and _try_call(lambda o=old_pid, a=argv, h=entry.get("home"): launch_detached_gateway_restart_by_cmdline(
-                int(o), list(a), home=h),
+        # On the paused runtime's home (None on a pre-home record: the updater's own home, as before), as the
+        # identity the entry establishes. An older entry has no verdict: settle it here, once, from its argv and
+        # recorded home, and keep it on the entry so readiness looks for the gateway this replay starts.
+        host = _paused_entry_host(entry)
+        if host is None and argv and old_pid:
+            from hermes_cli.gateway_restart_env import restart_argv_is_host_gateway
+            host = _try_call(lambda a=argv, o=old_pid, h=entry.get("home"): restart_argv_is_host_gateway(
+                list(a), pid=int(o), home=h), "Could not classify unmapped gateway %s: %s", old_pid)
+            if isinstance(host, bool):
+                entry["host"] = host
+        if argv and old_pid and _try_call(lambda o=old_pid, a=argv, h=entry.get("home"), hh=host: launch_detached_gateway_restart_by_cmdline(
+                int(o), list(a), home=h, host=hh),
                                           "Could not restart unmapped Windows gateway (pid %s) after update: %s", old_pid):
             launched_unmapped.append(entry)
     return launched, launched_unmapped
@@ -1411,6 +1421,12 @@ def _relaunch_verify_timeout_s(profiles: dict, unmapped: list, pid_exists) -> fl
     return float(GATEWAY_RESTART_WATCHER_TIMEOUT_S) + _RELAUNCH_VERIFY_TIMEOUT_S
 
 
+def _paused_entry_host(entry: dict) -> bool | None:
+    """Is a paused unmapped gateway the host, as its entry establishes it: the verdict the pause settled from
+    that gateway's own identity, or (an older entry) the one its relaunch settled. ``None`` when neither ran."""
+    return entry["host"] if isinstance(entry.get("host"), bool) else None
+
+
 def _unmapped_ready_filter(entry: dict, taken: set):
     """``pid_filter`` matching the gateway an unmapped entry's replay started: a gateway running the
     same arguments after the (normalized) interpreter on the entry's home, born after the process it
@@ -1421,17 +1437,32 @@ def _unmapped_ready_filter(entry: dict, taken: set):
     ``home`` that is empty proves no runtime and is never matched."""
     import psutil
     from gateway.status import _looks_like_gateway_process, _same_hermes_home, get_process_start_time
+    from hermes_cli.gateway_restart_env import pin_host_profile_selector
     from hermes_cli.update_fleet_scope import gateway_pid_home
-    tail, old = list(entry.get("argv") or [])[1:], int(entry.get("pid") or 0)
-    home, old_ct = entry.get("home"), entry.get("ct")
+    argv, old = list(entry.get("argv") or []), int(entry.get("pid") or 0)
+    home, old_ct, host = entry.get("home"), entry.get("ct"), _paused_entry_host(entry)
+    # A host replay runs with ``--profile default`` pinned (``settle_host_respawn``) on the default root. Only an
+    # entry whose verdict says host accepts that form, and never by argv alone (a pre-home entry's host replay
+    # must read on the root), or an unrelated default gateway passes for it. Discovery can read a root gateway's
+    # home through today's sticky ``active_profile`` (a selector-less argv; on Windows any argv), so a host's
+    # replacement may read as its recorded home or the root.
+    from hermes_constants import get_default_hermes_root
+    tail = (pin_host_profile_selector(argv) if host else argv)[1:]
+    if "home" in entry:
+        homes: list[str] | None = [str(home)] if home else []
+        if host and homes:
+            homes.append(str(get_default_hermes_root()))
+    else:
+        homes = [str(get_default_hermes_root())] if host else None  # None: the pre-home argv-only match
 
     def same_runtime(pid: int) -> bool:
-        if "home" not in entry:
+        if homes is None:
             return True
-        if not home:
+        if not homes:
             return False
         live_home, ct = gateway_pid_home(pid), get_process_start_time(pid)
-        return live_home is not None and _same_hermes_home(live_home, home) and (old_ct is None or ct is None or ct > old_ct)
+        return (live_home is not None and any(_same_hermes_home(live_home, h) for h in homes)
+                and (old_ct is None or ct is None or ct > old_ct))
 
     def matches(pid: int) -> bool:
         if pid == old or pid in taken:
@@ -1536,7 +1567,7 @@ def _verify_relaunched_gateways_alive(token: dict, profiles: dict, unmapped: lis
     deadline = _time.monotonic() + _relaunch_verify_timeout_s(profiles, unmapped, _pid_exists)
     taken: set = set()
     # Profiles first: a gateway on a profile's home is that profile's, never an unmapped entry's.
-    targets = [(("profile", name), lambda _scan, h=Path(get_profile_dir(name)), o=int(old_pid): gateway_windows._live_gateway_pids(
+    targets: list[tuple[tuple[str, Any], Callable[..., Any], bool]] = [(("profile", name), lambda _scan, h=Path(get_profile_dir(name)), o=int(old_pid): gateway_windows._live_gateway_pids(
         home=h, pid_filter=lambda ps: [p for p in ps if int(p) != o]), True) for name, old_pid in sorted(profiles.items())]
     targets += [(("unmapped", i), lambda scan, f=_unmapped_ready_filter(entry, taken): f(scan()), False)
                 for i, entry in enumerate(unmapped)]
@@ -1594,15 +1625,21 @@ def _resume_unless_torn(token: dict) -> None:
     if token.get("pause_id"):
         whole, why = pause_record.tree_is_whole(token)
         if not whole:
-            # Starting gateways now would boot them on a half-written tree or the pre-sync
-            # dependencies. The durable record keeps the obligation for the next launch, which
-            # runs after the interrupted-pull restore and the dependency sync.
+            # Starting gateways now would boot them on a half-written tree, or on the previous
+            # dependencies while a sync that has not failed yet is still owed (once it failed they
+            # start on that generation, see _deps_hold_resume). The durable record keeps the
+            # obligation for the next launch, which runs after the interrupted-pull restore and
+            # the dependency sync.
             print(f"  ⚠ Paused gateway(s) left stopped: {why}.\n"
                   "    The next `hermes` command (or `hermes update`) restarts them.")
             token["resume_needed"] = False
             token["resume_deferred"] = why
             pause_record.sync(token)
             return
+    if pause_record.runs_on_previous_dependencies():
+        # Before the resume: a partial failure raises, and the gateways it did start still need this.
+        print("  ⚠ The dependency sync for this code failed: a paused gateway that starts now may run on the previous dependencies.\n"
+              "    Run `hermes update` again to finish it, then `hermes gateway restart` to load them.")
     try:
         _resume_paused_set(token)
     finally:

@@ -48,7 +48,7 @@ vi.mock('@/lib/model-options', () => ({
   requestModelOptions: vi.fn(async () => ({ models: [] }))
 }))
 vi.mock('./chat-drop-overlay', () => ({ ChatDropOverlay: () => null }))
-vi.mock('./chat-swap-overlay', () => ({ ChatSwapOverlay: () => null, ChatSyncBadge: () => null }))
+vi.mock('./chat-switch-indicator', () => ({ ChatSwitchIndicator: () => null }))
 vi.mock('./composer', () => ({ ChatBar: () => null, ChatBarFallback: () => null }))
 vi.mock('./hooks/use-file-drop-zone', () => ({
   useFileDropZone: () => ({ dragKind: null, dropHandlers: {} })
@@ -109,7 +109,6 @@ describe('ChatView render isolation', () => {
   it('does not re-render chat history when an unrelated parent idle tick updates', () => {
     const props = {
       gateway: null,
-      maxVoiceRecordingSeconds: 120,
       onAddContextRef: vi.fn(),
       onAddUrl: vi.fn(),
       onAttachDroppedItems: vi.fn(),

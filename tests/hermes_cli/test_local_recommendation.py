@@ -4,7 +4,7 @@ The recommendation itself is DERIVED (catalog.recommended_entry: best
 quality among resident entries clearing the pleasant speed floor, else
 fastest resident). Spilled models stay browseable but are never automatic
 recommendations, so nobody hand-maintains per-hardware-class picks. The
-one exception is a recognized product whose manufacturer chose its default
+one exception is a recognized product with defaults of its own
 (catalog._PRODUCT_DEFAULTS), tested at the bottom of this file.
 This table pins the model and reason across discrete and unified memory
 classes so changes to the recommendation remain reviewable.
@@ -58,8 +58,8 @@ def _unified(size_gb: float) -> HardwareBudget:
 #     8  | (no recommendation)      | (none fits)
 #    16  | (no recommendation)      | (none fits)
 #    24  | qwen3.8-27b             | (none fits)
-#    32  | qwen3.8-27b             | qwen3.6-35b-a3b
-#    48  | qwen3.8-27b             | qwen3.6-35b-a3b
+#    32  | qwen4-35b-a3b           | qwen4-35b-a3b
+#    48  | qwen4-35b-a3b           | qwen4-35b-a3b
 #    96  | qwen3.8-flash-next      | qwen3.8-flash-next
 #   128  | qwen3.8-flash-next      | qwen3.8-flash-next
 #   256  | qwen3.8-flash-next      | qwen3.8-flash-next
@@ -68,8 +68,12 @@ def _unified(size_gb: float) -> HardwareBudget:
 # Reading guide for reviewers:
 # - Discrete <=16 GB: nothing runs resident; no automatic recommendation.
 #   Browse remains available for explicit spill choices.
-# - Discrete 24-48 GB: the 27B is the flagship experience — dense reads
+# - Discrete 24 GB: the 27B is the flagship experience — dense reads
 #   at ~1 TB/s clear the floor easily, so quality decides.
+# - Discrete 32-48 GB: Qwen4 35B-A3B fits resident and ranks above the
+#   27B. Its UD-IQ4_XS build loads ~19 GiB (the engine reads the 10.7 GiB
+#   n-gram embedding table from disk on demand); on a 32 GB card that
+#   leaves 96K to 144K beside a desktop.
 # - 96 GB and up, discrete or unified: Flash Next fits resident. Its
 #   IQ4_XS build loads ~60 GiB — the engine reads the 26.8 GiB per-layer
 #   embedding table from disk on demand — so with its MTP head and
@@ -77,8 +81,10 @@ def _unified(size_gb: float) -> HardwareBudget:
 #   144K on 96 GB. It is the
 #   pick: highest quality, and its sparse decode clears the floor even at
 #   UMA bandwidth (~28 tok/s predicted at 210 GB/s).
-# - Unified 32-48 GB: the dense 27B predicts ~13 tok/s at UMA bandwidth
-#   (below the pleasant floor), so the 35B-A3B (~60 tok/s) wins.
+# - Unified 32-48 GB: Qwen4 35B-A3B fits and its sparse decode clears the
+#   floor (~44 tok/s predicted at UMA bandwidth). At 32 GB it holds 96K
+#   with the budget nearly full. Below about 31 GB only the 27B fits
+#   (~13 tok/s, below the pleasant floor), so there is no recommendation.
 # - Unified <=24 GB: no entry passes the physics check inside the UMA
 #   budget (spilling is impossible on UMA by construction — the pool IS
 #   the RAM). The pane's browse flow is the path for those machines
@@ -90,10 +96,10 @@ DECISION_TABLE = [
     (16, "unified", None, None),
     (24, "discrete", "qwen3.8-27b", "best-quality-resident"),
     (24, "unified", None, None),
-    (32, "discrete", "qwen3.8-27b", "best-quality-resident"),
-    (32, "unified", "qwen3.6-35b-a3b", "speed-gated-quality"),
-    (48, "discrete", "qwen3.8-27b", "best-quality-resident"),
-    (48, "unified", "qwen3.6-35b-a3b", "speed-gated-quality"),
+    (32, "discrete", "qwen4-35b-a3b", "best-quality-resident"),
+    (32, "unified", "qwen4-35b-a3b", "best-quality-resident"),
+    (48, "discrete", "qwen4-35b-a3b", "best-quality-resident"),
+    (48, "unified", "qwen4-35b-a3b", "best-quality-resident"),
     (96, "discrete", "qwen3.8-flash-next", "best-quality-resident"),
     (96, "unified", "qwen3.8-flash-next", "best-quality-resident"),
     (128, "discrete", "qwen3.8-flash-next", "best-quality-resident"),
@@ -147,7 +153,8 @@ def test_measured_n1x_profile_changes_speed_eligibility_not_fit_or_quality(monke
     entry = next(e for e in CATALOG if e.id == "qwen3.8-27b")
     assert predicted_decode_tok_s(entry, entry.variants[0], budget) >= PLEASANT_FLOOR_TOK_S
     picked = recommended_entry(budget)
-    expected = {24: None, 48: "qwen3.8-27b", 256: "qwen3.8-flash-next"}[capacity]
+    # At 48 GB the measured rate makes the 27B eligible, and Qwen4 35B-A3B still outranks it.
+    expected = {24: None, 48: "qwen4-35b-a3b", 256: "qwen3.8-flash-next"}[capacity]
     assert (picked[0].id if picked else None) == expected
 
 
@@ -241,13 +248,13 @@ def test_unified_never_recommends_a_below_floor_dense_model():
 
 
 @pytest.mark.parametrize("budget", [
-    *(_unified(gb) for gb in (16, 24, 31.5, 32, 48, 64, 96, 128, 256)),
+    *(_unified(gb) for gb in (16, 24, 28, 31.5, 32, 48, 64, 96, 128, 256)),
     *(_discrete(gb) for gb in (8, 12, 16, 24, 32, 48, 96)),
 ], ids=lambda b: f"{'unified' if b.uma else 'discrete'}-{b.total_device_bytes / _GIB:g}")
 def test_a_derived_recommendation_always_clears_the_floor(budget):
-    """A machine where nothing resident reaches the floor gets no recommendation. A "32 GB" laptop
-    reads 31.5 GB, where only the 27B fits and runs well under the floor on an iGPU or the CPU;
-    it stays one click away in Browse."""
+    """A machine where nothing resident reaches the floor gets no recommendation. A 28 GB pool
+    holds only the 27B, which runs well under the floor on an iGPU or the CPU; it stays one click
+    away in Browse."""
     picked = recommended_entry(budget)
     if picked is None or picked[1] == "product-default":
         return
@@ -278,24 +285,40 @@ _N1X_PCI_ID = 0x2E1210DE  # NVML packs the device ID above the 16-bit vendor ID
     {"gpu_pci_id": _N1X_PCI_ID},
     {"gpu_name": "NVIDIA RTX Spark N1X (5120-core Blackwell RTX GPU)"},
 ])
-def test_the_rtx_spark_defaults_to_the_27b_with_flash_next_still_fitting(identity):
-    """Its manufacturer's pick. Flash Next fits too and stays one click away; on Windows it loads
-    once the carve-out leaves Windows enough commit to back it."""
+def test_the_rtx_spark_defaults_to_qwen4_with_flash_next_still_fitting(identity):
+    """Flash Next fits too and stays one click away; on Windows it loads once the carve-out leaves
+    Windows enough commit to back it."""
     from dataclasses import replace
 
     budget = replace(_unified(128), platform="win32", **identity)
     picked = recommended_entry(budget)
-    assert (picked[0].id, picked[1]) == ("qwen3.8-27b", "product-default")
+    assert (picked[0].id, picked[1]) == ("qwen4-35b-a3b", "product-default")
     flash_next = next(e for e in CATALOG if e.id == "qwen3.8-flash-next")
     choice = select_variant(flash_next, budget)
     assert choice is not None and choice.zero_spill
 
 
-def test_the_derived_rule_decides_on_other_platforms_backends_and_when_the_default_is_ineligible():
+def test_the_rtx_spark_keeps_the_27b_where_qwen4_cannot_be_its_default():
+    """An engine too old to load Qwen4 (the caller drops the entry) and a pool Qwen4 does not fit
+    both get the next default. Without it the derived rule would hand a 128 GB unit Flash Next."""
     from dataclasses import replace
 
     spark = replace(_unified(128), platform="win32", gpu_pci_id=_N1X_PCI_ID)
-    without_the_27b = tuple(e for e in CATALOG if e.id != "qwen3.8-27b")
-    assert recommended_entry(spark, without_the_27b)[1] != "product-default"
+    without_qwen4 = tuple(e for e in CATALOG if e.id != "qwen4-35b-a3b")
+    picked = recommended_entry(spark, without_qwen4)
+    assert (picked[0].id, picked[1]) == ("qwen3.8-27b", "product-default")
+    small = replace(_unified(30), platform="win32", gpu_pci_id=_N1X_PCI_ID)
+    qwen4 = select_variant(next(e for e in CATALOG if e.id == "qwen4-35b-a3b"), small)
+    assert qwen4 is None or not qwen4.zero_spill
+    picked = recommended_entry(small)
+    assert (picked[0].id, picked[1]) == ("qwen3.8-27b", "product-default")
+
+
+def test_the_derived_rule_decides_on_other_platforms_backends_and_when_no_default_is_eligible():
+    from dataclasses import replace
+
+    spark = replace(_unified(128), platform="win32", gpu_pci_id=_N1X_PCI_ID)
+    without_its_defaults = tuple(e for e in CATALOG if e.id not in ("qwen4-35b-a3b", "qwen3.8-27b"))
+    assert recommended_entry(spark, without_its_defaults)[1] != "product-default"
     assert recommended_entry(replace(spark, platform="linux"))[1] != "product-default"
     assert recommended_entry(spark, backend="vulkan")[1] != "product-default"

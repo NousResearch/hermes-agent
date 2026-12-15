@@ -18,8 +18,8 @@ def _session(**extra):
 def test_notification_dispatch_guard_keeps_items_pending(monkeypatch, unavailable):
     """No notification submit or error frame while the owner cannot run a turn."""
     import queue
-    from tools.process_registry import process_registry
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
+    from terminal_backends.process_registry import process_registry
 
     session = _session(_kanban_pending=["kanban waiting"])
     session["agent" if unavailable == "agent" else "_closing"] = None if unavailable == "agent" else True

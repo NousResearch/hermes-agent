@@ -87,7 +87,8 @@ def test_git_reads_filter_credentials_without_losing_safe_diffs(
     assert ("PRIVATE_EXAMPLE" in diff) is not locked
     for endpoint in ("/api/git/file-diff", "/api/git/review/diff"):
         response = client.get(endpoint, params={"path": str(root), "file": ".env", "staged": change != "unstaged"})
-        assert response.status_code == (403 if locked else 200)
+        # A credential file is refused as /api/fs refuses it, locked or not.
+        assert response.status_code == 403
         # A pathspec is not a file name and must not expand into credential files.
         for file in (":(top)*", ".", "archive"):
             response = client.get(endpoint, params={"path": str(root), "file": file, "staged": change != "unstaged"})

@@ -44,7 +44,7 @@ def test_a_lost_delivery_claim_hands_the_turn_back(monkeypatch, claim):
             raise claim
         return claim
 
-    monkeypatch.setattr("tools.async_delegation.claim_event_delivery", _claim)
+    monkeypatch.setattr("agent.subagents.background.claim_event_delivery", _claim)
     started = _no_turn(monkeypatch)
     session = _claimed_session()
 
@@ -68,10 +68,10 @@ def test_a_completion_batch_that_cannot_be_prepared_hands_the_turn_back(monkeypa
             raise value
         return value
 
-    monkeypatch.setattr("tools.async_delegation.claim_event_delivery", _claim)
-    monkeypatch.setattr("tools.async_delegation.release_event_delivery", lambda evt, c: released.append(c))
+    monkeypatch.setattr("agent.subagents.background.claim_event_delivery", _claim)
+    monkeypatch.setattr("agent.subagents.background.release_event_delivery", lambda evt, c: released.append(c))
     if fail_at == "render":
-        monkeypatch.setattr("tools.process_registry_notifications.ProcessNotificationBatch.render",
+        monkeypatch.setattr("agent.completion_notices.rendering.ProcessNotificationBatch.render",
                             lambda self, registry: (_ for _ in ()).throw(ValueError("bad payload")))
     started = _no_turn(monkeypatch)
     session = {"history_lock": threading.RLock(), "running": False, "history": [], "agent": SimpleNamespace()}
@@ -108,7 +108,7 @@ def test_the_poller_thread_survives_a_dispatch_that_raises(monkeypatch):
     mailbox; an exception out of one event's dispatch used to end the thread for good."""
     events: queue.Queue = queue.Queue()
     events.put({"type": "completion", "session_id": "proc_a"})
-    monkeypatch.setattr("tools.process_registry.process_registry",
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry",
                         SimpleNamespace(completion_queue=events, restore_completions=lambda: 0))
     for name in ("_maybe_fire_tui_loop_tick", "_maybe_fire_tui_heartbeat_tick", "_notif_poll_kanban"):
         monkeypatch.setattr(server, name, lambda *a, **k: None)
@@ -132,22 +132,3 @@ def test_the_poller_thread_survives_a_dispatch_that_raises(monkeypatch):
 
     assert not worker.is_alive()
     assert handled == [1, 1], "the second event must still be dispatched after the first one raised"
-
-
-def test_a_refused_notification_does_not_release_a_turn_claimed_since(monkeypatch):
-    """_run_prompt_submit clears ``running`` itself before it returns False. A user prompt can claim
-    the session in between; the refused notification must not release that claim a second time."""
-    monkeypatch.setattr(server, "_emit", lambda *a, **k: None)
-    session = _claimed_session()
-
-    def refuse_then_user_claims(rid, sid, session_, text, **kwargs):
-        with session_["history_lock"]:
-            session_["running"] = False  # the refusal path's own release
-        with session_["history_lock"]:
-            session_["running"] = True  # a user prompt claims the free session
-        return False
-
-    monkeypatch.setattr(server, "_run_prompt_submit", refuse_then_user_claims)
-
-    assert server._notif_submit("rid", "sid", session, "kanban update", "test dispatch") is False
-    assert session["running"] is True

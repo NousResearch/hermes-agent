@@ -49,6 +49,12 @@ export interface GatewayClientOptions {
   onUncorrelatedError?: JsonRpcRequestChannelOptions['onUncorrelatedError']
   /** Return true to intercept the default closed-state transition. */
   onSocketClose?: (event: SocketCloseInfo) => boolean | void
+  /**
+   * On a socket that stays open, treat a session frame whose seq skips past the applied cursor as
+   * a hole: park that session's live frames and fetch only its missing window
+   * (`catchUpSession`). Off by default; the Desktop turns it on.
+   */
+  catchUpLiveGaps?: boolean
   /** Fetch `session.events.since` after a reconnect (default). Off for notification-only feeds whose peer never answers RPCs. */
   replay?: boolean
   requestIdPrefix?: string
@@ -178,6 +184,24 @@ interface ReplayFrame {
 }
 
 /**
+ * How a live catch-up ended. `current`: the owner advertised nothing past the applied cursor
+ * (quiet computation). `recovered`: missing frames were applied in order. `snapshot`: the owner
+ * could not replay the window, so a `session.replay_gap` asks the consumer for a snapshot.
+ * `failed`: the owner did not answer. `skipped`: no open socket, replay off, or a replay for this
+ * session is already in flight (its frames are parked behind it).
+ */
+export type SessionCatchUpOutcome = 'current' | 'failed' | 'recovered' | 'skipped' | 'snapshot'
+
+/**
+ * Applied progress for one session on this client: the cursor and when it last advanced live
+ * (`confirmedAt`, ms since epoch) — the "last confirmed" a catching-up session shows.
+ */
+export interface SessionProgress {
+  confirmedAt: number | undefined
+  seq: number
+}
+
+/**
  * Most reconnect cursors one client keeps (least recently advanced retire first). Owners keep
  * replay rings for at most 64 sessions (`tui_gateway/event_replay.py::_REPLAY_SESSIONS_MAX`), so a
  * cursor idle behind this many busier sessions is almost never still servable. Retiring it says
@@ -214,6 +238,19 @@ const backendKey = (url: string): string => {
 const replaySessionGone = (error: unknown): boolean =>
   (error as { data?: { reason?: unknown } } | null)?.data?.reason === 'not_found'
 
+/** What one live catch-up answer says, given the cursor it was asked from. */
+function catchUpOutcome(answer: ReplayFrame | null, lastSeen: number): Exclude<SessionCatchUpOutcome, 'skipped'> {
+  if (!answer || answer.error) {
+    return 'failed'
+  }
+
+  if (answer.snapshot_required === true || answer.truncated === true) {
+    return 'snapshot'
+  }
+
+  return typeof answer.latest_seq === 'number' && answer.latest_seq > lastSeen ? 'recovered' : 'current'
+}
+
 export class JsonRpcGatewayClient {
   private socket: WebSocketLike | null = null
   private state: ConnectionState = 'idle'
@@ -222,6 +259,8 @@ export class JsonRpcGatewayClient {
   private readonly events = new GatewayEventHub()
   /** Last observed event seq per session_id — drives lossless reconnect replay. */
   private lastSeenSeq = new Map<string, number>()
+  /** When each session's cursor last advanced on a live frame (ms since epoch). */
+  private confirmedAt = new Map<string, number>()
   /** Invalidates an interrupted replay so its async cleanup cannot own a replacement socket. */
   private replayGeneration = 0
   /**
@@ -296,6 +335,7 @@ export class JsonRpcGatewayClient {
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
       notConnectedErrorMessage: options.notConnectedErrorMessage ?? 'gateway not connected',
       onSocketClose: options.onSocketClose ?? (() => false),
+      catchUpLiveGaps: options.catchUpLiveGaps ?? false,
       replay: options.replay ?? true,
       requestIdPrefix: options.requestIdPrefix ?? 'r',
       onRequestHandlerError: options.onRequestHandlerError,
@@ -677,10 +717,118 @@ export class JsonRpcGatewayClient {
       return
     }
 
+    if (sid && typeof seqValue === 'number' && this.opensLiveGap(sid, seqValue, event.replay_epoch)) {
+      // A frame the owner numbered past our cursor in the same numbering: the frames between were
+      // lost on an open socket. Park this one and fetch only the missing window.
+      void this.catchUpSession(sid, event)
+
+      return
+    }
+
     // Parked frames adopt their epoch when flushed, after the replayed gap.
     if (sid) { this.adoptSessionReplayEpoch(sid, event.replay_epoch) }
     this.recordSeq(event)
     this.dispatchEvent(event)
+  }
+
+  /** True when a live frame skips past the applied cursor within the same session numbering. */
+  private opensLiveGap(sid: string, seq: number, epoch: unknown): boolean {
+    if (!this.options.catchUpLiveGaps || !this.options.replay || !Number.isFinite(seq)) {
+      return false
+    }
+
+    const prev = this.lastSeenSeq.get(sid)
+    const sessionEpoch = this.replayEpochBySession.get(sid)
+    const sameNumbering = typeof epoch !== 'string' || !epoch || !sessionEpoch || epoch === sessionEpoch
+
+    return prev !== undefined && seq > prev + 1 && sameNumbering
+  }
+
+  /** Applied progress for *sessionId*, or undefined when this client holds no cursor for it. */
+  sessionProgress(sessionId: string): SessionProgress | undefined {
+    const seq = this.lastSeenSeq.get(sessionId)
+
+    return seq === undefined ? undefined : { confirmedAt: this.confirmedAt.get(sessionId), seq }
+  }
+
+  /**
+   * Compare the owner's latest seq for one session with what this client applied, on the socket
+   * that is open now, and apply whatever is missing in order. Only this session's live frames wait
+   * behind the request (unrelated sessions keep streaming); nothing is resubmitted. *parked* is the
+   * live frame that revealed a hole: its session is then known to be behind, so the consumer hears
+   * `session.catch_up` (behind, then current) and a window the owner cannot answer escalates to a
+   * `session.replay_gap` snapshot instead of silently skipping the lost frames.
+   */
+  async catchUpSession(sid: string, parked?: GatewayEvent): Promise<SessionCatchUpOutcome> {
+    const generation = this.replayGeneration
+    const pending = this.replayHold?.get(sid)
+
+    if (pending || !this.options.replay || this.socket?.readyState !== WebSocket.OPEN) {
+      if (parked) {
+        pending ? pending.events.push(parked) : this.dispatchParkedFrame(parked)
+      }
+
+      return 'skipped'
+    }
+
+    this.holdSession(sid, parked)
+    const lastSeen = this.lastSeenSeq.get(sid) ?? 0
+
+    if (parked) {
+      this.dispatchCatchUp(sid, 'behind', parked.seq)
+    }
+
+    const answer = await this.fetchSessionReplay(sid, lastSeen, generation)
+
+    if (this.replayGeneration !== generation) {
+      return 'skipped'
+    }
+
+    const outcome = catchUpOutcome(answer, lastSeen)
+
+    // Lost frames nothing replayed (a known hole the owner did not answer, or a window it evicted):
+    // only a snapshot can show them. A canonical `snapshot_required` answer already raised this
+    // gap in applyReplayEpochs; a legacy `truncated` one skipped the window silently.
+    if ((parked && outcome === 'failed') || (outcome === 'snapshot' && answer?.snapshot_required !== true)) {
+      this.dispatchEvent({ type: 'session.replay_gap', session_id: sid, payload: { latest_seq: answer?.latest_seq } })
+    }
+
+    if (parked) {
+      this.dispatchCatchUp(sid, outcome === 'recovered' || outcome === 'current' ? 'current' : outcome)
+    }
+
+    return outcome
+  }
+
+  private dispatchParkedFrame(event: GatewayEvent): void {
+    if (event.session_id) { this.adoptSessionReplayEpoch(event.session_id, event.replay_epoch) }
+    this.recordSeq(event)
+    this.dispatchEvent(event)
+  }
+
+  private dispatchCatchUp(sid: string, state: 'behind' | 'current' | 'failed' | 'snapshot', advertisedSeq?: number): void {
+    this.dispatchEvent({
+      type: 'session.catch_up',
+      session_id: sid,
+      payload: {
+        state,
+        applied_seq: this.lastSeenSeq.get(sid),
+        last_confirmed_at: this.confirmedAt.get(sid),
+        ...(typeof advertisedSeq === 'number' ? { advertised_seq: advertisedSeq } : {})
+      }
+    })
+  }
+
+  /** Park one session's live frames behind a catch-up on the current socket generation. */
+  private holdSession(sid: string, parked: GatewayEvent | undefined): void {
+    let resolve!: (valid: boolean) => void
+
+    const promise = new Promise<boolean>(settle => {
+      resolve = settle
+    })
+
+    this.replayHold ??= new Map()
+    this.replayHold.set(sid, { events: parked ? [parked] : [], promise, resolve })
   }
 
   /**
@@ -699,6 +847,7 @@ export class JsonRpcGatewayClient {
 
     if (seq > prev) {
       this.advanceCursor(sid, seq)
+      this.confirmedAt.set(sid, Date.now())
     }
   }
 
@@ -717,6 +866,7 @@ export class JsonRpcGatewayClient {
       const epoch = this.replayEpochBySession.get(oldest)
       this.lastSeenSeq.delete(oldest)
       this.replayEpochBySession.delete(oldest)
+      this.confirmedAt.delete(oldest)
       this.dispatchEvent({ type: 'session.replay_gap', session_id: oldest, payload: { replay_epoch: epoch, latest_seq: latest } })
     }
   }
@@ -1007,9 +1157,10 @@ export class JsonRpcGatewayClient {
     }
   }
 
-  private async fetchSessionReplay(sid: string, lastSeen: number, replayGeneration: number): Promise<void> {
+  /** The owner's answer for one session's window (null when it refused or did not answer). */
+  private async fetchSessionReplay(sid: string, lastSeen: number, replayGeneration: number): Promise<ReplayFrame | null> {
     if (this.replayGeneration !== replayGeneration) {
-      return
+      return null
     }
 
     try {
@@ -1030,10 +1181,12 @@ export class JsonRpcGatewayClient {
       // settling. Its results and cleanup must not consume the replacement
       // socket's replay window.
       if (this.replayGeneration !== replayGeneration) {
-        return
+        return null
       }
 
       this.applyReplayWindow(sid, result, replayGeneration)
+
+      return result ?? null
     } catch (error) {
       // Replay is an optimization over lossy-reconnect; never surface errors. But the owner's
       // `not_found` is an answer, not a lost request: the session is gone (deleted, pruned),
@@ -1043,6 +1196,8 @@ export class JsonRpcGatewayClient {
         this.lastSeenSeq.delete(sid)
         this.replayEpochBySession.delete(sid)
       }
+
+      return null
     } finally {
       if (this.replayGeneration === replayGeneration) {
         this.flushReplayHold(sid, replayGeneration)
@@ -1121,6 +1276,7 @@ export class JsonRpcGatewayClient {
       }
 
       this.advanceCursor(sid, seq)
+      this.confirmedAt.set(sid, Date.now())
     }
 
     this.dispatchEvent(event)

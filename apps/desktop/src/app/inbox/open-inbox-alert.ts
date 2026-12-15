@@ -38,8 +38,10 @@ export function inboxRun(item: InboxItem, profile: string): InboxRun {
  *  result unread. */
 export function openInboxItem(item: InboxItem, profile: string, navigate: OpenSessionNavigate): void {
   if (item.unread) {
-    markInboxItemReadOnceDisplayed(item.session_id, error =>
-      notifyError(error, translateNow('inbox.markReadFailed'))
+    markInboxItemReadOnceDisplayed(
+      item.session_id,
+      error => notifyError(error, translateNow('inbox.markReadFailed')),
+      item.read_revision === undefined ? undefined : { seen: item.read_revision }
     )
   }
 

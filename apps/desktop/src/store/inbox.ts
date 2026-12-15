@@ -626,7 +626,7 @@ export async function reviewInboxItem(sessionId: string, reviewed: boolean): Pro
 export function markInboxItemReadOnceDisplayed(
   sessionId: string,
   onError: (error: unknown) => void,
-  looked?: { fallback: () => void; seen: number }
+  looked?: { fallback?: () => void; seen: number }
 ): void {
   const { connectionId, profile, scope: opened } = currentScope()
   // The read state the user opened, not the one current when the transcript finally shows.
@@ -653,7 +653,7 @@ export function markInboxItemReadOnceDisplayed(
         if (row?.unread) {
           markInboxItemReadOnceDisplayed(sessionId, onError)
         } else if (!row && looked) {
-          lookUpReceipt(sessionId, true, looked.fallback)
+          lookUpReceipt(sessionId, true, looked.fallback ?? (() => {}))
         }
       },
       owner: { connectionId, profile },

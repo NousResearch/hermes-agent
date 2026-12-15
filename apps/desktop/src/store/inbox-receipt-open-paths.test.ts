@@ -27,6 +27,8 @@ const wire = vi.hoisted(() => ({
 }))
 
 vi.mock('@/hermes', () => ({ setApiRequestProfile: () => {}, setSessionUnreadRemote: wire.setUnread }))
+vi.mock('@/app/cron/open-cron-run', () => ({ openCronRun: vi.fn() }))
+vi.mock('@/app/open-session', () => ({ openSession: vi.fn() }))
 vi.mock('@/app/routes', () => ({ INBOX_ROUTE: '/inbox' }))
 vi.mock('@/store/native-notifications', () => ({ dispatchNativeNotification: vi.fn() }))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
@@ -209,6 +211,21 @@ describe('an Inbox result opened by a route keeps its versioned read receipt (PR
     expect(wire.reads.at(-1)).toEqual({ read: true, read_revision: 6, session_id: 'c' })
     expect(wire.older).toEqual({ read_revision: 7, unread: false })
     expect(wire.setUnread).not.toHaveBeenCalled()
+  })
+
+  it('uses the alert lookup revision even when a newer page arrives before display', async () => {
+    const { openInboxItem } = await import('@/app/inbox/open-inbox-alert')
+    const item = { ...$inboxItems.get()[0], session_id: 'c', read_revision: 4 }
+    openInboxItem(item, 'default', vi.fn())
+    wire.older = { read_revision: 6, unread: true }
+    $inboxItems.set([{ ...item, read_revision: 6 }])
+    setSelectedStoredSessionId('c')
+    focused().set('c')
+    publishSessionState('rt-c', createClientSessionState('c'))
+    $activeSessionId.set('rt-c')
+    await settle()
+    expect(wire.reads).toEqual([{ read: true, read_revision: 4, session_id: 'c' }])
+    expect(wire.older).toEqual({ read_revision: 6, unread: true })
   })
 
   it('a cron chat the backend says is no kept result keeps the sidebar clear', async () => {

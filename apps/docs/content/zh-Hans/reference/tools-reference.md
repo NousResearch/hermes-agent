@@ -14,6 +14,10 @@ description: "Hermes 内置工具权威参考，按工具集分组"
 除内置工具外，Hermes 还可从 MCP 服务器动态加载工具。MCP 工具以 `mcp_<server>_` 为前缀（例如，`github` MCP 服务器的 `mcp_github_create_issue`）。配置方法见 [MCP 集成](../user-guide/features/mcp.md)。
 :::
 
+## 智能体间通信工具
+
+`a2a_discover` 读取对端的智能体名片，`a2a_list` 列出已知对端及会话，`a2a_history` 根据上下文 ID 读取已保存的会话。`a2a_call` 向单个对端发送消息，`a2a_orchestrate` 根据声明的能力分发请求。只发送愿意与接收方共享的内容。
+
 ## `browser` 工具集
 
 `browser_exec` 和 `browser_vault` 驱动浏览器会话——Hermes 启动的 Chromium、云端浏览器，或通过 `/browser connect` 连接的浏览器。`browser_cdp` 和 `browser_dialog` 仅在配置了 CDP 端点（`/browser connect`、`BROWSER_CDP_URL` 或 `browser.cdp_url`）时提供，并作用于该浏览器；Hermes 启动的会话和云端会话中没有这两个工具。参见[浏览器自动化](../user-guide/features/browser.md)。

@@ -14,6 +14,10 @@ This page documents Hermes' built-in tools, grouped by toolset. Availability var
 In addition to built-in tools, Hermes can load tools dynamically from MCP servers. MCP tools appear with the prefix `mcp__<server>__` (e.g., `mcp__github__create_issue` for the `github` MCP server). See [MCP Integration](../user-guide/features/mcp.md) for configuration.
 :::
 
+## Agent-to-agent tools
+
+Use [A2A](../user-guide/messaging/a2a.md) to work with a peer agent. `a2a_discover` reads its Agent Card, `a2a_list` shows known peers and conversations, and `a2a_history` recalls a saved conversation by context ID. `a2a_call` sends a message to one peer; `a2a_orchestrate` routes a request by advertised capability. Only send content you intend to share with the receiving agents.
+
 ## `browser` toolset
 
 `browser_exec` and `browser_vault` drive the browser session — the Chromium Hermes launches, a cloud browser, or the browser attached with `/browser connect`. `browser_cdp` and `browser_dialog` are offered only while a CDP endpoint is configured (`/browser connect`, `BROWSER_CDP_URL` or `browser.cdp_url`) and act on that browser; they are absent for launched and cloud sessions. See [Browser Automation](../user-guide/features/browser.md).

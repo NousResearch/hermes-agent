@@ -388,6 +388,37 @@ function MarkdownCode({ className, children, ...props }: ComponentProps<'code'>)
   return <RichCodeBlock code={code} fallback={highlighted} language={language} />
 }
 
+/** The view switcher's modes (left→right) and the active one. `rendersInline`:
+ *  the file pane draws `rendered` itself (Markdown, CSV/TSV table);
+ *  `htmlRendered`: the pane owns `rendered` (live HTML). */
+function planPreviewModes({
+  hasDiff,
+  htmlRendered,
+  rendersInline,
+  userMode
+}: {
+  hasDiff: boolean
+  htmlRendered: boolean
+  rendersInline: boolean
+  userMode: null | PreviewViewMode | undefined
+}): { mode: PreviewViewMode; modes: PreviewViewMode[] } {
+  const modes: PreviewViewMode[] = [
+    ...(rendersInline || htmlRendered ? (['rendered'] as const) : []),
+    'source',
+    ...(hasDiff ? (['diff'] as const) : [])
+  ]
+
+  const autoMode: PreviewViewMode = hasDiff ? 'diff' : rendersInline ? 'rendered' : 'source'
+
+  // The pane hands an HTML file over only once Source was picked; that pick
+  // outranks the diff-first default.
+  if (userMode && modes.includes(userMode)) {
+    return { mode: userMode, modes }
+  }
+
+  return { mode: htmlRendered ? 'source' : autoMode, modes }
+}
+
 function MarkdownTable({ className, ...rest }: ComponentProps<'table'>) {
   return (
     <div className="mb-4 w-full overflow-x-auto rounded-lg border border-border last:mb-0">
@@ -1422,24 +1453,13 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   if (isText && state.text !== undefined) {
     const isMarkdown = (state.language || target.language) === 'markdown'
     const tableDelimiter = tableDelimiterForPath(filePath)
-    const hasDiff = Boolean(state.diff && state.diff.trim())
-    // Order the toggle reads left→right; default lands on the most useful view.
-    const modes: PreviewViewMode[] = []
 
-    if (isMarkdown || tableDelimiter || onSelectRendered) {
-      modes.push('rendered')
-    }
-
-    modes.push('source')
-
-    if (hasDiff) {
-      modes.push('diff')
-    }
-
-    const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown || tableDelimiter ? 'rendered' : 'source'
-    // The pane hands an HTML file over only once Source was picked; that pick
-    // outranks the diff-first default.
-    const mode = userMode && modes.includes(userMode) ? userMode : onSelectRendered ? 'source' : autoMode
+    const { mode, modes } = planPreviewModes({
+      hasDiff: Boolean(state.diff && state.diff.trim()),
+      htmlRendered: Boolean(onSelectRendered),
+      rendersInline: isMarkdown || Boolean(tableDelimiter),
+      userMode
+    })
 
     const selectMode = (next: PreviewViewMode) => {
       if (next === 'rendered' && onSelectRendered) {

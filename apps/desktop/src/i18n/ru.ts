@@ -22,6 +22,7 @@ import { ruNotifications } from './ru_notifications'
 import { ruOnboarding } from './ru_onboarding'
 import { ruPersonalities } from './ru_personalities'
 import { ruPluginPreviewAccess } from './ru_plugin_preview_access'
+import { ruPluginUninstallImpact } from './ru_plugin_uninstall_impact'
 import { ruPluginUpdateAll } from './ru_plugin_update_all'
 import { ruPluginSettings, ruPluginsTab } from './ru_plugins'
 import { RU_NOUN, RU_PLURAL } from './ru_plural'
@@ -1645,7 +1646,7 @@ export const ruOverrides = {
     remotePluginHint:
       'Откройте этот профиль на его шлюзе, чтобы управлять плагинами. Для установки плагинов используется подключённый шлюз.',
     showAllToolsets: (count: number) => `Показать все (${count})`,
-    plugins: { ...ruPluginPreviewAccess, ...ruPluginsTab, ...ruPluginUpdateAll, ...ruDesktopHalf },
+    plugins: { ...ruPluginPreviewAccess, ...ruPluginsTab, ...ruPluginUpdateAll, ...ruPluginUninstallImpact, ...ruDesktopHalf },
     tabSkills: 'Навыки',
     tabToolsets: 'Инструменты',
     configuringProfile: 'Настраивается:',

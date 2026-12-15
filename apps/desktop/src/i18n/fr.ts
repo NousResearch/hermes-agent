@@ -24,6 +24,7 @@ import { frNotifications } from './fr_notifications'
 import { frOnboarding } from './fr_onboarding'
 import { frPersonalities } from './fr_personalities'
 import { frPluginPreviewAccess } from './fr_plugin_preview_access'
+import { frPluginUninstallImpact } from './fr_plugin_uninstall_impact'
 import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
@@ -2740,6 +2741,7 @@ export const frOverrides = {
       pinnedBadge: (sha: string) => `épinglé @ ${sha}`,
       ...frPluginUpdate,
       ...frPluginUpdateAll,
+      ...frPluginUninstallImpact,
       ...frDesktopHalf,
       ...frPluginPreviewAccess,
       uninstall: 'Désinstaller',

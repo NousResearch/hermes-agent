@@ -5,6 +5,7 @@ import { revokeGrantsIfUninstalled } from '@/contrib/plugin-files'
 import type { PluginRecord } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins, uninstallDiskPlugin } from '@/contrib/runtime-loader'
 import type { Translations } from '@/i18n/types'
+import { connectorTitle } from '@/lib/connector-tools'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import {
   type AgentPluginRow,
@@ -16,6 +17,8 @@ import {
 } from '@/store/agent-plugins'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
+
+import { appsUsedByPackage, joinImpactNames } from '../connectors/data/package-refs'
 
 type PluginsCopy = Translations['skills']['plugins']
 
@@ -46,12 +49,21 @@ export async function rescanAll(requestGateway: GatewayRequest, scope: null | st
   }
 }
 
+/** The uninstall confirmation's body: what leaves the profile, then the connected apps the package
+ *  refers to, which stay connected (an app account is app-wide, never owned by one package). */
+export function uninstallConfirmBody(row: Pick<AgentPluginRow, 'connectors' | 'name'>, scopeLabel: string, p: PluginsCopy) {
+  const apps = appsUsedByPackage(row, connectorTitle)
+  const body = p.uninstallConfirmBody(row.name, scopeLabel)
+
+  return apps.length ? `${body}\n\n${p.uninstallAppsStay(joinImpactNames(apps, p.uninstallAppMayUse))}` : body
+}
+
 /** Uninstall an agent plugin from one profile after the user confirms. The rescan prunes the
  *  app-level desktop half whose source package just went away; its folder grants go with it, and
  *  only then (another profile may still install the package). */
 export async function runAgentPluginUninstall(
   request: GatewayRequest,
-  row: Pick<AgentPluginRow, 'key' | 'name'>,
+  row: Pick<AgentPluginRow, 'connectors' | 'key' | 'name'>,
   desktop: null | Pick<PluginRecord, 'id'>,
   target: { owner: SettingsOwner | undefined; scope: null | string; scopeLabel: string },
   p: PluginsCopy
@@ -59,7 +71,7 @@ export async function runAgentPluginUninstall(
   const { owner, scope, scopeLabel } = target
   const ok = await confirm({
     confirmLabel: p.uninstall,
-    description: p.uninstallConfirmBody(row.name, scopeLabel),
+    description: uninstallConfirmBody(row, scopeLabel, p),
     destructive: true,
     title: p.uninstallConfirmTitle(row.name)
   })

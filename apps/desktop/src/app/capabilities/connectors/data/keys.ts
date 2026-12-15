@@ -40,6 +40,8 @@ export const connectorToolsQueryKey = (scope: ProfileScope, slug: string) => sco
 
 export const pluginServersQueryKey = (scope: ProfileScope) => scoped(scope, 'plugin-servers')
 
+export const installedPackagesQueryKey = (scope: ProfileScope) => scoped(scope, 'installed-packages')
+
 export const PLUGIN_SERVERS_STALE_TIME = 5 * MINUTE
 
 export const pluginProbeQueryKey = (scope: ProfileScope, name: string) => scoped(scope, 'plugin-probe', name)

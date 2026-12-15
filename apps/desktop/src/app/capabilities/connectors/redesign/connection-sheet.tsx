@@ -13,7 +13,7 @@ import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { $accountOperations, type AccountOperation, accountOperationFor, retryable } from '../data/account-operations'
 import { accountName, memberRevision } from '../data/join'
 import type { WriteOutcome } from '../data/mutations'
-import { type HostedConnectorsView, useConnectorTools } from '../data/queries'
+import { type HostedConnectorsView, useAppUsers, useConnectorTools } from '../data/queries'
 import { localServerName } from '../derive'
 import { type PendingRename, renameLinkTarget } from '../hosted-dialog'
 import type { AccountRow, ConnectorCardModel } from '../types'
@@ -141,6 +141,7 @@ export function ConnectionSheet({
   const [banner, setBanner] = useState<SheetBannerState | null>(null)
   const [busy, setBusy] = useState(false)
   const [disconnectOpen, setDisconnectOpen] = useState(initialDisconnect)
+  const appUsers = useAppUsers(profile, card.slug, disconnectOpen && card.residency === 'hosted')
   const [renameAccountId, setRenameAccountId] = useState<null | string>(null)
   const [handledRename, setHandledRename] = useState<null | string>(null)
 
@@ -389,6 +390,7 @@ export function ConnectionSheet({
             busy={busy}
             onCancel={closeDisconnect}
             onConfirm={() => void disconnectApp()}
+            users={appUsers}
           />
         ) : null}
       </SheetContent>

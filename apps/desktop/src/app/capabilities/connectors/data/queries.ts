@@ -31,11 +31,13 @@ import {
   connectorsListQueryKey,
   connectorsPolicyQueryKey,
   connectorToolsQueryKey,
+  installedPackagesQueryKey,
   invalidateConnectorApp,
   invalidateConnectors,
   PLUGIN_SERVERS_STALE_TIME,
   pluginServersQueryKey
 } from './keys'
+import { type ImpactName, packagesUsingApp } from './package-refs'
 import { clearPersisted, seedOptions } from './persist'
 import {
   asConnectorError,
@@ -44,6 +46,7 @@ import {
   connectorPolicy,
   connectorTools,
   listConnectors,
+  listInstalledPackages,
   listMcpServers,
   mcpServerStatus
 } from './rpc'
@@ -202,6 +205,22 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
 }
 
 const NO_PLUGIN_SERVERS: LocalServerInput[] = []
+
+/** The agent's installed packages that refer to the app *slug* (declared users first), read fresh
+ *  each time *enabled* turns on; `undefined` until the list answers or when it cannot be read, so a
+ *  confirmation never claims "no package uses it" from a failed read. */
+export function useAppUsers(scope: ProfileScope, slug: string, enabled: boolean): ImpactName[] | undefined {
+  const packages = useQuery({
+    enabled,
+    gcTime: CONNECTOR_GC_TIME,
+    queryFn: async () => (await listInstalledPackages(scope)).plugins ?? [],
+    queryKey: installedPackagesQueryKey(scope),
+    retry: retryWhileConnecting,
+    staleTime: 0
+  })
+
+  return useMemo(() => (packages.data ? packagesUsingApp(packages.data, slug) : undefined), [packages.data, slug])
+}
 
 export function usePluginServers(scope: ProfileScope, enabled = true): LocalServerInput[] {
   const plugins = useQuery({

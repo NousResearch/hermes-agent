@@ -178,3 +178,6 @@ export const setMcpBearerToken = (scope: ProfileScope, name: string, value: stri
 export const listMcpServers = (scope: ProfileScope) => call(scope, 'mcp.servers.list', {})
 
 export const mcpServerStatus = (scope: ProfileScope) => call(scope, 'mcp.servers.status', {})
+
+/** The agent's installed packages, each with the connected apps it refers to. */
+export const listInstalledPackages = (scope: ProfileScope) => call(scope, 'plugins.manage', { action: 'list' })

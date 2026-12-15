@@ -45,7 +45,11 @@ export interface ConnectionsCopy {
     body: (name: string) => string
     cancel: string
     confirm: string
+    /** One package that only mentions the app's tools: it may use the app. */
+    mayUse: (name: string) => string
     title: (name: string) => string
+    /** This agent's installed packages that refer to the app, as one list. */
+    usedBy: (names: string) => string
   }
   errors: {
     connectBody: string
@@ -269,7 +273,9 @@ export const en: ConnectionsCopy = {
     body: name => `Every agent loses access to ${name}. You can connect again anytime.`,
     cancel: 'Cancel',
     confirm: 'Disconnect',
-    title: name => `Disconnect ${name}?`
+    mayUse: name => `${name} (may use)`,
+    title: name => `Disconnect ${name}?`,
+    usedBy: names => `Plugins on this agent that use it: ${names}.`
   },
   errors: {
     connectBody: 'Check that you finished signing in, then try again.',

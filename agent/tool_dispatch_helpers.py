@@ -66,8 +66,8 @@ _DESTRUCTIVE_PATTERNS = re.compile(
     )""",
     re.VERBOSE,
 )
-# Output redirects that overwrite files (> but not >>)
-_REDIRECT_OVERWRITE = re.compile(r'[^>]>[^>]|^>[^>]')
+# Output redirects that overwrite files (> but not >>, and not fd duplication like 2>&1)
+_REDIRECT_OVERWRITE = re.compile(r'(?<![>])>(?!>|&\d)')
 
 def _context_pruned_argument_paths(tool_name: str, args: Any) -> list[str]:
     """Paths whose values contain model-visible context-compression artifacts.

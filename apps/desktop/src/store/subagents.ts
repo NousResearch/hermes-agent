@@ -79,6 +79,23 @@ const TOOL_PREVIEW_MAX = 96
 
 export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
 
+/** Stopped children a turn pruned from the roster display, kept only for their delegate card's receipt and
+ *  recorded-calls link: a batch with a sibling still running has no durable row yet, and a pruned durable row is
+ *  retired so the next poll never re-adds it. Same session key and lifetime as `$subagentsBySession`. */
+export const $stoppedSubagentsBySession = atom<Record<string, SubagentProgress[]>>({})
+const MAX_KEPT_STOPS = 50
+
+function keepStoppedReceipts(sid: string, dropped: SubagentProgress[]) {
+  if (!dropped.length) {
+    return
+  }
+
+  const map = $stoppedSubagentsBySession.get()
+  const ids = new Set(dropped.map(item => item.id))
+  const kept = [...(map[sid] ?? []).filter(item => !ids.has(item.id)), ...dropped].slice(-MAX_KEPT_STOPS)
+  $stoppedSubagentsBySession.set({ ...map, [sid]: kept })
+}
+
 // A turn prunes display rows, not child identities. Keep retired IDs with the
 // session's current list so late starts/rosters cannot recreate completed work.
 // Clearing the session (or resetting the store) releases this history too.
@@ -103,10 +120,8 @@ function setSessionSubagents(sid: string, previous: SubagentProgress[], next: Su
 const hasSubagentsForSession = (map: Record<string, SubagentProgress[]>, sid: string): boolean =>
   Object.hasOwn(map, sid)
 
-const getSubagentsForSession = (
-  map: Record<string, SubagentProgress[]>,
-  sid: string
-): SubagentProgress[] | undefined => (hasSubagentsForSession(map, sid) ? map[sid] : undefined)
+const getSubagentsForSession = (map: Record<string, SubagentProgress[]>, sid: string): SubagentProgress[] | undefined =>
+  hasSubagentsForSession(map, sid) ? map[sid] : undefined
 
 const isStr = (v: unknown): v is string => typeof v === 'string'
 const str = (v: unknown) => (isStr(v) ? v : '')
@@ -433,6 +448,13 @@ export function reconcileSubagentSnapshot(
 }
 
 export function clearSessionSubagents(sid: string) {
+  const stopped = $stoppedSubagentsBySession.get()
+
+  if (hasSubagentsForSession(stopped, sid)) {
+    const { [sid]: _kept, ...others } = stopped
+    $stoppedSubagentsBySession.set(others)
+  }
+
   const map = $subagentsBySession.get()
 
   if (!hasSubagentsForSession(map, sid)) {
@@ -470,6 +492,10 @@ export function pruneFinishedSessionSubagents(sid: string) {
     return
   }
 
+  keepStoppedReceipts(
+    sid,
+    list.filter(item => !isSubagentStillRunning(item) && item.stopReceipt)
+  )
   setSessionSubagents(sid, list, next)
 }
 

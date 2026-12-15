@@ -15,7 +15,7 @@ import { AlertCircle, CheckCircle2, RefreshCw } from '@/lib/icons'
 import { displayModelName } from '@/lib/model-status-label'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $subagentsBySession } from '@/store/subagents'
+import { $stoppedSubagentsBySession, $subagentsBySession } from '@/store/subagents'
 import { openSessionInNewWindow } from '@/store/windows'
 
 import {
@@ -210,10 +210,17 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
 export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> = ({ args, result, toolCallId }) => {
   const sessionId = useStore(useSessionView().$runtimeId)
   const live = useSessionSlice($subagentsBySession, sessionId)
+  // A stopped child a later turn pruned still owns its receipt here; the live roster is joined first.
+  const stopped = useSessionSlice($stoppedSubagentsBySession, sessionId)
 
   const rows = useMemo(
-    () => mergeDelegateRows(delegateRowsFromCall(args, result, toolCallId), live, toolCallId),
-    [args, live, result, toolCallId]
+    () =>
+      mergeDelegateRows(
+        delegateRowsFromCall(args, result, toolCallId),
+        stopped.length ? [...live, ...stopped] : live,
+        toolCallId
+      ),
+    [args, live, result, stopped, toolCallId]
   )
 
   if (rows.length === 0) {

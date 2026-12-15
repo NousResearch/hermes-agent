@@ -166,6 +166,93 @@ describe('delegate card after a stop', () => {
     expect(text(renderCard().container, 'delegate-stop-note')).toBeUndefined()
   })
 
+  const RECEIPT = {
+    calls: [{ call_id: 'c1', outcome: 'succeeded', target: 'a.txt', tool: 'write_file' }],
+    failed: 0,
+    skipped: 1,
+    succeeded: 1,
+    unknown: 0
+  }
+  const SIBLING = 'Index the archive'
+  const RECEIPT_TEXT =
+    'Stopped — succeeded: 1, failed: 0, not started: 1, outcome unknown: 0. Nothing was undone.Succeeded: write_file (a.txt)'
+
+  function renderBatch() {
+    return render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <SessionViewProvider value={view()}>
+          <DelegateTool
+            args={{ tasks: [{ goal: GOAL }, { goal: SIBLING }] }}
+            result={JSON.stringify({ delegation_id: 'deleg-1', goals: [GOAL, SIBLING], status: 'dispatched' })}
+            toolCallId="call-batch"
+          />
+        </SessionViewProvider>
+      </I18nProvider>
+    )
+  }
+
+  const rowOf = (container: HTMLElement, goal: string) =>
+    [...container.querySelectorAll('[data-delegate-card] > div')].find(e =>
+      e.textContent?.includes(goal)
+    ) as HTMLElement
+
+  it("keeps a stopped child's receipt on its own card row after the next turn prunes it, while its sibling runs", () => {
+    $activeSessionId.set(SESSION)
+    const base = { delegation_id: 'deleg-1', task_count: 2 }
+    upsertSubagent(SESSION, { ...base, goal: GOAL, status: 'running', subagent_id: 'sa-a', task_index: 0 })
+    upsertSubagent(SESSION, { ...base, goal: SIBLING, status: 'running', subagent_id: 'sa-b', task_index: 1 })
+    upsertSubagent(
+      SESSION,
+      {
+        ...base,
+        child_session_id: 'child-a',
+        goal: GOAL,
+        status: 'interrupted',
+        stop_receipt: RECEIPT,
+        subagent_id: 'sa-a',
+        task_index: 0
+      },
+      false,
+      'subagent.complete'
+    )
+    // A new turn starts: the composer's finished rows go, the sibling stays live.
+    pruneFinishedSessionSubagents(SESSION)
+    expect(($subagentsBySession.get()[SESSION] ?? []).map(i => i.id)).toEqual(['sa-b'])
+
+    const { container } = renderBatch()
+    const a = rowOf(container, GOAL)
+    const b = rowOf(container, SIBLING)
+    expect(text(a, 'delegate-stop-receipt')).toBe(RECEIPT_TEXT + 'Open its recorded calls')
+    expect(a.querySelector('[data-slot="delegate-stop-evidence"]')).not.toBeNull()
+    expect(b.querySelector('[data-slot="delegate-stop-receipt"]')).toBeNull()
+    expect(b.querySelector('[aria-label="Running"]')).not.toBeNull()
+  })
+
+  it('rebuilds the receipt and its recorded-calls link from the durable row after the batch ends and a reload, across later turns', () => {
+    $activeSessionId.set(SESSION)
+    const durable = {
+      child_session_id: 'child-a',
+      completed_at: 100,
+      delegation_id: 'deleg-1',
+      dispatched_at: 40,
+      error: 'Interrupted',
+      goal: GOAL,
+      status: 'interrupted',
+      stop_receipt: RECEIPT,
+      task_index: 0
+    }
+    reconcileSubagentSnapshot(SESSION, [], [durable])
+    const first = renderBatch()
+    expect(text(rowOf(first.container, GOAL), 'delegate-stop-receipt')).toBe(RECEIPT_TEXT + 'Open its recorded calls')
+    first.unmount()
+    // The resumed turn prunes it, and the next roster poll lists the same durable row again.
+    pruneFinishedSessionSubagents(SESSION)
+    reconcileSubagentSnapshot(SESSION, [], [durable])
+    expect(text(rowOf(renderBatch().container, GOAL), 'delegate-stop-receipt')).toBe(
+      RECEIPT_TEXT + 'Open its recorded calls'
+    )
+  })
+
   it('tells a reloaded transcript that an abandoned step may still finish on its own', () => {
     const result = JSON.stringify({
       results: [{ cleanup: 'pending', error: 'Parent agent interrupted', status: 'interrupted', task_index: 0 }]

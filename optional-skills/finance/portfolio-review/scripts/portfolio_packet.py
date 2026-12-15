@@ -282,6 +282,8 @@ def write_workbook(snap: dict, path: Path) -> None:
     for r in rows:
         ws.append(r)
     ws["A1"].font = Font(bold=True)
+    ws.column_dimensions["A"].width = 36
+    ws.column_dimensions["B"].width = 50
 
     al = wb.create_sheet("Allocation")
     al.append(["Asset class", "Value", "Weight", "Target", "Deviation", "Outside band"])
@@ -359,7 +361,7 @@ def write_deck(snap: dict, path: Path) -> None:
 
     s = slide("Allocation vs policy")
     alloc = snap["allocation"]
-    tbl = s.shapes.add_table(len(alloc) + 2, 5, Inches(0.5), Inches(1.3), Inches(6.2), Inches(0.4) * (len(alloc) + 2))
+    tbl = s.shapes.add_table(len(alloc) + 2, 5, Inches(0.4), Inches(1.3), Inches(6.7), Inches(0.4) * (len(alloc) + 2))
     tbl.name = "AllocationTable"
     grid = tbl.table
     for c, head in enumerate(("Asset class", "Value", "Weight", "Target", "Deviation")):
@@ -371,11 +373,18 @@ def write_deck(snap: dict, path: Path) -> None:
             grid.cell(r, c).text = text
     grid.cell(len(alloc) + 1, 0).text = "Total"
     grid.cell(len(alloc) + 1, 1).text = t["included_value"]
+    for c, width in enumerate((2.0, 1.4, 1.0, 1.0, 1.3)):
+        grid.columns[c].width = Inches(width)
+    for row in grid.rows:
+        for cell in row.cells:
+            for para in cell.text_frame.paragraphs:
+                for run in para.runs:
+                    run.font.size = Pt(13)
     data = CategoryChartData()
     data.categories = [a["asset_class"] for a in alloc]
     data.add_series("Weight", [float(a["weight"]) for a in alloc])
     data.add_series("Target", [float(a["target"]) for a in alloc])
-    gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(7), Inches(1.3), Inches(5.8), Inches(5), data)
+    gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(7.3), Inches(1.3), Inches(5.6), Inches(5), data)
     gf.name = "AllocationChart"
     gf.chart.has_legend = True
 

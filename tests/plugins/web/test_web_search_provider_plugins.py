@@ -3,7 +3,7 @@
 Covers:
 
 - All bundled plugins (brave-free, ddgs, searxng, exa, parallel,
-  tavily, firecrawl, keenable, xai) instantiate and self-report the expected
+  tavily, firecrawl, keenable, context, xai) instantiate and self-report the expected
   capabilities + ABC-derived defaults.
 - Each plugin's ``is_available()`` correctly reflects env-var presence.
 - The web_search_registry resolves an active provider in the documented
@@ -34,6 +34,7 @@ def _clear_web_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "BRAVE_SEARCH_API_KEY",
         "SEARXNG_URL",
         "KEENABLE_API_KEY",
+        "CONTEXT_DEV_API_KEY",
         "TAVILY_API_KEY",
         "TAVILY_BASE_URL",
         "EXA_API_KEY",
@@ -103,6 +104,16 @@ class TestIsAvailable:
         assert p is not None
         assert p.is_available() is False
         monkeypatch.setenv("KEENABLE_API_KEY", "real")
+        assert p.is_available() is True
+
+    def test_context_requires_api_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _ensure_plugins_loaded()
+        from agent.web_search_registry import get_provider
+
+        p = get_provider("context")
+        assert p is not None
+        assert p.is_available() is False
+        monkeypatch.setenv("CONTEXT_DEV_API_KEY", "real")
         assert p.is_available() is True
 
     def test_tavily_requires_api_key(self, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -15,6 +15,7 @@ logger = logging.getLogger("tools.web_tools")
 _RING_KEY_VARS = {
     "exa": "EXA_API_KEY", "parallel": "PARALLEL_API_KEY",
     "firecrawl": "FIRECRAWL_API_KEY", "keenable": "KEENABLE_API_KEY",
+    "context": "CONTEXT_DEV_API_KEY",
 }
 
 

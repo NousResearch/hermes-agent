@@ -662,6 +662,21 @@ def _cron_usage_sync(profile: Optional[str] = None, days: int = 30, job_id: Opti
     return {"period_days": days, "jobs": rows}
 
 
+def _keeps_saved_schedule(job: dict[str, Any], schedule: Any, timezone: Optional[str]) -> bool:
+    """Whether ``schedule`` (in ``timezone``) is the job's saved schedule in its saved zone. The
+    forecast keeps the saved next fire for such a schedule, and a save drops it from the update, so
+    an edit that leaves the schedule alone never moves the fire the preview showed."""
+    from cron.jobs import parse_schedule
+
+    if (timezone or None) != (job.get("timezone") or None):
+        return False
+    try:
+        parsed = parse_schedule(schedule, timezone=timezone or None) if isinstance(schedule, str) else schedule
+    except ValueError:
+        return False
+    return parsed == job.get("schedule")
+
+
 def _cron_forecast_sync(schedule: str, repeat: Optional[int], completed: int, timezone: Optional[str],
                         profile: Optional[str], job_id: Optional[str] = None):
     """Checks the schedule would make over the next day, read in the profile's own clock.
@@ -669,7 +684,7 @@ def _cron_forecast_sync(schedule: str, repeat: Optional[int], completed: int, ti
     With ``job_id`` the saved job is the base the save path would update: its pinned zone, its run
     limit re-derived by the update rule when ``repeat`` is omitted (``repeat <= 0`` = no limit), its
     completed count, and its stored next fire when the schedule is unchanged."""
-    from cron.jobs import _rederive_repeat_for_schedule_change, parse_schedule
+    from cron.jobs import _rederive_repeat_for_schedule_change
     from cron.usage import forecast_checks
 
     selected = (profile or "").strip() or None
@@ -685,7 +700,7 @@ def _cron_forecast_sync(schedule: str, repeat: Optional[int], completed: int, ti
                     updates: dict[str, Any] = {"schedule": schedule, "timezone": timezone}
                     _rederive_repeat_for_schedule_change(job, updates)
                     repeat = dict(updates.get("repeat") or stored_repeat).get("times")
-                if parse_schedule(schedule, timezone=timezone or None) == job.get("schedule"):
+                if _keeps_saved_schedule(job, schedule, timezone):
                     next_run_at = job.get("next_run_at")
             if repeat is not None and repeat <= 0:
                 repeat = None
@@ -834,6 +849,9 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
         existing = _found(_call_cron_for_profile(profile_name, "get_job", job_id))
         updates = _normalize_dashboard_cron_updates(body.updates, profile_home)
         _keep_zero_tool_allowlist(updates, existing)
+        if "schedule" in updates and _keeps_saved_schedule(
+                existing, updates["schedule"], updates.get("timezone", existing.get("timezone"))):
+            del updates["schedule"]
         if "context_from" in updates:
             _validate_dashboard_cron_context_from(updates.get("context_from"), profile_name)
         effective = {**existing, **updates}

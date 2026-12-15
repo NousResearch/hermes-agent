@@ -166,6 +166,24 @@ def test_forecast_reads_a_saved_routine_the_way_the_scheduler_and_save_path_do(o
     assert cron_routes._cron_forecast_sync('every 5m', 0, 0, None, 'default', once['id'])['remaining'] is None
 
 
+def test_saving_an_unchanged_interval_keeps_the_fire_its_forecast_showed(owner):
+    from hermes_cli.web_models import CronJobUpdate
+
+    now = datetime.now(ZoneInfo('UTC'))
+    soon = (now + timedelta(hours=1)).isoformat()
+    job_id = jobs.create_job(prompt='p', name='slow', schedule='every 2d')['id']
+    jobs.update_job(job_id, {'next_run_at': soon})
+    forecast = cron_routes._cron_forecast_sync('every 2d', None, 0, None, 'default', job_id)
+    assert forecast['checks'] == 1
+    # The editor sends the untouched schedule back with a rename; the save keeps the forecast's fire.
+    saved = cron_routes._update_cron_job_sync(
+        job_id, CronJobUpdate(updates={'name': 'slower', 'schedule': 'every 2d', 'deliver': 'local'}), 'default')
+    assert (saved['name'], saved['next_run_at']) == ('slower', soon)
+    # A real schedule change still moves the fire, as its forecast (no saved fire) says.
+    changed = cron_routes._update_cron_job_sync(job_id, CronJobUpdate(updates={'schedule': 'every 3d'}), 'default')
+    assert changed['next_run_at'] != soon
+
+
 def test_skipped_slots_are_not_checks_and_any_terminal_row_can_mark_history_limited(owner, monkeypatch):
     job_id = jobs.create_job(prompt='p', name='skips', schedule='every 5m')['id']
     executions.record_missed_occurrences(job_id, count=3, first_instant='2026-12-14T10:00:00+00:00', detail='offline')

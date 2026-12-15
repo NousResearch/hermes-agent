@@ -174,6 +174,7 @@ def test_desktop_session_search_merges_id_matches_before_content_matches(monkeyp
                 "session_started": 100,
                 # Row recency rides on id-match rows (sessions table)...
                 "last_active": 150,
+                "match": "id",
             },
             {
                 "id": "content_session",
@@ -188,6 +189,9 @@ def test_desktop_session_search_merges_id_matches_before_content_matches(monkeyp
                 "session_started": 200,
                 # ...while FTS hits have none and leave it null.
                 "last_active": None,
+                "match": "message",
+                "snippet_text": "content hit",
+                "snippet_spans": [],
             },
         ]
     }

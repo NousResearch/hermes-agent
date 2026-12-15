@@ -42,6 +42,8 @@ _OP_ENV_ALLOWLIST = (
     "PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot",
     "TMPDIR", "TMP", "TEMP", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "OP_CONFIG_DIR",
     "OP_ACCOUNT", "OP_CONNECT_HOST", "OP_CONNECT_TOKEN",
+    # (DBUS_SESSION_BUS_ADDRESS rides in _PROVIDER_ENV_BASE — family/home#1213:
+    # without it every op call leaks its own dbus-launch bus.)
     # Lets a user skip op's desktop-app integration probe (which can hang with
     # no timeout on a wedged desktop container) and go straight to token auth.
     "OP_LOAD_DESKTOP_APP_SETTINGS",

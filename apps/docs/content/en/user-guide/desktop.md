@@ -60,6 +60,13 @@ these shortcuts preserve each destination's current agent and machine scope. The
 stays visible when sessions are hidden. Sessions appear only in Chats; other global pages
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
+Library lists what the agent made by default. Its **Origin** filter also shows the files you
+attached to your own messages (**Uploaded by you**) or both; only real composer attachments count,
+never a path you typed or a file the agent merely read. The **Format** filter narrows the list to
+PDFs, spreadsheets, documents, presentations, text, images, audio, video, archives or web pages.
+Format comes from the file's media type or extension, not its display name, and both filters are
+kept in the page address.
+
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
 live in Pinned and are not duplicated under their agents; pinned rows show the agent name, while

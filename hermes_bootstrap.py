@@ -672,7 +672,7 @@ if not _pm_repair:
             print(f"hermes: {message}", file=sys.stderr)
             raise SystemExit(1) from None
         if command_argv(sys.argv[1:])[:1] != ["pm"]:
-            if isinstance(exc, OSError) and exc.filename is None:
+            if isinstance(exc, OSError) and exc.errno == errno.ENOENT and exc.filename is None:
                 # No path in the error means a cwd-dependent call failed, which a dependency rebuild will not fix.
                 remedy = "no file was named, the process may have started in a directory that no longer exists"
             else:

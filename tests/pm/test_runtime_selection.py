@@ -225,6 +225,7 @@ def test_invalid_selected_environment_never_silently_falls_back(tmp_path, monkey
 
 @pytest.mark.parametrize("error,named,advice", [
     ("OSError(2, 'No such file or directory')", "dependency activation failed", "no longer exists"),
+    ("OSError(28, 'No space left on device')", "dependency activation failed", "hermes pm repair"),
     ("OSError(2, 'No such file or directory', '/gone/site-packages')", "/gone/site-packages", "hermes pm repair"),
     ("RuntimeError('no site-packages')", "dependency activation failed", "hermes pm repair"),
 ])

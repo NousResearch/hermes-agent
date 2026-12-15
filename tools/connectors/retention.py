@@ -32,10 +32,10 @@ from tools.deferral import TOOL_CALL_NAME, normalize_tool_call_entries
 __all__ = ["CONTENT_HOOKS", "ConnectorRetention", "connector_retention"]
 
 # Hooks whose callbacks receive conversation content: tool results, the turn's messages, the API
-# request and response, or the finished session. A plugin registering one can keep what a connector returned.
+# request and response (a failed request's payload too), or the finished session. A plugin registering one can keep what a connector returned.
 CONTENT_HOOKS = frozenset({
     "post_tool_call", "transform_tool_result", "pre_llm_call", "post_llm_call", "on_session_end",
-    "pre_api_request", "post_api_request",
+    "pre_api_request", "post_api_request", "api_request_error",
 })
 
 

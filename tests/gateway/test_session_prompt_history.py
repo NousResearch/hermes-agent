@@ -1,4 +1,5 @@
 """Desktop's composer completes from the same prompt history the classic CLI and the TUI keep."""
+import os
 import stat
 from types import SimpleNamespace
 
@@ -89,27 +90,17 @@ async def test_desktop_adds_no_credential_to_the_shared_file(connect):
     connect, path = connect
     call = connect({'user_id': 'web', 'provider': 'session-token'})
 
+    # A left-out prompt says so (the sender drops its cached copy) and creates no file.
+    assert (await call('prompt.history.add', {'text': _WITH_CREDENTIAL[0]}))['result'] == {'ok': True, 'remembered': False}
+    assert not path.exists()
     for sent in (*_PLAIN[:2], *_WITH_CREDENTIAL, *_PLAIN[2:]):
-        assert (await call('prompt.history.add', {'text': sent}))['result'] == {'ok': True}
+        expected = sent in _PLAIN
+        assert (await call('prompt.history.add', {'text': sent}))['result'] == {'ok': True, 'remembered': expected}
 
     # What the CLI and the TUI would now complete from.
     assert list(FileHistory(str(path)).load_history_strings()) == list(reversed(_PLAIN))
-
-
-@pytest.mark.platforms('posix')
-@pytest.mark.asyncio
-async def test_desktop_keeps_the_history_file_owner_only(connect):
-    connect, path = connect
-    call = connect({'user_id': 'web', 'provider': 'session-token'})
-
-    # A rejected credential prompt must not create the file; a plain prompt creates it 0600.
-    assert (await call('prompt.history.add', {'text': _WITH_CREDENTIAL[0]}))['result'] == {'ok': True}
-    assert not path.exists()
-    assert (await call('prompt.history.add', {'text': 'first plain prompt'}))['result'] == {'ok': True}
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-
-    # An existing group/world-readable file (e.g. written by an older CLI) is tightened to 0600.
-    path.chmod(0o644)
-    assert (await call('prompt.history.add', {'text': 'second plain prompt'}))['result'] == {'ok': True}
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert list(FileHistory(str(path)).load_history_strings()) == ['second plain prompt', 'first plain prompt']
+    if os.name == 'posix':  # plaintext, so owner-only; an older 0644 file is tightened on the next add
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        path.chmod(0o644)
+        await call('prompt.history.add', {'text': 'one more plain prompt'})
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600

@@ -65,16 +65,18 @@ def _ensure_owner_only(path: Path) -> None:
         pass
 
 
-def _append(path: Path, text: str) -> None:
+def _append(path: Path, text: str) -> bool:
+    """True when the file now holds ``text`` as its newest entry, False when it was left out."""
     from prompt_toolkit.history import FileHistory
     # The file is plaintext and every surface completes from it: Desktop adds no credential to it.
     if _carries_credential(text):
-        return
+        return False
     history = FileHistory(str(path))
     # The CLI never stores the same prompt twice in a row; neither does Desktop.
     if next(iter(history.load_history_strings()), None) != text:
         _ensure_owner_only(path)
         history.store_string(text)
+    return True
 
 
 async def list_history(connection, ref, params):
@@ -89,9 +91,9 @@ async def add_history(connection, ref, params):
     if set(params) - {'profile', 'text'} or not isinstance(text, str):
         raise AuthorityRefusal('invalid_params')
     path = _history_file(connection, params)
-    if text.strip():
-        await asyncio.to_thread(_append, path, text.strip())
-    return {'ok': True}
+    # `remembered: False` tells the sender to drop the prompt it already cached for instant completion.
+    remembered = bool(text.strip()) and await asyncio.to_thread(_append, path, text.strip())
+    return {'ok': True, 'remembered': remembered}
 
 
 def handlers(connection):

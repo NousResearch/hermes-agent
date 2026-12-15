@@ -4,7 +4,13 @@ sha: 4deb6313c86bdffb53c8e4334a0a21ffb311713d
 subdir: openshell
 description: "Run a Hermes profile in an NVIDIA OpenShell sandbox. You get OS-enforced control over the files and
   websites the agent can reach, and your API keys and sign-ins stay masked: the sandbox only holds placeholders.
-  Turn it on per profile from the Desktop or with `hermes -p <profile> sandbox on`."
+  Turn it on per profile from the Desktop or with `hermes -p <profile> sandbox on`. Disclosure — it downloads and
+  runs NVIDIA OpenShell, pinned by checksum (on Windows also Microsoft's wxc-exec and busybox-w32, on Linux two
+  container images and Python wheels); on Linux it builds a local image on a pinned Debian base with Debian
+  packages that are not pinned. A launcher per sandboxed profile and one OpenShell gateway run as login services
+  until the sandbox is switched off. While it is on, the launcher keeps host-only copies of the profile's .env and
+  sign-in files and hands the real keys to OpenShell on the host, whose proxy adds a key only to requests to that
+  key's own address. OpenShell's telemetry is switched off."
 title: NVIDIA OpenShell Sandbox
 maintainer: NousResearch
 tier: verified

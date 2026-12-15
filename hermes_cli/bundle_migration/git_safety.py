@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 from contextlib import closing, suppress
 import os
 from pathlib import Path
@@ -354,10 +353,9 @@ def _generated_launcher(path: Path, root: Path, python: Path) -> bool:
                 and archive.read("__main__.py") == script.encode()
             )
     if path.suffix == ".cmd":
-        encoded = base64.b64encode(script.encode()).decode("ascii")
-        code = f"import base64; exec(base64.b64decode('{encoded}'))"
+        expected = _launchers._cmd_launcher_body(python, script).splitlines()
         lines = path.read_text(encoding="utf-8-sig").splitlines()
-        return [line for line in lines if line] == ["@echo off", f'"{python}" -I -c "{code}" %*']
+        return [line for line in lines if line] == expected
     if path.suffix:
         return False
     command = shlex.join([str(python), "-I", "-c", script])

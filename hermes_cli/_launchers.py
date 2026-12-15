@@ -464,15 +464,20 @@ def mint_launcher(
     except (OSError, BadZipFile, KeyError):
         pass
 
+    body = _cmd_launcher_body(python_exe, script)
+    return _write_atomic(out_dir / f"{name}.cmd", lambda p: p.write_text(body, encoding="utf-8"))
+
+
+def _cmd_launcher_body(python_exe: Path, script: str) -> str:
+    """Canonical Windows fallback shared by publication and read-only migration checks."""
     # The script is data to Python, not interpolated shell source.
     import base64
     encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
     code = f"import base64; exec(base64.b64decode('{encoded}'))"
-    body = (
+    return (
         "@echo off\r\n"
         f'"{python_exe}" -I -c "{code}" %*\r\n'
     )
-    return _write_atomic(out_dir / f"{name}.cmd", lambda p: p.write_text(body, encoding="utf-8"))
 
 
 # A killed move can tear the repair's own code (``hermes_bootstrap``, ``hermes_cli``). With the

@@ -1072,7 +1072,6 @@ def test_desktop_switch_recognizes_generated_local_launchers_without_permitting_
 def test_desktop_switch_requires_unmodified_windows_bootstrap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str,
 ) -> None:
-    import base64
     from zipfile import ZipFile
 
     from hermes_cli import _launchers
@@ -1093,9 +1092,8 @@ def test_desktop_switch_requires_unmodified_windows_bootstrap(
             with ZipFile(launcher, "a") as archive:
                 archive.writestr("__main__.py", script)
         else:
-            encoded = base64.b64encode(script).decode("ascii")
-            code = f"import base64; exec(base64.b64decode('{encoded}'))"
-            launcher.write_text(f'@echo off\n"{interpreter}" -I -c "{code}" %*\n', encoding="utf-8")
+            body = _launchers._cmd_launcher_body(interpreter, script.decode("utf-8"))
+            launcher.write_text(body, encoding="utf-8")
         return inspect_source_install(home).git.safe_to_switch
 
     assert eligible(generated)

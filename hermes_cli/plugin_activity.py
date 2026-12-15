@@ -194,7 +194,7 @@ def reconcile(enabled_keys: Iterable[str], *, now: Optional[float] = None) -> No
 #: Registration kinds whose every use is recorded here (a portable package's MCP tools are credited
 #: as tool use). Anything else a plugin registered (providers, context engines, skills, prompt
 #: sections, platform handlers, ...) does work Hermes does not count, so its silence proves nothing.
-MEASURED_KINDS = frozenset({"tool", "hook", "middleware", "command", "portable_mcp"})
+MEASURED_KINDS = frozenset({"tool", "hook", "middleware", "command", "cli_command", "portable_mcp"})
 #: Loader bookkeeping every plugin carries (cleanup callbacks, the per-module override policy).
 _BOOKKEEPING_KINDS = frozenset({"on_unload", "tool_override_policy"})
 

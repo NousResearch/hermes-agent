@@ -283,7 +283,7 @@ describe('PluginsCollection', () => {
     }
   })
 
-  it.each(['confirm', 'switched agent'])(
+  it.each(['confirm', 'switched agent', 'retry'])(
     'marks only this agent’s idle plugin once and turns off only its agent half, for this owner (%s)',
     async outcome => {
       const idle = { components: [], last_used: 1, observed_since: 0, state: 'idle' as const, window_days: 30 }
@@ -337,6 +337,13 @@ describe('PluginsCollection', () => {
         expect(manageCall('toggle')).toBeUndefined()
 
         return
+      }
+
+      if (outcome === 'retry') {
+        request.mockResolvedValueOnce({ ok: false })
+        fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+        await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Couldn’t save'))
+        expect($agentPlugins.get()[0].status).toBe('enabled')
       }
 
       fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))

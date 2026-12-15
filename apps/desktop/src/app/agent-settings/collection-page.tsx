@@ -267,7 +267,8 @@ export function SwitchCollection({
         <>
           {status?.(item, {
             disabled: pending.has(item.id) || bulkBusy,
-            turnOff: () => flip(item, false, toggle)
+            // The review handles its own retry. Let the dialog see a failed save.
+            turnOff: () => withPending(item, () => toggle(item, false))
           })}
           {onConfigure && item.settings !== false && (
             <Button
@@ -732,6 +733,8 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
   }
 
   async function setMany(targets: CollectionItem[], enabled: boolean) {
+    let saved = true
+
     try {
       for (const item of targets) {
         const row = rows.find(candidate => (candidate.key ?? candidate.name) === item.id)
@@ -740,8 +743,14 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
           continue
         }
 
-        await toggleAgentPlugin(request, row.key ?? row.name, enabled, copy.saveFailed, owner.profile)
+        const result = await toggleAgentPlugin(request, row.key ?? row.name, enabled, copy.saveFailed, owner.profile)
+
+        if (!result.ok) {
+          saved = false
+        }
       }
+
+      return saved
     } finally {
       // The store patches each successful toggle itself; the reload settles the ones that failed.
       void loadAgentPlugins(request, owner.profile)
@@ -806,7 +815,11 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
       onConfigure={openSettings}
       onRemove={remove}
       onRetry={() => void loadAgentPlugins(request, owner.profile)}
-      onToggle={(item, enabled) => setMany([item], enabled)}
+      onToggle={async (item, enabled) => {
+        if (!(await setMany([item], enabled))) {
+          throw new Error(copy.saveFailed)
+        }
+      }}
       onToggleAll={async enabled => {
         if (busy) {
           return
@@ -821,7 +834,9 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
         setBusy(true)
 
         try {
-          await setMany(changed, enabled)
+          if (!(await setMany(changed, enabled))) {
+            throw new Error(copy.saveFailed)
+          }
           notify({
             action: {
               label: copy.undo,

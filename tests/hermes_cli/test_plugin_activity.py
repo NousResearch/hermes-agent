@@ -164,6 +164,9 @@ def test_cli_activity_is_recorded_only_at_dispatch(tmp_path, monkeypatch):
     _attach_plugin_cli_command(parser.add_subparsers(dest="command"), manager._cli_commands["example"])
     args = parser.parse_args(["example"])
     assert not _components("cliowner")
+    plugin_activity.reconcile(["cliowner"], now=1_000_000.0)
+    measured = plugin_activity.observable(manager, "cliowner")
+    assert plugin_activity.classify("cliowner", now=7_000_000.0, measured=measured)["state"] == "idle"
     assert run_command(args) == 42
     assert _components("cliowner") == {"command:example"}
 

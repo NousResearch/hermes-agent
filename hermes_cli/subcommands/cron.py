@@ -218,11 +218,11 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_rehearse.add_argument("job_id", help="Job ID or name to rehearse")
     add_accept_hooks_flag(cron_rehearse)
 
-    cron_grants = cron_subparsers.add_parser(
-        "grants", help="List, allow or revoke exact commands one job may run unattended")
+    cron_grants = cron_subparsers.add_parser(  # no abbreviations: the approval guard matches `--allow`
+        "grants", allow_abbrev=False, help="List, allow or revoke exact commands one job may run unattended")
     cron_grants.add_argument("job_id", help="Job ID or name")
     grant_action = cron_grants.add_mutually_exclusive_group()
-    grant_action.add_argument("--allow", type=int, metavar="N", help="Allow refused command number N for this job")
+    grant_action.add_argument("--allow", metavar="ID", help="Allow the refused command listed as [ID] for this job")
     grant_action.add_argument("--revoke", metavar="ID|all", help="Revoke one grant by id, or all of them")
 
     cron_cancel = cron_subparsers.add_parser(

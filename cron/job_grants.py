@@ -24,8 +24,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 from cron.job_definition import JOB_DEFINITION_FIELDS
-from cron.execution_identity import CronExecution, current_cron_execution
-from cron.jobs import _current_cron_store, _ensure_cron_dir, _jobs_lock, get_job
+from cron.constants import FIRE_CLAIM_TTL_SECONDS
+from cron.execution_identity import CronExecution, current_cron_definition, current_cron_execution
+from cron.jobs import (
+    _claim_is_live, _current_cron_store, _ensure_cron_dir, _jobs_lock, _machine_id, _under_fire_fence, _with_job,
+    get_job, save_jobs,
+)
 from hermes_cli.profiles import current_profile_name
 from hermes_time import now as _hermes_now
 from utils.files import atomic_json_write
@@ -34,9 +38,19 @@ GRANTS_FILE = "grants.json"
 MAX_REFUSED_PER_JOB = 20
 
 
+# Authored values outside JOB_DEFINITION_FIELDS that still change what an unattended run may do.
+_EXTRA_AUTHORED_FIELDS = ("interpreter",)
+
+
 def definition_hash(job: dict[str, Any]) -> str:
-    """The version of *job* a grant is bound to: its authored fields, not scheduler state."""
-    authored = {key: job.get(key) for key in sorted(JOB_DEFINITION_FIELDS) if job.get(key) is not None}
+    """The version of *job* a grant is bound to: its authored fields (the ``repeat.times`` limit
+    too, not the ``repeat.completed`` counter), never scheduler state."""
+    # ``schedule_display`` is derived from ``schedule`` and only filled on some loaded copies.
+    keys = sorted(JOB_DEFINITION_FIELDS.union(_EXTRA_AUTHORED_FIELDS) - {"schedule_display"})
+    authored = {key: job.get(key) for key in keys if job.get(key) is not None}
+    times = (job.get("repeat") or {}).get("times") if isinstance(job.get("repeat"), dict) else None
+    if times is not None:
+        authored["repeat.times"] = times
     return hashlib.sha256(json.dumps(authored, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
@@ -45,13 +59,23 @@ def _profile() -> str:
 
 
 def _running() -> Optional[tuple[CronExecution, str]]:
-    """The cron fire this code runs inside and its job's current definition hash, or None outside
-    one (and inside a delegated child, which is not the scheduled occurrence)."""
+    """The cron fire this code runs inside and the definition hash of the job copy it was admitted
+    with, or None outside one (and inside a delegated child, which is not the scheduled occurrence).
+
+    None too when the stored job no longer has that definition: a run admitted before an edit is
+    neither granted the new version's commands nor files its refusals under it."""
     execution = current_cron_execution()
-    if execution is None:
+    admitted = current_cron_definition()
+    if execution is None or admitted is None:
         return None
     job = get_job(execution.job_id)
-    return (execution, definition_hash(job)) if job is not None else None
+    return (execution, admitted) if job is not None and definition_hash(job) == admitted else None
+
+
+def refusal_id(entry: dict[str, Any]) -> str:
+    """Stable id of one refused command for one job version and profile (``--allow <id>``)."""
+    key = "\0".join(str(entry.get(k) or "") for k in ("definition", "profile", "command"))
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
 
 
 def _path() -> Path:
@@ -121,14 +145,14 @@ def review(job: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     grants = [dict(g, active=g.get("definition") == current and g.get("profile") == profile)
               for g in entry.get("grants") or [] if isinstance(g, dict)]
     allowed = {g["command"] for g in grants if g["active"]}
-    refused = [r for r in entry.get("refused") or [] if isinstance(r, dict)
+    refused = [dict(r, id=refusal_id(r)) for r in entry.get("refused") or [] if isinstance(r, dict)
                and r.get("definition") == current and r.get("profile") == profile and r.get("command") not in allowed]
     return {"grants": grants, "refused": refused}
 
 
 def allow(job: dict[str, Any], refused: dict[str, Any]) -> dict[str, Any]:
     """Grant *job* the exact command of one entry from :func:`review`'s ``refused`` list."""
-    if refused.get("definition") != definition_hash(job):
+    if refused.get("definition") != definition_hash(job) or refused.get("profile") != _profile():
         raise ValueError("the job changed since this command was refused; rehearse it again")
     grant = {
         "id": secrets.token_hex(4), "command": refused["command"],
@@ -157,3 +181,30 @@ def revoke(job_id: str, grant_id: Optional[str] = None) -> int:
         if removed:
             _save(data)
     return removed
+
+
+def claim_trial(job_id: str) -> Optional[str]:
+    """Take the job's fire claim for a rehearsal trial; the owner token, or None while another run
+    (scheduled, manual or another trial) holds a live claim. Unlike a fire it advances nothing:
+    no ``next_run_at``, no occurrence, no resume, so scheduled fires simply wait for the release."""
+    def apply(jobs, _i, job):
+        now = _hermes_now()
+        if _claim_is_live(job.get("fire_claim"), now, FIRE_CLAIM_TTL_SECONDS):
+            return None
+        owner = f"{_machine_id()}:rehearsal:{secrets.token_hex(8)}"
+        job["fire_claim"] = {"at": now.isoformat(), "by": owner}
+        save_jobs(jobs)
+        return owner
+
+    return _under_fire_fence(job_id, lambda: _with_job(job_id, apply, None)) or None
+
+
+def release_trial(job_id: str, owner: str) -> None:
+    """Drop the trial's fire claim if it still holds it."""
+    def apply(jobs, _i, job):
+        claim = job.get("fire_claim")
+        if isinstance(claim, dict) and claim.get("by") == owner:
+            job["fire_claim"] = None
+            save_jobs(jobs)
+
+    _with_job(job_id, apply)

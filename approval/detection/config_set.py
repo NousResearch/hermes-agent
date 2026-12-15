@@ -42,5 +42,5 @@ _HERMES_CONFIG_SET_APPROVAL_POLICY = (
 _HERMES_CRON_GRANT = (
     _HERMES_INVOCATION
     + r'[ \t]+cron(?>(?:[ \t]+' + _HERMES_PROFILE_OPTION + r')*)'
-    r'[ \t]+(?:rehearse\b|grants\b(?=[^\n;&|]*?[ \t]--allow\b))'
+    r'[ \t]+(?:rehearse\b|grants\b(?=[^\n;&|]*?[ \t]--a[\w-]*))'  # any `--allow` prefix spelling
 )

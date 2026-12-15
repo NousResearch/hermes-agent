@@ -885,7 +885,7 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     if is_cron:
         # Late: importing the cron package at gate import would load the cron store module (it binds
         # the profile home at import) into every terminal-tool importer, mocked homes included.
-        from cron import job_grants
+        from cron import job_grants  # health: allow PLC0415 -- cron store binds the profile home at import
     job_granted = is_cron and job_grants.covers(command)
 
     def approved(key: str) -> bool:

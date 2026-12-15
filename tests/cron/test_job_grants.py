@@ -89,10 +89,10 @@ def _cli(home: Path, *args: str) -> str:
 
 
 def _allow(home: Path, command: str) -> None:
-    """Allow *command* by the number ``hermes cron grants`` lists it under."""
+    """Allow *command* by the stable id ``hermes cron grants`` lists it under."""
     listed = [line.strip() for line in _cli(home, "grants", "probe").splitlines()]
-    (number,) = [line.split(". ", 1)[0] for line in listed if line.endswith(f". {command}")]
-    assert "Allowed [" in _cli(home, "grants", "probe", "--allow", number)
+    (refusal,) = [line[1:].split("] ", 1)[0] for line in listed if line.startswith("[") and line.endswith(f"] {command}")]
+    assert "Allowed [" in _cli(home, "grants", "probe", "--allow", refusal)
 
 
 def test_a_rehearsed_and_granted_command_runs_unattended_only_for_its_job_version_and_until_revoked(tmp_path):
@@ -156,8 +156,66 @@ def test_the_agent_cannot_grant_a_cron_job_a_command_unasked():
     from approval.detection.patterns import detect_dangerous_command
 
     for command in ("hermes cron grants probe --allow 1", "hermes -p work cron rehearse probe",
-                    "python -m hermes_cli.main cron grants probe --allow=2"):
+                    "python -m hermes_cli.main cron grants probe --allow=2", "hermes cron grants probe --allo 1a"):
         assert detect_dangerous_command(command)[0], command
     for command in ("hermes cron grants probe", "hermes cron grants probe --revoke all",
                     "grep -n 'hermes cron rehearse' docs/cron.md"):
         assert not detect_dangerous_command(command)[0], command
+
+
+_BINDING = '''
+import json
+from cron import job_grants, monitor
+from cron.execution_identity import enter_cron_execution, exit_cron_execution
+from cron.jobs import get_job, update_job
+from hermes_time import now
+job = get_job("probe")
+base = job_grants.definition_hash(job)
+# The authored repeat limit and interpreter are part of the version; the run counter is not.
+assert job_grants.definition_hash(dict(job, repeat={"times": None, "completed": 0})) != base
+assert job_grants.definition_hash(dict(job, interpreter="/usr/bin/python3")) != base
+assert job_grants.definition_hash(dict(job, repeat={"times": 3, "completed": 2})) == base
+cmd = "sh -c 'cat note.txt'"
+data = {"probe": {"grants": [{"id": "g1", "command": cmd, "definition": base, "profile": "default"}], "refused": []}}
+job_grants._save(data)
+token = enter_cron_execution(job, "e1", {"source": "builtin"})
+try:
+    assert job_grants.covers(cmd)
+    update_job("probe", {"prompt": "edited while the run continues"})  # a run admitted before an edit
+    assert not job_grants.covers(cmd), "a stale run used a grant"
+    job_grants.note_refused(cmd, ["k"], "d")  # nor files refusals under the new version
+    assert job_grants.review(get_job("probe"))["refused"] == []
+finally:
+    exit_cron_execution(token)
+# A trial never overlaps another run, and frees the claim afterwards.
+update_job("probe", {"fire_claim": {"at": now().isoformat(), "by": "elsewhere:1"}})
+assert job_grants.claim_trial("probe") is None
+update_job("probe", {"fire_claim": None})
+owner = job_grants.claim_trial("probe")
+assert owner and job_grants.claim_trial("probe") is None and get_job("probe")["next_run_at"] is None
+job_grants.release_trial("probe", owner)
+assert get_job("probe")["fire_claim"] is None
+# A trial observing a monitor change does not consume it.
+update_job("probe", {"monitor_script": "echo changed", "monitor_state": {"last_output_hash": "old"}})
+monitor._run_monitor_source = lambda job: (True, "changed")
+job = get_job("probe")
+token = enter_cron_execution(job, "e2", {"source": "rehearsal"})
+try:
+    assert monitor.check_monitor(job).changed
+finally:
+    exit_cron_execution(token)
+assert get_job("probe")["monitor_state"]["last_output_hash"] == "old"
+assert monitor.check_monitor(get_job("probe")).changed  # a real fire still sees it, and commits it
+assert get_job("probe")["monitor_state"]["last_output_hash"] != "old"
+print("ok")
+'''
+
+
+def test_grants_bind_to_the_admitted_version_and_trials_neither_overlap_nor_consume_monitor_state(tmp_path):
+    home = tmp_path / "home"
+    (home / "cron").mkdir(parents=True)
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": [{
+        "id": "probe", "name": "probe", "prompt": "read the note", "schedule": {"kind": "interval", "minutes": 240},
+        "next_run_at": None, "enabled": False, "state": "paused", "deliver": "local",
+        "repeat": {"times": 3, "completed": 0}}]}))
+    assert _run(home, "-c", _BINDING).stdout.strip().endswith("ok")

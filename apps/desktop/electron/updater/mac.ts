@@ -153,7 +153,9 @@ export class MacStrategy implements UpdaterStrategy {
     }
 
     const preparedVersion =
-      result.isUpdateAvailable && this.prepared?.version === result.updateInfo.version ? this.prepared.version : undefined
+      result.isUpdateAvailable && this.prepared?.version === result.updateInfo.version
+        ? this.prepared.version
+        : undefined
 
     return {
       version: result.updateInfo.version,
@@ -187,6 +189,7 @@ export class MacStrategy implements UpdaterStrategy {
 
     try {
       if (this.preparing) {
+        this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: null })
         await this.preparing.catch(() => null)
       }
 
@@ -227,24 +230,38 @@ export class MacStrategy implements UpdaterStrategy {
 
 export interface NativeMacUpdater {
   once(event: 'update-downloaded', listener: () => void): unknown
+  once(event: 'update-not-available', listener: () => void): unknown
   once(event: 'error', listener: (error: Error) => void): unknown
   removeListener(event: 'update-downloaded', listener: () => void): unknown
+  removeListener(event: 'update-not-available', listener: () => void): unknown
   removeListener(event: 'error', listener: (error: Error) => void): unknown
   checkForUpdates(): void
 }
 
+/**
+ * Bundled macOS updates are large (~1 GiB) and Squirrel.Mac must stream the ZIP
+ * over loopback, unpack the full bundle, and finish codesign/Gatekeeper checks.
+ * Under CPU or disk load (for example local model inference) 2 minutes is too tight.
+ */
+export const MAC_VERIFY_TIMEOUT_MS = 600_000
+
 /** Download completion alone does not mean Squirrel accepted the signature. */
-export function prepareMacInstall(native: NativeMacUpdater, timeoutMs: number = 120_000): Promise<void> {
+export function prepareMacInstall(native: NativeMacUpdater, timeoutMs: number = MAC_VERIFY_TIMEOUT_MS): Promise<void> {
   return new Promise<void>((resolve: () => void, reject: (error: Error) => void): void => {
     const cleanup = (): void => {
       clearTimeout(timer)
       native.removeListener('error', failed)
       native.removeListener('update-downloaded', ready)
+      native.removeListener('update-not-available', notAvailable)
     }
 
     const failed = (error: Error): void => {
       cleanup()
       reject(error)
+    }
+
+    const notAvailable = (): void => {
+      failed(new Error('macOS updater reported no update available to verify.'))
     }
 
     const ready = (): void => {
@@ -255,6 +272,7 @@ export function prepareMacInstall(native: NativeMacUpdater, timeoutMs: number = 
     const timer = setTimeout((): void => failed(new Error('macOS update verification timed out.')), timeoutMs)
     native.once('error', failed)
     native.once('update-downloaded', ready)
+    native.once('update-not-available', notAvailable)
 
     try {
       native.checkForUpdates()

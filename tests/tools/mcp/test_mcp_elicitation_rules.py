@@ -165,6 +165,21 @@ def test_accept_content_must_have_each_fields_type(content, action) -> None:
     assert (res.action, asked) == (action, [])
 
 
+BOUNDED_SCHEMA = {"type": "object", "required": ["days"], "properties": {
+    "days": {"type": "integer", "minimum": 1, "maximum": 5},
+    "scopes": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["read", "write"]}}}}
+
+
+@pytest.mark.parametrize(("content", "action"), [
+    ({"days": 5, "scopes": ["read"]}, "accept"),
+    ({"days": 10}, "decline"),
+    ({"days": 2, "scopes": []}, "decline"),
+], ids=["within", "above-maximum", "below-min-items"])
+def test_accept_content_must_meet_the_forms_constraints(content, action) -> None:
+    res, asked = _run(_handler([{"action": "accept", "content": content}]), params=_params(schema=BOUNDED_SCHEMA))
+    assert (res.action, asked) == (action, [])
+
+
 @pytest.mark.parametrize("schema", [
     {"type": "object", "required": ["allow_always"], "properties": {"allow_always": {"type": "boolean"}}},
     {"type": "object", "properties": {}},

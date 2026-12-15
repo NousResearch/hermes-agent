@@ -711,6 +711,15 @@ _RULE_VALUE_FITS: dict[str, Callable[[Any], bool]] = {
 }
 
 
+def _as_typed_answer(value: Any) -> Any:
+    """A rule's configured value as a person would type it, for :func:`coerce_answer`."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return [str(item) for item in value]
+    return str(value)
+
+
 def _match_text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False)
 
@@ -749,14 +758,20 @@ class ElicitationRule:
         if any(name not in props for name in self.content) or any(
                 name not in self.content for name in (required if isinstance(required, list) else [])):
             return None
+        fields = {f.name: f for f in parse_form(schema)}
         for name, value in self.content.items():
-            kind, options = _field_kind(props[name] if isinstance(props[name], dict) else {})
-            if not _RULE_VALUE_FITS[kind](value):
+            field_ = fields[name]
+            if not _RULE_VALUE_FITS[field_.kind](value):
                 return None
-            offered = [v for v, _label in options]
+            offered = [v for v, _label in field_.options]
             # A multi-select field offers its choices under `items`: the answer is a list of them.
-            picks = value if kind == "multi" else [value]
+            picks = value if field_.kind == "multi" else [value]
             if offered and any(pick not in offered for pick in picks):
+                return None
+            # The same checks a typed answer gets (ranges, lengths, formats, item counts): the value
+            # must come back from them unchanged.
+            ok, coerced, _error = coerce_answer(field_, _as_typed_answer(value))
+            if not ok or coerced != value:
                 return None
         return dict(self.content)
 

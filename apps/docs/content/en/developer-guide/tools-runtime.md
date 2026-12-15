@@ -245,7 +245,9 @@ Tool calls may execute sequentially or concurrently depending on the tool mix an
 sequential runs. Pass `trace=[]` to get one entry per call that was serialized or split a run:
 its index, a reason code (`overlapping_writer` with the `waits_for` index, `interactive_barrier`,
 `unknown_scope`, `server_opt_out`, `extended_deadline`, `unparseable_args`,
-`not_parallel_safe`). Entries hold call positions only, never arguments or paths, and passing a
+`not_parallel_safe`, or `singleton_run` for a parallel-safe call that ran alone because no
+neighbour could share its run, such as both reads in `[read_file, terminal, read_file]`). Entries
+come in call order, hold call positions only, never arguments or paths, and passing a
 trace never changes the plan. The live dispatcher logs a non-empty trace at debug level.
 
 Malformed arguments are judged per call id (`agent/turn_tool_validation.py::validate_tool_calls`),

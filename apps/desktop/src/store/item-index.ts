@@ -26,6 +26,7 @@ import { atom } from 'nanostores'
 import {
   artifactIdentity,
   type ArtifactLoadFailure,
+  artifactOrigin,
   type ArtifactRecord,
   artifactSessionTitle,
   collectArtifactsForSession,
@@ -44,6 +45,7 @@ import {
   sessionMarker
 } from '@/app/artifacts/item-index-snapshot'
 import { getSessionMessages, listAllProfileSessions } from '@/hermes'
+import { Codecs, persistentAtom } from '@/lib/persisted'
 import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
 import type { SessionInfo, SessionMessage } from '@/types/hermes'
 
@@ -300,6 +302,42 @@ function installListeners(): void {
   })
 }
 
+// ── Uploads (opt-in) ───────────────────────────────────────────────────────
+
+/** Whether files the user attached to their own turns are indexed at all. Off by default: until the
+ *  user opts in, uploads are never kept in memory or written to a stored snapshot. */
+export const $indexUploads = persistentAtom('hermes.desktop.library.indexUploads', false, Codecs.bool)
+
+/** What of a transcript's records the index may keep: agent output always, uploads only opted in. */
+const indexable = (items: ArtifactRecord[]) =>
+  $indexUploads.get() ? items : items.filter(item => artifactOrigin(item) === 'generated')
+
+/** Opt in or out of indexing uploads. Out forgets every upload already kept (stored copies too); in
+ *  reads the chats again, since their cached records were taken without uploads. */
+export function setIndexUploads(on: boolean): void {
+  $indexUploads.set(on)
+
+  for (const owner of Object.keys($itemIndex.get())) {
+    setSnapshot(owner, current => ({
+      ...current,
+      chats: Object.fromEntries(
+        Object.entries(current.chats).map(([key, chat]) => [
+          key,
+          on ? { ...chat, marker: null } : { ...chat, items: indexable(chat.items) }
+        ])
+      )
+    }))
+
+    if (!on) {
+      persistOwner(owner)
+    }
+  }
+
+  if (on) {
+    void refreshItemIndex()
+  }
+}
+
 // ── Refresh ────────────────────────────────────────────────────────────────
 
 const inFlight = new Map<string, Promise<void>>()
@@ -317,9 +355,11 @@ async function readChat(row: SessionInfo) {
   const profile = row.profile || 'default'
   const scope = row.connection_id ? { connectionId: row.connection_id, profile } : profile
 
-  return loadArtifactsForSessions([row], (session, page) =>
+  const result = await loadArtifactsForSessions([row], (session, page) =>
     getSessionMessages(session.id, scope, { ...page, includeCompacted: true, order: 'oldest' })
   )
+
+  return { ...result, artifacts: indexable(result.artifacts) }
 }
 
 const lastActiveMs = (row: SessionInfo) => (row.last_active ?? 0) * 1000
@@ -496,7 +536,7 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
     started_at: nowSeconds
   } as SessionInfo
 
-  const items = collectArtifactsForSession(session, messages)
+  const items = indexable(collectArtifactsForSession(session, messages))
 
   if (!items.length) {
     return

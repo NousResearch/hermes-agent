@@ -754,3 +754,12 @@
   min-width: 8.5rem;
   flex-shrink: 0;
 }
+
+.library-uploads-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}

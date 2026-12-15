@@ -15,6 +15,7 @@ const messages = [
     timestamp: 2
   },
   { role: 'user', content: 'compare with /work/typed-path.csv please', timestamp: 3 },
+  { role: 'user', content: 'and this one:\n@file:/work/typed-ref.xlsx', timestamp: 3 },
   { role: 'assistant', content: 'Saved the summary to /work/summary.pdf', timestamp: 4 }
 ] as unknown as SessionMessage[]
 

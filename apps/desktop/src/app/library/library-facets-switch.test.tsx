@@ -1,9 +1,9 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
-import { _resetItemIndexForTests } from '@/store/item-index'
+import { $indexUploads, _resetItemIndexForTests, persistOwner } from '@/store/item-index'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -46,6 +46,7 @@ const side = () => ($connection.get()?.connectionId === 'homelab' ? 'remote' : '
 
 beforeEach(() => {
   $shellChoice.set(true)
+  $indexUploads.set(!expect.getState().currentTestName?.includes('opts in'))
   listAllProfileSessions.mockImplementation(async () => ({ sessions: [CHATS[side()]!.session] }))
   getSessionMessages.mockImplementation(async (id: string) => ({
     session_id: id,
@@ -58,11 +59,37 @@ afterEach(() => {
   cleanup()
   $connection.set(null)
   $activeGatewayProfile.set('default')
+  $indexUploads.set(false)
   $shellChoice.set(null)
   vi.clearAllMocks()
   vi.unstubAllGlobals()
   window.localStorage.clear()
   _resetItemIndexForTests()
+})
+
+it('uploads stay out of the index and its stored snapshot until the user opts in', async () => {
+  render(
+    <MemoryRouter initialEntries={['/?origin=any']}>
+      <LibraryPage />
+    </MemoryRouter>
+  )
+
+  expect(await screen.findByRole('button', { name: 'summary.pdf' })).toBeTruthy()
+  persistOwner('local')
+  expect(screen.queryByRole('button', { name: 'budget.xlsx' })).toBeNull()
+  expect(window.localStorage.getItem('hermes:item-index:v1:local') ?? '').not.toContain('budget.xlsx')
+
+  fireEvent.click(screen.getByRole('switch', { name: 'Include my uploads' }))
+
+  expect(await screen.findByRole('button', { name: 'budget.xlsx' })).toBeTruthy()
+  persistOwner('local')
+  expect(window.localStorage.getItem('hermes:item-index:v1:local')).toContain('budget.xlsx')
+
+  // Opting out again forgets them, stored copy included.
+  fireEvent.click(screen.getByRole('switch', { name: 'Include my uploads' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'budget.xlsx' })).toBeNull())
+  persistOwner('local')
+  expect(window.localStorage.getItem('hermes:item-index:v1:local')).not.toContain('budget.xlsx')
 })
 
 it('a connection switch clears the origin and format facets and shows only the new machine’s items', async () => {

@@ -582,15 +582,21 @@ function structuredToolPayload(message: SessionMessage): null | unknown {
   return content
 }
 
-// The composer stores each attachment as its own `@file:<path>` / `@image:<path>` line. Those lines
-// are the only input indexed: a path the user typed in prose, or one a tool read, is not an upload.
-const ATTACHMENT_REF_LINE_RE = /^@(?:file|image):(\S.*)$/gm
+// The composer sends its attachments as a leading block of ref lines (`@file:<path>`, `@image:<path>`,
+// one per line) above the typed text. Only that block is read: a ref the user typed further down in
+// prose, a path mentioned in passing, or one a tool read is not an upload.
+const ATTACHMENT_REF_RE = /^@(?:file|image):(\S.*)$/
+const LEADING_REF_RE = /^@[a-z]+:\S/
 
 function collectUserAttachments(message: SessionMessage, pushValue: PushValue): void {
-  for (const match of messageText(message).matchAll(ATTACHMENT_REF_LINE_RE)) {
-    const value = unquoteMediaValue(match[1] || '')
+  for (const line of messageText(message).split('\n')) {
+    if (!LEADING_REF_RE.test(line)) {
+      return
+    }
 
-    if (isArtifactFilePath(value)) {
+    const value = unquoteMediaValue(ATTACHMENT_REF_RE.exec(line)?.[1] || '')
+
+    if (value && isArtifactFilePath(value)) {
       pushValue(value, true)
     }
   }

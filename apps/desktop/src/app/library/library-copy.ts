@@ -44,6 +44,8 @@ export interface LibraryCopy {
   loading: string
   imageUnavailable: string
   /** The origin facet: agent output, the user's own attachments, or both. */
+  /** Opt-in for indexing the files the user attached to their own turns. */
+  indexUploads: string
   originLabel: string
   origins: Record<ArtifactOriginFilter, string>
   /** The document-format facet. */
@@ -88,6 +90,7 @@ const en: LibraryCopy = {
   retry: 'Try again',
   loading: 'Loading the library',
   imageUnavailable: 'Image unavailable',
+  indexUploads: 'Include my uploads',
   originLabel: 'Origin',
   origins: { generated: 'Made by the agent', uploaded: 'Uploaded by you', any: 'Any origin' },
   formatLabel: 'Format',
@@ -149,6 +152,7 @@ const fr: LibraryCopy = {
   retry: 'Réessayer',
   loading: 'Chargement de la bibliothèque',
   imageUnavailable: 'Image indisponible',
+  indexUploads: 'Inclure mes fichiers envoyés',
   originLabel: 'Origine',
   origins: { generated: 'Créés par l’agent', uploaded: 'Envoyés par vous', any: 'Toute origine' },
   formatLabel: 'Format',
@@ -210,6 +214,7 @@ const de: LibraryCopy = {
   retry: 'Erneut versuchen',
   loading: 'Bibliothek wird geladen',
   imageUnavailable: 'Bild nicht verfügbar',
+  indexUploads: 'Meine Uploads einbeziehen',
   originLabel: 'Herkunft',
   origins: { generated: 'Vom Agenten erstellt', uploaded: 'Von dir hochgeladen', any: 'Jede Herkunft' },
   formatLabel: 'Format',
@@ -271,6 +276,7 @@ const es: LibraryCopy = {
   retry: 'Reintentar',
   loading: 'Cargando la biblioteca',
   imageUnavailable: 'Imagen no disponible',
+  indexUploads: 'Incluir mis archivos subidos',
   originLabel: 'Origen',
   origins: { generated: 'Creados por el agente', uploaded: 'Subidos por ti', any: 'Cualquier origen' },
   formatLabel: 'Formato',
@@ -326,6 +332,7 @@ const ja: LibraryCopy = {
   retry: '再試行',
   loading: 'ライブラリを読み込み中',
   imageUnavailable: '画像を表示できません',
+  indexUploads: '自分のアップロードを含める',
   originLabel: '由来',
   origins: { generated: 'エージェントが作成', uploaded: 'あなたがアップロード', any: 'すべての由来' },
   formatLabel: '形式',
@@ -381,6 +388,7 @@ const zh: LibraryCopy = {
   retry: '重试',
   loading: '正在加载资料库',
   imageUnavailable: '图片不可用',
+  indexUploads: '包含我上传的文件',
   originLabel: '来源',
   origins: { generated: '由智能体生成', uploaded: '由你上传', any: '任意来源' },
   formatLabel: '格式',
@@ -436,6 +444,7 @@ const zhHant: LibraryCopy = {
   retry: '重試',
   loading: '正在載入資料庫',
   imageUnavailable: '圖片無法使用',
+  indexUploads: '包含我上傳的檔案',
   originLabel: '來源',
   origins: { generated: '由智慧體產生', uploaded: '由你上傳', any: '任意來源' },
   formatLabel: '格式',
@@ -496,6 +505,7 @@ const ru: LibraryCopy = {
   retry: 'Повторить',
   loading: 'Загрузка библиотеки',
   imageUnavailable: 'Изображение недоступно',
+  indexUploads: 'Включать мои загрузки',
   originLabel: 'Источник',
   origins: { generated: 'Созданы агентом', uploaded: 'Загружены вами', any: 'Любой источник' },
   formatLabel: 'Формат',
@@ -551,6 +561,7 @@ const ar: LibraryCopy = {
   retry: 'إعادة المحاولة',
   loading: 'جارٍ تحميل المكتبة',
   imageUnavailable: 'الصورة غير متاحة',
+  indexUploads: 'تضمين ملفاتي المرفوعة',
   originLabel: 'المصدر',
   origins: { generated: 'أنشأها الوكيل', uploaded: 'رفعتها أنت', any: 'أي مصدر' },
   formatLabel: 'التنسيق',

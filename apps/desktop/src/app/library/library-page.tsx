@@ -1,5 +1,6 @@
 import './library.css'
 
+import { useStore } from '@nanostores/react'
 import {
   type ComponentProps,
   type ReactNode,
@@ -18,10 +19,12 @@ import { PixelIcon } from '@/components/ui/pixel-icon'
 import { SearchField } from '@/components/ui/search-field'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { isMarkdownDocumentPath } from '@/lib/media'
 import { normalize } from '@/lib/text'
+import { $indexUploads, setIndexUploads } from '@/store/item-index'
 
 import {
   ARTIFACT_FILTERS,
@@ -258,7 +261,10 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // What opened the preview: its focus returns there when the preview closes.
   const openerRef = useRef<HTMLElement | null>(null)
   // Origin defaults to agent output, so uploads appear only when asked for.
-  const [origin, setOrigin] = useRouteEnumParam('origin', ARTIFACT_ORIGIN_FILTERS, 'generated')
+  const [routeOrigin, setOrigin] = useRouteEnumParam('origin', ARTIFACT_ORIGIN_FILTERS, 'generated')
+  // Uploads are indexed only once the user opts in; until then the only origin is agent output.
+  const uploadsOn = useStore($indexUploads)
+  const origin: ArtifactOriginFilter = uploadsOn ? routeOrigin : 'generated'
   const [format, setFormat] = useRouteEnumParam('format', ARTIFACT_FORMAT_FILTERS, 'any')
   const { chats } = index
   const { hash, pathname, search: routeSearch } = useLocation()
@@ -416,6 +422,10 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const facets = (
     <>
+      <label className="library-uploads-toggle">
+        <Switch aria-label={copy.indexUploads} checked={uploadsOn} onCheckedChange={setIndexUploads} />
+        <span>{copy.indexUploads}</span>
+      </label>
       <Select
         onValueChange={value => {
           setOrigin(value as ArtifactOriginFilter)
@@ -423,11 +433,11 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         }}
         value={origin}
       >
-        <SelectTrigger aria-label={copy.originLabel} className="library-facet" size="sm">
+        <SelectTrigger aria-label={copy.originLabel} className="library-facet" disabled={!uploadsOn} size="sm">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {ARTIFACT_ORIGIN_FILTERS.map(id => (
+          {ARTIFACT_ORIGIN_FILTERS.filter(id => uploadsOn || id === 'generated').map(id => (
             <SelectItem key={id} value={id}>
               {copy.origins[id]}
             </SelectItem>

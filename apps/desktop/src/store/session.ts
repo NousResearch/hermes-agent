@@ -29,6 +29,7 @@ import type { SessionInfo, UsageStats } from '@/types/hermes'
 
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
+import { rowFitsWindowOwner } from './windows'
 
 type Updater<T> = T | ((current: T) => T)
 export type ComposerModelSource = '' | 'default' | 'manual'
@@ -463,12 +464,13 @@ export const sessionPinId = (session: Pick<SessionInfo, '_lineage_root_id' | 'id
  *  the live id or the stable lineage root (see sessionPinId). The one place the
  *  "same conversation across compression" test lives. */
 export const sessionMatchesStoredId = (
-  session: Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' | 'id'>,
+  session: Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' | 'connection_id' | 'id' | 'profile'>,
   storedSessionId: string
 ): boolean =>
-  session.id === storedSessionId ||
-  session._lineage_root_id === storedSessionId ||
-  Boolean(session._lineage_ids?.includes(storedSessionId))
+  (session.id === storedSessionId ||
+    session._lineage_root_id === storedSessionId ||
+    Boolean(session._lineage_ids?.includes(storedSessionId))) &&
+  rowFitsWindowOwner(session)
 
 // Alias lookup, memoized per sessions-list reference. `lineageAliases` runs
 // per cached session state per status projection per message delta — an
@@ -1414,7 +1416,10 @@ export function getSessionOwnerHint(
     return entry ? { ...entry.route } : undefined
   }
 
-  const matches = [...sessionOwnerHints.values()].filter(entry => entry.id === id)
+  const matches = [...sessionOwnerHints.values()].filter(
+    ({ id: hinted, route }) =>
+      hinted === id && rowFitsWindowOwner({ connection_id: route.connectionId, profile: route.profile })
+  )
 
   return matches.length === 1 ? { ...matches[0].route } : undefined
 }

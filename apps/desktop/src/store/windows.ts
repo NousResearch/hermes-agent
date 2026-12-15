@@ -198,6 +198,25 @@ export function secondaryWindowOwnerRoute(
   }
 }
 
+/**
+ * Whether a listed row can be this window's chat. A pop-out pinned to one owner shows only that
+ * owner's chats, so a row another agent or machine holds under the same stored id is not its chat:
+ * its title, agent and composer never stand in for the pinned owner's, and replies never route to
+ * it. A row that names no owner stays eligible; every other window takes every row.
+ */
+export function rowFitsWindowOwner(row: { connection_id?: null | string; profile?: null | string }): boolean {
+  const pinned = typeof window === 'undefined' ? null : secondaryWindowOwnerRoute(window.location?.search ?? '')
+
+  if (!pinned) {
+    return true
+  }
+
+  const connectionId = row.connection_id?.trim()
+  const profile = row.profile?.trim()
+
+  return (!connectionId || connectionId === pinned.connectionId) && (!profile || profile === pinned.profile)
+}
+
 export function relayedWindowOwnerRoute(
   search = typeof window === 'undefined' ? '' : window.location.search
 ): { connectionId: string; profile: string } | null {

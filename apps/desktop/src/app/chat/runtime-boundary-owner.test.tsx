@@ -8,10 +8,15 @@ import {
   $messages,
   $sessions,
   _resetSessionOwnerHintsForTests,
+  knownSessionOwner,
+  ownerLookupSessionRows,
+  sessionMatchesStoredId,
   setConnection,
   setSessionOwnerHint
 } from '@/store/session'
 import { makeSessionInfo } from '@/test/session-info'
+
+import { sessionRpcOwner } from '../contrib/session-rpc-dispatcher'
 
 import { useAgentName } from './composer/portal/portal-voice-strip'
 import { type ComposerScope, ComposerScopeProvider, MAIN_COMPOSER_SCOPE, useComposerScope } from './composer/scope'
@@ -170,6 +175,36 @@ describe('ChatRuntimeBoundary session owner scope', () => {
 
     expect(screen.getByTestId('scope').dataset.connection).toBe('local')
     expect(screen.getByTestId('scope').dataset.profile).toBe('beta')
+  })
+
+  it("a pop-out pinned to one owner never takes another owner's same-id row (#170300)", () => {
+    // Beta holds the same stored id; the pop-out opened Alpha's result (its URL names Alpha).
+    const rows = [
+      makeSessionInfo({ id: 'stored-x', profile: 'beta', title: 'Beta chat' }),
+      makeSessionInfo({ id: 'stored-x', profile: 'alpha', title: 'Alpha result' })
+    ]
+
+    $sessions.set(rows)
+    // The clicking window's tile of Beta's chat left a shared owner hint behind.
+    setSessionOwnerHint('stored-x', { connectionId: 'local', profile: 'beta' })
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=local&profile=alpha#/stored-x')
+
+    try {
+      mountBoundary(atom<string | null>('stored-x'))
+
+      expect(screen.getByTestId('scope').dataset.profile).toBe('alpha')
+      expect(screen.getByTestId('scope').dataset.agent).toBe('Alpha')
+      // The row every title, pill and reply route reads is the pinned owner's.
+      expect(rows.find(row => sessionMatchesStoredId(row, 'stored-x'))?.title).toBe('Alpha result')
+      expect(knownSessionOwner(ownerLookupSessionRows(), 'stored-x')).toBe('alpha')
+      // A reply (any session RPC the composer sends) routes to the pinned owner.
+      expect(sessionRpcOwner('stored-x')).toBe('alpha')
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
+
+    // The main window still sees every owner's row.
+    expect(rows.filter(row => sessionMatchesStoredId(row, 'stored-x'))).toHaveLength(2)
   })
 
   it('skips the owner lookup for a tile whose scope already names its agent', () => {

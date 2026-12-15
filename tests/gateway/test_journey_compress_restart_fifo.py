@@ -167,17 +167,10 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
             resumed = await call(ws, 'session.resume', session_id=sid)
             unknown = [r for r in resumed['pending'] if r['status'] == 'unknown']
             head = before['receipts'][before['compacting']['input_id']]
-            if restart == 'crash':
-                # Started work that lost its owner is unknown and holds the FIFO; nothing ran yet.
-                assert [r['admission_id'] for r in unknown] == [head], resumed['pending']
-                assert [r['input_id'] for r in resumed['pending'] if r['status'] == 'queued'] == list(FOLLOWERS)
-                assert all(executed(name) == 0 for name in FOLLOWERS)
-            else:
-                assert before['stopped'][before['compacting']['input_id']] == ('terminal', 'interrupted'), before['stopped']
-                assert not unknown, resumed['pending']
-            for lost in unknown:  # The documented operator step (/discard) for a turn lost in flight.
-                await call(ws, 'prompt.resolve_unknown', session_id=sid, admission_id=lost['admission_id'],
-                           execution_generation=lost['execution_generation'])
+            # Crash or graceful stop, the turn lost in flight was left started and boot resumed it
+            # (ahead of its followers), so nothing is unknown and no operator step is needed.
+            assert before['stopped'][before['compacting']['input_id']] == ('started', None), before['stopped']
+            assert not unknown and head, resumed['pending']
             await wait_rows(lambda: all(r['status'] == 'terminal' for r in admissions()))
             for input_id, admission_id in before['receipts'].items():
                 text = before['compacting']['text'] if input_id == before['compacting']['input_id'] else input_id
@@ -193,7 +186,16 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
         sid, compacting = before['sid'], before['compacting']
         order = [r['text'] for r in peer.requests if r['model'] == 'original' and r['text'] in FOLLOWERS]
         assert order == list(FOLLOWERS), order
-        assert executed(compacting['text'][:12]) == before['compacting_requests'], 'compacted turn replayed'
+        # Resumed exactly once: the lost request followed by the recovery note, never re-sent on its own.
+        notes = [i for i, r in enumerate(peer.requests)
+                 if r['model'] == 'original' and '[System note: The previous turn was interrupted' in r['text']]
+        merged = sum(r['text'].startswith(compacting['text'][:12]) and '[System note:' in r['text'] for r in peer.requests)
+        assert executed(compacting['text'][:12]) == before['compacting_requests'] + merged, 'compacted turn replayed'
+        first_follower = next(i for i, r in enumerate(peer.requests) if r['text'] == FOLLOWERS[0])
+        assert notes and notes[0] < first_follower, [r['text'][:40] for r in peer.requests]
+        resume_rows = rows("SELECT session_id FROM messages WHERE role='user' AND content LIKE ?",
+                           ('[System note: The previous turn was interrupted%',))
+        assert len(resume_rows) == 1, resume_rows  # one resume turn, however often compaction re-sent it
         for name in FOLLOWERS:
             wire = next(r['wire'] for r in peer.requests if r['text'] == name)
             # protect_first_n keeps PRESSURE_0 verbatim; the compacted middle is only inside the summary.
@@ -209,9 +211,15 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
         assert rows('SELECT end_reason FROM sessions WHERE id=?', (sid,)) == [{'end_reason': 'compression'}]
         assert any('SUMMARY_RETAINED_FACTS' in str(c) for _, _, c in before['compacted'])
         assert transcript(before['child'])[:len(before['compacted'])] == before['compacted']
-        stored = rows("SELECT session_id FROM messages WHERE role='user' AND content IN (?,?,?)", FOLLOWERS)
-        assert [r['session_id'] for r in stored] == [before['child']] * 3, stored
-        assert sum(r['model'] == 'summary' for r in peer.requests) == 1
+        stored = rows("SELECT session_id,content FROM messages WHERE role='user' AND content IN (?,?,?) ORDER BY id",
+                      FOLLOWERS)
+        # The resumed turn adds context, so a follower's preflight may compact again onto a newer
+        # continuation of the child: no follower row is on the root, and the live tip holds each once.
+        assert stored and sid not in {r['session_id'] for r in stored}, stored
+        tip = stored[-1]['session_id']
+        assert [r['content'] for r in stored if r['session_id'] == tip] == list(FOLLOWERS), stored
+        # The resumed turn's added context pushes the next turn over the threshold once more.
+        assert sum(r['model'] == 'summary' for r in peer.requests) == 2
         history = json.dumps(final['messages'])
         assert 'SUMMARY_RETAINED_FACTS' in history and all(name in history for name in FOLLOWERS)
         print(json.dumps({'admissions': settled, 'follower_order': order, 'child': before['child']}))

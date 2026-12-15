@@ -10,7 +10,7 @@ description: >-
   GLM 5.3 Flash Uncensored (1M free tokens/day), DeepSeek V4.1 Flash, DeepSeek V4.1
   Flash Uncensored, Gemini 4 Neon, Claude Opus 5.5, and GPT-6.2 Astra. Reads live
   context windows, output limits, and supported reasoning efforts from GET /v1/models
-  (cached 10 minutes per base URL and key). Disclosure: registers one model provider
+  (cached 10 minutes per base URL and key). Disclosure — registers one model provider
   profile at import and nothing else (no tools, hooks, middleware, commands, shell
   execution, local file access, or background daemons). Prompts, conversation history,
   tool definitions, tool results, and attached images go to https://api.malibu.tech/v1

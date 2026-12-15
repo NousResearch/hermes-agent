@@ -237,7 +237,7 @@ class SessionLifecycleMixin(SessionStoreHost):
 
     def _persist_turn_marker(
         self, session_key: str, token: Optional[str], started_at: Optional[datetime],
-        *, expected_token: Optional[str] = None,
+        *, expected_token: Optional[str] = None, routing: Optional[dict[str, str]] = None,
     ) -> bool:
         """Persist the active-turn pair outside ``_lock`` BEFORE publishing it in memory."""
         def _prepare(entry: SessionEntry):
@@ -246,6 +246,7 @@ class SessionLifecycleMixin(SessionStoreHost):
             candidate = entry.to_dict()
             candidate["active_turn_token"] = token
             candidate["active_turn_started_at"] = _iso(started_at)
+            candidate["active_turn_routing"] = routing
             touched = _now() if started_at is not None else None
             if touched is not None:
                 # Keeps the legacy 120s startup heuristic working for an older binary during a
@@ -258,20 +259,21 @@ class SessionLifecycleMixin(SessionStoreHost):
                 return False
             current.active_turn_token = token
             current.active_turn_started_at = started_at
+            current.active_turn_routing = routing
             if touched is not None:
                 current.updated_at = touched
             return True
 
         return self._persist_entry_candidate(session_key, _prepare, _publish)
 
-    def mark_turn_active(self, session_key: str) -> Optional[str]:
+    def mark_turn_active(self, session_key: str, *, routing: Optional[dict[str, str]] = None) -> Optional[str]:
         """Persist exact ownership of the running agent turn; returns the opaque token for
         :meth:`clear_turn_active`. Re-marking replaces the previous token so a stale asynchronous
         unwind cannot clear a newer turn."""
         token = uuid.uuid4().hex
         # Aware UTC, unlike the local wall clock elsewhere: the next process compares it with
         # epoch transcript timestamps and may run in another zone (DST, container vs unit TZ).
-        return token if self._persist_turn_marker(session_key, token, datetime.now(UTC)) else None
+        return token if self._persist_turn_marker(session_key, token, datetime.now(UTC), routing=routing) else None
 
     def clear_turn_active(self, session_key: str, token: str) -> bool:
         """Compare-and-swap clear an active-turn marker; ``False`` when the entry disappeared or a
@@ -306,6 +308,7 @@ class SessionLifecycleMixin(SessionStoreHost):
                     promoted += 1
             entry.active_turn_token = None
             entry.active_turn_started_at = None
+            entry.active_turn_routing = None
             return True
 
         self._update_all_entries_locked(_promote)
@@ -318,6 +321,7 @@ class SessionLifecycleMixin(SessionStoreHost):
                 return False
             entry.active_turn_token = None
             entry.active_turn_started_at = None
+            entry.active_turn_routing = None
             return True
         return self._update_all_entries_locked(_discard)
 

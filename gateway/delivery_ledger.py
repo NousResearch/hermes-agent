@@ -245,12 +245,12 @@ def record_obligation(*, obligation_id: str, session_key: str, platform: str, ch
             obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
             thread_id=thread_id, content=content, adapter_profile=adapter_profile,
             owner=OwnerStamp(pid=pid, started_at=started),
-            routing_metadata=json.dumps(_routing_snapshot(routing_metadata)))
+            routing_metadata=json.dumps(routing_snapshot(routing_metadata)))
 
 
 def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
                             thread_id: Optional[str], content: str, since: float,
-                            adapter_profile: Optional[str] = None) -> None:
+                            adapter_profile: Optional[str] = None, routing_metadata: Optional[dict] = None) -> None:
     """Adopt a reply a killed process persisted but never ledgered. Unowned, so this boot's sweep
     claims it, and 'attempting', because a streamed reply may already be on screen: it is
     redelivered once, with the recovered marker. A no-op when the same reply was already ledgered
@@ -258,7 +258,8 @@ def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: s
     with _DB_LOCK, _store() as store:
         store.coordination.record_crash_left_reply(
             obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
-            thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile)
+            thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile,
+            routing_metadata=json.dumps(routing_snapshot(routing_metadata)))
 
 
 def mark_attempting(obligation_id: str) -> None:
@@ -290,10 +291,12 @@ def release_runtime_claim(obligation_id: str, error: str = "") -> bool:
             obligation_id=obligation_id, error=error, owner=OwnerStamp(pid=pid, started_at=started))
 
 
-def _routing_snapshot(metadata: Optional[dict]) -> dict[str, str]:
+def routing_snapshot(metadata: Optional[dict]) -> dict[str, str]:
     """Persist only the routing discriminators, never arbitrary outbound metadata."""
+    if not isinstance(metadata, dict):
+        return {}
     return {key: value for key in ("scope_id", "user_id", "profile")
-            if isinstance(value := (metadata or {}).get(key), str) and value.strip()}
+            if isinstance(value := metadata.get(key), str) and value.strip()}
 
 
 def _decode_routing_snapshot(raw: Optional[str]) -> dict[str, str]:
@@ -301,7 +304,7 @@ def _decode_routing_snapshot(raw: Optional[str]) -> dict[str, str]:
         value = json.loads(raw) if raw else None
     except (TypeError, ValueError):
         return {}
-    return _routing_snapshot(value) if isinstance(value, dict) else {}
+    return routing_snapshot(value)
 
 
 def _claimed_dict(row: ClaimedObligation) -> dict[str, Any]:

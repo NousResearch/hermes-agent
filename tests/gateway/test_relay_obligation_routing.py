@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
@@ -10,12 +11,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gateway import delivery_ledger as dl
-from gateway.config import Platform, PlatformConfig
+from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.relay.adapter import RelayAdapter
 from gateway.relay.transport import RelayTransport
 from gateway.relay.ws_transport import WebSocketRelayTransport
-from gateway.session import SessionSource
+from gateway.session import SessionSource, SessionStore
 from persistence_assembly import profile_scope
 from tests.gateway.fixtures.storage_handles import close_storage_handles
 from tests.gateway.relay.stub_connector import StubConnector
@@ -123,6 +124,52 @@ async def test_failed_send_snapshot_survives_cold_cache_and_session_origin(origi
     assert _row(oid)["state"] == "delivered"
     assert len(connector.sent) == 1
     assert {key: connector.sent[0]["metadata"][key] for key in ROUTING} == ROUTING
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_marker", [False, True])
+async def test_crash_before_ledgering_uses_only_the_active_turn_route(tmp_path, legacy_marker):
+    """Two people share a thread. The second turn's reply survives only in the transcript."""
+    adapter, _ = relay()
+    original = replay_runner(adapter)
+    original.session_store = store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    source = SessionSource(
+        platform=Platform.SLACK, chat_id="C1", chat_type="channel", thread_id="171.001",
+        delivered_via_upstream_relay=True, **ROUTING,
+    )
+    try:
+        first = store.get_or_create_session(replace(source, user_id="first-user"))
+        entry = store.get_or_create_session(source)
+        assert first.session_id == entry.session_id
+        assert entry.origin.user_id == "first-user"
+        event = MessageEvent(text="question", message_type=MessageType.TEXT, source=source)
+        assert await original._mark_durable_active_turn(event, entry.session_key)
+        if legacy_marker:
+            # A marker without routing must not inherit even the preceding turn's route.
+            assert store.mark_turn_active(entry.session_key)
+        store.append_to_transcript(entry.session_id, {"role": "user", "content": event.text})
+        store.append_to_transcript(entry.session_id, {"role": "assistant", "content": "answer"})
+    finally:
+        store.close_all_db_handles()
+
+    replacement, connector = relay()
+    runner = replay_runner(replacement)
+    runner.session_store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    try:
+        assert await runner._recover_unclean_sessions() == (0, 1)
+        if legacy_marker:
+            assert await runner._redeliver_pending_obligations() == 0
+            assert connector.sent == []
+            return
+        assert await runner._redeliver_pending_obligations() == 1
+        assert await runner._redeliver_pending_obligations() == 0
+        assert len(connector.sent) == 1
+        sent = connector.sent[0]
+        assert sent["metadata"]["thread_id"] == source.thread_id
+        assert {key: sent["metadata"][key] for key in ROUTING} == ROUTING
+        assert sent["content"] == dl.RECOVERED_MARKER + "answer"
+    finally:
+        runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio

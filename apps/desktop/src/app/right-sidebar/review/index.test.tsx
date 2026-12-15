@@ -251,8 +251,16 @@ describe('ReviewPane whitespace filter', () => {
     // The header's +/- stays the raw count: the reindent still touched four lines each way.
     expect(container.querySelector('[data-slot="review-diff"]')?.textContent).toContain('4')
 
+    chip.focus()
     fireEvent.click(chip)
-    await waitFor(() => expect(requests.at(-1)).toEqual({ ignoreWhitespace: false, path: 'guard.js' }))
+    expect(document.activeElement).toBe(chip)
+    expect(chip.getAttribute('aria-busy')).toBe('true')
+    const pendingCount = requests.length
+    fireEvent.click(chip)
+    expect(requests).toHaveLength(pendingCount)
+    await waitFor(() => expect(chip.getAttribute('aria-busy')).toBe('false'))
+    expect(document.activeElement).toBe(chip)
+    expect(requests.at(-1)).toEqual({ ignoreWhitespace: false, path: 'guard.js' })
     expect((await screen.findByRole('button', { name: 'Hide whitespace in this file' })).textContent).toBe(
       'Whitespace shown'
     )

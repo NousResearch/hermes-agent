@@ -282,9 +282,9 @@ function ReviewFileDiff({ file, isUncommitted }: { file: HermesReviewFile; isUnc
           <Codicon name="close" size="0.8rem" />
         </Button>
       </div>
-      {ignoreWhitespace && !diffFailed && !diffLoading && (
+      {ignoreWhitespace && !diffFailed && (
         <div className="flex min-w-0 px-2.5 pb-1">
-          <ReviewWhitespaceChip hidden={diffWhitespaceHidden} path={file.path} />
+          <ReviewWhitespaceChip path={file.path} />
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-auto px-1 pb-1">
@@ -311,7 +311,8 @@ function ReviewFileDiff({ file, isUncommitted }: { file: HermesReviewFile; isUnc
 /** While whitespace is hidden pane-wide: says which mode the selected file's diff is in, and is the
  *  per-file switch (show this file raw / hide its whitespace again). The +/- counts above it are
  *  always the raw ones. */
-function ReviewWhitespaceChip({ hidden, path }: { hidden: boolean; path: string }) {
+function ReviewWhitespaceChip({ path }: { path: string }) {
+  const pending = useStore($reviewDiffLoading)
   const { t } = useI18n()
   const c = t.statusStack.coding
   const revealed = useStore($reviewWhitespaceRevealed).has(path)
@@ -320,14 +321,20 @@ function ReviewWhitespaceChip({ hidden, path }: { hidden: boolean; path: string 
   return (
     <Tip label={label}>
       <button
+        aria-busy={pending}
+        aria-disabled={pending}
         aria-label={label}
         className="min-w-0 truncate rounded-sm border border-(--ui-stroke-secondary) px-1 text-[0.6rem] leading-4 text-(--ui-text-tertiary) hover:text-(--ui-text-secondary)"
         data-slot="review-whitespace-chip"
-        data-state={hidden ? 'hidden' : 'shown'}
-        onClick={() => setReviewWhitespaceRevealed(path, !revealed)}
+        data-state={revealed ? 'shown' : 'hidden'}
+        onClick={() => {
+          if (!pending) {
+            setReviewWhitespaceRevealed(path, !revealed)
+          }
+        }}
         type="button"
       >
-        {hidden ? c.whitespaceHidden : c.whitespaceShown}
+        {revealed ? c.whitespaceShown : c.whitespaceHidden}
       </button>
     </Tip>
   )

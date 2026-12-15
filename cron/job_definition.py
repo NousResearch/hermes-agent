@@ -4,9 +4,13 @@ Cron owns which persisted fields are *authored* (create_job) versus *advanced by
 scheduler* (next_run_at, state, run counters...). Callers merging an authored store
 into a live one (profile distributions) import this rather than duplicating the list.
 """
+import hashlib
+import json
 from typing import Any, Dict
 
-from cron.jobs import _apply_schedule_update, _jobs_lock, is_job_runnable, load_jobs, parse_schedule, save_jobs
+from cron.jobs import (
+    _apply_schedule_update, _fire_job_lock, _jobs_lock, create_job, is_job_runnable, load_jobs, parse_schedule, save_jobs,
+)
 from cron.jobs_time import normalize_timezone, prune_inherited_knobs
 from cron.quota_hold import clear_state as _clear_quota_hold
 from hermes_time import now as _hermes_now
@@ -18,6 +22,36 @@ JOB_DEFINITION_FIELDS = frozenset({
     "workdir", "attach_to_session", "reasoning_effort", "failure_deliver",
     "timezone", "grace_minutes", "catch_up", "wrap_response",
 })
+
+
+class PausedDraftConflict(ValueError):
+    """A previous attempt already committed this draft, but it no longer matches."""
+
+
+def create_paused_draft(draft_id: str, **fields: Any) -> dict[str, Any]:
+    """Replay the original paused create, never update or re-register a job on retry.
+
+    Compare the request, not the parsed schedule: a relative time resolves differently on
+    each attempt. Look up the receipt before parsing even an already elapsed one-shot.
+    The fire fence fails closed if the store would fall back to process-local locking;
+    one fence per store avoids leaving a lock file behind for every draft.
+    """
+    if fields.get("paused") is not True:
+        raise ValueError("Paused creation requires paused=true.")
+    digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+    receipt = {"id": draft_id, "digest": digest}
+    with _fire_job_lock("paused-drafts") as locked:
+        if not locked:
+            raise ValueError("Could not lock the routine store. Retry saving paused.")
+        with _jobs_lock():
+            for job in load_jobs():
+                saved = job.get("paused_draft")
+                if not isinstance(saved, dict) or saved.get("id") != draft_id:
+                    continue
+                if saved != receipt or job.get("enabled") or job.get("state") != "paused" or job.get("next_run_at"):
+                    raise PausedDraftConflict("This routine was already saved. Open it in Routines to review or edit it.")
+                return job
+            return create_job(**fields, _paused_draft=receipt)
 
 
 def merge_job_definition(local: dict[str, Any], authored: dict[str, Any]) -> dict[str, Any]:

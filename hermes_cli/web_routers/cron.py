@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -813,6 +814,14 @@ async def list_cron_job_runs(job_id: str, profile: Optional[str] = None, limit: 
 @router.post("/api/cron/jobs")
 async def create_cron_job(body: CronJobCreate, profile: Optional[str] = None):
     return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile)
+
+
+@router.post("/api/cron/jobs/paused/{draft_id}")
+async def create_paused_cron_job(draft_id: UUID, body: CronJobCreate, profile: str):
+    """A separate route: an older server can ignore unknown create fields and arm the job."""
+    if not profile.strip() or not body.paused:
+        raise HTTPException(status_code=400, detail="Paused creation requires a profile and paused=true.")
+    return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile, str(draft_id))
 
 
 @router.get("/api/cron/delivery-targets")

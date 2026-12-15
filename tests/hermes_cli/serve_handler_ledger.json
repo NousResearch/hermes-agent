@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 377
+   "undecided": 378
   },
   "rpc": {
    "authority": 125,
@@ -240,6 +240,7 @@
   {"current_path": "hermes_cli.web_routers.cron:instantiate_blueprint", "decision": "undecided", "handler": "POST /api/cron/blueprints/instantiate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:cron_fire_webhook", "decision": "undecided", "handler": "POST /api/cron/fire", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:create_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cron:create_paused_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/paused/{draft_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:cancel_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/cancel", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:pause_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/pause", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:resume_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/resume", "kind": "http", "ref": ""},

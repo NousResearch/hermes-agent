@@ -613,7 +613,7 @@ def revoke_permanent_allowlist_entry(entry: str) -> bool:
     every running process's governing set on its next check. A session whose 'always' answer
     also session-approved the key keeps that session grant until it ends.
     """
-    from hermes_cli.config import load_config, save_config
+    from hermes_cli.config import load_config, save_config  # health: allow PLC0415 -- same deferred import as save_permanent_allowlist: the full config module loads only when a grant is written
     config = load_config()
     on_disk = [item for item in (config.get("command_allowlist") or []) if isinstance(item, str)]
     if entry not in on_disk:

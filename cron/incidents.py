@@ -69,7 +69,15 @@ def _connect() -> sqlite3.Connection:
 
     path = _db_path()
     _ensure_cron_dir(path.parent)
-    return open_db(path, db_label="cron/executions.db", synchronous_full=True, initialize=_initialize_schema)
+    # Same file (and same write lock) as the executions ledger, so it needs the same busy timeout:
+    # the incident table is written by the same dispatcher that would otherwise fail the run.
+    return open_db(
+        path,
+        db_label="cron/executions.db",
+        busy_timeout_ms=_executions.LEDGER_BUSY_TIMEOUT_MS,
+        synchronous_full=True,
+        initialize=_initialize_schema,
+    )
 
 
 def _initialize_schema(conn: sqlite3.Connection) -> None:

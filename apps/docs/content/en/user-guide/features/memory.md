@@ -131,6 +131,8 @@ There is no `replace` action. It overwrote the whole matched entry, and models u
 which wiped the other facts in multi-fact entries. A `replace` call now returns an error pointing at `patch`;
 writes staged for approval before this change still apply as staged.
 
+<a id="two-targets-explained"></a>
+
 ## Three Targets Explained
 
 ### `memory` — Agent's Personal Notes

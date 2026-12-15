@@ -1089,7 +1089,7 @@ def _classify_dead_worker_exit(
     if kind == "terminal_provider":
         # The worker classified its own provider failure as unhealable (credential
         # revoked, model gone): every further spawn would hit the same wall, so
-        # ``_account_crashes`` trips the breaker now instead of after ``failure_limit``.
+        # The crash-accounting policy trips the breaker now instead of after ``failure_limit``.
         return _DeadWorker(
             kind, code,
             f"pid {pid} exited on a terminal provider error (exit {code}): the provider rejected "

@@ -269,9 +269,9 @@ def _report_dead_markers(home: Path, own: Path) -> None:
 
         report_pending_installs(home)
         # ---- end iuf c2 ----
-        from .shared_metrics_tasks import report_dead_task_ledgers
+        from .shared_metrics_tasks import report_dead_task_ledgers_once
 
-        report_dead_task_ledgers(home)
+        report_dead_task_ledgers_once(home)  # once per profile per process (runtimes trigger theirs)
     except Exception:
         logger.debug("Dead process markers not reported", exc_info=True)
     finally:

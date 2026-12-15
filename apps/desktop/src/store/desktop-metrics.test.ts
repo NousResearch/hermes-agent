@@ -410,6 +410,70 @@ describe('onboarding', () => {
     expect(onboardingSends(calls)).toEqual(['guide:reached', 'guide:reached', 'guide:reached'])
   })
 
+  it('keeps the claim and its retry entry in one metadata record', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    bindDesktopMetrics(vi.fn(() => new Promise<never>(() => {})))
+    recordOnboarding('guide', 'reached')
+    await flush()
+    await flush()
+
+    const keys = Array.from({ length: window.localStorage.length }, (_, index) => window.localStorage.key(index) ?? '')
+    const metaKeys = keys.filter(key => key.endsWith(':frames:meta'))
+
+    expect(metaKeys).toHaveLength(1)
+    const onboarding = JSON.parse(window.localStorage.getItem(metaKeys[0]) ?? '{}').onboarding
+
+    expect(onboarding.sent).toContain('guide:reached')
+    expect(onboarding.pending).toEqual(['guide:reached'])
+    expect(keys.some(key => key.includes('unacked'))).toBe(false)
+  })
+
+  it('ignores a late reply from before an off/on and resends in the new period', async () => {
+    const calls: Call[] = []
+    const replies: PromiseWithResolvers<unknown>[] = []
+
+    const request = vi.fn((method: string, params?: Record<string, unknown>) => {
+      calls.push([method, params ?? {}])
+
+      if (method !== 'shared_metrics.desktop_onboarding') {
+        return Promise.resolve({ ok: true, recorded: true }) as never
+      }
+
+      const reply = Promise.withResolvers<unknown>()
+
+      replies.push(reply)
+
+      return reply.promise as never
+    })
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    bindDesktopMetrics(request)
+    recordOnboarding('guide', 'reached')
+    await flush()
+    await flush()
+    expect(onboardingSends(calls)).toEqual(['guide:reached'])
+
+    await setMetricsGate(captureDesktopMetricsGate, 'off')
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    recordOnboarding('guide', 'reached')
+    await flush()
+    await flush()
+    // The old period's in-flight send does not block the new period's copy.
+    expect(onboardingSends(calls)).toEqual(['guide:reached', 'guide:reached'])
+
+    replies[0].resolve({ ok: true, recorded: true }) // old period's reply arrives late
+    await flush()
+    await flush()
+    replies[1].reject(new Error('backend restarting'))
+    await flush()
+    await flush()
+    tickDesktopMetrics()
+    await flush()
+
+    // Still pending in the new period: the stale acknowledgement did not clear it.
+    expect(onboardingSends(calls)).toEqual(['guide:reached', 'guide:reached', 'guide:reached'])
+  })
+
   it('reports a first message with no earlier first-run step apart from the funnel', async () => {
     const { calls, request } = requester()
 

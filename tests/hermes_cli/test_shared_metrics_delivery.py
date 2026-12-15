@@ -199,3 +199,64 @@ def test_an_unusable_payload_is_counted_as_rejected(store, clock):
     _consent(store, clock[0])
     assert _pass(store, clock, lambda *a, **k: _Response(202, None, "")).rejected == 1
     assert [e for (_d, e) in _delivery(store)] == ["rejected"]
+
+
+def _overflow_total(store):
+    return sum(v for (_d, e), v in _delivery(store).items() if e == "overflow")
+
+
+def test_concurrent_writers_record_an_overflow_batch_once(store, clock, monkeypatch):
+    """PR-review P2: the loss balance was read in the transaction but subtracted after commit, so
+    a second writer taking the lock in between recorded the same loss again. Thread A is held
+    right after its commit while thread B writes; the batch must be counted exactly once."""
+    import threading
+    from contextlib import contextmanager
+
+    store.record_counter("hermes.client.active", {}, RESOURCE)  # gives the store a resource
+    store._overflow_lost = 7
+    original = store._write
+    committed, b_done = threading.Event(), threading.Event()
+    holder = {}
+
+    @contextmanager
+    def paused_write(*args, **kwargs):
+        with original(*args, **kwargs) as connection:
+            yield connection
+        if threading.current_thread() is holder.get("a"):
+            committed.set()
+            assert b_done.wait(10)
+
+    monkeypatch.setattr(store, "_write", paused_write)
+    a = threading.Thread(target=lambda: store.record_counter("hermes.client.active", {}, RESOURCE))
+    holder["a"] = a
+    a.start()
+    try:
+        assert committed.wait(10)
+        b = threading.Thread(target=lambda: store.record_counter("hermes.client.active", {}, RESOURCE))
+        b.start()
+        b.join(10)
+    finally:
+        b_done.set()
+        a.join(10)
+    assert _overflow_total(store) == 7
+    assert store._overflow_lost == 0
+
+
+def test_a_rolled_back_write_returns_its_overflow_batch(store, clock):
+    """A claimed batch whose transaction rolls back is neither recorded nor lost: the next write
+    that commits records it exactly once."""
+    store.record_counter("hermes.client.active", {}, RESOURCE)
+    store._overflow_lost = 5
+
+    def boom(_connection):
+        raise ValueError("write failed")
+
+    with pytest.raises(ValueError):
+        store._write_or_defer(boom)
+    assert _overflow_total(store) == 0
+    assert store._overflow_lost == 5
+    store.record_counter("hermes.client.active", {}, RESOURCE)
+    assert _overflow_total(store) == 5
+    assert store._overflow_lost == 0
+    store.record_counter("hermes.client.active", {}, RESOURCE)
+    assert _overflow_total(store) == 5

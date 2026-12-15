@@ -56,11 +56,12 @@ import {
 import { sendDesktopDaily } from './desktop-metrics-daily'
 import { type DesktopFrameConsent, DesktopFrameMetrics } from './desktop-metrics-frames'
 import {
-  ackOnboarding,
+  cloneOnboarding,
   firstMessageStep,
-  noteUnackedOnboarding,
+  mergeOnboarding,
+  type OnboardingMeta,
   onboardingSettled,
-  readUnackedOnboarding
+  sanitizeOnboarding
 } from './desktop-metrics-onboarding'
 import { IA_ACTION_IDS } from './ia-metrics-contract'
 import type { SharedMetricsRequester } from './shared-metrics'
@@ -449,14 +450,14 @@ interface MetricsMeta {
   areas: string[]
   caps: Record<string, number>
   day: string
-  onboarding: { open: Record<string, string>; sent: string[] }
+  onboarding: OnboardingMeta
   v: 1
 }
 
 interface MetricsState {
   areas: string[]
   caps: Record<string, number>
-  onboarding: { open: Record<string, string>; sent: string[] }
+  onboarding: OnboardingMeta
   today: DayAggregate
   v: 1
 }
@@ -487,8 +488,9 @@ let queue: [string, Record<string, unknown>][] = []
 let flushingDays = false
 /** Onboarding transitions before the consent answer (memory only); null once the answer is known. */
 let preConsent: (() => void)[] | null = []
-/** `<scope>|<step>:<event>` onboarding sends awaiting a reply (one in flight per scope and key). */
-const onboardingInFlight = new Set<string>()
+/** `<scope>|<step>:<event>` onboarding sends awaiting a reply, per collector (= consent period):
+ *  one in flight per period, scope and key, so an old period's send never blocks a new one. */
+let onboardingInFlight = new WeakMap<DesktopFrameMetrics, Set<string>>()
 let botCount = 0
 let lastInteractionAt = 0
 const areaOpenedAt = new Map<string, number>()
@@ -647,24 +649,18 @@ interface MetaSource {
   areas?: unknown
   caps?: unknown
   day?: unknown
-  onboarding?: { open?: unknown; sent?: unknown }
+  onboarding?: unknown
 }
 
 function sanitizeMeta(raw: MetaSource | null): MetricsMeta {
   const day = utcDay()
   const current = raw?.day === day
-  const onboarding = raw?.onboarding
 
   return {
     areas: current && Array.isArray(raw?.areas) ? raw.areas.filter(area => typeof area === 'string') : [],
     caps: current && raw?.caps && typeof raw.caps === 'object' ? { ...(raw.caps as Record<string, number>) } : {},
     day,
-    onboarding: {
-      open: onboarding?.open && typeof onboarding.open === 'object'
-        ? { ...(onboarding.open as Record<string, string>) }
-        : {},
-      sent: Array.isArray(onboarding?.sent) ? onboarding.sent.filter(key => typeof key === 'string') : []
-    },
+    onboarding: sanitizeOnboarding(raw?.onboarding),
     v: 1
   }
 }
@@ -673,7 +669,7 @@ function emptyState(day: string, observedBotCount: number): MetricsState {
   return {
     areas: [],
     caps: {},
-    onboarding: { open: {}, sent: [] },
+    onboarding: sanitizeOnboarding(null),
     today: emptyDay(day, observedBotCount),
     v: 1
   }
@@ -704,7 +700,7 @@ function cloneState(state: MetricsState): MetricsState {
   return {
     areas: [...state.areas],
     caps: { ...state.caps },
-    onboarding: { open: { ...state.onboarding.open }, sent: [...state.onboarding.sent] },
+    onboarding: cloneOnboarding(state.onboarding),
     today: cloneDay(state.today),
     v: 1
   }
@@ -747,8 +743,7 @@ function mergeDay(stored: DayAggregate, view: DayAggregate, base: DayAggregate):
   }
 }
 
-/** Dedupe sets union, caps take the larger peer count, and an onboarding step this window closed
- *  stays closed even when a peer still has it open. */
+/** Dedupe sets union, caps take the larger peer count; onboarding merges per `mergeOnboarding`. */
 function mergeMeta(stored: MetricsMeta, view: MetricsMeta, base: MetricsMeta): MetricsMeta {
   const caps = { ...stored.caps }
 
@@ -756,28 +751,11 @@ function mergeMeta(stored: MetricsMeta, view: MetricsMeta, base: MetricsMeta): M
     caps[key] = Math.max(caps[key] ?? 0, used)
   }
 
-  const open = { ...stored.onboarding.open }
-
-  for (const step of Object.keys(base.onboarding.open)) {
-    if (!(step in view.onboarding.open)) {
-      delete open[step]
-    }
-  }
-
-  for (const [step, launch] of Object.entries(view.onboarding.open)) {
-    if (base.onboarding.open[step] !== launch) {
-      open[step] = launch
-    }
-  }
-
   return {
     areas: [...new Set([...stored.areas, ...view.areas])],
     caps,
     day: view.day,
-    onboarding: {
-      open,
-      sent: [...new Set([...stored.onboarding.sent, ...view.onboarding.sent])]
-    },
+    onboarding: mergeOnboarding(stored.onboarding, view.onboarding, base.onboarding),
     v: 1
   }
 }
@@ -818,7 +796,7 @@ function writeMeta(target: MetricsBuffer): void {
   // Only the metadata settled: a pending day delta still belongs to `base.today`.
   target.base.areas = [...merged.areas]
   target.base.caps = { ...merged.caps }
-  target.base.onboarding = { open: { ...merged.onboarding.open }, sent: [...merged.onboarding.sent] }
+  target.base.onboarding = cloneOnboarding(merged.onboarding)
 }
 
 /** Peer windows of one profile share `metaKey`: adopt its latest dedupe sets and caps under the
@@ -831,7 +809,7 @@ function adoptStoredMeta(target: MetricsBuffer): void {
   target.state.onboarding = stored.onboarding
   target.base.areas = [...stored.areas]
   target.base.caps = { ...stored.caps }
-  target.base.onboarding = { open: { ...stored.onboarding.open }, sent: [...stored.onboarding.sent] }
+  target.base.onboarding = cloneOnboarding(stored.onboarding)
 }
 
 interface LegacyState {
@@ -893,7 +871,7 @@ function ensureBuffer(collector: DesktopFrameMetrics): MetricsBuffer {
   const state: MetricsState = {
     areas: [...meta.areas],
     caps: { ...meta.caps },
-    onboarding: { open: { ...meta.onboarding.open }, sent: [...meta.onboarding.sent] },
+    onboarding: cloneOnboarding(meta.onboarding),
     today,
     v: 1
   }
@@ -919,7 +897,7 @@ function rollBuffer(target: MetricsBuffer): void {
   target.state = emptyState(day, botCount)
   target.state.onboarding = onboarding
   target.base = emptyState(day, botCount)
-  target.base.onboarding = { open: { ...reported.open }, sent: [...reported.sent] }
+  target.base.onboarding = cloneOnboarding(reported)
   target.dirty = true
 }
 
@@ -1399,37 +1377,57 @@ function updateOnboarding(current: MetricsState, step: DesktopOnboardingStep, ev
   const fresh = !current.onboarding.sent.includes(key)
 
   if (fresh) {
+    // Claim and retry entry land in the same metadata write: neither can survive without the other.
     current.onboarding.sent.push(key)
-    noteUnackedOnboarding(stateKey(), key)
+    current.onboarding.pending.push(key)
   }
 
   return fresh
 }
 
-/** Send one claimed transition; it stays unacknowledged (resent by flush/tick) until the backend
- *  says its row committed. The reply is checked against the scope that sent it. */
+/** Send one claimed transition; it stays pending (resent by flush/tick) until the backend says
+ *  its row committed. The reply is checked against the scope and the collector (consent period)
+ *  that sent it, so a late reply from before an off/on cannot acknowledge the new period's copy. */
 function sendOnboarding(step: string, event: string): void {
   const owner = scope
   const requester = request
-  const flight = `${owner}|${step}:${event}`
+  const collector = frameMetrics
+  const key = `${step}:${event}`
+  const flight = `${owner}|${key}`
 
-  if (!desktopMetricsEnabled() || !requester || onboardingInFlight.has(flight)) {
+  if (!desktopMetricsEnabled() || !requester || !collector) {
     return
   }
 
-  onboardingInFlight.add(flight)
+  let inFlight = onboardingInFlight.get(collector)
+
+  if (inFlight?.has(flight)) {
+    return
+  }
+
+  if (!inFlight) {
+    inFlight = new Set()
+    onboardingInFlight.set(collector, inFlight)
+  }
+
+  const sending = inFlight
+
+  sending.add(flight)
   void requester('shared_metrics.desktop_onboarding', { event, step })
     .then(result => {
-      if (onboardingSettled(result) && scope === owner) {
-        void withMetaState(() => ackOnboarding(stateKey(), `${step}:${event}`))
+      if (onboardingSettled(result) && scope === owner && frameMetrics === collector) {
+        void withMetaState(current => {
+          current.onboarding.pending = current.onboarding.pending.filter(entry => entry !== key)
+        }, undefined, collector)
       }
     })
     .catch(() => undefined)
-    .finally(() => onboardingInFlight.delete(flight))
+    .finally(() => sending.delete(flight))
 }
 
 function resendUnackedOnboarding(): void {
-  for (const key of readUnackedOnboarding(stateKey())) {
+  // Every claim writes its pending entry into the shared metadata record in the same write.
+  for (const key of sanitizeMeta(readJson<MetaSource>(metaKey())).onboarding.pending) {
     sendOnboarding(key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1))
   }
 }
@@ -1973,7 +1971,7 @@ export function resetDesktopMetricsForTests(): void {
   preConsent = []
   request = null
   queue = []
-  onboardingInFlight.clear()
+  onboardingInFlight = new WeakMap()
   flushingDays = false
   botCount = 0
   lastInteractionAt = 0

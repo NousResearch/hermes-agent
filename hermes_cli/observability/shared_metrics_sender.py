@@ -259,8 +259,10 @@ class SharedMetricsSender:
             stamp = _isoformat(now)
             lease_until = now + timedelta(seconds=_CLAIM_LEASE_SECONDS)
 
-            self._rescue_legacy_exhausted(connection)
-            self._expire_exhausted(connection)
+            # Both sweeps act only on rows whose lease has elapsed on THIS pass's clock: a row at
+            # the cap may be another sender's live final claim, which must stay settleable.
+            self._rescue_legacy_exhausted(connection, stamp)
+            self._expire_exhausted(connection, stamp)
             placeholders = ",".join("?" for _ in seen)
             exclusion = f" AND package_id NOT IN ({placeholders})" if seen else ""
             # Consent is a READ here: the claim must never mutate the window table.
@@ -307,7 +309,7 @@ class SharedMetricsSender:
             }
 
     @staticmethod
-    def _rescue_legacy_exhausted(connection: sqlite3.Connection) -> None:
+    def _rescue_legacy_exhausted(connection: sqlite3.Connection, stamp: str) -> None:
         """Give rows an older client stranded back ONE budget, once.
 
         Older clients spent ``send_attempts`` on transient failures, so a row they left ``pending``
@@ -315,7 +317,8 @@ class SharedMetricsSender:
         (``last_error``) but no ``transient_failures`` (a column those clients never wrote). The
         rescue sets ``transient_failures = 1``, so it never matches again (no retry loop) and the row
         starts on the slow, one-request-per-pass path; a genuinely poisoned row then expires after
-        one fresh budget of unsettled claims.
+        one fresh budget of unsettled claims. A row still under a live lease (``next_attempt_at`` in
+        the future) belongs to an in-flight claimant and is left alone until that lease elapses.
         """
         connection.execute(
             """
@@ -325,21 +328,28 @@ class SharedMetricsSender:
                   AND (send_state IS NULL OR send_state = 'pending')
                   AND send_attempts >= ? AND transient_failures = 0
                   AND last_error IS NOT NULL
+                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
                 """,
-            (MAX_SEND_ATTEMPTS,),
+            (MAX_SEND_ATTEMPTS, stamp),
         )
 
-    def _expire_exhausted(self, connection: sqlite3.Connection) -> None:
+    def _expire_exhausted(self, connection: sqlite3.Connection, stamp: str) -> None:
         """Settle consented rows whose unsettled-claim budget is spent as ``expired`` (counted and
-        logged) instead of leaving them ``pending`` and invisible until retention deletes them."""
+        logged) instead of leaving them ``pending`` and invisible until retention deletes them.
+
+        Only once the last claim's lease has elapsed (``next_attempt_at <= stamp``): a row that just
+        reached the cap is usually some sender's LIVE final claim, and expiring it under that sender
+        would leave its refund/settle CAS nothing to act on, losing the package on a transient
+        failure."""
         rows = connection.execute(
             f"""
                 SELECT package_id FROM package_outbox
                 WHERE exported_at IS NOT NULL
                   AND (send_state IS NULL OR send_state = 'pending')
                   AND send_attempts >= ? AND {CONSENT_GATE_SQL}
+                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
                 """,
-            (MAX_SEND_ATTEMPTS,),
+            (MAX_SEND_ATTEMPTS, stamp),
         ).fetchall()
         for row in rows:
             logger.warning(

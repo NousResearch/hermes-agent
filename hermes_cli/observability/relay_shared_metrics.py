@@ -282,6 +282,8 @@ class _Runtime:
         # Open task runs, on disk while any are open, so a later start can count a SIGKILL's leftovers.
         self.task_ledger = tasks_.TaskLedger(self.host.profile_key)
         atexit.register(self.shutdown)
+        # Every opted-in profile recovers its own dead ledgers once, not only the launch profile.
+        tasks_.start_ledger_recovery(self.host.profile_key)
 
     def ensure_session(self, event: dict[str, Any]) -> _MetricsSession | None:
         session_id = _text(event, "session_id")
@@ -1024,13 +1026,18 @@ class _Runtime:
             return False
         self._end_pending_tool_calls(session, task, event)
         self._end_pending_model_calls(session, {**event, "task_id": task_id})
-        fields = contract.task_terminal_fields(
-            {**task.start_fields, **event},
-            duration_ms=_elapsed_ms(task.started_ns),
-            model_call_count=len(task.model_call_ids),
-            tool_call_count=len(task.tool_call_ids) + task.unidentified_tool_calls,
-            retry_count=task.retry_count,
-        )
+        fields = {
+            **contract.task_terminal_fields(
+                {**task.start_fields, **event},
+                duration_ms=_elapsed_ms(task.started_ns),
+                model_call_count=len(task.model_call_ids),
+                tool_call_count=len(task.tool_call_ids) + task.unidentified_tool_calls,
+                retry_count=task.retry_count,
+            ),
+            # The task's identity is fixed at start: a delegate's raw ``platform="subagent"`` on its
+            # finish must not re-derive the inherited (already normalized) surface and platform.
+            **task.start_fields,
+        }
         if task.cost.user_turn:  # background review forks share the session id and never fire pre_llm_call
             self._count_session_turn(session, task, fields["outcome"])
         if not session.closing:
@@ -1349,6 +1356,15 @@ class _Runtime:
             for mark, data in marks:
                 self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=metadata)
             return wait(_SAVED_WAIT_TIMEOUT)
+
+    def record_task_reconciliation(self, identity: str, counts: list[tuple[dict[str, str], int]]) -> bool:
+        """Apply one dead ledger exactly once in a single non-deferred store transaction (raises on a
+        busy store, so the caller keeps the ledger). False once collection is revoked mid-pass."""
+        subscriber = self.subscriber
+        with subscriber._lock:  # serialized with deactivate(): a revoked runtime writes nothing
+            if not subscriber._active:
+                return False
+            return tasks_.apply_ledger_in_store(subscriber.store, subscriber._client_resource, identity, counts)
 
     def record_auxiliary_tokens(self, event: dict[str, Any]) -> None:
         route = route_.call_route(event)
@@ -1675,6 +1691,21 @@ def record_process_marks_saved(marks: list[tuple[str, dict[str, Any]]]) -> int:
     return (runtime._safe(runtime.record_process_marks_saved, marks) or 0) if runtime is not None else 0
 
 
+def record_task_reconciliation_saved(identity: str, counts: list[tuple[dict[str, str], int]]) -> bool:
+    """Whether a dead task ledger is settled: applied (now or by an earlier pass) or collection is
+    off. False keeps the ledger for the next pass (busy store, runtime unavailable)."""
+    if not enabled():
+        return True
+    runtime = _get_runtime(retry_failed=True)
+    if runtime is None:
+        return False
+    try:
+        return bool(runtime.record_task_reconciliation(identity, counts))
+    except Exception:
+        logger.debug("Dead task ledger not applied", exc_info=True)
+        return False
+
+
 def record_session_friction(signal: str, session_id: str, fallback_route: dict[str, str], turns: int = 1) -> None:
     """Record one friction signal in the active profile's runtime (callers already checked enabled())."""
     if not relay_runtime.relay_instrumentation_enabled():
@@ -1787,3 +1818,4 @@ def _reset_for_tests() -> None:
     for runtime in runtimes:
         if isinstance(runtime, _Runtime):
             runtime.shutdown()
+    tasks_._reset_for_tests()

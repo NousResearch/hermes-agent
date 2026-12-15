@@ -9,10 +9,16 @@ leftover ledger ONLY on positive proof its owner is dead (the pid is gone, or it
 matches: pid reuse), one ``event=interrupted`` row per open task, through the shared claim/settle path
 (rename-claim, delete only after the rows are saved). A live owner, or one whose start time cannot be
 read, keeps its ledger. ``opened``/``closed`` stay unemitted: task_run.started/finished already count them.
+
+One ledger is applied exactly once: its counted totals (``amount=n``, never one row per task) and a
+once-only claim keyed by the ledger's identity commit in ONE non-deferred store transaction, before the
+file is deleted. A busy store raises and hands the ledger back intact; a replay of an applied ledger
+finds the claim and only deletes the file. Every profile runtime triggers its own scan once per process.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -26,9 +32,21 @@ logger = logging.getLogger(__name__)
 TASK_RECONCILIATION_MARK = TASK_RECONCILIATION_METRIC = "hermes.task_reconciliation.count"
 TASK_RECONCILIATION_EVENTS = frozenset({"opened", "closed", "interrupted", "unresolved"})
 LEDGER_DIRNAME = "task_ledger"
-#: Bounds on one start's reporting pass: ledgers read, rows recovered from one ledger.
+#: Bounds on one reporting pass: dead ledgers applied, and directory entries inspected. Live owners'
+#: files never consume the applied budget, and the inspected window rotates so they cannot starve it.
 MAX_LEDGERS_PER_START = 32
-MAX_ROWS_PER_LEDGER = 64
+MAX_FILES_INSPECTED_PER_START = 512
+#: A ledger's per-key count is bounded only against a corrupt file (a real process never has this many).
+MAX_OPEN_PER_KEY = 1 << 31
+#: Once-only claims (telemetry_state keys) for applied ledgers; pruned after the local history.
+APPLIED_STATE_PREFIX = "task_ledger_applied:"
+
+_SCANNED_HOMES: set[str] = set()
+_SCANNED_LOCK = threading.Lock()
+_SCAN_CURSOR: dict[str, int] = {}
+#: One reporting pass at a time per process: a runtime's background pass and a process-start pass
+#: never race on the same claims (the second sees the first's settled result).
+_PASS_LOCK = threading.Lock()
 
 
 def ledger_dir(home: Path) -> Path:
@@ -104,47 +122,155 @@ class TaskLedger:
             logger.debug("Task ledger not updated", exc_info=True)
 
 
-def _interrupted_rows(record: Any) -> list[tuple[str, dict[str, str]]]:
+def interrupted_counts(record: Any) -> list[tuple[dict[str, str], int]]:
+    """``(dimensions, open task count)`` per surface/entrypoint a dead ledger left open: totals, never
+    one row per task, so a large ledger loses nothing."""
     from .shared_metrics_contract import EXECUTION_SURFACES, TASK_ENTRYPOINTS
 
-    rows: list[tuple[str, dict[str, str]]] = []
+    totals: Counter[tuple[str, str]] = Counter()
     opened = record.get("open") if isinstance(record, dict) else None
-    for key, count in sorted(opened.items()) if isinstance(opened, dict) else ():
+    for key, count in opened.items() if isinstance(opened, dict) else ():
         surface, _, entrypoint = str(key).partition("|")
-        fields = {
-            "entrypoint": entrypoint if entrypoint in TASK_ENTRYPOINTS else "unknown",
-            "event": "interrupted",
-            "execution_surface": surface if surface in EXECUTION_SURFACES else "unknown",
-        }
         n = count if isinstance(count, int) and not isinstance(count, bool) else 0
-        rows.extend((TASK_RECONCILIATION_MARK, dict(fields)) for _ in range(max(0, min(n, MAX_ROWS_PER_LEDGER - len(rows)))))
-    return rows
+        if n > 0:
+            dims = (
+                surface if surface in EXECUTION_SURFACES else "unknown",
+                entrypoint if entrypoint in TASK_ENTRYPOINTS else "unknown",
+            )
+            totals[dims] = min(MAX_OPEN_PER_KEY, totals[dims] + n)
+    return [
+        ({"entrypoint": entrypoint, "event": "interrupted", "execution_surface": surface}, n)
+        for (surface, entrypoint), n in sorted(totals.items())
+    ]
+
+
+def ledger_identity(name: str, record: Any) -> str:
+    """Stable once-only key for one ledger: its pid file name plus the owner's start time and counts
+    (a reused pid writes a different start time, so its own ledger is a different identity)."""
+    base = name.split(".json")[0]
+    payload = json.dumps(
+        {"name": base, "start_time": record.get("start_time"), "open": record.get("open")}
+        if isinstance(record, dict) else {"name": base}, sort_keys=True, default=str,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def apply_ledger_in_store(
+    store: Any, resource: dict[str, str], identity: str, counts: list[tuple[dict[str, str], int]],
+) -> bool:
+    """Record ``counts`` and the ledger's once-only claim in ONE non-deferred write transaction.
+
+    True when the ledger is settled (applied now, or already applied by an earlier pass). A busy or
+    failing store raises, so nothing commits and the caller keeps the ledger for the next pass."""
+    from datetime import UTC, datetime, timedelta
+
+    for dimensions, _ in counts:
+        store._validate_counter(TASK_RECONCILIATION_METRIC, dimensions, resource)
+    now = datetime.now(UTC)
+    cutoff = (now - timedelta(days=30)).date().isoformat()
+    with store._write() as connection:
+        connection.execute(
+            "DELETE FROM telemetry_state WHERE key > ? AND key < ? AND value < ?",
+            (APPLIED_STATE_PREFIX, f"{APPLIED_STATE_PREFIX}\uffff", cutoff),
+        )
+        inserted = connection.execute(
+            "INSERT INTO telemetry_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+            (f"{APPLIED_STATE_PREFIX}{identity}", now.date().isoformat()),
+        ).rowcount
+        if not inserted:
+            return True
+        if counts:
+            store._install_id(connection)
+        for dimensions, n in counts:
+            store._record_counter_in_transaction(
+                connection, TASK_RECONCILIATION_METRIC, dimensions, resource, now.date().isoformat(), n,
+            )
+    return True
+
+
+def _scan_window(directory: Path, home_key: str) -> list[Path]:
+    """Every other process's ledger, rotated past the last pass's window and capped, so files of
+    long-lived owners at the front of the listing cannot keep dead ledgers after them unread."""
+    own = f"{os.getpid()}.json"
+    names = sorted(
+        p for p in directory.iterdir()
+        if not p.name.startswith(".") and ".json" in p.name and p.name != own
+    )
+    if len(names) <= MAX_FILES_INSPECTED_PER_START:
+        return names
+    start = _SCAN_CURSOR.get(home_key, 0) % len(names)
+    window = (names[start:] + names[:start])[:MAX_FILES_INSPECTED_PER_START]
+    _SCAN_CURSOR[home_key] = start + len(window)
+    return window
 
 
 def report_dead_task_ledgers(home: Path) -> None:
     """Count the open tasks of every ledger whose owner is provably dead (caller binds ``home``)."""
-    from .shared_metrics_events import emit_saved
+    from .relay_shared_metrics import record_task_reconciliation_saved
     from .shared_metrics_process import _claim, settle_claim
 
     try:
-        directory = ledger_dir(home)
-        if not directory.is_dir():
-            return
-        own = f"{os.getpid()}.json"
-        candidates = [
-            p for p in sorted(directory.iterdir())
-            if not p.name.startswith(".") and ".json" in p.name and p.name != own
-        ][:MAX_LEDGERS_PER_START]
-        for path in candidates:
-            claimed = _claim(path)  # None while its owner (or a live claimer) is alive
-            if claimed is None:
-                continue
-            try:
-                record = json.loads(claimed.read_text(encoding="utf-8-sig"))
-            except (OSError, ValueError):
-                record = None
-            rows = _interrupted_rows(record)
-            original = path if not path.name.endswith(".reporting") else path.with_name(path.name.split(".json")[0] + ".json")
-            settle_claim(claimed, original, emit_saved(rows) == len(rows))
+        with _PASS_LOCK:
+            _report_pass(home, record_task_reconciliation_saved, _claim, settle_claim)
     except Exception:
         logger.debug("Dead task ledgers not reported", exc_info=True)
+
+
+def _report_pass(home: Path, record_saved: Any, claim: Any, settle: Any) -> None:
+    directory = ledger_dir(home)
+    if not directory.is_dir():
+        return
+    applied = 0
+    for path in _scan_window(directory, str(Path(home))):
+        if applied >= MAX_LEDGERS_PER_START:
+            break
+        try:
+            claimed = claim(path)  # None while its owner (or a live claimer) is alive
+        except Exception:  # one unreadable owner never stops the rest of the pass
+            logger.debug("Task ledger owner not checked", exc_info=True)
+            continue
+        if claimed is None:
+            continue
+        applied += 1
+        try:
+            record = json.loads(claimed.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            record = None
+        original = path if not path.name.endswith(".reporting") else path.with_name(path.name.split(".json")[0] + ".json")
+        saved = record_saved(ledger_identity(original.name, record), interrupted_counts(record))
+        settle(claimed, original, saved)
+
+
+def report_dead_task_ledgers_once(home: str | Path) -> None:
+    """Scan ``home``'s ledgers once per process, under ``home``'s own profile binding (a thread or a
+    secondary multiplexed profile does not inherit it). Never raises."""
+    try:
+        key = str(Path(home))
+        with _SCANNED_LOCK:
+            if key in _SCANNED_HOMES:
+                return
+            _SCANNED_HOMES.add(key)
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        token = set_hermes_home_override(Path(home))
+        try:
+            report_dead_task_ledgers(Path(home))
+        finally:
+            reset_hermes_home_override(token)
+    except Exception:
+        logger.debug("Dead task ledgers not scanned", exc_info=True)
+
+
+def start_ledger_recovery(home: str | Path) -> None:
+    """Off-thread ``report_dead_task_ledgers_once``: a runtime's construction never waits on it."""
+    if str(Path(home)) in _SCANNED_HOMES:
+        return
+    threading.Thread(
+        target=report_dead_task_ledgers_once, args=(home,), name="hermes-task-ledger-recovery", daemon=True,
+    ).start()
+
+
+def _reset_for_tests() -> None:
+    with _SCANNED_LOCK:
+        _SCANNED_HOMES.clear()
+    _SCAN_CURSOR.clear()

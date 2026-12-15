@@ -1,49 +1,69 @@
 /**
- * First-run (onboarding) delivery bookkeeping for desktop-metrics.ts.
+ * First-run (onboarding) bookkeeping for desktop-metrics.ts.
  *
- * A step transition is claimed once in the profile's metadata (`onboarding.sent`), and also kept
- * in a small unacknowledged list until the backend answers that its row and its own claim
- * committed together (`recorded` is not false). A rejected RPC, a backend restart or a scope switch
- * therefore no longer loses the step: the list is resent on the next flush/tick, and the backend's
- * claim makes a duplicate resend count once. The list lives under the scope's `:frames:` family,
- * so a consent withdrawal or a profile rename (which cover that prefix) purge or move it with
- * everything else. Mutations run under the metadata coordination lock (the caller's
- * `withMetaState`); values are only `<step>:<event>` ids from the closed sets.
+ * Everything lives in the profile's onboarding metadata (`:frames:meta`), written under the
+ * metadata coordination lock: `open` (steps reached but not ended, by launch id), `sent` (the
+ * once-only claim per `<step>:<event>`) and `pending` (claims the backend has not yet confirmed
+ * committed: `recorded` is not false). A claim and its pending entry are one write, so a step can
+ * never be claimed without its retry; a rejected RPC, a backend restart or a scope switch resends
+ * it on the next flush/tick and the backend's own claim makes a duplicate count once. Values are
+ * only `<step>:<event>` ids from the closed sets.
  */
-
-import { readJson, writeJson } from '@/lib/storage'
 
 /** Funnel evidence excludes the consent answer (it only ever reports a yes) and the first-message
  *  steps themselves: a first message with no earlier first-run step is reported apart. */
 const NOT_FUNNEL_EVIDENCE = new Set(['consent', 'first_message', 'first_message_unattributed'])
 
-export function onboardingUnackedKey(stateKey: string): string {
-  return `${stateKey}:frames:onboarding:unacked`
+export interface OnboardingMeta {
+  open: Record<string, string>
+  pending: string[]
+  sent: string[]
 }
 
-export function readUnackedOnboarding(stateKey: string): string[] {
-  const value = readJson<unknown>(onboardingUnackedKey(stateKey))
+const keys = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : []
 
-  return Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : []
-}
+export function sanitizeOnboarding(raw: unknown): OnboardingMeta {
+  const value = raw && typeof raw === 'object' ? (raw as { open?: unknown; pending?: unknown; sent?: unknown }) : {}
+  const sent = keys(value.sent)
 
-/** Call under the metadata lock. */
-export function noteUnackedOnboarding(stateKey: string, key: string): void {
-  const unacked = readUnackedOnboarding(stateKey)
-
-  if (!unacked.includes(key)) {
-    writeJson(onboardingUnackedKey(stateKey), [...unacked, key])
+  return {
+    open: value.open && typeof value.open === 'object' ? { ...(value.open as Record<string, string>) } : {},
+    // Only a claimed transition can be pending.
+    pending: keys(value.pending).filter(key => sent.includes(key)),
+    sent
   }
 }
 
-/** Call under the metadata lock, once the backend acknowledged `key`. */
-export function ackOnboarding(stateKey: string, key: string): void {
-  const unacked = readUnackedOnboarding(stateKey)
+export function cloneOnboarding(value: OnboardingMeta): OnboardingMeta {
+  return { open: { ...value.open }, pending: [...value.pending], sent: [...value.sent] }
+}
 
-  if (unacked.includes(key)) {
-    const rest = unacked.filter(entry => entry !== key)
+/** Add this window's changes over `base` to what a peer stored: a step this window closed stays
+ *  closed even when a peer still has it open, claims union, and a pending entry this window
+ *  acknowledged is dropped while one a peer or this window added since is kept. */
+export function mergeOnboarding(stored: OnboardingMeta, view: OnboardingMeta, base: OnboardingMeta): OnboardingMeta {
+  const open = { ...stored.open }
 
-    writeJson(onboardingUnackedKey(stateKey), rest.length > 0 ? rest : null)
+  for (const step of Object.keys(base.open)) {
+    if (!(step in view.open)) {
+      delete open[step]
+    }
+  }
+
+  for (const [step, launch] of Object.entries(view.open)) {
+    if (base.open[step] !== launch) {
+      open[step] = launch
+    }
+  }
+
+  const acked = new Set(base.pending.filter(key => !view.pending.includes(key)))
+  const added = view.pending.filter(key => !base.pending.includes(key))
+
+  return {
+    open,
+    pending: [...new Set([...stored.pending.filter(key => !acked.has(key)), ...added])],
+    sent: [...new Set([...stored.sent, ...view.sent])]
   }
 }
 

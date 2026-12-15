@@ -1029,9 +1029,18 @@ Set `typing_indicator: false` on any platform where the indicator is unwanted. S
 
 ### Session resume across gateway restarts
 
-When the gateway stops in the middle of a turn — a crash, a reboot, a `kill -9`, or a shutdown whose drain had to interrupt the turn — the next gateway start resumes that turn on its own, with nobody needing to send a message or open the app. This covers messaging chats, Desktop/TUI/CLI sessions and automation turns (a `/goal` continuation, a `/loop` tick, a background process or async subagent finishing). Cron jobs keep their own schedule semantics and are not resumed this way.
+When the gateway stops in the middle of a turn — a crash, a reboot, a `kill -9`, or a shutdown whose drain had to interrupt the turn — the next gateway start resumes that turn on its own, with nobody needing to send a message or open the app. This covers messaging chats, Desktop/TUI/CLI sessions, API server requests (`/v1/chat/completions`, `/v1/runs`, `/v1/responses`), webhook and hosted turns, and automation turns (a `/goal` continuation, a `/loop` tick, a background process or async subagent finishing).
 
-A resume is not a replay of the dead request. It is a new turn that tells the model the previous turn was interrupted, that tools may already have run, and to check the current state before redoing anything. If you had queued a message behind the interrupted turn, the resumed turn runs first and your message runs right after it; nothing is lost or sent twice. A turn you stopped yourself (Stop, `/stop`) is never resumed.
+A resume is not a replay of the dead request. It is a new turn that tells the model the previous turn was interrupted, that tools may already have run, and to check the current state before redoing anything. In the chat it shows as a quiet "resumed interrupted turn" line, never as a message from you. If you had queued a message behind the interrupted turn, the resumed turn runs first and your message runs right after it, in order.
+
+What is never resumed:
+
+- A turn you stopped yourself (Stop, `/stop`, the API's cancel): the decision is saved before the Stop is acknowledged, so a crash right after it does not bring the turn back.
+- A turn on a chat you closed (CLI exit, `/new`, a Desktop close) before the crash: the close settles it.
+- A turn whose final reply was already saved when the gateway died (only the delivery or bookkeeping was lost): it is not answered a second time.
+- Cron jobs (their own schedule decides) and Kanban card attempts (the dispatcher retries them).
+
+A resumed turn is one more execution of a turn whose tools may already have run once. The recovery note tells the model so, but resuming does not deduplicate side effects. A managed-worker turn whose model credentials came only from the client that started it (not from config or the environment) cannot be relaunched after a restart; it falls back to the `/discard` pause.
 
 Resuming is bounded by the same settings the Desktop app's reconnect auto-continue uses:
 
@@ -1040,12 +1049,12 @@ desktop:
   auto_continue:
     enabled: true          # false = a lost turn waits for you (/discard or a new message), as before
     freshness_minutes: 15  # only turns from a conversation active this recently are resumed
-    max_attempts: 2        # a turn that keeps dying is resumed at most this many times
+    max_attempts: 2        # extra executions of one interrupted turn, at most
 ```
 
-A turn older than the window, past its attempts, or with resuming disabled stays as before: the session shows the lost turn and waits for `/discard` or `/reset`. The gateway log names each resumed turn (`Turn <id> lost when the gateway stopped is queued to resume`).
+An unreadable `config.yaml` turns resuming off for that profile until it is fixed. A turn older than the window, past its attempts, or with resuming disabled stays as before. A person's chat shows the lost turn and waits for `/discard` or `/reset`, and an unattended automation turn settles as interrupted. The gateway log names each resumed turn (`Turn <id> lost when the gateway stopped is queued to resume`).
 
-Only turns that were actually in flight are resumed, and each resumes once. A chat whose turn had already finished is never answered again just because it was active shortly before a crash. If the gateway was killed after the agent finished a reply but before it was sent, the stored reply is delivered (with a "Recovered reply" notice) instead of being regenerated.
+Only turns that were actually in flight are resumed, each within its `max_attempts`. A chat whose turn had already finished is never answered again just because it was active shortly before a crash. If the gateway was killed after the agent finished a reply but before it was sent, the stored reply is delivered (with a "Recovered reply" notice) instead of being regenerated.
 
 This behaviour is on by default and is logged at gateway start:
 

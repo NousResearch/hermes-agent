@@ -94,6 +94,9 @@ def test_telegram_fifo_unknown_and_current_authorization_survive_sigkill(tmp_pat
            # The default `interrupt` mode redirects a follow-up into the running turn instead of
            # admitting it; the FIFO contract under test needs follow-ups queued behind the head.
            'display': {'busy_input_mode': 'queue'},
+           # The unknown pause is under test: it is what a lost turn gets with boot resume off (or
+           # stale / out of attempts); resume on is covered by test_admission_resume_lost.py.
+           'desktop': {'auto_continue': {'enabled': False}},
            'platform_toolsets': {'telegram': []}, 'terminal': {'cwd': str(home)}}
     (home / 'config.yaml').write_text(json.dumps(cfg))
     env = child_env()

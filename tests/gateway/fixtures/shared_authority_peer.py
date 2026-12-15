@@ -260,7 +260,9 @@ if __name__ == "__main__":
         f"model:\n  default: local-wire-stub\n  provider: custom\n  base_url: {base_url}\n"
         f"auxiliary:\n  title_generation:\n    enabled: false\nterminal:\n  cwd: {os.environ['HERMES_HOME']}\n"
         # The durable-FIFO proof needs queue semantics; interrupt mode redirects the running turn.
-        "display:\n  busy_input_mode: queue\n")
+        "display:\n  busy_input_mode: queue\n"
+        # A caller pinning the never-resumed path (a lost turn paused until /discard) turns boot resume off.
+        + ("desktop:\n  auto_continue:\n    enabled: false\n" if os.environ.get("AUTHORITY_PROBE_RESUME") == "off" else ""))
     status = 0
     try:
         asyncio.run(probe())

@@ -31,7 +31,13 @@ class Model(BaseHTTPRequestHandler):
         users = [m.get('content') for m in messages if m['role'] == 'user']
         text = json.dumps(messages)
         name = None
-        if users and users[0] in ('DELEGATE', 'DELEGATE_BLOCK') and messages[-1]['role'] == 'user':
+        resumed = messages[-1]['role'] == 'user' and '[System note: The previous turn was interrupted' in str(users[-1])
+        if resumed:
+            # A model honouring the recovery note: the child may already have run, so it reports instead
+            # of delegating again (the note is what makes that uncertainty visible to it).
+            self.server.notes.append(users[-1])
+            message = {'role': 'assistant', 'content': 'PARENT_CHECKED'}
+        elif users and users[0] in ('DELEGATE', 'DELEGATE_BLOCK') and messages[-1]['role'] == 'user':
             goal = 'CHILD_GOAL_BLOCK' if users[0] == 'DELEGATE_BLOCK' else 'CHILD_GOAL'
             name, args = 'delegate_task', {'goal': goal}
         elif 'CHILD_GOAL' in text and not any(u in ('DELEGATE', 'DELEGATE_BLOCK') for u in users):
@@ -67,7 +73,7 @@ def _setup(tmp_path):
     home.mkdir(mode=0o700)
     user.mkdir()
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
-    peer.seen, peer.blocked, peer.release = [], threading.Event(), threading.Event()
+    peer.seen, peer.notes, peer.blocked, peer.release = [], [], threading.Event(), threading.Event()
     threading.Thread(target=peer.serve_forever, daemon=True).start()
     url = f'http://127.0.0.1:{peer.server_port}/v1'
     (home / 'config.yaml').write_text(json.dumps({
@@ -86,10 +92,13 @@ def _rows(home, sql, *args):
         return db.execute(sql, args).fetchall()
 
 
-async def _submit(home, desc, url, text):
+async def _submit(home, desc, url, text, *, client_credentials=True):
+    # Without a client key the route's credential is the profile's own (config + env), which a later
+    # owner can launch with again.
+    route = {'model': 'm', 'provider': 'custom', 'base_url': url,
+             **({'api_key': 'loopback-only'} if client_credentials else {})}
     async with websocket(home, desc) as ws:
-        created = await rpc(ws, 'session.create', request_id='parent', source='cli', cwd=str(home), model='m',
-                            provider='custom', base_url=url, api_key='loopback-only',
+        created = await rpc(ws, 'session.create', request_id='parent', source='cli', cwd=str(home), **route,
                             toolsets=['delegation', 'todo'], ignore_rules=True)
         sid = created['result']['session_id']
         assert 'result' in await rpc(ws, 'prompt.submit', session_id=sid, input_id='run', text=text)
@@ -125,11 +134,18 @@ def test_managed_worker_delegates_through_an_owner_reserved_child(tmp_path):
 
 
 @pytest.mark.platforms("linux")
-def test_owner_restart_mid_child_retires_the_child_and_never_replays_it(tmp_path):
+@pytest.mark.parametrize('credentials', ['client', 'config'])
+def test_owner_restart_mid_child_retires_the_child_and_never_replays_it(tmp_path, credentials):
+    """The child ran (its model call is the effect) when the owner died. It is retired, never adopted or
+    run again. Boot resumes the parent once in its own -r1 worker: with config-backed credentials the
+    worker runs and the parent sees the recovery note (the child may already have run); with
+    client-only credentials, which died with the owner, the worker cannot start and the turn waits
+    for /discard again."""
     home, peer, url, env = _setup(tmp_path)
+    settled = 'terminal' if credentials == 'config' else 'unknown'
 
     async def first(desc):
-        await _submit(home, desc, url, 'DELEGATE_BLOCK')
+        await _submit(home, desc, url, 'DELEGATE_BLOCK', client_credentials=credentials == 'client')
         assert await asyncio.to_thread(peer.blocked.wait, 90), peer.seen
         assert _rows(home, "SELECT status FROM worker_executions WHERE kind='child'") == [('running',)]
     try:
@@ -139,24 +155,28 @@ def test_owner_restart_mid_child_retires_the_child_and_never_replays_it(tmp_path
             owner.wait(timeout=10)
         peer.release.set()
         with daemon(ROOT, home, env, barrier=False):
-            # Boot resumes the lost turn once (its own -r1 worker); this client's launch credentials
-            # died with the owner, so that worker cannot start and the turn waits for /discard again.
             resumed = "SELECT status FROM worker_executions WHERE execution_id LIKE '%-r1'"
             asyncio.run(async_wait_until(lambda: _rows(home, resumed) == [('terminal',)] and _rows(
-                home, "SELECT status FROM session_admissions WHERE request_id='run'") == [('unknown',)],
-                timeout=60, interval=.1, what='the resume attempt to settle'))
+                home, "SELECT status FROM session_admissions WHERE request_id='run'") == [(settled,)],
+                timeout=90, interval=.1, what='the resume attempt to settle'))
             states = _rows(home, 'SELECT kind, status FROM worker_executions ORDER BY rowid')
             attempt = _rows(home, "SELECT json_extract(payload_json, '$.crash_resume_v1.attempt') FROM session_admissions")
     finally:
         peer.release.set()
         peer.shutdown()
         peer.server_close()
+    # One child, one effect: never a second child, never the child's request again.
     assert states == [('compute', 'terminal'), ('child', 'terminal'), ('compute', 'terminal')], states
+    assert [s[0] for s in peer.seen].count(['CHILD_GOAL_BLOCK']) == 1, [(s[0], s[1]) for s in peer.seen if s[0]]
     assert attempt == [(1,)], attempt
     assert _rows(home, "SELECT s.end_reason FROM worker_executions w JOIN sessions s ON s.id=w.session_id "
                        "WHERE w.kind='child'") == [('agent_close',)]
-    # The lost turn is not replayed: the parent never got a child result to finish on.
+    # The lost turn is never replayed bare: the parent never got a child result to finish on, and a
+    # resumed parent carried the note.
     assert not [s for s in peer.seen if s[0] == ['DELEGATE_BLOCK'] and s[1] == 'PARENT_DONE'], peer.seen
+    assert len(peer.notes) == (1 if credentials == 'config' else 0), peer.notes
+    # ...naming the child call it may already have made, so the uncertainty is visible to the model.
+    assert all('CHILD_GOAL_BLOCK' in note for note in peer.notes), peer.notes
 
 
 @pytest.mark.platforms("linux")

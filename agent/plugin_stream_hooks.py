@@ -8,7 +8,9 @@ registered are stopped lazily on the next lookup.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
+import inspect
 import logging
 import queue
 import threading
@@ -76,13 +78,21 @@ def _worker(dispatcher: _ConsumerDispatcher) -> None:
             dispatcher.events.task_done()
 
 
+async def _await_observer(result) -> None:
+    await result
+
+
 def _run_callback(dispatcher: _ConsumerDispatcher, payload: dict[str, Any]) -> None:
     """One delivery inside the enqueuing turn's context, so the manager resolved for activity and
     failure reports is that turn's profile's, the one that registered the callback."""
     from hermes_cli.plugins import get_plugin_manager
 
     try:
-        dispatcher.callback(**payload)
+        result = dispatcher.callback(**payload)
+        if inspect.isawaitable(result):
+            asyncio.run(_await_observer(result))
+    except asyncio.CancelledError:
+        return
     except Exception as exc:  # health: allow BLE001 -- arbitrary plugin failures use the manager warn-once reporter below
         # Fires once per streaming delta: a mis-declared callback fails identically every
         # time, so it goes through the manager's warn-once reporter (#111922).

@@ -81,7 +81,15 @@ def test_gateway_and_stream_hooks_count_under_the_callers_profile(tmp_path, monk
         def register(ctx):
             ctx.register_hook("pre_gateway_dispatch", _dispatch)
             ctx.register_hook("post_gateway_admission", lambda **kw: None)
-            ctx.register_hook("on_stream_delta", lambda **kw: None)
+            async def delta(**kw):
+                import asyncio
+                from hermes_constants import get_hermes_home
+                await asyncio.sleep(0)
+                (get_hermes_home() / "delta-ran").touch()
+            async def failed(**kw):
+                raise ValueError("observer failed")
+            ctx.register_hook("on_stream_delta", delta)
+            ctx.register_hook("on_stream_end", failed)
     """)
     (served / "config.yaml").write_text("plugins:\n  enabled: [bg]\n", encoding="utf-8")
     plugins._reset_plugin_managers_for_tests()
@@ -96,6 +104,7 @@ def test_gateway_and_stream_hooks_count_under_the_callers_profile(tmp_path, monk
         monkeypatch.setattr(plugin_activity, "_save", lambda *a: (saves.append(1), real_save(*a)))
         for _ in range(50):  # per-delta calls: only the first one may touch disk
             plugin_stream_hooks.enqueue_plugin_stream_hook("on_stream_delta", text="secret-token")
+        plugin_stream_hooks.enqueue_plugin_stream_hook("on_stream_end")
         for dispatcher in list(plugin_stream_hooks._dispatchers.values()):
             dispatcher.events.join()
         components = _components("bg")
@@ -104,6 +113,7 @@ def test_gateway_and_stream_hooks_count_under_the_callers_profile(tmp_path, monk
         plugin_stream_hooks.shutdown_plugin_stream_hook_dispatcher()
         plugins._reset_plugin_managers_for_tests()
 
+    assert (served / "delta-ran").exists()
     assert components == {"hook:pre_gateway_dispatch", "hook:post_gateway_admission", "hook:on_stream_delta"}
     assert len(saves) == 1  # 50 deltas, one disk write
     assert not (launch / plugin_activity.FILE_NAME).exists()

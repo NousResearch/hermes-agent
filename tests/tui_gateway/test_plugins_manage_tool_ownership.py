@@ -170,6 +170,23 @@ def _list_meshy_tools(live: list[str] | None = None, lazy: list[str] | None = No
     return {row["name"]: row for row in resp["result"]["plugins"]}["meshy-ish"]["tools"]
 
 
+def test_duplicate_server_is_listed_only_for_the_package_that_registered_it():
+    import shutil
+    from hermes_cli.plugins import get_plugin_manager
+
+    root = Path(os.environ["HERMES_HOME"]) / "plugins"
+    _portable_plugin(root)
+    other = shutil.copytree(root / "meshy-ish", root / "other")
+    manifest = other / "plugin.json"
+    manifest.write_text(manifest.read_text().replace("meshy-ish", "other"))
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": ["meshy-ish", "other"]}
+    save_config(cfg)
+    rows = _list_rows()
+    owner = get_plugin_manager().get_portable_mcp_server_plugins()["meshy-3d"]
+    assert {rows[name]["key"] for name in ("meshy-ish", "other") if rows[name]["servers"]} == {owner}
+
+
 def test_review_uses_the_runtime_plugin_data_directory():
     from hermes_cli.plugins import get_plugin_manager
 

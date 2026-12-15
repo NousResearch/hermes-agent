@@ -1665,6 +1665,7 @@ def _plugin_rows() -> list[dict]:
     activity.reconcile(k for k, s in statuses.items() if s == "enabled")
     activity_data = activity.load()
     manager = _tools_mod("hermes_cli.plugins").get_plugin_manager()  # loaded by _plugin_tool_ownership
+    registered = manager.get_portable_mcp_server_plugins(), manager.get_portable_mcp_servers()
     for name, version, desc, source, _dir, key in sorted(entries):
         status = statuses[key]
         # key = canonical registry key (names collide across category dirs); portable = Agent Plugins v1.
@@ -1679,7 +1680,7 @@ def _plugin_rows() -> list[dict]:
             "has_desktop_half": bool(_dir_path and _tools_mod("hermes_cli.desktop_plugin_halves").desktop_source(_dir_path)),
             # Manifest ``config_schema`` + current values: the Plugins hub renders these as a form.
             "settings_schema": _tools_mod("hermes_cli.plugins_settings").plugin_settings_fields(key, _dir_path),
-            "servers": _plugin_server_rows(_dir_path, key, portable=portable, native=native, catalog_titles=titles),  # ty: ignore[unresolved-reference]  # bound by method_ctx
+            "servers": _plugin_server_rows(_dir_path, key, portable=portable, native=native, registered=registered, catalog_titles=titles),  # ty: ignore[unresolved-reference]  # bound by method_ctx
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
             # Last observed use by component (hooks, tools, middleware, commands; no content). Default-on

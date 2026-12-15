@@ -12,7 +12,7 @@ from .method_ctx import bind_module
 
 def _plugin_server_rows(
     plugin_dir: Path | None, key: str, *, portable: bool, native: dict,
-    catalog_titles: dict[str, str] | None = None,
+    registered: tuple[dict, dict], catalog_titles: dict[str, str] | None = None,
 ) -> list[dict]:
     if not portable or plugin_dir is None:
         return []
@@ -40,9 +40,13 @@ def _plugin_server_rows(
         if title:
             display_name = title
     rows = []
+    owners, configs = registered
     for name in sorted(declared):
         internal_name = server_name_for(key, name)
-        if not _package_server_matches(native, internal_name, declared[name]):
+        # A duplicate declaration skipped by the loader cannot disable the winner's server.
+        if owners.get(internal_name, key) != key:
+            continue
+        if not _package_server_matches(native, internal_name, configs.get(internal_name, declared[name])):
             continue
         connection_key = resolve_key(internal_name)
         server = store.servers.get(connection_key)

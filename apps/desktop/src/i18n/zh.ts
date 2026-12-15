@@ -27,6 +27,7 @@ import { zhPersonalities } from './zh_personalities'
 import { zhPluginPreviewAccess } from './zh_plugin_preview_access'
 import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
+import { zhPreviewTable } from './zh_preview_table'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
 import { zhReportExport } from './zh_report_export'
@@ -4618,7 +4619,8 @@ export const zhOverrides = {
       sentMessage: count => `已将 ${count} 条日志添加到输入框`
     },
     web: zhPreviewWeb,
-    reportExport: zhReportExport
+    reportExport: zhReportExport,
+    table: zhPreviewTable
   },
 
   interfaceMode: {

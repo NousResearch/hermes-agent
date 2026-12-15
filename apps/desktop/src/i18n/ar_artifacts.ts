@@ -1,3 +1,4 @@
+import { arPreviewTable } from './ar_preview_table'
 import { arReportExport } from './ar_report_export'
 import type { TranslationOverrides } from './define-locale'
 
@@ -169,6 +170,7 @@ export const arArtifacts = {
       vaultLoadFailed: 'تعذّر تحميل بيانات الدخول المحفوظة',
       vaultPageNotReady: 'لا تزال الصفحة قيد التحميل. أعد المحاولة عند اكتمالها.'
     },
-    reportExport: arReportExport
+    reportExport: arReportExport,
+    table: arPreviewTable
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

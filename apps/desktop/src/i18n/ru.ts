@@ -25,6 +25,7 @@ import { ruPluginPreviewAccess } from './ru_plugin_preview_access'
 import { ruPluginUpdateAll } from './ru_plugin_update_all'
 import { ruPluginSettings, ruPluginsTab } from './ru_plugins'
 import { RU_NOUN, RU_PLURAL } from './ru_plural'
+import { ruPreviewTable } from './ru_preview_table'
 import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
 import { ruReportExport } from './ru_report_export'
@@ -3883,7 +3884,8 @@ export const ruOverrides = {
         `${count} ${RU_NOUN(count, 'запись лога', 'записи лога', 'записей лога')} добавлено в композер`
     },
     web: ruPreviewWeb,
-    reportExport: ruReportExport
+    reportExport: ruReportExport,
+    table: ruPreviewTable
   },
   interfaceMode: {
     title: 'Режим интерфейса',

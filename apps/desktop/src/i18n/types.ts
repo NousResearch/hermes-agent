@@ -4202,6 +4202,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       showInFolder: string
       failedTitle: string
     }
+    /** The CSV/TSV table view: typed columns, view-only sort, shown vs total rows. */
+    table: {
+      summary: (rows: number, columns: number) => string
+      clipped: (shownRows: number, totalRows: number, shownColumns: number, totalColumns: number) => string
+      partialFile: string
+      viewOnly: string
+      empty: string
+      unterminatedQuote: string
+      column: (index: number) => string
+      regionLabel: (label: string) => string
+      sortBy: (name: string) => string
+      missing: string
+      emptyText: string
+    }
   }
 
   interfaceMode: {

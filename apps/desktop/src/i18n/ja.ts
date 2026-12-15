@@ -26,6 +26,7 @@ import { jaPersonalities } from './ja_personalities'
 import { jaPluginPreviewAccess } from './ja_plugin_preview_access'
 import { jaPluginUpdateAll } from './ja_plugin_update_all'
 import { jaPluginSettings, jaPluginsTab } from './ja_plugins'
+import { jaPreviewTable } from './ja_preview_table'
 import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
 import { jaReportExport } from './ja_report_export'
@@ -3681,7 +3682,8 @@ export const jaOverrides = {
       sentMessage: count => `${count} 件のログエントリーがコンポーザーに追加されました`
     },
     web: jaPreviewWeb,
-    reportExport: jaReportExport
+    reportExport: jaReportExport,
+    table: jaPreviewTable
   },
 
   interfaceMode: {

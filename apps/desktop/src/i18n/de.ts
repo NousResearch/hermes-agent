@@ -25,6 +25,7 @@ import { dePersonalities } from './de_personalities'
 import { dePluginPreviewAccess } from './de_plugin_preview_access'
 import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
+import { dePreviewTable } from './de_preview_table'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
 import { deReportExport } from './de_report_export'
@@ -5218,7 +5219,8 @@ export const deOverrides = {
       sentMessage: count => `Einträge aus dem Log (${count}) wurden zum Composer hinzugefügt`
     },
     web: dePreviewWeb,
-    reportExport: deReportExport
+    reportExport: deReportExport,
+    table: dePreviewTable
   },
   interfaceMode: {
     title: 'Oberflächenmodus',

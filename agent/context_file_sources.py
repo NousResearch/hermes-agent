@@ -44,6 +44,8 @@ _STATUS_DISPLAY = {
     "changed": ("◑", "loaded — changed on disk since; this session keeps the loaded copy"),
     "added": ("○", "not loaded — appeared after this session's prompt was built"),
     "duplicate": ("○", "not loaded — same content already loaded"),
+    "deleted": ("◑", "loaded — deleted on disk since; this session keeps the loaded copy"),
+    "unrecorded": ("?", "on disk now — this resumed prompt was built earlier, what it loaded is unknown"),
 }
 
 # Why a startup file is in the prompt, by discovery type (``prompt_builder._CONTEXT_FILE_CANDIDATES``).
@@ -61,7 +63,7 @@ def content_digest(content: str) -> str:
 def _entry(label: str, path: Path, content: str, status: str, kind: str = "") -> dict[str, Any]:
     return {
         "label": label, "path": str(path), "chars": len(content), "est_tokens": estimate_tokens_rough(content),
-        "loaded": status in ("loaded", "truncated", "flagged", "changed"), "status": status,
+        "loaded": status in ("loaded", "truncated", "flagged", "changed", "deleted"), "status": status,
         "digest": content_digest(content), "scope": "startup", "reason": _STARTUP_REASONS.get(kind, ""),
     }
 
@@ -176,32 +178,50 @@ def forget_loaded_context_sources(agent: Any) -> None:
         tracker.reset_session()
 
 
+def _drift(src: dict[str, Any], digest_now: Optional[str]) -> dict[str, Any]:
+    """A loaded entry against its file now (*digest_now* None = gone): ``deleted`` / ``changed`` / as loaded."""
+    if not src.get("loaded"):
+        return src
+    if digest_now is None:
+        return {**src, "status": "deleted"}
+    return {**src, "status": "changed"} if digest_now != src.get("digest") else src
+
+
 def _reconciled(recorded: list[dict[str, Any]], now: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """*recorded* (load time) against *now* (disk): a loaded file whose digest moved is ``changed``; a file
-    disk shows with content that the record never saw is ``added``. Everything else keeps its load-time status."""
-    current = {src["path"]: src for src in now}
-    out = []
-    for src in recorded:
-        later = current.get(src["path"])
-        if src.get("loaded") and later is not None and later.get("digest") != src.get("digest"):
-            src = {**src, "status": "changed"}
-        out.append(src)
+    """*recorded* (load time) against *now* (disk): a loaded file whose digest moved is ``changed``, one no
+    longer on disk ``deleted``; a file disk shows with content the record never saw is ``added``."""
+    current = {src["path"]: src.get("digest") for src in now if src.get("chars")}
+    out = [_drift(src, current.get(src["path"])) for src in recorded]
     seen = {src["path"] for src in recorded}
     out += [{**src, "status": "added", "loaded": False} for src in now if src["path"] not in seen and src["chars"]]
     return out
 
 
+def _nested_now(src: dict[str, Any]) -> dict[str, Any]:
+    """A nested hint entry re-checked against disk (the tracker reads the same stripped text)."""
+    try:
+        text = (_pb._read_text_with_timeout(Path(src["path"])) or "").strip()
+    except OSError:
+        text = ""
+    return _drift(src, content_digest(text) if text else None)
+
+
 def context_file_sources_for_agent(agent: Any) -> list[dict[str, Any]]:
     """The manifest for a live agent: the load-time record (startup files, then nested files loaded on first
-    touch) reconciled against disk. Without a record (a resumed session reusing its stored prompt) it falls
-    back to the disk read, which is what that prompt was built from unless files moved since."""
+    touch) reconciled against disk. With no record but a prompt already in hand (a resumed session reusing
+    its stored prompt) the disk read is reported as ``unrecorded``: what that prompt loaded is unknown."""
     if getattr(agent, "skip_context_files", False):
         return []
     now = _disk_sources_for_agent(agent)
     recorded = getattr(agent, "_context_sources_at_load", None)
-    sources = _reconciled(recorded, now) if isinstance(recorded, list) else now
+    if isinstance(recorded, list):
+        sources = _reconciled(recorded, now)
+    elif getattr(agent, "_cached_system_prompt", None):
+        sources = [{**src, "status": "unrecorded"} if src.get("loaded") else src for src in now]
+    else:
+        sources = now  # not built yet: the disk read is what the first build will load
     tracker = getattr(agent, "_subdirectory_hints", None)
-    return sources + [dict(src) for src in getattr(tracker, "loaded_sources", ())]
+    return sources + [_nested_now(src) for src in getattr(tracker, "loaded_sources", ())]
 
 
 def render_context_file_lines(sources: list[dict[str, Any]]) -> list[str]:

@@ -210,3 +210,27 @@ def test_new_chat_on_the_same_agent_forgets_the_last_chats_rules(project, tmp_pa
 
     assert "svc/AGENTS.md" not in after_new and agent._context_sources_at_load is None
     assert after_new["AGENTS.md"]["status"] == "loaded"
+
+
+def test_nested_edits_and_deletes_are_rechecked_and_a_resumed_prompt_is_not_claimed(project, tmp_path_factory):
+    """Nested rules loaded on first touch are re-checked against disk (edited -> changed, removed -> deleted);
+    a resumed prompt with no load-time record reports disk as unrecorded, never as what it loaded."""
+    from agent.context_file_sources import context_file_sources_for_agent
+
+    (project / "AGENTS.md").write_text("root rules")
+    for name in ("svc", "lib"):
+        (project / name).mkdir()
+        (project / name / "AGENTS.md").write_text(f"{name} rules")
+    with pytest.MonkeyPatch.context() as mp:
+        agent = _hinted_agent(project, tmp_path_factory.mktemp("home"), mp)
+        for name in ("svc", "lib"):
+            assert agent._subdirectory_hints.check_tool_call("read_file", {"path": str(project / name / "x.py")})
+        (project / "svc" / "AGENTS.md").write_text("svc rules, edited later")
+        (project / "lib" / "AGENTS.md").unlink()
+        agent._cached_system_prompt = "a prompt restored from the session store"
+        entries = _by_label(context_file_sources_for_agent(agent))
+
+    assert entries["svc/AGENTS.md"]["status"] == "changed" and entries["lib/AGENTS.md"]["status"] == "deleted"
+    assert entries["AGENTS.md"]["status"] == "unrecorded"
+    lines = "\n".join(render_context_file_lines(list(entries.values())))
+    assert "deleted on disk" in lines and "unknown" in lines

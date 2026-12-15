@@ -1,0 +1,78 @@
+/** The ordered first-use funnel (DESKTOP_FIRST_USE_REQUIRES in shared_metrics_desktop_contract.py). */
+export type DesktopFirstUseStep =
+  | 'agent_ready'
+  | 'auth_cancel'
+  | 'auth_error'
+  | 'auth_return'
+  | 'auth_start'
+  | 'choice_hosted'
+  | 'choice_local'
+  | 'choice_other'
+  | 'first_exposure'
+  | 'first_reply'
+
+export const FIRST_USE_STEPS: ReadonlySet<DesktopOnboardingStep> = new Set<DesktopFirstUseStep>([
+  'agent_ready',
+  'auth_cancel',
+  'auth_error',
+  'auth_return',
+  'auth_start',
+  'choice_hosted',
+  'choice_local',
+  'choice_other',
+  'first_exposure',
+  'first_reply'
+])
+
+export type DesktopOnboardingStep =
+  | DesktopFirstUseStep
+  | 'choose_later'
+  | 'consent'
+  | 'first_message'
+  | 'free_tier_ready'
+  | 'guide'
+  | 'guide_skip'
+  | 'model_pick'
+  | 'provider_api_key'
+  | 'provider_local'
+  | 'provider_oauth'
+  | 'provider_setup'
+  | 'sign_in'
+
+/** Counts only after one `after` key (`step:event`) was recorded for this profile and while no `unless` key was. */
+export interface OnboardingOrder {
+  after?: readonly string[]
+  unless?: readonly string[]
+}
+
+export type DesktopOnboardingEvent = 'abandoned' | 'completed' | 'reached'
+
+export function updateOnboarding(
+  launchId: string,
+  current: { onboarding: { open: Record<string, string>; sent: string[] } },
+  step: DesktopOnboardingStep,
+  event: DesktopOnboardingEvent,
+  order: OnboardingOrder = {}
+): boolean {
+  const { sent } = current.onboarding
+
+  if ((order.after && !order.after.some(key => sent.includes(key))) || order.unless?.some(key => sent.includes(key))) {
+    return false
+  }
+
+  // First-use funnel steps are bare markers: they never open, so they are never reported abandoned.
+  if (event === 'reached' && !FIRST_USE_STEPS.has(step)) {
+    current.onboarding.open[step] = launchId
+  } else {
+    delete current.onboarding.open[step]
+  }
+
+  const key = `${step}:${event}`
+  const fresh = !current.onboarding.sent.includes(key)
+
+  if (fresh) {
+    current.onboarding.sent.push(key)
+  }
+
+  return fresh
+}

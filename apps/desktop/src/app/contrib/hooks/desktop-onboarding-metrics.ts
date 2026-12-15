@@ -14,7 +14,8 @@
  * completed-vs-abandoned rate is untouched; drop-off is the difference between steps.
  */
 
-import { closeOnboardingStep, type DesktopFirstUseStep, recordDislike, recordOnboarding } from '@/store/desktop-metrics'
+import { closeOnboardingStep, recordDislike, recordOnboarding } from '@/store/desktop-metrics'
+import type { DesktopFirstUseStep } from '@/store/desktop-metrics-onboarding'
 import { $freeTierSignIn, type FreeTierSignInState } from '@/store/free-tier-sign-in'
 import { $desktopOnboarding, type DesktopOnboardingState } from '@/store/onboarding'
 import { $onboardingPhase, $setupGuidePhase, type OnboardingPhase } from '@/store/onboarding-phase'
@@ -57,7 +58,12 @@ export function noteFirstReply(): void {
 function oauthFunnel(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
   // A sign-in begins when the flow first leaves rest for a pending state (`starting`, or straight to
   // `external_pending` when the browser hand-off opens first).
-  if (OAUTH_PENDING.has(next.flow.status) && next.flow.status !== 'error' && !OAUTH_PENDING.has(prev.flow.status)) {
+  if (
+    OAUTH_PENDING.has(next.flow.status) &&
+    next.flow.status !== 'error' &&
+    'provider' in next.flow &&
+    !OAUTH_PENDING.has(prev.flow.status)
+  ) {
     noteFirstUseChoice(next.flow.provider.id === HOSTED_PROVIDER ? 'hosted' : 'other')
     authStart()
   } else if (OAUTH_RETURNED.has(next.flow.status) && OAUTH_PENDING.has(prev.flow.status)) {

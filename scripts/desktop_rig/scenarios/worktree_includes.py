@@ -27,6 +27,7 @@ import threading
 import time
 from pathlib import Path
 
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 
@@ -95,7 +96,7 @@ class _Film:
                 msg = json.loads(self._ws.recv(timeout=0.5))
             except TimeoutError:
                 continue
-            except Exception:
+            except ConnectionClosed:
                 return
             if msg.get("method") != "Page.screencastFrame":
                 continue

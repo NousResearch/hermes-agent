@@ -623,6 +623,8 @@ def _validate_archive(zf: zipfile.ZipFile) -> tuple[dict, list[dict]]:
         man = json.loads(zf.read(SHARE_MANIFEST).decode("utf-8"))
     except ValueError:
         man = None
+    if not isinstance(man, dict):
+        return {}, [{"member": SHARE_MANIFEST, "problem": "unsupported manifest"}]
     if (why := _manifest_shape_problem(man)) is not None:
         return {}, [{"member": SHARE_MANIFEST, "problem": why}]
     listed = {e["path"]: e for e in man["files"]}
@@ -649,10 +651,20 @@ def _content_problems(zf: zipfile.ZipFile, man: dict) -> list[dict]:
     return problems
 
 
+def _archive_bytes(archive: Path) -> bytes:
+    # Bound the container too, before reading the central directory or file sizes.
+    limit = MAX_TOTAL_BYTES + (1 << 20)
+    with archive.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise BadInput("archive too large")
+    return data
+
+
 def inspect(archive: Path, data: bytes | None = None) -> tuple[int, dict]:
     """Judge one archive's bytes; ``import`` passes the bytes it will extract."""
     if data is None:
-        data = archive.read_bytes()
+        data = _archive_bytes(archive)
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -692,13 +704,16 @@ def do_import(plan_path: Path, slug: str, token: str | None, home_arg: str | Non
     if _token(plan) != plan.get("approval_token") or token != plan["approval_token"]:
         raise BadInput("inspection was edited or --approve does not match; inspect again")
     archive = Path(plan["archive"])
-    data = archive.read_bytes()  # read once: what was re-inspected is what gets written
+    data = _archive_bytes(archive)  # read once: what was re-inspected is what gets written
     code, again = inspect(archive, data)
     if code or again["archive_sha256"] != plan["archive_sha256"]:
         raise Refused("archive changed or failed re-inspection; nothing imported")
-    root = _home(home_arg) / "office-templates"
+    home = _home(home_arg).resolve()
+    root = home / "office-templates"
+    if root.is_symlink() or root.resolve() != root:
+        raise BadInput("office-templates must be a directory inside the active profile, not a link")
     dest = root / slug
-    if dest.exists():
+    if dest.exists() or dest.is_symlink():
         raise BadInput(f"{dest} already exists; pick another slug")
     root.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".import-{slug}-", dir=root))

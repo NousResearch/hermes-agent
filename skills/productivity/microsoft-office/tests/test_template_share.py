@@ -143,6 +143,19 @@ def test_import_rejects_traversal_and_lands_inert(tmp_path):
     assert sorted(p.name for p in bundle.iterdir()) == ["manifest.json", "q3-board.xlsx"]
     assert not (home / "skills").exists()
 
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    linked = tmp_path / "linked-home"
+    linked.mkdir()
+    try:
+        (linked / "office-templates").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pass  # Windows without permission to create directory symlinks
+    else:
+        assert run("import", tmp_path / "plan.json", "--slug", "q3", "--approve",
+                   plan["approval_token"], home=linked)[0] == 2
+        assert not list(outside.iterdir())
+
     # malformed or oversized manifests are rejected, never crash or get copied
     for bad_man in (b"[1, 2]", json.dumps(dict(man, fields=[{"x": 1}])).encode(),
                     json.dumps(dict(man, format="exe")).encode(), b" " * (300 << 10)):

@@ -4452,6 +4452,13 @@ export const deOverrides = {
       stageAll: 'Alles stagen',
       viewAsTree: 'Als Baum ansehen',
       viewAsList: 'Als Liste ansehen',
+      hideWhitespace: 'Leerzeichenänderungen ausblenden',
+      showWhitespace: 'Leerzeichenänderungen anzeigen',
+      whitespaceHidden: 'Leerzeichen ausgeblendet',
+      whitespaceShown: 'Leerzeichen sichtbar',
+      revealWhitespace: 'Leerzeichen in dieser Datei anzeigen',
+      concealWhitespace: 'Leerzeichen in dieser Datei ausblenden',
+      onlyWhitespace: 'In dieser Datei haben sich nur Leerzeichen geändert.',
       revert: 'Zurücksetzen',
       revertAll: 'Alles zurücksetzen',
       revertConfirm:

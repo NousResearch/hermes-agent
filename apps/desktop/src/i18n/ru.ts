@@ -3251,6 +3251,13 @@ export const ruOverrides = {
       stageAll: 'Добавить всё в индекс',
       viewAsTree: 'Вид деревом',
       viewAsList: 'Вид списком',
+      hideWhitespace: 'Скрыть изменения пробелов',
+      showWhitespace: 'Показать изменения пробелов',
+      whitespaceHidden: 'Пробелы скрыты',
+      whitespaceShown: 'Пробелы показаны',
+      revealWhitespace: 'Показать пробелы в этом файле',
+      concealWhitespace: 'Скрыть пробелы в этом файле',
+      onlyWhitespace: 'В этом файле изменились только пробелы.',
       revert: 'Отменить',
       revertAll: 'Отменить всё',
       revertConfirm:

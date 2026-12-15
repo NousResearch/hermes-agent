@@ -4443,6 +4443,13 @@ export const esOverrides = {
       stageAll: 'Preparar todo',
       viewAsTree: 'Ver como árbol',
       viewAsList: 'Ver como lista',
+      hideWhitespace: 'Ocultar cambios de espacios',
+      showWhitespace: 'Mostrar cambios de espacios',
+      whitespaceHidden: 'Espacios ocultos',
+      whitespaceShown: 'Espacios visibles',
+      revealWhitespace: 'Mostrar espacios en este archivo',
+      concealWhitespace: 'Ocultar espacios en este archivo',
+      onlyWhitespace: 'En este archivo solo cambiaron espacios.',
       revert: 'Revertir',
       revertAll: 'Revertir todo',
       revertConfirm:

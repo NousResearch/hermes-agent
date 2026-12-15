@@ -4460,6 +4460,13 @@ export const frOverrides = {
       stageAll: 'Tout mettre en zone de préparation',
       viewAsTree: 'Voir en arbre',
       viewAsList: 'Voir en liste',
+      hideWhitespace: 'Masquer les modifications d’espaces',
+      showWhitespace: 'Afficher les modifications d’espaces',
+      whitespaceHidden: 'Espaces masqués',
+      whitespaceShown: 'Espaces affichés',
+      revealWhitespace: 'Afficher les espaces dans ce fichier',
+      concealWhitespace: 'Masquer les espaces dans ce fichier',
+      onlyWhitespace: 'Seuls des espaces ont changé dans ce fichier.',
       revert: 'Rétablir',
       revertAll: 'Tout rétablir',
       revertConfirm:

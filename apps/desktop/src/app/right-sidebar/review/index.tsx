@@ -18,7 +18,9 @@ import { $projectTree } from '@/store/project-tree'
 import {
   $reviewDiff,
   $reviewDiffLoading,
+  $reviewDiffWhitespaceHidden,
   $reviewFiles,
+  $reviewIgnoreWhitespace,
   $reviewIsRepo,
   $reviewLoading,
   $reviewPinnedChatId,
@@ -26,13 +28,16 @@ import {
   $reviewScope,
   $reviewSelectedPath,
   $reviewTreeMode,
+  $reviewWhitespaceRevealed,
   cancelRevert,
   clearReviewSelection,
   closeReview,
   confirmRevert,
   refreshReview,
   requestRevert,
+  setReviewWhitespaceRevealed,
   stageReviewFile,
+  toggleReviewIgnoreWhitespace,
   toggleReviewTreeMode,
   unstageReviewFile
 } from '@/store/review'
@@ -69,6 +74,8 @@ export function ReviewPane() {
   const diffLoading = useStore($reviewDiffLoading)
   const revertTarget = useStore($reviewRevertTarget)
   const treeMode = useStore($reviewTreeMode)
+  const ignoreWhitespace = useStore($reviewIgnoreWhitespace)
+  const diffWhitespaceHidden = useStore($reviewDiffWhitespaceHidden)
   const scope = useStore($reviewScope)
   // Stage / unstage / revert and the ship bar act on the working tree, so they
   // only apply to the uncommitted scope; branch / last-turn are read-only.
@@ -114,6 +121,19 @@ export function ReviewPane() {
               variant="ghost"
             >
               <Codicon name={treeMode === 'tree' ? 'list-flat' : 'list-tree'} size="0.8125rem" />
+            </Button>
+          </Tip>
+          <Tip label={ignoreWhitespace ? c.showWhitespace : c.hideWhitespace}>
+            <Button
+              aria-label={ignoreWhitespace ? c.showWhitespace : c.hideWhitespace}
+              aria-pressed={ignoreWhitespace}
+              className={cn(ACTION_BTN, ignoreWhitespace && 'bg-(--ui-control-active-background) text-(--ui-text-primary)')}
+              data-slot="review-ignore-whitespace"
+              onClick={toggleReviewIgnoreWhitespace}
+              size="icon-xs"
+              variant="ghost"
+            >
+              <Codicon name="whitespace" size="0.8125rem" />
             </Button>
           </Tip>
           <Tip label={c.stageAll}>
@@ -192,6 +212,7 @@ export function ReviewPane() {
             >
               {displayPath(selectedFile.path)}
             </span>
+            {ignoreWhitespace && <ReviewWhitespaceChip hidden={diffWhitespaceHidden} path={selectedFile.path} />}
             <DiffCount added={selectedFile.added} className="text-[0.64rem] leading-4" removed={selectedFile.removed} />
             {isUncommitted && (
               <Tip label={selectedFile.staged ? c.unstage : c.stage}>
@@ -228,7 +249,9 @@ export function ReviewPane() {
             ) : diff ? (
               <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={selectedFile.path} virtualized />
             ) : (
-              <div className="py-6 text-center text-[0.66rem] text-muted-foreground/60">{c.noDiff}</div>
+              <div className="py-6 text-center text-[0.66rem] text-muted-foreground/60" data-slot="review-diff-empty">
+                {diffWhitespaceHidden ? c.onlyWhitespace : c.noDiff}
+              </div>
             )}
           </div>
         </div>
@@ -261,6 +284,31 @@ export function ReviewPane() {
         title={revertingAll ? c.revertAll : c.revert}
       />
     </aside>
+  )
+}
+
+/** While whitespace is hidden pane-wide: says which mode the selected file's diff is in, and is the
+ *  per-file switch (show this file raw / hide its whitespace again). The +/- counts beside it are
+ *  always the raw ones. */
+function ReviewWhitespaceChip({ hidden, path }: { hidden: boolean; path: string }) {
+  const { t } = useI18n()
+  const c = t.statusStack.coding
+  const revealed = useStore($reviewWhitespaceRevealed).has(path)
+  const label = revealed ? c.concealWhitespace : c.revealWhitespace
+
+  return (
+    <Tip label={label}>
+      <button
+        aria-label={label}
+        className="shrink-0 rounded-sm border border-(--ui-stroke-secondary) px-1 text-[0.6rem] leading-4 text-(--ui-text-tertiary) hover:text-(--ui-text-secondary)"
+        data-slot="review-whitespace-chip"
+        data-state={hidden ? 'hidden' : 'shown'}
+        onClick={() => setReviewWhitespaceRevealed(path, !revealed)}
+        type="button"
+      >
+        {hidden ? c.whitespaceHidden : c.whitespaceShown}
+      </button>
+    </Tip>
   )
 }
 

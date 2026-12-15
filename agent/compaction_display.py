@@ -64,11 +64,11 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
 # fixed intro so a user's own text that merely starts with a producer tag stays a user row.
 _DELEGATION_TITLE = re.compile(
     r"\[ASYNC DELEGATION (BATCH COMPLETE|COMPLETE|TASK FAILED) — ([^\]\n]*)\]\n"
-    r"(?:A background fan-out unit you dispatched earlier — (?:group '(.*)' \((\d+)|(\d+)) subagent\(s\)\)? — "
+    r"(?:A background fan-out unit you dispatched earlier — (?:group '(.*)' \((\d{1,6})|(\d{1,6})) subagent\(s\)\)? — "
     r"|A background subagent you dispatched earlier has finished\."
     r"|One subagent in a background fan-out you dispatched has failed )")
 _DELEGATION_TASK_HEADER = re.compile(
-    r"^--- [✓✗⚠] TASK (\d+)/(\d+)(?:: ([\s\S]*?))?  \(status=([^,)\n]*)([^\n]*)\) ---$", re.MULTILINE)
+    r"^--- [✓✗⚠] TASK (\d{1,6})/(\d{1,6})(?:: ([\s\S]*?))?  \(status=([^,)\n]*)([^\n]*)\) ---$", re.MULTILINE)
 # Goal and context are caller text and come first; the batch's role line and a single task's status line
 # are the producer's own, with a shape free text does not take, so parsing starts there.
 _DELEGATION_GOAL = re.compile(r"^(?:Original goal|Task): ([\s\S]*?)\n(?=Context you provided: |Toolsets: |Role: |Status: )",
@@ -106,13 +106,13 @@ def producer_notice_display(text: str) -> Optional[tuple[str, dict[str, Any]]]:
     if title := _DELEGATION_TITLE.match(text):
         if (event := _delegation_event(text, title)) is None:
             return None
-        results = event.get("results") or [event]
-        # The counts as ``gateway.wake._delegation_display_metadata`` files them.
+        # The counts as ``gateway.wake._delegation_display_metadata`` files them (a single task has no results).
+        results = event.get("results") or []
+        task_count = len(results) or 1
         done = sum(1 for r in results if r.get("status") in {"completed", "success"})
         failed = sum(1 for r in results if r.get("status") in {"failed", "error"})
         metadata = {"display_text": async_delegation_display_text(event), "delegation_id": title.group(2).split(",")[0],
-                    "task_count": len(results), "completed_count": done or len(results) - failed,
-                    "failed_count": failed}
+                    "task_count": task_count, "completed_count": done or task_count - failed, "failed_count": failed}
         if title.group(1) == "TASK FAILED":  # an early warning, as ``gateway.wake`` files it
             metadata["notification_category"] = "diagnostic"
         return "async_delegation_complete", metadata
@@ -156,15 +156,20 @@ def _delegation_event(text: str, title: re.Match) -> Optional[dict[str, Any]]:
 
 def _batch_results(text: str, start: int, unit: int) -> list[dict[str, Any]]:
     """The task headers the producer wrote: every one names the call's task count and they run in
-    task order, so a header a child's summary quotes (another count, or out of order) is skipped."""
-    results, total, last = [], None, 0
-    for match in _DELEGATION_TASK_HEADER.finditer(text, start):
-        index, count, goal, status, rest = match.groups()
-        if len(results) == unit or (total is not None and count != total) or int(index) <= last:
-            continue
-        total, last = count, int(index)
-        results.append({"task_index": last - 1, "goal": goal, "status": status, "truncated": "TRUNCATED" in rest})
-    return results
+    task order. Quoted headers (a recovery transcript tail, a child's summary) are skipped by taking
+    the in-order run of one count that fills the unit, else the longest such run."""
+    headers = _DELEGATION_TASK_HEADER.findall(text, start)
+    best: list[dict[str, Any]] = []
+    for total in dict.fromkeys(count for _index, count, *_rest in headers):
+        results, last = [], 0
+        for index, count, goal, status, rest in headers:
+            if count == total and int(index) > last and len(results) < unit:
+                last = int(index)
+                results.append({"task_index": last - 1, "goal": goal, "status": status, "truncated": "TRUNCATED" in rest})
+        if len(results) == unit:
+            return results
+        best = max(best, results, key=len)
+    return best
 
 
 def _process_event(completion: re.Match) -> dict[str, Any]:

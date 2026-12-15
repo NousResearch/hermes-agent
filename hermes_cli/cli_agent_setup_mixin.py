@@ -193,9 +193,10 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
         display_kind = msg.get("display_kind")
         content = msg.get("content")
         tool_calls = msg.get("tool_calls") or []
-        # A compaction carrier whose tail is a producer notice recaps as that notice, never as a typed ask.
-        if role == "user" and not display_kind and (shown := project_compaction_message_for_display(msg)) and (
-                shown.get("display_kind") in PRODUCER_NOTICE_DISPLAY_KINDS):
+        shown = project_compaction_message_for_display(msg) if role == "user" else None
+        # A compaction carrier whose tail is a producer notice recaps as that notice, never as a typed ask;
+        # persistence saves most of them hidden (``session_persistence._summary_display_kind``).
+        if display_kind in (None, "", "hidden") and shown and shown.get("display_kind") in PRODUCER_NOTICE_DISPLAY_KINDS:
             msg, display_kind = shown, shown["display_kind"]
         if display_kind == "hidden":
             continue
@@ -206,7 +207,7 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
             continue
         if role == "user":
             # What the user typed: a compaction carrier shows only the ask it carries, never its handoff or frame.
-            if (shown := project_compaction_message_for_display(msg)) is None:
+            if shown is None:
                 continue
             content = shown.get("content")
             # A mid-turn steer shows the user's words, not the model-facing marker.

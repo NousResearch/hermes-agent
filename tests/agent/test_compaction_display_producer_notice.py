@@ -348,8 +348,43 @@ def test_counts_follow_the_producer_formula():
 def test_cli_resume_recaps_a_notice_carrier_as_that_notice():
     from hermes_cli.cli_agent_setup_mixin import _collect_resume_entries
 
-    history = [_carrier(format_process_notification(_BATCH_EVENT)), {"role": "assistant", "content": "done"}]
+    envelope = format_process_notification(_BATCH_EVENT)
+    for kind in (None, "hidden"):  # persistence saves most such carriers hidden
+        history = [_carrier(envelope, display_kind=kind), {"role": "assistant", "content": "done"}]
 
-    entries, _, _ = _collect_resume_entries(history, {}, lambda text: text)
+        entries, _, _ = _collect_resume_entries(history, {}, lambda text: text)
 
-    assert entries[0] == ("event", async_delegation_display_text(_BATCH_EVENT))
+        assert entries[0] == ("event", async_delegation_display_text(_BATCH_EVENT))
+
+
+def test_a_foreign_task_header_before_the_real_ones_does_not_set_the_count():
+    tails = "--- ✓ TASK 1/7: old  (status=completed) ---"
+    event = {**_BATCH_EVENT, "results": [{**_BATCH_EVENT["results"][0], "status": "failed", "error": "x"},
+                                         _BATCH_EVENT["results"][1]]}
+    envelope = format_process_notification(event)
+    role_end = envelope.index("Total duration:")
+    envelope = envelope[:envelope.index("\n", role_end)] + "\n" + tails + envelope[envelope.index("\n", role_end):]
+
+    metadata = project_compaction_message_for_display(_carrier(envelope))["display_metadata"]
+
+    assert metadata["display_text"] == async_delegation_display_text(event)
+
+
+def test_huge_numbers_in_a_delegation_envelope_never_raise():
+    nines = "9" * 5000
+    ask = (f"[ASYNC DELEGATION BATCH COMPLETE — x]\nA background fan-out unit you dispatched earlier — {nines} "
+           "subagent(s) — \nRole: leaf   Total duration: 1s")
+    quoted = {**_BATCH_EVENT, "results": [{**_BATCH_EVENT["results"][0],
+                                           "summary": f"--- ✓ TASK {nines}/2: q  (status=completed) ---"},
+                                          _BATCH_EVENT["results"][1]]}
+
+    assert "display_kind" not in project_compaction_message_for_display(_carrier(ask))
+    assert _label(quoted)["display_text"] == async_delegation_display_text(quoted)
+
+
+def test_single_task_counts_follow_the_producer():
+    event = {**_SINGLE_EVENT, "status": "failed", "error": "boom", "summary": None}
+
+    metadata = _label(event)
+
+    assert (metadata["task_count"], metadata["completed_count"], metadata["failed_count"]) == (1, 1, 0)

@@ -1,7 +1,10 @@
+import type { PromptReceiptResult } from '@hermes/shared'
+
 import type { GatewayRequest } from '@/app/session/hooks/use-prompt-actions/utils'
 import { ownerHoldsQueueOf, unparkQueuedPrompts } from '@/store/composer-queue'
 import { type ReplyTarget, replyToWire } from '@/store/reply-target'
-import { requestForOwnedSession } from '@/store/session-states'
+import { isSessionOwnerResolutionError } from '@/store/session-owner-resolution'
+import { knownOwnerForSession, requestForOwnedSession } from '@/store/session-states'
 
 export async function discardLostPrompt(
   sessionId: string | null | undefined,
@@ -73,6 +76,65 @@ export async function steerQueuedPrompt(
     session_id: sessionId ?? queueSessionKey,
     admission_id: admissionId
   })
+}
+
+/** What a Steer whose acknowledgement never arrived actually reached, read back from the owner's
+ *  durable `prompt.receipt`. `steered`: it landed in the live turn. `consumed` / `needs_confirmation`
+ *  / `unknown`: it was steered into a turn that then ended, and a model response came back after it
+ *  was sent / none came back / there is no evidence. Neither says the correction was applied. */
+export type LostSteerOutcome = 'consumed' | 'needs_confirmation' | 'steered' | 'unknown'
+
+const ownerIdentity = (queueSessionKey: string) => JSON.stringify(knownOwnerForSession(queueSessionKey) ?? null)
+
+/** Steer a server-queued admission; if the acknowledgement is lost, ask the SAME owner what the
+ *  admission reached instead of guessing. Never re-sends: the only follow-up is a read. Rejects with
+ *  the steer's own error when the steer provably never landed (no owner to send it to, or the
+ *  receipt shows the admission still queued or settled some other way), so the row's normal
+ *  failure path (it stays queued, the user may retry by hand) is unchanged. */
+export async function steerQueuedPromptReconciled(
+  sessionId: string | null | undefined,
+  queueSessionKey: string,
+  admissionId: string,
+  request: GatewayRequest
+): Promise<LostSteerOutcome> {
+  const ownerBefore = ownerIdentity(queueSessionKey)
+
+  try {
+    await steerQueuedPrompt(sessionId, queueSessionKey, admissionId, request)
+
+    return 'steered'
+  } catch (steerError) {
+    if (isSessionOwnerResolutionError(steerError)) {
+      throw steerError
+    }
+
+    let receipt: PromptReceiptResult
+
+    try {
+      receipt = await requestForOwnedSession<PromptReceiptResult>(queueSessionKey, request, 'prompt.receipt', {
+        session_id: sessionId ?? queueSessionKey,
+        admission_id: admissionId
+      })
+    } catch {
+      return 'unknown'
+    }
+
+    // Evidence from a backend that no longer owns this chat (or about another admission) proves
+    // nothing about where the steer went.
+    if (receipt?.admission_id !== admissionId || ownerIdentity(queueSessionKey) !== ownerBefore) {
+      return 'unknown'
+    }
+
+    if (receipt.status === 'terminal' && receipt.outcome === 'steered') {
+      return 'steered'
+    }
+
+    if (receipt.status === 'terminal' && receipt.outcome === 'interrupted') {
+      return receipt.steer_evidence ?? 'unknown'
+    }
+
+    throw steerError
+  }
 }
 
 /** Replace a server-queued admission with edited text: the authority cancels it and admits the

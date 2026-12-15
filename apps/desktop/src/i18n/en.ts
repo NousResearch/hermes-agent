@@ -3800,6 +3800,12 @@ export const en: Translations = {
     workerReadFailed: 'Could not read saved progress.',
     restoreImageDraft: 'Restore image draft',
     queueCancelFailed: "Couldn't remove the queued turn",
+    steerAnsweredTitle: 'Correction reached the agent',
+    steerAnsweredBody: 'The connection dropped, but Hermes shows the agent received your correction and replied after it before the turn ended. It was not sent again — check the reply to see whether it took effect.',
+    steerUnansweredTitle: 'Correction sent, no reply',
+    steerUnansweredBody: 'Your correction was sent, but the turn ended before the agent replied to it. It was not sent again — check whether it took effect before repeating it.',
+    steerUnknownTitle: 'Couldn\'t confirm the correction',
+    steerUnknownBody: 'The connection dropped before Hermes confirmed your correction, and its delivery can\'t be verified. It was not sent again — check the chat before repeating it.',
     queueLostDiscard: 'Discard',
     queueLostDiscardTip:
       'The gateway restarted mid-turn and cannot finish this one. Discard it so the queued turns behind it run.',

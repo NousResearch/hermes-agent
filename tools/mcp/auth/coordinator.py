@@ -1354,11 +1354,12 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 or (expiry is not None and expiry - time.time() <= _SET_ASIDE_RECHECK_MARGIN_SECONDS))
 
     def _hermes_should_refresh_after_401(self, response, sent_access_token) -> bool:
-        """A bare 401 on a token that still looks live and can be refreshed (not a 403 / scope step-up)."""
+        """A bare 401 on the current, refreshable token (not a 403 / scope step-up). No validity check: a
+        concurrent request's 401 may already have marked this token expired, and it must join that refresh."""
         tokens = self.context.current_tokens
         return (getattr(response, "status_code", None) == 401
                 and tokens is not None and tokens.access_token == sent_access_token
-                and self.context.is_token_valid() and bool(self.context.can_refresh_token()))
+                and bool(self.context.can_refresh_token()))
 
     async def async_auth_flow(self, request):
         if self._hermes_grant_set_aside and self._hermes_token_due_soon():

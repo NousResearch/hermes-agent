@@ -28,11 +28,15 @@ def _stub_agent(provider: str = "openai-codex"):
 @pytest.mark.parametrize("exc_type", [ValueError, PermissionError])
 def test_create_openai_client_propagates_provider_policy_errors(exc_type):
     profile = SimpleNamespace(
-        build_client_kwargs_extras=MagicMock(side_effect=exc_type("proxy-only policy rejected config"))
+        build_client_kwargs_extras=MagicMock(
+            side_effect=exc_type("proxy-only policy rejected config")
+        )
     )
     agent = _stub_agent()
-    with patch("providers.get_provider_profile", return_value=profile), \
-            patch("agent.process_bootstrap.OpenAI") as mock_openai:
+    with (
+        patch("providers.get_provider_profile", return_value=profile),
+        patch("agent.process_bootstrap.OpenAI") as mock_openai,
+    ):
         with pytest.raises(exc_type, match="proxy-only policy"):
             create_openai_client(
                 agent,
@@ -51,9 +55,14 @@ def test_create_openai_client_allows_provider_http_client_precedence():
     )
     agent = _stub_agent()
     try:
-        with patch("providers.get_provider_profile", return_value=profile), \
-                patch("agent.agent_runtime_helpers._provider_supplied_client", return_value=None), \
-                patch("agent.process_bootstrap.OpenAI") as mock_openai:
+        with (
+            patch("providers.get_provider_profile", return_value=profile),
+            patch(
+                "agent.agent_runtime_helpers._provider_supplied_client",
+                return_value=None,
+            ),
+            patch("agent.process_bootstrap.OpenAI") as mock_openai,
+        ):
             create_openai_client(
                 agent,
                 {

@@ -4049,7 +4049,7 @@ commands:
   reload_usage: "Használat: /reload <mcp|skills>\n/reload mcp — MCP szerverek újratöltése a konfigurációból\n/reload skills — A ~/.hermes/skills/ újraolvasása az újonnan telepített vagy eltávolított skillekért"
 
 approvals_history:
-  header: "Jóváhagyási előzmények ({count} döntés, a legrégebbi elöl)"
+  header: "Jóváhagyási előzmények, a legrégebbi elöl ({count} látható)"
   empty: "Az elmúlt {days} napban nem volt jóváhagyási döntés."
   empty_all: "Nincs rögzített jóváhagyási döntés."
   no_store: "A munkamenet-adatbázis nem található: {path}"

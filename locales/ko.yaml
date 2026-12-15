@@ -4032,7 +4032,7 @@ commands:
   reload_usage: "사용법: /reload <mcp|skills>\n/reload mcp — 설정에서 MCP 서버 다시 불러오기\n/reload skills — ~/.hermes/skills/를 다시 스캔해 새로 설치되거나 제거된 스킬 반영"
 
 approvals_history:
-  header: "승인 기록 ({count}건, 오래된 순)"
+  header: "승인 기록, 오래된 순 ({count}건 표시)"
   empty: "최근 {days}일 동안 승인 결정이 없습니다."
   empty_all: "기록된 승인 결정이 없습니다."
   no_store: "세션 데이터베이스를 찾을 수 없습니다: {path}"

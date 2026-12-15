@@ -4144,7 +4144,7 @@ commands:
   reload_usage: "Usage: /reload <mcp|skills>\n/reload mcp — Reload MCP servers from config\n/reload skills — Re-scan ~/.hermes/skills/ for newly installed or removed skills"
 
 approvals_history:
-  header: "Approval history ({count} decisions, oldest first)"
+  header: "Approval history, oldest first ({count} shown)"
   empty: "No approval decisions recorded in the last {days} days."
   empty_all: "No approval decisions recorded."
   no_store: "Session database not found: {path}"

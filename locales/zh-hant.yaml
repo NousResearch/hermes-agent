@@ -4032,7 +4032,7 @@ commands:
   reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 從設定重新載入 MCP 伺服器\n/reload skills — 重新掃描 ~/.hermes/skills/ 以偵測新安裝或已移除的技能"
 
 approvals_history:
-  header: "審批紀錄（{count} 筆決定，依時間先後）"
+  header: "審批紀錄，依時間先後（顯示 {count} 筆）"
   empty: "最近 {days} 天沒有審批決定。"
   empty_all: "沒有記錄的審批決定。"
   no_store: "找不到工作階段資料庫：{path}"

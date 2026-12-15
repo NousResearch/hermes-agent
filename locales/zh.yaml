@@ -4032,7 +4032,7 @@ commands:
   reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 从配置重新加载 MCP 服务器\n/reload skills — 重新扫描 ~/.hermes/skills/ 以发现新安装或已移除的技能"
 
 approvals_history:
-  header: "审批历史（{count} 条决定，按时间先后）"
+  header: "审批历史，按时间先后（显示 {count} 条）"
   empty: "最近 {days} 天没有审批决定。"
   empty_all: "没有记录的审批决定。"
   no_store: "未找到会话数据库：{path}"

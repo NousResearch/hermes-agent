@@ -4032,7 +4032,7 @@ commands:
   reload_usage: "Gebruik: /reload <mcp|skills>\n/reload mcp — Herlaai MCP-bedieners vanaf konfigurasie\n/reload skills — Skandeer ~/.hermes/skills/ weer vir nuut geïnstalleerde of verwyderde vaardighede"
 
 approvals_history:
-  header: "Goedkeuringsgeskiedenis ({count} besluite, oudste eerste)"
+  header: "Goedkeuringsgeskiedenis, oudste eerste ({count} gewys)"
   empty: "Geen goedkeuringsbesluite in die afgelope {days} dae nie."
   empty_all: "Geen goedkeuringsbesluite aangeteken nie."
   no_store: "Sessiedatabasis nie gevind nie: {path}"

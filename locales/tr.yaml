@@ -4032,7 +4032,7 @@ commands:
   reload_usage: "Kullanım: /reload <mcp|skills>\n/reload mcp — MCP sunucularını yapılandırmadan yeniden yükle\n/reload skills — Yeni kurulan veya kaldırılan skill'ler için ~/.hermes/skills/ dizinini yeniden tara"
 
 approvals_history:
-  header: "Onay geçmişi ({count} karar, eskiden yeniye)"
+  header: "Onay geçmişi, eskiden yeniye ({count} gösteriliyor)"
   empty: "Son {days} günde onay kararı yok."
   empty_all: "Kayıtlı onay kararı yok."
   no_store: "Oturum veritabanı bulunamadı: {path}"

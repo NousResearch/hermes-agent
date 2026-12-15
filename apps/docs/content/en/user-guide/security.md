@@ -489,7 +489,7 @@ what the command then did, and whether a standing grant would let it run
 without asking today.
 
 ```
-Approval history (4 decisions, oldest first)
+Approval history, oldest first (3 shown)
 
   2026-12-14 17:49  rm -rf ./build && ls ./build
     decision: approved by you · ran: failed (exit 2) · grant now: none (asks again)

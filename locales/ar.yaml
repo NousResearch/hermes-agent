@@ -4032,7 +4032,7 @@ commands:
   reload_usage: "الاستخدام: /reload <mcp|skills>\n/reload mcp — إعادة تحميل خوادم MCP من الإعدادات\n/reload skills — إعادة فحص ~/.hermes/skills/ بحثًا عن المهارات المثبّتة أو المحذوفة حديثًا"
 
 approvals_history:
-  header: "سجل الموافقات ({count} قرارات، الأقدم أولًا)"
+  header: "سجل الموافقات، الأقدم أولًا (المعروض: {count})"
   empty: "لا توجد قرارات موافقة خلال آخر {days} يومًا."
   empty_all: "لا توجد قرارات موافقة مسجلة."
   no_store: "لم يتم العثور على قاعدة بيانات الجلسات: {path}"

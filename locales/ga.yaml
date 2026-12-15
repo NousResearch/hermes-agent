@@ -4032,7 +4032,7 @@ commands:
   reload_usage: "Úsáid: /reload <mcp|skills>\n/reload mcp — Athlódáil freastalaithe MCP ón gcumraíocht\n/reload skills — Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"
 
 approvals_history:
-  header: "Stair na gceadaithe ({count} cinneadh, an ceann is sine ar dtús)"
+  header: "Stair na gceadaithe, an ceann is sine ar dtús ({count} á dtaispeáint)"
   empty: "Níl aon chinneadh ceadaithe le {days} lá anuas."
   empty_all: "Níl aon chinneadh ceadaithe taifeadta."
   no_store: "Níor aimsíodh bunachar sonraí na seisiún: {path}"

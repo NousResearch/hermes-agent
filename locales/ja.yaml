@@ -4032,7 +4032,7 @@ commands:
   reload_usage: "使い方: /reload <mcp|skills>\n/reload mcp — 設定から MCP サーバーを再読み込み\n/reload skills — ~/.hermes/skills/ を再スキャンし、新規インストールまたは削除されたスキルを検出"
 
 approvals_history:
-  header: "承認履歴（{count} 件、古い順）"
+  header: "承認履歴（古い順、{count} 件を表示）"
   empty: "過去 {days} 日間に承認の判断はありません。"
   empty_all: "記録された承認の判断はありません。"
   no_store: "セッションデータベースが見つかりません: {path}"

@@ -3,7 +3,9 @@
 Two projects each hold a ``Notes.md``. The scenario searches ``Project A/Notes`` (a chat quoting that
 path is listed too), opens the file, browses into ``Project B`` from a bare ``Project`` search, switches
 the window to a second machine with the search text unchanged (its own ``Project A`` holds
-``Notes-team.md``). Before that it takes Project B's folder off the project while the search stays open.
+``Notes-team.md``). Before that it takes Project B's folder off the project while the search stays open,
+then takes Project A's folder off with another machine's change notice published right behind it, and
+reloads the page.
 Records the path rows each step shows:
 
     just desktop-rig up --leg base=origin/main --leg head=$PWD --machine "Team box=HEAD"
@@ -212,6 +214,45 @@ def run(leg):
     leg.shot("folder-removed")
     search(leg, frames, "Project B/Notes")
     leg.record("after_removal", ",".join(path_rows(leg, frames, False)))
+
+    # Back-to-back notices: this machine's folder removal is followed at once by another machine's
+    # change, both published before the window renders. The removed file must still leave, and stay
+    # gone after a page reload.
+    search(leg, frames, "Project A/Notes")
+    leg.record("before_burst", ",".join(path_rows(leg, frames, True)))
+    with pdb.connect_closing(rig_home(leg) / "projects.db") as conn:
+        owner = next(p for p in pdb.list_projects(conn) if any(f.path == str(data / "alpha") for f in p.folders))
+        pdb.remove_folder(conn, owner.id, str(data / "alpha"))
+    leg.eval(f"""(async () => {{ const c = await import('/src/store/connections.ts');
+        const live = await import('/src/store/live-sync.ts');
+        const reg = c.$connectionsRegistry.get();
+        const own = c.$activeConnectionId.get() ?? reg?.primary ?? null;
+        const other = reg?.connections.find(x => x.label === {json.dumps(TEAM)})?.id ?? 'other-machine';
+        live.notifyProjectsChanged({{ profiles: ['default'] }}, {{ connectionId: own }});
+        live.notifyProjectsChanged({{ profiles: ['default'] }}, {{ connectionId: other }});
+        return true }})()""")
+    burst = []
+    for _ in range(6):
+        burst.append(",".join(leg.eval(PATH_ROWS)) or "-")
+        frames.take(0.25)
+    leg.record("burst_timeline", burst)
+    leg.record("burst_query", leg.eval(f"({SEARCH_INPUT} || {{}}).value || ''"))
+    leg.shot("burst-removed")
+    leg.eval("(() => { window.__ux14Reload = 1; location.reload(); return true })()")
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            if not leg.eval("window.__ux14Reload === 1"):
+                break
+        except RuntimeError:
+            pass
+        time.sleep(0.3)
+    leg.wait_for("!!document.querySelector('.portal-sidebar')", 60, "the reloaded sidebar")
+    time.sleep(4)
+    leg.dismiss_first_run()
+    search(leg, frames, "Project A/Notes")
+    leg.record("after_reload", ",".join(path_rows(leg, frames, False)))
+    leg.shot("burst-after-reload")
 
     # Machine switch with the search text unchanged: the local answer goes at once, and only the other
     # machine's own file comes back (it opens from that machine). Needs `--machine "Team box=HEAD"`.

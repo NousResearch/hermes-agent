@@ -19,7 +19,8 @@ def claim_status(db: Connection) -> Literal["absent", "invalid", "viable"]:
     if not present(db, HIGH) or not native_external(db):
         return "absent"
     try:
-        if cursor_value(db, HIGH) > 0 and cursor_value(db, PROGRESS) >= 0:
+        if cursor_value(db, HIGH) > 0:
+            cursor_value(db, PROGRESS)
             return "viable"
     except (ValueError, TypeError):
         pass

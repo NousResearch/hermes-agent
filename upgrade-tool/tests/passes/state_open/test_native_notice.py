@@ -75,6 +75,20 @@ def test_native_unfinishable_claim_reports_f06(tmp_path, target, high, progress)
     assert _files(root) == files
 
 
+@pytest.mark.parametrize("target", ("0.22.6", "0.22.7", "0.23.0"))
+def test_negative_native_progress_is_a_runnable_claim(tmp_path, target):
+    root = harness.stage(f"fresh-{target}", target, tmp_path)
+    _with_claim(root, native=True, high="4", progress="-1")
+    before = _files(root)
+    install = discover(root)
+    report = run(install, [migration(_previous(target), target)], reporter=Mock(spec=Reporter),
+                 evidence=detect(install))
+    # v0.23.0:hermes_state_search.py:425-430,436-475 binds a signed lower
+    # bound. Without the native tokenizer, preserve that runnable claim as F05.
+    assert [entry.message for entry in report.owed] == [NATIVE_NOTICE]
+    assert _files(root) == before
+
+
 @pytest.mark.parametrize("stock_trigger", (False, True))
 def test_foreign_cjk_table_is_not_a_viable_native_claim(tmp_path, stock_trigger):
     target = "0.23.0"

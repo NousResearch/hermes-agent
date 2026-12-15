@@ -195,9 +195,32 @@ def test_state_mode_is_explicit_even_with_container_facts_and_restrictive_umask(
         host_file=lambda name: b"" if name == "docker-marker" else b"docker",
         hermes_env=lambda _: "1",
     )
-    execute(tmp_path, move)
+    assert execute(tmp_path, move) == [False]
     # v0.23.2:hermes_state.py:268,281,300-315: OS check only, final explicit chmod.
     assert (tmp_path / "state.db").stat().st_mode & 0o777 == 0o600
+    assert not (tmp_path / "cache").exists()
+
+
+@pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
+@pytest.mark.parametrize(
+    ("source", "target"), (("0.22.5", "0.22.6"), ("0.23.1", "0.23.2"), ("1.0.1", "1.0.2"))
+)
+@pytest.mark.parametrize("mask", (0o277, 0o377, 0o777), ids=("mode-500", "mode-400", "mode-000"))
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Engine needs full owner access")
+def test_cache_mkdir_survives_unwritable_parent(tmp_path: Path, source: str, target: str, mask: int) -> None:
+    # The tagged mkdir leaves its parent behind when mkstemp cannot enter or write to it.
+    machine = replace(Machine.current(), umask=mask)
+    only = Registry(plan.PLANS, plan.PASSES, {"state-open": replace(BINDING, machine=machine)}, VARIANTS)
+    move = Migration(source, target, only.steps(target), holds=HOLDS[target])
+    cache = tmp_path / "cache"
+    try:
+        execute(tmp_path, move)
+        assert cache.is_dir()
+        assert cache.stat().st_mode & 0o777 == 0o777 & ~mask
+    finally:
+        if cache.is_dir():
+            cache.chmod(0o700)
+    assert list(cache.iterdir()) == []
 
 
 @pytest.mark.parametrize("case", ["waiting", "preindexed", "no-tokenizer", "inline", "update-error"])

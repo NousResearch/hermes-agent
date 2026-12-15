@@ -104,8 +104,25 @@ def test_q01_profile_is_held_before_any_step(tmp_path: Path) -> None:
     damaged = b"SQLite format 3\0" + bytes(500)
     (profile / "state.db").write_bytes(damaged)
     migration = registry.migration(SOURCE, TARGET)
-    assert all(hold in migration.holds for hold in HOLDS[TARGET])
+    q01 = [hold for hold in migration.holds if hold.id == "Q01"]
+    assert len(q01) == 1 and q01[0] in HOLDS[TARGET]
+    seen = []
+
+    def unrelated_hold(home):
+        seen.append((home.id, "hold"))
+        return None
+
+    def sentinel_needed(ctx):
+        seen.append((ctx.home.id, "step"))
+        assert "profile:broken" in ctx.held
+        return True
+
+    sentinel = api.Step("sentinel", "sentinel", "each-home", sentinel_needed, lambda ctx: None)
+    migration = replace(migration, holds=(api.Hold("test-unrelated", unrelated_hold), *migration.holds),
+                        steps=(sentinel, *migration.steps))
     result = apply(root, migration)
+    assert ("profile:broken", "hold") in seen
+    assert ("root", "step") in seen and ("profile:broken", "step") not in seen
     assert [(o.home, o.kind) for o in result.owed] == [("profile:broken", "held")]
     assert "Q01" in result.owed[0].message
     assert (profile / "state.db").read_bytes() == damaged and not (profile / CACHE).exists()

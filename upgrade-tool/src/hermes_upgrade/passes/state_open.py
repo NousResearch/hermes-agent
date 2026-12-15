@@ -364,18 +364,29 @@ def _wal(ctx: StepContext, member: Member, machine: Machine, *, existing: bool) 
 
 # Copied from hermes-agent v0.23.1 hermes_state_dbfile.py:648-652; changes: bounded signature-only read.
 def _invalid(home: HomeView) -> bool:
-    return home.store_exists("state.db") and not home.read_prefix("state.db", 20).startswith(
+    return home.store_exists("state.db") and not home.read_prefix("state.db", 100).startswith(
         b"SQLite format 3"
     )
 
 
-def _unrecoverable(home: HomeView) -> str | None:
+# Original: reject a regular store with no read bits before trying its header or SQLite.
+def _unreadable_store(home: HomeView) -> bool:
+    info = home.info("state.db")
+    return info is not None and info.kind == "file" and info.mode is not None and not info.mode & 0o444
+
+
+_UNREADABLE_STATE = "Cannot establish a readable state.db schema; original family retained."
+
+
+def _unrecoverable(home: HomeView, *, checked_header: bool = False) -> str | None:
     if not home.exists("state.db"):
         return None
     try:
         if not home.store_exists("state.db"):
             return "state.db is not a regular store."
-        if _invalid(home):
+        if _unreadable_store(home):
+            return _UNREADABLE_STATE
+        if not checked_header and _invalid(home):
             return None
         db = home.store_reader("state.db")
         db.execute("SELECT count(*) FROM sqlite_master").fetchone()
@@ -432,16 +443,27 @@ def _quarantine_kind(target: str, header: bytes) -> str | None:
 
 # Original: retain headerless bytes the tagged pre-open predicate does not admit.
 def _floor_hold(home: HomeView, *, target: str) -> str | None:
-    if home.store_exists("state.db") and _quarantine_kind(target, home.read_prefix("state.db", 100)):
-        return None
-    if _invalid(home) and home.read_prefix("state.db", 1):
-        return "Cannot open headerless state.db; original family retained."
+    if home.store_exists("state.db"):
+        if _unreadable_store(home):
+            return _UNREADABLE_STATE
+        try:
+            header = home.read_prefix("state.db", 100)
+        except PermissionError:
+            return _UNREADABLE_STATE
+        if _quarantine_kind(target, header):
+            return None
+        if not header.startswith(b"SQLite format 3"):
+            return "Cannot open headerless state.db; original family retained." if header else None
+        return _unrecoverable(home, checked_header=True)
     return _unrecoverable(home)
 
 
 # Original: the release checks the invalid header before its writable-file policy.
 def _refuse_links(home: HomeView) -> str | None:
-    return None if _invalid(home) else state_file_mode.refuse_links(home)
+    try:
+        return None if _unreadable_store(home) or _invalid(home) else state_file_mode.refuse_links(home)
+    except PermissionError:
+        return None  # The following Q01 readability hold owns this diagnostic.
 
 
 HOLDS = {
@@ -503,6 +525,11 @@ def _cached_tables(home: HomeView, target: str) -> dict[str, dict[str, str]] | N
 # Copied from hermes-agent v0.23.0 hermes_state_schema.py:763-769; changes: staged leaf replacement.
 def _save_cache(home: HomeView, machine: Machine, image: Image) -> bool:
     created = home.info("cache", follow_symlinks=False) is None
+    mode = machine.created_mode(0o777) if created and machine.platform.posix_modes else None
+    # The engine needs owner access to stage and fingerprint this best-effort
+    # cache. An owner-restrictive parent cannot be published with this API.
+    if mode is not None and mode & 0o700 != 0o700:
+        return False
     stage = CACHE
     entry = home.info(CACHE, follow_symlinks=False)
     if entry and entry.kind == "symlink":
@@ -523,9 +550,9 @@ def _save_cache(home: HomeView, machine: Machine, image: Image) -> bool:
     if stage != CACHE:
         home.remove(CACHE)
         home.move(stage, CACHE)
-    if created and machine.platform.posix_modes:
+    if mode is not None:
         with suppress(Exception):  # Derived cache I/O is best-effort.
-            home.chmod("cache", machine.created_mode(0o777))
+            home.chmod("cache", mode)
     return True
 
 
@@ -581,16 +608,18 @@ def open_work(
         with _floor_work(ctx, member, write, machine) as work:
             yield work
         return
+    exists = home.store_exists(key)
+    header = home.read_prefix(key, 100) if exists else b""
+    kind = _quarantine_kind(ctx.target, header) if exists else None
     if (
-        not retains_cjk(ctx.target)
+        kind is None
+        and not retains_cjk(ctx.target)
         and ctx.target != "0.23.1"
-        and (refusal := _refuse_links(home))
+        and (refusal := state_file_mode.refuse_links(home))
     ):
         # Fail closed even when a caller bypasses the migration's read-only hold.
         raise UpgradeError(refusal)
-    exists = home.store_exists(key)
-    header = home.read_prefix(key, 100) if exists else b""
-    if exists and (kind := _quarantine_kind(ctx.target, header)):
+    if kind:
         if write:
             _quarantine_and_report(ctx, home, machine, kind)
         exists = False

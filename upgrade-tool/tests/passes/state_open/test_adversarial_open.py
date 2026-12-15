@@ -83,10 +83,11 @@ def file_identity(path):
     return path.read_bytes(), st.st_ino, st.st_mode, st.st_mtime_ns
 
 
+@pytest.mark.parametrize("mask", (0o027, 0o077, 0o002))
 @pytest.mark.parametrize("parent", ("new", "existing", "link"))
-@pytest.mark.parametrize("target", ("0.22.6", "0.23.0", "0.23.3", "1.0.2"))
-def test_cache_parent_respects_creation_umask(tmp_path, target, parent):
-    machine = replace(Machine.current(), umask=0o027)
+@pytest.mark.parametrize("target", ("0.22.6", "0.23.0", "0.23.2", "0.23.3", "1.0.2"))
+def test_cache_parent_respects_creation_umask(tmp_path, target, parent, mask):
+    machine = replace(Machine.current(), umask=mask)
     if not machine.platform.posix_modes:
         pytest.skip("requires POSIX modes")
     path = tmp_path / "cache"
@@ -105,7 +106,7 @@ def test_cache_parent_respects_creation_umask(tmp_path, target, parent):
     move = replace(migration(target), steps=registry.steps(target))
     # v0.23.0 schema:763-769 and v0.23.3 _schema.py:832-839 use default mkdir then mkstemp.
     assert execute(tmp_path, move) == [False]
-    assert stat.S_IMODE(path.stat().st_mode) == (0o750 if parent == "new" else 0o711)
+    assert stat.S_IMODE(path.stat().st_mode) == (0o777 & ~mask if parent == "new" else 0o711)
     assert path.is_symlink() == (parent == "link")
     assert stat.S_IMODE((tmp_path / CACHE).stat().st_mode) == 0o600
 
@@ -299,14 +300,19 @@ def test_title_collision_keeps_oldest_manual_and_increments_suffix(tmp_path):
     assert execute(tmp_path, move) == [True]
 
 
+@pytest.mark.parametrize("workspace", ("default", "pin", "board"))
 @pytest.mark.parametrize("target", ("0.23.1", "1.0.2"))
 @pytest.mark.parametrize("receipt", (None, "0", "1"))
-def test_refusal_keeps_unresolved_worker_progress(tmp_path, target, receipt):
+def test_refusal_keeps_unresolved_worker_progress(tmp_path, target, receipt, workspace):
     move = migration(target)
     execute(tmp_path, move)
     store = Store(tmp_path / "state.db")
+    prefix = str(tmp_path / {
+        "default": "kanban/workspaces", "pin": "pinned-ws", "board": "kanban/boards/my-board/workspaces",
+    }[workspace])
+    if workspace == "pin":
+        (tmp_path / ".env").write_text(f'HERMES_KANBAN_WORKSPACES_ROOT="{prefix}"\n')
     with closing(sqlite3.connect(store.path, autocommit=True)) as db:
-        prefix = str(tmp_path / "kanban/workspaces")
         db.execute("INSERT INTO sessions(id,source,started_at,cwd) VALUES('worker','cli',0,?)",
                    (f"{prefix}/task-123",))
         receipt_key = f"kanban_worker_source_retagged:{prefix}"
@@ -731,35 +737,61 @@ def test_ladder_publishes_entry_stamp_after_uid_trigger(tmp_path, target):
     assert execute(tmp_path, move) == [True]
 
 
-@pytest.mark.parametrize("target", ("0.21.6", "0.21.7", "0.22.0", "0.22.2", "0.22.1", "1.0.2"))
-def test_uid_bound_overflow_stops_without_a_false_done_gate(tmp_path, target):
-    stamp = 34 if target == "1.0.2" else 30
+@pytest.mark.parametrize(("target", "stamp"), (("0.21.6", 31), ("0.22.1", 31), ("0.22.3", 32), ("1.0.2", 35)))
+@pytest.mark.parametrize("case", ("far", "gap", "edge"))
+def test_uid_leaves_unreachable_window_without_withholding_stamp(tmp_path, target, stamp, case):
+    move = migration(target)
+    execute(tmp_path, move)
+    store = Store(tmp_path / "state.db")
+    edge = 9223372036854774000
+    rows, cursor, last = {
+        "far": ((3, 9223372036854775000), None, 2000),
+        "gap": ((2000, 4000, 4001, 20004000, edge, edge + 1), None, edge),
+        "edge": ((edge, edge + 1), edge - 2000, edge),
+    }[case]
+    with closing(sqlite3.connect(store.path, autocommit=True)) as db:
+        db.execute("UPDATE schema_version SET version=?", (stamp - 1,))
+        db.execute("DELETE FROM state_meta WHERE key='message_uid_backfill'")
+        if cursor is not None:
+            db.execute("INSERT INTO state_meta VALUES('message_uid_backfill_id', ?)", (str(cursor),))
+        db.execute("INSERT INTO sessions(id,source,started_at) VALUES('s','cli',0)")
+        db.executemany(
+            "INSERT INTO messages(id,session_id,role,content,timestamp) VALUES(?,'s','user','row',0)",
+            [(row,) for row in rows],
+        )
+        db.execute("UPDATE messages SET message_uid=NULL")
+    # Tagged ID/rowid windows end at low+2000, inclusive. The next upper after `last` cannot bind.
+    assert execute(tmp_path, move) == [False]
+    assert store.execute("SELECT id,message_uid IS NOT NULL FROM messages ORDER BY id") == [
+        (row, int(row <= last)) for row in rows
+    ]
+    assert store.execute("SELECT version FROM schema_version") == [(stamp,)]
+    assert store.execute("SELECT key,value FROM state_meta WHERE key LIKE 'message_uid_backfill%'") == [
+        ("message_uid_backfill_id", str(last)),
+    ]
+    before = file_identity(store.path)
+    assert execute(tmp_path, move) == [True]
+    assert file_identity(store.path) == before
+
+
+@pytest.mark.parametrize("target", ("0.21.6", "0.22.1"))
+def test_uid_window_includes_its_upper_id(tmp_path, target):
     move = migration(target)
     execute(tmp_path, move)
     store = Store(tmp_path / "state.db")
     store.executescript("""
-        DELETE FROM state_meta WHERE key IN ('message_uid_backfill','fts_storage_version');
-        INSERT INTO state_meta VALUES('message_uid_backfill_id','9223372036854774808');
+        DELETE FROM state_meta WHERE key='message_uid_backfill';
         INSERT INTO sessions(id,source,started_at) VALUES('s','cli',0);
-        INSERT INTO messages(id,session_id,role,content,timestamp)
-            VALUES(9223372036854775806,'s','user','last',0);
+        INSERT INTO messages(id,session_id,role,content,timestamp) VALUES
+            (2000,'s','user','row',0),(4000,'s','user','row',0),(4001,'s','user','row',0);
         UPDATE messages SET message_uid=NULL;
     """)
-    store.execute(f"UPDATE schema_version SET version={stamp}")
-    install = discover(tmp_path)
-    result = run(install, [move], evidence=detect(install), reporter=Mock(spec=Reporter))
-    # Historical schema:1128-1131 binds ID cursor + 2000; v1.0.2:_schema.py:1364-1380
-    # does the same for rowid. Neither caps at MAX.
-    assert [o.message for o in result.owed] == [
-        "S07: UID backfill failed; retained earlier commits and stopped this open.",
+    # v0.21.6 and v0.22.1:hermes_state_schema.py:1128-1137 use id <= upper.
+    assert execute(tmp_path, move) == [False]
+    assert store.execute("SELECT id,length(message_uid) FROM messages ORDER BY id") == [
+        (2000, 32), (4000, 32), (4001, 32),
     ]
-    assert store.execute("SELECT message_uid FROM messages") == [(None,)]
-    assert store.execute("SELECT version FROM schema_version") == [(stamp,)]
-    assert store.execute("SELECT key FROM state_meta WHERE key IN "
-                         "('message_uid_backfill','fts_storage_version')") == []
-    assert store.execute("SELECT value FROM state_meta WHERE key='message_uid_backfill_id'") == [
-        ("9223372036854774808",),
-    ]
+    assert store.execute("SELECT value FROM state_meta WHERE key='message_uid_backfill'") == [("1",)]
 
 
 @pytest.mark.parametrize("event", ("insert", "delete", "update"))
@@ -803,6 +835,39 @@ def test_cjk_catalog_lookup_does_not_detach_trigger_for_different_case_parent(tm
         ("preserve",), ("sink",),
     ]
     assert store.execute("SELECT key FROM state_meta WHERE key='fts_cjk_stale'") == []
+
+
+@pytest.mark.parametrize("target", (
+    "0.20.1", "0.20.6", "0.21.0", "0.21.1", "0.21.2", "0.21.3", "0.21.4", "0.23.2", "0.23.3", "1.0.2",
+))
+def test_q01_unreadable_zeroed_header_is_not_probed(tmp_path, target, monkeypatch):
+    if not Machine.current().platform.posix_modes:
+        pytest.skip("requires stored POSIX permissions")
+    path = tmp_path / "state.db"
+    path.write_bytes(bytes(100))
+    before = path.stat()
+    move = migration(target)
+    install = discover(tmp_path)
+    evidence = detect(install)
+    read_prefix = View.read_prefix
+
+    def no_header_read(view, key, size):
+        if key == "state.db":
+            pytest.fail("Q01 must refuse an unreadable stored mode before probing the header")
+        return read_prefix(view, key, size)
+
+    monkeypatch.setattr(View, "read_prefix", no_header_read)
+    path.chmod(0)
+    try:
+        with pytest.raises(MigrationRolledBackError, match=r"Q01: Cannot establish a readable state\.db"):
+            run(install, [move], evidence=evidence, reporter=Mock(spec=Reporter))
+        assert path.stat().st_mode & 0o777 == 0
+        assert path.stat().st_ino == before.st_ino
+        assert path.stat().st_mtime_ns == before.st_mtime_ns
+        assert not list(tmp_path.glob("state.db.*.bak"))
+    finally:
+        path.chmod(0o600)
+    assert path.read_bytes() == bytes(100)
 
 
 # Newer quarantines report scoped damage, so use run (not the no-debt execute helper).

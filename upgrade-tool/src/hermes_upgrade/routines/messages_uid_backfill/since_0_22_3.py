@@ -1,4 +1,10 @@
-"""Drain positive intrinsic rowids, not potentially textual message IDs."""
+"""Drain positive intrinsic rowids, not potentially textual message IDs.
+
+The release resumes at its saved UID cursor and walks even empty windows, saving
+again when its time budget expires. Offline, skip those empty windows; if the next
+populated window cannot bind its upper bound, keep the last committed checkpoint
+without the completion flag. The schema publisher is independent of that flag.
+"""
 
 from sqlite3 import Connection, Error
 
@@ -18,11 +24,35 @@ SINCE = "0.22.3"
 
 DONE = "message_uid_backfill"
 CURSOR = DONE + "_id"
+CHUNK = 2000
+MAX_SQLITE_INT = 2**63 - 1
 
 
-# Original: read-only eligibility probe for this slot.
-def pending(db: Connection, state: State) -> bool:
-    return has_meta(db) and not present(db, DONE) and sqlitex.has_column(db, "messages", "message_uid")
+# Original: jump empty windows without changing the tagged range or binding an overflowing endpoint.
+def bound(db: Connection, low: int, first: int) -> int | None:
+    upper = low + CHUNK * ((first - low - 1) // CHUNK + 1)
+    if upper > MAX_SQLITE_INT:
+        if not present(db, CURSOR) or cursor_value(db, CURSOR) != low:
+            put(db, CURSOR, str(low))
+        return None
+    return upper
+
+
+# Original: a checkpoint with only unbindable populated windows has no remaining offline work.
+def pending(db: Connection, state: State, *, key: str = "rowid") -> bool:
+    if not has_meta(db) or present(db, DONE) or not sqlitex.has_column(db, "messages", "message_uid"):
+        return False
+    try:
+        low = cursor_value(db, CURSOR)
+    except (ValueError, TypeError):
+        return True  # A malformed or absent cursor is handled by the writer.
+    high = db.execute(f"SELECT MAX({key}) FROM messages").fetchone()[0]
+    if type(high) is not int or high <= low:
+        return True
+    last = low + CHUNK * ((MAX_SQLITE_INT - low) // CHUNK)
+    return high <= last or db.execute(
+        f"SELECT 1 FROM messages WHERE {key}>? AND {key}<=? LIMIT 1", (low, last)
+    ).fetchone() is not None
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_schema.py:1093-1093,1140-1156;
@@ -51,7 +81,9 @@ def _advance(db: Connection, state: State) -> None:
         first = db.execute(
             "SELECT rowid FROM messages WHERE rowid>? ORDER BY rowid LIMIT 1", (low,)
         ).fetchone()[0]
-        upper = low + 2000 * ((first - low - 1) // 2000 + 1)
+        upper = bound(db, low, first)
+        if upper is None:
+            return
         db.execute(
             "UPDATE messages SET message_uid=lower(hex(randomblob(16))) "
             "WHERE rowid>? AND rowid<=? AND message_uid IS NULL",

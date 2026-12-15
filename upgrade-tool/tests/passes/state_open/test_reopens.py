@@ -7,6 +7,7 @@ from unittest.mock import Mock, call
 
 import harness
 import pytest
+from test_0_23_2 import migration as later_migration
 from test_damage import apply
 from test_state_open import execute
 
@@ -72,11 +73,15 @@ def test_sidecar_only(tmp_path: Path, suffix: str, also_schema: bool) -> None:
 
 @posix_modes
 @pytest.mark.parametrize("bad", ["-wal", "-shm"])
-def test_one_inspection(tmp_path: Path, bad: str) -> None:
+@pytest.mark.parametrize("target", ["0.23.1", "0.23.2"])
+def test_one_inspection(tmp_path: Path, bad: str, target: str) -> None:
     root = tmp_path / "home"
     root.mkdir()
-    assert execute(root) == [False]
-    ctx = Mock(spec=StepContext, target="0.23.1")
+    if target == "0.23.1":
+        assert execute(root) == [False]
+    else:
+        assert execute(root, later_migration()) == [False]
+    ctx = Mock(spec=StepContext, target=target)
     ctx.held = frozenset()
     ctx.evidence.later_than.return_value = False
     home = ctx.home = Mock(spec=HomeView)
@@ -93,12 +98,15 @@ def test_one_inspection(tmp_path: Path, bad: str) -> None:
         return (root / key).read_bytes()
 
     home.read_bytes.side_effect = read
-    step = next(s for s in registry.steps("0.23.1") if s.id == "state-open")
+    step = next(s for s in registry.steps(target) if s.id == "state-open")
     with closing(sqlite3.connect(root / "state.db")) as db:
         home.store_reader.return_value = db
         assert step.needed(ctx)
         home.store_reader.assert_called_once_with("state.db")
-        home.read_prefix.assert_called_once_with("state.db", 20)
+        # v0.23.1:hermes_state_dbfile.py:619-631,636-652 probes 100 bytes, not just the
+        # magic or the journal-mode bytes. One read supplies all three checks.
+        home.read_prefix.assert_called_once_with("state.db", 100)
         assert home.info.call_args_list == [
-            call("state.db" + s, follow_symlinks=False) for s in ("", "-wal", "-shm")
+            call("state.db" + s, follow_symlinks=False)
+            for s in ("", "-wal", "-shm") * (1 if target == "0.23.1" else 2)
         ]

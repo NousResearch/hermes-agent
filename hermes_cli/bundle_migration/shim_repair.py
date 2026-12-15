@@ -16,6 +16,7 @@ When that cannot be proven, the repair fails closed and says why.
 
 from __future__ import annotations
 
+from functools import partial
 import os
 from pathlib import Path
 import secrets
@@ -41,7 +42,7 @@ def _stale_source_shims(home: Path, platform: str) -> list[Path]:
     return [shim for shim in _candidate_shim_paths(home, platform) if is_repairable_managed_shim(shim, home, platform)]
 
 
-def bundled_cli_unavailable_reason(platform: str, shim: Path) -> str | None:
+def bundled_cli_unavailable_reason(platform: str, shim: Path, also_removing: tuple[str, ...] = ()) -> str | None:
     """``None`` when the bundled CLI replacing ``shim`` is available; otherwise why it is not."""
     name = shim.name
     stem = name[: -len(shim.suffix)] if platform == "win32" and shim.suffix else name
@@ -72,7 +73,7 @@ def bundled_cli_unavailable_reason(platform: str, shim: Path) -> str | None:
             return "LOCALAPPDATA is not set, so this package's CLI alias cannot be located"
         if not alias_present(alias):
             return f"this package's CLI alias {alias} is off or missing, so nothing would replace {name}"
-        if not alias_replaces_command(str(shim), alias, console):
+        if not alias_replaces_command(str(shim), alias, console, also_removing=also_removing):
             return f"cannot verify that {stem} on PATH would start this package after removing {name}"
         return None
 
@@ -171,16 +172,23 @@ def _unlink_windows_shim(shim: Path) -> str | None:
         return f"Could not remove stale CLI launcher {shim}: {exc}"
 
 
-def desktop_launcher_blocker(shim: Path, home: Path, platform: str) -> str | None:
+def desktop_launcher_blocker(shim: Path, home: Path, platform: str, pending: tuple[str, ...]) -> str | None:
     """Discovery alone proves neither launcher ownership nor a usable replacement."""
     if not is_managed_source_shim(shim, home, platform):
         return f"Cannot verify ownership of {shim}"
-    return bundled_cli_unavailable_reason(platform, shim)
+    # An earlier .cmd fallback can survive publication of the .exe for the same command.
+    siblings = tuple(
+        raw for raw in pending if platform == "win32" and Path(raw) != shim and Path(raw).stem == shim.stem
+    )
+    for raw in siblings:
+        if not is_managed_source_shim(Path(raw), home, platform):
+            return f"Cannot verify ownership of {raw}"
+    return bundled_cli_unavailable_reason(platform, shim, siblings)
 
 
-def switch_desktop_launcher(shim: Path, home: Path, platform: str) -> str | None:
+def switch_desktop_launcher(shim: Path, home: Path, platform: str, pending: tuple[str, ...]) -> str | None:
     # Service handoff may take time. Revalidate at the point of replacement as well.
-    if reason := desktop_launcher_blocker(shim, home, platform):
+    if reason := desktop_launcher_blocker(shim, home, platform, pending):
         return reason
     if platform == "win32":
         return _unlink_windows_shim(shim)
@@ -207,14 +215,14 @@ def repair_dangling_source_shims(
         else get_default_hermes_root().resolve()
     )
     plat = platform or sys.platform
-    check = cli_available_fn or bundled_cli_unavailable_reason
     command_for = bundled_command_fn or bundled_posix_command
     try:
         with bundle_migration_lock(home):
             stale = _stale_source_shims(home, plat)
             if not stale:
                 return MigrationResult(ok=True, status="nothing_to_migrate", source_root=None, deleted_checkout=False)
-            # Each launcher stands alone: an unavailable secondary CLI never blocks a replaceable main one.
+            # These paths already passed the stricter dangling-shim ownership check under the lock.
+            check = cli_available_fn or partial(bundled_cli_unavailable_reason, also_removing=tuple(map(str, stale)))
             unproven = {shim: reason for shim in stale if (reason := check(plat, shim)) is not None}
             commands: dict[Path, Path] = {}
             if plat != "win32":

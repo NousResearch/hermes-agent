@@ -1150,6 +1150,63 @@ def _write_windows_launcher(launcher: Path, script: bytes, interpreter: Path) ->
 
 
 @pytest.mark.platforms("any")
+@pytest.mark.parametrize("stale", [False, True], ids=["desktop", "repair"])
+def test_windows_alias_replaces_only_verified_source_launchers_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stale: bool,
+) -> None:
+    import ntpath
+
+    from hermes_cli import _launchers, gateway_windows_store
+    from hermes_cli.bundle_migration import cleanup, shim_repair
+    from hermes_platform.resolver import windows_package
+
+    _, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    if not stale:
+        _init_source_repo(root)
+    python = _record_source_python(home)
+    script = _launchers._launcher_script("hermes", root, None).encode()
+    folder = home / "bin"
+    folder.mkdir()
+    exe, cmd = folder / "hermes.exe", folder / "hermes.cmd"
+    _write_windows_launcher(exe, script, python)
+    _write_windows_launcher(cmd, script, python)
+    private = r"C:\Local\Microsoft\WindowsApps\Nous.Hermes_abc123"
+    console = {"LOCALAPPDATA": r"C:\Local", "PATH": f"{folder};{private}"}
+    monkeypatch.setattr(_launchers, "_new_console_environment", lambda: console)
+    monkeypatch.setattr(cleanup, "_clean_windows_source_env", lambda *a, **kw: [])
+    monkeypatch.setattr(gateway_windows_store, "_alias_name", lambda: "hermes")
+    monkeypatch.setattr(windows_package, "package_full_name", lambda *_: "Nous.Hermes_1.2.3.0_x64__abc123")
+    monkeypatch.setattr(windows_package, "alias_present", lambda path: path == private + r"\hermes.exe")
+    # Map the console's source bin to the temporary filesystem, including drive-less POSIX paths.
+    source_bin = ntpath.normpath(folder)
+    isabs = ntpath.isabs
+    monkeypatch.setattr(ntpath, "isabs", lambda path: path == source_bin or isabs(path))
+    monkeypatch.setattr(
+        ntpath, "lexists", lambda path: ntpath.dirname(path) == source_bin and (folder / ntpath.basename(path)).exists(),
+    )
+
+    def switch():
+        if stale:
+            return shim_repair.repair_dangling_source_shims(hermes_home=home, platform="win32")
+        return migrate_from_source(
+            source_root=root, hermes_home=home, platform="win32", delete_checkout=False, require_compatible=True,
+        )
+
+    other = folder / "hermes.bat"
+    other.touch()
+    assert not switch().ok and exe.exists() and cmd.exists()
+    other.unlink()
+    _write_windows_launcher(cmd, script + b"\nprint('custom')\n", python)
+    edited = cmd.read_bytes()
+    assert not switch().ok and exe.exists() and cmd.read_bytes() == edited
+    _write_windows_launcher(cmd, script, python)
+    result = switch()
+    assert result.ok, result.error
+    assert not exe.exists() and not cmd.exists()
+
+
+@pytest.mark.platforms("any")
 @pytest.mark.parametrize("suffix", [".cmd", ".exe"])
 @pytest.mark.parametrize("legacy", [False, True], ids=["current", "v0.23.6"])
 def test_desktop_switch_verifies_windows_user_bin_separately(

@@ -149,6 +149,22 @@ def test_accept_content_for_a_multi_select_must_pick_offered_items(content, acti
     assert (res.action, asked) == (action, [])
 
 
+TYPED_SCHEMA = {"type": "object", "required": ["approved"], "properties": {
+    "approved": {"type": "boolean"}, "count": {"type": "integer"}, "note": {"type": "string"}}}
+
+
+@pytest.mark.parametrize(("content", "action"), [
+    ({"approved": True, "count": 2, "note": "ok"}, "accept"),
+    ({"approved": "false"}, "decline"),
+    ({"approved": True, "count": True}, "decline"),
+    ({"approved": True, "count": "2"}, "decline"),
+    ({"approved": True, "note": 3}, "decline"),
+], ids=["typed", "string-for-boolean", "bool-for-integer", "string-for-integer", "number-for-string"])
+def test_accept_content_must_have_each_fields_type(content, action) -> None:
+    res, asked = _run(_handler([{"action": "accept", "content": content}]), params=_params(schema=TYPED_SCHEMA))
+    assert (res.action, asked) == (action, [])
+
+
 @pytest.mark.parametrize("schema", [
     {"type": "object", "required": ["allow_always"], "properties": {"allow_always": {"type": "boolean"}}},
     {"type": "object", "properties": {}},

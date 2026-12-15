@@ -699,6 +699,18 @@ _RULE_ACTIONS = ("accept", "decline", "cancel", "ask")
 _RULE_SESSIONS = ("any", "interactive", "unattended")
 
 
+# Whether a rule's configured answer has the JSON type the form's field asks for (by `_field_kind`);
+# an enum's membership is checked separately against its offered values.
+_RULE_VALUE_FITS: dict[str, Callable[[Any], bool]] = {
+    "boolean": lambda v: isinstance(v, bool),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "string": lambda v: isinstance(v, str),
+    "enum": lambda v: True,
+    "multi": lambda v: isinstance(v, list),
+}
+
+
 def _match_text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False)
 
@@ -739,11 +751,11 @@ class ElicitationRule:
             return None
         for name, value in self.content.items():
             kind, options = _field_kind(props[name] if isinstance(props[name], dict) else {})
+            if not _RULE_VALUE_FITS[kind](value):
+                return None
             offered = [v for v, _label in options]
             # A multi-select field offers its choices under `items`: the answer is a list of them.
             picks = value if kind == "multi" else [value]
-            if kind == "multi" and not isinstance(value, list):
-                return None
             if offered and any(pick not in offered for pick in picks):
                 return None
         return dict(self.content)

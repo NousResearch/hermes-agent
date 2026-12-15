@@ -55,6 +55,10 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   baseBranchNone: '未找到分支',
   startWorkFailed: '无法创建工作树',
   worktreeStaleBackend: '请更新 Hermes 后端以在此远程连接上创建工作树 —— 该后端早于 git 工作树 API。',
+  worktreeInputsHeading: '.worktreeinclude 中的输入',
+  worktreeInputCopy: '复制',
+  worktreeInputLink: '链接',
+  worktreeInputSensitive: '可能包含凭据：除非勾选，否则跳过',
   worktreeInputsMissing: paths =>
     `此工作树缺少 .worktreeinclude 中列出的输入：${paths}。在补齐之前，其中的测试可能失败。`,
   worktreeInputsReview: paths => `可能包含凭据，未复制（批准后才会包含）：${paths}`,

@@ -280,6 +280,10 @@ export const arChrome = {
       startWorkFailed: 'تعذّر إنشاء شجرة العمل',
       worktreeStaleBackend:
         'حدِّث خادم Hermes لإنشاء أشجار العمل عبر هذا الاتصال البعيد — فهو أقدم من واجهة git worktree.',
+      worktreeInputsHeading: 'مدخلات من .worktreeinclude',
+      worktreeInputCopy: 'نسخ',
+      worktreeInputLink: 'ربط',
+      worktreeInputSensitive: 'قد يحتوي على بيانات اعتماد: يُتخطّى ما لم تحدده',
       worktreeInputsMissing: paths =>
         `تفتقد شجرة العمل هذه مدخلات مذكورة في .worktreeinclude: ${paths}. قد تفشل الاختبارات فيها حتى تضيفها.`,
       worktreeInputsReview: paths => `لم تُنسخ لأنها قد تحتوي على بيانات اعتماد (وافق عليها لتضمينها): ${paths}`,

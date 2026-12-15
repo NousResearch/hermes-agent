@@ -22,7 +22,7 @@ import {
 } from '@/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { SanitizedInput } from '@/components/ui/sanitized-input'
-import type { HermesGitBranch } from '@/global'
+import type { HermesGitBranch, HermesWorktreeInclude } from '@/global'
 import { useI18n } from '@/i18n'
 import type { GitOwnerRoute } from '@/lib/desktop-git'
 import { isSubmitEnter } from '@/lib/ime'
@@ -33,6 +33,7 @@ import {
   $worktreeDialog,
   closeWorktreeDialog,
   listRepoBranches,
+  previewWorktreeInputs,
   projectIdForCwd,
   projectRootCwd,
   requestStartWorkSession,
@@ -41,6 +42,7 @@ import {
 } from '@/store/projects'
 
 import { BaseBranchPicker } from './base-branch-picker'
+import { WorktreeIncludePreview } from './worktree-include-preview'
 
 interface BranchActionCopy {
   branchCreateWorktree: string
@@ -73,6 +75,8 @@ const branchActionLabel = (branch: HermesGitBranch, copy: BranchActionCopy) => {
  * - Branch name input, made safe as a git ref
  * - Base branch picker: a combobox with a filter
  * - Convert mode: check an existing branch out into a worktree
+ * - `.worktreeinclude` preview: what the new tree gets, with a per-file opt-in
+ *   for credential-like files (skipped by default)
  */
 export function WorktreeDialog() {
   const { t } = useI18n()
@@ -94,6 +98,8 @@ export function WorktreeDialog() {
   // Set while `repoPath` is another gateway's project: its git and its new session run there.
   const [owner, setOwner] = useState<GitOwnerRoute | undefined>()
   const [projectOpen, setProjectOpen] = useState(false)
+  const [includes, setIncludes] = useState<HermesWorktreeInclude[]>([])
+  const [approved, setApproved] = useState<ReadonlySet<string>>(new Set())
 
   // Every project with a working root is a valid target. The list is deduped by
   // path, because an auto project and a user project can share one folder.
@@ -147,6 +153,35 @@ export function WorktreeDialog() {
     }
   }, [state])
 
+  // The include preview follows the target repo; approvals never carry over to
+  // another repo or a reopened dialog.
+  useEffect(() => {
+    let live = true
+    setIncludes([])
+    setApproved(new Set())
+
+    if (open && repoPath) {
+      void previewWorktreeInputs(repoPath, owner).then(items => live && setIncludes(items))
+    }
+
+    return () => {
+      live = false
+    }
+  }, [open, owner, repoPath])
+
+  const toggleApproved = (path: string, next: boolean) =>
+    setApproved(prev => {
+      const set = new Set(prev)
+
+      if (next) {
+        set.add(path)
+      } else {
+        set.delete(path)
+      }
+
+      return set
+    })
+
   const onOpenChange = (next: boolean) => {
     if (!next && !pending) {
       closeWorktreeDialog()
@@ -185,7 +220,11 @@ export function WorktreeDialog() {
     setPending(true)
 
     try {
-      const result = await startWorkInRepo(repoPath, { base: selectedBase || undefined, branch, name: branch }, owner)
+      const result = await startWorkInRepo(
+        repoPath,
+        { approveSensitive: [...approved], base: selectedBase || undefined, branch, name: branch },
+        owner
+      )
 
       if (result) {
         started(result.path)
@@ -357,6 +396,7 @@ export function WorktreeDialog() {
               repoPath={repoPath}
               value={selectedBase}
             />
+            <WorktreeIncludePreview approved={approved} disabled={pending} items={includes} onToggle={toggleApproved} />
           </>
         )}
 

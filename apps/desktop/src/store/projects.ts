@@ -1751,6 +1751,24 @@ export async function startWorkInRepo(
   return { branch: result.branch, path: result.path }
 }
 
+// The `.worktreeinclude` candidates a new worktree of `repoPath` would get, for
+// the New worktree dialog. Empty when there is nothing to preview or the repo
+// lives on another gateway (that backend has no preview; it still holds
+// credential-like files back).
+export async function previewWorktreeInputs(repoPath: string, owner?: GitOwnerRoute): Promise<HermesWorktreeInclude[]> {
+  const preview = owner ? undefined : desktopGit()?.worktreeIncludePreview
+
+  if (!preview || !repoPath) {
+    return []
+  }
+
+  try {
+    return await preview(repoPath)
+  } catch {
+    return []
+  }
+}
+
 // The new tree is a valid checkout but may lack the ignored inputs its tests
 // need (`.worktreeinclude`): say which are absent and which were held back.
 function notifyWorktreeInputs(includes?: HermesWorktreeInclude[]): void {

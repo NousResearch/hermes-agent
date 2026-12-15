@@ -59,6 +59,10 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'No se pudo crear el worktree',
   worktreeStaleBackend:
     'Actualiza el backend de Hermes para crear worktrees por esta conexión remota: es anterior a la API de git worktree.',
+  worktreeInputsHeading: 'Entradas de .worktreeinclude',
+  worktreeInputCopy: 'copiar',
+  worktreeInputLink: 'enlazar',
+  worktreeInputSensitive: 'Puede contener credenciales: se omite salvo que lo marques',
   worktreeInputsMissing: paths =>
     `A este worktree le faltan entradas indicadas en .worktreeinclude: ${paths}. Las pruebas allí pueden fallar hasta que las añadas.`,
   worktreeInputsReview: paths =>

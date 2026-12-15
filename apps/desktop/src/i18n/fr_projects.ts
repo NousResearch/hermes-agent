@@ -59,6 +59,10 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'Impossible de créer le worktree',
   worktreeStaleBackend:
     'Mettez à jour le backend Hermes pour créer des worktrees depuis Desktop — votre backend est plus ancien que cette application (Paramètres → Mises à jour → Backend).',
+  worktreeInputsHeading: 'Entrées de .worktreeinclude',
+  worktreeInputCopy: 'copier',
+  worktreeInputLink: 'lier',
+  worktreeInputSensitive: 'Peut contenir des identifiants : ignoré sauf si vous le cochez',
   worktreeInputsMissing: paths =>
     `Ce worktree n’a pas les éléments listés dans .worktreeinclude : ${paths}. Les tests peuvent y échouer tant que vous ne les ajoutez pas.`,
   worktreeInputsReview: paths =>

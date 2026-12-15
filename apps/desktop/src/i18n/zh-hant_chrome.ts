@@ -171,6 +171,10 @@ export const zhHantChrome = {
       baseBranchNone: '未找到分支',
       startWorkFailed: '無法建立工作樹',
       worktreeStaleBackend: '請更新 Hermes 後端以在此遠端連線上建立工作樹 —— 該後端早於 git 工作樹 API。',
+      worktreeInputsHeading: '.worktreeinclude 中的輸入',
+      worktreeInputCopy: '複製',
+      worktreeInputLink: '連結',
+      worktreeInputSensitive: '可能包含憑證：除非勾選，否則略過',
       worktreeInputsMissing: paths =>
         `此工作樹缺少 .worktreeinclude 中列出的輸入：${paths}。補齊之前，其中的測試可能失敗。`,
       worktreeInputsReview: paths => `可能包含憑證，未複製（核准後才會包含）：${paths}`,

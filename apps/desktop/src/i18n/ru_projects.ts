@@ -57,6 +57,10 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'Не удалось создать worktree',
   worktreeStaleBackend:
     'Обновите бэкенд Hermes, чтобы создавать worktrees по этому удалённому соединению — он старше git worktree API.',
+  worktreeInputsHeading: 'Входные файлы из .worktreeinclude',
+  worktreeInputCopy: 'копировать',
+  worktreeInputLink: 'ссылка',
+  worktreeInputSensitive: 'Может содержать учётные данные: пропускается, если не отмечено',
   worktreeInputsMissing: paths =>
     `В этом рабочем дереве нет входных данных из .worktreeinclude: ${paths}. Тесты в нём могут падать, пока вы их не добавите.`,
   worktreeInputsReview: paths =>

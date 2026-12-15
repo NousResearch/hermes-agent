@@ -641,6 +641,9 @@ declare global {
           repoPath: string,
           options?: HermesWorktreeAddOptions
         ) => Promise<{ path: string; branch: string; repoRoot: string; includes?: HermesWorktreeInclude[] }>
+        // What a new worktree's `.worktreeinclude` would place, before it exists.
+        // Local Electron only: a remote gateway has no preview and holds secrets back.
+        worktreeIncludePreview?: (repoPath: string) => Promise<HermesWorktreeInclude[]>
         worktreeRemove: (
           repoPath: string,
           worktreePath: string,

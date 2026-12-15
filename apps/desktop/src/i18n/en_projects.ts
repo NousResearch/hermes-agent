@@ -58,6 +58,10 @@ export const enProjects: Translations['sidebar']['projects'] = {
   startWorkFailed: 'Could not create worktree',
   worktreeStaleBackend:
     'Update the Hermes backend to create worktrees over this remote connection — it predates the git worktree API.',
+  worktreeInputsHeading: 'Inputs from .worktreeinclude',
+  worktreeInputCopy: 'copy',
+  worktreeInputLink: 'link',
+  worktreeInputSensitive: 'May hold credentials: skipped unless you check it',
   worktreeInputsMissing: paths =>
     `This worktree is missing inputs listed in .worktreeinclude: ${paths}. Tests there may fail until you add them.`,
   worktreeInputsReview: paths => `Not copied because they may hold credentials (approve them to include): ${paths}`,

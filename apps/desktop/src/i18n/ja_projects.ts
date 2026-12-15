@@ -54,6 +54,10 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'ワークツリーを作成できませんでした',
   worktreeStaleBackend:
     'このリモート接続でワークツリーを作成するには Hermes バックエンドを更新してください — git ワークツリー API 以前のバージョンです。',
+  worktreeInputsHeading: '.worktreeinclude の入力',
+  worktreeInputCopy: 'コピー',
+  worktreeInputLink: 'リンク',
+  worktreeInputSensitive: '認証情報を含む可能性があります：チェックしない限りスキップされます',
   worktreeInputsMissing: paths =>
     `このワークツリーには .worktreeinclude に記載された入力がありません: ${paths}。追加するまでテストが失敗する可能性があります。`,
   worktreeInputsReview: paths =>

@@ -59,6 +59,10 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'Worktree konnte nicht erstellt werden',
   worktreeStaleBackend:
     'Aktualisieren Sie das Hermes-Backend, um Worktrees über diese Remote-Verbindung zu erstellen – es ist älter als die Git-Worktree-API.',
+  worktreeInputsHeading: 'Eingaben aus .worktreeinclude',
+  worktreeInputCopy: 'kopieren',
+  worktreeInputLink: 'verknüpfen',
+  worktreeInputSensitive: 'Kann Zugangsdaten enthalten: wird übersprungen, außer du hakst es an',
   worktreeInputsMissing: paths =>
     `Diesem Worktree fehlen in .worktreeinclude aufgeführte Eingaben: ${paths}. Tests dort können fehlschlagen, bis du sie hinzufügst.`,
   worktreeInputsReview: paths =>

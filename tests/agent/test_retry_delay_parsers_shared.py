@@ -72,3 +72,45 @@ class TestResetDelayOneTable:
 
         assert reset_delay_from_message("resets in the future, maybe") is None
         assert "reset_at" not in _normalize_error_context({"message": "resets in the future, maybe"})
+
+
+class TestZaiResetInstant:
+    """Z.AI's 1308/1310 refusals name the reopening instant in UTC+8 with no zone (#46891)."""
+
+    @staticmethod
+    def _china_stamp(seconds_ahead: int) -> str:
+        china = datetime.now(UTC).astimezone(timezone(timedelta(hours=8))) + timedelta(seconds=seconds_ahead)
+        return china.strftime("%Y-%m-%d %H:%M:%S")
+
+    def _five_hour_refusal(self, seconds_ahead: int) -> str:
+        stamp = self._china_stamp(seconds_ahead)
+        return ("Error code: 429 - {'error': {'code': '1308', 'message': "
+                f"'Usage limit reached for 5 hour. Your limit will reset at {stamp}'}}}}")
+
+    @pytest.mark.parametrize("host_zone", ["UTC", "Europe/Paris", "America/New_York"])
+    def test_reset_instant_is_china_standard_time_on_any_host(self, host_zone, monkeypatch):
+        import time
+        from agent.credential_pool import _normalize_error_context
+
+        monkeypatch.setenv("TZ", host_zone)
+        time.tzset()
+        try:
+            message = self._five_hour_refusal(2 * 3600)
+            assert reset_delay_from_message(message) == pytest.approx(2 * 3600, abs=2)
+            normalized = _normalize_error_context({"message": message})
+            assert normalized["reset_at"] - time.time() == pytest.approx(2 * 3600, abs=3)
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+
+    def test_weekly_refusal_reads_the_same_grammar(self):
+        message = f"[1310][Weekly/Monthly Limit Exhausted. Your limit will reset at {self._china_stamp(3 * 86_400)}]"
+        assert reset_delay_from_message(message) == pytest.approx(3 * 86_400, abs=2)
+
+    def test_passed_instant_means_the_window_is_open(self):
+        assert reset_delay_from_message(self._five_hour_refusal(-600)) == 0.0
+
+    def test_instant_with_a_zone_stays_with_the_generic_grammar(self):
+        stamp = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+        assert reset_delay_from_message(f"Your limit will reset at {stamp}Z") == pytest.approx(3600, abs=2)
+

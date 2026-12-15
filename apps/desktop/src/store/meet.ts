@@ -6,7 +6,7 @@ import type { HermesConnection } from '@/global'
 import { hermesApi } from '@/hermes'
 import { isRemoteGateway } from '@/lib/media'
 import { type MeetInventory, meetInventoryFromRoutes, type MeetRoutesResponse } from '@/lib/meet-modes'
-import { $activeProfile } from '@/store/profile'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 
 /**
@@ -32,7 +32,7 @@ let inventoryRequest: { profile: string; gateway: string } | null = null
  */
 export async function loadMeetInventory(profile: string): Promise<void> {
   const request = { profile, gateway: meetGatewayIdentity($connection.get()) }
-  const current = () => inventoryRequest === request && meetGatewayIdentity($connection.get()) === request.gateway
+  const current = () => inventoryRequest === request && sameMeetOwner(request, currentMeetOwner())
 
   inventoryRequest = request
   $meetInventory.set(null)
@@ -49,6 +49,12 @@ export async function loadMeetInventory(profile: string): Promise<void> {
     }
   }
 }
+
+// The routed profile can change on a shared socket without a new connection.
+$activeGatewayProfile.listen(() => {
+  inventoryRequest = null
+  $meetInventory.set(null)
+})
 
 // Another gateway answers for different routes: clear and ask it again.
 $connection.listen(connection => {
@@ -77,7 +83,7 @@ export function meetGatewayIdentity(connection: HermesConnection | null | undefi
 }
 
 export function currentMeetOwner(): MeetOwner {
-  return { profile: $activeProfile.get(), gateway: meetGatewayIdentity($connection.get()) }
+  return { profile: $activeGatewayProfile.get(), gateway: meetGatewayIdentity($connection.get()) }
 }
 
 export function meetOwnerKey(owner: MeetOwner): string {
@@ -270,7 +276,7 @@ function watchLifecycle(owner: MeetOwner): () => void {
   }
 
   offs.push(
-    $activeProfile.listen(profile => profile !== owner.profile && stopFor('owner-changed')),
+    $activeGatewayProfile.listen(profile => profile !== owner.profile && stopFor('owner-changed')),
     // A dropped socket schedules a reconnect but keeps the descriptor.
     $gatewayState.listen(state => (state === 'closed' || state === 'error') && stopFor('disconnected')),
     $connection.listen(connection => {

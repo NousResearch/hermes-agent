@@ -21,7 +21,7 @@ import {
   startMeetRecording,
   stopMeetRecording
 } from './meet'
-import { $activeProfile } from './profile'
+import { $activeGatewayProfile } from './profile'
 import { $connection, $gatewayState } from './session'
 
 vi.mock('@/hermes', async importOriginal => ({ ...(await importOriginal<Record<string, unknown>>()), hermesApi: vi.fn() }))
@@ -80,7 +80,7 @@ beforeEach(() => {
   rig = recorder()
   ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = power.bridge
   registerMeetRecorder(() => rig.controller)
-  $activeProfile.set('work')
+  $activeGatewayProfile.set('work')
   $connection.set(gateway('http://127.0.0.1:9119'))
   $gatewayState.set('open')
 })
@@ -90,7 +90,7 @@ afterEach(() => {
   registerMeetRecorder(null)
   $connection.set(null)
   $gatewayState.set('idle')
-  $activeProfile.set('default')
+  $activeGatewayProfile.set('default')
   expect(power.listenerCount()).toBe(0)
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   vi.unstubAllGlobals()
@@ -103,7 +103,7 @@ async function started() {
 
 describe('meet recording lifecycle', () => {
   it.each([
-    ['profile switch', () => $activeProfile.set('home'), 'owner-changed'],
+    ['profile switch', () => $activeGatewayProfile.set('home'), 'owner-changed'],
     // Same profile name, different gateway: still a different owner.
     ['gateway switch, same profile', () => $connection.set(gateway('https://other.example', 'remote')), 'owner-changed'],
     ['disconnect', () => $connection.set(null), 'disconnected'],
@@ -119,7 +119,7 @@ describe('meet recording lifecycle', () => {
     await Promise.resolve()
     expect($meetRecording.get()).toMatchObject({ stopCause: cause, snapshot: { state: 'stopped' } })
     // Coming back never restarts or resumes the recorder.
-    $activeProfile.set('work')
+    $activeGatewayProfile.set('work')
     $connection.set(gateway('http://127.0.0.1:9119'))
     document.dispatchEvent(new Event('visibilitychange'))
     resumeMeetRecording()
@@ -194,6 +194,7 @@ describe('meet route inventory', () => {
   it('a slow answer for an earlier profile never replaces the newer one', async () => {
     const pending = deferredRequests()
     const first = loadMeetInventory('work')
+    $activeGatewayProfile.set('home')
     const second = loadMeetInventory('home')
     pending[1].resolve(routes('home-stt'))
     await second

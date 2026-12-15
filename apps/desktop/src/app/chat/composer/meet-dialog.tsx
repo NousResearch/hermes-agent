@@ -51,7 +51,7 @@ import {
   startMeetRecording,
   updateMeetNotes
 } from '@/store/meet'
-import { $activeProfile } from '@/store/profile'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 
 import { MeetRecordingCard } from './meet-recording-card'
@@ -414,7 +414,7 @@ function useForeignComposerAgent(profile: string): null | string {
 export function MeetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useI18n()
   const m = t.meet
-  const profile = useStore($activeProfile)
+  const profile = useStore($activeGatewayProfile)
   const gateway = meetGatewayIdentity(useStore($connection))
   const owner: MeetOwner = { profile, gateway }
   const foreignAgent = useForeignComposerAgent(profile)

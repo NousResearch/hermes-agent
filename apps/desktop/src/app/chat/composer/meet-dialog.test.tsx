@@ -13,7 +13,7 @@ import {
   type MeetRecorderSnapshot,
   registerMeetRecorder
 } from '@/store/meet'
-import { $activeProfile } from '@/store/profile'
+import { $activeGatewayProfile } from '@/store/profile'
 
 import { MeetDialog } from './meet-dialog'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from './scope'
@@ -120,7 +120,7 @@ const radio = (mode: string) => screen.getByDisplayValue(mode) as HTMLInputEleme
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement
 
 beforeEach(() => {
-  $activeProfile.set('work')
+  $activeGatewayProfile.set('work')
   $meetNotes.set(null)
 })
 
@@ -131,7 +131,7 @@ afterEach(() => {
   $meetNotice.set(null)
   $meetNotes.set(null)
   $meetInventory.set(null)
-  $activeProfile.set('default')
+  $activeGatewayProfile.set('default')
 })
 
 describe('MeetDialog', () => {
@@ -166,11 +166,11 @@ describe('MeetDialog', () => {
     expect(start().disabled).toBe(false)
 
     // A profile switch remounts setup: consent and setting are gone.
-    act(() => $activeProfile.set('home'))
+    act(() => $activeGatewayProfile.set('home'))
     expect((screen.getByRole('checkbox') as HTMLButtonElement).getAttribute('data-state')).toBe('unchecked')
     expect(start().disabled).toBe(true)
 
-    act(() => $activeProfile.set('work'))
+    act(() => $activeGatewayProfile.set('work'))
     fireEvent.click(screen.getByLabelText('Everyone is here in the room'))
     fireEvent.click(screen.getByRole('checkbox'))
     expect($meetNotes.get()).toBeNull()
@@ -182,7 +182,7 @@ describe('MeetDialog', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Notes' }), { target: { value: 'decided: ship' } })
     expect($meetNotes.get()?.text).toBe('decided: ship')
 
-    act(() => $activeProfile.set('home'))
+    act(() => $activeGatewayProfile.set('home'))
     expect(screen.queryByRole('textbox', { name: 'Notes' })).toBeNull()
     expect(q('[data-meet-owner-locked]')).not.toBeNull()
   })

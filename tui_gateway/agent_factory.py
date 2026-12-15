@@ -529,9 +529,10 @@ def _resolve_runtime_with_fallback(resolve_kwargs: dict | None = None) -> _Runti
     are skipped so the unavailable primary model can never leak into a different runtime."""
     from hermes_cli.auth import AuthError
     from hermes_cli.runtime_provider import resolve_runtime_provider
+    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     try:
         return _RuntimeFallbackResolution(resolve_runtime_provider(**(resolve_kwargs or {})), None, False)
-    except AuthError as primary_exc:
+    except (AuthError, LocalRuntimeUnavailableError) as primary_exc:
         for entry in _load_fallback_model() or []:
             fb_provider = str(entry.get("provider") or "").strip() if isinstance(entry, dict) else ""
             fb_model = str(entry.get("model") or "").strip() if isinstance(entry, dict) else ""

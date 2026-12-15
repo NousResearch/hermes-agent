@@ -52,6 +52,47 @@ def test_resolution_uses_configured_fallback_when_local_server_is_down(llamacpp_
     assert runtime["base_url"] == backup["base_url"]
 
 
+def _tui_model(backup):
+    from tui_gateway import server
+
+    return server._resolve_agent_model_runtime(None, None)[0]
+
+
+def _cli_model(backup):
+    from types import SimpleNamespace
+
+    from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
+
+    shell = SimpleNamespace(_fallback_model=[backup])
+    CLIAgentSetupMixin._resolve_fallback_runtime(shell, _resolution_error_without_fallback())
+    return shell.model
+
+
+def _cron_model(backup):
+    from cron.scheduler import _CronJobConfig, _resolve_job_runtime
+    from hermes_cli.config import load_config
+
+    config = load_config()
+    return _resolve_job_runtime({}, "job", _CronJobConfig(config, "local-qwen", config["model"], ""))[1]
+
+
+def _resolution_error_without_fallback():
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    with pytest.raises(ValueError) as caught:
+        resolve_runtime_provider(requested="llamacpp", target_model="local-qwen")
+    return caught.value
+
+
+@pytest.mark.parametrize("surface_model", [_tui_model, _cli_model, _cron_model])
+def test_every_surface_walks_the_chain_when_local_server_is_down(llamacpp_home, surface_model, caplog):
+    backup = {"provider": "custom", "model": "backup-model", "base_url": "http://127.0.0.1:43210/v1"}
+    llamacpp_home({"enabled": True}, fallback_providers=[backup])
+
+    assert surface_model(backup) == "backup-model"
+    assert "auth failed" not in caplog.text
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 def test_runtime_check_names_a_down_local_server(llamacpp_home, enabled):
     from hermes_cli.runtime_readiness import readiness_failure

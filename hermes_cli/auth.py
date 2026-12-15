@@ -434,9 +434,9 @@ def is_rate_limited_auth_error(error: Exception) -> bool:
 
 
 def primary_failure_wording(error: Exception) -> tuple[str, str]:
-    """``(log_phrase, user_phrase)`` for a primary-provider failure that triggers the fallback
-    chain. A 429/quota AuthError leaves the credentials valid; labelling it "auth failed" sends
-    operators hunting for an expired token (#117482), so it reads as quota at every surface."""
+    """``(log_phrase, user_phrase)`` for a failure that triggers fallback; a 429 is quota, not auth (#117482)."""
+    if not isinstance(error, AuthError):
+        return "unavailable", "Primary provider unavailable"
     if is_rate_limited_auth_error(error):
         return "rate-limited (429)", "Primary provider quota exhausted"
     return "auth failed", "Primary auth failed"

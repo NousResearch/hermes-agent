@@ -813,9 +813,11 @@ def _migrate_from_source_locked(
     cleaned_path_entries: list[str] = []
     repointed_wrappers: list[str] = []
     if plat != "win32":
-        cleaned_path_entries.extend(_strip_source_only_shell_path_lines(
-            target_root, home, warnings, deleting=delete_checkout and inspection.can_delete_checkout,
-        ))
+        # Desktop can replace a known shim, but can't prove a new shell will search its directory.
+        if not desktop_switch:
+            cleaned_path_entries.extend(_strip_source_only_shell_path_lines(
+                target_root, home, warnings, deleting=delete_checkout and inspection.can_delete_checkout,
+            ))
         # Generated profile aliases froze the source launcher path; follow the stable CLI instead.
         repointed_wrappers = repoint_source_profile_wrappers(
             source_root=target_root,

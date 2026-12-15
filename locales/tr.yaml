@@ -15,6 +15,9 @@ approval:
   denied: "      ✗ Reddedildi"
   cancelled: "      ✗ İptal edildi"
   blocklist_message: "Bu komut koşulsuz engelleme listesinde ve onaylanamaz."
+  browser_handback_title: "Tarayıcı geri verilsin mi?"
+  browser_handback_message: "Tarayıcı Hermes'e geri verilsin mi? Korunan sayfa: {pages}"
+  browser_handback_description: "Bu sayfa parola, kart veya tek kullanımlık kod istediği için Hermes tarayıcıyı okumayı ve kontrol etmeyi durdurdu. Bu adımı tarayıcıda kendiniz tamamlayın. İzin ver, Hermes'in yalnızca burada listelenen sayfaları, üzerlerinde hâlâ gösterilenler dahil, yeniden okumasına ve kullanmasına izin verir; Reddet onları gizli tutar."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,onayla,evet,tamam,onaylıyorum,e"
     deny: "deny,no,reject,cancel,n,reddet,hayır,iptal,h"

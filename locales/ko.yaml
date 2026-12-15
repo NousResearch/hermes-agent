@@ -15,6 +15,9 @@ approval:
   denied: "      ✗ 거부됨"
   cancelled: "      ✗ 취소됨"
   blocklist_message: "이 명령은 무조건 차단 목록에 있으며 승인할 수 없습니다."
+  browser_handback_title: "브라우저를 돌려줄까요?"
+  browser_handback_message: "브라우저를 Hermes에 돌려줄까요? 보호된 페이지: {pages}"
+  browser_handback_description: "이 페이지가 비밀번호, 카드 또는 일회용 코드를 요구하므로 Hermes가 브라우저 읽기와 제어를 멈췄습니다. 그 단계는 브라우저에서 직접 완료하세요. 허용하면 Hermes가 여기 나열된 페이지만 다시 읽고 사용할 수 있으며, 그 페이지에 아직 표시된 내용도 포함됩니다. 거부하면 계속 숨겨집니다."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,승인,예,네,확인,응"
     deny: "deny,no,reject,cancel,n,거부,아니요,아니,취소,반려"

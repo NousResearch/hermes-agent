@@ -15,6 +15,9 @@ approval:
   denied: "      ✗ Refusé"
   cancelled: "      ✗ Annulé"
   blocklist_message: "Cette commande est sur la liste de blocage inconditionnel et ne peut pas être approuvée."
+  browser_handback_title: "Rendre le navigateur ?"
+  browser_handback_message: "Rendre le navigateur à Hermes ? Page protégée : {pages}"
+  browser_handback_description: "Hermes a cessé de lire et de contrôler le navigateur, car cette page demande un mot de passe, une carte ou un code à usage unique. Terminez cette étape vous-même dans le navigateur. Autoriser permet à Hermes de relire et d'utiliser uniquement les pages listées ici, y compris ce qu'elles affichent encore ; Refuser les garde masquées."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,approuver,oui,confirmer,o"
     deny: "deny,no,reject,cancel,n,refuser,non,rejeter,annuler"

@@ -15,6 +15,9 @@ approval:
   denied: "      ✗ Negado"
   cancelled: "      ✗ Cancelado"
   blocklist_message: "Este comando está na lista de bloqueio incondicional e não pode ser aprovado."
+  browser_handback_title: "Devolver o navegador?"
+  browser_handback_message: "Devolver o navegador ao Hermes? Página protegida: {pages}"
+  browser_handback_description: "O Hermes parou de ler e controlar o navegador porque esta página pede uma senha, um cartão ou um código de uso único. Conclua essa etapa você mesmo no navegador. Permitir deixa o Hermes ler e usar novamente apenas as páginas listadas aqui, incluindo o que ainda aparece nelas; Negar as mantém ocultas."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,aprovar,sim,confirmar,s"
     deny: "deny,no,reject,cancel,n,negar,não,nao,rejeitar,cancelar"

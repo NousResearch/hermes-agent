@@ -1278,41 +1278,16 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         from gateway.run import _hermes_home
         return _hermes_home / self._STUCK_LOOP_FILE
 
-    def _increment_restart_failure_counts(self, active_session_keys: set, *, carry: set = frozenset()) -> None:
+    def _increment_restart_failure_counts(self, active_session_keys: set, *, carry: frozenset | set = frozenset()) -> None:
         """Increment persisted restart-failure counters for *active_session_keys*, keep *carry*, drop the rest."""
         from gateway.stuck_loop_counts import increment_restart_failure_counts
         increment_restart_failure_counts(self._stuck_loop_counts_path(), active_session_keys, carry=carry)
 
-    def _add_restart_failure_counts(self, session_keys: set) -> None:
-        """Count turns an unclean exit left in flight; every other counter survives."""
-        from gateway.stuck_loop_counts import add_restart_failure_counts
-        add_restart_failure_counts(self._stuck_loop_counts_path(), session_keys)
-
     def _suspend_stuck_loop_sessions(self) -> int:
-        """Suspend sessions active across too many restarts (startup, AFTER crash-turn recovery).
-        Only the suspended sessions' counters are cleared; the rest must survive this boot or no
-        count ever reaches the threshold (#96181)."""
-        from gateway.stuck_loop_counts import drop_restart_failure_counts, read_restart_failure_counts
-        path = self._stuck_loop_counts_path()
-        counts = read_restart_failure_counts(path)
-        stuck_keys = [k for k, v in counts.items() if v >= self._STUCK_LOOP_THRESHOLD]
-        suspended = 0
-        for session_key in stuck_keys:
-            with suppress(Exception):
-                entry = self.session_store._entries.get(session_key)
-                if entry and not entry.suspended:
-                    entry.suspended = True
-                    suspended += 1
-                    logger.warning(
-                        "Auto-suspended stuck session %s (active across %d consecutive restarts — likely a stuck loop)",
-                        session_key, counts[session_key],
-                    )
-        if suspended:
-            with suppress(Exception):
-                self.session_store._save()
-        if stuck_keys:
-            drop_restart_failure_counts(path, stuck_keys)
-        return suspended
+        """Suspend sessions active across too many restarts (startup, AFTER crash-turn recovery)."""
+        from gateway.stuck_loop_counts import suspend_stuck_loop_sessions
+        return suspend_stuck_loop_sessions(
+            self._stuck_loop_counts_path(), self.session_store, self._STUCK_LOOP_THRESHOLD)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     async def _clear_restart_failure_count(self, session_key: str) -> None:
         """Clear a completed session's restart-failure counter off-loop (atomic_json_write fsyncs)."""
@@ -1792,7 +1767,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         )
         # Mark resume_pending BEFORE interrupting so the next message auto-resumes (stuck sessions
         # still escalate via .restart_failure_counts). CURRENT _running_agents, not the drain snapshot.
-        ctx.stuck_keys = set(self._snapshot_running_agents())
+        ctx.stuck_keys = set(self._snapshot_running_agents())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         await GatewayRunner._mark_running_sessions_resume_pending(self, "mark_resume_pending")
         reason = GatewayRunner._shutdown_interrupt_reason(self)
         self._interrupt_running_agents(reason)
@@ -1820,7 +1795,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         if ctx.stuck_keys:  # read before the SessionDBs close; must never abort the teardown
             from gateway.session_lifecycle import crash_turn_max_age
             with _log_suppressed(logging.DEBUG, "Stuck-loop marker read failed: %s"):
-                ctx.stuck_marked = ctx.stuck_keys & await self.async_session_store.live_turn_marker_keys(
+                ctx.stuck_marked = ctx.stuck_keys & await self.async_session_store.live_turn_marker_keys(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     max_age_seconds=crash_turn_max_age())
         # Last window with the transport up (the cron worker's own notice arrives after teardown).
         with _log_suppressed(logging.DEBUG, "Cron interrupt notification failed: %s"):

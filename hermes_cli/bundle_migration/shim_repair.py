@@ -22,7 +22,11 @@ import secrets
 import sys
 from typing import Callable
 
-from hermes_cli.bundle_migration.launchers import _candidate_shim_paths, is_repairable_managed_shim
+from hermes_cli.bundle_migration.launchers import (
+    _candidate_shim_paths,
+    is_managed_source_shim,
+    is_repairable_managed_shim,
+)
 from hermes_cli.bundle_migration.models import MigrationResult
 from hermes_cli.bundle_migration.pending_state import bundle_migration_lock
 
@@ -95,7 +99,7 @@ def _is_executable_command(path: Path) -> bool:
     return path.is_file() and os.access(path, os.X_OK)
 
 
-def _replace_posix_shim(shim: Path, home: Path, command: Path, platform: str) -> str | None:
+def _replace_posix_shim(shim: Path, command: Path, still_owned: Callable[[], bool]) -> str | None:
     """Atomically swap one stale POSIX launcher for a link to ``command``; return an error text on failure.
 
     The link is staged next to the launcher and renamed over it only after ownership and the
@@ -110,8 +114,8 @@ def _replace_posix_shim(shim: Path, home: Path, command: Path, platform: str) ->
     try:
         if not _is_executable_command(command):
             return f"Bundled CLI {command} is missing or not executable; kept {shim}"
-        if not is_repairable_managed_shim(shim, home, platform):
-            return None
+        if not still_owned():
+            return f"Launcher changed during migration; kept {shim}"
         os.replace(staged, shim)
         return None
     except OSError as exc:
@@ -135,12 +139,16 @@ def _unlink_stale_shim(shim: Path, platform: str, home: Path, command: Path | No
     if platform != "win32":
         if command is None:
             return f"No bundled CLI to replace {shim}; kept it"
-        return _replace_posix_shim(shim, home, command, platform)
+        return _replace_posix_shim(shim, command, lambda: is_repairable_managed_shim(shim, home, platform))
+    return _unlink_windows_shim(shim)
+
+
+def _unlink_windows_shim(shim: Path) -> str | None:
     try:
         shim.unlink()
         return None
     except OSError as exc:
-        if platform == "win32" and shim.suffix.lower() == ".exe":
+        if shim.suffix.lower() == ".exe":
             # A running .exe cannot be deleted but can be renamed out of the CLI's way.
             backup = shim.with_name(f"{shim.name}.migrated.{os.getpid()}")
             n = 0
@@ -153,6 +161,26 @@ def _unlink_stale_shim(shim: Path, platform: str, home: Path, command: Path | No
             except OSError as rename_exc:
                 return f"Could not remove or rename stale CLI launcher {shim}: {rename_exc}"
         return f"Could not remove stale CLI launcher {shim}: {exc}"
+
+
+def desktop_launcher_blocker(shim: Path, home: Path, platform: str) -> str | None:
+    """Discovery alone proves neither launcher ownership nor a usable replacement."""
+    if not is_managed_source_shim(shim, home, platform):
+        return f"Cannot verify ownership of {shim}"
+    return bundled_cli_unavailable_reason(platform, shim)
+
+
+def switch_desktop_launcher(shim: Path, home: Path, platform: str) -> str | None:
+    # Service handoff may take time. Revalidate at the point of replacement as well.
+    if reason := desktop_launcher_blocker(shim, home, platform):
+        return reason
+    if platform == "win32":
+        return _unlink_windows_shim(shim)
+    try:
+        command = bundled_posix_command(shim)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return f"Cannot locate the replacement for {shim}: {exc}"
+    return _replace_posix_shim(shim, command, lambda: is_managed_source_shim(shim, home, platform))
 
 
 def repair_dangling_source_shims(

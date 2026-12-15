@@ -915,6 +915,80 @@ def test_desktop_defers_when_existing_database_cannot_be_checked(
 
 
 @pytest.mark.platforms("linux", "macos")
+def test_desktop_switch_requires_a_working_posix_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pm import environments
+
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root, version="0.24.0")
+    shim = fake_home / ".local" / "bin" / "hermes"
+    shim.parent.mkdir(parents=True)
+    command = f'#!/bin/sh\nexec "{source_root}/.hermes/bin/hermes" "$@"\n'
+    shim.write_text(command, encoding="utf-8")
+    payload = _fake_bundle_root(tmp_path).parent / "bin"
+    payload.mkdir(exist_ok=True)
+    monkeypatch.setattr(environments, "payload_command_dir", lambda _: payload)
+    launcher = payload / "hermes"
+    launcher.write_text("#!/bin/sh\necho bundled\n", encoding="utf-8")
+    launcher.chmod(0o644)
+
+    def switch():
+        return migrate_from_source(
+            source_root=source_root, hermes_home=hermes_home, delete_checkout=False, require_compatible=True,
+        )
+
+    assert switch().status == "deferred"
+    assert shim.read_text(encoding="utf-8") == command
+    launcher.chmod(0o755)
+    with monkeypatch.context() as blocked:
+        def refuse_swap(*args):
+            raise PermissionError("Cannot stage CLI link")
+
+        blocked.setattr(os, "symlink", refuse_swap)
+        assert not switch().ok
+        assert shim.read_text(encoding="utf-8") == command
+    assert switch().status == "switched_only"
+    assert subprocess.check_output([str(shim)], text=True).strip() == "bundled"
+
+
+def test_desktop_switch_checks_windows_alias_before_removing_source_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_cli import gateway_windows_store
+    from hermes_cli.bundle_migration import cleanup
+    from hermes_platform.resolver import windows_package
+
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+    shim = hermes_home / "bin" / "hermes.cmd"
+    shim.parent.mkdir()
+    command = f'@echo off\n"C:\\python.exe" -I -c "sys.path.insert(0, \'{source_root}\')" %*\n'
+    shim.write_text(command, encoding="utf-8")
+    monkeypatch.setenv("LOCALAPPDATA", str(fake_home))
+    monkeypatch.setattr(cleanup, "_clean_windows_source_env", lambda *a, **kw: [])
+    monkeypatch.setattr(gateway_windows_store, "_alias_name", lambda: "hermes")
+    monkeypatch.setattr(windows_package, "package_full_name", lambda *_: "Nous.Hermes_1.2.3.0_x64__abc123")
+    enabled = False
+    monkeypatch.setattr(windows_package, "alias_present", lambda path: enabled and path.endswith("hermes.exe"))
+    assert str(shim) in inspect_source_install(hermes_home, platform="win32").cli_shims
+
+    def switch():
+        return migrate_from_source(
+            source_root=source_root, hermes_home=hermes_home, delete_checkout=False,
+            confirmed_downgrade=True, platform="win32",
+        )
+
+    assert switch().status == "deferred"
+    assert shim.read_text(encoding="utf-8") == command
+    enabled = True
+    assert switch().status == "switched_only"
+    assert not shim.exists()
+
+
+@pytest.mark.platforms("linux", "macos")
 def test_automatic_switch_rechecks_compatibility_before_removing_launchers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -8,6 +8,7 @@ platforms: [macos]
 metadata:
   hermes:
     tags: [launchd, gateway, cron, reset, macos]
+    category: devops
     related_skills: [hermes-agent]
 ---
 

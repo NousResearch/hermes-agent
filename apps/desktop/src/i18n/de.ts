@@ -8,8 +8,9 @@ import { deCloudSignIn } from './de_cloud_sign_in'
 import { deConnectorAccounts } from './de_connector_accounts'
 import { deConnectorCard } from './de_connector_card'
 import { deCronControl } from './de_cron_control'
+import { deDesktopHalf } from './de_desktop_half'
+import { deErrorCard } from './de_error_card'
 import { deErrorCodes } from './de_error_codes'
-import { deErrorLayers } from './de_error_layers'
 import { deFirstRun } from './de_first_run'
 import { deGatewayHost } from './de_gateway_host'
 import { deInbox } from './de_inbox'
@@ -40,7 +41,8 @@ export const deOverrides = {
     searchCategories: 'Kategorien suchen',
     noCategoryMatches: (query: string) => `Keine Kategorien entsprechen „${query}“.`,
     clearSearch: 'Suche löschen',
-    showAllCategories: (count: number) => `Alle ${count} anzeigen`
+    showAllCategories: (count: number) => `Alle ${count} anzeigen`,
+    relevance: 'Relevanz'
   },
   githubPrLink: {
     stateMerged: 'Gemergt',
@@ -474,8 +476,13 @@ export const deOverrides = {
         `${name} MCP deaktiviert. Sie können es jederzeit unter Fähigkeiten → MCP wieder aktivieren.`,
       disableFailed: name => `${name} MCP konnte nicht deaktiviert werden.`
     },
+    configIssues: {
+      title: 'Probleme in config.yaml',
+      message: (count: number) => `Hermes hat ${count} ${count === 1 ? 'Problem' : 'Probleme'} in config.yaml gefunden. Diese Einstellungen werden bis zur Korrektur eventuell ignoriert.`
+    },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs-STT braucht ELEVENLABS_API_KEY.',
+      noSttProvider: 'Für diesen Agenten ist kein Speech-to-Text-Anbieter bereit. Wählen Sie einen unter Einstellungen → Stimme.',
       elevenLabsRejectedKey: 'ElevenLabs hat den API-Key abgelehnt (401).',
       diskFull: 'Festplatte voll – geben Sie Speicherplatz frei und versuchen Sie es dann erneut.',
       storageFailure:
@@ -505,6 +512,12 @@ export const deOverrides = {
     voice: {
       configureSpeechToText: 'Richten Sie Speech-to-Text ein, um den Sprachmodus zu verwenden.',
       couldNotStartSession: 'Sprachsession konnte nicht gestartet werden',
+      autoFallback: (engine, vendor, next) => `${engine} ist mit deinem ${vendor}-Konto nicht gestartet, daher nutzt Auto für diesen Anruf ${next}.`,
+      authFallbackQuota: (engine, account, vendor) => `Dein ${account}-Sprachkontingent ist aufgebraucht, daher läuft dieser ${engine}-Anruf über deinen ${vendor}-API-Schlüssel (minutengenau abgerechnet).`,
+      authFallbackRefused: (engine, account, vendor) => `Dein ${account}-Abo hat ${engine} abgelehnt, daher läuft dieser Anruf über deinen ${vendor}-API-Schlüssel (minutengenau abgerechnet).`,
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `Dein ${vendor}-API-Schlüssel konnte diesen ${engine}-Anruf nicht übernehmen, daher läuft er über deine Nous-Credits (sekundengenau abgerechnet).` : `Dein ${account}-Abo konnte diesen ${engine}-Anruf nicht übernehmen, daher läuft er über deine Nous-Credits (sekundengenau abgerechnet).`),
+      subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} konnte mit deinem ${account}-Abo nicht starten: Das Sprachkontingent ist aufgebraucht oder Sprache ist nicht enthalten. Stelle ${engine} auf deinen ${vendor}-API-Schlüssel um, um weiterzusprechen.` : `${engine} konnte mit deinem ${account}-Abo nicht starten: Das Sprachkontingent ist aufgebraucht oder Sprache ist nicht enthalten. Füge einen ${vendor}-API-Schlüssel hinzu, um weiterzusprechen.`,
+      useApiKey: vendor => `${vendor}-API-Schlüssel nutzen`,
       microphoneAccessDenied: 'Mikrofonzugriff verweigert.',
       microphoneConstraintsUnsupported: 'Mikrofon-Einschränkungen werden von diesem Gerät nicht unterstützt.',
       microphoneFailed: 'Mikrofon fehlgeschlagen',
@@ -517,6 +530,25 @@ export const deOverrides = {
       noMicrophone: 'Es wurde kein Mikrofon gefunden.',
       noSpeechDetected: 'Keine Sprache erkannt',
       playbackFailed: 'Sprachwiedergabe fehlgeschlagen',
+      ackCode: 'Ich bin dran.',
+      ackDefault: 'Einen Moment.',
+      ackSteer: 'Alles klar, nehme ich mit auf.',
+      ackWeb: 'Ich sehe gleich nach.',
+      promptApproval: what => `Hermes möchte ${what}. Soll es weitermachen? Sag ja oder nein.`,
+      promptChoices: list => `Deine Optionen: ${list}.`,
+      fullAnswerInChat: 'Die vollständige Antwort steht im Chat.',
+      progressCode: 'Ich bin noch dran und gehe die Details durch.',
+      progressCodeLater: 'Ich arbeite noch und setze alles zusammen.',
+      progressDefault: 'Ich arbeite noch daran.',
+      progressDefaultLater: 'Ich bin noch dran, das dauert ein bisschen.',
+      progressRead: 'Ich recherchiere noch und lese die Details.',
+      progressReadLater: 'Ich lese noch und ziehe das Wichtigste heraus.',
+      progressSearch: 'Ich recherchiere noch und gehe die Quellen durch.',
+      progressSearchLater: 'Ich recherchiere noch und vergleiche, was ich gefunden habe.',
+      speechFailed: p => `Antworten können nicht gesprochen werden: ${p} ist fehlgeschlagen. Antworten bleiben im Chat; prüfe Einstellungen > Stimme.`,
+      speechKeyRejected: p => `Antworten können nicht gesprochen werden: ${p} hat den Schlüssel abgelehnt. Behebe das unter Einstellungen > Stimme.`,
+      speechProviderUnknown: 'der Sprachanbieter',
+      speechUnavailable: 'Antworten können nicht gesprochen werden: Für diesen Agenten ist keine Stimme eingerichtet. Antworten bleiben im Chat.',
       recordingFailed: 'Sprachaufnahme fehlgeschlagen',
       sayStopToEnd: phrase => `Sagen Sie „${phrase}“, um den Sprachchat zu beenden.`,
       transcriptionFailed: 'Sprachtranskription fehlgeschlagen',
@@ -526,10 +558,12 @@ export const deOverrides = {
       liveEnded: 'Live-Sprach-Session beendet',
       liveEndedConnectionLost: 'Die Live-Sprach-Session hat die Verbindung verloren.',
       liveEndedClosed: 'Die Live-Sprach-Session wurde vom Dienst geschlossen.',
+      liveEndedSessionLimit: 'Der Live-Sprachanruf hat das 10-Minuten-Limit des Dienstes erreicht.',
+      liveCallAgain: 'Erneut anrufen',
       liveError: 'Live-Sprache',
       liveDelegationFailed: 'Anfrage konnte nicht an Hermes übergeben werden',
       liveUnavailable: reason =>
-        `GPT-Live-Sprachchat ist nicht verfügbar: ${reason}. Stattdessen wird Sprache-zu-Text verwendet.`
+        `Live-Sprachchat ist nicht verfügbar: ${reason}. Stattdessen wird Sprache-zu-Text verwendet.`
     },
     native: {
       approvalTitle: 'Genehmigung erforderlich',
@@ -650,6 +684,7 @@ export const deOverrides = {
       'composer.focus': 'Composer fokussieren',
       'composer.modelPicker': 'Modellauswahl öffnen',
       'composer.voice': 'Sprachkonversation starten / stoppen',
+      'composer.dictate': 'Diktat starten / stoppen',
       'composer.reasoningUp': 'Reasoning-Stufe erhöhen',
       'composer.reasoningDown': 'Reasoning-Stufe senken',
       'view.toggleSidebar': 'Session-Sidebar umschalten',
@@ -819,6 +854,7 @@ export const deOverrides = {
       keybinds: 'Tastaturkürzel',
       keysTools: 'Tools',
       keysSettings: 'Einstellungen',
+      keysCustom: 'Eigene',
       mcp: 'MCP',
       archivedChats: 'Archivierte Chats',
       sessions: 'Sessions',
@@ -970,6 +1006,17 @@ export const deOverrides = {
       optional: '(optional)',
       createdOn: date => `Hinzugefügt am ${date}`,
       deleteAction: 'Gespeicherten Eintrag entfernen',
+      editAction: 'Gespeicherten Eintrag bearbeiten',
+      editTitle: 'Gespeicherten Eintrag bearbeiten',
+      editDescription:
+        'Gespeicherte Geheimnisse werden nie wieder angezeigt. Lassen Sie ein geheimes Feld leer, um den gespeicherten Wert zu behalten.',
+      editConfirm: 'Änderungen speichern',
+      saving: 'Wird gespeichert…',
+      updated: 'Gespeicherter Eintrag aktualisiert',
+      keepSecretPlaceholder: 'Leer lassen zum Beibehalten',
+      editOutdated: 'Dieser Eintrag wurde geändert. Schließe ihn und öffne ihn erneut, um die aktuelle Version zu bearbeiten.',
+      editUnsupported:
+        'Diese Hermes-Version kann gespeicherte Einträge noch nicht bearbeiten. Aktualisieren Sie Hermes oder löschen Sie den Eintrag und fügen Sie ihn neu hinzu.',
       otpField: 'Authentifizierungsschlüssel',
       otpPlaceholder: 'Base32-Geheimnis oder otpauth://-Link',
       otpHint:
@@ -1214,6 +1261,11 @@ export const deOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      'voice.clientDirect': 'Sprachanbieter direkt aufrufen',
+      'stt.streaming': 'Live-Transkription',
+      'stt.openai.streamingModel': 'OpenAI-Modell für Live-Transkription',
+      'stt.xai.model': 'xAI-STT-Modell',
+      'stt.deepinfra.model': 'DeepInfra-STT-Modell',
       model: 'Standardmodell',
       modelContextLength: 'Kontextfenster',
       fallbackProviders: 'Fallback-Modelle',
@@ -1273,15 +1325,36 @@ export const deOverrides = {
         maxSnapshots: 'Checkpoint-Limit'
       },
       voice: {
+        instructions: 'Sprachanweisungen',
+        conciseResponses: 'Kurze gesprochene Antworten',
         maxRecordingSeconds: 'Maximale Aufnahmelänge',
         autoTts: 'Antworten vorlesen',
-        voiceChatMode: 'Sprachchat-Modus',
+        voiceChatMode: 'Anrufart',
         gptLive: {
           voice: 'GPT-Live-Stimme',
           instructions: 'GPT-Live-Persona'
+        },
+        greeting: 'Beim Verbinden begrüßen',
+        grokLive: {
+          model: 'Grok Voice-Modell',
+          voice: 'Grok Voice-Stimme',
+          instructions: 'Grok Voice-Persona'
+        },
+        elevenlabsLive: {
+          model: 'ElevenLabs Realtime-Modell',
+          voice: 'ElevenLabs Realtime-Stimme',
+          instructions: 'ElevenLabs Realtime-Persona'
+        },
+        geminiLive: {
+          model: 'Gemini-Live-Modell',
+          voice: 'Gemini-Live-Stimme',
+          instructions: 'Gemini-Live-Persona',
+          googleSearch: 'Gemini-Live Google-Suche',
+          turnDetection: 'Gemini-Live Sprecherkennung'
         }
       },
       stt: {
+        language: 'Gesprochene Sprache',
         enabled: 'Spracherkennung',
         echoTranscripts: 'Transkripte wiedergeben',
         provider: 'Spracherkennungs-Anbieter',
@@ -1390,6 +1463,10 @@ export const deOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      'voice.clientDirect':
+        'Ist die App mit einem entfernten Rechner verbunden, ruft sie die Sprache-zu-Text- und Text-zu-Sprache-Anbieter selbst mit dessen Einstellungen und Schlüssel auf, statt das Audio über den Rechner zu leiten. Aus: Alles Audio läuft über den Rechner.',
+      'stt.streaming':
+        'Zeigt Text, während du sprichst (OpenAI, xAI, ElevenLabs). Bei einem Fehler wird die Aufnahme verwendet.',
       model: 'Wird für neue Chats verwendet, sofern Sie im Composer kein anderes Modell wählen.',
       modelContextLength: 'Auf 0 lassen, um das erkannte Kontextfenster des gewählten Modells zu verwenden.',
       fallbackProviders: 'Backup-Anbieter:Modell-Einträge, die versucht werden, wenn das Standardmodell fehlschlägt.',
@@ -1452,13 +1529,34 @@ export const deOverrides = {
         }
       },
       voice: {
+        instructions: 'Wie Hermes in jedem Sprachgespräch mit Ihnen reden soll, in Ihren eigenen Worten (Sprache, Detailgrad, Aussprache). Wird mit jedem gesprochenen Zug gesendet und der GPT-Live-Persona hinzugefügt; getippte Nachrichten sehen sie nie.',
+        conciseResponses: 'Bittet um wenige kurze, sprechbare Sätze (keine Tabellen oder Codeblöcke), wenn die Antwort vorgelesen wird. Ausschalten, um Diktat wie getippte Eingabe zu behandeln.',
         autoTts: 'Assistentenantworten automatisch vorlesen.',
         voiceChatMode:
-          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Erfordert einen OpenAI-API-Schlüssel; die Sprachschicht kostet 0,05 $ pro Minute.',
+          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1.1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Unter Auto läuft gpt-live zuerst über die Anmeldung, dann über den Schlüssel und zuletzt über dein Nous-Guthaben (Nous-Konto mit bezahltem Zugang, sekundengenau abgerechnet), auch wenn die anderen den Anruf nicht übernehmen können.',
         gptLive: {
           voice: 'Stimme für den GPT-Live-Modus. Eigene Stimm-IDs werden akzeptiert.',
           instructions:
             'Zusätzliche Sätze für die Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.'
+        },
+        greeting: 'Die Live-Stimme sagt ein kurzes Hallo („Hey, was kann ich tun?“), sobald ein Anruf verbunden ist.',
+        grokLive: {
+          model: 'xAI-Echtzeit-Sprachmodell für Vollduplex-Sprachchat.',
+          voice: 'Stimme für den Grok Voice-Modus.',
+          instructions: 'Zusätzliche Sätze für die Grok Voice-Persona (Ton, Tempo, Sprache). Hermes behält seinen eigenen Systemprompt.'
+        },
+        elevenlabsLive: {
+          model: 'ElevenLabs-Realtime-Modell: Mini ist am schnellsten und günstigsten, Max denkt vor der Antwort nach.',
+          voice: 'Stimme für den ElevenLabs-Realtime-Modus (ein ElevenLabs-Realtime-Stimmenname).',
+          instructions: 'Zusätzliche Sätze für die ElevenLabs-Persona (Ton, Tempo, Sprache). Hermes behält seinen eigenen Systemprompt.'
+        },
+        geminiLive: {
+          model: 'Natives Gemini-Live-Audiomodell für den Vollduplex-Sprachchat.',
+          voice: 'Stimme für den Gemini-Live-Modus.',
+          instructions:
+            'Zusätzliche Sätze für die Gemini-Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.',
+          googleSearch: 'Erlaubt Gemini Live, schnelle gesprochene Antworten mit der Google-Suche zu fundieren.',
+          turnDetection: 'Empfindlichkeit der Sprachaktivitätserkennung für Gemini-Live-Beiträge.'
         }
       },
       tts: {
@@ -1477,6 +1575,7 @@ export const deOverrides = {
         }
       },
       stt: {
+        language: 'Die Sprache, die Sie sprechen; wird jedem Transkriptionsanbieter als Hinweis gesendet (en, es, …). Leer lassen für automatische Erkennung.',
         enabled: 'Lokale oder anbieterbasierte Sprachtranskription aktivieren.',
         echoTranscripts: 'Das rohe 🎙️-Transkript von Sprachnachrichten zurück in den Chat posten.',
         elevenlabs: {
@@ -1584,6 +1683,7 @@ export const deOverrides = {
         'Der Infobereich ist nicht verfügbar. Fenster werden normal minimiert und geschlossen. Schalten Sie die Option aus und wieder ein, um es erneut zu versuchen.',
       none: 'Keine',
       noneParen: '(keine)',
+      builtinEngine: 'Eingebaut',
       builtinOnly: 'Nur eingebaut',
       notSet: 'Nicht festgelegt',
       commaSeparated: 'durch Komma getrennte Werte',
@@ -1613,6 +1713,9 @@ export const deOverrides = {
         'Wie groß eine lokale Datei sein darf, die Desktop für Vorschauen und Bildanhänge lädt, in MB. Standard ist 16. Remote-Anhänge ohne Bild verwenden ein eigenes Limit von 256 MB. Ein sehr hoher Wert lädt die gesamte Datei in den Speicher, was die App einfrieren oder abstürzen lassen kann.',
       attachmentSizeUnit: 'MB',
       attachmentSizeLabel: 'Maximale Vorschau-/Bildladegröße in Megabyte',
+      voiceShortcutHintTitle: 'Tastenkürzel für Sprachaufnahme',
+      voiceShortcutHintDesc:
+        'Lege das Tastenkürzel für die Sprachaufnahme unter Einstellungen → Tastaturkürzel fest („Sprachkonversation starten / stoppen“). Der Konfigurationswert voice.record_key gilt nur für CLI und TUI.',
       desktopReadAloudTitle: 'Antworten in dieser App vorlesen',
       desktopReadAloudDesc:
         'Liest jede fertige Antwort in Desktop vor. Derselbe Schalter wie im Eingabefeld; er gilt für alle offenen Fenster, und Ausschalten stoppt eine Antwort mitten im Satz. „Antworten vorlesen“ unten gilt für Messaging und die CLI.',
@@ -1724,6 +1827,10 @@ export const deOverrides = {
         'Hermes wird auf jedem dieser Systeme aktualisiert und neu gestartet. Laufende Turns stoppen, bis es wieder da ist.',
       updateSkippedCloud: 'Wird von Hermes Cloud verwaltet',
       updateSkippedTargetChanged: 'Nicht aktualisiert: Die Verbindung zeigt jetzt auf eine andere Adresse als die bestätigte',
+      updateUpToDate: 'Aktuell',
+      updateAvailableShort: 'Update verfügbar',
+      updateAllNothing: 'Alle Instanzen sind aktuell.',
+      updateAllUnknown: 'Konnte nicht geprüft werden, bleibt unverändert',
       kindLocal: 'Lokal',
       kindRemote: 'Remote-Gateway',
       kindCloud: 'Hermes Cloud',
@@ -1904,7 +2011,16 @@ export const deOverrides = {
     keys: {
       loading: 'API-Schlüssel und Anmeldedaten werden geladen…',
       failedLoad: 'API-Schlüssel konnten nicht geladen werden',
-      empty: 'In dieser Kategorie ist noch nichts konfiguriert.'
+      empty: 'In dieser Kategorie ist noch nichts konfiguriert.',
+      customTitle: 'Eigene Schlüssel',
+      customHint:
+        'Umgebungsvariablen in der .env, die Hermes nicht selbst definiert. Nutze sie für Skills, Skripte, MCP-Server oder eigene Tools.',
+      addCustomKey: 'Eigenen Schlüssel hinzufügen',
+      customKeyName: 'Variablenname',
+      customKeyNamePlaceholder: 'z. B. MY_SERVICE_API_KEY',
+      customKeyExists: 'Eine Variable mit diesem Namen existiert bereits.',
+      invalidKeyName: 'Nur Buchstaben, Ziffern und Unterstriche (muss mit einem Buchstaben oder Unterstrich beginnen).',
+      add: 'Hinzufügen'
     },
     search: {
       placeholder: 'Alle Einstellungen durchsuchen…',
@@ -2386,6 +2502,9 @@ export const deOverrides = {
       nousAuthFailed: 'Die Nous-Portal-Anmeldung wurde nicht abgeschlossen',
       nousAuthFailedMessage: 'Versuchen Sie es erneut.',
       nousAuthTryAgain: 'Erneut versuchen',
+      oauthAuthDoneTitle: provider => `${provider} verbunden`,
+      oauthAuthDoneMessage: 'Anmeldung abgeschlossen. Dieses Backend ist einsatzbereit.',
+      oauthAuthFailed: provider => `Anmeldung bei ${provider} wurde nicht abgeschlossen`,
       noApiKeyRequired: 'Kein API-Key erforderlich.',
       postSetupHint: step =>
         `Dieses Backend braucht eine einmalige Installation (${step}). Läuft auf diesem Rechner – kann ein paar Minuten dauern.`,
@@ -2613,6 +2732,7 @@ export const deOverrides = {
       pinnedBadge: sha => `gepinnt @ ${sha}`,
       ...dePluginUpdate,
       ...dePluginUpdateAll,
+      ...deDesktopHalf,
       ...dePluginPreviewAccess,
       uninstall: 'Deinstallieren',
       uninstallTip: (name: string, profile: string) => `${name} aus ${profile} deinstallieren`,
@@ -2959,15 +3079,24 @@ export const deOverrides = {
       backupDesc: 'Konfiguration, Memories, Skills und Sessions als ZIP packen',
       debugShare: 'Debug-Freigabe',
       debugShareDesc:
-        'Eine Zusammenfassung hochladen (Versionen, Konfigurationsschlüssel, Fehlerzähler; kein Logtext), teilbaren Link erhalten (wird nach 6h automatisch gelöscht)',
-      debugShareConfirm: 'Debug-Bericht in ein öffentliches Paste hochladen?',
+        'Ein Debug-Paket mit vollständigen Logs privat an das Nous-Team senden (kein öffentliches Paste; wird nach 14 Tagen automatisch gelöscht)',
+      debugShareConfirm: 'Debug-Bericht privat an das Nous-Team senden?',
       debugShareConfirmDesc:
-        'Lädt eine Zusammenfassung zu einem öffentlichen Paste-Dienst hoch: Hermes-, Python- und OS-Versionen, Namen verbundener Plattformen und Toolsets, Konfigurationsschlüssel (ohne Werte) und Warnungs-/Fehlerzähler. Sie enthält keine Logzeilen und keinen Nachrichtentext. Pastes werden nach 6 Stunden automatisch gelöscht; ist paste.rs nicht erreichbar, bleiben sie beim Ausweichdienst dpaste.com 1 Tag öffentlich und lassen sich nicht vorzeitig löschen.',
-      debugShareRunning: 'Debug-Bericht wird hochgeladen...',
-      debugShareLinks: 'Freigabelinks',
+        'Lädt ein Debug-Paket in den internen Speicher von Nous hoch, nicht in ein öffentliches Paste. Es enthält Systeminformationen (Betriebssystem, Python- und Hermes-Version, Anbieter, welche API-Schlüssel konfiguriert sind, nie die Schlüssel selbst) sowie die vollständigen Logs des Agenten, des Hermes-Dienstes und der Desktop-App (je bis zu 512 KB, dazu Update-Logs, falls vorhanden), die wahrscheinlich Gesprächsinhalte, Tool-Ausgaben und Dateipfade enthalten. Geheimnisse werden vor dem Hochladen geschwärzt. Nur Nous-Mitarbeitende und freigeschaltete Discord-Moderatoren können es ansehen; es wird nach 14 Tagen automatisch gelöscht.',
+      debugShareSend: 'An Nous senden',
+      debugShareRunning: 'Wird an Nous gesendet...',
+      debugShareSent: 'Privat an das Nous-Team gesendet',
+      debugShareSentDesc:
+        'Nur Nous-Mitarbeitende können diesen Link öffnen. Teilen Sie ihn oder die Referenz-ID in Ihrem Support-Thread. Das Paket wird nach 14 Tagen automatisch gelöscht.',
+      debugShareViewLink: 'Link für Mitarbeitende',
+      debugShareReference: 'Referenz-ID',
       debugShareFailed: 'Debug-Freigabe fehlgeschlagen',
+      debugShareBackendTooOld:
+        'Nicht gesendet: Das verbundene Hermes ist zu alt für die private Debug-Freigabe. Aktualisieren Sie Hermes auf diesem Rechner und versuchen Sie es erneut.',
       copyLink: 'Link kopieren',
       linkCopied: 'Link kopiert',
+      copyId: 'ID kopieren',
+      idCopied: 'Referenz-ID kopiert',
       curator: 'Skill-Curator',
       curatorDesc: 'Hintergrundprüfung, die veraltete, von Agenten erstellte Skills archiviert',
       curatorPaused: 'Pausiert',
@@ -3532,6 +3661,7 @@ export const deOverrides = {
     failedDelete: 'Profil konnte nicht gelöscht werden',
     failedCopy: 'Setup-Befehl konnte nicht kopiert werden',
     failedLoadSoul: 'SOUL.md konnte nicht geladen werden',
+    unfinishedDelete: 'Löschen nicht abgeschlossen',
     failedSaveSoul: 'SOUL.md konnte nicht gespeichert werden',
     failedCreate: 'Profil konnte nicht erstellt werden',
     failedRename: 'Profil konnte nicht umbenannt werden'
@@ -3752,6 +3882,9 @@ export const deOverrides = {
       profile: 'Profil',
       project: 'Projekt',
       archived: 'Archiviert',
+      source: 'Quelle',
+      hideMessagingChats: 'Messaging-Chats ausblenden',
+      messagingChatsHidden: 'Messaging-Chats ausgeblendet',
       resetToDefaults: 'Auf Standard zurücksetzen',
       expandAll: 'Alle ausklappen',
       collapseAll: 'Alle einklappen',
@@ -3799,6 +3932,9 @@ export const deOverrides = {
     noMatch: query => `Keine Sessions passen zu “${query}”.`,
     results: 'Ergebnisse',
     pinned: 'Angepinnt',
+    resizePinned: 'Größe von Angepinnt ändern (Doppelklick zum Zurücksetzen)',
+    hidePinnedDetails: 'Profil und Gateway ausblenden',
+    showPinnedDetails: 'Profil und Gateway einblenden',
     sessions: 'Sessions',
     terminal: 'Terminal',
     files: 'Dateien',
@@ -3969,10 +4105,49 @@ export const deOverrides = {
     voiceEngine: 'Sprachchat-Engine',
     voiceEngineChained: 'Sprache-zu-Text + Hermes-Stimme',
     voiceEngineLive: 'GPT-Live (Vollduplex, delegiert an Hermes)',
-    voiceEngineLiveNeedsKey: 'Benötigt einen OpenAI-API-Schlüssel',
+    voiceEngineLiveNeedsKey: 'GPT-Live: bei Nous oder ChatGPT anmelden oder einen OpenAI-API-Schlüssel hinzufügen',
+    voiceEngineGeminiLive: 'Gemini Live (Vollduplex, delegiert an Hermes)',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: einen Gemini-API-Schlüssel hinzufügen',
+    voiceEngineNotInNous: 'GPT-Live läuft über dein Nous-Konto (bezahlter Zugang), deine ChatGPT-Anmeldung oder einen OpenAI-Schlüssel; die anderen Live-Stimmen laufen über dein eigenes xAI-, Google- oder ElevenLabs-Konto. Spracherkennung + Hermes-Stimme funktioniert mit Nous.',
+    voiceAccessDescription: 'Live-Stimmen laufen über deine Abo-Anmeldung, deinen eigenen API-Schlüssel oder (GPT-Live) dein Nous-Konto. Unter Auto kommt zuerst deine eigene Anmeldung, dann dein API-Schlüssel, dann das Nous-Guthaben – jeweils, wenn das vorherige den Anruf nicht übernehmen kann.',
+    voiceAccessUse: engine => `${engine} läuft über`,
+    voiceAccessAuto: 'Erst Abo, dann API-Schlüssel',
+    voiceAccessAutoNous: 'Erst Abo, dann API-Schlüssel, dann Nous',
+    voiceAccessSubscriptionOnly: 'Nur Abo',
+    voiceAccessApiKeyOnly: vendor => `Nur ${vendor}-API-Schlüssel`,
+    voiceAccessNousOnly: 'Nur Nous-Guthaben',
+    voiceAccessSignedIn: account => `${account}-Anmeldung: verbunden`,
+    voiceAccessNotSignedIn: account => `${account}-Anmeldung: nicht verbunden`,
+    voiceAccessNoSubscription: (engine, vendor) =>
+      `${engine} bietet keine Anmeldung: Es läuft mit deinem ${vendor}-API-Schlüssel.`,
+    voiceAccessKeyAdded: vendor => `${vendor}-API-Schlüssel: hinzugefügt`,
+    voiceAccessKeyMissing: vendor => `${vendor}-API-Schlüssel: nicht hinzugefügt`,
+    voiceAccessNous: held => (held ? 'Nous-Guthaben: verfügbar (bezahltes Nous-Konto)' : 'Nous-Guthaben: nicht verfügbar (braucht ein bezahltes Nous-Konto)'),
+    voiceAccessNousRefresh: 'Nous-Guthaben: deine Nous-Anmeldung wird beim Start eines Anrufs erneuert',
+    voiceAccessAddKey: 'API-Schlüssel hinzufügen',
+    voiceAccessNextSubscription: account => `Nächster Anruf: dein ${account}-Abo`,
+    voiceAccessNextChain: steps => `Nächster Anruf: ${steps} – jeweils, wenn das vorherige den Anruf nicht übernehmen kann`,
+    voiceAccessThen: (before, after) => `${before}, dann ${after}`,
+    voiceAccessStepPlan: account => `dein ${account}-Abo`,
+    voiceAccessStepApiKey: vendor => `dein ${vendor}-API-Schlüssel`,
+    voiceAccessStepNous: 'dein Nous-Guthaben',
+    voiceAccessNextApiKey: vendor => `Nächster Anruf: dein ${vendor}-API-Schlüssel (minutengenau abgerechnet)`,
+    voiceAccessNextNous: 'Nächster Anruf: dein Nous-Guthaben (sekundengenau abgerechnet)',
+    voiceAccessNextNone: 'Nächster Anruf: noch nicht verfügbar.',
+    voiceAccessNextPinned: 'Nächster Anruf: mit dieser Auswahl nicht verfügbar. Melde dich an oder wähle oben eine andere Option.',
     voiceEngineChangeFailed: 'Sprachchat-Engine konnte nicht geändert werden',
     voiceEngineChainedShort: 'Sprache-zu-Text',
     voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: 'Automatisch (beste Live-Stimme mit Schlüssel)',
+    voiceEngineAutoPicked: name => `Automatisch — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice (Vollduplex, delegiert an Hermes)',
+    voiceEngineGrokLiveNeedsKey: 'Grok Voice: anmelden oder einen xAI-API-Schlüssel hinzufügen',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (Vollduplex, delegiert an Hermes)',
+    voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: einen ElevenLabs-API-Schlüssel hinzufügen',
+    voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `Mit ${account} anmelden`,
     voiceDictation: 'Sprachdiktat',
     speakReplies: 'Antworten vorlesen',
     stopSpeakingReplies: 'Antworten nicht mehr vorlesen',
@@ -4154,6 +4329,7 @@ export const deOverrides = {
     subagent: 'Subagent',
     goalActive: 'Ziel aktiv',
     goalBlocked: 'Ziel blockiert',
+    goalNeedsYou: 'Ziel wartet auf dich',
     goalDone: 'Ziel erledigt',
     goalPaused: 'Ziel pausiert',
     goalWaiting: 'Ziel wartet',
@@ -4161,6 +4337,7 @@ export const deOverrides = {
     todos: (done, total) => `Aufgaben ${done}/${total}`,
     previousTodos: (done, total) => `Frühere Aufgaben ${done}/${total}`,
     running: 'Läuft',
+    tasksRunning: count => (count === 1 ? '1 Aufgabe läuft' : `${count} Aufgaben laufen`),
     stop: 'Stopp',
     dismiss: 'Verwerfen',
     exit: code => `exit ${code}`,
@@ -4176,6 +4353,7 @@ export const deOverrides = {
       criterionLabel: 'Kriterium',
       pauseGoal: 'Ziel pausieren',
       resumeGoal: 'Ziel fortsetzen',
+      continueGoal: turns => `Für ${turns} weitere Runden fortsetzen`,
       resumeNow: 'Jetzt fortsetzen',
       clearGoal: 'Ziel löschen',
       clearGoalConfirmTitle: 'Ziel löschen?',
@@ -4223,6 +4401,9 @@ export const deOverrides = {
       stopLoopConfirmTitle: 'Loop stoppen?',
       stopLoopConfirmBody: 'Möchten Sie diesen Loop wirklich stoppen?',
       dismissLoop: 'Loop verwerfen',
+      dismissGoal: 'Ziel verwerfen',
+      goalIdleHours: hours => `seit ${hours} Std. inaktiv`,
+      goalIdleDays: days => `seit ${days} T. inaktiv`,
       loopPromptLabel: 'Prompt',
       loopCadenceLabel: 'Takt',
       loopUntilLabel: 'Bis-Bedingung',
@@ -4284,6 +4465,8 @@ export const deOverrides = {
       scopeUncommitted: 'Nicht committet',
       scopeBranch: 'Branch',
       scopeLastTurn: 'Letzte Runde',
+      pinnedTo: title => `Angeheftet an ${title}`,
+      pinnedToOtherChat: 'An einen anderen Chat angeheftet',
       commit: 'Commit',
       commitAndPush: 'Commit & Push',
       commitPlaceholder: shortcut => `Nachricht (${shortcut} zum Committen)`,
@@ -4660,6 +4843,7 @@ export const deOverrides = {
     customModel: 'Eigenes Modell',
     addCustomModelAction: 'Eigenes Modell hinzufügen…',
     customModelPlaceholder: 'Modell-ID eingeben, z. B. openai/gpt-5',
+    customModelUse: (model, provider) => `„${model}“ als eigenes Modell bei ${provider} verwenden`,
     today: 'Heute',
     week: 'Woche',
     month: 'Monat',
@@ -4774,7 +4958,9 @@ export const deOverrides = {
       smart: 'Smart',
       smartDescription: 'Aktionen automatisch beurteilen und bei Bedarf nachfragen',
       off: 'Aus',
-      offDescription: 'Ohne Genehmigungs-Abfragen ausführen'
+      offDescription: 'Ohne Genehmigungs-Abfragen ausführen',
+      unread: 'Unbekannt',
+      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.'
     },
     statusbar: {
       unknown: 'unbekannt',
@@ -4828,6 +5014,7 @@ export const deOverrides = {
       toggleVersion: 'Version & Updates',
       toggleFreeTier: 'Gratis-Tarif',
       toggleWorkspace: 'Workspace',
+      moreProjects: 'Weitere Projekte',
       cacheHitRateTitle:
         'Prompt-Cache-Trefferquote dieser Session — gecachte Tokens kosten weniger, also ist höher günstiger',
       tokensPerSecondTitle: 'Ausgabe-Tokens pro Sekunde, gemittelt über die letzten 10 Modell-Aufrufe',
@@ -4942,6 +5129,8 @@ export const deOverrides = {
       'Der Gateway, auf dem dieses Terminal lief, wurde entfernt; es kann nicht wieder geöffnet werden. Schließe diesen Tab.',
     terminalGatewayNoShellBody:
       'Dieser Gateway bietet keinen Shell-Zugang; dieses Terminal kann nicht wieder geöffnet werden. Schließe diesen Tab.',
+    terminalGatewayTooOldBody: 'Das Hermes auf diesem Gateway ist zu alt für Remote-Terminals. Aktualisiere Hermes dort und öffne dann ein neues Terminal.',
+    terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Gateways nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.',
     terminalDisconnectedBody:
       'Terminal getrennt. Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.',
     addToChat: 'Zum Chat hinzufügen'
@@ -5019,6 +5208,12 @@ export const deOverrides = {
     advanced: {
       label: 'Erweitert',
       description: 'Für Entwickler. Terminal, Dateien, Diffs, Statusleiste und Layouts – so, wie Sie sie einrichten.'
+    },
+    actions: {
+      switchToAdvanced: 'Zum erweiterten Modus wechseln',
+      switchToSimple: 'Zum einfachen Modus wechseln',
+      currentlySimple: 'Derzeit einfach',
+      currentlyAdvanced: 'Derzeit erweitert'
     }
   },
   zones: {
@@ -5104,6 +5299,14 @@ export const deOverrides = {
       loadingResponse: 'Hermes lädt eine Antwort',
       loadingLocalModel: model => `${model} wird in den Speicher geladen`,
       processingPrompt: 'Verarbeite Prompt',
+      waitingForModel: model => `Warte auf ${model}`,
+      waitingForResponse: 'Warte auf Antwort',
+      waitingFirstToken: model => `Warte auf ${model} · erstes Token`,
+      waitingSlowModel: model => `Warte auf ${model} · dauert länger als üblich`,
+      waitingSlowResponse: 'Dauert länger als üblich',
+      stillThinking: 'Denkt weiter nach',
+      reviewingToolOutput: 'Tool-Ausgabe wird geprüft',
+      continuingWithModel: model => `Weiter mit ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Wird fortgesetzt, wenn die Hintergrundaufgabe endet'
@@ -5112,7 +5315,10 @@ export const deOverrides = {
       thought: 'Gedanke',
       thoughtBriefly: 'Kurz nachgedacht',
       thoughtFor: duration => `${duration} nachgedacht`,
+      worked: 'Gearbeitet',
+      workedFor: duration => `${duration} gearbeitet`,
       turnDuration: duration => `Dieser Turn dauerte ${duration}`,
+      reviewGroup: count => `${count} Selbstverbesserungs-Überprüfungen`,
       today: time => `Heute, ${time}`,
       yesterday: time => `Gestern, ${time}`,
       copy: 'Kopieren',
@@ -5123,7 +5329,7 @@ export const deOverrides = {
       dismissError: 'Fehler schließen',
       responseContinuing: 'Wird fortgesetzt…',
       responseStopped: 'Antwort gestoppt',
-      ...deErrorLayers,
+      ...deErrorCard,
       errorCodes: {
         ...deErrorCodes,
         auth: {
@@ -5249,7 +5455,7 @@ export const deOverrides = {
         },
         free_tier_rate_limited: {
           title: 'Kostenloses Kontingent aufgebraucht',
-          body: 'Es wird bald wieder aufgefüllt. Melden Sie sich mit einem Nous-Konto an, um ein größeres Kontingent zu erhalten – es ist kostenlos.'
+          body: 'Melden Sie sich bei Nous Portal an oder registrieren Sie sich, um weiterzumachen, oder verbinden Sie einen anderen Anbieter.'
         },
         free_tier_at_capacity: {
           title: 'Kostenloser Zugang ist ausgelastet',
@@ -5313,6 +5519,7 @@ export const deOverrides = {
       errorRetryScheduledCancel: 'Abbrechen',
       errorStartNewSession: 'Neue Session starten',
       errorSwitchProvider: 'Anbieter wechseln',
+      errorConnectProvider: 'Anderen Anbieter verwenden',
       errorChooseModel: 'Modell wählen',
       errorCompressConversation: 'Gespräch komprimieren',
       errorCompressFailed: 'Das Gespräch konnte nicht komprimiert werden',
@@ -5320,7 +5527,7 @@ export const deOverrides = {
       errorOpenHermesFolderFailed: 'Der Hermes-Ordner konnte nicht geöffnet werden',
       errorUpdateApiKey: 'API-Key aktualisieren',
       errorSignInAgain: provider => `Erneut bei ${provider} anmelden`,
-      errorSignInFreeTier: 'Mit einem Nous-Konto anmelden',
+      errorSignInFreeTier: 'Bei Nous Portal anmelden oder registrieren',
       errorOauthExpired: provider =>
         `Ihre Anmeldung bei ${provider} ist abgelaufen oder wurde widerrufen. Melden Sie sich erneut an, um weiterzuchatten.`,
       errorOpenLogs: 'Logs öffnen',
@@ -5330,6 +5537,8 @@ export const deOverrides = {
       filesChanged: count => (count === 1 ? '1 Datei geändert' : `${count} Dateien geändert`),
       reviewChanges: 'Prüfen',
       readAloudFailed: 'Vorlesen fehlgeschlagen',
+      saidAloud: 'Laut gesagt',
+      youSaid: 'Du hast gesagt:',
       preparingAudio: 'Bereitet Audio vor...',
       stopReading: 'Vorlesen stoppen',
       readAloud: 'Vorlesen',
@@ -5337,6 +5546,11 @@ export const deOverrides = {
       readAloudFullResponseHint: 'Umschalt-Klick: vollständige Antwort vorlesen',
       contentRefusedNotice:
         'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
+      failedTurnRetry: {
+        before: 'Ihre Anfrage wurde nicht verarbeitet. ',
+        action: 'Senden Sie sie erneut',
+        after: ', wenn ich sie noch ausführen soll.'
+      },
       editMessage: 'Nachricht bearbeiten',
       expandMessage: 'Nachricht aufklappen',
       pinPrompts: 'Prompts anheften',
@@ -5401,6 +5615,16 @@ export const deOverrides = {
       toolCount: count => (count === 1 ? '1 Tool' : `${count} Tools`),
       launchCommand: target => `Führt aus: ${target}`,
       launchRemote: target => `Verbindet mit: ${target}`,
+      updateTitle: 'MCP-Server aktualisieren',
+      updated: server => `${server} aktualisiert`,
+      disableTitle: 'MCP-Server deaktivieren',
+      removeTitle: 'MCP-Server entfernen',
+      updateAction: 'Aktualisieren',
+      disableAction: 'Deaktivieren',
+      removeAction: 'Entfernen',
+      disabled: server => `${server} deaktiviert`,
+      removed: server => `${server} entfernt`,
+      launchPrevious: target => `Vorher: ${target}`,
       launchEnv: keys => `Umgebung: ${keys}`,
       launchCwd: dir => `Arbeitsverzeichnis: ${dir}`,
       envRequired: 'Füllen Sie zuerst die erforderlichen Anmeldedaten aus',
@@ -5694,6 +5918,9 @@ export const deOverrides = {
     sessionBusy: 'Session beschäftigt',
     branchStopCurrent: 'Stoppen Sie den laufenden Turn, bevor Sie von diesem Chat abzweigen.',
     branchNoText: 'Diese Nachricht hat keinen Text zum Abzweigen.',
+    branchHistoryMissing: 'Dieser Beitrag ist nicht mehr im gespeicherten Verlauf des Chats, daher gibt es nichts zum Abzweigen.',
+    branchHistoryTooLarge: 'Dieser Chat ist zu groß, um vollständig geladen zu werden, daher kann ein Beitrag aus dem früheren Verlauf nicht abgezweigt werden. Zweige stattdessen einen neueren Beitrag ab.',
+    branchHistoryUnreadable: 'Der gespeicherte Verlauf des Chats konnte nicht gelesen werden, daher wurde dieser Beitrag nicht abgezweigt. Versuche es erneut.',
     branchTitle: n => `Entwurf: Branch #${n}`,
     branchFailed: 'Abzweigen fehlgeschlagen',
     deleteFailed: 'Löschen fehlgeschlagen',
@@ -5722,6 +5949,8 @@ export const deOverrides = {
     openImage: 'Bild öffnen',
     downloadImage: 'Bild herunterladen',
     savingImage: 'Speichert Bild',
+    previousImage: 'Vorheriges Bild',
+    nextImage: 'Nächstes Bild',
     imagePreviewFailed: 'Bildvorschau fehlgeschlagen',
     imageAttach: 'Bild anhängen',
     imageWriteFailed: 'Bild konnte nicht auf die Festplatte geschrieben werden.',

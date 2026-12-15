@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ChoiceSheet, ModelSheet, NameColorSheet, RoutinesSheet } from './overview-sheets'
+import { ChoiceSheet, ModelSheet, NameColorSheet } from './overview-sheets'
 
 const persistAppearance = vi.hoisted(() => vi.fn())
 const modelOptions = vi.hoisted(() => ({ current: { providers: [] as { models?: string[]; name: string; slug: string }[] } }))
@@ -26,29 +26,12 @@ vi.mock('./use-config-field-save', () => ({
   })
 }))
 
-const routineQuery = {
-  data: [] as unknown[],
-  isError: false,
-  isPending: false,
-  refetch: vi.fn()
-}
-
-vi.mock('../routines/agent-routines', () => ({
-  useAgentRoutineList: () => routineQuery,
-  useRoutinesPageLinks: () => ({ create: vi.fn(), open: vi.fn() }),
-  useScheduleWords: () => () => 'Every day at 8:00 AM'
-}))
-
 afterEach(() => {
   cleanup()
   persistAppearance.mockReset()
 })
 
 beforeEach(() => {
-  routineQuery.data = []
-  routineQuery.isError = false
-  routineQuery.isPending = false
-  routineQuery.refetch.mockReset()
 })
 
 describe('choice sheet', () => {
@@ -105,13 +88,13 @@ describe('choice sheet', () => {
 })
 
 describe('model sheet', () => {
-  function mount() {
+  function mount(onClose: () => void = () => {}) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
     return render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={['/settings?tab=config:model']}>
-          <ModelSheet onClose={() => {}} owner={{ connectionId: 'local', profile: 'default' }} />
+          <ModelSheet onClose={onClose} owner={{ connectionId: 'local', profile: 'default' }} />
         </MemoryRouter>
       </QueryClientProvider>
     )
@@ -130,45 +113,50 @@ describe('model sheet', () => {
     expect(window.document.querySelector('[aria-busy="true"]')).toBeNull()
   })
 
-  it('links to the full model editor when models exist', async () => {
+  it('links to subagent delegation, auxiliary models, and the full model editor when models exist', async () => {
     modelOptions.current = { providers: [{ models: ['gpt-5'], name: 'OpenAI', slug: 'openai' }] }
     mount()
 
-    expect(await screen.findByRole('button', { name: 'More settings' })).toBeTruthy()
-  })
-})
-
-describe('routines sheet', () => {
-  function Probe() {
-    return <span data-testid="location">{useLocation().pathname}</span>
-  }
-
-  const mount = () =>
-    render(
-      <MemoryRouter initialEntries={['/settings?agentProfile=default']}>
-        <RoutinesSheet onClose={() => {}} owner={{ connectionId: 'local', profile: 'default' }} />
-        <Probe />
-      </MemoryRouter>
-    )
-
-  it('goes to the Routines page, not the create dialog', () => {
-    mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Go to Routines' }))
-    expect(screen.getByTestId('location').textContent).toBe('/cron')
+    expect(await screen.findByRole('button', { name: 'Subagents' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Auxiliary models' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'More settings' })).toBeTruthy()
   })
 
-  it('shows loading and error states separately from the empty state', () => {
-    routineQuery.isPending = true
-    const view = mount()
-    expect(screen.queryByText('No routines yet.')).toBeNull()
-    view.unmount()
+  it('filters models by model id and provider name, shows empty state, and clears on first Escape before closing on second', async () => {
+    const onClose = vi.fn()
+    modelOptions.current = {
+      providers: [
+        { models: ['anthropic/claude-opus-5.5', 'openai/gpt-6.3-astra'], name: 'Nous Portal', slug: 'nous' },
+        { models: ['llama3.3:70b'], name: 'Ollama', slug: 'ollama' }
+      ]
+    }
+    mount(onClose)
 
-    routineQuery.isPending = false
-    routineQuery.isError = true
-    mount()
-    expect(screen.getByRole('alert').textContent).toContain('Couldn’t load this list.')
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(routineQuery.refetch).toHaveBeenCalledOnce()
+    const search = await screen.findByPlaceholderText('Filter providers and models...')
+    expect(screen.getAllByRole('radio')).toHaveLength(3)
+
+    // Multi-token match across provider name + model id (case-insensitive).
+    fireEvent.change(search, { target: { value: 'nous astra' } })
+    expect(screen.getAllByRole('radio')).toHaveLength(1)
+    expect(screen.getByRole('radio', { name: /openai\/gpt-6\.3-astra/i })).toBeTruthy()
+
+    // ArrowDown moves focus from search box to first matching radio.
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(window.document.activeElement).toBe(screen.getByRole('radio', { name: /openai\/gpt-6\.3-astra/i }))
+
+    // Unmatched query renders the localized empty state instead of an empty card.
+    fireEvent.change(search, { target: { value: 'nonexistent-model-xyz' } })
+    expect(screen.queryAllByRole('radio')).toHaveLength(0)
+    expect(screen.getByText('No models found.')).toBeTruthy()
+
+    // First Escape clears the query and keeps the sheet open; second Escape closes it.
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect((search as HTMLInputElement).value).toBe('')
+    expect(screen.getAllByRole('radio')).toHaveLength(3)
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
 

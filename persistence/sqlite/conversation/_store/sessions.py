@@ -17,7 +17,7 @@ from persistence.sqlite._schema_ddl import (
 )
 from persistence.sqlite.conversation._store.sql_common import (
     _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL,
-    _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
+    _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
 )
@@ -106,10 +106,18 @@ def _where_sql(clauses: list[str], lead: str = "") -> str:
     return f"{lead}WHERE {' AND '.join(clauses)}" if clauses else ""
 
 
+def _voice_chat_sql(model_config: str) -> str:
+    """A voice-only chat's row (``_voice_chat``: a Desktop call the live voice answered itself, whose spoken lines
+    are client display rows, never messages): a chat the user had, though it holds no message."""
+    return f"({_sql_json_extract(model_config, '$._voice_chat')} IS 1)"
+
+
 # The message floor counts the whole compression lineage: a root that rotated before its first
 # message flushed is empty, but the thread it lists as (its tip) is not. Same continuation edge
-# as the list CTE; the recursive walk only runs for compression-ended rows under the floor.
-_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (s.end_reason = 'compression' AND EXISTS (
+# as the list CTE; the recursive walk only runs for compression-ended rows under the floor. A voice-only
+# chat clears the ordinary one-message floor with none (a higher floor still needs its messages).
+_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_chat_sql('s.model_config')})
+    OR (s.end_reason = 'compression' AND EXISTS (
     WITH RECURSIVE _lin(id) AS (
         SELECT s.id
         UNION
@@ -158,7 +166,7 @@ def _session_filter_where(
         (f"s.source NOT IN ({_session_ids_placeholders(exclude_sources or ())})", exclude_sources or []),
         (_cwd_prefix_clause(cwd_prefix) if cwd_prefix else ("", [])),
         (_workspace_key_clause(workspace_key) if workspace_key else ("", [])),
-        (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 2 if min_message_count > 0 else []),
+        (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 3 if min_message_count > 0 else []),
     ):
         if values:
             where.append(clause)
@@ -1936,25 +1944,30 @@ def delete_sessions(
     return count, tuple(removed_ids)
 
 
+# An abandoned empty chat (the delete-empty sweep's rows; a name it holds is free): never a voice-only chat.
 _EMPTY_SESSION_WHERE = (
     "message_count = 0 AND ended_at IS NOT NULL AND archived = 0 AND NOT EXISTS ("
-    "SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
+    f"SELECT 1 FROM messages WHERE messages.session_id = sessions.id) AND NOT {_voice_chat_sql('sessions.model_config')}"
 )
 
 
+# The delete-empty sweep's rows: a pinned chat is kept even while empty, as every bulk prune keeps it.
+_EMPTY_SWEEP_WHERE = f"{_EMPTY_SESSION_WHERE} AND {_not_pinned_sql('sessions')}"
+
+
 def count_empty_sessions(holder: StoreHolder) -> int:
-    """Count of empty, ended, non-archived sessions; ended_at guards a fresh session's first message."""
-    row = holder._read_one(f"SELECT COUNT(*) FROM sessions WHERE {_EMPTY_SESSION_WHERE}")
+    """Count of empty, ended, non-archived, unpinned sessions; ended_at guards a fresh session's first message."""
+    row = holder._read_one(f"SELECT COUNT(*) FROM sessions WHERE {_EMPTY_SWEEP_WHERE}")
     return int(row[0]) if row is not None else 0
 
 
 def delete_empty_sessions(holder: StoreHolder, sessions_dir: Optional[Path] = None, *, media_root: str) -> tuple[str, ...]:
-    """Delete every empty, ended, non-archived session in one transaction, orphaning (not cascading)
-    children; transcript files are swept too."""
+    """Delete every empty, ended, non-archived, unpinned session in one transaction, orphaning (not
+    cascading) children; transcript files are swept too."""
     removed_ids: list[str] = []
     def _do(conn):
         session_ids = {row["id"] for row in conn.execute(
-            f"SELECT id FROM sessions WHERE {_EMPTY_SESSION_WHERE}"
+            f"SELECT id FROM sessions WHERE {_EMPTY_SWEEP_WHERE}"
         ).fetchall()}
         from persistence.sqlite.conversation._store.retirement import retire_prunable
         session_ids = retire_prunable(conn, sorted(session_ids), media_root=media_root)

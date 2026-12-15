@@ -450,7 +450,9 @@ def literal_heredoc_bodies(command: str) -> list[tuple[int, int]]:
             header, body_start = header[:-1] + command[body_start:line_end], line_end + 1
         if re.search(r"[|;&]", header) or _continues(header) or body_start > len(command):
             continue
-        close = re.compile(r"^\t*" + re.escape(match.group(2)) + r"$", re.MULTILINE).search(command, body_start)
+        # Only `<<-` strips leading tabs, so only there does a tab-indented delimiter line close the body.
+        indent = r"\t*" if match.group(0).startswith("<<-") else ""
+        close = re.compile("^" + indent + re.escape(match.group(2)) + "$", re.MULTILINE).search(command, body_start)
         cursor = close.end() if close else len(command)
         spans.append((body_start, close.start() if close else cursor))
     return spans

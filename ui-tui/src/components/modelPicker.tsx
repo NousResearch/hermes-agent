@@ -1,7 +1,5 @@
 import { Box, Text, useInput, useStdout } from '@hermes/ink'
-import { fuzzyRank } from '@hermes/shared/fuzzy'
 import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared/gateway-events'
-import { modelSearchText } from '@hermes/shared/model-search-text'
 import {
   formatUsageMultiplier,
   planBlocks,
@@ -10,7 +8,6 @@ import {
   usageBasis,
   usageChip
 } from '@hermes/shared/plan-usage'
-import { providerDisplayNames } from '@hermes/shared/provider-names'
 import { REASONING_EFFORTS } from '@hermes/shared/reasoning-effort'
 import { TUI_SESSION_MODEL_FLAG } from '@hermes/shared/slash-input'
 import { useEffect, useMemo, useState } from 'react'
@@ -21,16 +18,21 @@ import { useT } from '../i18n/useT.js'
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import type { Theme } from '../theme.js'
 
+import {
+  filterModelRows,
+  filterProviderRows,
+  pickerProviderRows,
+  providerIndexAfterClearingFilter,
+  reanchorCursor,
+  type Stage,
+  useModelOptions
+} from './modelPickerCatalog.js'
 import { OverlayHint, useOverlayKeys, windowItems } from './overlayControls.js'
 import { chipRowProps, clampOverlayWidth } from './overlayPrimitives.js'
 
 const VISIBLE = 12
 const MIN_WIDTH = 40
 const MAX_WIDTH = 90
-
-type Stage = 'provider' | 'key' | 'model' | 'reasoning' | 'disconnect'
-
-type ProviderRow = { name: string; provider: ModelOptionProvider }
 
 /** Rows of the effort step (step 3/3): the shared ladder, the off state, then
  *  "keep current" (empty value = no `--reasoning` flag on the emitted command).
@@ -64,17 +66,6 @@ export function modelPickerCommand(
   const effort = reasoning ? ` --reasoning ${reasoning}` : ''
 
   return `${model} --provider ${providerSlug}${effort} ${scope}`
-}
-
-export function providerIndexAfterClearingFilter(
-  providerRows: ProviderRow[],
-  provider: ModelOptionProvider | undefined
-) {
-  if (!provider) {
-    return -1
-  }
-
-  return providerRows.findIndex(row => row.provider.slug === provider.slug)
 }
 
 /** Window-plan layout for the model list; every other provider gets plain rows at full height.
@@ -117,8 +108,6 @@ export function ModelPicker({
 }: ModelPickerProps) {
   const [providers, setProviders] = useState<ModelOptionProvider[]>([])
   const [currentModel, setCurrentModel] = useState('')
-  const [err, setErr] = useState('')
-  const [loading, setLoading] = useState(true)
   const [persistGlobal, setPersistGlobal] = useState(false)
   const [providerIdx, setProviderIdx] = useState(0)
   const [modelIdx, setModelIdx] = useState(0)
@@ -150,84 +139,72 @@ export function ModelPicker({
     M.persist.label(allowPersistGlobal && persistGlobal ? M.persist.scopeGlobal : M.persist.scopeSession) +
     (allowPersistGlobal ? M.persist.toggleHint : M.persist.onlySuffix)
 
-  useEffect(() => {
-    gw.request<ModelOptionsResult>('model.options', {
-      ...(sessionId ? { session_id: sessionId } : {}),
-      ...(initialRefresh ? { refresh: true } : {}),
-      // The TUI picker shows the full provider universe with setup
-      // affordances ("paste KEY to activate"), so opt into unconfigured
-      // rows — the backend now defaults to the configured subset for
-      // desktop chat pickers (#56974).
-      include_unconfigured: true
-    })
-      .then(raw => {
-        const r = asRpcResult<ModelOptionsResult>(raw)
-
-        if (!r) {
-          setErr(messages().pickers.common.invalidResponse('model.options'))
-          setLoading(false)
-
-          return
-        }
-
-        const next = r.providers ?? []
-        setProviders(next)
-        setCurrentModel(String(r.model ?? ''))
-        setProviderIdx(
-          Math.max(
-            0,
-            next.findIndex(p => p.is_current)
-          )
-        )
-        setModelIdx(0)
-        setStage('provider')
-        setErr('')
-        setLoading(false)
-      })
-      .catch((e: unknown) => {
-        setErr(rpcErrorMessage(e))
-        setLoading(false)
-      })
-  }, [gw, initialRefresh, sessionId])
-
-  const names = useMemo(() => providerDisplayNames(providers), [providers])
-
-  // Provider rows carry their display name so fuzzy filtering can match on
-  // name + slug while keeping the name/provider pairing intact across ranking.
-  const providerRows = useMemo(
-    () => providers.map((p, i) => ({ provider: p, name: names[i] ?? p.name ?? p.slug })),
-    [providers, names]
+  const providerFilter = stage === 'provider' ? filter : ''
+  const modelFilter = stage === 'model' || stage === 'reasoning' ? filter : ''
+  const providerRows = useMemo(() => pickerProviderRows(providers), [providers])
+  const filteredProviderRows = useMemo(
+    () => filterProviderRows(providerRows, providerFilter),
+    [providerRows, providerFilter]
   )
-
-  // providerIdx / modelIdx always index into the *displayed* (filtered) lists.
-  // With an empty filter the filtered list equals the full list, so navigation
-  // behaves exactly as before. Filtering only applies on the relevant stage.
-  const filteredProviderRows = useMemo(() => {
-    if (stage !== 'provider' || !filter.trim()) {
-      return providerRows
-    }
-
-    return fuzzyRank(
-      providerRows,
-      filter,
-      row => `${row.name} ${row.provider.slug} ${(row.provider.models ?? []).join(' ')}`
-    ).map(r => r.item)
-  }, [providerRows, filter, stage])
-
   const provider = filteredProviderRows[providerIdx]?.provider
-  const allModels = useMemo(() => provider?.models ?? [], [provider])
+  const models = useMemo(() => filterModelRows(provider?.models ?? [], modelFilter), [provider, modelFilter])
 
-  const filteredModels = useMemo(() => {
-    if (stage !== 'model' || !filter.trim()) {
-      return allModels
+  const applyOptions = (result: ModelOptionsResult, opening: boolean) => {
+    const next = result.providers ?? []
+    setProviders(next)
+    setCurrentModel(String(result.model ?? ''))
+
+    if (opening) {
+      setProviderIdx(
+        Math.max(
+          0,
+          next.findIndex(p => p.is_current)
+        )
+      )
+      setModelIdx(0)
+      setStage('provider')
+      return
     }
 
-    // modelSearchText adds aliases for brand-less wire ids (e.g. Kimi
-    // Coding `k3` still matches a "kimi" query).
-    return fuzzyRank(allModels, filter, modelSearchText).map(r => r.item)
-  }, [allModels, filter, stage])
+    const at = reanchorCursor(next, {
+      modelFilter,
+      modelId: stage === 'reasoning' ? pendingModel : (models[modelIdx] ?? ''),
+      providerFilter,
+      providerSlug: provider?.slug ?? ''
+    })
 
-  const models = filteredModels
+    if (at.providerIdx < 0) {
+      setProviderIdx(0)
+      setModelIdx(0)
+
+      if (stage !== 'provider') {
+        setStage('provider')
+        setPendingModel('')
+        setFilter('')
+      }
+
+      return
+    }
+
+    setProviderIdx(at.providerIdx)
+    setModelIdx(Math.max(0, at.modelIdx))
+    if (stage === 'reasoning' && at.modelIdx < 0) {
+      back()
+    }
+  }
+
+  const listStage = stage === 'provider' || stage === 'model' || stage === 'reasoning'
+  const {
+    err,
+    loading,
+    supersede: supersedeCatalogReplies
+  } = useModelOptions({
+    gw,
+    sessionId,
+    initialRefresh,
+    blocked: keySaving || !listStage,
+    apply: applyOptions
+  })
 
   // Keep the active selection within the (possibly filtered) list bounds.
   useEffect(() => {
@@ -285,7 +262,6 @@ export function ModelPicker({
 
   // On the list stages we capture printable keys (including 'q') into the
   // filter, so the shared overlay q/Esc handler must yield to our own handler.
-  const listStage = stage === 'provider' || stage === 'model' || stage === 'reasoning'
   useOverlayKeys({ disabled: listStage, onBack: back, onClose: onCancel })
 
   // health: allow CC -- usage-window plans: the cursor starts on the current model inside its section; this key handler was over target on main
@@ -318,6 +294,7 @@ export function ModelPicker({
               return
             }
 
+            supersedeCatalogReplies()
             // Update the provider in our list with fresh data
             setProviders(prev => prev.map(p => (p.slug === r.provider!.slug ? r.provider! : p)))
             setKeyInput('')
@@ -371,6 +348,7 @@ export function ModelPicker({
             const r = asRpcResult<{ disconnected?: boolean }>(raw)
 
             if (r?.disconnected) {
+              supersedeCatalogReplies()
               // Mark provider as unauthenticated in local state
               setProviders(prev =>
                 prev.map(p =>
@@ -853,7 +831,7 @@ export function ModelPicker({
         const idx = offset + i
 
         if (!row) {
-          return (!allModels.length || noModelMatches) && i === 0 ? (
+          return !models.length && i === 0 ? (
             <Text color={t.color.muted} key="empty" wrap="truncate-end">
               {noModelMatches ? M.modelStage.noMatches : M.modelStage.noneListed}
             </Text>

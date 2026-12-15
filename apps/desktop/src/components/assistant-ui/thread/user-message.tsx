@@ -3,7 +3,7 @@ import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
-import { DirectiveContent } from '@/components/assistant-ui/directive-text'
+import { DirectiveContent, isMediaAttachmentRef } from '@/components/assistant-ui/directive-content'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
 import { useClampLineDirection } from '@/components/assistant-ui/thread/clamp-line-direction'
 import {
@@ -263,7 +263,11 @@ const ProcessNotificationNote: FC<{ text: string }> = ({ text }) => {
 }
 
 function isChipOnlyTurn(hasBody: boolean, attachmentRefs: readonly string[]): boolean {
-  return !hasBody && attachmentRefs.length > 0 && attachmentRefs.every(isAttachmentRef)
+  return (
+    !hasBody &&
+    attachmentRefs.length > 0 &&
+    attachmentRefs.every(ref => isAttachmentRef(ref) && !isMediaAttachmentRef(ref))
+  )
 }
 
 interface UserBubbleActionsProps {
@@ -703,7 +707,7 @@ export const UserMessage: FC<{
           // where the sticky-prompt clip hides its top even at rest. Image refs
           // render as thumbnails, file refs as chips; no border.
           attachmentRefs.length > 0 && !chipOnlyTurn ? (
-            <div className="mb-2 flex flex-wrap gap-1">
+            <div className="mb-2 flex flex-wrap gap-1" data-slot="aui_user-message-attachments">
               <DirectiveContent text={attachmentRefs.join(' ')} />
             </div>
           ) : null

@@ -44,13 +44,13 @@ export function startSimplifiedAgentSession(
  *  options). No agent leaves the tile on its ordinary new-chat owner. */
 export function newSessionSplitTarget(
   agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'> | undefined
-): { profile?: string; route?: AgentProfileRoute } {
+): { profile?: string; route?: AgentProfileRoute | null } {
   if (!agent) {
     return {}
   }
 
   if (!agent.connectionId) {
-    return { profile: agent.profile }
+    return { profile: agent.profile, route: null }
   }
 
   return {

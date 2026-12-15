@@ -2,6 +2,8 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { RICH_INPUT_SLOT } from '../rich-editor'
+
 import { usePortalComposerGrown } from './use-portal-composer-grown'
 
 const LINE = 20
@@ -11,6 +13,8 @@ const SINGLE_ROW = 200
 function makeEditor(text: string, scrollHeight: number) {
   const editor = window.document.createElement('div')
 
+  // The real editor carries this slot; the composer's plain-text serializer keys off it.
+  editor.dataset.slot = RICH_INPUT_SLOT
   editor.textContent = text
   Object.defineProperty(editor, 'clientWidth', { configurable: true, value: SINGLE_ROW })
   Object.defineProperty(editor, 'scrollHeight', { configurable: true, value: scrollHeight })
@@ -107,6 +111,66 @@ describe('usePortalComposerGrown', () => {
     expect(result.current).toBe(true)
   })
 
+  it('keeps a short Shift+Enter draft grown: the line break is a <br>, not a newline character', () => {
+    const editor = makeEditor('x'.repeat(40), LINE * 2)
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(true)
+
+    // What the contenteditable actually holds after Shift+Enter. `textContent` is 'shortexplicit'
+    // (130px, under 200 − 24), so a text-only newline check collapses the row; the two lines then
+    // overflow the single row and it grows again, forever.
+    act(() => {
+      editor.innerHTML = 'short<br>explicit'
+      Object.defineProperty(editor, 'scrollHeight', { configurable: true, value: LINE * 2 })
+      editor.dispatchEvent(new Event('input'))
+    })
+
+    expect(result.current).toBe(true)
+  })
+
+  it('collapses a short one-line draft left with a single trailing <br>', () => {
+    const editor = makeEditor('x'.repeat(40), LINE * 2)
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(true)
+
+    // Deleting the second line back leaves `short<br>`: still one painted line.
+    act(() => {
+      editor.innerHTML = 'short<br>'
+      Object.defineProperty(editor, 'scrollHeight', { configurable: true, value: LINE })
+      editor.dispatchEvent(new Event('input'))
+    })
+
+    expect(result.current).toBe(false)
+  })
+
+  it('a width measured while dictating (the field spans the whole card) never becomes the 1-row width', () => {
+    const card = window.document.createElement('div')
+    const editor = makeEditor('', LINE)
+
+    card.appendChild(editor)
+    window.document.body.appendChild(card)
+
+    const { result } = mount(editor)
+
+    // Dictation: the body is a full-width column, and the transcript lands while it still is.
+    act(() => {
+      card.dataset.dictating = ''
+      Object.defineProperty(editor, 'clientWidth', { configurable: true, value: 600 })
+      typeInto(editor, 'y'.repeat(40), LINE * 2)
+    })
+    expect(result.current).toBe(true)
+
+    // Dictation over, back in the narrow track: 400px of text still does not fit 200px.
+    act(() => {
+      delete card.dataset.dictating
+      Object.defineProperty(editor, 'clientWidth', { configurable: true, value: SINGLE_ROW })
+      editor.dispatchEvent(new Event('input'))
+    })
+    expect(result.current).toBe(true)
+  })
+
   it('grows for attachments and returns to measurement after they are removed', () => {
     const editor = makeEditor('', LINE)
     const { rerender, result } = mount(editor)
@@ -150,6 +214,78 @@ describe('usePortalComposerGrown', () => {
     expect(result.current).toBe(true)
 
     act(() => typeInto(editor, '', 36))
+    expect(result.current).toBe(false)
+  })
+
+  it('keeps the resting single-row width when an overflowing paste adds a scrollbar before expansion', () => {
+    const editor = makeEditor('', LINE)
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(false)
+
+    // Simulate a large paste overflowing the capped editor on a classic-scrollbar platform,
+    // shrinking clientWidth on the input frame before the expanded layout commits.
+    Object.defineProperty(editor, 'offsetWidth', { configurable: true, value: SINGLE_ROW })
+    Object.defineProperty(editor, 'clientWidth', { configurable: true, value: SINGLE_ROW - 14 })
+    act(() => typeInto(editor, 'line\n'.repeat(20), 400))
+
+    expect(result.current).toBe(true)
+
+    // 17 chars = 170px: fits within resting SINGLE_ROW - 24 (176px), but would have failed to
+    // collapse if the scrollbar-shrunk width (186 - 24 = 162px) had overwritten the latch.
+    act(() => typeInto(editor, 'a'.repeat(17), LINE))
+
+    expect(result.current).toBe(false)
+  })
+
+  it('latches the narrower track when a resize makes a resting draft wrap', () => {
+    // 30 chars = 300px: one line in the 400px track.
+    const editor = makeEditor('z'.repeat(30), LINE)
+    Object.defineProperty(editor, 'clientWidth', { configurable: true, value: 400 })
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(false)
+
+    // The window narrows the track to 250px (no scrollbar) and the same draft wraps.
+    Object.defineProperty(editor, 'offsetWidth', { configurable: true, value: 250 })
+    Object.defineProperty(editor, 'clientWidth', { configurable: true, value: 250 })
+    act(() => typeInto(editor, 'z'.repeat(30), LINE * 2))
+
+    expect(result.current).toBe(true)
+
+    // Grown at full width the draft fits again; 300px is wider than 250 - 24, so it must stay
+    // grown rather than collapse and re-wrap every frame.
+    act(() => typeInto(editor, 'z'.repeat(30), LINE))
+
+    expect(result.current).toBe(true)
+  })
+
+  it('skips DOM probe layout while typing forward in an already-grown composer, and still collapses on delete', () => {
+    const editor = makeEditor('', LINE)
+    const { result } = mount(editor)
+
+    // Wrap into grown state with a 25-char line (250px > 200 - 24).
+    const seed = 'a'.repeat(25)
+    act(() => typeInto(editor, seed, LINE * 2))
+    expect(result.current).toBe(true)
+
+    // First grown measurement proves `seed` is too wide and caches the prefix.
+    const rectSpy = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
+    rectSpy.mockClear()
+    act(() => typeInto(editor, `${seed}b`, LINE * 2))
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+
+    // Subsequent forward characters extend the too-wide prefix and must perform ZERO DOM probes.
+    rectSpy.mockClear()
+    act(() => typeInto(editor, `${seed}bc`, LINE * 2))
+    act(() => typeInto(editor, `${seed}bcd`, LINE * 2))
+    act(() => typeInto(editor, `${seed}bcde`, LINE * 2))
+    expect(rectSpy).not.toHaveBeenCalled()
+    expect(result.current).toBe(true)
+
+    // Deleting back below the hysteresis width still probes and collapses cleanly.
+    act(() => typeInto(editor, 'a'.repeat(10), LINE))
+    expect(rectSpy).toHaveBeenCalledTimes(1)
     expect(result.current).toBe(false)
   })
 })

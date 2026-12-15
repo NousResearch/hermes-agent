@@ -19,7 +19,13 @@ import { useQuery } from '@tanstack/react-query'
 import { type ReactElement, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import {
+  catalogProviderMatches,
+  compareCatalogProviders,
+  findCatalogProvider,
+  modelOptionsQueryKey,
+  requestModelOptions
+} from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { foldIncludes, normalize } from '@/lib/text'
@@ -41,12 +47,14 @@ import { startManualOnboarding } from '../store/onboarding'
 
 import { InlineNotice } from './notifications'
 import { ProviderStatusChip } from './provider-status-chip'
+import { PersistentUsageHeading } from './provider-usage-heading'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
 import { Skeleton } from './ui/skeleton'
+import { hasPersistentUsage, usePickerUsage } from './use-picker-usage'
 
 interface ModelPickerDialogProps {
   open: boolean
@@ -69,6 +77,25 @@ interface ModelPickerDialogProps {
    * underneath and blocks pointer events.
    */
   contentClassName?: string
+}
+
+/** Enter with no query keeps the current model. Rows sort Nous-first, then by name, so the top
+ *  row is often not the current one: the highlight starts on the current row and follows the
+ *  user (or a search) once they move it. Resets when the dialog closes. */
+function useCurrentRowHighlight(
+  open: boolean,
+  providers: readonly ModelOptionProvider[],
+  current: { model: string; provider: string }
+): [string, (value: string) => void] {
+  const [moved, setMoved] = useState<null | string>(null)
+
+  if (!open && moved !== null) {
+    setMoved(null)
+  }
+
+  const row = findCatalogProvider(providers, current.provider)
+
+  return [moved ?? (row ? `${row.slug}:${current.model}` : ''), setMoved]
 }
 
 export function ModelPickerDialog({
@@ -150,7 +177,15 @@ export function ModelPickerDialog({
   )
 
   const customModels = useStore($customModels)
-  const providers = withCustomModels(modelOptions.data?.providers ?? [], customModels)
+  const rows = usePickerUsage(modelOptions.data?.providers, {
+    gateway: gw,
+    open,
+    ownerConnectionId,
+    profile,
+    request,
+    sessionId
+  })
+  const providers = withCustomModels(rows ?? [], customModels)
 
   const { model: optionsModel, provider: optionsProvider } = currentPickerSelection(
     { model: currentModel, provider: currentProvider },
@@ -158,6 +193,11 @@ export function ModelPickerDialog({
   )
 
   const loading = modelOptions.isPending && !modelOptions.data
+
+  const [highlight, setHighlight] = useCurrentRowHighlight(open, providers, {
+    model: optionsModel || currentModel,
+    provider: optionsProvider || currentProvider
+  })
 
   const error = modelOptions.error
     ? modelOptions.error instanceof Error
@@ -209,7 +249,12 @@ export function ModelPickerDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <Command className="rounded-none bg-card" shouldFilter={false}>
+        <Command
+          className="rounded-none bg-card"
+          onValueChange={setHighlight}
+          shouldFilter={false}
+          value={highlight}
+        >
           <CommandInput
             autoFocus
             onValueChange={setSearch}
@@ -324,9 +369,14 @@ function ModelResults({
   // mid-session.
   const localModelsShown = localModelsSelectable()
 
-  const configured = providers.filter(
-    p => (p.models ?? []).length > 0 && (localModelsShown || p.slug !== LOCAL_PROVIDER_SLUG)
-  )
+  const configured = providers
+    .filter(p => (p.models ?? []).length > 0 && (localModelsShown || p.slug !== LOCAL_PROVIDER_SLUG))
+    // The current provider stays on top (its row is where Enter lands); then Nous, then by name.
+    .sort(
+      (a, b) =>
+        Number(catalogProviderMatches(b, currentProvider)) - Number(catalogProviderMatches(a, currentProvider)) ||
+        compareCatalogProviders(a, b)
+    )
 
   // In-flight local downloads render as disabled progress rows: inside the
   // Local group when it exists, else as their own group (first download —
@@ -441,8 +491,16 @@ function ModelResults({
         // A query is its own ranking, so the list stays flat while searching.
         const split = q ? null : splitRecommended(provider, models)
 
+        // cmdk hides its heading from assistive technology. Keep interactive controls outside it.
+        const interactive = hasPersistentUsage(provider)
+        const heading = <ProviderHeading provider={provider} />
         return (
-          <CommandGroup heading={<ProviderHeading provider={provider} />} key={provider.slug}>
+          <CommandGroup heading={interactive ? undefined : heading} key={provider.slug}>
+            {interactive && (
+              <div className="sticky top-0 z-10 bg-popover px-2 py-1.5 text-xs font-medium text-muted-foreground">
+                {heading}
+              </div>
+            )}
             {provider.plan_usage && <PlanUsageSummary provider={provider} usage={provider.plan_usage} />}
             {provider.warning && (
               <div className="px-2 pb-2">
@@ -484,13 +542,15 @@ function ModelResults({
         <CommandGroup heading={copy.customModel} key="custom-model">
           {customProviders.map(provider => (
             <CommandItem
-              className="flex items-center gap-2 pl-6 font-mono"
+              className="flex items-center gap-2 pl-6"
               key={`custom:${provider.slug}`}
               onSelect={() => onSelectCustomModel(provider, customSlug)}
               value={`custom:${provider.slug}:${customSlug}`}
             >
-              <span className="min-w-0 flex-1 truncate">{customSlug}</span>
-              <span className="shrink-0 text-[0.66rem] text-muted-foreground">{provider.name}</span>
+              {/* Wraps rather than truncates: the provider at the end is what tells the rows apart. */}
+              <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
+                {copy.customModelUse(customSlug, provider.name)}
+              </span>
             </CommandItem>
           ))}
         </CommandGroup>
@@ -588,12 +648,7 @@ function AsciiBar({
   }
 
   // Green / yellow / red: how much of the allowance is used.
-  const color =
-    style === 'red'
-      ? 'text-red-600 dark:text-red-400'
-      : style === 'yellow'
-        ? 'text-amber-600 dark:text-amber-400'
-        : 'text-emerald-600 dark:text-emerald-400'
+  const color = style === 'red' ? 'text-ds-danger' : style === 'yellow' ? 'text-ds-warning' : 'text-ds-success'
 
   return (
     <span className="inline-flex items-center gap-1 font-mono" title={percentLabel}>
@@ -684,11 +739,11 @@ export function UsageMultiplierChip({
         isCurrent
           ? 'bg-primary-foreground/20 text-primary-foreground'
           : chip.kind === 'free'
-            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+            ? 'bg-ds-success/15 text-ds-success'
             : tone === 'high'
-              ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+              ? 'bg-ds-danger/15 text-ds-danger'
               : tone === 'mid'
-                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                ? 'bg-ds-warning/15 text-ds-warning'
                 : 'bg-muted text-muted-foreground'
       )}
       data-usage-tone={tone ?? undefined}
@@ -741,9 +796,7 @@ export function PlanLimitLine({ className, provider }: { className?: string; pro
 
   return (
     <div className={cn('text-[0.62rem] leading-snug', className)}>
-      <span className={limit.then === 'wait' ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}>
-        {head}
-      </span>
+      <span className={limit.then === 'wait' ? 'text-ds-warning' : 'text-muted-foreground'}>{head}</span>
       {then ? (
         <span className={limit.then === 'credits' ? 'text-foreground' : 'text-muted-foreground'}> · {then}</span>
       ) : null}
@@ -810,7 +863,7 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
           <span
             className={cn(
               'rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold',
-              isCurrent ? 'bg-primary-foreground/20' : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+              isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-warning/15 text-ds-warning'
             )}
           >
             -{price.discount_percent}%
@@ -819,7 +872,7 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
         <span
           className={cn(
             'shrink-0 rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wide',
-            isCurrent ? 'bg-primary-foreground/20' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+            isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-success/15 text-ds-success'
           )}
         >
           {copy.free}
@@ -842,7 +895,7 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
         <span
           className={cn(
             'rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold',
-            isCurrent ? 'bg-primary-foreground/20' : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+            isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-warning/15 text-ds-warning'
           )}
         >
           -{price.discount_percent}%
@@ -893,7 +946,7 @@ function ProviderHeading({ provider }: { provider: ModelOptionProvider }) {
         {planName}
       </span>
     ) : provider.free_tier === true || provider.free_tier_row === true ? (
-      <span className="rounded-sm bg-emerald-500/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+      <span className="rounded-sm bg-ds-success/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-ds-success">
         {copy.freeTier}
       </span>
     ) : provider.free_tier === false ? (
@@ -909,7 +962,11 @@ function ProviderHeading({ provider }: { provider: ModelOptionProvider }) {
         {provider.slug} · {provider.total_models ?? provider.models?.length ?? 0}
       </span>
       {tierBadge}
-      <ProviderStatusChip provider={provider} />
+      {hasPersistentUsage(provider) ? (
+        <PersistentUsageHeading menu={false} provider={provider} />
+      ) : (
+        <ProviderStatusChip provider={provider} />
+      )}
     </span>
   )
 }

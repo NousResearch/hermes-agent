@@ -27,11 +27,27 @@
   gap: 1rem;
 }
 
-.appearance-make-it-yours .discovery-artworks-track {
+/* The artwork strip seats flush on the Appearance card's text edge and never paints past it. The
+   shared rule is rooted (`:root[data-shell='portal'] .discovery-artworks-track`), so match that
+   specificity to win; `overflow-y: clip` stops the sideways strip's computed cross-axis scrollbar
+   from peeking a hair past the frame's right edge as a stray 1px sliver. */
+:root[data-shell='portal'] .appearance-make-it-yours .discovery-artworks-track {
   margin-inline: 0;
   padding-inline: 0;
   scroll-padding-inline: 0;
   mask-image: none;
+  overflow-y: clip;
+}
+
+/* A custom skin leaves the picker in place, disabled: keep its heading on the same card edge as the
+   strip, whether or not the shared discovery sheet supplies its welcome inset. */
+:root[data-shell='portal'] .appearance-make-it-yours .discovery-artworks-heading {
+  padding-inline: 0;
+}
+
+:root[data-shell='portal'] .appearance-make-it-yours .discovery-artworks-heading > .discovery-welcome-lead-title {
+  color: var(--portal-settings-section-ink);
+  line-height: var(--portal-settings-section-line);
 }
 
 /* Advanced groups (829:2712): a quiet group label over hairline-divided rows. */

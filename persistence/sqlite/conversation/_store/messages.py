@@ -23,9 +23,7 @@ from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
     display_copy_order_sql, later_tool_copy_ids, not_a_later_tool_copy_sql,
 )
-from persistence.sqlite.conversation._store.replayed_user import (
-    _canonical_replayed_user_content, _exact_replayed_user_clone_key, _find_duplicate_replayed_user_message,
-)
+from persistence.sqlite.conversation._store.replayed_user import ReplayUserIndex
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
 from persistence.sqlite.conversation._store.identity import (
     _absorbed_uids_json, _restore_identity_columns, _stable_tool_key, _tool_call_uid_map, _tool_call_uid_or_none,
@@ -1139,7 +1137,8 @@ def _fold_summary_carrier(row, key: Any, first_by_uid: dict) -> Any:
 
 
 def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool = False,
-                                first_ids: Optional[dict] = None, sort_positions: Optional[dict] = None):
+                                first_ids: Optional[dict] = None, sort_positions: Optional[dict] = None,
+                                members: Optional[dict] = None):
     """Collapse compaction generations so each logical message appears once (the protected tail is copied
     into each generation: same role/content/timestamp, different ``active``/id); prefer the live row, then
     the newest. The ONE definition every display projection shares. *rows* must be ordered by ``id``.
@@ -1149,7 +1148,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     compression child never brings back the parent's copy. Copies share the display key or ``message_uid``
     (a micro-compaction merge also stands for the rows it absorbed). *first_ids* gets each kept row's id ->
     its message's first durable row id, a removed copy's included (a carried tail's superseded original):
-    the key no compaction or rotation moves."""
+    the key no compaction or rotation moves. *members* gets, per logical message (a hidden one included), the
+    ids of every row folded into it."""
     seen: dict[tuple[Any, ...], Any] = {}
     first_id: dict[tuple[Any, ...], int] = {}
     uid_key: dict[Any, tuple[Any, ...]] = {}  # message_uid -> the display key of its first copy
@@ -1188,6 +1188,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
         # Only the summary carrier folds by uid: other rewritten copies (a pruned tool stub) must keep
         # their archived original visible.
         key = _fold_summary_carrier(row, key, uid_key)
+        if members is not None:
+            members.setdefault(key, []).append(row["id"])
         cur = seen.get(key)
         if cur is None or (row["active"], row["id"]) > (cur["active"], cur["id"]):
             seen[key] = row
@@ -1542,27 +1544,48 @@ def conversation_revision(holder: StoreHolder, session_id: str, include_ancestor
     return (tuple(ids), int(row[0]), int(row[1]), int(row[2]))
 
 
-def _dedupe_replayed_user(holder: StoreHolder, messages, msg, exact_user_clones) -> tuple[bool, Any]:
-    """Ancestor-lineage dedupe of one decoded user *msg* -> ``(skip, exact_clone_key)``. Rotation
-    column-clones the concurrent tail into the child, so copies need not be adjacent: the exact
-    ``(timestamp, canonical content)`` clone index is checked first, then the adjacent heuristic. A
-    rotated child carrier wins over the ancestor copy."""
-    canonical_content = _canonical_replayed_user_content(msg)[0]
-    exact_clone_key = _exact_replayed_user_clone_key(msg.get("timestamp"), canonical_content)
-    previous_exact = exact_user_clones.get(exact_clone_key) if exact_clone_key is not None else None
-    duplicate = None
-    if previous_exact is not None:
-        previous_index = next((i for i, candidate in enumerate(messages) if candidate is previous_exact), None)
-        if previous_index is not None:
-            duplicate = (previous_index, True)
-    if duplicate is None:
-        duplicate = _find_duplicate_replayed_user_message(messages, msg)
-    if duplicate is None:
-        return False, exact_clone_key
-    duplicate_index, prefer_current = duplicate
-    if prefer_current:
-        messages.pop(duplicate_index)
-    return not prefer_current, exact_clone_key
+class _RowIndex(dict):
+    """One ``sqlite3.Row`` keyed by its exact column names; any other key (a case variant, an index, an absent
+    column) is looked up on the Row, so results and errors match the Row's."""
+    __slots__ = ("_row",)
+
+    def __init__(self, row: sqlite3.Row, keys: list[str]):
+        super().__init__(zip(keys, row))
+        self._row = row
+
+    def __missing__(self, key):
+        return self._row[key]
+
+
+def _restore_optional_columns(row, msg, include_summary_markers):
+    """Keep insertion order; SQLite named lookups scan columns, so read each value once."""
+    for col in ("api_content", "display_kind"):
+        if value := row[col]:
+            msg[col] = value
+    if (metadata := row["display_metadata"]) and (decoded := _decode_display_metadata(metadata)) is not None:
+        msg["display_metadata"] = decoded
+        lift_data_use(msg)
+    if include_summary_markers and row["_compressed_summary"]:
+        msg["_compressed_summary"] = True
+    for col in ("timestamp", "tool_call_id", "tool_name", "effect_disposition"):
+        if value := row[col]:
+            msg[col] = value
+    if calls := row["tool_calls"]:
+        msg["tool_calls"] = _json_or(
+            calls, [], "Failed to deserialize tool_calls in conversation replay, falling back to []")
+    if platform_id := row["platform_message_id"]:  # platform-side id exposed as ``message_id`` (JSONL transcript compat)
+        msg["message_id"] = platform_id
+    if row["observed"]:
+        msg["observed"] = True
+    if msg["role"] == "assistant":
+        for col in ("finish_reason", "reasoning"):
+            if value := row[col]:
+                msg[col] = value
+        if (reasoning := row["reasoning_content"]) is not None:
+            msg["reasoning_content"] = reasoning
+        for col in ("reasoning_details", "codex_reasoning_items", "codex_message_items"):
+            if value := row[col]:
+                msg[col] = _json_or(value, None, f"Failed to deserialize {col}, falling back to None")
 
 
 def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include_ancestors: bool, repair_alternation: bool,  # health: allow CC -- one pass decodes, dedupes and repairs
@@ -1583,16 +1606,27 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
     # (a CAS-match rewrite of a resumed row would otherwise null token_count).
     stamp_snapshot = repair_alternation and not include_row_ids
     messages = []
-    exact_user_clones: dict[tuple[Any, str], dict[str, Any]] = {}
+    replay_index = ReplayUserIndex() if include_ancestors else None
     tool_uid_index: dict[str, str] = {}  # pairing-id variant -> uid, from the assistant rows indexed so far
     # Assistant rows since the last user row not yet indexed: only a result without a stored uid (an older
     # build's) needs the index, so rows this build wrote never pay for it. Indexed in order: same shadowing.
     unindexed_tool_owners: list[dict[str, Any]] = []
+    shape: list[str] | None = None
+    indexable = False
     for row in rows:
-        content = _loaded_view_content(row["role"], _decode_content(row["content"]))
+        # sqlite3.Row scans from column zero on every named lookup, so index just this row (not the batch).
+        # Only a shape whose names stay distinct ignoring case is indexed (Row returns the FIRST
+        # case-insensitive match); any name the index lacks is answered by the Row itself.
+        if type(row) is sqlite3.Row:
+            if (keys := row.keys()) != shape:
+                shape, indexable = keys, len({key.lower() for key in keys}) == len(keys)
+            if indexable:
+                row = _RowIndex(row, keys)
+        role = row["role"]
+        content = _loaded_view_content(role, _decode_content(row["content"]))
         # Underscore-prefixed like ``_row_id``: transports strip it before the wire; compression's
         # assembly copies strip it so rotated child handoffs still flush (_fresh_compaction_message_copy).
-        msg = {"role": row["role"], "content": content, _DB_PERSISTED_MARKER_KEY: True}
+        msg = {"role": role, "content": content, _DB_PERSISTED_MARKER_KEY: True}
         if stamp_snapshot:
             msg[DB_ROW_SNAPSHOT] = transcript_row_snapshot(row)
         # Born durable (#92231): this dict is materialized FROM a durable row, so stamp the persistence
@@ -1605,34 +1639,14 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
         # The durable identity is part of the message, like ``timestamp``: restored on EVERY projection
         # (ACP, gateway, CLI, TUI, compression adoption), never opt-in like ``_row_id``.
         _restore_identity_columns(row, msg)
-        msg.update((col, row[col]) for col in ("api_content", "display_kind") if row[col])
-        if row["display_metadata"] and (decoded := _decode_display_metadata(row["display_metadata"])) is not None:
-            msg["display_metadata"] = decoded
-            lift_data_use(msg)
-        if include_summary_markers and row["_compressed_summary"]:
-            msg["_compressed_summary"] = True
-        msg.update(
-            (col, row[col]) for col in ("timestamp", "tool_call_id", "tool_name", "effect_disposition") if row[col])
-        if row["tool_calls"]:
-            msg["tool_calls"] = _json_or(
-                row["tool_calls"], [], "Failed to deserialize tool_calls in conversation replay, falling back to []")
-        if row["platform_message_id"]:  # platform-side id exposed as ``message_id`` (JSONL transcript compat)
-            msg["message_id"] = row["platform_message_id"]
-        if row["observed"]:
-            msg["observed"] = True
-        if row["role"] == "assistant":
-            msg.update((col, row[col]) for col in ("finish_reason", "reasoning") if row[col])
-            if row["reasoning_content"] is not None:
-                msg["reasoning_content"] = row["reasoning_content"]
-            msg.update(
-                (col, _json_or(row[col], None, f"Failed to deserialize {col}, falling back to None"))
-                for col in ("reasoning_details", "codex_reasoning_items", "codex_message_items") if row[col])
+        _restore_optional_columns(row, msg, include_summary_markers)
+        if role == "assistant":
             if msg.get("tool_calls"):
                 unindexed_tool_owners.append(msg)
-        elif row["role"] == "user":
+        elif role == "user":
             tool_uid_index.clear()  # a result never pairs across a user turn
             unindexed_tool_owners.clear()
-        elif row["role"] == "tool" and not row["tool_call_uid"] and row["tool_call_id"]:
+        elif role == "tool" and not row["tool_call_uid"] and row["tool_call_id"]:
             # No stored uid (a result appended by an older build or a lone append): the one its assistant
             # row named. Rows are read in id order, so the call always precedes its result. Provider ids
             # repeat: a later row's calls shadow an earlier occurrence's, and a row without a map (an older
@@ -1642,12 +1656,8 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
             unindexed_tool_owners.clear()
             if tool_uid := resolve_tool_call_uid(tool_uid_index, row["tool_call_id"]):
                 msg[TOOL_CALL_UID] = tool_uid
-        if include_ancestors:
-            skip, exact_clone_key = _dedupe_replayed_user(holder, messages, msg, exact_user_clones)
-            if skip:
-                continue
-            if exact_clone_key is not None:
-                exact_user_clones[exact_clone_key] = msg
+        if replay_index is not None and replay_index.skip(messages, msg):
+            continue
         messages.append(msg)
     # Defense-in-depth: strip a background-review harness turn (older builds shared the parent's
     # session_id) plus its curator reply, and bare tool-call marker content ("[memory]") persisted as an answer.

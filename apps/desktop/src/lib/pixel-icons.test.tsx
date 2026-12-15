@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { Codicon } from '@/components/ui/codicon'
 import { ToolIcon } from '@/components/ui/tool-icon'
-import { ArrowBarToLeft, Bookmark, BookmarkFilled, Plus, Settings, Zap, ZapFilled } from '@/lib/icons'
+import { ArrowBarToLeft, Bookmark, BookmarkFilled, Plus, Settings, Square, Zap, ZapFilled } from '@/lib/icons'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { CODICON_PIXEL, RTL_MIRRORED } from './pixel-icons'
@@ -67,6 +67,39 @@ function codiconsInUse(): Map<string, string> {
   return used
 }
 
+/** Axis-aligned subpath boxes from a rect-style pixel path (`M x y` + `h|H|v|V …` + `z`). */
+function subpathBoxes(d: string): { x1: number; x2: number; y1: number; y2: number }[] {
+  const boxes: { x1: number; x2: number; y1: number; y2: number }[] = []
+
+  for (const [, startX, startY, body] of d.matchAll(/[Mm](-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)([^Mm]*)/g)) {
+    let x = Number(startX)
+    let y = Number(startY)
+    const xs = [x]
+    const ys = [y]
+
+    for (const [, command, value] of body.matchAll(/([hHvV])(-?\d+(?:\.\d+)?)/g)) {
+      const n = Number(value)
+
+      if (command === 'h') {
+        x += n
+      } else if (command === 'H') {
+        x = n
+      } else if (command === 'v') {
+        y += n
+      } else {
+        y = n
+      }
+
+      xs.push(x)
+      ys.push(y)
+    }
+
+    boxes.push({ x1: Math.min(...xs), x2: Math.max(...xs), y1: Math.min(...ys), y2: Math.max(...ys) })
+  }
+
+  return boxes
+}
+
 afterEach(() => {
   cleanup()
   $shellChoice.set(null)
@@ -119,6 +152,36 @@ describe('shell-aware icons', () => {
     expect(filled.dataset.pixelIcon).toBe('star-filled')
     expect(outline.dataset.pixelIcon).toBe('star')
     expect(filled.innerHTML).not.toBe(outline.innerHTML)
+
+    // The solid twin fills the outline star's silhouette: the top tip (a 2×2
+    // cap at x11–13) and the full-width arms (x1–23 at y7–11) are present, so
+    // the glyph reads as a balanced star rather than the old rect blob
+    // (#HADESK-579).
+    const solid = filled.querySelector('path')?.getAttribute('d') ?? ''
+
+    expect(solid).toContain('M11 1h2v2h-2Z')
+    expect(solid).toContain('M1 7h22v4H1Z')
+  })
+
+  it('draws the stop control as one solid square, never a hollow box with a centre dot', () => {
+    $shellChoice.set(true)
+
+    // `Square` is the composer's stop glyph: in portal it maps to the pixel `stop-solid`.
+    const { container } = render(<Square />)
+    const svg = container.querySelector('svg')
+
+    expect(svg?.dataset.pixelIcon).toBe('stop-solid')
+
+    const boxes = subpathBoxes(svg?.querySelector('path')?.getAttribute('d') ?? '')
+
+    // Solid: it inks the 24×24 grid's centre (x12,y12) — the set's own `stop-solid` left it blank (#HADESK-580).
+    expect(boxes.some(box => box.x1 <= 12 && 12 <= box.x2 && box.y1 <= 12 && 12 <= box.y2)).toBe(true)
+    // No subpath nests in another: a nested subpath is what the set's glyph uses to punch the centre out.
+    expect(
+      boxes.some(a => boxes.some(b => b !== a && b.x1 >= a.x1 && b.x2 <= a.x2 && b.y1 >= a.y1 && b.y2 <= a.y2))
+    ).toBe(false)
+    // Wide enough to read inside the 36px circle: wider than the set's 16-unit stop frame.
+    expect(Math.max(...boxes.map(box => box.x2 - box.x1), 0)).toBeGreaterThanOrEqual(18)
   })
 
   it('gives bookmark and zap their own filled pixel glyphs, leaving the base aliases hollow', () => {

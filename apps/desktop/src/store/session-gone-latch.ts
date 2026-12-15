@@ -43,6 +43,30 @@ export function onSessionRebound(listener: (ids: readonly string[]) => void): ()
   }
 }
 
+/** The verdict a structured refusal's `data.reason` gives, or undefined when the
+ *  error carries no string reason. The reason is authoritative over code and
+ *  message: 4001 is shared by every authority refusal, and only `not_found`
+ *  means the session is gone (`permission_denied`, `session_busy`, ... do not).
+ *  Read off any object, not only a `JsonRpcGatewayError`: a frame bridged over
+ *  IPC arrives as a plain object with the same fields. */
+function notFoundRefusalVerdict(error: unknown): boolean | undefined {
+  const data = error && typeof error === 'object' ? (error as { data?: unknown }).data : undefined
+  const reason = data && typeof data === 'object' ? (data as { reason?: unknown }).reason : undefined
+
+  return typeof reason === 'string' ? reason === 'not_found' : undefined
+}
+
+/** Whether a foreground request (prompt recovery, by-id REST probes) failed
+ *  because the session does not exist. A structured refusal decides by its
+ *  reason; anything else falls back to the legacy "session not found" text,
+ *  which the REST 404 body and IPC-wrapped rethrows both carry. Looser than
+ *  `isSessionGoneForBackgroundPolling` on text (callers here act on one
+ *  request's failure, not latch a runtime off) and stricter on code: a bare
+ *  4001 without a reason is any validation refusal, not proof of absence. */
+export function isSessionNotFoundError(error: unknown): boolean {
+  return notFoundRefusalVerdict(error) ?? /session not found/i.test(error instanceof Error ? error.message : String(error))
+}
+
 /** A gone session is unrecoverable for THIS runtime id; a timeout or transport
  *  blip is not. Only the former may stop a poll — misclassifying a transient
  *  failure would silently freeze a healthy session.
@@ -54,11 +78,10 @@ export function onSessionRebound(listener: (ids: readonly string[]) => void): ()
  *  are accepted only with a bare "session not found" body — a tool or report
  *  string that merely mentions the phrase must not latch a live runtime. */
 export function isSessionGoneForBackgroundPolling(error: unknown): boolean {
-  const data = error && typeof error === 'object' ? (error as { data?: unknown }).data : undefined
-  const reason = data && typeof data === 'object' ? (data as { reason?: unknown }).reason : undefined
+  const refusal = notFoundRefusalVerdict(error)
 
-  if (typeof reason === 'string') {
-    return reason === 'not_found'
+  if (refusal !== undefined) {
+    return refusal
   }
 
   if (error instanceof JsonRpcGatewayError && typeof error.code === 'number') {

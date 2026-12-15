@@ -745,6 +745,8 @@ def _post_workspace_parts(agent: Any) -> list[str]:
     if getattr(agent, "_bot_mode_protocol", True):
         parts.extend(_bot_mode_parts(agent))
     parts.append(platform_hint(agent))
+    from agent.user_device_prompt import agent_user_device_block
+    parts.append(agent_user_device_block(agent))  # "" unless the session has the user's computer
     return parts
 
 

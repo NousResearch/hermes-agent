@@ -83,7 +83,7 @@ def served_gateway(ws: "type | str" = "auto", ping=(PING_INTERVAL_S, PING_TIMEOU
     try:
         wait_until(lambda: uvicorn_server.started, what="uvicorn to serve the gateway route", timeout=15)
         # Warm it: the first connection of a fresh process pays boot costs that skew cadence.
-        warm = _upgraded_raw_socket(sock.getsockname()[1])
+        warm, _ = _upgraded_raw_socket(sock.getsockname()[1])
         warm.close()
         wait_until(lambda: len(handler.lines) >= 1, what="the warm connection's teardown", timeout=10)
         handler.lines.clear()
@@ -99,15 +99,36 @@ def served_gateway(ws: "type | str" = "auto", ping=(PING_INTERVAL_S, PING_TIMEOU
         assert not thread.is_alive(), "the served gateway kept running after should_exit"
 
 
-def _upgraded_raw_socket(port):
-    """Complete the WebSocket upgrade by hand and then read nothing: no pong ever goes back."""
+def _send_upgrade(port) -> socket.socket:
     client = socket.create_connection(("127.0.0.1", port))
     key = base64.b64encode(os.urandom(16)).decode()
     client.sendall(
         f"GET /api/ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
         f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
-    assert b" 101 " in client.recv(200), "the upgrade did not complete"
     return client
+
+
+def _read_upgrade(client: socket.socket) -> tuple[socket.socket, bytes]:
+    """Read the 101 response up to its blank line; return the socket and every byte read past it.
+
+    Those bytes are frames: on a loaded host the ``gateway.ready`` frame (and even the first ping)
+    is already queued behind the response when the first read runs, so dropping them would leave
+    the frame parser mid-frame.
+    """
+    client.settimeout(10)
+    received = b""
+    while b"\r\n\r\n" not in received:
+        chunk = client.recv(4096)
+        assert chunk, f"the server closed the socket during the upgrade: {received!r}"
+        received += chunk
+    head, _, frames = received.partition(b"\r\n\r\n")
+    assert b" 101 " in head.split(b"\r\n", 1)[0], f"the upgrade did not complete: {head!r}"
+    return client, frames
+
+
+def _upgraded_raw_socket(port) -> tuple[socket.socket, bytes]:
+    """Complete the WebSocket upgrade by hand; no pong goes back unless a scripted client sends it."""
+    return _read_upgrade(_send_upgrade(port))
 
 
 def _masked_pong(payload: bytes) -> bytes:
@@ -124,10 +145,11 @@ class _ScriptedWsClient:
     the OS froze (the kernel still ACKs; the protocol stack answers nothing).
     """
 
-    def __init__(self, sock: socket.socket):
+    def __init__(self, sock: socket.socket, frames: bytes = b""):
         self.sock = sock
-        self.buf = b""
+        self.buf = frames
         self.ping_times: list[float] = []
+        self.text_frames: list[bytes] = []
         self.t0 = time.monotonic()
         self.died_at: float | None = None
         self._dropped = 0
@@ -135,6 +157,8 @@ class _ScriptedWsClient:
     def pump(self, until: float) -> None:
         """Pump frames until wall time *until* (monotonic) or the wire ends."""
         self.sock.settimeout(0.1)
+        if self.died_at is None:
+            self._drain()  # frames that arrived with the upgrade reply are answered before any wait
         while time.monotonic() < until and self.died_at is None:
             try:
                 data = self.sock.recv(4096)
@@ -169,12 +193,19 @@ class _ScriptedWsClient:
                     self.sock.sendall(_masked_pong(payload))
                 else:
                     self._dropped += 1
+            elif op == 0x1:
+                self.text_frames.append(payload)
             elif op == 0x8:  # the transport failed us: a Close reached the wire
                 self.died_at = time.monotonic() - self.t0
                 return
 
     def answer(self, ping_index: int, payload: bytes) -> bool:
         raise NotImplementedError
+
+
+class _AlwaysAnswers(_ScriptedWsClient):
+    def answer(self, ping_index, payload):
+        return True
 
 
 class _NeverAnswers(_ScriptedWsClient):
@@ -230,7 +261,7 @@ def test_one_missed_pong_is_not_evidence_the_client_is_gone():
     """
     protocol = _require_strike_transport()
     with served_gateway(ws=protocol) as (_uvicorn, port, lines):
-        client = _DropsFirstThenAnswers(_upgraded_raw_socket(port))
+        client = _DropsFirstThenAnswers(*_upgraded_raw_socket(port))
         try:
             client.pump(until=client.t0 + _budget(2) + 2.5)  # >= 2 s past the two-strike kill point
             assert not lines, f"the strike policy killed a recovering client: {lines[0][1]}"
@@ -245,7 +276,7 @@ def test_single_strike_transport_kills_a_waking_client_at_interval_plus_timeout(
     """The baseline the policy changes: uvicorn's own ``ws="auto"`` fails the same waking client
     after its FIRST missed pong, at ``interval + timeout``."""
     with served_gateway(ws="auto") as (_uvicorn, port, lines):
-        client = _DropsFirstThenAnswers(_upgraded_raw_socket(port))
+        client = _DropsFirstThenAnswers(*_upgraded_raw_socket(port))
         try:
             life = _pump_until_logged(client, lines, what="the single-strike teardown line",
                                       timeout=_budget(1) + 5.0)
@@ -260,7 +291,7 @@ def test_two_consecutive_misses_kill_at_interval_plus_two_timeouts():
     ``interval + 2*timeout``: the default 20/20 cadence's 60 s."""
     protocol = _require_strike_transport()
     with served_gateway(ws=protocol) as (_uvicorn, port, lines):
-        client = _NeverAnswers(_upgraded_raw_socket(port))
+        client = _NeverAnswers(*_upgraded_raw_socket(port))
         try:
             life = _pump_until_logged(client, lines, what="the second strike's teardown line",
                                       timeout=_budget(2) + 5.0)
@@ -277,7 +308,7 @@ def test_a_miss_reset_by_a_pong_does_not_count_toward_the_second_strike():
     timeout, proving handle_pong clears _missed_pongs back to zero."""
     protocol = _require_strike_transport()
     with served_gateway(ws=protocol) as (_uvicorn, port, lines):
-        client = _MissesFirstAnswersSecondThenMisses(_upgraded_raw_socket(port))
+        client = _MissesFirstAnswersSecondThenMisses(*_upgraded_raw_socket(port))
         try:
             # I + T (miss #0, immediate re-ping #1 answered) + I + 2*T (miss #2, miss #3) = 2*I + 3*T
             expected = 2 * PING_INTERVAL_S + 3 * PING_TIMEOUT_S
@@ -386,12 +417,7 @@ def test_strike_policy_does_not_disturb_a_healthy_client():
     not kill, not stutter the cadence, and not change anything for everyone who never misses."""
     protocol = _require_strike_transport()
     with served_gateway(ws=protocol) as (_uvicorn, port, lines):
-
-        class _Always(_ScriptedWsClient):
-            def answer(self, ping_index, payload):
-                return True
-
-        client = _Always(_upgraded_raw_socket(port))
+        client = _AlwaysAnswers(*_upgraded_raw_socket(port))
         try:
             window = _budget(2) + 2.0  # 10 s at 2/3 cadence: past the two-strike kill point
             client.pump(until=client.t0 + window)
@@ -401,5 +427,43 @@ def test_strike_policy_does_not_disturb_a_healthy_client():
             assert 3 <= len(client.ping_times) <= int(window / PING_INTERVAL_S) + 2, client.ping_times
             gaps = [b - a for a, b in zip(client.ping_times, client.ping_times[1:])]
             assert all(g < PING_INTERVAL_S + 2.5 for g in gaps), f"cadence stuttered: {gaps}"
+        finally:
+            client.sock.close()
+
+
+def _queued_opcodes(sock: socket.socket) -> list[int]:
+    """Opcodes of the complete frames queued behind the 101 response, read with MSG_PEEK."""
+    _, _, frames = sock.recv(1 << 20, socket.MSG_PEEK).partition(b"\r\n\r\n")
+    opcodes = []
+    while len(frames) >= 2:
+        length, offset = frames[1] & 0x7F, 2
+        if length > 125:
+            width = 2 if length == 126 else 8
+            length, offset = int.from_bytes(frames[2:2 + width], "big"), 2 + width
+        if len(frames) < offset + length:
+            break
+        opcodes.append(frames[0] & 0x0F)
+        frames = frames[offset + length:]
+    return opcodes
+
+
+def test_frames_queued_behind_the_upgrade_response_keep_the_client_in_frame_sync():
+    """On a loaded runner the 101 response, the ``gateway.ready`` frame and the first ping arrive in
+    ONE read. Every byte past the response is a frame the scripted client must parse, and answer
+    before it waits for more: dropping them left it mid-frame, so a payload byte read as a Close
+    ended a healthy socket at 0.00 s and a bogus length swallowed every later ping (the strike
+    tests' teardown waits then timed out). The first read is held until the ping is queued, so
+    this worst case runs every time.
+    """
+    with served_gateway() as (_uvicorn, port, lines):
+        raw = _send_upgrade(port)
+        wait_until(lambda: 0x9 in _queued_opcodes(raw), what="the first ping queued behind the 101", timeout=10)
+        client = _AlwaysAnswers(*_read_upgrade(raw))
+        try:
+            client.pump(until=client.t0 + PING_TIMEOUT_S + 2.0)  # past the buffered ping's pong deadline
+            assert client.text_frames and b'"gateway.ready"' in client.text_frames[0], client.text_frames[:1]
+            assert client.ping_times, "the ping queued with the upgrade reply was never parsed"
+            assert client.died_at is None, f"the socket ended at {client.died_at:.2f}s"
+            assert not lines, f"the healthy socket was closed: {lines[0][1]}"
         finally:
             client.sock.close()

@@ -379,6 +379,15 @@ def test_streamed_certificate_failure_is_not_resent_non_streaming(is_async):
     assert (outcome.attempts, outcome.fell_back) == (1, True)  # one doomed connection, then the next provider
 
 
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_streamed_provider_refusal_is_not_resent_non_streaming(is_async):
+    """A Nous 403 refuses the request itself; a non-streaming resend gets the same 403."""
+    refused = sdk(403, "You tried to access something that you don't have permissions for.")
+    with patch("agent.auxiliary_client._aux_progress_active", return_value=True):
+        outcome = run_ladder([refused, refused], provider="nous", is_async=is_async)
+    assert (outcome.attempts, outcome.fell_back) == (1, True)
+
+
 @pytest.mark.parametrize("hook,expected", [
     ({"reason": FailoverReason.model_not_found, "should_fallback": False}, (1, False)),
     ({"reason": FailoverReason.rate_limit, "retryable": False, "should_rotate_credential": True}, (1, True)),

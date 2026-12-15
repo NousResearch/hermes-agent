@@ -1,6 +1,6 @@
 name: hermes-memory-wiki
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: f814c83d070944b376f16b20379867d64cef3d4b
+sha: a2cd37a61a887b9f82125be046bb7e096e349610
 subdir: memory-wiki
 description: 'Memory Wiki dashboard tab and opt-in native Desktop page: browsable subject pages and daily logs derived from local session
   history, plus a read-only Persistent Memory (MEMORY.md / USER.md) audit panel.'
@@ -8,7 +8,7 @@ maintainer: NousResearch
 tier: official
 requires_hermes: ">=0.21"
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/memory-wiki
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/f814c83d070944b376f16b20379867d64cef3d4b/assets/memory-wiki.jpg
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/a2cd37a61a887b9f82125be046bb7e096e349610/assets/memory-wiki.jpg
 platforms: []
 capabilities:
   provides_tools: []

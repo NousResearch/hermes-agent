@@ -143,7 +143,7 @@ class TestUsageAccountSection:
         monkeypatch.setattr("gateway.run.asyncio.to_thread", _fake_to_thread)
         monkeypatch.setattr(
             "gateway.slash_commands_status.fetch_account_usage",
-            lambda provider, base_url=None, api_key=None, **_kw: object(),
+            lambda provider, base_url=None, api_key=None: object(),
         )
         monkeypatch.setattr(
             "gateway.slash_commands_status.render_account_usage_lines",
@@ -185,7 +185,7 @@ class TestUsageAccountSection:
         runner._resolve_session_agent_runtime = lambda **kw: ("gpt-5.5", {"provider": "openai-codex"})
         monkeypatch.setattr(
             "gateway.slash_commands_status.fetch_account_usage",
-            lambda provider, base_url=None, api_key=None, **_kw: object(),
+            lambda provider, base_url=None, api_key=None: object(),
         )
         monkeypatch.setattr(
             "gateway.slash_commands_status.render_account_usage_lines",
@@ -226,7 +226,7 @@ class TestUsageAccountSection:
         monkeypatch.setattr("gateway.run.asyncio.to_thread", _fake_to_thread)
         monkeypatch.setattr(
             "gateway.slash_commands_status.fetch_account_usage",
-            lambda provider, base_url=None, api_key=None, **_kw: object(),
+            lambda provider, base_url=None, api_key=None: object(),
         )
         monkeypatch.setattr(
             "gateway.slash_commands_status.render_account_usage_lines",
@@ -314,3 +314,53 @@ class TestUsageContextBreakdown:
         # Zero-token category is dropped, not rendered.
         assert "Conversation" not in result
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slug", ["acme-pooled", "anthropic"])
+async def test_usage_is_fetched_and_rendered_inside_the_owning_profile_scope(monkeypatch, slug):
+    """A provider declaring ``account_usage_policy()`` (plugin installed only in the owning
+    profile) is fetched AND rendered under that profile: rendering reads the declared policy, so
+    rendering outside the scope fell back to the ambient profile's legacy lines."""
+    from contextlib import contextmanager
+
+    runner = _make_runner(SK)
+    runner.session_store.persistence = _handle(session=SimpleNamespace(
+        billing_provider=slug, billing_base_url=None))
+    runner.session_store.get_or_create_session.return_value = MagicMock(session_id="sess-1")
+    runner.session_store.load_transcript.return_value = []
+    scoped = threading.local()
+
+    @contextmanager
+    def owner_scope(source):
+        scoped.on = True
+        try:
+            yield
+        finally:
+            scoped.on = False
+
+    runner._profile_scope_for_source = owner_scope
+    runner._declares_usage_policy = lambda source, provider: provider == "acme-pooled"
+    seen = []
+
+    def fetch(provider, base_url=None, api_key=None, allow_account_fallback=False):
+        seen.append(("fetch", getattr(scoped, "on", False), allow_account_fallback))
+        return object()
+
+    def render(snapshot, markdown=False):
+        seen.append(("render", getattr(scoped, "on", False)))
+        return ["Acme pooled allowance: 99.9% used"] if getattr(scoped, "on", False) else ["ambient legacy"]
+
+    monkeypatch.setattr("gateway.slash_commands_status.fetch_account_usage", fetch)
+    monkeypatch.setattr("gateway.slash_commands_status.render_account_usage_lines", render)
+    monkeypatch.setattr("agent.account_usage_nous.nous_credits_lines", lambda **_kw: [])
+
+    result = await runner._handle_usage_command(MagicMock())
+    assert seen == [("fetch", True, slug == "anthropic"), ("render", True)]
+    assert "Acme pooled allowance: 99.9% used" in result and "ambient legacy" not in result
+
+    def broken(snapshot, markdown=False):
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr("gateway.slash_commands_status.render_account_usage_lines", broken)
+    assert "Acme pooled allowance" not in await runner._handle_usage_command(MagicMock())

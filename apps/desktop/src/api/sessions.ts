@@ -499,7 +499,8 @@ export function mutateSessionHttp<T>(
     if (method === 'DELETE') {
       const params = new URLSearchParams(query)
 
-      for (const [name, value] of Object.entries(identity)) {
+      // A DELETE has no body: its options (`keep_pinned`) and the fence identity ride the query.
+      for (const [name, value] of Object.entries({ ...payload, ...identity })) {
         params.set(name, String(value))
       }
 
@@ -1065,6 +1066,14 @@ export function getOlderSessionMessages(
   })
 }
 
+/** getAllSessionMessages stopped: the transcript is over the Desktop safe-load cap. */
+export class TranscriptTooLargeError extends Error {
+  constructor() {
+    super('Session transcript exceeds the Desktop safe-load limit; use the Web Dashboard export for this session.')
+    this.name = 'TranscriptTooLargeError'
+  }
+}
+
 export async function getAllSessionMessages(
   id: string,
   profile?: ProfileScope,
@@ -1094,9 +1103,7 @@ export async function getAllSessionMessages(
     jsonChars += (JSON.stringify(page.messages) ?? '').length
 
     if (jsonChars > maxJsonChars) {
-      throw new Error(
-        'Session transcript exceeds the Desktop safe-load limit; use the Web Dashboard export for this session.'
-      )
+      throw new TranscriptTooLargeError()
     }
 
     messages.push(...page.messages)

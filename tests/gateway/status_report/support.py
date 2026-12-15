@@ -151,9 +151,9 @@ def a_status_source() -> dict:
     return {
         "gateway_running": True, "gateway_state": "running", "gateway_exit_reason": None,
         "gateway_platforms": {"telegram": {"state": "connected"}},
-        "nous_session_valid": "valid",
+        "nous_session_valid": "valid", "version": "9.9.9",
         "install_id": "install-0001", "profiles": ["default", "work"], "active_sessions": 3,
-        "version": "9.9.9", "hermes_home": "/srv/hermes",
+        "hermes_home": "/srv/hermes",
     }
 
 
@@ -196,6 +196,11 @@ def assert_matches_contract(body: dict, kind: str, *, running: bool = True) -> N
         assert all(isinstance(value, str) for value in entry.values())
     if "nous_session_valid" in status:
         assert status["nous_session_valid"] in {"valid", "terminal", "unknown"}
+    assert isinstance(status.get("version", ""), str)
+    for key in ("memory", "disk"):
+        if key in status:
+            assert set(status[key]) == set(allowed[key])
+            assert status[key]["pressure"] in {"ok", "elevated", "critical", "unknown"}
 
 
 QUICK_RETRY_S = RESPONSES["quick_retry_s"]

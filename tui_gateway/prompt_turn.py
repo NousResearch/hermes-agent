@@ -10,10 +10,39 @@ post-turn follow-ups (queued prompt, goal continuation, notifications).
 from __future__ import annotations
 
 import dataclasses
+from typing import Any
+
+from tui_gateway import user_device_sidecar
+from session_rules.automation import DEFAULT_MAX_TURNS
 
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
+
+
+def _rebuild_for_user_device(sid: str, session: dict) -> None:
+    """Execution turned On (or another computer) since the agent was built: a fresh one for the same session."""
+    # The helpers are server.py globals, bound at install (bind_module): ty cannot see them here.
+    # The new agent runs this turn's model as the old one did: a /model --once pick is not a saved
+    # override, so the rebuild alone would fall back to the pinned or configured model.
+    old = session.get("agent")
+    running = {**_snapshot_agent_model_runtime(old), "primary_runtime": None} if old else None  # ty: ignore[unresolved-reference]
+    # Turn preparation already owns this scope when the session key is bound: clear_session_vars() is not
+    # nestable, so opening and clearing another scope would empty the rest of the turn's route.
+    from gateway.session_context import get_session_env  # health: allow PLC0415 -- bind_module rebinds this body onto server.py's globals, which do not carry it
+    owned = get_session_env("HERMES_SESSION_KEY", "") == session["session_key"]
+    tokens = [] if owned else _set_session_context(  # ty: ignore[unresolved-reference]
+        session["session_key"], cwd=_session_cwd(session), ui_session_id=sid)  # ty: ignore[unresolved-reference]
+    try:
+        new = _rebuild_session_agent(  # ty: ignore[unresolved-reference]
+            sid, session, session_id=session["session_key"],
+            platform_override=_session_source(session))  # ty: ignore[unresolved-reference]
+    finally:
+        _clear_session_context(tokens)  # ty: ignore[unresolved-reference]
+    if running and new is not None and any(getattr(new, k, "") != running[k] for k in ("model", "provider", "base_url")):
+        _restore_agent_model_runtime(new, running)  # ty: ignore[unresolved-reference]
+    elif running and new is not None:
+        new.reasoning_config = running["reasoning_config"]
 
 
 def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:
@@ -64,16 +93,17 @@ def _is_successful_goal_turn(result: Any, status: str, raw: Any) -> bool:
     return result.get("completed") is not False or is_max_iteration_handoff(result)
 
 
-def _active_goal_manager(session: dict):
-    """The session's GoalManager when a goal is active, else None."""
+def _active_goal_manager(session: dict, *, judging: bool = False):
+    """The session's GoalManager when a goal is active (``judging``: or paused waiting on the user,
+    whose blocker this turn may clear), else None."""
     from hermes_cli.goals import GoalManager
     try:
-        max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", 20) or 20)
+        max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
     except Exception:
-        max_turns = 20
+        max_turns = DEFAULT_MAX_TURNS
     goal_mgr = GoalManager(
         session_id=str(session.get("session_key") or ""), default_max_turns=max_turns)
-    return goal_mgr if goal_mgr.is_active() else None
+    return goal_mgr if (goal_mgr.judges_after_turn() if judging else goal_mgr.is_active()) else None
 
 
 def _plan_goal_compression_recovery(
@@ -149,7 +179,10 @@ def _admit_prompt_turn(
             return None
         images = list(session.get("attached_images", []) if image_paths is None else image_paths)
         if image_paths is None:
+            # Queued audio/video ride with the images; _route_turn_images splits them by kind.
+            images += session.get("attached_media") or []
             session["attached_images"] = []
+            session["attached_media"] = []
         inflight = session.get("inflight_turn")
         # A retained failed turn (see _fail_inflight_turn) is a stale leftover
         # by the time a new turn starts — replace it, never append onto it.
@@ -212,37 +245,68 @@ class _TurnScopes:
     profile: Any = None
 
 
-def _route_turn_images(agent, prompt: Any, images: list[str]) -> Any:
-    """Run message for a turn with attached images: "native" content parts, or "text" path
-    references the agent analyzes in-loop (never blocking submit on vision calls).
-    Decision table: agent/image_routing.py."""
+def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
+    """Run message for a turn with attached images, audio files and videos: native content parts
+    for each kind the route takes, else path notes the agent handles in-loop (never blocking submit
+    on vision calls). Decision tables: agent/image_routing.py, agent/media_input.py."""
+    from tui_gateway.session_history import _build_image_ref_message
+    from agent.media_input import split_media_paths
+    images, audio, video = split_media_paths(attachments)
+    modes = {"image": "text", "audio": "text", "video": "text"}
     try:
-        from agent.image_routing import build_native_content_parts, decide_image_input_mode
+        from agent.image_routing import decide_image_input_mode
+        from agent.media_input import decide_media_input_mode
         from hermes_cli.config import load_config as _tui_load_config
         _provider, _model = _active_image_routing_identity(agent)
-        mode = decide_image_input_mode(
-            _provider, _model, _tui_load_config(),
-            requested_provider=getattr(agent, "requested_provider", ""))
-        if getattr(agent, "api_mode", "") == "codex_app_server":
-            mode = "text"
-    except Exception as _img_exc:
-        print(f"[tui_gateway] image_routing decision failed, defaulting to text: {_img_exc}",
-              file=sys.stderr)
-        mode = "text"
-    if mode != "native":
-        return _build_image_ref_message(prompt, images)
-    try:
-        parts, skipped = build_native_content_parts(prompt, images)
-        if skipped:
-            print(
-                f"[tui_gateway] native image attachment skipped {len(skipped)} unreadable path(s)",
-                file=sys.stderr)
-        if any(p.get("type") == "image_url" for p in parts):
-            return parts
-    except Exception as _img_exc:
-        print(f"[tui_gateway] native attach failed, falling back to text: {_img_exc}",
-              file=sys.stderr)
-    return _build_image_ref_message(prompt, images)
+        cfg = _tui_load_config()
+        requested = getattr(agent, "requested_provider", "") or ""
+        api_mode = getattr(agent, "api_mode", "") or ""
+        modes["image"] = decide_image_input_mode(_provider, _model, cfg, requested_provider=requested)
+        for kind in ("audio", "video"):
+            modes[kind] = decide_media_input_mode(
+                kind, _provider, _model, cfg, requested_provider=requested, api_mode=api_mode)
+        if api_mode == "codex_app_server":
+            modes = dict.fromkeys(modes, "text")
+    except Exception as _img_exc:  # health: allow BLE001 -- routing must degrade to path notes, never drop the turn
+        print(f"[tui_gateway] image_routing decision failed, defaulting to text: {_img_exc}", file=sys.stderr)
+    native_images = images if modes["image"] == "native" else []
+    native_audio = audio if modes["audio"] == "native" else []
+    native_video = video if modes["video"] == "native" else []
+    text_audio = [a for a in audio if a not in native_audio]
+    text_video = [v for v in video if v not in native_video]
+    text_images = [i for i in images if i not in native_images]
+    if native_images or native_audio or native_video:
+        try:
+            from agent.media_input import build_native_media_parts
+            parts, skipped = build_native_media_parts(
+                _media_ref_text(prompt, text_audio, text_video) if (text_audio or text_video) else prompt,
+                native_images, audio_paths=native_audio, video_paths=native_video,
+                video_audio=modes["audio"] == "native")
+            for path, reason in skipped:
+                print(f"[tui_gateway] native attachment skipped ({reason}): {path}", file=sys.stderr)
+            if (notes := _media_ref_notes([p for p, _ in skipped if p in native_audio],
+                                          [p for p, _ in skipped if p in native_video])) and parts:
+                parts[0] = {"type": "text", "text": f"{notes}\n\n{parts[0]['text']}"}
+            if any(p.get("type") != "text" for p in parts):
+                if text_images:
+                    parts[0] = {"type": "text", "text": _build_image_ref_message(parts[0]["text"], text_images)}
+                return parts
+        except Exception as _img_exc:  # health: allow BLE001 -- a failed native attach falls back to path notes
+            print(f"[tui_gateway] native attach failed, falling back to text: {_img_exc}", file=sys.stderr)
+    text = _media_ref_text(prompt, audio, video) if (audio or video) else prompt
+    return _build_image_ref_message(text, images) if images else text
+
+
+def _media_ref_notes(audio: list[str], video: list[str]) -> str:
+    """Path notes for clips the model cannot take natively (the agent can hand them to a tool)."""
+    return "\n".join([*(f"[The user attached an audio file at: {p}]" for p in audio),
+                      *(f"[The user attached a video at: {p}]" for p in video)])
+
+
+def _media_ref_text(prompt: Any, audio: list[str], video: list[str]) -> str:
+    notes = _media_ref_notes(audio, video)
+    text = prompt if isinstance(prompt, str) else ""
+    return f"{notes}\n\n{text}" if text else f"{notes}\n\nWhat's in this attachment?"
 
 
 def _start_turn_voice() -> tuple[Any, bool]:
@@ -361,7 +425,7 @@ def _goal_followup_after_turn(
     if compression_exhausted or not _is_successful_goal_turn(result, status, raw):
         return goal_followup
     try:
-        if session.get("session_key") and (goal_mgr := _active_goal_manager(session)) is not None:
+        if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
             _active_deleg = 0
             try:
                 from hermes_cli.goals import count_active_delegations, gather_background_processes as _gather_bg
@@ -705,6 +769,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
         _sync_agent_compression_with_config(sid, session)
     _sync_agent_fallback_with_config(sid, session)  # chain added after the chat opened reaches this turn
     _sync_bot_capabilities(sid, session)  # Bot Chat: adopt Settings->Capabilities edits
+    user_device_sidecar.sync_agent(sid, session, lambda: _rebuild_for_user_device(sid, session))
     _adopt_out_of_band_turns(session)
     st.agent = agent = session["agent"]
     _sync_agent_daybreak(agent)
@@ -748,7 +813,11 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     if take_speech_interrupted():
         run_message = _prepend_note(run_message, SPEECH_INTERRUPTED_NOTE)
     run_message = _prepend_note(run_message, _pending_reaction_notes(session))
-    agent._voice_turn_pending = bool(session.pop("voice_turn", False))  # auxiliary.voice_chat route
+    # auxiliary.voice_chat route + the spoken-reply note (agent/voice_turn_route.py); a live-voice
+    # delegation takes only the voice reasoning (it keeps the session's model and its own note)
+    agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
+    agent._voice_reasoning_only_pending = session.get("client_surface") == "voice-live"
+    agent._voice_aside_pending = session.pop("voice_aside", None)
     return prompt, _prepend_note(run_message, _hud_surface_note(session)), cols, streamer
 
 
@@ -796,11 +865,12 @@ def _invoke_agent(
         _interim_assistant_cb if _load_interim_assistant_messages() else None)
     # A synthesized turn is typed at turn START so a crash persist writes a timeline event,
     # not a raw user bubble; the post-turn stamp is the fallback for an older agent.
+    from tui_gateway.session_history import _persist_turn_message
     st.run_kwargs = run_kwargs = {
         "conversation_history": list(st.history),
         "stream_callback": _stream,
         "persist_user_message": (
-            _build_persist_user_message(prompt, images, run_message) if images else prompt)}
+            _persist_turn_message(prompt, images, run_message) if images else prompt)}
     try:
         run_params = inspect.signature(agent.run_conversation).parameters
     except (TypeError, ValueError):
@@ -826,11 +896,15 @@ def _invoke_agent(
     _usage_stop, _usage_thread = _start_usage_ticker(sid, agent)
     try:
         from agent.notification_presentation import notification_turn, event_presentation_muted
-        with notification_turn(agent, muted=event_presentation_muted("message.delta", sid), session_id=sid):
-            st.result = agent.run_conversation(run_message, **st.run_kwargs)
-            # A held last line that never became a marker is part of the reply: deliver it.
-            if hold is not None and (rest := hold.finish()) and not getattr(agent, "_mute_notification_reply", False):
-                _emit_delta(rest)
+        device_token = user_device_sidecar.bind(sid, str(session.get("session_key") or ""), session.get("transport"))
+        try:
+            with notification_turn(agent, muted=event_presentation_muted("message.delta", sid), session_id=sid):
+                st.result = agent.run_conversation(run_message, **st.run_kwargs)
+                # A held last line that never became a marker is part of the reply: deliver it.
+                if hold is not None and (rest := hold.finish()) and not getattr(agent, "_mute_notification_reply", False):
+                    _emit_delta(rest)
+        finally:
+            user_device_sidecar.release(device_token)
     finally:
         # Stop AND join before anything emits: a tick surviving past message.complete would
         # roll the client's usage back to a stale snapshot (unbounded join: same worst case).
@@ -899,6 +973,14 @@ def _absorb_turn_result(
         _sync_session_key_after_compress(
             sid, session, clear_pending_title=False, restart_slash_worker=True)
     return status_note
+
+
+def _unsaved_marks(result: dict) -> dict:
+    """A reply the store did not take (``turn_finalizer._stamp_unsaved``): the same ``unsaved`` and
+    ``warning`` the session authority's ``message.complete`` carries."""
+    if not isinstance(result.get("unsaved"), str):
+        return {}
+    return {"unsaved": result["unsaved"], "warning": result.get("warning")}
 
 
 def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
@@ -976,6 +1058,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
         payload["reasoning"] = last_reasoning
     if status_note:
         payload["warning"] = status_note
+    payload.update(_unsaved_marks(result))
     # A runtime that delivers its final message as an interim (the Codex app-server bridge routes every
     # completed agentMessage there) never sets response_previewed; the client would render it twice (#125951).
     was_delivered = getattr(agent, "_interim_text_was_delivered", None)

@@ -34,11 +34,12 @@ from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRI
 from ..conversation._store.core import _delete_unreferenced_system_prompts
 from ..conversation._store.retirement import _local_conversations, retire_prunable
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
-from .._schema_ddl import _non_continuation_child_sql
+from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
 from ._portability import SessionPortability
 from ._retirement import prune_retired_tombstones
+from ._settled_results import compact_settled_results, settled_results_due
 
 __all__ = ["SQLiteSessionMaintenance"]
 
@@ -55,7 +56,7 @@ _SQL_IN_CHUNK = 900
 # Sessions deleted per write transaction during bulk prunes: keeps each writer-mutex hold brief
 # (tens of milliseconds instead of minutes on multi-GB stores) so turn-lease refreshes, heartbeats,
 # and live session turns interleave without hitting SQLITE_BUSY / WriterMutexTimeout.
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("hermes_state")
 _PRUNE_TX_BATCH = 200
 
 
@@ -235,8 +236,6 @@ _PRUNE_FILTERS = (
     ("max_tool_calls", "notnone", _one("COALESCE(s.tool_call_count, 0) <= ?")),
 )
 
-# Child ``c`` continues compression-ended ``p`` (same predicate as compression's child lookup).
-_CONTINUATION_EDGE_SQL = "p.end_reason = 'compression'\n" + _non_continuation_child_sql("c.", "p.id")
 
 
 def _continued_ancestors_sql(candidates_where: str) -> str:
@@ -249,22 +248,6 @@ def _continued_ancestors_sql(candidates_where: str) -> str:
             " SELECT p.id FROM kept k JOIN sessions c ON c.id = k.id JOIN sessions p ON p.id = c.parent_session_id"
             f" WHERE {_CONTINUATION_EDGE_SQL}"
             ") SELECT id FROM kept")
-
-
-# A pin covers the whole conversation, but a store can hold a pinned segment whose later
-# continuations were published unpinned; those still belong to the pinned chat.
-_PINNED_TAIL_SQL = ("WITH RECURSIVE tail(id) AS ("
-                    " SELECT c.id FROM sessions c JOIN sessions p ON p.id = c.parent_session_id"
-                    f" WHERE COALESCE(p.pinned, 0) = 1 AND {_CONTINUATION_EDGE_SQL}"
-                    " UNION"
-                    " SELECT c.id FROM tail t JOIN sessions p ON p.id = t.id JOIN sessions c ON c.parent_session_id = p.id"
-                    f" WHERE {_CONTINUATION_EDGE_SQL}"
-                    ") SELECT id FROM tail")
-
-
-def _not_pinned_sql(alias: str = "s") -> str:
-    """Predicate sparing pinned rows and the unpinned continuations a pinned segment covers."""
-    return f"COALESCE({alias}.pinned, 0) = 0 AND {alias}.id NOT IN ({_PINNED_TAIL_SQL})"
 
 
 _PRUNE_FILTER_NAMES = frozenset(name for name, _, _ in _PRUNE_FILTERS) | {"archived", "include_pinned", "lineage_tips_only"}
@@ -578,6 +561,14 @@ class SQLiteSessionMaintenance(SessionPortability):
         with translated():
             holder = self._store.holder()
             return tuple(SessionId(sid) for sid in holder._execute_write(_do) or [])
+
+    def compact_settled_results(self) -> int:
+        with translated():
+            holder = self._store.holder()
+            with holder._read_ctx() as conn:
+                if not settled_results_due(conn):
+                    return 0
+            return holder._execute_write(compact_settled_results)
 
     # ── selection reads and the idle archive ──────────────────────────────
 

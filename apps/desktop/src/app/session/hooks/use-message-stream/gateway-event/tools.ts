@@ -1,5 +1,6 @@
 import type { ToolCallMessagePart } from '@assistant-ui/react'
 
+import { endAgentTurn } from '@/app/chat/right-rail/preview-popout-bridge'
 import { isPreviewableTarget, toolPreviewOutcome } from '@/components/assistant-ui/tool/fallback-model'
 import { leaveIntroOnLayout } from '@/components/onboarding/first-run/intro'
 import { toolCallOwnerMessageId } from '@/lib/chat-messages'
@@ -9,7 +10,6 @@ import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { noteSkillManageComplete } from '@/store/ia-sticking'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
-import { releaseAgentLease } from '@/store/preview-lease'
 import { recordPreviewArtifact, reofferPreviewArtifact } from '@/store/preview-status'
 import { $sessionStates, storedSessionIdForRuntimeId } from '@/store/session-states'
 import { setupBeatResult } from '@/store/setup-beat'
@@ -123,11 +123,11 @@ function toolMayAffectBackgroundProcesses(payload: GatewayEventContext['payload'
 export function retireTurnToolProgress(eventType: string, sessionId: string): void {
   if (eventType === 'message.complete' || eventType === 'error') {
     clearSessionToolProgress(sessionId)
-    releaseAgentLease(sessionId)
+    endAgentTurn(sessionId)
   } else if (eventType === 'message.start') {
     // A new turn never inherits the last one's tab, even when that turn's end
     // was missed (reconnect, crash): its first look follows the user.
-    releaseAgentLease(sessionId)
+    endAgentTurn(sessionId)
   }
 }
 

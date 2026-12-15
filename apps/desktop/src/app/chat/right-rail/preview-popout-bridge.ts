@@ -82,6 +82,11 @@ type BridgeResponse =
  *  before queued work (e.g. a password fill) reaches the page. */
 type BridgeCancel = { cancel: true; id: string }
 
+/** The chat window saw `runtimeId`'s turn end (only it receives the gateway's
+ *  turn events): the pop-out drops that agent's lease, so Take control goes
+ *  away with the turn rather than with each request. */
+type BridgeTurnEnd = { runtimeId: string; turnEnd: true }
+
 let seq = 0
 
 type RelayBus = {
@@ -273,6 +278,13 @@ export function requestPopoutPreviewVault(
   )
 }
 
+/** `key`'s turn ended (or a new one began): drop its lease here and in a
+ *  popped-out Browser, whose Take control stays up for the whole turn. */
+export function endAgentTurn(key: string): void {
+  releaseAgentLease(key)
+  getBus()?.post({ runtimeId: key, turnEnd: true } satisfies BridgeTurnEnd)
+}
+
 /**
  * Run a vault binding op against THIS renderer's live document — the pop-out's
  * local binding map. `open` mints a session-less user binding for the active
@@ -347,6 +359,14 @@ export function installPopoutPreviewResponder(): () => void {
       return
     }
 
+    const turnEnd = data as Partial<BridgeTurnEnd>
+
+    if (turnEnd.turnEnd === true && typeof turnEnd.runtimeId === 'string') {
+      releaseAgentLease(turnEnd.runtimeId)
+
+      return
+    }
+
     const request = data as Partial<BridgeRequest> & { id?: unknown; kind?: unknown }
 
     if (
@@ -364,26 +384,20 @@ export function installPopoutPreviewResponder(): () => void {
     }
 
     const id = request.id
+    const tabId = windowBrowserTabId()
+
+    // An agent reading or acting here works in this window's tab until the
+    // chat window reports its turn ended (BridgeTurnEnd): Take control stays
+    // on screen between its actions, not only during one.
+    if (typeof request.runtimeId === 'string' && tabId) {
+      bindAgentLease(request.runtimeId, tabId)
+    }
 
     void (async () => {
       try {
         if (request.kind === 'act') {
-          // The agent acting here shows Take control on this window's tab for
-          // as long as it acts (its turn's end is seen by the chat window).
-          const key = typeof request.runtimeId === 'string' ? request.runtimeId : null
-
-          if (key) {
-            bindAgentLease(key, windowBrowserTabId() ?? '')
-          }
-
-          try {
-            const result = await actOnActivePreview(request.payload as ActPayload)
-            bus.post({ id, kind: 'act', result } satisfies BridgeResponse)
-          } finally {
-            if (key) {
-              releaseAgentLease(key)
-            }
-          }
+          const result = await actOnActivePreview(request.payload as ActPayload)
+          bus.post({ id, kind: 'act', result } satisfies BridgeResponse)
 
           return
         }

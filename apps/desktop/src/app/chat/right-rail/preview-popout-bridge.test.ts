@@ -283,4 +283,56 @@ describe('preview pop-out bridge', () => {
       stop()
     }
   })
+
+  it('keeps Take control on the popped-out tab for the whole turn, reads included', async () => {
+    isBrowserWindow.mockReturnValue(true)
+    readActivePreview.mockResolvedValue({ kind: 'url', text: 'page' })
+    actOnActivePreview.mockResolvedValue({ acted: 'click', success: true })
+    window.history.replaceState(null, '', '/?win=browser&tab=url:popped')
+
+    const lease = await import('@/store/preview-lease')
+    const { endAgentTurn, installPopoutPreviewResponder } = await import('./preview-popout-bridge')
+    const stop = installPopoutPreviewResponder()
+    const bus = new LoopbackChannel('hermes:preview-popout')
+    const answered = (id: string) =>
+      new Promise<void>(resolve =>
+        bus.addEventListener('message', event => {
+          if ((event.data as { id?: string; result?: unknown }).id === id && 'result' in (event.data as object)) {
+            resolve()
+          }
+        })
+      )
+
+    try {
+      // A forwarded read is the turn's first look: the pop-out's tab is now the agent's.
+      const read = answered('read-1')
+      bus.postMessage({ id: 'read-1', kind: 'read', payload: {}, runtimeId: 'rt-pop' })
+      await read
+      expect(lease.agentLeasedTabId('rt-pop')).toBe('url:popped')
+
+      // Between actions (the model thinking) the button must stay.
+      const act = answered('act-1')
+      bus.postMessage({ id: 'act-1', kind: 'act', payload: { kind: 'click', ref: 'b' }, runtimeId: 'rt-pop' })
+      await act
+      expect(lease.agentLeasedTabId('rt-pop')).toBe('url:popped')
+
+      // The chat window sees the turn end and tells the pop-out.
+      endAgentTurn('rt-pop')
+      expect(lease.agentLeasedTabId('rt-pop')).toBeUndefined()
+    } finally {
+      stop()
+      window.history.replaceState(null, '', '/')
+    }
+  })
+
+  it('the chat window announces a turn end to the pop-out', async () => {
+    const { endAgentTurn } = await import('./preview-popout-bridge')
+    const seen: unknown[] = []
+    const bus = new LoopbackChannel('hermes:preview-popout')
+
+    bus.addEventListener('message', event => seen.push(event.data))
+    endAgentTurn('rt-chat')
+
+    expect(seen).toContainEqual({ runtimeId: 'rt-chat', turnEnd: true })
+  })
 })

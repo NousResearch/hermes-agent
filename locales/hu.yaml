@@ -4047,3 +4047,32 @@ commands:
   platforms_messaging_only: "A `/platforms {action}` egy futó gateway adapterén hat: küldd el egy üzenetküldő csevegésből."
   backup_usage: "Használat: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — állapot-pillanatképek a Hermes beállításairól\n/backup export [profile] [-o output.tar.gz] — profil exportálása megosztható archívumba\n/backup import <archive.tar.gz> [--name <name>] — megosztott profilarchívum importálása új profilként"
   reload_usage: "Használat: /reload <mcp|skills>\n/reload mcp — MCP szerverek újratöltése a konfigurációból\n/reload skills — A ~/.hermes/skills/ újraolvasása az újonnan telepített vagy eltávolított skillekért"
+
+approvals_history:
+  header: "Jóváhagyási előzmények ({count} döntés, a legrégebbi elöl)"
+  empty: "Az elmúlt {days} napban nem volt jóváhagyási döntés."
+  empty_all: "Nincs rögzített jóváhagyási döntés."
+  no_store: "A munkamenet-adatbázis nem található: {path}"
+  col:
+    decision: "döntés"
+    ran: "futás"
+    grant: "jelenlegi engedély"
+  decision:
+    you_approved: "te hagytad jóvá"
+    smart_approved: "automatikusan jóváhagyva (okos jóváhagyás)"
+    earlier_grant: "automatikusan jóváhagyva (korábbi engedély)"
+    denied: "elutasítva"
+    no_answer: "nincs válasz (időtúllépés)"
+    blocked: "szabályzat blokkolta"
+  ran:
+    succeeded: "sikeres"
+    failed: "sikertelen (kilépési kód {code})"
+    interrupted: "megszakítva"
+    background: "háttérben elindítva"
+    not_run: "nem futott"
+  grant:
+    none: "nincs (újra kérdez)"
+  revoke_hint: "Állandó engedély visszavonása: hermes approvals revoke \"<bejegyzés>\""
+  retention: "A munkamenet-adatbázisból olvasva; a parancsok kitakarva, a bejegyzések a munkamenetekkel együtt járnak le."
+  revoked: "\"{entry}\" eltávolítva a command_allowlist-ből. Az egyező parancsok újra kérdeznek; a korábbi bejegyzések nem változnak."
+  revoke_missing: "\"{entry}\" nincs a command_allowlist-ben."

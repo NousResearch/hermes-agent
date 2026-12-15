@@ -4030,3 +4030,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` actúa sobre el adaptador de un gateway en ejecución: envíalo desde un chat de mensajería."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — instantáneas del estado y la configuración de Hermes\n/backup export [profile] [-o output.tar.gz] — exportar un perfil a un archivo compartible\n/backup import <archive.tar.gz> [--name <name>] — importar un archivo de perfil compartido como perfil nuevo"
   reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Recargar los servidores MCP\n/reload skills — Volver a escanear ~/.hermes/skills/ en busca de skills instaladas o eliminadas"
+
+approvals_history:
+  header: "Historial de aprobaciones ({count} decisiones, de la más antigua a la más reciente)"
+  empty: "No hay decisiones de aprobación en los últimos {days} días."
+  empty_all: "No hay decisiones de aprobación registradas."
+  no_store: "No se encontró la base de datos de sesiones: {path}"
+  col:
+    decision: "decisión"
+    ran: "ejecución"
+    grant: "permiso actual"
+  decision:
+    you_approved: "aprobado por ti"
+    smart_approved: "aprobado automáticamente (aprobación inteligente)"
+    earlier_grant: "aprobado automáticamente (permiso anterior)"
+    denied: "denegado"
+    no_answer: "sin respuesta (tiempo agotado)"
+    blocked: "bloqueado por la política"
+  ran:
+    succeeded: "correcto"
+    failed: "falló (salida {code})"
+    interrupted: "interrumpido"
+    background: "iniciado en segundo plano"
+    not_run: "no se ejecutó"
+  grant:
+    none: "ninguno (volverá a preguntar)"
+  revoke_hint: "Para revocar un permiso permanente: hermes approvals revoke \"<entrada>\""
+  retention: "Leído de la base de datos de sesiones; los comandos se ocultan y los registros caducan con sus sesiones."
+  revoked: "Se quitó \"{entry}\" de command_allowlist. Los comandos que coincidan volverán a preguntar; los registros anteriores no cambian."
+  revoke_missing: "\"{entry}\" no está en command_allowlist."

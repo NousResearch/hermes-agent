@@ -4030,3 +4030,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` atua no adaptador de um gateway em execução: envie-o a partir de um chat de mensagens."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — snapshots do estado e da configuração do Hermes\n/backup export [profile] [-o output.tar.gz] — exportar um perfil para um arquivo compartilhável\n/backup import <archive.tar.gz> [--name <name>] — importar um arquivo de perfil compartilhado como novo perfil"
   reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Recarregar os servidores MCP a partir da configuração\n/reload skills — Verificar novamente ~/.hermes/skills/ em busca de skills instaladas ou removidas"
+
+approvals_history:
+  header: "Histórico de aprovações ({count} decisões, da mais antiga)"
+  empty: "Nenhuma decisão de aprovação nos últimos {days} dias."
+  empty_all: "Nenhuma decisão de aprovação registrada."
+  no_store: "Banco de dados de sessões não encontrado: {path}"
+  col:
+    decision: "decisão"
+    ran: "execução"
+    grant: "permissão atual"
+  decision:
+    you_approved: "aprovado por você"
+    smart_approved: "aprovado automaticamente (aprovação inteligente)"
+    earlier_grant: "aprovado automaticamente (permissão anterior)"
+    denied: "negado"
+    no_answer: "sem resposta (tempo esgotado)"
+    blocked: "bloqueado pela política"
+  ran:
+    succeeded: "concluído"
+    failed: "falhou (saída {code})"
+    interrupted: "interrompido"
+    background: "iniciado em segundo plano"
+    not_run: "não executado"
+  grant:
+    none: "nenhuma (vai perguntar de novo)"
+  revoke_hint: "Para revogar uma permissão permanente: hermes approvals revoke \"<entrada>\""
+  retention: "Lido do banco de dados de sessões; os comandos são ocultados e os registros expiram com as sessões."
+  revoked: "\"{entry}\" removido de command_allowlist. Comandos correspondentes vão perguntar de novo; o histórico não muda."
+  revoke_missing: "\"{entry}\" não está em command_allowlist."

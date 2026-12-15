@@ -4030,3 +4030,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` 作用于运行中网关的适配器：请从消息聊天中发送。"
   backup_usage: "用法: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 配置/状态快照\n/backup export [profile] [-o output.tar.gz] — 将配置档导出为可分享的归档\n/backup import <archive.tar.gz> [--name <name>] — 将分享的配置档归档导入为新配置档"
   reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 从配置重新加载 MCP 服务器\n/reload skills — 重新扫描 ~/.hermes/skills/ 以发现新安装或已移除的技能"
+
+approvals_history:
+  header: "审批历史（{count} 条决定，按时间先后）"
+  empty: "最近 {days} 天没有审批决定。"
+  empty_all: "没有记录的审批决定。"
+  no_store: "未找到会话数据库：{path}"
+  col:
+    decision: "决定"
+    ran: "执行"
+    grant: "当前授权"
+  decision:
+    you_approved: "由你批准"
+    smart_approved: "自动批准（智能审批）"
+    earlier_grant: "自动批准（先前的授权）"
+    denied: "已拒绝"
+    no_answer: "无回应（超时）"
+    blocked: "被策略阻止"
+  ran:
+    succeeded: "成功"
+    failed: "失败（退出码 {code}）"
+    interrupted: "已中断"
+    background: "已在后台启动"
+    not_run: "未执行"
+  grant:
+    none: "无（会再次询问）"
+  revoke_hint: "撤销永久授权：hermes approvals revoke \"<条目>\""
+  retention: "读取自会话数据库；命令已脱敏，记录随会话一同过期。"
+  revoked: "已从 command_allowlist 移除 \"{entry}\"。匹配的命令将再次询问；过去的记录保持不变。"
+  revoke_missing: "\"{entry}\" 不在 command_allowlist 中。"

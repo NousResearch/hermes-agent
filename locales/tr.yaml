@@ -4030,3 +4030,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` çalışan bir ağ geçidinin bağdaştırıcısına etki eder: bir mesajlaşma sohbetinden gönderin."
   backup_usage: "Kullanım: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes yapılandırma/durum anlık görüntüleri\n/backup export [profile] [-o output.tar.gz] — bir profili paylaşılabilir bir arşive aktar\n/backup import <archive.tar.gz> [--name <name>] — paylaşılan bir profil arşivini yeni profil olarak içe aktar"
   reload_usage: "Kullanım: /reload <mcp|skills>\n/reload mcp — MCP sunucularını yapılandırmadan yeniden yükle\n/reload skills — Yeni kurulan veya kaldırılan skill'ler için ~/.hermes/skills/ dizinini yeniden tara"
+
+approvals_history:
+  header: "Onay geçmişi ({count} karar, eskiden yeniye)"
+  empty: "Son {days} günde onay kararı yok."
+  empty_all: "Kayıtlı onay kararı yok."
+  no_store: "Oturum veritabanı bulunamadı: {path}"
+  col:
+    decision: "karar"
+    ran: "çalışma"
+    grant: "şu anki izin"
+  decision:
+    you_approved: "senin onayınla"
+    smart_approved: "otomatik onay (akıllı onay)"
+    earlier_grant: "otomatik onay (önceki izin)"
+    denied: "reddedildi"
+    no_answer: "yanıt yok (zaman aşımı)"
+    blocked: "politika tarafından engellendi"
+  ran:
+    succeeded: "başarılı"
+    failed: "başarısız (çıkış {code})"
+    interrupted: "kesildi"
+    background: "arka planda başlatıldı"
+    not_run: "çalışmadı"
+  grant:
+    none: "yok (yeniden sorar)"
+  revoke_hint: "Kalıcı bir izni geri almak için: hermes approvals revoke \"<girdi>\""
+  retention: "Oturum veritabanından okundu; komutlar maskelenir ve kayıtlar oturumlarıyla birlikte silinir."
+  revoked: "\"{entry}\" command_allowlist'ten kaldırıldı. Eşleşen komutlar yeniden soracak; geçmiş kayıtlar değişmedi."
+  revoke_missing: "\"{entry}\" command_allowlist içinde yok."

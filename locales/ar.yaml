@@ -4030,3 +4030,32 @@ commands:
   platforms_messaging_only: "يعمل `/platforms {action}` على محوّل بوابة قيد التشغيل: أرسله من محادثة مراسلة."
   backup_usage: "الاستخدام: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — لقطات لحالة إعدادات Hermes\n/backup export [profile] [-o output.tar.gz] — تصدير ملف شخصي إلى أرشيف قابل للمشاركة\n/backup import <archive.tar.gz> [--name <name>] — استيراد أرشيف ملف شخصي مشترك كملف شخصي جديد"
   reload_usage: "الاستخدام: /reload <mcp|skills>\n/reload mcp — إعادة تحميل خوادم MCP من الإعدادات\n/reload skills — إعادة فحص ~/.hermes/skills/ بحثًا عن المهارات المثبّتة أو المحذوفة حديثًا"
+
+approvals_history:
+  header: "سجل الموافقات ({count} قرارات، الأقدم أولًا)"
+  empty: "لا توجد قرارات موافقة خلال آخر {days} يومًا."
+  empty_all: "لا توجد قرارات موافقة مسجلة."
+  no_store: "لم يتم العثور على قاعدة بيانات الجلسات: {path}"
+  col:
+    decision: "القرار"
+    ran: "التنفيذ"
+    grant: "الإذن الحالي"
+  decision:
+    you_approved: "وافقت عليه"
+    smart_approved: "موافقة تلقائية (الموافقة الذكية)"
+    earlier_grant: "موافقة تلقائية (إذن سابق)"
+    denied: "مرفوض"
+    no_answer: "لا رد (انتهت المهلة)"
+    blocked: "محظور بموجب السياسة"
+  ran:
+    succeeded: "نجح"
+    failed: "فشل (رمز الخروج {code})"
+    interrupted: "توقف"
+    background: "بدأ في الخلفية"
+    not_run: "لم يُنفَّذ"
+  grant:
+    none: "لا شيء (سيسأل مجددًا)"
+  revoke_hint: "لإلغاء إذن دائم: hermes approvals revoke \"<الإدخال>\""
+  retention: "مقروء من قاعدة بيانات الجلسات؛ الأوامر منقّحة والسجلات تنتهي مع جلساتها."
+  revoked: "أُزيل \"{entry}\" من command_allowlist. ستطلب الأوامر المطابقة الموافقة مجددًا؛ السجلات السابقة لم تتغير."
+  revoke_missing: "\"{entry}\" غير موجود في command_allowlist."

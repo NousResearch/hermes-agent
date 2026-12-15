@@ -481,6 +481,15 @@ class MessageReadsMixin(MessageBase):
                 and ("blocked" in row.message.content.lower() or "approval" in row.message.content.lower())]
         return iter(hits)
 
+    def terminal_approval_results(self, *, since_ts: float) -> Iterator[tuple[str, str, str, float]]:
+        scope = self._backend.scope
+        rows = sorted(((session_id, row) for session_id, transcript in self._ns(scope)["transcripts"].items() for row in transcript.rows
+                       if row.message.role == "tool" and row.message.tool_name == "terminal" and row.message.tool_call_id is not None
+                       and row.epoch >= since_ts and isinstance(row.message.content, str)
+                       and ("blocked" in row.message.content.lower() or "approval" in row.message.content.lower())),
+                      key=lambda pair: (pair[1].epoch, pair[1].id))
+        return iter([(session_id, row.message.tool_call_id, row.message.content, row.epoch) for session_id, row in rows])
+
     def has_any_message(self) -> bool:
         scope = self._backend.scope
         return any(transcript.rows for transcript in self._ns(scope)["transcripts"].values())

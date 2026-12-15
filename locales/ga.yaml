@@ -4030,3 +4030,32 @@ commands:
   platforms_messaging_only: "Oibríonn `/platforms {action}` ar oiriúnaitheoir geata atá ag rith: seol é ó chomhrá teachtaireachtaí."
   backup_usage: "Úsáid: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — pictiúir staide de chumraíocht Hermes\n/backup export [profile] [-o output.tar.gz] — easpórtáil próifíl go cartlann inroinnte\n/backup import <archive.tar.gz> [--name <name>] — iompórtáil cartlann próifíle roinnte mar phróifíl nua"
   reload_usage: "Úsáid: /reload <mcp|skills>\n/reload mcp — Athlódáil freastalaithe MCP ón gcumraíocht\n/reload skills — Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"
+
+approvals_history:
+  header: "Stair na gceadaithe ({count} cinneadh, an ceann is sine ar dtús)"
+  empty: "Níl aon chinneadh ceadaithe le {days} lá anuas."
+  empty_all: "Níl aon chinneadh ceadaithe taifeadta."
+  no_store: "Níor aimsíodh bunachar sonraí na seisiún: {path}"
+  col:
+    decision: "cinneadh"
+    ran: "rith"
+    grant: "cead anois"
+  decision:
+    you_approved: "ceadaithe agatsa"
+    smart_approved: "ceadaithe go huathoibríoch (ceadú cliste)"
+    earlier_grant: "ceadaithe go huathoibríoch (cead níos luaithe)"
+    denied: "diúltaithe"
+    no_answer: "gan freagra (am istigh)"
+    blocked: "bactha ag an mbeartas"
+  ran:
+    succeeded: "d'éirigh leis"
+    failed: "theip air (cód scoir {code})"
+    interrupted: "briseadh isteach air"
+    background: "tosaithe sa chúlra"
+    not_run: "níor ritheadh"
+  grant:
+    none: "dada (fiafróidh arís)"
+  revoke_hint: "Chun cead buan a chúlghairm: hermes approvals revoke \"<iontráil>\""
+  retention: "Léite ó bhunachar sonraí na seisiún; tá na horduithe ceilte agus téann na taifid in éag lena seisiúin."
+  revoked: "Baineadh \"{entry}\" de command_allowlist. Fiafróidh orduithe comhoiriúnacha arís; níl na taifid roimhe athraithe."
+  revoke_missing: "Níl \"{entry}\" in command_allowlist."

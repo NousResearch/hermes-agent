@@ -4343,3 +4343,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` agit sur l'adaptateur d'une passerelle en cours d'exécution : envoyez-le depuis un chat de messagerie."
   backup_usage: "Usage: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — instantanés de l'état et de la configuration de Hermes\n/backup export [profile] [-o output.tar.gz] — exporter un profil vers une archive partageable\n/backup import <archive.tar.gz> [--name <name>] — importer une archive de profil partagée comme nouveau profil"
   reload_usage: "Usage: /reload <mcp|skills>\n/reload mcp — Recharger les serveurs MCP depuis la configuration\n/reload skills — Réanalyser ~/.hermes/skills/ pour détecter les skills installées ou supprimées"
+
+approvals_history:
+  header: "Historique des approbations ({count} décisions, de la plus ancienne à la plus récente)"
+  empty: "Aucune décision d'approbation ces {days} derniers jours."
+  empty_all: "Aucune décision d'approbation enregistrée."
+  no_store: "Base de données des sessions introuvable : {path}"
+  col:
+    decision: "décision"
+    ran: "exécution"
+    grant: "autorisation actuelle"
+  decision:
+    you_approved: "approuvé par vous"
+    smart_approved: "approuvé automatiquement (approbation intelligente)"
+    earlier_grant: "approuvé automatiquement (autorisation antérieure)"
+    denied: "refusé"
+    no_answer: "pas de réponse (délai dépassé)"
+    blocked: "bloqué par la politique"
+  ran:
+    succeeded: "réussi"
+    failed: "échec (code {code})"
+    interrupted: "interrompu"
+    background: "lancé en arrière-plan"
+    not_run: "non exécuté"
+  grant:
+    none: "aucune (redemandera)"
+  revoke_hint: "Pour révoquer une autorisation permanente : hermes approvals revoke \"<entrée>\""
+  retention: "Lu depuis la base de données des sessions ; les commandes sont masquées et les entrées expirent avec leurs sessions."
+  revoked: "\"{entry}\" retiré de command_allowlist. Les commandes correspondantes redemanderont ; l'historique reste inchangé."
+  revoke_missing: "\"{entry}\" ne figure pas dans command_allowlist."

@@ -4030,3 +4030,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` wirkt auf den Adapter eines laufenden Gateways: sende es aus einem Messaging-Chat."
   backup_usage: "Verwendung: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Zustands-Snapshots der Hermes-Konfiguration\n/backup export [profile] [-o output.tar.gz] — ein Profil in ein teilbares Archiv exportieren\n/backup import <archive.tar.gz> [--name <name>] — ein geteiltes Profilarchiv als neues Profil importieren"
   reload_usage: "Verwendung: /reload <mcp|skills>\n/reload mcp — MCP-Server aus der Konfiguration neu laden\n/reload skills — ~/.hermes/skills/ erneut nach neu installierten oder entfernten Skills durchsuchen"
+
+approvals_history:
+  header: "Freigabeverlauf ({count} Entscheidungen, älteste zuerst)"
+  empty: "Keine Freigabeentscheidungen in den letzten {days} Tagen."
+  empty_all: "Keine Freigabeentscheidungen gespeichert."
+  no_store: "Sitzungsdatenbank nicht gefunden: {path}"
+  col:
+    decision: "Entscheidung"
+    ran: "Ausführung"
+    grant: "Freigabe jetzt"
+  decision:
+    you_approved: "von dir freigegeben"
+    smart_approved: "automatisch freigegeben (Smart Approval)"
+    earlier_grant: "automatisch freigegeben (frühere Freigabe)"
+    denied: "abgelehnt"
+    no_answer: "keine Antwort (Zeitüberschreitung)"
+    blocked: "durch Richtlinie blockiert"
+  ran:
+    succeeded: "erfolgreich"
+    failed: "fehlgeschlagen (Exit {code})"
+    interrupted: "unterbrochen"
+    background: "im Hintergrund gestartet"
+    not_run: "nicht ausgeführt"
+  grant:
+    none: "keine (fragt erneut)"
+  revoke_hint: "Dauerhafte Freigabe widerrufen: hermes approvals revoke \"<Eintrag>\""
+  retention: "Aus der Sitzungsdatenbank gelesen; Befehle sind geschwärzt und Einträge verfallen mit ihren Sitzungen."
+  revoked: "\"{entry}\" aus command_allowlist entfernt. Passende Befehle fragen wieder; frühere Einträge bleiben unverändert."
+  revoke_missing: "\"{entry}\" steht nicht in command_allowlist."

@@ -367,6 +367,21 @@ def test_blocked_tool_result_payloads_stream_marked_tool_rows_since_a_time(backe
     assert list(store_b.messages.blocked_tool_result_payloads(since_ts=0.0)) == []
 
 
+def test_terminal_approval_results_stream_terminal_rows_oldest_first(backend, scope_a, scope_b):
+    store_a = backend.open(scope_a)
+    store_a.sessions.create(NewSession(session_id=S, source="cli"))
+    repo = store_a.messages
+    repo.append(S, msg('{"approval": "old"}', 0, "tool", tool_call_id="old", tool_name="terminal"))
+    repo.append(S, msg('{"approval": "approved"}', 9, "tool", tool_call_id="later", tool_name="terminal"))
+    repo.append(S, msg("BLOCKED: User denied", 6, "tool", tool_call_id="denied", tool_name="terminal"))
+    repo.append(S, msg("BLOCKED: other tool", 7, "tool", tool_call_id="web", tool_name="web_search"))
+    repo.append(S, msg("plain output", 8, "tool", tool_call_id="ran", tool_name="terminal"))
+    # CONTRACT: only terminal results that carry a decision, with their time, oldest first.
+    assert [(sid, cid, at) for sid, cid, _content, at in repo.terminal_approval_results(since_ts=ts(5))] == [
+        (S, "denied", ts(6)), (S, "later", ts(9))]
+    assert list(backend.open(scope_b).messages.terminal_approval_results(since_ts=0.0)) == []
+
+
 def test_has_any_message_and_spillover_reference_rows_read_the_whole_scope(backend, scope_a, scope_b):
     store_a = backend.open(scope_a)
     store_b = backend.open(scope_b)

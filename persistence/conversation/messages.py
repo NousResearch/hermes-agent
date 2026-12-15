@@ -1413,6 +1413,10 @@ class MessageRepository(Protocol):
         """``(session_id, tool_call_id, tool_name, content)`` of the tool rows with a call id since ``since_ts`` whose stored text content holds ``BLOCKED`` or ``approval`` in any ASCII case, in no defined order, streamed in batches inside one read that ends when the iterator is exhausted or closed."""
         ...
 
+    def terminal_approval_results(self, *, since_ts: float) -> Iterator[tuple[str, str, str, float]]:
+        """``(session_id, tool_call_id, content, timestamp)`` of the ``terminal`` tool rows with a call id since ``since_ts`` whose stored text content holds ``BLOCKED`` or ``approval`` in any ASCII case, oldest first, streamed in batches inside one read that ends when the iterator is exhausted or closed."""
+        ...
+
     def has_any_message(self) -> bool:
         """Whether the scope holds any transcript row (False when the store has no transcript table yet)."""
         ...

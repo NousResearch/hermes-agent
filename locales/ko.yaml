@@ -4030,3 +4030,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}`은(는) 실행 중인 게이트웨이의 어댑터에 적용됩니다. 메시징 채팅에서 보내세요."
   backup_usage: "사용법: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 설정/상태 스냅샷\n/backup export [profile] [-o output.tar.gz] — 프로필을 공유 가능한 아카이브로 내보내기\n/backup import <archive.tar.gz> [--name <name>] — 공유된 프로필 아카이브를 새 프로필로 가져오기"
   reload_usage: "사용법: /reload <mcp|skills>\n/reload mcp — 설정에서 MCP 서버 다시 불러오기\n/reload skills — ~/.hermes/skills/를 다시 스캔해 새로 설치되거나 제거된 스킬 반영"
+
+approvals_history:
+  header: "승인 기록 ({count}건, 오래된 순)"
+  empty: "최근 {days}일 동안 승인 결정이 없습니다."
+  empty_all: "기록된 승인 결정이 없습니다."
+  no_store: "세션 데이터베이스를 찾을 수 없습니다: {path}"
+  col:
+    decision: "결정"
+    ran: "실행"
+    grant: "현재 허용"
+  decision:
+    you_approved: "내가 승인함"
+    smart_approved: "자동 승인 (스마트 승인)"
+    earlier_grant: "자동 승인 (이전 허용)"
+    denied: "거부됨"
+    no_answer: "응답 없음 (시간 초과)"
+    blocked: "정책에 의해 차단됨"
+  ran:
+    succeeded: "성공"
+    failed: "실패 (종료 코드 {code})"
+    interrupted: "중단됨"
+    background: "백그라운드에서 시작됨"
+    not_run: "실행되지 않음"
+  grant:
+    none: "없음 (다시 물어봄)"
+  revoke_hint: "영구 허용을 취소하려면: hermes approvals revoke \"<항목>\""
+  retention: "세션 데이터베이스에서 읽음. 명령은 가려지며 기록은 세션과 함께 만료됩니다."
+  revoked: "command_allowlist에서 \"{entry}\"을(를) 제거했습니다. 일치하는 명령은 다시 묻습니다. 과거 기록은 그대로입니다."
+  revoke_missing: "\"{entry}\"은(는) command_allowlist에 없습니다."

@@ -4030,3 +4030,32 @@ commands:
   platforms_messaging_only: "`/platforms {action}` は実行中のゲートウェイのアダプターに作用します。メッセージングのチャットから送信してください。"
   backup_usage: "使い方: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes の設定と状態のスナップショット\n/backup export [profile] [-o output.tar.gz] — プロファイルを共有可能なアーカイブにエクスポート\n/backup import <archive.tar.gz> [--name <name>] — 共有されたプロファイルアーカイブを新しいプロファイルとしてインポート"
   reload_usage: "使い方: /reload <mcp|skills>\n/reload mcp — 設定から MCP サーバーを再読み込み\n/reload skills — ~/.hermes/skills/ を再スキャンし、新規インストールまたは削除されたスキルを検出"
+
+approvals_history:
+  header: "承認履歴（{count} 件、古い順）"
+  empty: "過去 {days} 日間に承認の判断はありません。"
+  empty_all: "記録された承認の判断はありません。"
+  no_store: "セッションデータベースが見つかりません: {path}"
+  col:
+    decision: "判断"
+    ran: "実行"
+    grant: "現在の許可"
+  decision:
+    you_approved: "あなたが承認"
+    smart_approved: "自動承認（スマート承認）"
+    earlier_grant: "自動承認（以前の許可）"
+    denied: "拒否"
+    no_answer: "応答なし（タイムアウト）"
+    blocked: "ポリシーによりブロック"
+  ran:
+    succeeded: "成功"
+    failed: "失敗（終了コード {code}）"
+    interrupted: "中断"
+    background: "バックグラウンドで開始"
+    not_run: "実行されず"
+  grant:
+    none: "なし（再度確認）"
+  revoke_hint: "常時許可を取り消すには: hermes approvals revoke \"<エントリ>\""
+  retention: "セッションデータベースから読み取り。コマンドは伏せ字にされ、記録はセッションとともに期限切れになります。"
+  revoked: "command_allowlist から \"{entry}\" を削除しました。該当するコマンドは再度確認します。過去の記録は変わりません。"
+  revoke_missing: "\"{entry}\" は command_allowlist にありません。"

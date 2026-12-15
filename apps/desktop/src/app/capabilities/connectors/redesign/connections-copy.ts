@@ -42,9 +42,20 @@ export interface ConnectionsCopy {
   }
   categories: Record<ConnectionCategoryId, { name: string; subtitle: string }>
   disconnect: {
+    /** The accounts an app-level disconnect signs out, by name. */
+    accounts: (names: string) => string
     body: (name: string) => string
     cancel: string
+    /** The accounts changed under an open confirmation: it shows the new set and asks again. */
+    changed: string
+    chooseOne: string
+    /** The accounts are still loading; nothing can be confirmed yet. */
+    loading: string
+    /** A connected app whose account list could not be read: nothing was disconnected. */
+    unavailable: (app: string) => string
     confirm: string
+    /** What disconnecting leaves behind: nothing in Hermes is deleted, and the app's own grant list. */
+    keeps: (name: string) => string
     title: (name: string) => string
   }
   errors: {
@@ -123,6 +134,8 @@ export interface ConnectionsCopy {
     close: string
     connected: string
     connectedOn: (date: string) => string
+    /** An account name several accounts share, numbered in list order. */
+    numberedAccount: (name: string, n: number) => string
     disconnectFailed: (app: string) => string
     facetDescriptions: Record<ToolFacet, string>
     finishSignIn: string
@@ -266,9 +279,16 @@ export const en: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Accounts that stop working: ${names}.`,
     body: name => `Every agent loses access to ${name}. You can connect again anytime.`,
     cancel: 'Cancel',
+    chooseOne: 'Remove one account instead',
+    changed: 'The accounts changed since you opened this. Check the list, then confirm again.',
+    loading: 'Loading the accounts this disconnect signs out…',
+    unavailable: app => `Couldn’t load the ${app} accounts, so nothing was disconnected.`,
     confirm: 'Disconnect',
+    keeps: name =>
+      `Disconnecting deletes nothing in Hermes: chats and files that already used ${name} stay until you delete them. To make sure ${name} no longer lists Hermes, check the security settings of your ${name} account.`,
     title: name => `Disconnect ${name}?`
   },
   errors: {
@@ -354,6 +374,7 @@ export const en: ConnectionsCopy = {
     close: 'Close',
     connected: 'Connected',
     connectedOn: date => `Connected ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Couldn’t disconnect ${app}. Check your connection and `,
     facetDescriptions: {
       destructive: 'Permanent deletion',

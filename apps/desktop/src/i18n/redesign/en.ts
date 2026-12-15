@@ -48,7 +48,6 @@ export const enRedesign: RedesignOverlay = {
     unavailable: 'Connectors are unavailable for this chat.'
   },
   quickEntry: {
-    targetLabel: 'Target chat',
     wrongSession: 'A different chat accepted the prompt.',
     acceptanceUnknown: 'The prompt was sent. Hermes could not confirm whether the selected chat accepted it.',
     submitUnavailable: 'This chat is unavailable for sending prompts.'

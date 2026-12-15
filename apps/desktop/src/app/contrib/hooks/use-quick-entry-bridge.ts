@@ -1,12 +1,15 @@
 import { useEffect, useRef } from 'react'
 
-import { getRuntimeI18nLocale, subscribeRuntimeI18nLocale, translateNow } from '@/i18n'
+import { translateNow, useI18n } from '@/i18n'
+import { attachmentId } from '@/lib/chat-runtime'
+import { type ComposerAttachment, createComposerAttachmentOccurrenceId } from '@/store/composer'
 import {
   initQuickEntryBridge,
   QUICK_TARGET_CURRENT,
   QUICK_TARGET_NEW,
   type QuickEntrySessionOption,
   type QuickEntrySubmitResult,
+  type QuickEntryWindowImage,
   setQuickEntrySubmitHandler
 } from '@/store/quick-entry'
 import { $gatewayState, $sessions } from '@/store/session'
@@ -16,7 +19,11 @@ import { isAuxiliaryWindow } from '@/store/windows'
 interface QuickEntryBridgeParams {
   submitText: (
     text: string,
-    options?: { onAccepted?: (identity: QuickEntryAcceptedIdentity) => void }
+    options?: {
+      attachments?: ComposerAttachment[]
+      onDeliveryUnknown?: () => void
+      onAccepted?: (identity: QuickEntryAcceptedIdentity) => void
+    }
   ) => Promise<boolean> | boolean
   submitTextToNewSession: (text: string, owner?: string) => Promise<{ runtimeSessionId: string; sessionId: string }>
 }
@@ -57,6 +64,19 @@ export function quickEntrySubmitAck(
     : { ok: true }
 }
 
+/** The reviewed window capture as an explicit image attachment of this one
+ *  send, never added to (or swept up with) the main composer's own chips. */
+export function quickEntryWindowAttachment(image: QuickEntryWindowImage): ComposerAttachment {
+  return {
+    detail: image.path,
+    id: attachmentId('image', image.path),
+    kind: 'image',
+    label: 'window.png',
+    occurrenceId: createComposerAttachmentOccurrenceId(),
+    path: image.path
+  }
+}
+
 function sessionOptions(): QuickEntrySessionOption[] {
   return $sessions
     .get()
@@ -88,6 +108,7 @@ function sessionOptions(): QuickEntrySessionOption[] {
  * one keystroke would send N prompts.
  */
 export function useQuickEntryBridge({ submitText, submitTextToNewSession }: QuickEntryBridgeParams): void {
+  const { locale } = useI18n()
   const submitTextRef = useRef(submitText)
   submitTextRef.current = submitText
   const submitNewRef = useRef(submitTextToNewSession)
@@ -98,7 +119,7 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       return
     }
 
-    setQuickEntrySubmitHandler(async ({ correlationId, target, text }) => {
+    setQuickEntrySubmitHandler(async ({ correlationId, image, target, text }) => {
       let acknowledged = false
 
       const ack = (result: QuickEntrySubmitResult) => {
@@ -191,22 +212,38 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
       }
 
       let acceptedIdentity: null | QuickEntryAcceptedIdentity = null
+      let uncertain = false
+      const unknown: QuickEntrySubmitResult = {
+        code: 'delivery-unknown',
+        message: translateNow('settings.quickEntry.unconfirmed'),
+        ok: false,
+        retryable: false
+      }
 
       try {
         const submitted = await submitTextRef.current(text, {
+          // Omission would inherit the primary composer’s staged files.
+          attachments: image ? [quickEntryWindowAttachment(image)] : [],
+          onDeliveryUnknown: () => {
+            uncertain = true
+          },
           onAccepted: identity => {
             acceptedIdentity = identity
           }
         })
 
-        ack(quickEntrySubmitAck(submitted, acceptedIdentity))
+        ack(!submitted && uncertain ? unknown : quickEntrySubmitAck(submitted, acceptedIdentity))
       } catch (error) {
-        ack({
-          code: 'submit-failed',
-          message: error instanceof Error ? error.message : String(error),
-          ok: false,
-          retryable: true
-        })
+        ack(
+          uncertain
+            ? unknown
+            : {
+                code: 'submit-failed',
+                message: error instanceof Error ? error.message : String(error),
+                ok: false,
+                retryable: true
+              }
+        )
       }
     })
 
@@ -232,23 +269,17 @@ export function useQuickEntryBridge({ submitText, submitTextToNewSession }: Quic
     }
 
     const push = () => {
-      api.pushState({
-        connected: $gatewayState.get() === 'open',
-        locale: getRuntimeI18nLocale(),
-        sessions: sessionOptions()
-      })
+      api.pushState({ connected: $gatewayState.get() === 'open', locale, sessions: sessionOptions() })
     }
 
     push()
 
     const offGateway = $gatewayState.listen(push)
     const offSessions = $sessions.listen(push)
-    const offLocale = subscribeRuntimeI18nLocale(push)
 
     return () => {
       offGateway()
       offSessions()
-      offLocale()
     }
-  }, [])
+  }, [locale])
 }

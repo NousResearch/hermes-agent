@@ -68,9 +68,16 @@ export const fr: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Comptes qui cessent de fonctionner : ${names}.`,
     body: name => `${name} cessera de fonctionner dans la conversation jusqu’à ce que vous le reconnectiez.`,
     cancel: 'Annuler',
+    chooseOne: 'Supprimer un seul compte',
+    changed: 'Les comptes ont changé depuis l’ouverture. Vérifiez la liste, puis confirmez à nouveau.',
+    loading: 'Chargement des comptes que cette déconnexion concerne…',
+    unavailable: app => `Impossible de charger les comptes ${app} : rien n’a été déconnecté.`,
     confirm: 'Déconnecter',
+    keeps: name =>
+      `La déconnexion ne supprime rien dans Hermes : les conversations et fichiers qui ont déjà utilisé ${name} restent jusqu’à ce que vous les supprimiez. Pour vérifier que ${name} ne liste plus Hermes, consultez les paramètres de sécurité de votre compte ${name}.`,
     title: name => `Déconnecter ${name} ?`
   },
   errors: {
@@ -155,6 +162,7 @@ export const fr: ConnectionsCopy = {
     close: 'Fermer',
     connected: 'Connectée',
     connectedOn: date => `Connecté le ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Impossible de déconnecter ${app}. Vérifiez votre connexion et `,
     facetDescriptions: {
       destructive: 'Suppression définitive',
@@ -330,9 +338,16 @@ export const de: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Konten, die nicht mehr funktionieren: ${names}.`,
     body: name => `${name} funktioniert nicht mehr im Chat, bis du es erneut verbindest.`,
     cancel: 'Abbrechen',
+    chooseOne: 'Stattdessen ein Konto entfernen',
+    changed: 'Die Konten haben sich seit dem Öffnen geändert. Prüfe die Liste und bestätige erneut.',
+    loading: 'Konten, die getrennt werden, werden geladen…',
+    unavailable: app => `Die ${app}-Konten konnten nicht geladen werden, daher wurde nichts getrennt.`,
     confirm: 'Trennen',
+    keeps: name =>
+      `Trennen löscht nichts in Hermes: Chats und Dateien, die ${name} bereits genutzt haben, bleiben, bis du sie löschst. Ob ${name} Hermes nicht mehr auflistet, siehst du in den Sicherheitseinstellungen deines ${name}-Kontos.`,
     title: name => `${name} trennen?`
   },
   errors: {
@@ -417,6 +432,7 @@ export const de: ConnectionsCopy = {
     close: 'Schließen',
     connected: 'Verbunden',
     connectedOn: date => `Verbunden am ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Verbindung zu ${app} konnte nicht getrennt werden. Prüfe deine Verbindung und `,
     facetDescriptions: {
       destructive: 'Endgültig löschen',
@@ -594,9 +610,16 @@ export const es: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Cuentas que dejarán de funcionar: ${names}.`,
     body: name => `${name} dejará de funcionar en el chat hasta que la vuelvas a conectar.`,
     cancel: 'Cancelar',
+    chooseOne: 'Quitar solo una cuenta',
+    changed: 'Las cuentas cambiaron desde que abriste esto. Revisa la lista y vuelve a confirmar.',
+    loading: 'Cargando las cuentas que se desconectarán…',
+    unavailable: app => `No se pudieron cargar las cuentas de ${app}, así que no se desconectó nada.`,
     confirm: 'Desconectar',
+    keeps: name =>
+      `Desconectar no borra nada en Hermes: los chats y archivos que ya usaron ${name} se quedan hasta que los borres. Para comprobar que ${name} ya no muestra Hermes, revisa la configuración de seguridad de tu cuenta de ${name}.`,
     title: name => `¿Desconectar ${name}?`
   },
   errors: {
@@ -681,6 +704,7 @@ export const es: ConnectionsCopy = {
     close: 'Cerrar',
     connected: 'Conectada',
     connectedOn: date => `Conectada el ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `No se pudo desconectar ${app}. Comprueba tu conexión y `,
     facetDescriptions: {
       destructive: 'Eliminación permanente',

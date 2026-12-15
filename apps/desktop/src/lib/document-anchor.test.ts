@@ -11,6 +11,7 @@ import {
   anchorFromDocumentElement,
   anchorFromDocumentRange,
   anchorFromPdfSelection,
+  boundDocumentExcerpt,
   describeDocumentAnchor,
   DOCUMENT_EXCERPT_MAX_CHARS,
   documentAnchorKey,
@@ -161,6 +162,12 @@ describe('document selection anchors on real files', () => {
 
     expect(clipped.excerpt.endsWith('…')).toBe(true)
     expect(clipped.excerptLength).toBe(DOCUMENT_EXCERPT_MAX_CHARS + 5)
+    const prefix = 'a'.repeat(DOCUMENT_EXCERPT_MAX_CHARS - 2)
+    const exact = `${prefix}😀`
+
+    expect(select(exact, ' ')?.excerpt).toBe(exact)
+    expect(select(exact, 'tail')?.excerpt).toBe(`${prefix}…`)
+    expect(boundDocumentExcerpt(`${exact} tail`)).toBe(`${prefix}…`)
   })
 
   it('keeps a chart linked to its slide and shape, and a slide sentence to its shape offsets', async () => {

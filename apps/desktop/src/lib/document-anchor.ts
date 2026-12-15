@@ -144,7 +144,18 @@ export function dataUrlBytes(dataUrl: string): Uint8Array {
 export function boundDocumentExcerpt(text: string, max = DOCUMENT_EXCERPT_MAX_CHARS): string {
   const flat = text.replace(/\s+/g, ' ').trim()
 
-  return flat.length > max ? `${flat.slice(0, Math.max(0, max - 1)).trimEnd()}…` : flat
+  return flat.length > max ? clippedExcerpt(flat, max) : flat
+}
+
+function clippedExcerpt(text: string, max: number): string {
+  let end = Math.max(0, max - 1)
+  const last = text.charCodeAt(end - 1)
+
+  // Leave room for the ellipsis without splitting a UTF-16 surrogate pair.
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1
+  }
+  return `${text.slice(0, end).trimEnd()}…`
 }
 
 function countOccurrences(haystack: string, needle: string, before: number): { index: number; total: number } {
@@ -449,8 +460,7 @@ function sheetAnchor(
 
   return {
     ...anchor,
-    excerpt:
-      length > DOCUMENT_EXCERPT_MAX_CHARS ? `${prefix.slice(0, DOCUMENT_EXCERPT_MAX_CHARS - 1).trimEnd()}…` : prefix,
+    excerpt: length > DOCUMENT_EXCERPT_MAX_CHARS ? clippedExcerpt(prefix, DOCUMENT_EXCERPT_MAX_CHARS) : prefix,
     excerptLength: length
   }
 }

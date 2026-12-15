@@ -158,10 +158,11 @@ class PromptHistoryAddResult(Result):
 
 canonical_method("prompt.history.list", params=ProfileParams, result=PromptHistoryListResult,
                  doc="The machine owner's prompt history (`<profile home>/.hermes_history`, the file the "
-                     "classic CLI and the TUI complete from), for Desktop's composer suggestions.")
+                     "classic CLI and the TUI complete from), for Desktop's composer suggestions. "
+                     "A prompt with a credential shape is left out.")
 canonical_method("prompt.history.add", params=PromptHistoryAddParams, result=PromptHistoryAddResult,
                  doc="Append one prompt the owner sent from Desktop to the profile's prompt history "
-                     "(skipped when it repeats the newest entry).")
+                     "(skipped when it repeats the newest entry or has a credential shape).")
 
 class CommandObserveParams(Params):
     session_id: str

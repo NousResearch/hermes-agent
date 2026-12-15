@@ -129,6 +129,8 @@ Connectors are hosted apps such as Gmail that the agent reaches through the Nous
 - **Rename.** Rename an account anytime, or ask the agent to. Renaming needs a Nous Portal version that supports it; until then you see "This Nous Portal cannot rename connector accounts yet."
 - **Reconnect deletes nothing.** Reconnecting a broken account replaces it with a new one under the same name. The old one is kept as retired (disabled). Retired accounts stay listed but folded away.
 - **Remove is yours.** You remove an account yourself, one at a time. The agent never removes one.
+- **Disconnect versus remove.** In the desktop app, **Disconnect** on an app (from its drawer or its Tools page) signs out every account of that app, and its confirmation names each one. With two or more accounts it also offers **Remove one account instead**, which keeps the app's drawer open on its Accounts list so you can remove just one; the others stay connected.
+- **What stays.** Disconnecting or removing deletes nothing in Hermes: chats and files that already used the app stay until you delete them. It also does not revoke the grant on the app's side; to make sure the app no longer lists Hermes, check that account's own security settings.
 
 Once a connector has two or more active accounts, every tool of that connector takes a `connector_alias` field whose allowed values are your account names. The field is required when every active account is named and optional when some are unnamed.
 

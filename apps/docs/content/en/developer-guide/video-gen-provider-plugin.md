@@ -207,9 +207,9 @@ They are opt-in per model. Declare a spec in `capabilities()` and the tool adver
                 "requires_image": True, "note": "talking avatar: ..."},
 ```
 
-`params` lists the optional arguments the operation honours. The tool layer refuses any other argument the agent sets with that input (and refuses the input itself when no spec is declared), so `generate()` receives `video_url` / `audio_url` / `source_request_id` only alongside parameters it can use. On this path `aspect_ratio` and `resolution` are not defaulted: `resolution` is `None` unless the agent chose one. Return the job's id as `request_id` in `extra` so a later edit can name its source.
+`params` lists the optional arguments the operation honours; `resolutions`, `min_duration` / `max_duration` and `default_resolution` bound them. `agent.video_gen_provider.check_media_request(caps, args)` judges a call against those specs: blank or non-string media, mixing with references / end frames / camera moves, params outside the spec, and out-of-range numbers are refused. `video_generate` runs it before anything is read or uploaded; run it in `generate()` too so direct callers get the same refusals. `generate()` receives the validated `video_url` / `audio_url` / `source_request_id` / `resolution` / `duration` / `seed` and no text-path defaults. Return the id of the job that produced `video` as `request_id` in `extra`, and `duration_seconds` only when the length is known.
 
-Local video and audio paths reach `generate()` as paths; upload them through `tools.fal_media_inputs.prepare_media_input(value, kind=..., managed=..., task_id=...)` (guarded read, inside the agent's sandbox when there is one, then FAL storage or the Nous managed upload route).
+Local video and audio paths reach `generate()` as paths; upload them through `tools.fal_media_inputs.prepare_media_input(value, kind=..., managed=..., task_id=...)`, or `prepare_media_batch([(value, kind), ...], ...)` when one job mixes kinds (every input is validated before the first upload) (guarded read, inside the agent's sandbox when there is one, then FAL storage or the Nous managed upload route).
 
 ## Model families and endpoint routing (the FAL pattern)
 

@@ -16,7 +16,6 @@ from typing import Optional
 
 from hermes_cli.backup import _collect_external_entries, _write_full_zip_backup
 from hermes_cli.default_soul import DEFAULT_SOUL_MD
-from hermes_cli.env_loader import dotenv_bytes_for_load
 from hermes_constants import PROFILE_ID_RE, _PROFILE_IDENTITY_MARKERS, named_profile_has_identity
 from utils import atomic_write_text, fsync_directory, mkstemp_beside
 
@@ -123,28 +122,6 @@ def _identity_receipt(path: Path, marker: str) -> str:
         return f"{marker}:{info.st_dev}:{info.st_ino}:{hashlib.file_digest(stream, 'sha256').hexdigest()}"
 
 
-def _pending_receipt(path: Path, marker: str) -> str:
-    original = _identity_receipt(path, marker)
-    if marker == ".env":
-        raw = path.read_bytes()
-        sanitized = dotenv_bytes_for_load(raw)
-        if sanitized != raw:
-            return f"{original}|{_directory_receipt(path.parent)}:{hashlib.sha256(sanitized).hexdigest()}"
-    return original
-
-
-def _matches_identity(path: Path, receipt: str) -> bool:
-    if path.is_symlink() or not path.is_file():
-        return False
-    original, _, sanitized = receipt.partition("|")
-    current = _identity_receipt(path, path.name)
-    if current == original:
-        return True
-    # Only the gateway rewrite may replace the inode, not the profile directory.
-    digest = current.rsplit(":", 1)[1]
-    return path.name == ".env" and sanitized == f"{_directory_receipt(path.parent)}:{digest}"
-
-
 def _partial_profiles(root: Path, pending: dict[str, str]) -> set[str]:
     # A failed config can leave just the reservation directory. Never claim a later profile.
     partial = set()
@@ -156,7 +133,7 @@ def _partial_profiles(root: Path, pending: dict[str, str]) -> set[str]:
         if marker in _PROFILE_IDENTITY_MARKERS:
             path = home / marker
             try:
-                if _matches_identity(path, receipt):
+                if path.is_file() and not path.is_symlink() and receipt == _identity_receipt(path, marker):
                     partial.add(name)
             except OSError as exc:
                 logger.warning("Cannot verify interrupted transfer of %s: %s", name, exc)

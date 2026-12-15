@@ -1,0 +1,28 @@
+name: x-search
+title: "X Search"
+repo: https://github.com/AndrewMason7/x-search-tool
+sha: 8a74b165f7d22609e8a7e1e8d74a6a38c89cca3e
+description: >-
+  Search recent and historical posts on X (Twitter) back to 2006, analyze tweet
+  volume trends, inspect engagement metrics, and lookup posts via X API v2.
+  Ships a native Hermes Agent plugin, /x-search slash & CLI commands, bundled
+  skill, and a Hermes Desktop tool-panel UI.
+maintainer: AndrewMason7
+tier: community
+category: tools
+requires_hermes: ">=0.0.0"
+docs_url: https://github.com/AndrewMason7/x-search-tool#readme
+version: "0.2.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - search_recent_posts
+    - search_full_archive_posts
+    - get_post_counts
+    - get_post
+    - check_rate_limits
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - X_BEARER_TOKEN

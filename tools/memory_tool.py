@@ -14,6 +14,7 @@ from typing import Dict, Any, List, Optional, Tuple
 
 from utils import is_truthy_value
 from tools.registry import no_cache_check_fn
+from tools.skill_provenance import is_unattended_review
 
 # fcntl is Unix-only; Windows uses msvcrt. MemoryStore reads both lazily from
 # this module (tests patch ``memory_tool.fcntl``).
@@ -325,11 +326,6 @@ def check_memory_requirements() -> bool:
     return flags[0] or flags[1]
 
 
-def _unattended_review() -> bool:
-    from tools.skill_provenance import is_unattended_review
-    return is_unattended_review()
-
-
 def _memory_target_error(
     store: MemoryStore, target: str | None, operations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
@@ -345,7 +341,7 @@ def _memory_target_error(
         FAILURE_CLASS.set("invalid_args")
         return {"success": False,
                 "error": _bound_error_text(f"Invalid memory target '{target}'. Use 'memory', 'user' or 'goals'.")}
-    if target == "goals" and _unattended_review():
+    if target == "goals" and is_unattended_review():
         # Goals are only what the user asked for; an unattended review fork never infers one.
         FAILURE_CLASS.set("gate_refused")
         return {"success": False, "target": target, "error": (

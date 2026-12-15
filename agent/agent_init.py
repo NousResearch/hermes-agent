@@ -1122,9 +1122,7 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     if safe_worker_enabled() or not host_feature_enabled("builtin_memory"):  # hosted: not the agent's memory
         agent._memory_manager = None
         return
-    # skip_memory skips the external *provider*; enabled_toolsets=["memory"] still gets the
-    # built-in store so the memory tool never sees store=None.
-    # Flush/background agents can still pass enabled_toolsets=["memory"] so the built-in file store exists
+    # skip_memory skips the external *provider*. Flush/background agents can still pass enabled_toolsets=["memory"] so the built-in file store exists
     # and the memory tool does not fail with store=None (#65429). A toolset on disabled_toolsets is not a
     # request: a caller that denylists memory while its default toolset still names it must not get
     # MEMORY.md loaded by an enabled-only check. (Cron agents now run with skip_memory=False and take the

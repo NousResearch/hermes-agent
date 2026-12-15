@@ -1261,9 +1261,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "write_approval": False,
         "memory_char_limit": 2200,   # ~800 tokens at 2.75 chars/token
         "user_char_limit": 1375,     # ~500 tokens at 2.75 chars/token
-        # GOALS.md: outcomes the user explicitly asked to keep in mind across sessions (memory
-        # target 'goals'; follows memory_enabled). Injected only when non-empty.
-        "goals_char_limit": 800,     # ~290 tokens at 2.75 chars/token
         # Periodic built-in memory review; 0 when an external provider auto-extracts.
         "nudge_interval": 10,
         # One catalog-installed external provider (honcho, hindsight, supermemory, mem0,

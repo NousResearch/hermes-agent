@@ -22,8 +22,10 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -45,6 +47,22 @@ class AppNotFound(LookupError):
 
 def apps_root() -> Path:
     return get_hermes_home() / "apps"
+
+
+_thread_lock = threading.RLock()
+_holder = threading.local()
+
+
+@contextmanager
+def _apps_lock():
+    """One writer at a time per profile, across threads and processes (each WebSocket has its own
+    request lane, and the CLI or another window may write too). Held over the whole source lookup
+    and revision write, so two updates never pick the same revision number and the published page
+    always matches the ``app.json`` written with it."""
+    from hermes_cli.auth import _file_lock
+    with _thread_lock, _file_lock(apps_root() / ".lock", _holder, 10.0,
+                                  "Timed out waiting for another save of a kept app"):
+        yield
 
 
 def _app_dir(app_id: str) -> Path:
@@ -103,6 +121,11 @@ def keep_app(*, title: str, html: str, upkeep: str, network: bool, source: str |
     if len(html) > MAX_HTML_CHARS:
         raise ValueError("this page is too large to keep as an app")
     title = _clean_title(title)
+    with _apps_lock():
+        return _keep_locked(title=title, html=html, upkeep=upkeep, network=network, source=source)
+
+
+def _keep_locked(*, title: str, html: str, upkeep: str, network: bool, source: str | None) -> dict:
     now = int(time.time() * 1000)
     path = _find_by_source(source or "")
     if path is None:
@@ -121,9 +144,11 @@ def keep_app(*, title: str, html: str, upkeep: str, network: bool, source: str |
 
 def get_app(app_id: str) -> dict:
     """One kept app with its current source and saved entries."""
-    path = _app_dir(app_id)
-    return {"app": _meta(path), "html": (path / "index.html").read_text(encoding="utf-8-sig"),
-            "data": read_data(app_id)}
+    _app_dir(app_id)  # an unknown id is refused before anything is created on disk
+    with _apps_lock():
+        path = _app_dir(app_id)
+        return {"app": _meta(path), "html": (path / "index.html").read_text(encoding="utf-8-sig"),
+                "data": read_data(app_id)}
 
 
 def read_data(app_id: str) -> dict[str, str]:
@@ -133,7 +158,12 @@ def read_data(app_id: str) -> dict[str, str]:
 
 def write_data(app_id: str, entries: dict[str, str]) -> None:
     """Replace a stateful app's saved entries. A static app keeps nothing between opens."""
-    path = _app_dir(app_id)
+    _app_dir(app_id)
+    with _apps_lock():
+        _write_data_locked(_app_dir(app_id), entries)
+
+
+def _write_data_locked(path: Path, entries: dict[str, str]) -> None:
     if _meta(path).get("upkeep") != "stateful":
         raise ValueError("this app was kept without saved entries")
     if not all(isinstance(value, str) for value in entries.values()):
@@ -144,4 +174,6 @@ def write_data(app_id: str, entries: dict[str, str]) -> None:
 
 
 def remove_app(app_id: str) -> None:
-    shutil.rmtree(_app_dir(app_id))
+    _app_dir(app_id)
+    with _apps_lock():
+        shutil.rmtree(_app_dir(app_id))

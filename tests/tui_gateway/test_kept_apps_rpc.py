@@ -77,3 +77,54 @@ def test_static_app_keeps_no_entries_and_unknown_ids_never_reach_the_disk():
         assert _error("apps.get", {"id": bad}) == 5082
     _call("apps.remove", {"id": kept["id"]})
     assert _call("apps.list")["apps"] == []
+
+
+def test_concurrent_updates_each_get_their_own_revision(monkeypatch):
+    import threading
+
+    from hermes_cli import kept_apps
+
+    source = "session-1:html:race"
+    kept = _call("apps.keep", {"title": "Race", "html": "<p>r1</p>", "upkeep": "stateful", "source": source})["app"]
+    slow_read = kept_apps.read_json_or_empty
+
+    def read_slowly(path):  # widen the read-then-write window the way a busy host does
+        value = slow_read(path)
+        threading.Event().wait(0.05)
+        return value
+
+    monkeypatch.setattr(kept_apps, "read_json_or_empty", read_slowly)
+    start = threading.Barrier(6)
+    results: list[dict] = []
+
+    def update(n):
+        start.wait()
+        results.append(_call("apps.keep", {"title": "Race", "html": f"<p>u{n}</p>", "upkeep": "stateful",
+                                           "source": source})["app"])
+
+    workers = [threading.Thread(target=update, args=(n,)) for n in range(6)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+
+    assert sorted(app["revision"] for app in results) == [2, 3, 4, 5, 6, 7]
+    app_dir = get_hermes_home() / "apps" / kept["id"]
+    assert sorted(p.name for p in (app_dir / "revisions").iterdir()) == [f"{n}.html" for n in range(1, 8)]
+    opened = _call("apps.get", {"id": kept["id"]})
+    # The page and the record it is published with come from the same update.
+    assert opened["app"]["revision"] == 7
+    assert opened["html"] == (app_dir / "revisions" / "7.html").read_text()
+
+
+def test_published_error_codes_are_the_ones_the_handlers_return():
+    import json
+    from pathlib import Path
+
+    from tui_gateway import methods_kept_apps as handlers
+
+    spec = json.loads((Path(__file__).resolve().parents[2] / "apps/shared/src/gateway-contract.openrpc.json")
+                      .read_text(encoding="utf-8"))
+    docs = {m["name"]: m.get("description", "") + m.get("summary", "") for m in spec["methods"]}
+    assert f"({handlers._E_NO_APP} when the id is unknown)" in docs["apps.get"]
+    assert f"refused ({handlers._E_APP_ARG})" in docs["apps.data.set"]

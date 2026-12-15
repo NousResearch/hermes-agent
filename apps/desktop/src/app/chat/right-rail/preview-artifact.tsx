@@ -12,7 +12,7 @@ import { downloadTextFile } from '@/lib/download-text'
 import { AppWindow, ChevronLeft, ChevronRight, Download, ExternalLink } from '@/lib/icons'
 import { composeArtifactHtml } from '@/lib/kept-app-document'
 import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtifactVersion } from '@/store/artifacts'
-import { $keptApps, keptAppFromSource, loadKeptApps } from '@/store/kept-apps'
+import { $focusedKeptAppsOwnerKey, $keptApps, keptAppFromSource, keptAppsFor, loadKeptApps } from '@/store/kept-apps'
 import { notifyError } from '@/store/notifications'
 import type { PreviewTarget } from '@/store/preview'
 import { usePortalShell } from '@/store/shell-variant'
@@ -173,9 +173,11 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   // Kept apps reopen from the redesign Library's Apps tab; classic has no place to open them.
   const canKeep = usePortalShell()
 
+  const keptAppsOwnerKey = useStore($focusedKeptAppsOwnerKey)
+
   useEffect(() => {
     void loadKeptApps()
-  }, [])
+  }, [keptAppsOwnerKey])
 
   // Reset the explicit mode when the pane is reused for another artifact.
   useEffect(() => {
@@ -199,7 +201,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   const mode = userMode && modes.includes(userMode) ? userMode : modes[0]!
   const versionIndex = Math.min(versionSelection[artifactId] ?? record.versions.length - 1, record.versions.length - 1)
   const version = record.versions[versionIndex]!
-  const keptApp = keptAppFromSource(keptApps.apps, record.id)
+  const keptApp = keptAppFromSource(keptAppsFor(keptApps, keptAppsOwnerKey), record.id)
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-transparent">

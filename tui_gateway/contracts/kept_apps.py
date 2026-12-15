@@ -64,8 +64,8 @@ method("apps.list", params=ProfileParams, result=KeptAppsPayload,
 method("apps.keep", params=KeptAppKeepParams, result=KeptAppResult,
        doc="Keep a page as an app, or as the next revision of the app kept from the same source.")
 method("apps.get", params=KeptAppIdParams, result=KeptAppGetResult,
-       doc="One kept app with its current source and saved entries (5072 when the id is unknown).")
+       doc="One kept app with its current source and saved entries (5082 when the id is unknown).")
 method("apps.data.set", params=KeptAppDataParams, result=OkResult,
-       doc="Replace a stateful app's saved entries; refused (5073) for a static app.")
+       doc="Replace a stateful app's saved entries; refused (5083) for a static app.")
 method("apps.remove", params=KeptAppIdParams, result=OkResult,
        doc="Delete a kept app, its revisions and its saved entries.")

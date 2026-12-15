@@ -80,7 +80,7 @@
     },
     {
       "name": "apps.data.set",
-      "summary": "Replace a stateful app's saved entries; refused (5073) for a static app.",
+      "summary": "Replace a stateful app's saved entries; refused (5083) for a static app.",
       "params": [
         {
           "name": "params",
@@ -98,7 +98,7 @@
     },
     {
       "name": "apps.get",
-      "summary": "One kept app with its current source and saved entries (5072 when the id is unknown).",
+      "summary": "One kept app with its current source and saved entries (5082 when the id is unknown).",
       "params": [
         {
           "name": "params",

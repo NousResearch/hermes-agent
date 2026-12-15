@@ -14,7 +14,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { isMarkdownDocumentPath } from '@/lib/media'
 import { normalize } from '@/lib/text'
-import { $keptApps } from '@/store/kept-apps'
+import { $keptApps, type KeptAppsOwner, loadKeptApps } from '@/store/kept-apps'
 
 import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
@@ -267,7 +267,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   })
   const [pages, setPages] = useState<Record<LibraryTab, number>>({ all: 1, image: 1, file: 1, link: 1, apps: 1 })
   const [preview, setPreview] = useState<null | string>(null)
-  const [openApp, setOpenApp] = useState<KeptApp | null>(null)
+  const [openApp, setOpenApp] = useState<null | { app: KeptApp; owner: KeptAppsOwner }>(null)
   const keptApps = useStore($keptApps)
   const appsCopy = t.artifactPreview.keepApp
   const tabLabel = libraryTabLabel(tab, copy.tabs, appsCopy.tab)
@@ -282,7 +282,19 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const openerRef = useRef<HTMLElement | null>(null)
   const { chats, items } = index
 
-  useRefreshHotkey(() => void index.refresh())
+  // Each tab refreshes what it lists: the Apps tab re-reads the agent's kept apps, the others the
+  // artifact index. The button and the refresh shortcut share this one action.
+  const refreshTab = useCallback(() => {
+    if (tab === 'apps') {
+      void loadKeptApps()
+
+      return
+    }
+
+    void index.refresh()
+  }, [index, tab])
+
+  useRefreshHotkey(refreshTab)
 
   const deferredQuery = useDeferredValue(queries[tab])
   const query = normalize(deferredQuery)
@@ -381,7 +393,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         className="library-refresh"
         data-busy={index.refreshing || undefined}
         disabled={index.refreshing}
-        onClick={() => void index.refresh()}
+        onClick={refreshTab}
         size="icon"
         variant="secondary"
       >
@@ -408,7 +420,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const body =
     tab === 'apps' ? (
-      <KeptAppsList onOpen={app => setOpenApp(app)} query={query} />
+      <KeptAppsList onOpen={(app, owner) => setOpenApp({ app, owner })} query={query} />
     ) : (
       <LibraryState
         body={
@@ -451,10 +463,11 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
         {openApp ? (
           <KeptAppView
-            app={currentKeptApp(keptApps.apps, openApp)}
+            app={currentKeptApp(keptApps.owner?.key === openApp.owner.key ? keptApps.apps : [], openApp.app)}
             backLabel={appsCopy.tab}
-            key={openApp.id}
+            key={`${openApp.owner.key}/${openApp.app.id}`}
             onBack={closePreview}
+            owner={openApp.owner}
           />
         ) : viewImage ? (
           <ImagePreview

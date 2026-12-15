@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { describe, expect, it } from 'vitest'
 
 import { composeKeptAppDocument, KEPT_APP_MESSAGE, OFFLINE_POLICY, readKeptAppEntries } from './kept-app-document'
@@ -57,6 +59,42 @@ describe('composeKeptAppDocument', () => {
     expect(policyAt).toBeGreaterThan(0)
     expect(policyAt).toBeLessThan(offline.indexOf("localStorage.getItem('books')"))
     expect(online).not.toContain('Content-Security-Policy')
+  })
+
+  it('enforces the offline policy before any page markup, even a commented-out head', () => {
+    const page = `<!doctype html><!-- <head> --><script>fetch('https://example.com/')</script><p>hi</p>`
+    const html = composeKeptAppDocument(page, { channel: 'c', entries: {}, network: false, stateful: false })
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    const first = doc.head.firstElementChild
+
+    expect(first?.getAttribute('http-equiv')).toBe('Content-Security-Policy')
+    expect(first?.getAttribute('content')).toBe(OFFLINE_POLICY)
+    // The policy and the storage stand-in precede every byte the page brought.
+    expect(html.indexOf(OFFLINE_POLICY)).toBeLessThan(html.indexOf('<!-- <head>'))
+    const pageScript = [...doc.scripts].findIndex(script => script.textContent?.includes('fetch('))
+    expect(pageScript).toBeGreaterThan(0)
+  })
+
+  it('saves and reads entries written as named localStorage properties', () => {
+    const page = `<script>
+      var saved = JSON.parse(localStorage.books || '[]'); saved.push('Dune');
+      localStorage.books = JSON.stringify(saved); window.seen = localStorage['books'];
+      window.keys = Object.keys(localStorage); delete localStorage.gone; window.hasGone = 'gone' in localStorage
+    </script>`
+    const html = composeKeptAppDocument(page, {
+      channel: 'c',
+      entries: { books: '["Emma"]', gone: 'x' },
+      network: true,
+      stateful: true
+    })
+    const { posted, win } = run(html)
+    const w = win as unknown as { hasGone: boolean; keys: string[]; seen: string }
+
+    expect(w.seen).toBe('["Emma","Dune"]')
+    expect(w.keys).toEqual(['books', 'gone'])
+    expect(w.hasGone).toBe(false)
+    expect(posted.at(-1)).toEqual({ channel: 'c', entries: { books: '["Emma","Dune"]' }, type: KEPT_APP_MESSAGE })
+    expect(win.localStorage.getItem('books')).toBe('["Emma","Dune"]')
   })
 
   it('keeps a saved entry holding a script end tag inside the seed', () => {

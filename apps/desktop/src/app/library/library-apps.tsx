@@ -13,7 +13,16 @@ import { useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
 import { composeKeptAppDocument, readKeptAppEntries } from '@/lib/kept-app-document'
 import { fmtDateTime } from '@/lib/time'
-import { $keptApps, getKeptApp, loadKeptApps, removeKeptApp, saveKeptAppEntries } from '@/store/kept-apps'
+import {
+  $focusedKeptAppsOwnerKey,
+  $keptApps,
+  getKeptApp,
+  keptAppsFor,
+  type KeptAppsOwner,
+  loadKeptApps,
+  removeKeptApp,
+  saveKeptAppEntries
+} from '@/store/kept-apps'
 import { notifyError } from '@/store/notifications'
 
 import { PageCard } from '../redesign/page-section'
@@ -21,21 +30,29 @@ import { PageCard } from '../redesign/page-section'
 const SAVE_DELAY_MS = 400
 
 /** The Library's Apps tab: every page this agent kept as an app, newest first. */
-export function KeptAppsList({ onOpen, query }: { onOpen: (app: KeptApp) => void; query: string }) {
+export function KeptAppsList({
+  onOpen,
+  query
+}: {
+  onOpen: (app: KeptApp, owner: KeptAppsOwner) => void
+  query: string
+}) {
   const { t } = useI18n()
   const copy = t.artifactPreview.keepApp
   const state = useStore($keptApps)
+  const ownerKey = useStore($focusedKeptAppsOwnerKey)
 
+  // Another agent focused: read its list; until it lands, show nothing of the previous agent's.
   useEffect(() => {
     void loadKeptApps()
-  }, [])
+  }, [ownerKey])
 
   const apps = useMemo(
-    () => state.apps.filter(app => !query || app.title.toLowerCase().includes(query)),
-    [query, state.apps]
+    () => keptAppsFor(state, ownerKey).filter(app => !query || app.title.toLowerCase().includes(query)),
+    [ownerKey, query, state]
   )
 
-  if (!state.loaded) {
+  if (!state.loaded || state.owner?.key !== ownerKey) {
     return <Skeleton className="h-16 w-full" />
   }
 
@@ -66,7 +83,7 @@ export function KeptAppsList({ onOpen, query }: { onOpen: (app: KeptApp) => void
           className="library-kept-app-row"
           data-app-id={app.id}
           key={app.id}
-          onClick={() => onOpen(app)}
+          onClick={() => state.owner && onOpen(app, state.owner)}
           type="button"
         >
           <PixelIcon name="file" />
@@ -88,8 +105,20 @@ interface OpenedApp {
 
 /** A kept app on the Library stage: the page with its saved entries, under the consents it was
  *  kept with. A stateful app's changes are saved back as they happen. */
-export function KeptAppView({ app, backLabel, onBack }: { app: KeptApp; backLabel: string; onBack: () => void }) {
+export function KeptAppView({
+  app,
+  backLabel,
+  onBack,
+  owner
+}: {
+  app: KeptApp
+  backLabel: string
+  onBack: () => void
+  /** The agent the app was listed for: it is read, saved and removed there, nowhere else. */
+  owner: KeptAppsOwner
+}) {
   const { t } = useI18n()
+  const ownerKey = useStore($focusedKeptAppsOwnerKey)
   const copy = t.artifactPreview.keepApp
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [opened, setOpened] = useState<null | OpenedApp>(null)
@@ -98,11 +127,19 @@ export function KeptAppView({ app, backLabel, onBack }: { app: KeptApp; backLabe
   // One channel per open: a message from an earlier open of the frame is never saved.
   const channel = useMemo(() => `${app.id}:${Math.random().toString(36).slice(2)}`, [app.id])
 
+  // The window moved to another agent: this app is not one of its apps, so close it. Pending
+  // entries still flush to `owner` on unmount.
+  useEffect(() => {
+    if (ownerKey !== owner.key) {
+      onBack()
+    }
+  }, [onBack, owner.key, ownerKey])
+
   useEffect(() => {
     let live = true
     setOpened(null)
     setError(null)
-    getKeptApp(app.id).then(
+    getKeptApp(owner, app.id).then(
       result => live && setOpened({ ...result, data: result.data ?? {} }),
       reason => live && setError(reason)
     )
@@ -110,7 +147,7 @@ export function KeptAppView({ app, backLabel, onBack }: { app: KeptApp; backLabe
     return () => {
       live = false
     }
-  }, [app.id, app.revision])
+  }, [app.id, app.revision, owner])
 
   useEffect(() => {
     if (opened?.app.upkeep !== 'stateful') {
@@ -126,7 +163,7 @@ export function KeptAppView({ app, backLabel, onBack }: { app: KeptApp; backLabe
       if (pending) {
         const entries = pending
         pending = null
-        void saveKeptAppEntries(app.id, entries).catch(reason => notifyError(reason, copy.saveFailed))
+        void saveKeptAppEntries(owner, app.id, entries).catch(reason => notifyError(reason, copy.saveFailed))
       }
     }
 
@@ -150,7 +187,7 @@ export function KeptAppView({ app, backLabel, onBack }: { app: KeptApp; backLabe
 
       flush()
     }
-  }, [app.id, channel, copy.saveFailed, opened])
+  }, [app.id, channel, copy.saveFailed, opened, owner])
 
   const srcDoc = useMemo(
     () =>
@@ -239,7 +276,7 @@ export function KeptAppView({ app, backLabel, onBack }: { app: KeptApp; backLabe
         destructive
         onClose={() => setRemoving(false)}
         onConfirm={async () => {
-          await removeKeptApp(app.id)
+          await removeKeptApp(owner, app.id)
           onBack()
         }}
         open={removing}

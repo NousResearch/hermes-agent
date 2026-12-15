@@ -48,41 +48,45 @@ export function composeArtifactHtml(content: string): string {
 // `</` inside an inline script would end it early; JSON never needs the raw form.
 const scriptJson = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c')
 
+// Storage semantics, not a plain object: methods plus named entries (`localStorage.books = …`,
+// `localStorage.books`, `delete localStorage.books`, `Object.keys(localStorage)`), all backed by
+// one `data` map that a stateful app posts to the host on every change.
 function storageShim({ channel, entries, stateful }: KeptAppDocumentOptions): string {
   return `<script>(function(){
 var data=${scriptJson(entries)},channel=${scriptJson(channel)},stateful=${stateful ? 'true' : 'false'};
+var own=function(k){return Object.prototype.hasOwnProperty.call(data,k)};
 function post(){if(stateful){parent.postMessage({type:${scriptJson(KEPT_APP_MESSAGE)},channel:channel,entries:Object.assign({},data)},'*')}}
-var store={
-getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(data,k)?data[k]:null},
+var api={
+getItem:function(k){k=String(k);return own(k)?data[k]:null},
 setItem:function(k,v){data[String(k)]=String(v);post()},
 removeItem:function(k){delete data[String(k)];post()},
 clear:function(){data={};post()},
 key:function(i){var keys=Object.keys(data);return i<keys.length?keys[i]:null}};
-Object.defineProperty(store,'length',{get:function(){return Object.keys(data).length}});
+var reserved=function(k){return k==='length'||Object.prototype.hasOwnProperty.call(api,k)};
+var store=new Proxy({},{
+get:function(t,k){if(typeof k!=='string')return undefined;if(k==='length')return Object.keys(data).length;if(reserved(k))return api[k];return own(k)?data[k]:undefined},
+set:function(t,k,v){if(typeof k==='string'&&!reserved(k)){data[k]=String(v);post()}return true},
+deleteProperty:function(t,k){if(typeof k==='string'&&own(k)){delete data[k];post()}return true},
+has:function(t,k){return typeof k==='string'&&(own(k)||reserved(k))},
+ownKeys:function(){return Object.keys(data)},
+getOwnPropertyDescriptor:function(t,k){return own(String(k))?{configurable:true,enumerable:true,writable:true,value:data[k]}:undefined}});
 Object.defineProperty(window,'localStorage',{configurable:true,get:function(){return store}});
 })();</script>`
 }
 
-/** The kept page as the frame's `srcdoc`, with the owner's consents in force before it runs. */
+/**
+ * The kept page as the frame's `srcdoc`, with the owner's consents in force before it runs.
+ *
+ * The policy and the storage stand-in go in a head this function writes itself, ahead of every
+ * byte of the page, rather than at an insertion point found in the page's markup (a commented-out
+ * `<head>` or a script before the head would otherwise run first). The page's own doctype, `<html>`
+ * and `<head>` tags that follow are parsed into this document as HTML does for any repeat: its head
+ * elements still apply, its scripts run after ours.
+ */
 export function composeKeptAppDocument(html: string, options: KeptAppDocumentOptions): string {
-  const head = [
-    options.network ? '' : `<meta http-equiv="Content-Security-Policy" content="${OFFLINE_POLICY}">`,
-    storageShim(options)
-  ].join('')
+  const policy = options.network ? '' : `<meta http-equiv="Content-Security-Policy" content="${OFFLINE_POLICY}">`
 
-  const document = composeArtifactHtml(html)
-  const headOpen = /<head(\s[^>]*)?>/i.exec(document)
-
-  if (headOpen) {
-    const at = headOpen.index + headOpen[0].length
-
-    return document.slice(0, at) + head + document.slice(at)
-  }
-
-  const htmlOpen = /<html(\s[^>]*)?>/i.exec(document)
-  const at = htmlOpen ? htmlOpen.index + htmlOpen[0].length : 0
-
-  return `${document.slice(0, at)}<head>${head}</head>${document.slice(at)}`
+  return `<!doctype html><html><head>${policy}${storageShim(options)}</head>${composeArtifactHtml(html)}`
 }
 
 /** A message from a kept app's frame carrying its full set of entries, or null for anything else. */

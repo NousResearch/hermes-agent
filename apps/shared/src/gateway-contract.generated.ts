@@ -6929,9 +6929,9 @@ export interface RpcMethods {
   'approval.received': { params: ApprovalReceivedParams; result: ApprovalReceivedResult }
   /** Deliver the user's decision on a dangerous command (falls back to durable identity on a stale sid). */
   'approval.respond': { params: ApprovalRespondParams; result: ApprovalRespondResult }
-  /** Replace a stateful app's saved entries; refused (5073) for a static app. */
+  /** Replace a stateful app's saved entries; refused (5083) for a static app. */
   'apps.data.set': { params: KeptAppDataParams; result: OkResult }
-  /** One kept app with its current source and saved entries (5072 when the id is unknown). */
+  /** One kept app with its current source and saved entries (5082 when the id is unknown). */
   'apps.get': { params: KeptAppIdParams; result: KeptAppGetResult }
   /** Keep a page as an app, or as the next revision of the app kept from the same source. */
   'apps.keep': { params: KeptAppKeepParams; result: KeptAppResult }

@@ -119,6 +119,34 @@ const cap = (limit: string) => ({
 })
 
 describe('RoutePolicies', () => {
+  it('names the exact accept command for a refused payer, and never offers acceptance for an unavailable route', async () => {
+    answer(
+      {
+        ...ROUTES,
+        acceptance_required: true,
+        fingerprint: '335aa060511e',
+        routes: [
+          ROUTES.routes[0],
+          policy({ billing: 'metered', model: 'gemini', provider: 'openrouter', role: 'worker' }),
+          policy({ available: false, billing: 'included', model: 'gpt-5.5', provider: 'openai-codex', reason: 'No login', role: 'fallback 1' })
+        ]
+      },
+      { keep_going_on_credits: true, monthly_cap: null }
+    )
+    render(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+        createElement(RoutePolicies, { variant: 'classic' })
+      )
+    )
+
+    expect(await screen.findByText('Refused until accepted: run hermes usage --routes --accept 335aa060511e')).toBeTruthy()
+    expect(screen.getByText(/accepting alone does not make it usable/)).toBeTruthy()
+    // Signed in with no cap reported: not the "not loaded" text, and not a made-up "unlimited".
+    expect(await screen.findByText('No monthly cap reported (managed on the Nous portal)')).toBeTruthy()
+  })
+
   it("shows the Nous account's actual Keep going value and cap, the vendor's control, and a local route", async () => {
     renderPolicies({
       keep_going_on_credits: false,

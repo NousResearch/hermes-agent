@@ -2236,6 +2236,7 @@ export const frOverrides = {
         cap: {
           nousCap: (limit, spent) => `Plafond mensuel ${limit} (${spent} dépensés)`,
           nousUnknown: 'Votre solde de crédits et plafond mensuel Nous (non chargés)',
+          nousNone: 'Aucun plafond mensuel signalé (géré sur le portail Nous)',
           unknown: 'Inconnu : tout plafond est fixé sur ce compte',
           not_billed: 'Non facturé'
         },
@@ -2250,7 +2251,8 @@ export const frOverrides = {
         guard: {
           off: 'Désactivée (auth.require_paid_route_acceptance)',
           accepted: 'Acceptée pour ce compte',
-          refused: 'Refusée tant qu\'elle n\'est pas acceptée avec hermes usage --routes --accept',
+          refused: command => `Refusée tant qu'elle n'est pas acceptée : exécutez ${command}`,
+          unavailable: 'Aucun compte utilisable pour l\'instant : connectez-vous ou ajoutez sa clé d\'abord ; l\'accepter ne suffit pas',
           notNeeded: 'Inutile'
         },
         guardNote: 'Les vérifications Hermes décident seulement si Hermes utilise une route. Elles ne changent jamais ce qu\'un fournisseur facture.',

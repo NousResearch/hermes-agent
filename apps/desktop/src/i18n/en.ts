@@ -1793,6 +1793,7 @@ export const en: Translations = {
         cap: {
           nousCap: (limit, spent) => `Monthly cap ${limit} (${spent} spent)`,
           nousUnknown: 'Your Nous credit balance and monthly cap (not loaded)',
+          nousNone: 'No monthly cap reported (managed on the Nous portal)',
           unknown: 'Unknown: any cap is set on that account',
           not_billed: 'Not billed'
         },
@@ -1808,7 +1809,8 @@ export const en: Translations = {
         guard: {
           off: 'Off (auth.require_paid_route_acceptance)',
           accepted: 'Accepted for this account',
-          refused: 'Refused until accepted with hermes usage --routes --accept',
+          refused: command => `Refused until accepted: run ${command}`,
+          unavailable: 'No usable account yet: sign in or add its key first; accepting alone does not make it usable',
           notNeeded: 'Not needed'
         },
         guardNote: 'Hermes checks only decide whether Hermes uses a route. They never change what a provider bills.',

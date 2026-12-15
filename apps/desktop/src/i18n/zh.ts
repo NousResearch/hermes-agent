@@ -1903,6 +1903,7 @@ export const zhOverrides = {
         cap: {
           nousCap: (limit, spent) => `每月上限 ${limit}（已用 ${spent}）`,
           nousUnknown: '你的 Nous 积分余额和每月上限（未加载）',
+          nousNone: '未报告每月上限（在 Nous 门户中管理）',
           unknown: '未知：如有上限，在该账户中设置',
           not_billed: '不计费'
         },
@@ -1917,7 +1918,8 @@ export const zhOverrides = {
         guard: {
           off: '关闭（auth.require_paid_route_acceptance）',
           accepted: '已为此账户确认',
-          refused: '在用 hermes usage --routes --accept 确认前会被拒绝',
+          refused: command => `确认前会被拒绝：运行 ${command}`,
+          unavailable: '还没有可用的账户：请先登录或添加密钥；仅确认无法让它可用',
           notNeeded: '不需要'
         },
         guardNote: 'Hermes 检查只决定 Hermes 是否使用某条路由，绝不会改变提供方的计费。',

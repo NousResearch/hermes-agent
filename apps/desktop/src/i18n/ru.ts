@@ -482,6 +482,7 @@ export const ruOverrides = {
         cap: {
           nousCap: (limit, spent) => `Месячный потолок ${limit} (потрачено ${spent})`,
           nousUnknown: 'Ваш баланс кредитов и месячный потолок Nous (не загружены)',
+          nousNone: 'Месячный потолок не указан (настраивается на портале Nous)',
           unknown: 'Неизвестно: потолок, если есть, задаётся в том аккаунте',
           not_billed: 'Не оплачивается'
         },
@@ -496,7 +497,8 @@ export const ruOverrides = {
         guard: {
           off: 'Выключена (auth.require_paid_route_acceptance)',
           accepted: 'Принято для этого аккаунта',
-          refused: 'Отклоняется до принятия через hermes usage --routes --accept',
+          refused: command => `Отклоняется до принятия: выполните ${command}`,
+          unavailable: 'Пока нет рабочей учётной записи: сначала войдите или добавьте ключ; одно принятие не делает маршрут рабочим',
           notNeeded: 'Не требуется'
         },
         guardNote: 'Проверки Hermes решают только, использует ли Hermes маршрут. Они никогда не меняют, что берёт провайдер.',

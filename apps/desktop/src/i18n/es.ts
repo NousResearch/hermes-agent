@@ -2224,6 +2224,7 @@ export const esOverrides = {
         cap: {
           nousCap: (limit, spent) => `Tope mensual ${limit} (${spent} gastado)`,
           nousUnknown: 'Tu saldo de créditos y tope mensual de Nous (sin cargar)',
+          nousNone: 'No se informa ningún tope mensual (se gestiona en el portal de Nous)',
           unknown: 'Desconocido: cualquier tope se fija en esa cuenta',
           not_billed: 'No se cobra'
         },
@@ -2238,7 +2239,8 @@ export const esOverrides = {
         guard: {
           off: 'Desactivada (auth.require_paid_route_acceptance)',
           accepted: 'Aceptada para esta cuenta',
-          refused: 'Rechazada hasta aceptarla con hermes usage --routes --accept',
+          refused: command => `Rechazada hasta aceptarla: ejecuta ${command}`,
+          unavailable: 'Aún no hay una cuenta utilizable: inicia sesión o añade su clave primero; aceptarla no basta para usarla',
           notNeeded: 'No hace falta'
         },
         guardNote: 'Las comprobaciones de Hermes solo deciden si Hermes usa una ruta. Nunca cambian lo que cobra un proveedor.',

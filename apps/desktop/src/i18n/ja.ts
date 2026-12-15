@@ -407,6 +407,7 @@ export const jaOverrides = {
         cap: {
           nousCap: (limit, spent) => `月間上限 ${limit}（${spent} 使用済み）`,
           nousUnknown: 'Nous のクレジット残高と月間上限（未読み込み）',
+          nousNone: '月間上限は報告されていません（Nous ポータルで管理）',
           unknown: '不明：上限はそのアカウント側で設定されます',
           not_billed: '課金なし'
         },
@@ -421,7 +422,8 @@ export const jaOverrides = {
         guard: {
           off: 'オフ（auth.require_paid_route_acceptance）',
           accepted: 'このアカウントは承認済み',
-          refused: 'hermes usage --routes --accept で承認するまで拒否',
+          refused: command => `承認するまで拒否: ${command} を実行`,
+          unavailable: '使えるアカウントがまだありません。先にサインインするかキーを追加してください。承認だけでは使えません',
           notNeeded: '不要'
         },
         guardNote: 'Hermes の確認は Hermes がルートを使うかどうかだけを決めます。プロバイダーの課金内容は変わりません。',

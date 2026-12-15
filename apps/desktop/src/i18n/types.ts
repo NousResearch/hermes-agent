@@ -1672,6 +1672,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         cap: {
           nousCap: (limit: string, spent: string) => string
           nousUnknown: string
+          nousNone: string
           unknown: string
           not_billed: string
         }
@@ -1683,7 +1684,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
           unknown: string
         }
         manageAt: (host: string) => string
-        guard: { off: string; accepted: string; refused: string; notNeeded: string }
+        guard: { off: string; accepted: string; refused: (command: string) => string; unavailable: string; notNeeded: string }
         guardNote: string
         crossing: (role: string) => string
       }

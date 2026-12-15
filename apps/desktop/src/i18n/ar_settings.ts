@@ -76,6 +76,7 @@ export const arSettings = {
         cap: {
           nousCap: (limit, spent) => `السقف الشهري ${limit} (أُنفق ${spent})`,
           nousUnknown: 'رصيدك وسقفك الشهري في Nous (لم يُحمّلا)',
+          nousNone: 'لم يُبلَّغ عن سقف شهري (يُدار من بوابة Nous)',
           unknown: 'غير معروف: أي سقف يُضبط في ذلك الحساب',
           not_billed: 'غير محتسب'
         },
@@ -90,7 +91,8 @@ export const arSettings = {
         guard: {
           off: 'متوقف (auth.require_paid_route_acceptance)',
           accepted: 'مقبول لهذا الحساب',
-          refused: 'مرفوض حتى قبوله عبر hermes usage --routes --accept',
+          refused: command => `مرفوض حتى قبوله: شغّل ${command}`,
+          unavailable: 'لا يوجد حساب صالح بعد: سجّل الدخول أو أضف مفتاحه أولًا؛ القبول وحده لا يجعله صالحًا',
           notNeeded: 'غير مطلوب'
         },
         guardNote: 'فحوص Hermes تقرر فقط هل يستخدم Hermes مسارًا. ولا تغيّر أبدًا ما يحتسبه المزوّد.',

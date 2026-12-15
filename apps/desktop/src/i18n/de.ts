@@ -2232,6 +2232,7 @@ export const deOverrides = {
         cap: {
           nousCap: (limit, spent) => `Monatliche Obergrenze ${limit} (${spent} ausgegeben)`,
           nousUnknown: 'Ihr Nous-Guthaben und Ihre monatliche Obergrenze (nicht geladen)',
+          nousNone: 'Keine monatliche Obergrenze gemeldet (wird im Nous-Portal verwaltet)',
           unknown: 'Unbekannt: eine Obergrenze wird auf jenem Konto gesetzt',
           not_billed: 'Nicht berechnet'
         },
@@ -2246,7 +2247,8 @@ export const deOverrides = {
         guard: {
           off: 'Aus (auth.require_paid_route_acceptance)',
           accepted: 'Für dieses Konto akzeptiert',
-          refused: 'Abgelehnt bis zur Annahme mit hermes usage --routes --accept',
+          refused: command => `Abgelehnt bis zur Annahme: ${command} ausführen`,
+          unavailable: 'Noch kein nutzbares Konto: zuerst anmelden oder den Schlüssel hinzufügen; Annehmen allein macht es nicht nutzbar',
           notNeeded: 'Nicht nötig'
         },
         guardNote: 'Hermes-Prüfungen entscheiden nur, ob Hermes eine Route nutzt. Sie ändern nie, was ein Anbieter berechnet.',

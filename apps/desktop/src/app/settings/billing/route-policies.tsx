@@ -105,9 +105,16 @@ function extraUsageText(copy: Copy, route: RoutePolicy, billing?: BillingStateRe
 /** A cap is shown only when this app can read it (the Nous monthly cap); everything else stays unknown. */
 function capText(copy: Copy, route: RoutePolicy, billing?: BillingStateResponse): string {
   if (route.cap === 'nous_billing') {
-    const cap = accountBilling(route, billing)?.monthly_cap
+    const state = accountBilling(route, billing)
 
-    return cap ? copy.cap.nousCap(cap.limit_display, cap.spent_display) : copy.cap.nousUnknown
+    if (!state) {
+      return copy.cap.nousUnknown
+    }
+
+    const cap = state.monthly_cap
+
+    // No cap, or one without a limit: the account reports none (it is managed on the portal), not "unlimited".
+    return cap && cap.limit_usd != null ? copy.cap.nousCap(cap.limit_display, cap.spent_display) : copy.cap.nousNone
   }
 
   return route.cap === 'not_billed' ? copy.cap.not_billed : copy.cap.unknown
@@ -128,7 +135,12 @@ function enforcedByText(copy: Copy, route: RoutePolicy): string {
   }
 }
 
-function guardText(copy: Copy, route: RoutePolicy, required: boolean): string {
+function guardText(copy: Copy, route: RoutePolicy, required: boolean, fingerprint: string): string {
+  if (!route.available) {
+    // Acceptance cannot make a route without a usable account work: it needs its login or key first.
+    return copy.guard.unavailable
+  }
+
   if (route.billing === 'included' || route.billing === 'free') {
     return copy.guard.notNeeded
   }
@@ -137,7 +149,7 @@ function guardText(copy: Copy, route: RoutePolicy, required: boolean): string {
     return copy.guard.off
   }
 
-  return route.accepted ? copy.guard.accepted : copy.guard.refused
+  return route.accepted ? copy.guard.accepted : copy.guard.refused(`hermes usage --routes --accept ${fingerprint}`)
 }
 
 function Fact({ label, value }: { label: string; value: string }) {
@@ -152,11 +164,13 @@ function Fact({ label, value }: { label: string; value: string }) {
 function RoutePolicyRow({
   billing,
   copy,
+  fingerprint,
   required,
   route
 }: {
   billing?: BillingStateResponse
   copy: Copy
+  fingerprint: string
   required: boolean
   route: RoutePolicy
 }) {
@@ -187,7 +201,7 @@ function RoutePolicyRow({
             label={copy.labels.atReset}
             value={copy.atReset[route.at_reset as keyof Copy['atReset']] ?? copy.unknown}
           />
-          <Fact label={copy.labels.guard} value={guardText(copy, route, required)} />
+          <Fact label={copy.labels.guard} value={guardText(copy, route, required, fingerprint)} />
           {route.note && <Fact label={copy.labels.note} value={route.note} />}
         </dl>
       }
@@ -220,6 +234,7 @@ export function RoutePolicies({ variant }: { variant: 'classic' | 'redesign' }) 
         <RoutePolicyRow
           billing={billing}
           copy={copy}
+          fingerprint={result.fingerprint ?? ''}
           key={route.role}
           required={Boolean(result.acceptance_required)}
           route={route}

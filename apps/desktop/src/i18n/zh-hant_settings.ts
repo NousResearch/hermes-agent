@@ -1559,6 +1559,7 @@ export const zhHantSettings = {
         cap: {
           nousCap: (limit, spent) => `每月上限 ${limit}（已用 ${spent}）`,
           nousUnknown: '你的 Nous 點數餘額與每月上限（未載入）',
+          nousNone: '未回報每月上限（在 Nous 入口網站管理）',
           unknown: '未知：如有上限，在該帳戶中設定',
           not_billed: '不計費'
         },
@@ -1573,7 +1574,8 @@ export const zhHantSettings = {
         guard: {
           off: '關閉（auth.require_paid_route_acceptance）',
           accepted: '已為此帳戶確認',
-          refused: '在用 hermes usage --routes --accept 確認前會被拒絕',
+          refused: command => `確認前會被拒絕：執行 ${command}`,
+          unavailable: '尚無可用帳戶：請先登入或新增金鑰；僅確認無法讓它可用',
           notNeeded: '不需要'
         },
         guardNote: 'Hermes 檢查只決定 Hermes 是否使用某條路由，絕不會改變提供者的計費。',

@@ -234,3 +234,60 @@ def test_nested_edits_and_deletes_are_rechecked_and_a_resumed_prompt_is_not_clai
     assert entries["AGENTS.md"]["status"] == "unrecorded"
     lines = "\n".join(render_context_file_lines(list(entries.values())))
     assert "deleted on disk" in lines and "unknown" in lines
+
+
+def test_branch_keeps_the_loaded_record_a_resume_does_not(project, tmp_path_factory):
+    """/branch copies the transcript (its prompt and the nested rules injected into it), so the branch keeps the
+    load record and does not re-inject; a /resume into another chat forgets it."""
+    from types import SimpleNamespace
+
+    from agent.context_file_sources import context_file_sources_for_agent, record_loaded_context_sources
+    from hermes_cli.cli_session_switch import _sync_agent_to_session
+    from run_agent import AIAgent
+
+    (project / "AGENTS.md").write_text("root rules")
+    (project / "svc").mkdir()
+    (project / "svc" / "AGENTS.md").write_text("svc rules")
+    touch = {"path": str(project / "svc" / "x.py")}
+    with pytest.MonkeyPatch.context() as mp:
+        hinted = _hinted_agent(project, tmp_path_factory.mktemp("home"), mp)
+        agent = AIAgent.__new__(AIAgent)
+        agent.__dict__.update(vars(hinted), context_compressor=None, session_id="parent", _memory_store=None)
+        record_loaded_context_sources(agent)
+        assert agent._subdirectory_hints.check_tool_call("read_file", touch)
+        cli = SimpleNamespace(agent=agent, conversation_history=[])
+        _sync_agent_to_session(cli, "child", parent_session_id="parent", reason="branch")
+        branched = _by_label(context_file_sources_for_agent(agent))
+        reinjected = agent._subdirectory_hints.check_tool_call("read_file", touch)
+        _sync_agent_to_session(cli, "other", parent_session_id="child", reason="resume")
+        resumed = _by_label(context_file_sources_for_agent(agent))
+
+    assert branched["svc/AGENTS.md"]["status"] == "loaded" and branched["AGENTS.md"]["status"] == "loaded"
+    assert reinjected is None
+    assert "svc/AGENTS.md" not in resumed and agent._context_sources_at_load is None
+
+
+def test_drift_checks_each_recorded_path_and_one_bad_file_spares_the_rest(project, tmp_path_factory):
+    """A loaded file shadowed by a new AGENTS.override.md still exists (not deleted); an emptied file reads as
+    emptied, a nested rule rewritten as non-UTF-8 as unreadable, and the rest of the list still renders."""
+    from agent.context_file_sources import context_file_sources_for_agent, record_loaded_context_sources
+
+    (project / "AGENTS.md").write_text("root rules")
+    for name in ("svc", "lib"):
+        (project / name).mkdir()
+        (project / name / "AGENTS.md").write_text(f"{name} rules")
+    with pytest.MonkeyPatch.context() as mp:
+        agent = _hinted_agent(project, tmp_path_factory.mktemp("home"), mp)
+        record_loaded_context_sources(agent)
+        for name in ("svc", "lib"):
+            assert agent._subdirectory_hints.check_tool_call("read_file", {"path": str(project / name / "x.py")})
+        (project / "AGENTS.override.md").write_text("override written after the build")
+        (project / "svc" / "AGENTS.md").write_text("")
+        (project / "lib" / "AGENTS.md").write_bytes(b"\xff\xfe\xfa not utf-8")
+        entries = _by_label(context_file_sources_for_agent(agent))
+
+    assert entries["AGENTS.md"]["status"] == "loaded" and entries["AGENTS.override.md"]["status"] == "added"
+    assert entries["svc/AGENTS.md"]["status"] == "emptied" and entries["lib/AGENTS.md"]["status"] == "unreadable_now"
+    assert all(entries[k]["loaded"] for k in ("AGENTS.md", "svc/AGENTS.md", "lib/AGENTS.md"))
+    lines = "\n".join(render_context_file_lines(list(entries.values())))
+    assert "deleted" not in lines and "empty on disk" in lines and "can't be read" in lines

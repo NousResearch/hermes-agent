@@ -10,7 +10,9 @@ is free of cache impact.
 For a live agent the manifest is the record taken when its prompt was built (``record_loaded_context_sources``)
 plus every nested hint file the session pulled in on first touch (``SubdirectoryHintTracker.loaded_sources``),
 reconciled against disk: a loaded file edited since is ``changed`` (the session keeps the copy it loaded) and
-one that appeared after the build is ``added`` (never loaded). Entries carry a content digest, never content.
+one that appeared after the build is ``added`` (never loaded); each loaded file is re-read at its own path, so
+one shadowed by a later override still reads as loaded and one gone, emptied or unreadable says which.
+Entries carry a content digest, never content.
 
 Approximations (the manifest re-derives, it does not re-render): the truncation check sizes the raw
 ``## label`` section, so a .hermes.md whose YAML frontmatter the builder strips can read a few chars larger
@@ -23,7 +25,7 @@ import hashlib
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from agent import prompt_builder as _pb
 from agent.model_metadata import estimate_tokens_rough
@@ -45,8 +47,12 @@ _STATUS_DISPLAY = {
     "added": ("○", "not loaded — appeared after this session's prompt was built"),
     "duplicate": ("○", "not loaded — same content already loaded"),
     "deleted": ("◑", "loaded — deleted on disk since; this session keeps the loaded copy"),
+    "emptied": ("◑", "loaded — now empty on disk; this session keeps the loaded copy"),
+    "unreadable_now": ("◑", "loaded — can't be read on disk now; this session keeps the loaded copy"),
     "unrecorded": ("?", "on disk now — this resumed prompt was built earlier, what it loaded is unknown"),
 }
+
+_LOADED_STATUSES = frozenset({"loaded", "truncated", "flagged", "changed", "deleted", "emptied", "unreadable_now"})
 
 # Why a startup file is in the prompt, by discovery type (``prompt_builder._CONTEXT_FILE_CANDIDATES``).
 _STARTUP_REASONS = {
@@ -63,7 +69,7 @@ def content_digest(content: str) -> str:
 def _entry(label: str, path: Path, content: str, status: str, kind: str = "") -> dict[str, Any]:
     return {
         "label": label, "path": str(path), "chars": len(content), "est_tokens": estimate_tokens_rough(content),
-        "loaded": status in ("loaded", "truncated", "flagged", "changed", "deleted"), "status": status,
+        "loaded": status in _LOADED_STATUSES, "status": status,
         "digest": content_digest(content), "scope": "startup", "reason": _STARTUP_REASONS.get(kind, ""),
     }
 
@@ -170,7 +176,7 @@ def record_loaded_context_sources(agent: Any, built: Optional[dict[str, str]] = 
 
 
 def forget_loaded_context_sources(agent: Any) -> None:
-    """Session boundary (``/new``, ``/resume``, ``/branch`` on the same agent): the next chat reports only what
+    """Session boundary (``/new``, ``/resume`` on the same agent): the next chat reports only what
     it loads itself. Its prompt is rebuilt (and re-recorded) at its first turn; nested hints re-arm."""
     agent._context_sources_at_load = None
     tracker = getattr(agent, "_subdirectory_hints", None)
@@ -178,32 +184,58 @@ def forget_loaded_context_sources(agent: Any) -> None:
         tracker.reset_session()
 
 
-def _drift(src: dict[str, Any], digest_now: Optional[str]) -> dict[str, Any]:
-    """A loaded entry against its file now (*digest_now* None = gone): ``deleted`` / ``changed`` / as loaded."""
+def carry_loaded_context_sources(agent: Any) -> Callable[[Any], None]:
+    """``/branch``: the branch copies this chat's transcript and prompt, so it keeps what they loaded. Returns
+    ``apply(target)``, which puts the record (startup and nested) on *target* after its session reset; nested
+    rules already injected are not offered again. Nothing is shared with the source agent."""
+    recorded = getattr(agent, "_context_sources_at_load", None)
+    recorded = [dict(src) for src in recorded] if isinstance(recorded, list) else None
+    tracker = getattr(agent, "_subdirectory_hints", None)
+    state = tracker.loaded_state() if hasattr(tracker, "loaded_state") else None
+
+    def apply(target: Any) -> None:
+        target._context_sources_at_load = recorded
+        target_tracker = getattr(target, "_subdirectory_hints", None)
+        if state is not None and hasattr(target_tracker, "adopt_loaded_state"):
+            target_tracker.adopt_loaded_state(state)
+    return apply
+
+
+def _digest_now(path: Path) -> str:
+    """What *path* holds now, read like its loader read it (stripped text): its digest, or ``missing`` /
+    ``empty`` / ``unreadable`` (permissions, undecodable bytes, a read timeout)."""
+    try:
+        text = _pb._read_text_with_timeout(path)
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, UnicodeDecodeError, ValueError):
+        return "unreadable"
+    if text is None:
+        return "unreadable"
+    return content_digest(text.strip()) or "empty"
+
+
+_DRIFT_STATUS = {"missing": "deleted", "empty": "emptied", "unreadable": "unreadable_now"}
+
+
+def _drift(src: dict[str, Any]) -> dict[str, Any]:
+    """A loaded entry against its own path now (never against discovery, which can stop before it): ``deleted``
+    / ``emptied`` / ``unreadable_now`` / ``changed``, else as loaded."""
     if not src.get("loaded"):
         return src
-    if digest_now is None:
-        return {**src, "status": "deleted"}
-    return {**src, "status": "changed"} if digest_now != src.get("digest") else src
+    now = _digest_now(Path(src["path"]))
+    if now in _DRIFT_STATUS:
+        return {**src, "status": _DRIFT_STATUS[now]}
+    return {**src, "status": "changed"} if now != src.get("digest") else src
 
 
 def _reconciled(recorded: list[dict[str, Any]], now: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """*recorded* (load time) against *now* (disk): a loaded file whose digest moved is ``changed``, one no
-    longer on disk ``deleted``; a file disk shows with content the record never saw is ``added``."""
-    current = {src["path"]: src.get("digest") for src in now if src.get("chars")}
-    out = [_drift(src, current.get(src["path"])) for src in recorded]
+    """*recorded* (load time) re-checked path by path; a file disk shows with content the record never saw
+    (an override written later, say) is ``added``."""
+    out = [_drift(src) for src in recorded]
     seen = {src["path"] for src in recorded}
     out += [{**src, "status": "added", "loaded": False} for src in now if src["path"] not in seen and src["chars"]]
     return out
-
-
-def _nested_now(src: dict[str, Any]) -> dict[str, Any]:
-    """A nested hint entry re-checked against disk (the tracker reads the same stripped text)."""
-    try:
-        text = (_pb._read_text_with_timeout(Path(src["path"])) or "").strip()
-    except OSError:
-        text = ""
-    return _drift(src, content_digest(text) if text else None)
 
 
 def context_file_sources_for_agent(agent: Any) -> list[dict[str, Any]]:
@@ -221,7 +253,7 @@ def context_file_sources_for_agent(agent: Any) -> list[dict[str, Any]]:
     else:
         sources = now  # not built yet: the disk read is what the first build will load
     tracker = getattr(agent, "_subdirectory_hints", None)
-    return sources + [_nested_now(src) for src in getattr(tracker, "loaded_sources", ())]
+    return sources + [_drift(src) for src in getattr(tracker, "loaded_sources", ())]
 
 
 def render_context_file_lines(sources: list[dict[str, Any]]) -> list[str]:

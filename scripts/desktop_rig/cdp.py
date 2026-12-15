@@ -100,6 +100,12 @@ class Leg:
                       f"&& (e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase() === "
                       f"{json.dumps((text or '').lower())}).pop()")
         self.wait_for(f"(() => {{ const e = {finder}; return !!e }})()", timeout, f"clickable {text or selector!r}")
+        # A press must reach the target itself: an overlay mounting over it (the boot screen
+        # returning while the backend restarts) would swallow the click and the scenario would
+        # read the untouched page as the app ignoring it.
+        self.wait_for(f"""(() => {{ const e = {finder}; if (!e) return false; e.scrollIntoView({{block: 'center'}});
+            const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            return !!hit && (hit === e || e.contains(hit)) }})()""", timeout, f"{text or selector!r} to be uncovered")
         point = self._center(finder)
         if point is None:
             raise RuntimeError(f"[{self.name}] {text or selector!r} left the DOM before the click")

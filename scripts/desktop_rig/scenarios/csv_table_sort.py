@@ -16,6 +16,7 @@ the order. ``events.csv`` has 1,200 records and records the status line:
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 
 ORDERS = 'id,customer,amount,note\n007,Ada,10,""\n010,Grace,2,rush\n001,Linus,,\n100,Barbara,25.5,gift\n'
@@ -37,7 +38,10 @@ def open_in_preview(leg, path: Path) -> None:
 
 # Earlier preview tabs keep their tables mounted but hidden: every read targets the
 # table the user is looking at.
-ACTIVE_TABLE = "[...document.querySelectorAll('[data-preview-table]')].find(e => e.getBoundingClientRect().width > 0)"
+# Hidden tabs keep their size (visibility/opacity), so width alone does not tell them apart.
+ACTIVE_TABLE = ("[...document.querySelectorAll('[data-preview-table]')].find(e => e.getBoundingClientRect().width > 0"
+                " && e.checkVisibility({visibilityProperty: true, opacityProperty: true}))")
+BOOT_OVERLAY = "[...document.querySelectorAll('[class*=\"z-(--z-onboarding)\"]')].some(e => e.getBoundingClientRect().width > 0)"
 
 
 def active(leg, expr: str):
@@ -70,6 +74,14 @@ def run(leg):
 
 
 def _drive(leg, orders: Path, events: Path) -> None:
+    # The boot screen can come back over the shell after the rig's first-run pass.
+    # (The provider card shares its layer: click through first-run cards while waiting.)
+    deadline = time.monotonic() + 120
+    while leg.eval(BOOT_OVERLAY):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"[{leg.name}] boot screen / first-run overlay never cleared")
+        leg.dismiss_first_run()
+        leg.hold(1.0)
     leg.cdp("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
     open_in_preview(leg, orders)
     leg.wait_for("document.body.innerText.includes('Barbara')", 60, "the orders preview")
@@ -104,4 +116,13 @@ def _drive(leg, orders: Path, events: Path) -> None:
     leg.record("large_clipped", active(leg, "t?.querySelector('[data-table-clipped]')?.innerText.trim() ?? ''"))
     leg.record("large_drawn", active(leg, "t ? t.querySelectorAll('tbody tr').length : 0"))
     leg.record("tables_mounted", leg.eval("document.querySelectorAll('[data-preview-table]').length"))
+    # The 500-row bound is a hard cap, not virtualization: scroll the unsorted view to its
+    # end and record the last row reachable there and whether record 501 can be reached.
+    active(leg, "(() => { let e = t; while (e && e.scrollHeight <= e.clientHeight) e = e.parentElement;"
+                " if (e) e.scrollTop = e.scrollHeight; return true })()")
+    leg.hold(1.0)
+    leg.record("large_sorted", active(leg, "t ? [...t.querySelectorAll('th[aria-sort]')].some(h => h.getAttribute('aria-sort') !== 'none') : null"))
+    leg.record("large_last_row", active(leg, "t ? [...t.querySelectorAll('tbody tr')].at(-1)?.dataset.rowId ?? '' : ''"))
+    leg.record("row501_reachable", active(leg, "!!(t && t.querySelector('tbody tr[data-row-id=\"501\"]'))"))
+    leg.shot("events-end")
     leg.shot("events")

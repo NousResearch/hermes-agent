@@ -202,41 +202,60 @@ export function sourceMigrationPreferencePath(userDataDir: string): string {
   return path.join(userDataDir, SOURCE_MIGRATION_GUARD_FILENAME)
 }
 
-export function readSourceMigrationPreference(userDataDir: string): SourceMigrationPreference | null {
+export function readSourceMigrationPreference(
+  userDataDir: string,
+  sourceRoot?: string | null
+): SourceMigrationPreference | null {
+  const saved = readMigrationPreferences(userDataDir)
+
+  if (sourceRoot === undefined) {
+    return saved[0] ?? null
+  }
+
+  // A dangling launcher has no root. Another checkout's success cannot override a refusal.
+  const matching = saved.filter(item => !sourceRoot || !item.sourceRoot || item.sourceRoot === sourceRoot)
+  const refusal = matching.find(item => !item.outcome || item.outcome === 'declined')
+
+  return refusal ?? matching[0] ?? null
+}
+
+function readMigrationPreferences(userDataDir: string): SourceMigrationPreference[] {
   if (!userDataDir) {
-    return null
+    return []
   }
 
   try {
-    const parsed = JSON.parse(fs.readFileSync(sourceMigrationPreferencePath(userDataDir), 'utf8')) as {
-      dismissed?: unknown
-      sourceRoot?: unknown
-      outcome?: unknown
-      repair?: unknown
-    } | null
+    const latest = JSON.parse(fs.readFileSync(sourceMigrationPreferencePath(userDataDir), 'utf8'))
+    const previous = Array.isArray(latest?.otherRoots) ? latest.otherRoots : []
 
-    if (parsed?.dismissed !== true) {
-      return null
-    }
-
-    const outcome =
-      parsed.outcome === 'declined' ||
-      parsed.outcome === 'switched-over' ||
-      parsed.outcome === 'migrated-deleted' ||
-      parsed.outcome === 'cleaned-dangling'
-        ? parsed.outcome
-        : undefined
-
-    const repair = parseRepairState(parsed.repair)
-
-    return {
-      dismissed: true,
-      ...(typeof parsed.sourceRoot === 'string' || parsed.sourceRoot === null ? { sourceRoot: parsed.sourceRoot } : {}),
-      ...(outcome ? { outcome } : {}),
-      ...(outcome && outcome !== 'declined' && repair ? { repair } : {})
-    }
+    return [latest, ...previous].map(parsePreference).filter(item => item !== null)
   } catch {
+    return []
+  }
+}
+
+function parsePreference(value: unknown): SourceMigrationPreference | null {
+  const parsed = value as Partial<SourceMigrationPreference> | null
+
+  if (parsed?.dismissed !== true) {
     return null
+  }
+
+  const outcome =
+    parsed.outcome === 'declined' ||
+    parsed.outcome === 'switched-over' ||
+    parsed.outcome === 'migrated-deleted' ||
+    parsed.outcome === 'cleaned-dangling'
+      ? parsed.outcome
+      : undefined
+
+  const repair = parseRepairState(parsed.repair)
+
+  return {
+    dismissed: true,
+    ...(typeof parsed.sourceRoot === 'string' || parsed.sourceRoot === null ? { sourceRoot: parsed.sourceRoot } : {}),
+    ...(outcome ? { outcome } : {}),
+    ...(outcome && outcome !== 'declined' && repair ? { repair } : {})
   }
 }
 
@@ -264,8 +283,12 @@ export function writeSourceMigrationPreference(userDataDir: string, preference: 
   const target = sourceMigrationPreferencePath(userDataDir)
   const tmp = `${target}.tmp-${process.pid}-${Date.now()}`
 
+  // Keep the latest preference at the top level for older Desktop releases.
+  const otherRoots = readMigrationPreferences(userDataDir).filter(item => item.sourceRoot !== preference.sourceRoot)
+  const saved = otherRoots.length ? { ...preference, otherRoots } : preference
+
   fs.mkdirSync(userDataDir, { recursive: true })
-  fs.writeFileSync(tmp, `${JSON.stringify(preference, null, 2)}\n`, 'utf8')
+  fs.writeFileSync(tmp, `${JSON.stringify(saved, null, 2)}\n`, 'utf8')
 
   try {
     fs.renameSync(tmp, target)
@@ -335,11 +358,7 @@ function hasActionableSourceFindings(report: SourceInspectionReport | null): rep
   )
 }
 
-function isSourceMigrationDismissed(saved: SourceMigrationPreference | null, report: SourceInspectionReport): boolean {
-  return Boolean(
-    saved?.dismissed && (!saved.sourceRoot || !report.source_root || saved.sourceRoot === report.source_root)
-  )
-}
+
 
 /**
  * Source launchers an already accepted migration (same scope) left behind that Python proved
@@ -679,7 +698,7 @@ export async function guardSourceToBundleMigration(
       return { action: 'continue', reason: 'migration-deferred' }
     }
 
-    const saved = readSourceMigrationPreference(deps.userDataDir)
+    const saved = readSourceMigrationPreference(deps.userDataDir, report.source_root)
     const repairable = acceptedMigrationRepairableLaunchers(saved, report)
 
     if (saved && repairable.length > 0) {
@@ -691,8 +710,8 @@ export async function guardSourceToBundleMigration(
       })
     }
 
-    if (isSourceMigrationDismissed(saved, report)) {
-      deps.log(`[migration] skipping source migration by saved preference (${saved?.outcome ?? 'dismissed'})`)
+    if (saved) {
+      deps.log(`[migration] skipping source migration by saved preference (${saved.outcome ?? 'dismissed'})`)
 
       return { action: 'continue', reason: 'dismissed' }
     }

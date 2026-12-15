@@ -377,6 +377,22 @@ describe('guardSourceToBundleMigration', () => {
     expect(declined.dialog.showMessageBox).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a remembered decline for A after switching B', async () => {
+    const { deps, dialog, inspectSource, migrateSource } = makeDeps()
+    const otherRoot = '/other/home/.hermes/hermes-agent'
+    inspectSource
+      .mockResolvedValueOnce(makeInspection({ downgrade_risk: { ...makeInspection().downgrade_risk, schema_newer: true } }))
+      .mockResolvedValueOnce(makeInspection({ source_root: otherRoot }))
+    dialog.showMessageBox.mockResolvedValueOnce({ response: 1, checkboxChecked: true })
+    migrateSource.mockResolvedValueOnce(makeMigrationResult({ source_root: otherRoot }))
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'user-declined', remembered: true })
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migrated-switched-over' })
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'dismissed' })
+    expect(migrateSource).toHaveBeenCalledTimes(1)
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
+  })
+
   it('replaces dangling source launchers without a setup dialog', async () => {
     const dangling = makeDeps({
       inspectSource: vi.fn(async () =>

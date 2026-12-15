@@ -104,6 +104,22 @@ web:
 
 If you're researching genuinely live data (scores, prices, breaking news) and need every call fresh, lower the TTL or set `web.cache_enabled: false`.
 
+## Search allowance for a run and its subagents
+
+A research request that fans out to several subagents can send many paid searches at once. `web.search_allowance` caps how many paid `web_search` requests one message may send, counted across the agent **and every subagent it spawns** for that message:
+
+```yaml
+# ~/.hermes/config.yaml
+web:
+  search_allowance: 10   # default 0 = no allowance (unlimited)
+```
+
+- Only real requests to the search provider count. A cached result, or a worker asking the same question another worker is already searching, is free and shows up as a cache hit.
+- When two workers want the last remaining search, exactly one of them gets it.
+- A search refused because the allowance is used up says so (`allowance_exhausted`), so the agent cannot mistake it for a search that found nothing. The agent is told to finish with what it has and list the open questions, or ask you whether to continue.
+- Every message you send starts a fresh allowance. Replying "continue" grants another full allowance; two separate chats each have their own.
+- While an allowance is set, each search result carries `search_allowance` (`paid_used`, `limit`, `remaining`, `cache_hits`).
+
 ---
 
 ## Setup

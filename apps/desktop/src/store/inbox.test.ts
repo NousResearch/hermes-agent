@@ -342,4 +342,53 @@ describe('inbox store', () => {
     expect($inboxItems.get()[1]).toMatchObject({ needs_review: true, reviewed: false })
     expect($inboxNeedsReviewCount.get()).toBe(2)
   })
+
+  it('never lets a late review reply or rollback repaint an older decision over a newer refresh', async () => {
+    const row = (revision: number, reviewed: boolean) =>
+      item('a', { needs_review: !reviewed, review_revision: revision, reviewed, unread: false })
+
+    serveList([row(0, false)])
+    await refreshInbox()
+
+    // Reviewed here (revision 0 -> 1); its reply is held while another client reopens (revision 2).
+    let reply!: (value: unknown) => void
+    requestGatewayForAgent.mockImplementationOnce(() => new Promise(resolve => (reply = resolve)))
+    const pending = reviewInboxItem('a', true)
+    requestGatewayForAgent.mockResolvedValueOnce({ items: [row(2, false)], needs_review_count: 1, unread_count: 0 })
+    await refreshInbox()
+    reply({ applied: true, reviewed: true, revision: 1, session_id: 'a' })
+    await pending
+    expect($inboxItems.get()[0]).toMatchObject({ needs_review: true, review_revision: 2, reviewed: false })
+    expect($inboxNeedsReviewCount.get()).toBe(1)
+
+    // A later refresh echoing revision 2 is not overridden by a remembered revision-1 write either.
+    serveList([row(2, false)])
+    await refreshInbox()
+    expect($inboxItems.get()[0]).toMatchObject({ review_revision: 2, reviewed: false })
+
+    // A failed write whose rollback lands after a refresh showed revision 3 leaves revision 3 alone.
+    let fail!: (error: Error) => void
+    requestGatewayForAgent.mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)))
+    const refused = reviewInboxItem('a', true)
+    requestGatewayForAgent.mockResolvedValueOnce({ items: [row(3, true)], needs_review_count: 0, unread_count: 0 })
+    await refreshInbox()
+    fail(new Error('offline'))
+    await expect(refused).rejects.toThrow('offline')
+    expect($inboxItems.get()[0]).toMatchObject({ needs_review: false, review_revision: 3, reviewed: true })
+    expect($inboxNeedsReviewCount.get()).toBe(0)
+  })
+
+  it('never announces an older page it loaded as new results on the next refresh', async () => {
+    requestGatewayForAgent.mockResolvedValueOnce({ items: [item('b')], next_cursor: 'cursor-b', unread_count: 2 })
+    await refreshInbox()
+    requestGatewayForAgent.mockResolvedValueOnce({ items: [item('a')], next_cursor: null, unread_count: 2 })
+    await loadOlderInbox()
+
+    requestGatewayForAgent.mockResolvedValueOnce({ items: [item('b')], next_cursor: 'cursor-b', unread_count: 2 })
+    requestGatewayForAgent.mockResolvedValueOnce({ items: [item('a')], next_cursor: null, unread_count: 2 })
+    await refreshInbox()
+    expect($inboxItems.get().map(entry => entry.session_id)).toEqual(['b', 'a'])
+    expect(notify).not.toHaveBeenCalled()
+    expect(dispatchNativeNotification).not.toHaveBeenCalled()
+  })
 })

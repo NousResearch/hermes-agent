@@ -390,15 +390,23 @@ export async function loadOlderInbox(): Promise<void> {
   const shown = new Set($inboxItems.get().map(item => item.session_id))
   const fresh = (response.items ?? []).map(withPendingReview).filter(item => !shown.has(item.session_id))
 
+  // Older results are history, not news: baseline them so the next refresh (which re-reads this page)
+  // does not announce an old unread result as new.
+  state.settled = new Set([
+    ...(state.settled ?? []),
+    ...fresh.filter(item => !item.running).map(item => item.session_id)
+  ])
   state.cursor = response.next_cursor ?? null
   $inboxItems.set([...$inboxItems.get(), ...fresh])
   $inboxHasOlder.set(Boolean(state.cursor))
 }
 
+/** Paint a review onto its row unless the row already shows a newer revision: a reply or rollback that
+ *  arrives after a refresh showed another client's later decision must not repaint the older one. */
 function paintReview(sessionId: string, review: Pick<InboxItem, 'needs_review' | 'review_revision' | 'reviewed'>) {
   const before = $inboxItems.get().find(item => item.session_id === sessionId)
 
-  if (!before) {
+  if (!before || (before.review_revision ?? 0) > (review.review_revision ?? 0)) {
     return
   }
 
@@ -436,6 +444,12 @@ export async function reviewInboxItem(sessionId: string, reviewed: boolean): Pro
     }
 
     const kept = { needs_review: !response.reviewed, review_revision: response.revision, reviewed: response.reviewed }
+    const now = $inboxItems.get().find(row => row.session_id === sessionId)
+
+    if ((now?.review_revision ?? 0) > response.revision) {
+      return // a refresh already showed a later decision
+    }
+
     state.pendingReviews.set(sessionId, kept)
     paintReview(sessionId, kept)
   } catch (error) {

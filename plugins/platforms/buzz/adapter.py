@@ -522,6 +522,14 @@ def _is_hermes_notice_text(content: str) -> bool:
     return any(pattern.match(content) for pattern in _HERMES_NOTICE_PATTERNS)
 
 
+def _listed_bot_user(platform_config, pubkey: str) -> bool:
+    """``pubkey`` is in this platform's ``bot_users`` list (config ``extra``; a list or comma-separated string)."""
+    listed = (getattr(platform_config, "extra", None) or {}).get("bot_users")
+    if isinstance(listed, str):
+        listed = listed.split(",")
+    return bool(pubkey) and isinstance(listed, (list, tuple, set)) and pubkey in {str(v).strip() for v in listed}
+
+
 def _p_tagged(event: dict, pubkey: str) -> bool:
     """True when the event carries a ``p`` tag equal to *pubkey* (case-insensitive)."""
     tags = event.get("tags")
@@ -1593,8 +1601,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         and the text of a notice the gateway sends as ``non_conversational``. A person's post never matches."""
         if not self._ignore_agent_notices or not _is_hermes_notice_text(content):
             return False
-        from gateway.bot_loop_guard import configured_bot_user
-        return _has_owner_attestation(event) or configured_bot_user(getattr(self, "config", None), pubkey)
+        return _has_owner_attestation(event) or _listed_bot_user(getattr(self, "config", None), pubkey)
 
     def _is_addressed(self, event: dict) -> bool:
         """True when a group event carries an explicit text or p-tag address."""

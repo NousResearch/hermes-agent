@@ -81,7 +81,7 @@ export function ImageBriefDialog({ onOpenChange, open, scope }: ImageBriefDialog
   }, [connectionId, open, profile, run])
 
   const fieldsDisabled = busy || !state
-  const dirty = state ? Object.keys(draftPatch(state.brief, draft)).length > 0 : false
+  const dirty = hasDraftChanges(state, draft)
   const set = (key: keyof ImageBriefDraft) => (value: string) => setDraft(d => ({ ...d, [key]: value }))
 
   return (
@@ -239,6 +239,10 @@ function BackendPanel({ copy: c, state }: { copy: ImageBriefCopy; state: ImageBr
 }
 
 /** The shape and size the next image renders at, named even when the brief sets no shape. */
+function hasDraftChanges(state: ImageBriefState | null, draft: ImageBriefDraft) {
+  return state !== null && Object.keys(draftPatch(state.brief, draft)).length > 0
+}
+
 function resolvedLabel(c: ImageBriefCopy, { intent, target }: ImageBriefState) {
   if (!target.shape) {
     return c.resolvedDefault

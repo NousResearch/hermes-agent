@@ -604,6 +604,10 @@ terminal:
 #   # cloud-metadata addresses can never be listed.
 #   allowed_private_networks:
 #     - 192.168.1.20/32
+#   # Or pin names to the only server each may resolve to (any port); any other
+#   # answer is blocked and logged as possible DNS spoofing.
+#   allowed_private_hosts:
+#     192.168.1.20: [skills.home.example, "*.lab.example"]
 #   approval:
 #     transport: builtin        # Or an explicitly enabled plugin transport name
 #     transport_fallback: deny  # Set builtin to opt into fallback on transport failure

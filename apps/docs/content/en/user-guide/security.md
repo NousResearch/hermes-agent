@@ -942,6 +942,27 @@ Some destinations can never be listed. Loopback (`127.0.0.0/8`, `::1`), link-loc
 
 `allow_private_urls: true` makes the list redundant. The [managed scope](./managed-scope.md) can set the list, and a managed list replaces the profile's. A managed pin of `allow_private_urls: false` closes private space to the profile: its own `allowed_private_networks` is then ignored, and only a list the managed scope sets itself applies. `HERMES_ALLOW_PRIVATE_URLS=false` does not disable the list.
 
+#### Pinning names to their servers
+
+When the internal sites are names on known servers (a reverse proxy serving several sites, a laptop running a model server), pin each name to the server it lives on instead of listing addresses:
+
+```yaml
+security:
+  allow_private_urls: false
+  allowed_private_hosts:
+    192.168.1.20:            # a reverse proxy: every site it serves
+      - skills.home.example
+      - wiki.home.example
+    192.168.1.50:            # a laptop
+      - laptop.home.example
+    10.0.0.12:
+      - "*.lab.example"      # any name under lab.example, never lab.example itself
+```
+
+A pinned name may resolve only to the server or servers that list it, on any port. Any other answer, private or public, is refused before the request and again at connect, and logged as `Possible DNS spoofing` (see `hermes logs`). This holds even with `allow_private_urls: true`; unpinned names keep the ordinary verdict. A name listed under two servers may resolve to either or both.
+
+The pin opens the name, not the address: a bare `http://192.168.1.20/` URL or another name that resolves there stays blocked unless `allowed_private_networks` lists the address. A pin trusts your DNS resolver to answer for that name; a forged answer can only reach the pinned servers. Keys must be single IP addresses (ranges belong in `allowed_private_networks`); loopback, link-local, unspecified and cloud-metadata keys, IP addresses given as names, and malformed names are ignored with a warning. Give a pinned server a fixed address (a DHCP reservation), or its names stop resolving to it. The managed scope's map replaces the profile's rather than merging into it, and a managed `allow_private_urls: false` pin ignores the profile's own map.
+
 #### What `allow_private_urls` covers, and what it doesn't
 
 The setting guards the fetches Hermes makes or hands to a remote browser; it does

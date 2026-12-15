@@ -35,9 +35,19 @@ def open_in_preview(leg, path: Path) -> None:
         store.openPreview(target); return true }})()""")
 
 
+# Earlier preview tabs keep their tables mounted but hidden: every read targets the
+# table the user is looking at.
+ACTIVE_TABLE = "[...document.querySelectorAll('[data-preview-table]')].find(e => e.getBoundingClientRect().width > 0)"
+
+
+def active(leg, expr: str):
+    """Evaluate *expr* with ``t`` bound to the visible table (``null`` when none is shown)."""
+    return leg.eval(f"(() => {{ const t = {ACTIVE_TABLE} || null; return {expr} }})()")
+
+
 def column(leg, index: int) -> str:
-    return leg.eval(f"""[...document.querySelectorAll('[data-preview-table] tbody tr')]
-        .map(r => r.querySelectorAll('td')[{index}]?.innerText.trim()).join(',')""")
+    return active(leg, f"""t ? [...t.querySelectorAll('tbody tr')]
+        .map(r => r.querySelectorAll('td')[{index}]?.innerText.trim()).join(',') : ''""")
 
 
 def run(leg):
@@ -64,7 +74,7 @@ def _drive(leg, orders: Path, events: Path) -> None:
     open_in_preview(leg, orders)
     leg.wait_for("document.body.innerText.includes('Barbara')", 60, "the orders preview")
     leg.hold(2.0)
-    has_table = bool(leg.eval("!!document.querySelector('[data-preview-table] tbody tr')"))
+    has_table = bool(active(leg, "!!(t && t.querySelector('tbody tr'))"))
     leg.record("table", has_table)
     leg.shot("orders")
     if not has_table:
@@ -75,7 +85,7 @@ def _drive(leg, orders: Path, events: Path) -> None:
         return
 
     leg.record("ids", column(leg, 0))
-    leg.record("cells", leg.eval("""[...document.querySelectorAll('[data-cell]')].map(e => e.dataset.cell).join(',')"""))
+    leg.record("cells", active(leg, "t ? [...t.querySelectorAll('[data-cell]')].map(e => e.dataset.cell).join(',') : ''"))
     leg.click(selector='button[aria-label="Sort by amount"]')
     leg.hold(1.5)
     leg.record("amount_sorted", column(leg, 2))
@@ -87,9 +97,11 @@ def _drive(leg, orders: Path, events: Path) -> None:
     leg.shot("orders-sorted-desc")
 
     open_in_preview(leg, events)
-    leg.wait_for("!!document.querySelector('[data-table-clipped]')", 60, "the events table")
+    leg.wait_for(f"(() => {{ const t = {ACTIVE_TABLE}; return !!(t && t.querySelector('[data-table-clipped]')) }})()",
+                 60, "the events table")
     leg.hold(2.0)
-    leg.record("large_summary", leg.dom_text("[data-table-summary]"))
-    leg.record("large_clipped", leg.dom_text("[data-table-clipped]"))
-    leg.record("large_drawn", leg.eval("document.querySelectorAll('[data-preview-table] tbody tr').length"))
+    leg.record("large_summary", active(leg, "t?.querySelector('[data-table-summary]')?.innerText.trim() ?? ''"))
+    leg.record("large_clipped", active(leg, "t?.querySelector('[data-table-clipped]')?.innerText.trim() ?? ''"))
+    leg.record("large_drawn", active(leg, "t ? t.querySelectorAll('tbody tr').length : 0"))
+    leg.record("tables_mounted", leg.eval("document.querySelectorAll('[data-preview-table]').length"))
     leg.shot("events")

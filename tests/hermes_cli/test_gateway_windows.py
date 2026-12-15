@@ -631,6 +631,66 @@ def test_status_names_and_uninstall_removes_pre_suffix_launchers(monkeypatch, tm
     assert "legacy pre-suffix" not in capsys.readouterr().out
 
 
+def test_status_reports_a_service_definition_that_stops_naming_this_install(monkeypatch, tmp_path, capsys):
+    """A packaged app update moves its payload into a new versioned folder. The launcher pair the
+    previous install wrote keeps naming the old one, while the registered task still matches its
+    template: `status` used to say nothing, and the user was told to reinstall after every update
+    instead of being told the definition is stale."""
+    startup, home = tmp_path / "Startup", tmp_path / "home"
+    (home / "gateway-service").mkdir(parents=True)
+    startup.mkdir()
+    script = home / "gateway-service" / "Hermes_Gateway.cmd"
+    task_xml = gateway_windows._build_scheduled_task_xml("Hermes_Gateway", script.with_suffix(".vbs"), None)
+
+    def fake_schtasks(args):
+        return (0, task_xml, "") if args[0] == "/Query" else (1, "", "")
+
+    monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
+    monkeypatch.setattr(gateway_windows, "get_task_name", lambda: "Hermes_Gateway")
+    monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: script)
+    monkeypatch.setattr(gateway_windows, "get_startup_entry_path", lambda: startup / "Hermes_Gateway.vbs")
+    monkeypatch.setattr(gateway_windows, "_legacy_startup_entry_path", lambda: startup / "Hermes_Gateway.cmd")
+    monkeypatch.setattr(gateway_windows, "_startup_dir", lambda: startup)
+    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: home)
+    monkeypatch.setattr(gateway_windows, "_exec_schtasks", fake_schtasks)
+    monkeypatch.setattr(gateway_windows, "_gateway_pids", lambda *a, **k: [])
+    monkeypatch.setattr(gateway_windows, "_print_start_attestation_warning", lambda: None)
+    monkeypatch.setattr(gateway_windows, "_launcher_settings",
+                        lambda: ("C:\\hermes\\venv\\Scripts\\python.exe", "C:\\hermes", "C:\\hermes", ""))
+    monkeypatch.setattr(gateway_windows, "_resolve_detached_python",
+                        lambda python: (python, Path("C:\\hermes\\venv"), []))
+
+    gateway_windows._write_task_script()
+
+    gateway_windows.status()
+    out = capsys.readouterr().out
+    assert "✓ Service definition matches the current Hermes install" in out
+
+    # What a package update leaves behind: the launcher still starts the payload it was written for.
+    vbs = script.with_suffix(".vbs")
+    vbs.write_text('sh.Run """C:\\Program Files\\WindowsApps\\NousResearch.HermesBundledCanary_1.9.9.0_x64__abc\\python.exe"" '
+                   '-m hermes_cli.main gateway run", 0, False\r\n', encoding="utf-16")
+
+    gateway_windows.status()
+    out = capsys.readouterr().out
+    assert f"⚠ Service definition is stale relative to the current Hermes install ({vbs.name})" in out
+    assert "Run: hermes gateway install --force" in out
+    assert "matches the current Hermes install" not in out
+
+    # Nothing to compare with (a Store install whose alias is gone): claim neither verdict, the
+    # auto-start line above already names why nothing can start.
+    from hermes_cli.gateway_windows_store import AliasUnavailable
+
+    def no_alias():
+        raise AliasUnavailable("no alias")
+
+    monkeypatch.setattr(gateway_windows, "_launcher_scripts", no_alias)
+
+    gateway_windows.status()
+    out = capsys.readouterr().out
+    assert "Service definition" not in out
+
+
 def test_secondary_profile_leaves_default_profiles_bare_launchers_alone(monkeypatch, tmp_path, capsys):
     """The bare ``Hermes_Gateway`` task and Startup entry are the LIVE identity of the default ``~/.hermes``
     profile. From a secondary profile they are a sibling install, not this home's pre-suffix stray:

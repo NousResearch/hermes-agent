@@ -317,13 +317,15 @@ function stopFields(payload: SubagentPayload, prev: SubagentProgress | undefined
   }
 }
 
-/** A settled row only learns whether its stopped worker is still alive; the roster never reopens it. */
+/** A settled row only learns that its stopped worker is still alive; the roster never reopens it. Pending is
+ *  sticky while the record stays listed: the completion is emitted before the worker's cleanup stamps the
+ *  record, so a roster read in between still shows the row without `cleanup`. Only removal closes it. */
 function withRosterCleanup(prev: SubagentProgress, payload: SubagentPayload): SubagentProgress {
-  const cleanupPending = str(payload.cleanup) === 'pending'
+  if (prev.cleanupPending || str(payload.cleanup) !== 'pending') {
+    return prev
+  }
 
-  return Boolean(prev.cleanupPending) === cleanupPending
-    ? prev
-    : { ...prev, cleanupPending, stopRequestedAt: (num(payload.stop_requested_at) ?? 0) * 1000 || prev.stopRequestedAt }
+  return { ...prev, cleanupPending: true, stopRequestedAt: (num(payload.stop_requested_at) ?? 0) * 1000 || prev.stopRequestedAt }
 }
 
 /** The stopped worker exited (its record left the roster): close the row's cleanup without a new completion. */

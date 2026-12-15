@@ -9,13 +9,14 @@ which tool calls finished, which never started and which have an unknown outcome
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from types import SimpleNamespace
 
 from agent.completion_notices.rendering import _format_batch_delegation
 from agent.subagents.batch import _Batch, _run_children_parallel
-from agent.subagents.child_run import _ChildRun, _SchemaOutcome, _build_result_entry
+from agent.subagents.child_run import _ChildRun, _SchemaOutcome, _build_result_entry, _stop_receipt
 from agent.subagents.registry import (
     _register_subagent, _unregister_subagent, interrupt_subagent, list_active_subagents,
 )
@@ -134,6 +135,15 @@ def test_parent_interrupt_reports_cleanup_pending_and_late_exit_adds_no_result()
         driver.join(timeout=5)
 
 
+def test_desktop_roster_row_carries_the_stop_and_pending_cleanup():
+    """The canonical Desktop roster (``subagent.list`` on the gateway) projects the same stop facts as the TUI
+    one, so a poll never reads a settled child whose worker is still alive as plain running."""
+    from gateway.session_ancillary import subagent_row
+
+    row = subagent_row({"subagent_id": "sa-1", "status": "running", "stop_requested_at": 12.5, "cleanup": "pending"})
+    assert row["stop_requested_at"] == 12.5 and row["cleanup"] == "pending"
+
+
 def _tool_call(cid, name, arguments="{}"):
     return {"id": cid, "type": "function", "function": {"name": name, "arguments": arguments}}
 
@@ -172,7 +182,7 @@ def test_stopped_child_receipt_separates_success_error_skipped_and_unknown():
         "succeeded": 1, "failed": 3, "skipped": 1, "unknown": 3}
     assert [(c["call_id"], c["outcome"]) for c in receipt["calls"]] == [
         ("c1", "succeeded"), ("c0", "failed"), ("c5", "failed"), ("c6", "failed"), ("c2", "unknown"),
-        ("c3", "skipped"), ("c4", "unknown"), ("c7", "unknown")]
+        ("c3", "skipped"), ("c4", "unknown"), ("c7#0", "unknown")]
     assert receipt["calls"][0]["tool"] == "write_file" and receipt["calls"][0]["target"] == "a.txt"
     assert receipt["calls"][-1]["tool"] == "archive_put" and receipt["calls"][-1]["target"] == "x.zip"
 
@@ -188,3 +198,27 @@ def test_stopped_child_receipt_separates_success_error_skipped_and_unknown():
     assert "failed: write_file (ro.txt), terminal, write_file (c.txt)" in notice
     assert "unknown: write_file (b.txt), terminal, archive_put (x.zip)" in notice
     assert "Stopping undid nothing" in notice
+
+
+def test_stopped_bridge_batch_counts_each_connector_call_by_its_indexed_result():
+    """One deferred-tool batch whose first call ran, whose second was cut off by the stop before it was made,
+    and whose third never got a reply: three receipt lines, each with its own target and the id it ran under."""
+    from tools.connectors.gateway.merge import assemble_results
+
+    batch = {"calls": [{"name": "doc_put", "arguments": {"path": "one.md"}},
+                       {"name": "doc_put", "arguments": {"path": "two.md"}},
+                       {"name": "ticket_create", "arguments": {"path": "three"}}]}
+    content = assemble_results(3, [
+        {"index": 0, "name": "doc_put", "response": {"id": "d1"}},
+        {"index": 1, "name": "doc_put", "error": {"code": "INTERRUPTED", "message": "Stopped by the user"}},
+    ])
+    messages = [
+        {"role": "assistant", "content": "", "tool_calls": [_tool_call("b1", "tool_call", json.dumps(batch))]},
+        {"role": "tool", "tool_call_id": "b1", "content": json.dumps(content)},
+    ]
+    receipt = _stop_receipt(messages)
+    assert {k: receipt[k] for k in ("succeeded", "failed", "skipped", "unknown")} == {
+        "succeeded": 1, "failed": 0, "skipped": 1, "unknown": 1}
+    assert [(c["tool"], c.get("target"), c["outcome"], c["call_id"]) for c in receipt["calls"]] == [
+        ("doc_put", "one.md", "succeeded", "b1#0"), ("doc_put", "two.md", "skipped", "b1#1"),
+        ("ticket_create", "three", "unknown", "b1#2")]

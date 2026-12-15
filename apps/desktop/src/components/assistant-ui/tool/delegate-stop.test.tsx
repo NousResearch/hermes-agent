@@ -141,6 +141,10 @@ describe('delegate card after a stop', () => {
     pruneFinishedSessionSubagents(SESSION)
     expect($subagentsBySession.get()[SESSION]?.[0]).toMatchObject({ cleanupPending: true, status: 'interrupted' })
     expect(activeSubagentCount($subagentsBySession.get()[SESSION] ?? [])).toBe(1)
+    // A poll read before the worker's cleanup stamped the record lists it without `cleanup`: still pending.
+    reconcileSubagentSnapshot(SESSION, [{ goal: GOAL, status: 'running', subagent_id: 'sa-3' }])
+    expect($subagentsBySession.get()[SESSION]?.[0]).toMatchObject({ cleanupPending: true, status: 'interrupted' })
+    expect(activeSubagentCount($subagentsBySession.get()[SESSION] ?? [])).toBe(1)
     // The roster still lists it on the next poll.
     reconcileSubagentSnapshot(SESSION, [
       { cleanup: 'pending', goal: GOAL, status: 'running', subagent_id: 'sa-3', stop_requested_at: 960 }

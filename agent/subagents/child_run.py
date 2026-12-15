@@ -753,22 +753,66 @@ def _stop_outcome(row: Optional[dict[str, Any]]) -> str:
     return "failed" if _reports_failure(_stringify_tool_content(row.get("content", ""))) else "succeeded"
 
 
-def _receipt_operation(fn: dict[str, Any]) -> tuple[str, Any]:
-    """The operation a call performed and its arguments. A deferred-tool bridge call (``tool_call``) names the
-    tool it ran in ``calls[].name``, so the receipt shows that tool, never the bridge."""
-    name, arguments = str(fn.get("name") or "unknown"), fn.get("arguments", "")
-    if name != TOOL_CALL_NAME:
-        return name, arguments
+def _bridge_entries(fn: dict[str, Any]) -> Optional[list[tuple[str, Any]]]:
+    """The calls a deferred-tool bridge call (``tool_call``) ran, as ``(tool, arguments)`` in ``calls[]`` order,
+    or None for any other tool (or a bridge call naming none), so the receipt shows each tool, never the bridge."""
+    if fn.get("name") != TOOL_CALL_NAME:
+        return None
+    arguments = fn.get("arguments", "")
     try:
         parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
     except ValueError:
-        return name, arguments
+        return None
     calls = parsed.get("calls") if isinstance(parsed, dict) else None
     entries = [c for c in (calls if isinstance(calls, list) else [parsed]) if isinstance(c, dict) and c.get("name")]
-    if not entries:
-        return name, arguments
-    inner = entries[0].get("arguments")
-    return ", ".join(str(c["name"]) for c in entries), json.dumps(inner) if isinstance(inner, dict) else ""
+    return [(str(c["name"]), c.get("arguments") if isinstance(c.get("arguments"), dict) else "")
+            for c in entries] or None
+
+
+def _bridge_results(row: Optional[dict[str, Any]]) -> Optional[dict[int, dict[str, Any]]]:
+    """A bridge row's per-call results keyed by ``index`` (``assemble_results`` shape), or None when the row
+    is missing, was never dispatched, or is not that shape (then every entry shares the row's outcome)."""
+    if row is None or row.get("effect_disposition") is not None:
+        return None
+    try:
+        parsed = json.loads(_stringify_tool_content(row.get("content", "")))
+    except ValueError:
+        return None
+    results = parsed.get("results") if isinstance(parsed, dict) else None
+    if not isinstance(results, list):
+        return None
+    return {r["index"]: r for r in results if isinstance(r, dict) and isinstance(r.get("index"), int)}
+
+
+def _bridge_entry_outcome(entry: Optional[dict[str, Any]]) -> str:
+    """One bridged call's outcome: ``INTERRUPTED`` is an explicit not-started (the stop landed before it was
+    made); a slot the gateway filled for a missing reply (``PROVIDER_ERROR``) has no acknowledgement, so it is
+    unknown, never skipped; any other error is the tool's own failure."""
+    error = entry.get("error") if entry else None
+    if entry is None or (isinstance(error, dict) and error.get("code") == "PROVIDER_ERROR"):
+        return "unknown"
+    if isinstance(error, dict):
+        return "skipped" if error.get("code") == "INTERRUPTED" else "failed"
+    if error is not None:
+        return "failed"
+    response = entry.get("response")
+    return "failed" if isinstance(response, dict) and _reports_failure(json.dumps(response)) else "succeeded"
+
+
+def _receipt_entries(call: dict[str, Any], row: Optional[dict[str, Any]]) -> list[tuple[str, Any, str, str]]:
+    """``(tool, arguments, outcome, evidence id)`` per operation one recorded call performed. A bridge call
+    splits into its indexed calls, each with its own target and the ``<id>#<index>`` id it ran under."""
+    fn = call.get("function") or {}
+    call_id = str(call.get("id") or "")
+    bridged = _bridge_entries(fn)
+    if bridged is None:
+        return [(str(fn.get("name") or "unknown"), fn.get("arguments", ""), _stop_outcome(row), call_id)]
+    results = _bridge_results(row)
+    shared = _stop_outcome(row)
+    return [(tool, json.dumps(args) if isinstance(args, dict) else "",
+             _bridge_entry_outcome(results.get(i)) if results is not None else shared,
+             f"{call_id}#{i}" if call_id else "")
+            for i, (tool, args) in enumerate(bridged)]
 
 
 def _stop_receipt(messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -783,15 +827,14 @@ def _stop_receipt(messages: list[dict[str, Any]]) -> dict[str, Any]:
         for call in m.get("tool_calls") or []:
             if not isinstance(call, dict):
                 continue
-            outcome = _stop_outcome(rows.get(call.get("id")))
-            receipt[outcome] += 1
-            tool, arguments = _receipt_operation(call.get("function") or {})
-            targets = _summarize_tool_arguments(arguments)["targets"]
-            target = next((str(v)[:120] for v in targets.values() if isinstance(v, str) and v), None)
-            receipt["calls"].append({
-                "tool": tool, "outcome": outcome, "call_id": str(call.get("id") or ""),
-                **({"target": target} if target else {}),
-            })
+            for tool, arguments, outcome, evidence in _receipt_entries(call, rows.get(call.get("id"))):
+                receipt[outcome] += 1
+                targets = _summarize_tool_arguments(arguments)["targets"]
+                target = next((str(v)[:120] for v in targets.values() if isinstance(v, str) and v), None)
+                receipt["calls"].append({
+                    "tool": tool, "outcome": outcome, "call_id": evidence,
+                    **({"target": target} if target else {}),
+                })
     receipt["calls"] = receipt["calls"][-_STOP_RECEIPT_CALLS_CAP:]
     return receipt
 

@@ -592,25 +592,40 @@ export function ackAllSessionsRead({ includeUnloadedProfiles = false }: AckAllSe
   const loaded = rowsFor([$sessions.get(), $cronSessions.get(), $messagingSessions.get()])
   const loadedProfiles = new Set<string>([normalizeProfileKey($activeGatewayProfile.get())])
 
+  // One action must publish complete records. Calling ackSessionRow in this
+  // loop would copy, encode and persist every earlier count for each row.
+  const batch = seenCountBatch()
+
   for (const row of loaded) {
-    loadedProfiles.add(profileKeyForRow(row))
-    ackSessionRow(row)
+    const profile = profileKeyForRow(row)
+    const id = sessionPinId(row)
+
+    loadedProfiles.add(profile)
+    if (Number.isFinite(row.message_count) && batch.bucketFor(profile)?.[id] !== row.message_count) {
+      batch.write(profile, id, row.message_count)
+    }
   }
 
+  const next = batch.snapshot()
+
+  if (next) {
+    $sessionSeenCounts.set(next)
+  }
+
+  // Loaded profiles lose even their hidden markers, so no per-row matching is needed.
   const markers = $unreadFinishedMarkers.get()
+  const remaining = { ...markers }
+  let changed = false
 
-  if (includeUnloadedProfiles) {
-    if (Object.keys(markers).length) {
-      $unreadFinishedMarkers.set({})
+  for (const profile of Object.keys(markers)) {
+    if (includeUnloadedProfiles || (loadedProfiles.has(profile) && markers[profile]?.length)) {
+      delete remaining[profile]
+      changed = true
     }
-
-    return
   }
 
-  for (const profile of loadedProfiles) {
-    if (markers[profile]?.length) {
-      setMarkerBucket(profile, [])
-    }
+  if (changed) {
+    $unreadFinishedMarkers.set(remaining)
   }
 }
 

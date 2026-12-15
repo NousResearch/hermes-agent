@@ -344,6 +344,35 @@ describe('persisted unread (session-unread)', () => {
     expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['s1'] })
   })
 
+  it('publishes complete profile watermarks and marker buckets when marking all read', () => {
+    setSessions([
+      session({ id: 'tip', _lineage_root_id: 'root', profile: 'a', message_count: 4 }),
+      session({ id: 'tip', _lineage_root_id: 'root', profile: 'b', message_count: 6 })
+    ])
+    $cronSessions.set([session({ id: 'cron', profile: 'a', message_count: 3 })])
+    $messagingSessions.set([session({ id: 'room', profile: 'b', message_count: 2 })])
+    const original = { a: { root: 1 }, b: { root: 1 } }
+
+    $sessionSeenCounts.set(original)
+    $unreadFinishedMarkers.set({ a: ['tip'], b: ['root'], other: ['unloaded'] })
+    const counts: unknown[] = []
+    const markers: unknown[] = []
+    const stopCounts = $sessionSeenCounts.listen(value => counts.push(value))
+    const stopMarkers = $unreadFinishedMarkers.listen(value => markers.push(value))
+
+    try {
+      ackAllSessionsRead()
+      ackAllSessionsRead()
+    } finally {
+      stopCounts()
+      stopMarkers()
+    }
+
+    expect(original).toEqual({ a: { root: 1 }, b: { root: 1 } })
+    expect(counts).toEqual([{ a: { root: 4, cron: 3 }, b: { root: 6, room: 2 } }])
+    expect(markers).toEqual([{ other: ['unloaded'] }])
+  })
+
   it('retires hidden-session markers in loaded profiles on ackAllSessionsRead while keeping collapsed profiles unread', () => {
     $activeGatewayProfile.set('default')
     setSessions([session({ id: 'visible-home', message_count: 5, profile: 'home' })])

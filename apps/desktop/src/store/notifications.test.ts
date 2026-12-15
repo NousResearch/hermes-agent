@@ -4,7 +4,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 
-import { $notifications, clearNotifications, isDiskFullErrorMessage, notifyError } from './notifications'
+import { $notifications, clearNotifications, diskFullNotificationKey, isDiskFullErrorMessage, notifyError } from './notifications'
 import { $backendRestartRequest, $routeRequest } from './recovery-requests'
 
 beforeEach(() => {
@@ -88,8 +88,33 @@ test('disk-full / ENOSPC phrasings are classified as disk-full, other storage fa
   expect(isDiskFullErrorMessage('sqlite3.OperationalError: database or disk is full')).toBe(true)
   expect(isDiskFullErrorMessage('disk full: session storage could not be written — free some disk space')).toBe(true)
   expect(isDiskFullErrorMessage('This is often a full disk — free some space')).toBe(true)
+  // SQLite's own result code, and the kernel's quota refusal, read as a full disk too.
+  expect(isDiskFullErrorMessage('SQLITE_FULL: database or disk is full')).toBe(true)
+  expect(isDiskFullErrorMessage('{"code":"sqlite_full"}')).toBe(true)
+  expect(isDiskFullErrorMessage('OSError: [Errno 122] Disk quota exceeded')).toBe(true)
+  expect(isDiskFullErrorMessage('EDQUOT: write failed')).toBe(true)
   expect(isDiskFullErrorMessage('session storage could not be written: permission denied')).toBe(false)
   expect(isDiskFullErrorMessage('network timeout')).toBe(false)
+})
+
+test('every failing chat on one backend replaces the same disk-full toast instead of stacking', () => {
+  const id = diskFullNotificationKey(null, null)
+
+  for (let session = 0; session < 24; session += 1) {
+    notifyError(new Error(`no space left on device (session ${session})`), en.notifications.errors.diskFull, { id })
+  }
+
+  const toasts = $notifications.get()
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]).toMatchObject({ id, message: en.notifications.errors.diskFull })
+  // The summary IS the caller's label, so the card says that sentence once.
+  expect(toasts[0]?.title).toBeUndefined()
+})
+
+test('the disk-full key names the backend, not the whole app', () => {
+  expect(diskFullNotificationKey(null, null)).toBe('disk-full:local:default')
+  expect(diskFullNotificationKey('local', 'default')).toBe('disk-full:local:default')
+  expect(diskFullNotificationKey('homelab', 'work')).toBe('disk-full:homelab:work')
 })
 
 test('notifyError posts the full error to desktop.log, not the summary', () => {

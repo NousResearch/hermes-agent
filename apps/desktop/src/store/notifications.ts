@@ -125,17 +125,33 @@ function objectDetailMessage(text: string): string | undefined {
   return typeof message === 'string' && message.trim() ? message.trim() : undefined
 }
 
-/** True when an error string is a disk-full / ENOSPC / SQLITE_FULL failure. */
+/** True when an error string is a disk-full / ENOSPC / SQLITE_FULL / quota failure. */
 export function isDiskFullErrorMessage(message: string): boolean {
   return (
     /no space left on device/i.test(message) ||
     /not enough space/i.test(message) ||
     /database or disk is full/i.test(message) ||
     /\bENOSPC\b/i.test(message) ||
+    /\bSQLITE_FULL\b/i.test(message) ||
+    /\bEDQUOT\b/i.test(message) ||
+    /disk quota exceeded/i.test(message) ||
     /disk full/i.test(message) ||
     /full disk/i.test(message)
   )
 }
+
+/**
+ * One backend's disk-full signal. Every failing session and subagent on the same
+ * (connection, profile) shares one disk, so they collapse into one toast and one
+ * OS notification instead of N identical copies.
+ */
+export function diskFullNotificationKey(connectionId?: null | string, profile?: null | string): string {
+  return `disk-full:${connectionId ?? 'local'}:${profile ?? 'default'}`
+}
+
+/** Disk-full repeats arrive together and outlast the tick-sized dedupe window: one
+ *  OS notification per half-minute is enough to say the disk is still full. */
+export const DISK_FULL_NOTIFICATION_TTL_MS = 30_000
 
 /** Settings deep links the summariser can attach to a toast. */
 const KEYS_ROUTE = (envKey: string) => `/settings?tab=keys&key=${encodeURIComponent(envKey)}`
@@ -177,7 +193,7 @@ export const RECOVERY_ACTIONS = {
 
 /** Structured storage failure codes the backend puts in RPC/HTTP error data
  *  (`storage_errors.classify_persistence_error`). */
-const STORAGE_CODE_RE = /['"]code['"]\s*:\s*['"](storage_[a-z_]+|disk_full)['"]/i
+const STORAGE_CODE_RE = /['"]code['"]\s*:\s*['"](storage_[a-z_]+|sqlite_[a-z_]+|disk_full)['"]/i
 
 interface ErrorSummaryRule {
   /** The toast's error category for friction telemetry (a closed code-defined set, never the text). */
@@ -456,7 +472,7 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
   const kind = input.kind ?? 'info'
 
   if (errorCategory) {
-    recordFriction('error_toast', errorCategory)
+    void recordFriction('error_toast', errorCategory)
   }
 
   const id = input.id ?? `${Date.now()}-${notificationCounter++}`
@@ -534,7 +550,8 @@ export function notifyError(
       // A caller that can fire again for the same cause names its toast, so the repeat replaces it.
       id: options.id,
       kind: 'error',
-      title: fallback,
+      // Some summaries (disk-full) ARE the caller's label: render that sentence once.
+      title: readable.message === fallback.trim() ? undefined : fallback,
       message: readable.message,
       detail: readable.detail
     },

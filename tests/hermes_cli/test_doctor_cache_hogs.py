@@ -1,13 +1,14 @@
 """``hermes doctor`` names cache-root dirs that no pruner covers once they are big enough."""
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 from hermes_cli.doctor_state import unpruned_cache_hogs
 from hermes_constants import is_ntfs_junction, scratch_dir_usage_bytes
-from hermes_constants_scratch import _tree_bytes
+from hermes_constants_scratch import _tree_bytes, subtree_touch_state
 
 
 def test_unpruned_cache_hogs_skips_pruned_dirs_and_small_entries(tmp_path):
@@ -50,7 +51,10 @@ def test_cache_size_walks_do_not_follow_ntfs_junctions(tmp_path: Path) -> None:
     install.mkdir()
     (install / "huge.bin").write_bytes(b"b" * 8000)
     nested = campaign / "projects"
+    before = _tree_bytes(campaign)
     _junction(nested, install)
+    # The junction's own dirent is counted. The 8000-byte target is not.
+    assert _tree_bytes(campaign) - before < 8000
 
     store = tmp_path / "store"
     store.mkdir()
@@ -63,7 +67,15 @@ def test_cache_size_walks_do_not_follow_ntfs_junctions(tmp_path: Path) -> None:
         assert is_ntfs_junction(root_link)
         assert scratch_dir_usage_bytes(campaign) == 100
         assert scratch_dir_usage_bytes(nested) == 0
-        assert _tree_bytes(campaign) < 8000
+        # A write through the junction must not keep the tree "active".
+        time.sleep(0.3)
+        (install / "huge.bin").write_bytes(b"b" * 8000)
+        ancient = time.time() - 100_000
+        os.utime(campaign, (ancient, ancient))
+        os.utime(campaign / "local.bin", (ancient, ancient))
+        cutoff = os.lstat(nested).st_mtime + 0.05
+        assert (install / "huge.bin").stat().st_mtime > cutoff
+        assert subtree_touch_state(campaign, cutoff) == "idle"
         hogs = dict(unpruned_cache_hogs(tmp_path, min_bytes=1000))
         # pnpm is itself a junction (skipped). campaign's 8000-byte target is
         # not counted, so 100 local bytes stay under the threshold.

@@ -88,7 +88,17 @@ def wait_result(leg, root: Path, timeout: float = 30):
     return leg.wait_for(expr, timeout, f"a result for {root}")[0]
 
 
+def quiet_shell_prompt(home: Path) -> None:
+    """A neutral prompt in the leg's own home, so shots never show this host's user and name."""
+    for rc in (".profile", ".bashrc"):
+        path = home / rc
+        if not path.exists():
+            path.write_text("PS1='\\W \\$ '\n")
+    (home / ".sudo_as_admin_successful").touch()
+
+
 def run(leg) -> None:
+    quiet_shell_prompt(leg.out_dir.parent / "legs" / leg.name / "home")
     main_root, lane = make_fixture(leg.out_dir.parent / f"fixture-{leg.name}-{int(time.time())}")
     leg.goto("/")
     leg.dismiss_first_run()

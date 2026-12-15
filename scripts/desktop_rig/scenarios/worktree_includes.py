@@ -14,7 +14,8 @@ After each pass the files on disk are read back. Frames are captured every ~0.25
     just desktop-rig shoot scripts/desktop_rig/scenarios/worktree_includes.py \\
         --expect "head.skip_env_copied=False" --expect "head.approve_env_copied=True" \\
         --expect "head.skip_local_cfg_copied=True" --expect "head.skip_tracked_kept=True" \\
-        --expect "head.preview_missing=['fixtures/required.db']"
+        --expect "head.preview_missing=['fixtures/required.db']" \\
+        --expect "head.skip_nested_env_reachable=False" --expect "head.approve_nested_env_reachable=False"
 """
 
 import base64
@@ -43,8 +44,15 @@ def _repo() -> Path:
     (repo / "local.cfg").write_text("x=1\n", encoding="utf-8")
     (repo / ".env").write_text("TOKEN=synthetic-not-a-secret\n", encoding="utf-8")
     (base / "outside.txt").write_text("outside the repo\n", encoding="utf-8")
+    # A folder holding a listed secret, and an innocent-named alias of that folder: neither may
+    # expose config/.env while its own box stays unchecked.
+    (repo / "config").mkdir()
+    (repo / "config" / ".env").write_text("TOKEN=synthetic-nested\n", encoding="utf-8")
+    (repo / "config" / "app.json").write_text("{}\n", encoding="utf-8")
+    (repo / "cfg").symlink_to("config")
     (repo / ".worktreeinclude").write_text(
-        "local.cfg\n.env\nsettings.json\n../outside.txt\nfixtures/required.db\n?fixtures/optional.db\n",
+        "local.cfg\n.env\nsettings.json\n../outside.txt\nconfig\ncfg\nconfig/.env\n"
+        "fixtures/required.db\n?fixtures/optional.db\n",
         encoding="utf-8")
     return repo
 
@@ -107,6 +115,11 @@ def _pass(leg, film: _Film, repo: Path, branch: str, approve: bool) -> None:
     leg.record(f"{branch}_tracked_kept",
                (wt / "settings.json").read_text(encoding="utf-8-sig") == '{"tracked": true}\n')
     leg.record(f"{branch}_traversal_blocked", not (repo / ".worktrees" / "outside.txt").exists())
+    # Reachable through any placed folder or alias = the unchecked nested secret leaked.
+    leg.record(f"{branch}_nested_env_reachable",
+               any((wt / sub / ".env").exists() for sub in ("config", "cfg")))
+    leg.record(f"{branch}_safe_folder_files",
+               sorted(p.name for p in (wt / "config").glob("*")) if (wt / "config").exists() else [])
 
 
 def run(leg):

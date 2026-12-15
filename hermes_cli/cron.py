@@ -1105,7 +1105,7 @@ def _print_shared_routine(shared, plan) -> None:
 def cron_import_shared(args) -> int:
     from cron.job_share import ShareError, create_kwargs, load_share, plan_import
     try:
-        shared = load_share(Path(args.file).read_text(encoding="utf-8"))
+        shared = load_share(Path(args.file).read_text(encoding="utf-8-sig"))
     except OSError as exc:
         print(color(f"Cannot read {args.file}: {exc.strerror or exc}", Colors.RED))
         return 1

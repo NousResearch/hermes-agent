@@ -542,6 +542,12 @@ canonical_method("cron.cancel", params=CronAdmissionParams, result=CronCancelRes
 
 class InboxListParams(ProfileParams):
     limit: int = 50
+    # ``next_cursor`` of the previous page: the page continues after that item (older results).
+    before: str | None = None
+    filter: Literal["all", "unread", "needs_review"] = "all"
+    # One result by id: the page holds that run's item at its live compression tip, or nothing when the
+    # run is gone (an alert click proves its exact result this way, never from a limited newest page).
+    session_id: str | None = None
 
 
 class InboxItem(Result):
@@ -554,29 +560,65 @@ class InboxItem(Result):
     preview: str
     unread: bool
     running: bool
+    archived: bool
+    reviewed: bool
+    review_revision: int
+    needs_review: bool
+    # Bumped by every applied inbox.read; a receipt names the one it displayed.
+    read_revision: int
 
 
 class InboxListResult(Result):
     items: list[InboxItem]
+    # Counts cover every kept result, not only this page.
     unread_count: int
+    needs_review_count: int
+    retained_count: int
+    next_cursor: str | None
+    # Echo of a ``session_id`` lookup: the page is that one run's lineage answer, not a newest page.
+    session_id: str | None = None
 
 
 canonical_method("inbox.list", params=InboxListParams, result=InboxListResult,
-                 doc="The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first.")
+                 doc="The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first, "
+                     "one page at a time (before = the previous page's next_cursor).")
 
 
 class InboxReadParams(ProfileParams):
     session_id: str
     read: bool = True
+    # The read_revision the client displayed; a write on an older one is not applied. Omitted = applied.
+    read_revision: int | None = None
 
 
 class InboxReadResult(Result):
     session_id: str
     unread: bool
+    read_revision: int
+    applied: bool
 
 
 canonical_method("inbox.read", params=InboxReadParams, result=InboxReadResult,
-                 doc="Mark one Inbox item read (or unread): the session's shared last_read_at watermark.")
+                 doc="Mark one Inbox item read (or unread): the session's shared last_read_at watermark, "
+                     "unless read_revision names an older read state than the stored one.")
+
+
+class InboxReviewParams(ProfileParams):
+    session_id: str
+    reviewed: bool
+    # The review_revision the decision was made on; a stale or duplicate decision is not applied.
+    revision: int
+
+
+class InboxReviewResult(Result):
+    session_id: str
+    reviewed: bool
+    revision: int
+    applied: bool
+
+
+canonical_method("inbox.review", params=InboxReviewParams, result=InboxReviewResult,
+                 doc="Mark a finished Inbox item Reviewed, or reopen it as Needs review; separate from read.")
 
 
 class KanbanRunParams(Params):

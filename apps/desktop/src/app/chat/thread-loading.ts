@@ -63,3 +63,14 @@ export function routedSessionIsLoading({
   // runtime is bound but messages are still suppressed.
   return !activeSessionId || knownHistory
 }
+
+/** Derive the loader and receipt marker together. A bound runtime alone doesn't
+ * mean we have transcript rows to show (notably during a warm-cache hold). */
+export function transcriptDisplayState(
+  input: Parameters<typeof routedSessionIsLoading>[0] & { transcriptStoredSessionId: null | string }
+) {
+  const loadingSession = routedSessionIsLoading(input)
+  const hidden = loadingSession || input.messagesEmpty || input.resumeExhausted || input.routeSessionMismatch
+
+  return { loadingSession, shownTranscript: hidden ? undefined : input.transcriptStoredSessionId ?? undefined }
+}

@@ -187,8 +187,9 @@ export function openSession(
   // No pop-out support → treat like a new tab.
   let resolved: OpenSessionIntent = intent === 'window' ? 'tab' : intent
 
-  // A chat opened in this window: the launch restore must not close it.
-  noteUserSessionOpen()
+  // A chat opened in this window: the launch restore must not close it, and an
+  // Inbox result shown already may take a fresh read receipt (session-display.ts).
+  noteUserSessionOpen(storedSessionId)
 
   // A tab focus does not change the route, so it leaves no entry of its own.
   // Capture the chat the window was working in: only an open that moves that

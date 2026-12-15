@@ -1527,16 +1527,28 @@ describe('unread finished sessions', () => {
     vi.useRealTimers()
   })
 
-  it('clears a persisted unread row when the session is opened', async () => {
+  it('clears a persisted unread row once the opened session is on screen', async () => {
+    const { watchOpenedSessionReads } = await import('./session-display')
+    // A window the user is looking at (jsdom has no focused window by default).
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const stop = watchOpenedSessionReads()
+    $activeSessionId.set(null)
     $sessions.set([session({ id: 's1', unread: true })])
 
     setSelectedStoredSessionId('s1')
-
-    // The optimistic flip is synchronous; the PATCH is fire-and-forget.
-    expect($sessions.get().find(s => s.id === 's1')?.unread).toBe(false)
-
     await Promise.resolve()
+    // Selected but not loaded yet (a resume still in flight, or one that fails): still unread.
+    expect($sessions.get().find(s => s.id === 's1')?.unread).toBe(true)
+    expect(setUnreadRemote).not.toHaveBeenCalled()
+
+    // The resume bound a runtime to s1 and published its transcript.
+    publishSessionState('rt-1', createClientSessionState('s1'))
+    $activeSessionId.set('rt-1')
+    await Promise.resolve()
+    expect($sessions.get().find(s => s.id === 's1')?.unread).toBe(false)
     expect(setUnreadRemote).toHaveBeenCalledWith('s1', false, undefined)
+    stop()
+    focus.mockRestore()
   })
 
   it('does not PATCH a read row when it is opened', async () => {

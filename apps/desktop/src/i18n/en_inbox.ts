@@ -15,5 +15,18 @@ export const enInbox: InboxCopy = {
   refreshing: 'Refreshing…',
   markReadFailed: 'Could not mark the result as read',
   newResultsTitle: (count: number) => `${count} new scheduled job results`,
-  newResultsBody: 'Open the Inbox to read them.'
+  newResultsBody: 'Open the Inbox to read them.',
+  needsReview: 'Needs review',
+  markReviewed: 'Mark reviewed',
+  reopen: 'Reopen',
+  reviewFailed: "Couldn't save the review",
+  archived: 'Archived',
+  older: 'Show older results',
+  olderFailed: "Couldn't load older results",
+  summary: (unread: number, needsReview: number, kept: number) =>
+    `${unread} unread · ${needsReview} need review · ${kept} kept`,
+  alertNotOpenedTitle: "Couldn't open that result",
+  alertResultRemoved: "This result was removed. Its agent's Inbox is open instead.",
+  alertOtherOwner: (profile: string) => `This result belongs to the ${profile} agent. Switch to it to open the result.`,
+  alertUnavailable: 'The result could not be checked right now. Its Inbox is open instead.'
 }

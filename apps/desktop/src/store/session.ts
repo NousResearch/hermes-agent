@@ -29,7 +29,7 @@ import type { SessionInfo, UsageStats } from '@/types/hermes'
 
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
-import { clearUnreadOnOpen } from './session-unread-remote'
+import { rowFitsWindowOwner } from './windows'
 
 type Updater<T> = T | ((current: T) => T)
 export type ComposerModelSource = '' | 'default' | 'manual'
@@ -460,16 +460,12 @@ function updateAtom<T>(store: AppAtom<T>, next: Updater<T>) {
 export const sessionPinId = (session: Pick<SessionInfo, '_lineage_root_id' | 'id'>): string =>
   session._lineage_root_id ?? session.id
 
-/** True when a stored/lineage id resolves to this session — it matches either
- *  the live id or the stable lineage root (see sessionPinId). The one place the
- *  "same conversation across compression" test lives. */
-export const sessionMatchesStoredId = (
-  session: Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' | 'id'>,
-  storedSessionId: string
-): boolean =>
-  session.id === storedSessionId ||
-  session._lineage_root_id === storedSessionId ||
-  Boolean(session._lineage_ids?.includes(storedSessionId))
+/** Match the live id or a compression alias within this window’s owner. */
+export function sessionMatchesStoredId(row: LineageRow & Pick<SessionInfo, 'connection_id' | 'profile'>, id: string) {
+  const matches = row.id === id || row._lineage_root_id === id || row._lineage_ids?.includes(id)
+
+  return Boolean(matches) && rowFitsWindowOwner(row)
+}
 
 // Alias lookup, memoized per sessions-list reference. `lineageAliases` runs
 // per cached session state per status projection per message delta — an
@@ -1415,7 +1411,10 @@ export function getSessionOwnerHint(
     return entry ? { ...entry.route } : undefined
   }
 
-  const matches = [...sessionOwnerHints.values()].filter(entry => entry.id === id)
+  const matches = [...sessionOwnerHints.values()].filter(
+    ({ id: hinted, route }) =>
+      hinted === id && rowFitsWindowOwner({ connection_id: route.connectionId, profile: route.profile })
+  )
 
   return matches.length === 1 ? { ...matches[0].route } : undefined
 }
@@ -1623,12 +1622,18 @@ export const setSelectedStoredSessionId = (next: Updater<string | null>) => {
 
   if (id) {
     markSessionRead(id)
+    // ...and the persisted flag once its transcript is on screen (session-display.ts listens).
+    selectionListeners.forEach(listener => listener(id))
   }
+}
 
-  // ...and the persisted watermark flag, when the row carried one.
-  if (id) {
-    void clearUnreadOnOpen(id)
-  }
+const selectionListeners = new Set<(storedSessionId: string) => void>()
+
+/** Hear every selection of a stored session (the same one again included); returns the unsubscribe. */
+export function onStoredSessionSelected(listener: (storedSessionId: string) => void): () => void {
+  selectionListeners.add(listener)
+
+  return () => void selectionListeners.delete(listener)
 }
 
 /** Record that the user has seen a session (and its conversation family) at

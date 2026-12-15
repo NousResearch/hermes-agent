@@ -14,5 +14,18 @@ export const zhInbox: InboxCopy = {
   refreshing: '正在刷新…',
   markReadFailed: '无法将结果标记为已读',
   newResultsTitle: (count: number) => `${count} 条新的定时任务结果`,
-  newResultsBody: '打开收件箱查看。'
+  newResultsBody: '打开收件箱查看。',
+  needsReview: '待审阅',
+  markReviewed: '标记为已审阅',
+  reopen: '重新打开',
+  reviewFailed: '无法保存审阅状态',
+  archived: '已归档',
+  older: '显示更早的结果',
+  olderFailed: '无法加载更早的结果',
+  summary: (unread: number, needsReview: number, kept: number) =>
+    `${unread} 条未读 · ${needsReview} 条待审阅 · 共保留 ${kept} 条`,
+  alertNotOpenedTitle: '无法打开该结果',
+  alertResultRemoved: '该结果已被删除。已改为打开其智能体的收件箱。',
+  alertOtherOwner: (profile: string) => `该结果属于智能体 ${profile}。切换到它后即可打开该结果。`,
+  alertUnavailable: '暂时无法检查该结果。已改为打开其收件箱。'
 }

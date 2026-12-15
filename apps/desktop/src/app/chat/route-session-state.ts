@@ -1,4 +1,5 @@
 import { sessionMatchesStoredId } from '@/store/session'
+import { secondaryWindowOwnerRoute } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
 import { routeSessionId, sessionRouteOwner } from '../routes'
@@ -26,7 +27,8 @@ export function routeOwnerForPrimarySession(
     return undefined
   }
 
-  return sessionRouteOwner(location.search) ?? undefined
+  // A pinned pop-out's own owner (its window URL) names its chat when the in-app route does not.
+  return sessionRouteOwner(location.search) ?? secondaryWindowOwnerRoute() ?? undefined
 }
 
 /**

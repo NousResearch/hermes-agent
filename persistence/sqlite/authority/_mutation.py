@@ -133,11 +133,21 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
     if operation in handlers:
         return handlers[operation](holder, conn, session_id, payload)
     from ..conversation._store.compression import _compression_tip_on
+    from ..conversation._store.model_config import write_read_state_in_transaction
     from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _set_lineage_column_in_transaction
     from ..conversation._store.titles import _retire_canonical_bot_chat_in_transaction, _set_session_title_in_transaction, sanitize_title
     affected = set()
     result = {}
+    if 'unread' in payload:
+        # The sidebar's mark-(un)read is the store's read-state write in this same transaction: an
+        # Inbox result's read revision advances with the watermark, so a receipt held from before it
+        # is refused (``inbox.read``), with no window between them for another writer.
+        written = write_read_state_in_transaction(holder, conn, session_id, not payload['unread'])
+        affected.update(written[1] if written else ())
+        result['unread'] = payload['unread']
     for key, value in payload.items():
+        if key == 'unread':
+            continue
         if key == 'voice_chat':
             affected.update(_mark_voice_chat(conn, _compression_tip_on(holder, conn, session_id)))
         elif key == 'title':
@@ -168,9 +178,7 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
             result['project_membership'] = membership.to_wire()
             result['project_id'] = stored
         else:
-            column = 'last_read_at' if key == 'unread' else key
-            stored = (0.0 if value else time.time()) if key == 'unread' else int(value)
-            affected.update(_set_lineage_column_in_transaction(holder, conn, column, session_id, stored))
+            affected.update(_set_lineage_column_in_transaction(holder, conn, key, session_id, int(value)))
             if key == 'archived' and value:
                 # Desktop's Archive is this sidebar write: it retires the canonical Bot Chat like set_archived.
                 affected.update(_retire_canonical_bot_chat_in_transaction(holder, conn, session_id))

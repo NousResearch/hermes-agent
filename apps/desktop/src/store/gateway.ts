@@ -12,7 +12,7 @@ import {
 import { batch } from 'nanostores'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
-import { type GatewayDialTarget, setConnectionAnswering } from '@/api/client'
+import { type GatewayDialTarget, setConnectionAnswering, withExplicitOwner } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
@@ -983,7 +983,7 @@ export async function requestGatewayForProfile<T>(
       throw new Error(`Hermes gateway unavailable for profile "${route.key}"`)
     }
 
-    const routedParams = route.scopeProfile ? { ...params, profile: route.key } : params
+    const routedParams = route.scopeProfile ? { ...params, profile: route.key } : withExplicitOwner(params, route.key)
 
     // Preserve the two-argument call shape for requests without a deadline.
     const result = await (timeoutMs === undefined && signal === undefined

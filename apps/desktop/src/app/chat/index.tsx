@@ -78,7 +78,7 @@ import { isRouteSessionMismatch, routeOwnerForPrimarySession } from './route-ses
 import { useRuntimeMessageRepository } from './runtime-repository'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { useSessionView } from './session-view'
-import { routedSessionIsLoading, threadLoadingState } from './thread-loading'
+import { threadLoadingState, transcriptDisplayState } from './thread-loading'
 import {
   backfillOlderTranscriptPage,
   mergeOlderTranscriptPage,
@@ -639,20 +639,18 @@ const ChatViewContent = memo(function ChatViewContent({
   // session can't blank the current one.
   const resumeExhausted = isPrimary && isRoutedSessionView && resumeExhaustedSessionId === routedSessionId
 
-  const routedHasHistory = Boolean(
-    routedSessionId &&
-    sessions.some(session => sessionMatchesStoredId(session, routedSessionId) && sessionShouldHaveTranscript(session))
-  )
-
-  const loadingSession = routedSessionIsLoading({
+  const { loadingSession, shownTranscript } = transcriptDisplayState({
     activeSessionId,
-    knownHistory: routedHasHistory,
+    knownHistory: Boolean(
+      routedSessionId &&
+      sessions.some(session => sessionMatchesStoredId(session, routedSessionId) && sessionShouldHaveTranscript(session))
+    ),
     messagesEmpty,
     resumeExhausted,
     routeSessionMismatch,
-    routedSessionView: isRoutedSessionView
+    routedSessionView: isRoutedSessionView,
+    transcriptStoredSessionId
   })
-
   const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)
 
   const showChatBar = useShowChatBar({ resumeExhausted })
@@ -701,6 +699,7 @@ const ChatViewContent = memo(function ChatViewContent({
       data-composer-target={composerScope.target}
       data-guide-arrived={isPrimary && guideStarted ? '' : undefined}
       data-session-anchor={sessionAnchor}
+      data-session-transcript={shownTranscript}
       data-setup-chat={setupChat ? '' : undefined}
     >
       <Backdrop />

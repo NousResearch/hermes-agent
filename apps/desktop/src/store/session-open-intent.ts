@@ -23,9 +23,24 @@ export function currentUserSessionOpen(): number {
   return userSessionOpenRevision
 }
 
-export function noteUserSessionOpen(): void {
+const userOpenListeners = new Set<(storedSessionId: string) => void>()
+
+/** `storedSessionId` names the chat the person opened (focused where it already is, or loaded). */
+export function noteUserSessionOpen(storedSessionId?: string): void {
   userSessionOpenRevision += 1
   $userSessionOpenRevision.set(userSessionOpenRevision)
+
+  if (storedSessionId) {
+    userOpenListeners.forEach(listener => listener(storedSessionId))
+  }
+}
+
+/** Hear each chat the person deliberately opens. A selection a reconnect or recovery makes on its
+ *  own (`setSelectedStoredSessionId` with no open behind it) is not heard; returns the unsubscribe. */
+export function onUserSessionOpen(listener: (storedSessionId: string) => void): () => void {
+  userOpenListeners.add(listener)
+
+  return () => void userOpenListeners.delete(listener)
 }
 
 export function _resetUserSessionOpenForTests(): void {

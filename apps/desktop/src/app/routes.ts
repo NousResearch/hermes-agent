@@ -292,6 +292,14 @@ export function appViewForPath(pathname: string): AppView {
 /** Does `to` land on a full page rendered INSIDE the workspace pane
  *  (skills/messaging/artifacts/contributed routes)? Overlays don't count —
  *  they float over whatever the workspace is already showing. */
+/** What covers the chat views on `pathname`: an overlay hides every chat pane, a workspace page the
+ *  main pane only (a tile beside it stays on screen). */
+export function chatViewCoverForPath(pathname: string): 'none' | 'overlay' | 'page' {
+  const view = appViewForPath(pathname)
+
+  return view === 'chat' ? 'none' : isOverlayView(view) ? 'overlay' : 'page'
+}
+
 export function isWorkspacePageRoute(to: string): boolean {
   const view = appViewForPath(to)
 

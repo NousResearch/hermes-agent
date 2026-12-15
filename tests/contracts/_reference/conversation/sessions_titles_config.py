@@ -15,8 +15,14 @@ from persistence.conversation.sessions import (
     RECOVERABLE_END_REASONS,
     RUNTIME_LOCK_KEY,
     YOLO_KEY,
+    READ_STATE_KEY,
+    READ_STATE_MARKER,
     ArchiveChange,
+    ReadWrite,
     CanonicalTitleLocked,
+    KeyedSessionRow,
+    MarkerListingPage,
+    MarkerListingQuery,
     ONBOARDING_RUN_KEY,
     OnboardingAdvance,
     ReplaceSessionConfig,
@@ -314,15 +320,37 @@ class SessionTitlesConfigMixin:
         rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         return tuple(SessionId(row["session_id"]) for row in rows)
 
-    def recent_model_config_key_ids(self, key: str, limit: int) -> tuple[SessionId, ...]:
+    def marker_listing(self, query: MarkerListingQuery) -> MarkerListingPage:
         scope = self._backend.scope
-        if limit <= 0:
-            return ()
-        rows = [row for row in self._table(scope).values()
-                if row["model_config"].get(key) is not None
-                and (row.get("end_reason") or "") != "compression"]
-        rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
-        return tuple(SessionId(row["session_id"]) for row in rows[:limit])
+
+        def order_at(row) -> float:
+            value = row["model_config"][query.marker].get(query.order_field)
+            return float(row["started_at"] or 0 if value is None else value)
+
+        def listed(row) -> KeyedSessionRow:
+            config = row["model_config"]
+            continued = bool(config.get(query.continued_key))
+            read_at, last_active = row.get("last_read_at"), self._last_active(scope, row) or row["started_at"] or 0
+            unread = read_at == 0 if continued else read_at is not None and last_active > read_at
+            review = config.get(query.review_key)
+            running = row.get("ended_at") is None and not continued
+            return KeyedSessionRow(
+                session_id=SessionId(row["session_id"]), order_at=order_at(row), unread=unread, running=running,
+                needs_review=not running and not (isinstance(review, dict) and review.get("reviewed")),
+                archived=bool(row.get("archived")), model_config=copy.deepcopy(config))
+
+        live = sorted((listed(row) for row in self._table(scope).values()
+                       if isinstance(row["model_config"].get(query.marker), dict)
+                       and (row.get("end_reason") or "") != "compression"),
+                      key=lambda row: (row.order_at, row.session_id), reverse=True)
+        wanted = {"all": lambda row: True, "unread": lambda row: row.unread,
+                  "needs_review": lambda row: row.needs_review}[query.filter]
+        page = [row for row in live if wanted(row)
+                and (query.before is None or (row.order_at, str(row.session_id)) < query.before)
+                and (query.session_id is None or row.session_id == query.session_id)]
+        return MarkerListingPage(rows=tuple(page[:max(0, query.limit)]), total=len(live),
+                                 unread=sum(row.unread for row in live),
+                                 needs_review=sum(row.needs_review for row in live))
 
     def update_model(
         self,
@@ -477,8 +505,30 @@ class SessionTitlesConfigMixin:
         return bool(self._set_lineage_flag(scope, session_id, {"hidden": bool(hidden)}))
 
     def set_read(self, session_id: SessionId, read: bool = True) -> bool:
+        written = self.write_read(session_id, read)
+        return written is not None and session_id in self._table(self._backend.scope)
+
+    def write_read(self, session_id: SessionId, read: bool, *,
+                   expected_revision: Optional[int] = None) -> Optional[ReadWrite]:
         scope = self._backend.scope
-        return bool(self._set_lineage_flag(scope, session_id, {"last_read_at": time.time() if read else 0.0}))
+        from .lineage import compression_tip
+
+        with self._backend._lock:
+            tip = compression_tip(self._backend, scope, str(session_id))
+            row = self._table(scope).get(tip)
+            if row is None:
+                return None
+            config = row["model_config"]
+            state = config.get(READ_STATE_KEY)
+            current = int(state.get("revision") or 0) if isinstance(state, dict) else 0
+            if expected_revision is not None and expected_revision != current:
+                return ReadWrite(applied=False, revision=current)
+            now = time.time()
+            self._set_lineage_flag(scope, session_id, {"last_read_at": now if read else 0.0})
+            if not isinstance(config.get(READ_STATE_MARKER), dict):
+                return ReadWrite(applied=True, revision=current)
+            self._set_config(row, self._merged(config, {READ_STATE_KEY: {"revision": current + 1, "at": now}}))
+            return ReadWrite(applied=True, revision=current + 1)
 
     def _unarchive_auto_archived_lineage(self, table: dict[str, dict[str, Any]], session_id: str) -> bool:
         """Un-hide a lineage only the idle sweep archived; any deliberately archived row keeps the whole lineage archived."""

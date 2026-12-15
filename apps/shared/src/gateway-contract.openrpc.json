@@ -23486,6 +23486,26 @@
           "running": {
             "title": "Running",
             "type": "boolean"
+          },
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "reviewed": {
+            "title": "Reviewed",
+            "type": "boolean"
+          },
+          "review_revision": {
+            "title": "Review Revision",
+            "type": "integer"
+          },
+          "needs_review": {
+            "title": "Needs Review",
+            "type": "boolean"
+          },
+          "read_revision": {
+            "title": "Read Revision",
+            "type": "integer"
           }
         },
         "required": [
@@ -23495,7 +23515,12 @@
           "delivered_at",
           "preview",
           "unread",
-          "running"
+          "running",
+          "archived",
+          "reviewed",
+          "review_revision",
+          "needs_review",
+          "read_revision"
         ],
         "title": "InboxItem",
         "type": "object"
@@ -23519,6 +23544,40 @@
             "default": 50,
             "title": "Limit",
             "type": "integer"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Before"
+          },
+          "filter": {
+            "default": "all",
+            "enum": [
+              "all",
+              "unread",
+              "needs_review"
+            ],
+            "title": "Filter",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
           }
         },
         "title": "InboxListParams",
@@ -23537,11 +23596,45 @@
           "unread_count": {
             "title": "Unread Count",
             "type": "integer"
+          },
+          "needs_review_count": {
+            "title": "Needs Review Count",
+            "type": "integer"
+          },
+          "retained_count": {
+            "title": "Retained Count",
+            "type": "integer"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
           }
         },
         "required": [
           "items",
-          "unread_count"
+          "unread_count",
+          "needs_review_count",
+          "retained_count",
+          "next_cursor"
         ],
         "title": "InboxListResult",
         "type": "object"
@@ -23569,6 +23662,18 @@
             "default": true,
             "title": "Read",
             "type": "boolean"
+          },
+          "read_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Read Revision"
           }
         },
         "required": [
@@ -23587,13 +23692,88 @@
           "unread": {
             "title": "Unread",
             "type": "boolean"
+          },
+          "read_revision": {
+            "title": "Read Revision",
+            "type": "integer"
+          },
+          "applied": {
+            "title": "Applied",
+            "type": "boolean"
           }
         },
         "required": [
           "session_id",
-          "unread"
+          "unread",
+          "read_revision",
+          "applied"
         ],
         "title": "InboxReadResult",
+        "type": "object"
+      },
+      "InboxReviewParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "reviewed": {
+            "title": "Reviewed",
+            "type": "boolean"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "reviewed",
+          "revision"
+        ],
+        "title": "InboxReviewParams",
+        "type": "object"
+      },
+      "InboxReviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "reviewed": {
+            "title": "Reviewed",
+            "type": "boolean"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "applied": {
+            "title": "Applied",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "reviewed",
+          "revision",
+          "applied"
+        ],
+        "title": "InboxReviewResult",
         "type": "object"
       },
       "InflightTurn": {
@@ -54954,7 +55134,7 @@
     },
     {
       "name": "inbox.list",
-      "summary": "The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first.",
+      "summary": "The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first, one page at a time (before = the previous page's next_cursor).",
       "params": [
         {
           "name": "params",
@@ -54972,7 +55152,7 @@
     },
     {
       "name": "inbox.read",
-      "summary": "Mark one Inbox item read (or unread): the session's shared last_read_at watermark.",
+      "summary": "Mark one Inbox item read (or unread): the session's shared last_read_at watermark, unless read_revision names an older read state than the stored one.",
       "params": [
         {
           "name": "params",
@@ -54985,6 +55165,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/InboxReadResult"
+        }
+      }
+    },
+    {
+      "name": "inbox.review",
+      "summary": "Mark a finished Inbox item Reviewed, or reopen it as Needs review; separate from read.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/InboxReviewParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/InboxReviewResult"
         }
       }
     },

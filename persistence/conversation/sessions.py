@@ -11,7 +11,7 @@ import json
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtime_checkable
+from typing import Any, Literal, Mapping, Optional, Protocol, Sequence, TypeAlias, runtime_checkable
 
 from ..authority.vocabulary import OwnerRule
 from ..core.errors import Conflict, TransientStoreError
@@ -36,6 +36,8 @@ __all__ = [
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
     "PREVIEW_MAX_CHARS",
+    "READ_STATE_KEY",
+    "READ_STATE_MARKER",
     "RECENT_BROWSE_CANDIDATE_CAP",
     "RECENT_BROWSE_LINEAGE_CAP",
     "RECOVERABLE_END_REASONS",
@@ -52,8 +54,12 @@ __all__ = [
     "CronRunIdentity",
     "DeclaredScopeIdentity",
     "DeleteManyOutcome",
+    "KeyedSessionRow",
     "LiveListingFacts",
     "LiveListingRow",
+    "MarkerFilter",
+    "MarkerListingPage",
+    "MarkerListingQuery",
     "NewSession",
     "OnboardingAdvance",
     "OnboardingEvent",
@@ -62,6 +68,7 @@ __all__ = [
     "PickerFacts",
     "PickerRoot",
     "PickerSegment",
+    "ReadWrite",
     "RecentBrowseQuery",
     "RecentBrowseTimeout",
     "RecentSessionEntry",
@@ -172,6 +179,13 @@ YOLO_KEY = "yolo_mode"
 
 #: The ``model_config`` key holding a chat's first-run onboarding run (``session_rules.onboarding_flow``'s record).
 ONBOARDING_RUN_KEY = "onboarding_run"
+
+#: A row whose live tip carries ``READ_STATE_MARKER`` (an Inbox result, ``cron/inbox.py``) keeps a read-state
+#: revision under ``READ_STATE_KEY`` (``{revision, at}``) that every read or unread write bumps in its own
+#: transaction, so a receipt naming an older revision is refused instead of clearing a newer mark-unread.
+#: Ordinary chats carry no marker and get no key.
+READ_STATE_KEY = "cron_inbox_read"
+READ_STATE_MARKER = "cron_inbox"
 
 #: Finish reasons of a last transcript row that classify the session ``ERROR``.
 ERROR_FINISH_REASONS: frozenset[str] = frozenset({"error", "agent_error", "content_filter"})
@@ -623,6 +637,55 @@ class SessionRecencyEntry:
     last_active: Optional[float]
 
 
+MarkerFilter: TypeAlias = Literal["all", "unread", "needs_review"]
+
+
+@dataclass(frozen=True, slots=True)
+class MarkerListingQuery:
+    """A page of the LIVE sessions whose ``model_config`` carries the object ``marker`` (a result filed
+    into a listing), newest first by the marker's own ``order_field`` (``started_at`` when it has none),
+    ties by id descending: a total order ``before = (order_at, id)`` walks without repeats or gaps.
+
+    Read state is the session's watermark; a session flagged ``continued_key`` is the user's own chat,
+    so only an explicit mark-unread (watermark ``0``) makes it unread. ``review_key`` holds
+    ``{reviewed: bool}``; a finished, unreviewed result needs review. ``session_id`` narrows the page to
+    that id's live compression tip (an id listed before a rotation still finds its item); a narrowed
+    page carries zero counts, since one row's caller never reads them."""
+
+    marker: str
+    order_field: str
+    continued_key: str
+    review_key: str
+    limit: int
+    before: Optional[tuple[float, str]] = None
+    filter: MarkerFilter = "all"
+    session_id: Optional[str] = None
+
+
+@dataclass(frozen=True, slots=True)
+class KeyedSessionRow:
+    """One listed marked session: its order key, the derived read and review state, and its config."""
+
+    session_id: SessionId
+    # The listing's order: the marker's ``order_field`` (``started_at`` when it has none).
+    order_at: float
+    unread: bool
+    running: bool
+    needs_review: bool
+    archived: bool
+    model_config: Mapping[str, JsonValue]
+
+
+@dataclass(frozen=True, slots=True)
+class MarkerListingPage:
+    """A ``MarkerListingQuery`` page and the counts over EVERY live marked session (not the page)."""
+
+    rows: tuple[KeyedSessionRow, ...]
+    total: int
+    unread: int
+    needs_review: int
+
+
 @dataclass(frozen=True, slots=True)
 class CronRunEntry:
     """One run session of a cron job with its job and execution (``None`` for a pre-unified run). ``as_cron_row()`` emits the job-runs row dict: the row's cells, ``cron_execution_id``, ``last_active``, the config markers, ``preview`` and ``cron_job_id``."""
@@ -658,6 +721,15 @@ class DeleteManyOutcome:
     deleted: int
     skipped_guarded: tuple[SessionId, ...]
     removed_ids: tuple[SessionId, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWrite:
+    """A read-state write: ``applied`` False when ``expected_revision`` was not the stored one (nothing
+    written); ``revision`` is the stored read-state revision after the call."""
+
+    applied: bool
+    revision: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -1052,7 +1124,15 @@ class SessionRepository(Protocol):
         ...
 
     def set_read(self, session_id: SessionId, read: bool = True) -> bool:
-        """Set the ``last_read_at`` watermark across the lineage: now when read, 0 when unread."""
+        """Set the ``last_read_at`` watermark across the lineage: now when read, 0 when unread (``write_read``
+        with no expected revision: a marked row's read-state revision is bumped in the same write)."""
+        ...
+
+    def write_read(self, session_id: SessionId, read: bool, *,
+                   expected_revision: Optional[int] = None) -> Optional[ReadWrite]:
+        """In ONE write transaction: compare ``expected_revision`` with the live tip's ``READ_STATE_KEY``
+        revision (None skips the compare) and, when it matches, set the lineage's ``last_read_at`` watermark
+        and, for a tip carrying ``READ_STATE_MARKER``, store revision + 1. None when the row does not exist."""
         ...
 
     def unarchive_recoverable(self, session_id: SessionId) -> bool:
@@ -1180,12 +1260,13 @@ class SessionRepository(Protocol):
         """Ids whose ``model_config`` carries ``key``, newest ``started_at`` first."""
         ...
 
-    def recent_model_config_key_ids(self, key: str, limit: int) -> tuple[SessionId, ...]:
-        """The newest *limit* LIVE sessions whose ``model_config`` carries ``key``, newest first.
+    def marker_listing(self, query: MarkerListingQuery) -> MarkerListingPage:
+        """One page of the LIVE sessions carrying ``query.marker`` (see ``MarkerListingQuery``) and the
+        counts over all of them, in one read.
 
         Live excludes a compressed root: its continuation child holds the conversation (and carries the
-        key forward), so a listing built on this cannot return the same item twice. The bounded form
-        keeps a marker-backed listing from growing with history.
+        marker forward), so the listing cannot return the same item twice. The page, its filter and the
+        counts are answered by the store, so the cost is one page however many results are kept.
         """
         ...
 

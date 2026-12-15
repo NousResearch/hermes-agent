@@ -3,10 +3,10 @@ import { useEffect } from 'react'
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { commandFocusedPreview } from '@/app/chat/right-rail/preview-nav'
-import { mainChatOccupied, openSession, type OpenSessionWorkspaceScope, promoteSessionToMain } from '@/app/open-session'
+import { openInboxAlert, supersedeInboxAlertOpens } from '@/app/inbox/open-inbox-alert'
+import { promoteSessionToMain } from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
-import { sessionWindowKey } from '@/lib/browser-window'
 import { resolveDeepLinkAction } from '@/lib/deeplink-routes'
 import { pathFromHermesDeepLink, resolveHermesOpenPath } from '@/lib/hermes-open-target'
 import { storedSessionIdForNotification } from '@/lib/session-ids'
@@ -19,6 +19,7 @@ import {
   onSecondaryRouteOpened
 } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { hasInboxAlert } from '@/store/inbox'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { startMcpHealthChecker, stopMcpHealthChecker } from '@/store/mcp-health'
 import {
@@ -30,30 +31,15 @@ import {
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import { openFolderAsProject } from '@/store/projects'
-import {
-  $activeSessionId,
-  $connection,
-  $selectedStoredSessionId,
-  $sessions,
-  lineageAliases,
-  requestSessionResume
-} from '@/store/session'
-import { isSessionOwnerRoute, type SessionOwnerRoute } from '@/store/session-request-router'
-import {
-  $botChatScopes,
-  $sessionTiles,
-  frontMainIfSelected,
-  runtimeSessionOwner,
-  type SessionTile,
-  storedSessionIdForRuntimeId
-} from '@/store/session-states'
+import { frontMainIfSelected, storedSessionIdForRuntimeId } from '@/store/session-states'
 import { onSessionsChanged } from '@/store/session-sync'
 import { requestSkillInstallFromDeepLink } from '@/store/skill-deeplink-install'
 import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '@/store/updates'
-import { isBrowserWindow, isSecondaryWindow, openSessionInNewWindow } from '@/store/windows'
+import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
 import { requestComposerFocus, requestComposerInsert } from '../../chat/composer/focus'
-import { appViewForPath, isOverlayView, routeSessionId, sessionRoute } from '../../routes'
+import { routeSessionId } from '../../routes'
+import { resolveNotificationFocusAction, runNotificationFocusAction } from '../../session-owner-focus'
 
 import { type RememberedSession, useRememberedNavigation } from './use-remembered-navigation'
 
@@ -190,145 +176,6 @@ function useSecondaryGatewaySessionRefresh(refreshSessions: () => Promise<unknow
   }, [refreshSessions])
 }
 
-type NotificationFocusAction =
-  | { kind: 'open'; queueMainResumeOwner?: SessionOwnerRoute; scope: OpenSessionWorkspaceScope | undefined }
-  | { kind: 'popout'; ownerRoute?: SessionOwnerRoute }
-
-function runtimeOwnerWindowKey(
-  runtimeId: null | string | undefined,
-  storedId: string,
-  ambientConnectionId: null | string,
-  fallbackProfile: string
-): string {
-  const runtimeOwner = runtimeSessionOwner(runtimeId)
-
-  if (runtimeOwner && typeof runtimeOwner === 'object') {
-    return sessionWindowKey({
-      connectionId: runtimeOwner.connectionId,
-      profile: runtimeOwner.profile,
-      sessionId: storedId
-    })
-  }
-
-  return sessionWindowKey({
-    connectionId: ambientConnectionId,
-    profile: typeof runtimeOwner === 'string' ? runtimeOwner : fallbackProfile,
-    sessionId: storedId
-  })
-}
-
-function tileOwnerWindowKey(
-  tile: SessionTile,
-  storedId: string,
-  ambientConnectionId: null | string,
-  ambientProfile: string
-): string {
-  if (tile.ownerRoute) {
-    return sessionWindowKey({
-      connectionId: tile.ownerRoute.connectionId,
-      profile: tile.ownerRoute.targetProfile ?? tile.ownerRoute.profile,
-      sessionId: storedId
-    })
-  }
-
-  return runtimeOwnerWindowKey(tile.runtimeId, storedId, ambientConnectionId, tile.ownerProfile ?? ambientProfile)
-}
-
-function botScopeOwnerWindowKey(
-  ownerRoute: OpenSessionWorkspaceScope['ownerRoute'],
-  storedId: string,
-  ambientConnectionId: null | string,
-  ambientProfile: string
-): string {
-  const connectionId = isSessionOwnerRoute(ownerRoute) ? ownerRoute.connectionId : ambientConnectionId
-  const profile = isSessionOwnerRoute(ownerRoute)
-    ? (ownerRoute.targetProfile ?? ownerRoute.profile)
-    : (ownerRoute ?? ambientProfile)
-
-  return sessionWindowKey({ connectionId, profile, sessionId: storedId })
-}
-
-function explicitNotificationOwnerRoute(
-  focusOwner: { connectionId?: null | string; profile?: null | string },
-  ambientConnectionId: null | string
-): SessionOwnerRoute | undefined {
-  const connectionId = focusOwner.connectionId?.trim() || ambientConnectionId
-
-  if (!connectionId) {
-    return undefined
-  }
-
-  return { connectionId, profile: focusOwner.profile?.trim() || 'default' }
-}
-
-function resolveNotificationFocusAction(
-  storedId: string,
-  focusOwner: { connectionId?: null | string; profile?: null | string } | undefined,
-  activeProfile: string
-): NotificationFocusAction {
-  if (!focusOwner) {
-    const scope = $sessionTiles.get().find(tile => tile.storedSessionId === storedId) ?? $botChatScopes.get()[storedId]
-
-    return { kind: 'open', scope: scope ? { ...scope, workspaceMode: scope.workspaceMode ?? 'sessions' } : undefined }
-  }
-
-  const ambientConnectionId = $connection.get()?.connectionId ?? null
-  const ambientProfile = $connection.get()?.profile ?? activeProfile
-  const targetKey = sessionWindowKey({
-    connectionId: focusOwner.connectionId,
-    profile: focusOwner.profile,
-    sessionId: storedId
-  })
-  const explicitOwnerRoute = explicitNotificationOwnerRoute(focusOwner, ambientConnectionId)
-
-  const aliases = lineageAliases(storedId, $sessions.get())
-  // focusOpenSession reveals the FIRST alias match in $sessionTiles regardless
-  // of owner; only reuse it when that exact tile belongs to the notified owner.
-  const firstAliasTile = $sessionTiles.get().find((tile: SessionTile) => aliases.includes(tile.storedSessionId))
-
-  if (firstAliasTile) {
-    if (tileOwnerWindowKey(firstAliasTile, storedId, ambientConnectionId, ambientProfile) === targetKey) {
-      return { kind: 'open', scope: { ...firstAliasTile, workspaceMode: firstAliasTile.workspaceMode ?? 'sessions' } }
-    }
-
-    return { kind: 'popout', ownerRoute: explicitOwnerRoute }
-  }
-
-  // Another gateway already owns this stored id (or an alias in its compression
-  // lineage) in main: pop out the notified owner in its own tab without
-  // touching the open surface.
-  const mainCollides =
-    aliases.includes($selectedStoredSessionId.get() ?? '') &&
-    runtimeOwnerWindowKey($activeSessionId.get(), storedId, ambientConnectionId, ambientProfile) !== targetKey
-
-  if (mainCollides) {
-    return { kind: 'popout', ownerRoute: explicitOwnerRoute }
-  }
-
-  const botScope = $botChatScopes.get()[storedId]
-
-  if (
-    botScope &&
-    botScopeOwnerWindowKey(botScope.ownerRoute, storedId, ambientConnectionId, ambientProfile) === targetKey
-  ) {
-    return { kind: 'open', scope: { ...botScope, workspaceMode: botScope.workspaceMode ?? 'sessions' } }
-  }
-
-  // When main is a blank draft and no tile exists, openSession(..., 'stack')
-  // routes into main by stored id alone; seed requestSessionResume so route
-  // resume keeps the captured notification owner over any same-id Hub row/hint.
-  const queueMainResumeOwner =
-    explicitOwnerRoute && !mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get())
-      ? explicitOwnerRoute
-      : undefined
-
-  return {
-    kind: 'open',
-    queueMainResumeOwner,
-    scope: { ownerRoute: explicitOwnerRoute, workspaceMode: 'sessions' }
-  }
-}
-
 export function useDesktopIntegrations({
   activeProfile,
   creatingSessionRef,
@@ -398,21 +245,7 @@ export function useDesktopIntegrations({
         // A notification reveals a tab; it must not reclassify a Bot chat.
         const action = resolveNotificationFocusAction(storedId, focusOwner, activeProfile)
 
-        if (action.kind === 'popout') {
-          void openSessionInNewWindow(storedId, { ownerRoute: action.ownerRoute })
-
-          return
-        }
-
-        if (action.queueMainResumeOwner) {
-          requestSessionResume(storedId, action.queueMainResumeOwner)
-        }
-
-        if (isOverlayView(appViewForPath(locationPathname))) {
-          navigate(sessionRoute($selectedStoredSessionId.get() ?? ''), { replace: true })
-        }
-
-        openSession(storedId, navigate, 'stack', action.scope)
+        runNotificationFocusAction(storedId, action, navigate, locationPathname)
       }
     })
 
@@ -436,6 +269,25 @@ export function useDesktopIntegrations({
         return
       }
 
+      // A single-result Inbox alert opens its exact run (or explains why it
+      // cannot) instead of the Inbox page; only when this window cannot resolve
+      // it does the Inbox route below still apply.
+      if (!payload.actionId && hasInboxAlert(payload.notifyId)) {
+        const fallback = payload.activate ? resolveHermesOpenPath(payload.activate) : null
+
+        void openInboxAlert(payload.notifyId, navigate, locationPathname).then(handled => {
+          if (!handled && fallback) {
+            navigate(fallback)
+          }
+        })
+
+        return
+      }
+
+      // Any other alert click (a batch Inbox alert included) is the newest intent: a single-result
+      // click still waiting on its lookup must not open over it.
+      supersedeInboxAlertOpens()
+
       if (payload.actionId) {
         invokePluginNotifyAction(payload.notifyId, payload.actionId)
       } else {
@@ -457,7 +309,7 @@ export function useDesktopIntegrations({
     })
 
     return () => unsubscribe?.()
-  }, [navigate])
+  }, [locationPathname, navigate])
 
   // hermes:// deep links:
   //  - mcp/install?… → pending MCP install (explicit confirm, never auto-install)

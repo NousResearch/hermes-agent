@@ -23,7 +23,15 @@ import { atom } from 'nanostores'
 
 import { setSessionUnreadRemote } from '@/hermes'
 
-import { $cronSessions, $messagingSessions, $sessions, ownerLookupSessionRows, setCronSessions, setMessagingSessions, setSessions } from './session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  ownerLookupSessionRows,
+  setCronSessions,
+  setMessagingSessions,
+  setSessions
+} from './session'
 
 export const UNREAD_WRITE_GUARD_MS = 10_000
 
@@ -78,8 +86,8 @@ export async function markSessionUnread(storedId: string, unread: boolean): Prom
   }
 }
 
-/** Opening a session clears its persisted unread flag (auto-mark-read).
- *  Best-effort: a failed PATCH is healed by the next honest refresh. */
+/** Opening a session clears its persisted unread flag (auto-mark-read); `session-display.ts` calls it
+ *  once the transcript is on screen. Best-effort: a failed PATCH is healed by the next honest refresh. */
 export async function clearUnreadOnOpen(storedId: string): Promise<void> {
   const row = rowFor(storedId)
 
@@ -92,6 +100,17 @@ export async function clearUnreadOnOpen(storedId: string): Promise<void> {
   } catch {
     // Ignore: the dot simply returns until a refresh reconciles.
   }
+}
+
+/** Only paint rows still identical to those seen before the receipt. A newer message,
+ * local toggle or a same-id row from another owner must not be cleared by a delayed reply. */
+export function paintSessionsReadAccepted(seen: ReturnType<typeof ownerLookupSessionRows>): void {
+  const accepted = new Set(seen)
+  const update = (rows: typeof seen) => rows.map(row => accepted.has(row) ? { ...row, unread: false } : row)
+
+  setSessions(update)
+  setMessagingSessions(update)
+  setCronSessions(update)
 }
 
 /** Release guard entries once a list page confirms the value we wrote. Call

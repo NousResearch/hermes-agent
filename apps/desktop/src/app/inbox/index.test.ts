@@ -5,7 +5,7 @@ import { $cronRunReadOnlyVerdicts, isCronRunReadOnly } from '@/store/read-only-t
 
 import { openCronRun } from '../cron/open-cron-run'
 
-import { inboxRun } from './index'
+import { inboxRun } from './open-inbox-alert'
 
 const item = (over: Partial<InboxItem> = {}): InboxItem => ({
   delivered_at: 1_800_000_000,

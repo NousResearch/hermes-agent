@@ -42,7 +42,7 @@ vi.mock('./routes', () => ({
 }))
 
 import { $activeSessionId, $selectedStoredSessionId, $sessionResumeRequest } from '@/store/session'
-import { _resetUserSessionOpenForTests, currentUserSessionOpen } from '@/store/session-open-intent'
+import { _resetUserSessionOpenForTests, currentUserSessionOpen, onUserSessionOpen } from '@/store/session-open-intent'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { openSession, openSessionFromPicker, openSessionIntentFromModifiers } from './open-session'
@@ -370,10 +370,25 @@ describe('openSession marks a chat the person opened', () => {
     expect(currentUserSessionOpen()).toBe(before + 1)
   })
 
+  it('names the chat it opened, even one already on screen (a tile or main is only focused)', () => {
+    const opened: string[] = []
+    const stop = onUserSessionOpen(id => opened.push(id))
+    focusOpenSession.mockReturnValue('tile')
+    openSession('s1', navigate, 'tab')
+    focusOpenSession.mockReturnValue('main')
+    openSession('s2', navigate)
+    stop()
+    expect(opened).toEqual(['s1', 's2'])
+  })
+
   it('leaves it alone for a native pop-out', () => {
     const before = currentUserSessionOpen()
+    const opened: string[] = []
+    const stop = onUserSessionOpen(id => opened.push(id))
     openSession('s1', navigate, 'window')
+    stop()
     expect(openSessionInNewWindow).toHaveBeenCalledWith('s1', { ownerRoute: undefined })
     expect(currentUserSessionOpen()).toBe(before)
+    expect(opened).toEqual([])
   })
 })

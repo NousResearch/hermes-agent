@@ -4,7 +4,9 @@
 Joins tasks to workbook rows by exact project ID (never by name), computes
 planned-vs-actual variance, and writes every figure with the sheet cell it
 came from plus the as-of date the user gave. A blank, non-numeric or
-uncalculated actual stays ``unknown``; nothing is guessed or defaulted to 0.
+uncalculated actual (``NaN``/``Infinity`` too) stays ``unknown``; nothing is
+guessed or defaulted to 0. Figures keep the cell's precision (at least two
+decimals, never rounded away).
 
 The script runs offline: it opens no sockets and calls no model. The
 ``status_draft`` it prints is built only from the cited cells, so the
@@ -118,19 +120,29 @@ def _number(cell: Cell | None) -> tuple[Decimal | None, str]:
     raw = cell.raw
     if isinstance(raw, bool):
         return None, "not a number"
-    if isinstance(raw, (int, float, Decimal)):
-        return Decimal(str(raw)), ""
-    text = str(raw).strip().replace(",", "").replace("$", "").replace("€", "").replace("£", "")
-    if text.startswith("(") and text.endswith(")"):
-        text = "-" + text[1:-1]
-    try:
-        return Decimal(text), ""
-    except InvalidOperation:
-        return None, f"not a number ({str(raw)[:40]!r})"
+    if isinstance(raw, float):
+        # Excel keeps 15 significant digits; repr noise (0.30000000000000004) is not data.
+        value = Decimal(format(raw, ".15g"))
+    elif isinstance(raw, (int, Decimal)):
+        value = Decimal(raw)
+    else:
+        text = str(raw).strip().replace(",", "").replace("$", "").replace("€", "").replace("£", "")
+        if text.startswith("(") and text.endswith(")"):
+            text = "-" + text[1:-1]
+        try:
+            value = Decimal(text)
+        except InvalidOperation:
+            return None, f"not a number ({str(raw)[:40]!r})"
+    if not value.is_finite():
+        return None, f"not a finite number ({str(raw)[:40]!r})"
+    return value, ""
 
 
 def _money(value: Decimal) -> str:
-    return f"{value.quantize(Decimal('0.01')):,}"
+    """Two decimals, or the source's own precision when it has more."""
+    exponent = value.as_tuple().exponent
+    shown = value if isinstance(exponent, int) and exponent < -2 else value.quantize(Decimal("0.01"))
+    return f"{shown:,}"
 
 
 def _find_col(header: list[Cell], wanted: str) -> int | None:

@@ -149,6 +149,7 @@ image paths. Check `out_dir` and `unavailable` in the JSON result; add
 ```bash
 "$PY" scripts/report_export.py report.md --out-dir out/ --formats md,docx,pdf
 ```
+
 ## Proposal Bundles
 
 For a client proposal (scope document, budget workbook, cover note), agree
@@ -168,7 +169,8 @@ never hand-type a total into one of the files.
    quantity x rate, so to revise a line edit the manifest and rebuild.
 4. The build only copies the client fields above, then scans its own output
    for internal text and numbers, hidden sheets, comments and custom
-   properties; on a finding it deletes the bundle and exits 1. Run
+   properties in a staging folder; on a finding it exits 1 and writes
+   nothing to `out/`, so an earlier bundle there stays as it was. Run
    `"$PY" scripts/proposal_bundle.py check manifest.json file...` on any file
    edited by hand before it goes out.
 5. A manifest with `"local_only": true` needs

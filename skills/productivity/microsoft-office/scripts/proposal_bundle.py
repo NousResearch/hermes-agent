@@ -11,13 +11,16 @@ computed once, here, from quantity x rate, so revising a line and rebuilding
 updates all three. Only the client-facing fields listed in ``LINE_FIELDS`` /
 ``TOP_FIELDS`` are copied out; anything under an ``internal`` key (cost
 rates, margins, private notes) or any other key is never read into a client
-file. The bundle is then checked with ``check``; on any finding the files are
-deleted and the build fails.
+file. The bundle is built and checked in a private staging directory and
+only moved into OUT_DIR when ``check`` finds nothing; a failed build leaves
+any earlier bundle in OUT_DIR untouched. Rates keep their approved precision
+(at least two decimals); line amounts and the total are rounded to cents.
 
 ``check`` scans finished files (a hand-edited workbook too) for: text from
 the manifest's internal or unlisted fields, internal-only numbers, hidden or
 very-hidden sheets, cell comments/notes, Word comments, and custom document
-properties.
+properties. Text and numbers are matched against the visible text of each
+part (Word runs joined, XML attributes such as column widths ignored).
 
 Manifest (JSON):
   {"proposal_id": "P-2026-014", "client": "Example Client Ltd",
@@ -42,9 +45,12 @@ import hashlib
 import html
 import ipaddress
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -140,8 +146,14 @@ def priced_lines(data: dict) -> tuple[list[dict], Decimal]:
     return out, total
 
 
-def _money(value: Decimal, currency: str) -> str:
-    return f"{currency} {value.quantize(CENT):,}"
+def _places(value: Decimal) -> int:
+    """Decimals to print: two, or more when the approved value has more."""
+    exponent = value.normalize().as_tuple().exponent
+    return max(2, -exponent) if isinstance(exponent, int) else 2
+
+
+def _money(value: Decimal, currency: str, places: int = 2) -> str:
+    return f"{currency} {value.quantize(Decimal(1).scaleb(-places)):,}"
 
 
 def _qty(value: Decimal) -> str:
@@ -196,9 +208,32 @@ def _client_numbers(data: dict) -> set[Decimal]:
 def _parts(path: Path) -> dict[str, str]:
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as zf:
-            return {n: html.unescape(zf.read(n).decode("utf-8", "replace"))
+            return {n: zf.read(n).decode("utf-8", "replace")
                     for n in zf.namelist() if n.endswith((".xml", ".rels", ".vml"))}
     return {path.name: path.read_text(encoding="utf-8-sig", errors="replace")}
+
+
+# Element boundaries that separate visible text; every other tag is dropped, so
+# Word runs split by formatting (<w:r>...</w:r><w:r>) and rich-text runs in an
+# Excel shared string (<r><t>..</t></r><r>) join back into one string.
+_BREAK_TAG = re.compile(r"</(?:w:p|w:tc|si|c|row|is|definedName)>|<w:(?:tab|br|cr)\b[^>]*/>")
+_ANY_TAG = re.compile(r"<[^>]*>")
+_SPACE = re.compile(r"\s+")
+# Parts holding only layout/metadata numbers (counts, widths, theme values):
+# a private number colliding with them is not a disclosure.
+_LAYOUT_PART = re.compile(r"(^|/)(app\.xml|styles\.xml|theme\d*\.xml|settings\.xml|fontTable\.xml|"
+                          r"webSettings\.xml|numbering\.xml|calcChain\.xml|\[Content_Types\]\.xml)$"
+                          r"|\.rels$", re.IGNORECASE)
+
+
+def _visible_text(name: str, body: str) -> str:
+    if name.endswith((".xml", ".rels", ".vml")):
+        body = _ANY_TAG.sub("", _BREAK_TAG.sub("\n", body))
+    return html.unescape(body)
+
+
+def _norm(text: str) -> str:
+    return _SPACE.sub(" ", text).casefold()
 
 
 _HIDDEN_SHEET = re.compile(r'<sheet\b[^>]*\bstate="(?:hidden|veryHidden)"[^>]*>')
@@ -220,16 +255,19 @@ def scan(path: Path, texts: set[str], numbers: set[Decimal]) -> list[str]:
         for match in _HIDDEN_SHEET.finditer(body):
             name_match = _SHEET_NAME.search(match.group(0))
             findings.append(f"{path.name}: hidden worksheet "
-                            f"{name_match.group(1) if name_match else '?'!r}")
-        lowered = body.casefold()
+                            f"{html.unescape(name_match.group(1)) if name_match else '?'!r}")
+        visible = _visible_text(name, body)
+        lowered = _norm(visible)
         for text in texts:
-            if text.casefold() in lowered:
+            if _norm(text) in lowered:
                 findings.append(f"{path.name}: internal text {text[:40]!r} in {name}")
+        if _LAYOUT_PART.search(name):
+            continue
         for number in numbers:
             for token in {f"{number:,.2f}", f"{number:.2f}", _qty(number)}:
                 if len(token.replace(".", "").replace(",", "")) < 2:
                     continue
-                if re.search(rf"(?<![\d.,]){re.escape(token)}(?![\d]|[.,]\d)", body):
+                if re.search(rf"(?<![\d.,]){re.escape(token)}(?![\d]|[.,]\d)", visible):
                     findings.append(f"{path.name}: internal number {token} in {name}")
                     break
     return sorted(set(findings))
@@ -265,7 +303,7 @@ def _xlsx_spec(data: dict, lines: list[dict], total: Decimal) -> dict:
     rows: list[list] = [["ID", "Scope", "Quantity", "Unit", f"Rate ({data['currency']})",
              f"Amount ({data['currency']})"]]
     rows += [[ln["id"], ln["scope"], float(ln["quantity"]), ln["unit"],
-              {"value": float(ln["rate"]), "format": fmt},
+              {"value": float(ln["rate"]), "format": "#,##0." + "0" * _places(ln["rate"])},
               {"value": float(ln["amount"]), "format": fmt}] for ln in lines]
     rows.append(["", {"value": "Total", "bold": True}, "", "", "",
                  {"value": float(total), "format": fmt, "bold": True}])
@@ -286,7 +324,8 @@ def _docx_spec(data: dict, lines: list[dict], total: Decimal) -> dict:
         {"type": "heading", "text": "Scope and pricing", "level": 2},
         {"type": "table", "header": ["ID", "Scope", "Quantity", "Rate", "Amount"],
          "rows": [[ln["id"], ln["scope"], f"{_qty(ln['quantity'])} {ln['unit']}".strip(),
-                   _money(ln["rate"], cur), _money(ln["amount"], cur)] for ln in lines],
+                   _money(ln["rate"], cur, _places(ln["rate"])), _money(ln["amount"], cur)]
+                  for ln in lines],
          "header_bold": True},
         {"type": "paragraph", "runs": [{"text": "Total: ", "bold": True},
                                        {"text": _money(total, cur)}]},
@@ -323,27 +362,30 @@ def build(manifest: Path, out_dir: Path, route: str) -> tuple[int, dict]:
     lines, total = priced_lines(data)
     out_dir.mkdir(parents=True, exist_ok=True)
     pid = data["proposal_id"]
-    docx, xlsx, note = (out_dir / f"{pid}-scope.docx", out_dir / f"{pid}-budget.xlsx",
-                        out_dir / f"{pid}-cover-note.md")
+    # Build and check in a private staging dir; publish only a clean bundle so a
+    # failed rebuild never deletes the previous files (or their hand edits).
+    stage = Path(tempfile.mkdtemp(prefix=f".{pid}-build-", dir=out_dir))
+    docx, xlsx, note = (stage / f"{pid}-scope.docx", stage / f"{pid}-budget.xlsx",
+                        stage / f"{pid}-cover-note.md")
     files = [docx, xlsx, note]
     try:
-        _run_helper("xlsx_create.py", _xlsx_spec(data, lines, total), out_dir / f".{pid}-xlsx.json", xlsx)
-        _run_helper("docx_create.py", _docx_spec(data, lines, total), out_dir / f".{pid}-docx.json", docx)
+        _run_helper("xlsx_create.py", _xlsx_spec(data, lines, total), stage / "xlsx.json", xlsx)
+        _run_helper("docx_create.py", _docx_spec(data, lines, total), stage / "docx.json", docx)
         note.write_text(_cover_note(data, total, [docx.name, xlsx.name]), encoding="utf-8")
         findings = check(data, files)
-    except Exception:
+        if findings:
+            return 1, {"error": "disclosure check failed; nothing written to the output "
+                                "folder (earlier files untouched)", "findings": findings}
+        hashes = {p.name: _sha(p) for p in files}
         for path in files:
-            path.unlink(missing_ok=True)
-        raise
-    if findings:
-        for path in files:
-            path.unlink(missing_ok=True)
-        return 1, {"error": "disclosure check failed; bundle deleted", "findings": findings}
+            os.replace(path, out_dir / path.name)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
     return 0, {"ok": True, "proposal_id": pid, "currency": data["currency"],
                "total": f"{total:.2f}",
                "lines": [{"id": ln["id"], "amount": f"{ln['amount']:.2f}"} for ln in lines],
                "manifest_sha256": _sha(manifest),
-               "files": {p.name: _sha(p) for p in files}, "cover_note_sent": False}
+               "files": hashes, "cover_note_sent": False}
 
 
 def main(argv: list[str] | None = None) -> int:

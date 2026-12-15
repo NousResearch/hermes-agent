@@ -82,3 +82,22 @@ def test_private_only_stops_without_a_verified_local_route(tmp_path):
     assert code == 3 and "stop" in out["error"]
     code, out = _run(tmp_path, "--private-only", "--route-base-url", "http://127.0.0.1:11434/v1")
     assert code == 0 and out["projects"]
+
+
+def test_non_finite_actual_is_unknown_and_sub_cent_figures_are_quoted_exactly(tmp_path):
+    budget = tmp_path / "odd.csv"
+    budget.write_text("Project ID,Project,Planned,Actual\nP1,A,100,NaN\nP2,B,100,Infinity\n"
+                      "P3,C,100,100.004\n", encoding="utf-8")
+    tasks = tmp_path / "t.json"
+    tasks.write_text(json.dumps([{"project_id": p} for p in ("P1", "P2", "P3")]), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-c", _OFFLINE, str(SCRIPT), "--workbook", str(budget), "--tasks",
+         str(tasks), "--as-of", "2026-12-11"],
+        capture_output=True, text=True, encoding="utf-8", check=False)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    projects = {p["project_id"]: p for p in out["projects"]}
+    for pid in ("P1", "P2"):
+        assert projects[pid]["actual"]["state"] == "unknown" and projects[pid]["variance"] is None
+    assert "actual 100.004 vs planned 100.00 (odd.csv!D4, odd.csv!C4), 0.004 over budget" \
+        in out["status_draft"]

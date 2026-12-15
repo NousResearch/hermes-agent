@@ -5223,7 +5223,19 @@ export const frOverrides = {
       empty: 'Aucun message de console pour le moment.',
       promptHeader: "Console d'aperçu :",
       sentTitle: 'Envoyé à la conversation',
-      sentMessage: count => `Ajout au compositeur : ${count} message${count === 1 ? '' : 's'} de console`
+      sentMessage: count => `Ajout au compositeur : ${count} message${count === 1 ? '' : 's'} de console`,
+      network: {
+        toggle: 'Requêtes en échec',
+        startHint: 'Surveiller les requêtes en échec de cet onglet pendant 5 minutes. Seuls la méthode, l’adresse sans sa requête, le statut et l’initiateur sont conservés ; en-têtes, cookies et corps ne sont jamais lus.',
+        stopHint: 'Arrêter de surveiller les requêtes en échec de cet onglet',
+        watching: minutes => `Surveillance · ${minutes} min restantes`,
+        title: count => `Requêtes en échec (${count})`,
+        privacy: 'sans requêtes, en-têtes ni corps',
+        empty: 'Aucune requête en échec pour l’instant. Rechargez la page pour capter ses premiers chargements.',
+        unavailable: 'Impossible de surveiller cet onglet. Fermez ses DevTools ou rechargez la page, puis réessayez.',
+        promptHeader: 'Requêtes en échec dans l’aperçu (chaînes de requête, en-têtes et corps omis) :',
+        sentMessage: count => `Ajout au compositeur : ${count} requête${count === 1 ? '' : 's'} en échec`
+      }
     },
     web: frPreviewWeb,
     reportExport: frReportExport

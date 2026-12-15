@@ -4110,6 +4110,18 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       promptHeader: string
       sentTitle: string
       sentMessage: (count: number) => string
+      network: {
+        toggle: string
+        startHint: string
+        stopHint: string
+        watching: (minutes: number) => string
+        title: (count: number) => string
+        privacy: string
+        empty: string
+        unavailable: string
+        promptHeader: string
+        sentMessage: (count: number) => string
+      }
     }
     web: {
       embeddedPreviewHint: string

@@ -86,6 +86,12 @@ import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
+import {
+  guestIdOf,
+  previewNetworkAvailable,
+  stopPreviewNetworkWatch,
+  togglePreviewNetworkWatch
+} from './preview-network'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
@@ -1360,6 +1366,12 @@ export function PreviewPane({
         webviewRef.current = null
       }
 
+      const guestId = guestIdOf(webview)
+
+      if (guestId !== null) {
+        stopPreviewNetworkWatch(guestId, consoleState)
+      }
+
       webview.removeEventListener('console-message', onConsole)
       webview.removeEventListener('ipc-message', onGuestExternal)
       webview.removeEventListener('context-menu', onGuestContextMenu)
@@ -1568,6 +1580,11 @@ export function PreviewPane({
             onFlushComments={() => void flushComments()}
             onSaveDraft={() => void saveAnnotateDraft()}
             onStopAnnotate={stopAnnotate}
+            onToggleNetworkWatch={
+              usesWebview && previewNetworkAvailable()
+                ? () => togglePreviewNetworkWatch(webviewRef.current, consoleState)
+                : undefined
+            }
             portal={portal}
             previewContentRef={previewContentRef}
             startConsoleResize={startConsoleResize}
@@ -1595,6 +1612,7 @@ function PreviewAnnotateAndConsoleOverlays({
   onFlushComments,
   onSaveDraft,
   onStopAnnotate,
+  onToggleNetworkWatch,
   portal,
   previewContentRef,
   startConsoleResize,
@@ -1619,6 +1637,7 @@ function PreviewAnnotateAndConsoleOverlays({
   onFlushComments: () => void
   onSaveDraft: () => void
   onStopAnnotate: () => void
+  onToggleNetworkWatch?: () => void
   portal: boolean
   previewContentRef: React.RefObject<HTMLDivElement | null>
   startConsoleResize: (event: React.PointerEvent<HTMLDivElement>) => void
@@ -1659,6 +1678,7 @@ function PreviewAnnotateAndConsoleOverlays({
             consoleBodyRef={consoleBodyRef}
             consoleShouldStickRef={consoleShouldStickRef}
             consoleState={consoleState}
+            onToggleNetworkWatch={onToggleNetworkWatch}
             startConsoleResize={startConsoleResize}
           />
         </div>

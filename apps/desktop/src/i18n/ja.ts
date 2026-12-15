@@ -3678,7 +3678,19 @@ export const jaOverrides = {
       empty: 'コンソールメッセージはまだありません。',
       promptHeader: 'プレビューコンソール:',
       sentTitle: 'チャットに送信しました',
-      sentMessage: count => `${count} 件のログエントリーがコンポーザーに追加されました`
+      sentMessage: count => `${count} 件のログエントリーがコンポーザーに追加されました`,
+      network: {
+        toggle: '失敗したリクエスト',
+        startHint: 'このタブの失敗したリクエストを5分間監視します。保持するのはメソッド、クエリを除いたアドレス、ステータス、発生元のみで、ヘッダー・Cookie・本文は読み取りません。',
+        stopHint: 'このタブの失敗したリクエストの監視を停止',
+        watching: minutes => `監視中 · 残り${minutes}分`,
+        title: count => `失敗したリクエスト (${count})`,
+        privacy: 'クエリ・ヘッダー・本文なし',
+        empty: '失敗したリクエストはまだありません。ページを再読み込みすると最初の読み込みも記録されます。',
+        unavailable: 'このタブを監視できませんでした。DevToolsを閉じるかページを再読み込みしてから、もう一度お試しください。',
+        promptHeader: 'プレビューで失敗したリクエスト（クエリ文字列・ヘッダー・本文は省略）:',
+        sentMessage: count => `失敗したリクエスト${count}件をコンポーザーに追加しました`
+      }
     },
     web: jaPreviewWeb,
     reportExport: jaReportExport

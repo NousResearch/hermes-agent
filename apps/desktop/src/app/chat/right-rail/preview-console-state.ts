@@ -29,6 +29,28 @@ export interface ConsoleEntryInput {
   source?: string
 }
 
+export const PREVIEW_FAILED_REQUESTS_MAX = 100
+
+/** One failed request as main reports it: already stripped of credentials,
+ *  query, fragment, headers and body (electron/preview-network-watch.ts). */
+export interface FailedRequest {
+  error?: string
+  id: number
+  initiator?: string
+  method: string
+  status?: number
+  type?: string
+  url: string
+}
+
+export type FailedRequestInput = Omit<FailedRequest, 'id'>
+
+/** The tab's opt-in watch: off, starting, or on until `expiresAt`. */
+export type NetworkWatchState =
+  | { status: 'off'; error?: string }
+  | { status: 'starting' }
+  | { expiresAt: number; status: 'on' }
+
 function updateAtom<T>(store: WritableStore<T>, next: Updater<T>) {
   store.set(typeof next === 'function' ? (next as (current: T) => T)(store.get()) : next)
 }
@@ -83,14 +105,28 @@ export function createPreviewConsoleState() {
   const $logCount = computed($logs, logs => logs.length)
   const $open = atom(false)
   const $selectedLogIds = atom<ReadonlySet<number>>(new Set())
+  const $requests = atom<FailedRequest[]>([])
+  const $networkWatch = atom<NetworkWatchState>({ status: 'off' })
   let nextLogId = 0
+  let nextRequestId = 0
 
   return {
     $height,
     $logCount,
     $logs,
+    $networkWatch,
     $open,
+    $requests,
     $selectedLogIds,
+    appendRequest(request: FailedRequestInput) {
+      $requests.set([...$requests.get(), { ...request, id: ++nextRequestId }].slice(-PREVIEW_FAILED_REQUESTS_MAX))
+    },
+    clearRequests() {
+      $requests.set([])
+    },
+    setNetworkWatch(next: NetworkWatchState) {
+      $networkWatch.set(next)
+    },
     append(entry: ConsoleEntryInput) {
       const nextEntry: ConsoleEntry = {
         ...entry,
@@ -130,6 +166,7 @@ export function createPreviewConsoleState() {
     reset() {
       nextLogId = 0
       $logs.set([])
+      $requests.set([])
       $selectedLogIds.set(new Set())
     },
     setHeight(next: Updater<number>) {

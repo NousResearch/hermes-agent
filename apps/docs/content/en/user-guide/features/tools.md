@@ -42,7 +42,7 @@ For the authoritative code-derived registry, see [Built-in Tools Reference](../.
 Paid [Nous Portal](https://portal.nousresearch.com) subscribers can use web search, image generation, TTS, and browser automation through the **[Tool Gateway](tool-gateway.mdx)** — no separate API keys needed. Run `hermes model` to enable it, or configure individual tools with `hermes tools`.
 :::
 
-## Phone access through Hermes Mobile
+## Phone access through Hermes Mobile [#phone-access-through-hermes-mobile]
 
 The official **Hermes Mobile** plugin (`hermes-mobile-app-connector`) is installed by default on Hermes 0.23.6 and newer. It sends push notifications to the Hermes Agent mobile apps and adds the `mobile_device` toolset, 16 tools that reach a paired phone: `mobile_devices`, `mobile_request_result`, `mobile_calendar_events`, `mobile_calendar_create`, `mobile_reminders_list`, `mobile_reminder_create`, `mobile_reminder_complete`, `mobile_reminder_update`, `mobile_health_summary`, `mobile_health_log`, `mobile_location`, `mobile_contacts_search`, `mobile_alarms_list`, `mobile_alarm_create`, `mobile_timer_start` and `mobile_alarm_cancel`. The [tools reference](../../reference/tools-reference.md#mobile_device-toolset-hermes-mobile-plugin) lists what each one returns.
 

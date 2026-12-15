@@ -135,7 +135,7 @@ Registered when the agent is either (a) spawned by the kanban dispatcher (`HERME
 | `kanban_attach_url` | Attach a file to a task by URL — Hermes downloads it server-side and stores it as a real attachment (capped at 25 MB). Only http/https URLs. | `HERMES_KANBAN_TASK` or `kanban` toolset |
 | `kanban_attachments` | List the files attached to a task: id, filename, content_type, size, uploader, and the absolute on-disk path. | `HERMES_KANBAN_TASK` or `kanban` toolset |
 
-## `mobile_device` toolset (Hermes Mobile plugin)
+## `mobile_device` toolset (Hermes Mobile plugin) [#mobile_device-toolset-hermes-mobile-plugin]
 
 These tools come from the official **Hermes Mobile** plugin (`hermes-mobile-app-connector`), which is installed by default on Hermes 0.23.6 and newer. They reach a phone paired with the Hermes Agent mobile app. The tools are registered whether or not a phone is paired, but every agent starts with no device access: the user grants each capability (Calendar, Reminders, Health, Contacts, location, alarms) per agent on the phone, and can narrow or revoke it there at any time. See [Phone access through Hermes Mobile](../user-guide/features/tools.md#phone-access-through-hermes-mobile) for pairing and privacy.
 

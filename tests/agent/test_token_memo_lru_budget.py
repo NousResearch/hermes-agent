@@ -22,6 +22,25 @@ def _count_computes(monkeypatch) -> list[int]:
     return computed
 
 
+def test_rebuilt_history_does_not_retain_another_copy_per_request():
+    mm._MSG_TOKENS_CACHE.clear()
+    history = _history("trim", 100)
+
+    def request():
+        return [dict(row, content=(row["content"] + " ").rstrip()) for row in history]
+
+    first = request()
+    expected = mm.estimate_messages_tokens_rough(first)
+    retained = memo.retained_bytes()
+    for _ in range(3):
+        rebuilt = request()
+        assert rebuilt[0]["content"] is not first[0]["content"]
+        assert mm.estimate_messages_tokens_rough(rebuilt) == expected
+        assert memo.retained_bytes() == retained
+    assert memo.forget_message_token_memo(first) == len(first)
+    assert memo.retained_bytes() == 0
+
+
 def test_two_large_running_conversations_both_keep_their_memo_hits(monkeypatch):
     mm._MSG_TOKENS_CACHE.clear()
     computed = _count_computes(monkeypatch)

@@ -2361,9 +2361,10 @@ def _strip_stale_thinking_for_estimate(messages: list[dict[str, Any]]) -> list[d
 
 
 # Equal fingerprints must render identical ``str(shadow)`` bytes. Keep container types, dict order and
-# numeric representations distinct. Pinned immutable strings cannot have their ids reused while cached,
-# so shallow request copies can share estimates. Unsupported values bypass the memo. Storage, LRU and
-# retained-bytes bounds and release live in ``model_metadata_token_memo``.
+# numeric representations distinct. Compare short strings by value so repeated request normalization
+# hits even when it allocates a new string. Avoid hashing large tool outputs and inline media: their
+# pinned ids cannot be reused while cached. Unsupported values bypass the memo.
+_VALUE_KEY_MAX_CHARS = 2048
 
 
 def _msg_fingerprint(value: Any, pins: list) -> Any:
@@ -2372,7 +2373,7 @@ def _msg_fingerprint(value: Any, pins: list) -> Any:
     t = type(value)
     if t is str:
         pins.append(value)
-        return ("s", id(value))
+        return value if len(value) <= _VALUE_KEY_MAX_CHARS else ("s", id(value))
     if t is int or t is float:  # floats by repr: 0.0 == -0.0 (same hash) yet they render apart
         return ("n", t.__name__, repr(value) if t is float else value)
     if t is dict:

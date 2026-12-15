@@ -1,6 +1,6 @@
 """Storage and release for the per-message token-estimate memo (``agent.model_metadata``).
 
-Each entry pins every string its fingerprint holds (the pin keeps the ``id()`` key sound), so the memo is
+Each entry pins its strings for release and accounting (and to keep large strings' ``id()`` keys sound). It is
 bounded two ways, both least-recently-used first so a conversation that is still running never pays:
 
 * a retained-bytes budget: pinned string bytes plus the fingerprint structure around them;
@@ -31,7 +31,7 @@ from typing import Any
 _MSG_TOKENS_CACHE: OrderedDict[Any, tuple[list, int, int]] = OrderedDict()
 _MSG_TOKENS_CACHE_MAX = 4096
 _MSG_TOKENS_CACHE_MAX_BYTES = 16 * 1024 * 1024
-# Measured on real histories: the fingerprint tuple, its id int and the pin slot cost ~120 B per string leaf.
+# Conservative for value-keyed strings: the larger id-keyed tuple, int and pin slot cost ~120 B per leaf.
 _LEAF_OVERHEAD_BYTES = 120
 # An entry looked up this recently is never evicted (see module docstring).
 _ACTIVE_WINDOW_S = 60.0

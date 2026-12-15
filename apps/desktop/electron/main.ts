@@ -60,7 +60,7 @@ import {
   packagedReleaseChannel
 } from './app-version'
 import { installApplicationMenuAfterFirstWindow } from './application-menu-startup'
-import { createArchivedLoadMemo } from './archived-load-memo'
+import { createArchivedLoadContext } from './archived-load-context'
 import { joinBackendApiUrl } from './backend-api-url'
 import { stopBackendChild as stopBackendChildImpl, waitForBackendExit } from './backend-child'
 import {
@@ -14356,7 +14356,7 @@ async function postJsonForBackend(descriptor, path, body, opts: any = {}) {
 // join refuses any path that would move the credentials off the backend origin). OAuth backends prefer a native
 // bearer (cookieless RFC 8252) and fall back to the cookie partition; token/local use the session-token header.
 // #160495: within one Archived load each backend session-list read is sent once.
-const archivedLoadMemo = createArchivedLoadMemo()
+const archivedLoadMemo = createArchivedLoadContext()
 
 const fetchJsonForBackend = createBackendJsonFetcher({
   ensureNativeAccessToken,

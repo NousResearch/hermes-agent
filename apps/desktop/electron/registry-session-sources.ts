@@ -95,8 +95,7 @@ export async function collectRegistrySessionSources(
 export async function reusedPrimarySshDescriptor(
   registry: ConnectionRegistry,
   connectionId: string,
-  primary: null | Promise<ResolvedConnectionDescriptor>,
-  pendingMs = 2_000
+  primary: null | Promise<ResolvedConnectionDescriptor>
 ): Promise<null | ResolvedConnectionDescriptor> {
   const pending = connectionId === registry.primary ? primary : null
 
@@ -107,7 +106,7 @@ export async function reusedPrimarySshDescriptor(
   try {
     const descriptor = await Promise.race([
       pending,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('pending')), pendingMs))
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('pending')), 2_000))
     ])
 
     return descriptor?.mode === 'remote' &&

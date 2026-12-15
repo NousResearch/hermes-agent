@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { normalizeRegistry, REGISTRY_VERSION } from './connection-registry'
 import { hasPinnedRegistrySessionSource, mergeRegistrySessionRows } from './profile-session-routing'
@@ -90,6 +90,15 @@ describe('reusedPrimarySshDescriptor', () => {
       await reusedPrimarySshDescriptor(registry, 'box', Promise.resolve({ ...boxPrimary, remoteKind: 'url' as const }))
     ).toBeNull()
     expect(await reusedPrimarySshDescriptor(registry, 'box', null)).toBeNull()
-    expect(await reusedPrimarySshDescriptor(registry, 'box', new Promise(() => {}), 10)).toBeNull()
+
+    vi.useFakeTimers()
+
+    try {
+      const dialing = reusedPrimarySshDescriptor(registry, 'box', new Promise(() => {}))
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await dialing).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

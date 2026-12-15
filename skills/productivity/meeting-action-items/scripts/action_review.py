@@ -120,8 +120,10 @@ def _ticket_match(action: dict, tickets: list[dict]) -> dict | None:
     return None
 
 
-def _draft_path(ws: Path, aid: str) -> Path | None:
-    return ws / DRAFTS / f"{aid}.json" if SAFE_ID.match(aid) else None
+def _draft_path(ws: Path, aid: str) -> Path:
+    if not SAFE_ID.fullmatch(aid):
+        raise Refused("Invalid draft identifier", 400)
+    return ws / DRAFTS / f"{aid}.json"
 
 
 def proposals(ws: Path) -> list[dict]:
@@ -134,8 +136,9 @@ def proposals(ws: Path) -> list[dict]:
     group_draft: dict[str, str] = {}  # one draft per duplicate group
     rows = []
     for action in actions:
-        path = _draft_path(ws, action["id"])
-        draft = _read_json(path, None) if path else None
+        if not SAFE_ID.fullmatch(action["id"]):
+            continue
+        draft = _read_json(_draft_path(ws, action["id"]), None)
         if draft:
             group_draft.setdefault(_norm(action["outcome"]), action["id"])
     for action in actions:
@@ -204,7 +207,7 @@ def _startable(row: dict | None, aid: str) -> dict:
                       "nothing is recreated")
     if row["private_note"]:
         raise Refused(f"{aid} repeats your private note; it stays yours and is never drafted")
-    if not SAFE_ID.match(aid):
+    if not SAFE_ID.fullmatch(aid):
         raise Refused(f"{aid!r} is not a draftable action id (letters, digits, '.', '_', '-')", 400)
     return row
 
@@ -296,7 +299,9 @@ function fields(id) {{
 function show(html) {{ const p = document.getElementById("panel"); p.innerHTML = html; p.style.display = "block"; }}
 function showDraft(d, created) {{
   show(`<h2>Draft ${{esc(d.draft_id)}} ${{created ? "opened" : "(already open)"}}</h2><p>${{esc(d.approval)}}</p>
-  <pre id="draft-json">${{esc(JSON.stringify(d, null, 2))}}</pre>`);
+  <p><b>${{esc(d.action.outcome)}}</b> · ${{esc(d.action.owner)}} · Due ${{esc(d.action.due)}}</p>
+  <p>${{esc(d.context.source_span)}} — ${{esc(d.context.quote)}}</p>
+  <details><summary>View draft data</summary><pre id="draft-json">${{esc(JSON.stringify(d, null, 2))}}</pre></details>`);
 }}
 document.addEventListener("change", ev => {{
   if (ev.target.name !== "sel") return;
@@ -316,6 +321,7 @@ document.addEventListener("click", async ev => {{
   const b = ev.target.closest("button[data-act]");
   if (!b) return;
   const id = b.dataset.id, row = rows.find(r => r.id === id);
+  b.closest(".card").querySelector('input[name=sel]').click();
   if (b.dataset.act === "review") {{
     const t = row.ticket;
     show(`<h2>Existing ticket ${{esc(t.id)}}</h2><p>${{esc(t.title)}} - status ${{esc(t.status)}}, owner ${{esc(t.owner || "unknown")}}, due ${{esc(t.due || "unknown")}}</p>

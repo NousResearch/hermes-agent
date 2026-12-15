@@ -42,11 +42,11 @@ _ANCHOR = re.compile(r"^(P|D\d+|T\d+|C\d+)$")
 # Tools whose output is a command's own output (a test run), not a file read or a search.
 _COMMAND_TOOLS = frozenset({"terminal", "execute_code"})
 # Match the runner's identity field, never arbitrary text in a failure reason or search hit.
-_PYTEST_NODE = r"(?:[A-Za-z]:)?[^:\s]+(?:::[^:\s]+)+"
+_PYTEST_NODE = r"(?:[A-Za-z]:)?[^:\s]+(?:::[^:\s\[]+)+(?:\[.*?\])?"
 _RUNNER_RECORDS = (
     re.compile(rf"(?P<name>{_PYTEST_NODE})\s+(?P<status>PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\b"),
     re.compile(rf"(?P<status>FAILED|ERROR|PASSED)\s+(?P<name>{_PYTEST_NODE})(?=\s|$)"),
-    re.compile(r"(?P<name>\w+)\s+\([\w.]+\)\s+\.\.\. (?P<status>ok|FAIL|ERROR|skipped)\b"),
+    re.compile(r"(?P<name>\w+)\s+\((?P<qualified>[\w.]+)\)\s+\.\.\. (?P<status>ok|FAIL|ERROR|skipped)\b"),
     re.compile(r"--- (?P<status>PASS|FAIL|SKIP): (?P<name>\S+)(?=\s|$)"),
 )
 # Results where the runner reported the test but never executed its body.
@@ -279,7 +279,10 @@ def _test_evidence(test_id: str, messages: list[dict[str, Any]]) -> TestEvidence
             line = lines[i].strip()
             for record in _RUNNER_RECORDS:
                 match = record.match(line)
-                if not match or test_id not in (match["name"], match["name"].rsplit("::", 1)[-1]):
+                if not match:
+                    continue
+                name = match["name"]
+                if test_id not in (name, name.rsplit("::", 1)[-1], match.groupdict().get("qualified")):
                     continue
                 start = max(0, i - 5)
                 result = match["status"].upper()

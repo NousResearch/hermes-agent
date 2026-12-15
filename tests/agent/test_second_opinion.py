@@ -30,6 +30,19 @@ REPLY = {
 }
 
 
+@pytest.mark.parametrize(("record", "identity", "result"), [
+    ("test_x (pkg.Test.test_x) ... ok", "pkg.Test.test_x", "OK"),
+    ("tests/test_x.py::test_f[a b] PASSED [100%]", "tests/test_x.py::test_f[a b]", "PASSED"),
+    ("FAILED tests/test_x.py::test_f[a b] - AssertionError", "test_f[a b]", "FAILED"),
+])
+def test_evidence_preserves_complete_runner_identity(record, identity, result):
+    from agent.second_opinion import _test_evidence
+
+    messages = [{"role": "tool", "name": "terminal", "content": record}]
+    assert _test_evidence(identity, messages).result == result
+    assert not _test_evidence(identity[:-1], messages).ran
+
+
 def test_search_output_cannot_invent_or_replace_a_test_run(tmp_path):
     from agent.second_opinion import _test_evidence
 

@@ -57,6 +57,7 @@ The repo ships these bundled plugins under `plugins/`. All are opt-in — enable
 |---|---|---|
 | `disk-cleanup` | hooks + slash command | Auto-track ephemeral files and clean them on session end |
 | `security-guidance` | hooks | Pattern-match dangerous code on `write_file`/`patch` and append a security warning (or block) — 25 rules (Apache-2.0 fork of Anthropic's `claude-plugins-official` patterns) |
+| `agent-workflows` | tool + hook | Run a declared graph of subagent stages after you approve that exact plan once (see below) |
 | `image_gen/openai` | image backend | OpenAI GPT Image 2 and 2.5 Flare/Sunburst generation and editing (API key) |
 | `image_gen/openai-codex` | image backend | OpenAI image generation via Codex OAuth |
 | `image_gen/xai` | image backend | xAI `grok-2-image` backend |
@@ -135,6 +136,40 @@ The file is still written. The model reads the warning in the next turn's tool m
 **Disabling again:** `hermes plugins disable security-guidance`.
 
 **What it does not do (yet):** the upstream Anthropic plugin has two more layers — an LLM diff review on each agent turn that touched files, and an agentic commit-time review that traces data flow across files. Neither is ported. The agent can already run those reviews on demand via `delegate_task`.
+
+### agent-workflows
+
+Lets the agent run a multi-stage subagent workflow (fix, then review; triage a set of failures; any small
+graph of agent tasks) only after you approve the exact plan. Adds one tool, `agent_workflow`, in the
+`agent_workflows` toolset.
+
+- **`action: "preview"`** compiles the workflow spec and returns the plan and its digest; nothing runs.
+- **`action: "run"`** shows you the plan in the normal approval prompt (CLI card, gateway approval, Desktop
+  card): every stage, whether it can write (its toolsets), its model/provider route, which stages it waits
+  for, which conversation events it receives, the subagent cap and the spend ceiling. Children launch only
+  after you allow it.
+- **One run per approval.** The approval is tied to that plan's digest and to that single call: changing a
+  stage, a writer's toolsets, a route, the selected events or the ceiling produces a new digest and asks
+  again before anything spawns. "Allow for this session" and "permanent allowlist" do not carry over to a
+  later run. Each subagent's own tool approvals (terminal commands, file writes) still apply.
+- **No embedded shell.** A spec field such as `shell`, `command`, `run` or `script` is refused when the plan
+  is compiled; a stage that needs a command asks its subagent to run it with the `terminal` toolset.
+- **`action: "events"`** lists committed rows of the current conversation (`kinds: ["tool_error"]`,
+  `tool_result`, `user`, `assistant`, optionally filtered by `tools`, `after_id`, `last`) with their ids. A
+  stage's `events: [ids]` copies those saved rows (secrets redacted, at most 4,000 bytes each and 24,000
+  per stage) into the subagent's context. Ids from another conversation or profile are refused.
+- **Ordering and ceiling.** Stages with `after` wait for those stages and receive their summaries; a stage
+  whose dependency did not succeed is skipped. When the children's reported cost reaches
+  `budget.max_cost_usd`, no further stage starts. `budget.max_children` caps the number of subagents.
+
+The run is synchronous inside the tool call and children run through the
+[subagent lifecycle API](../../developer-guide/subagent-lifecycle-api.md); it is not durable across a restart
+(use cron or Kanban for that). The prompt is the same gate as other plugin approvals, so it follows your
+approval settings: YOLO or `approvals.mode: off` skips it, cron follows `approvals.cron_mode`, and any other
+session with no one to answer is refused.
+
+**Enabling:** `hermes plugins enable agent-workflows`, then turn on the `agent_workflows` toolset
+(`hermes tools`).
 
 ### Langfuse (moved to the plugin catalog)
 

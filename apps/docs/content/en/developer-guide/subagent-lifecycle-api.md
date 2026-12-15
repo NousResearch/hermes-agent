@@ -52,7 +52,9 @@ The stable states are `PENDING`, `STARTING`, `RUNNING`, `SUCCEEDED`, `FAILED`,
 interrupt at its next safe boundary and returns `CANCEL_REQUESTED`; it never
 claims completion until `wait` or `result` observes a terminal state. Terminal
 results are immutable, idempotent, bounded to 32k characters, omit transcripts
-and hidden reasoning, and include a stable result hash.
+and hidden reasoning, and include a stable result hash. `usage_metadata` carries the child's
+`api_calls`, `cost_usd` and `cost_status` (`cost_usd` is `None` when the route reports no price), so a
+caller can enforce its own spend ceiling between launches.
 
 This API is lifecycle-managed asynchronous execution. Child construction and
 completion use the same host-owned path as `delegate_task`, including parent

@@ -118,6 +118,9 @@ def _start_continue(runner: Any, record: dict[str, Any], unit: dict[str, Any], m
         out = _continue_as_parent(runner, db, record, unit, route, message)
     if out.get("status") == "dispatched":
         return None
+    from agent.subagents.background import ADMISSION_FAILED
+    if out.get("reason") == ADMISSION_FAILED:
+        return f"{ADMISSION_FAILED}: {out.get('error')}"
     return str(out.get("error") or out.get("note") or "the continue returned no dispatch")
 
 

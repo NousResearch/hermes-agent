@@ -1,4 +1,3 @@
-"""A failed background dispatch must not consume a manual run's claim or schedule."""
 from datetime import datetime
 import json
 from unittest.mock import patch

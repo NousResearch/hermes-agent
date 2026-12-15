@@ -648,7 +648,9 @@ def _try_dispatch_background_run(
         pass
 
     try:
-        from agent.subagents.background import _current_origin_session_id, dispatch_async_delegation
+        from agent.subagents.background import (  # health: allow PLC0415 -- manual runs still work without the async registry
+            ADMISSION_FAILED, _current_origin_session_id, dispatch_async_delegation,
+        )
         origin_session_id = _current_origin_session_id()
     except Exception as e:
         logger.warning(
@@ -685,7 +687,7 @@ def _try_dispatch_background_run(
     if dispatch.get("status") == "dispatched":
         return {"claimed": True, "dispatched": True, "delegation_id": dispatch.get("delegation_id")}
 
-    if dispatch.get("reason") == "admission_failed":
+    if dispatch.get("reason") == ADMISSION_FAILED:
         try:
             if not release_unstarted_manual_claim(claimed_job):
                 logger.warning("cronjob run: claim for %s changed or could not be released", job_id)

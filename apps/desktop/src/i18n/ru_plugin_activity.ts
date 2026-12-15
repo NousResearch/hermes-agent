@@ -12,5 +12,9 @@ export const ruPluginActivity: PluginActivityTranslations = {
   activityReviewServers: 'Серверы',
   activityReviewSettings: 'Настройки',
   activityReviewNothing: 'От него не зависят инструменты, серверы или настройки.',
-  activityReviewConfirm: 'Отключить'
+  activityReviewConfirm: 'Отключить',
+  activityReviewDesktopAllProfiles:
+    'Его часть для Desktop тоже отключится. Она общая для всего приложения, поэтому её лишатся все агенты.',
+  activityReviewToolsUnknown:
+    'Эта версия Hermes не сообщает, какие инструменты даёт плагин, поэтому список может быть неполным.'
 }

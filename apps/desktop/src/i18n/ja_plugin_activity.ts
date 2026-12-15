@@ -12,5 +12,9 @@ export const jaPluginActivity: PluginActivityTranslations = {
   activityReviewServers: 'サーバー',
   activityReviewSettings: '設定',
   activityReviewNothing: '依存しているツール・サーバー・設定はありません。',
-  activityReviewConfirm: 'オフにする'
+  activityReviewConfirm: 'オフにする',
+  activityReviewDesktopAllProfiles:
+    'Desktop 側の部分もオフになります。この部分はアプリ全体で共有されているため、すべてのエージェントで使えなくなります。',
+  activityReviewToolsUnknown:
+    'この Hermes のバージョンはプラグインが提供するツールを報告しないため、この一覧は不完全な可能性があります。'
 }

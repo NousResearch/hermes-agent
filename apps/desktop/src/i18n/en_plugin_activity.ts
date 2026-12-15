@@ -12,5 +12,9 @@ export const enPluginActivity: PluginActivityTranslations = {
   activityReviewServers: 'Servers',
   activityReviewSettings: 'Settings',
   activityReviewNothing: 'No tools, servers or settings depend on it.',
-  activityReviewConfirm: 'Turn off'
+  activityReviewConfirm: 'Turn off',
+  activityReviewDesktopAllProfiles:
+    'Its Desktop part is turned off too. That part is shared by the whole app, so every agent loses it.',
+  activityReviewToolsUnknown:
+    'This Hermes version does not report the tools a plugin provides, so this list may be incomplete.'
 }

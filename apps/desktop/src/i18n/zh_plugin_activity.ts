@@ -12,5 +12,9 @@ export const zhPluginActivity: PluginActivityTranslations = {
   activityReviewServers: '服务器',
   activityReviewSettings: '设置',
   activityReviewNothing: '没有依赖它的工具、服务器或设置。',
-  activityReviewConfirm: '关闭'
+  activityReviewConfirm: '关闭',
+  activityReviewDesktopAllProfiles:
+    '它的 Desktop 部分也会关闭。该部分由整个应用共享，所有智能体都会失去它。',
+  activityReviewToolsUnknown:
+    '此 Hermes 版本不报告插件提供的工具，因此此列表可能不完整。'
 }

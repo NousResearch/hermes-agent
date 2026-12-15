@@ -12,5 +12,9 @@ export const arPluginActivity: PluginActivityTranslations = {
   activityReviewServers: 'الخوادم',
   activityReviewSettings: 'الإعدادات',
   activityReviewNothing: 'لا تعتمد عليها أي أدوات أو خوادم أو إعدادات.',
-  activityReviewConfirm: 'إيقاف'
+  activityReviewConfirm: 'إيقاف',
+  activityReviewDesktopAllProfiles:
+    'سيتم إيقاف جزء Desktop الخاص به أيضًا. هذا الجزء مشترك في التطبيق كله، لذا سيفقده جميع الوكلاء.',
+  activityReviewToolsUnknown:
+    'إصدار Hermes هذا لا يذكر الأدوات التي توفرها الإضافة، لذا قد تكون هذه القائمة غير مكتملة.'
 }

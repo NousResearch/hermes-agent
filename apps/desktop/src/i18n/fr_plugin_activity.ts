@@ -12,5 +12,9 @@ export const frPluginActivity: PluginActivityTranslations = {
   activityReviewServers: 'Serveurs',
   activityReviewSettings: 'Paramètres',
   activityReviewNothing: 'Aucun outil, serveur ou paramètre n\'en dépend.',
-  activityReviewConfirm: 'Désactiver'
+  activityReviewConfirm: 'Désactiver',
+  activityReviewDesktopAllProfiles:
+    'Sa partie Desktop est aussi désactivée. Elle est partagée par toute l\'application : tous les agents la perdent.',
+  activityReviewToolsUnknown:
+    'Cette version de Hermes n\'indique pas les outils fournis par un plugin : cette liste peut être incomplète.'
 }

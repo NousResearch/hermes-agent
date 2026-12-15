@@ -12,5 +12,9 @@ export const dePluginActivity: PluginActivityTranslations = {
   activityReviewServers: 'Server',
   activityReviewSettings: 'Einstellungen',
   activityReviewNothing: 'Keine Werkzeuge, Server oder Einstellungen hängen davon ab.',
-  activityReviewConfirm: 'Ausschalten'
+  activityReviewConfirm: 'Ausschalten',
+  activityReviewDesktopAllProfiles:
+    'Sein Desktop-Teil wird ebenfalls ausgeschaltet. Dieser Teil gilt für die ganze App, also verlieren ihn alle Agenten.',
+  activityReviewToolsUnknown:
+    'Diese Hermes-Version meldet nicht, welche Werkzeuge ein Plugin bereitstellt. Die Liste ist daher möglicherweise unvollständig.'
 }

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { createElement, memo, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { createElement, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { settingsOwnerElsewhere } from '@/app/settings/profile-scope'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -1087,7 +1087,7 @@ export const PluginsTab = memo(function PluginsTab({
     [label, profile, toggleDesktopPlugin]
   )
 
-  // What the package switch does; the idle marker's confirmed "Turn off" runs the same path.
+  // What the package switch does.
   const setPackageEnabled = useCallback(
     (pkg: PluginPackage, enable: boolean) => {
       const { agent, desktop } = pkg
@@ -1111,6 +1111,47 @@ export const PluginsTab = memo(function PluginsTab({
       }
     },
     [notifyIfRestartRequired, owner, p, perAgent, requestGateway, scope, toggleListedDesktop]
+  )
+
+  // A scope switch remounts the tab (keyed by scope): a reply landing after that is for an owner the
+  // window no longer shows. A lifetime flag this component owns, not a mirror of a reactive value.
+  const mounted = useRef(true)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
+  useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  // The idle review's confirmed "Turn off". Unlike the switch, the desktop half (app-wide, every profile)
+  // follows only an agent half that actually turned off, for the owner the review was opened on.
+  const turnOffReviewed = useCallback(
+    async (pkg: PluginPackage) => {
+      const { agent, desktop } = pkg
+
+      if (!agent?.key) {
+        return
+      }
+
+      const agentKey = agent.key
+      const sent = { ownerKey: requestGateway.ownerKey, scope }
+      const result = await toggleAgentPlugin(requestGateway, agentKey, false, p.toggleFailed(agent.name), scope)
+      notifyIfRestartRequired(agentKey, pkg.name, result, false)
+      // The listed owner moves with the gateway/profile the window now serves (as toggleAgentPlugin reads it).
+      const sameOwner = $agentPluginsOwnerKey.get() === sent.ownerKey && $agentPluginsProfile.get() === sent.scope
+
+      if (!result.ok || !mounted.current || !sameOwner) {
+        return
+      }
+
+      if (!perAgent && desktop) {
+        await setPluginEnabled(desktop.id, false)
+      }
+    },
+    [notifyIfRestartRequired, p, perAgent, requestGateway, scope]
   )
 
   const packageSwitch = useCallback(
@@ -1164,7 +1205,7 @@ export const PluginsTab = memo(function PluginsTab({
   // under the title; wide agent rows and the detail keep it beside the switch.
   const installedRowStatus = useCallback(
     (pkg: PluginPackage) => {
-      const { agent } = pkg
+      const { agent, desktop } = pkg
 
       if (!agent || !pluginMayBeUnused(agent)) {
         return null
@@ -1173,13 +1214,14 @@ export const PluginsTab = memo(function PluginsTab({
       return (
         <PluginUnusedControl
           agent={agent}
+          desktopAppWide={Boolean(!perAgent && desktop && desktop.status !== 'disabled')}
           disabled={!agent.key || busyKey === (agent.key ?? agent.name) || busyKey === agent.name}
           key={JSON.stringify([requestGateway.ownerKey, scope, agent.key])}
-          onDisable={() => setPackageEnabled(pkg, false)}
+          onDisable={() => turnOffReviewed(pkg)}
         />
       )
     },
-    [busyKey, requestGateway.ownerKey, scope, setPackageEnabled]
+    [busyKey, perAgent, requestGateway.ownerKey, scope, turnOffReviewed]
   )
 
   const renderInstalledStatus = useCallback(

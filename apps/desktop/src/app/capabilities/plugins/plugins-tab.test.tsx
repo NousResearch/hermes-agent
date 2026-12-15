@@ -556,6 +556,101 @@ describe('PluginsTab', () => {
     }
   )
 
+  describe('the idle review’s Turn off', () => {
+    const idleMeter = () => {
+      publishPlugin(
+        { id: 'meter-ui', name: 'Meter', kind: 'disk', status: 'loaded', packageName: 'meter' },
+        { activate: () => undefined, deactivate: () => patchPlugin('meter-ui', { status: 'disabled' }) }
+      )
+      $agentPlugins.set([
+        {
+          activity: { components: [], last_used: null, observed_since: 0, state: 'idle', window_days: 30 },
+          description: '',
+          key: 'meter',
+          name: 'meter',
+          source: 'git',
+          status: 'enabled',
+          tools: ['meter_read'],
+          version: '1'
+        }
+      ])
+    }
+
+    afterEach(() => {
+      requestGateway.mockImplementation(async () => ({ plugins: [] }))
+      $pluginDecisions.set({})
+    })
+
+    async function confirmTurnOff() {
+      fireEvent.click(await screen.findByTestId('plugin-unused-marker'))
+      expect((await screen.findByTestId('plugin-disable-desktop-wide')).textContent).toContain('every agent')
+      fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+      await waitFor(() =>
+        expect(requestGateway).toHaveBeenCalledWith(
+          'plugins.manage',
+          expect.objectContaining({ action: 'toggle', key: 'meter', enable: false })
+        )
+      )
+    }
+
+    it('turns the app-wide desktop half off only after the agent half turned off', async () => {
+      $shellChoice.set(true)
+      idleMeter()
+      requestGateway.mockImplementation((async (_method: string, params?: { action?: string }) =>
+        params?.action === 'toggle'
+          ? { ok: true, plugin: { key: 'meter', name: 'meter', status: 'not enabled' } }
+          : { plugins: $agentPlugins.get() }) as never)
+      renderPlugins({ agentControls: false, profile: 'workbot' })
+
+      await confirmTurnOff()
+      await waitFor(() => expect($pluginDecisions.get()['meter-ui']).toBe(false))
+    })
+
+    it('leaves the desktop half on when the agent half failed to turn off', async () => {
+      $shellChoice.set(true)
+      idleMeter()
+      requestGateway.mockImplementation((async (_method: string, params?: { action?: string }) =>
+        params?.action === 'toggle' ? { ok: false } : { plugins: $agentPlugins.get() }) as never)
+      renderPlugins({ agentControls: false, profile: 'workbot' })
+
+      await confirmTurnOff()
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect($pluginDecisions.get()['meter-ui']).toBeUndefined()
+      expect($pluginRecords.get()['meter-ui']?.status).toBe('loaded')
+    })
+
+    it.each(['switched agent', 'switched gateway'])(
+      'leaves the desktop half on when the owner changed before the agent half answered (%s)',
+      async change => {
+        $shellChoice.set(true)
+        idleMeter()
+        let answer: (value: unknown) => void = () => undefined
+        requestGateway.mockImplementation((async (_method: string, params?: { action?: string }) =>
+          params?.action === 'toggle'
+            ? new Promise(resolve => (answer = resolve))
+            : { plugins: $agentPlugins.get() }) as never)
+        const view = renderPlugins({ agentControls: false, profile: 'workbot' })
+
+        await confirmTurnOff()
+
+        // Another agent remounts the tab (keyed by scope); another gateway reloads the list in place.
+        if (change === 'switched agent') {
+          view.unmount()
+        } else {
+          $agentPluginsOwnerKey.set('other-gateway')
+        }
+
+        await act(async () => {
+          answer({ ok: true, plugin: { key: 'meter', name: 'meter', status: 'not enabled' } })
+          await Promise.resolve()
+        })
+        expect($pluginDecisions.get()['meter-ui']).toBeUndefined()
+      }
+    )
+  })
+
   it('an agent’s own Plugins column switches only that agent’s half, over the inventory', async () => {
     $shellChoice.set(true)
     publishPlugin(

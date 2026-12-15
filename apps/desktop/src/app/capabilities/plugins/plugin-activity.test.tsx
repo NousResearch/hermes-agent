@@ -34,4 +34,17 @@ describe('plugin activity', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
     expect(onDisable).toHaveBeenCalledTimes(1)
   })
+
+  it('never says nothing depends on it when the backend did not report its tools', async () => {
+    const { unmount } = render(<PluginUnusedControl agent={row('idle')} onDisable={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('plugin-unused-marker'))
+    expect(await screen.findByTestId('plugin-disable-tools-unknown')).toBeTruthy()
+    expect(screen.queryByText('No tools, servers or settings depend on it.')).toBeNull()
+    unmount()
+
+    render(<PluginUnusedControl agent={row('idle', { tools: [] })} onDisable={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('plugin-unused-marker'))
+    expect(await screen.findByText('No tools, servers or settings depend on it.')).toBeTruthy()
+    expect(screen.queryByTestId('plugin-disable-tools-unknown')).toBeNull()
+  })
 })

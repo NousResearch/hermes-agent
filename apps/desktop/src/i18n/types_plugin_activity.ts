@@ -11,4 +11,6 @@ export interface PluginActivityTranslations {
   activityReviewSettings: string
   activityReviewNothing: string
   activityReviewConfirm: string
+  activityReviewDesktopAllProfiles: string
+  activityReviewToolsUnknown: string
 }

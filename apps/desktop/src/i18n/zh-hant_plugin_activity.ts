@@ -12,5 +12,9 @@ export const zhHantPluginActivity: PluginActivityTranslations = {
   activityReviewServers: '伺服器',
   activityReviewSettings: '設定',
   activityReviewNothing: '沒有依賴它的工具、伺服器或設定。',
-  activityReviewConfirm: '關閉'
+  activityReviewConfirm: '關閉',
+  activityReviewDesktopAllProfiles:
+    '它的 Desktop 部分也會關閉。該部分由整個應用程式共用，所有代理都會失去它。',
+  activityReviewToolsUnknown:
+    '此 Hermes 版本不回報外掛提供的工具，因此此清單可能不完整。'
 }

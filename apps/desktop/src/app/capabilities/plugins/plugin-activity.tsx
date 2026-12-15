@@ -22,11 +22,13 @@ export function pluginDisableReview(agent: AgentPluginRow) {
 interface PluginUnusedControlProps {
   agent: AgentPluginRow
   disabled?: boolean
+  /** Turning it off also turns off its desktop half, which is app-wide: every agent (profile) loses it. */
+  desktopAppWide?: boolean
   onDisable: () => Promise<void> | void
 }
 
 /** "Unused for N days" marker that opens a dependency review; disabling happens only on confirm. */
-export function PluginUnusedControl({ agent, disabled, onDisable }: PluginUnusedControlProps) {
+export function PluginUnusedControl({ agent, desktopAppWide, disabled, onDisable }: PluginUnusedControlProps) {
   const { t } = useI18n()
   const p = t.skills.plugins
   const [open, setOpen] = useState(false)
@@ -44,6 +46,8 @@ export function PluginUnusedControl({ agent, disabled, onDisable }: PluginUnused
     [p.activityReviewSettings, review.settings]
   ] as const
 
+  // An older backend omits `tools`: an empty list there is not a finding, so never claim nothing depends on it.
+  const toolsUnknown = agent.tools === undefined
   const empty = groups.every(([, items]) => items.length === 0)
 
   return (
@@ -67,8 +71,18 @@ export function PluginUnusedControl({ agent, disabled, onDisable }: PluginUnused
         open={open}
         title={p.activityReviewTitle(agent.name)}
       >
+        {desktopAppWide && (
+          <p className="text-xs text-(--ui-text-secondary)" data-testid="plugin-disable-desktop-wide">
+            {p.activityReviewDesktopAllProfiles}
+          </p>
+        )}
+        {toolsUnknown && (
+          <p className="text-xs text-(--ui-text-tertiary)" data-testid="plugin-disable-tools-unknown">
+            {p.activityReviewToolsUnknown}
+          </p>
+        )}
         {empty ? (
-          <p className="text-xs text-(--ui-text-tertiary)">{p.activityReviewNothing}</p>
+          toolsUnknown ? null : <p className="text-xs text-(--ui-text-tertiary)">{p.activityReviewNothing}</p>
         ) : (
           <dl className="grid gap-2 text-xs" data-testid="plugin-disable-review">
             {groups.map(([label, items]) =>

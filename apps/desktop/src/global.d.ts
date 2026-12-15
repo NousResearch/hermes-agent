@@ -381,10 +381,13 @@ declare global {
         get: () => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
         set: (maxMb: number) => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
       }
-      readFileText: (filePath: string) => Promise<HermesReadFileTextResult | HermesReadFileErrorResult>
+      readFileText: (
+        filePath: string,
+        options?: { full?: boolean }
+      ) => Promise<HermesReadFileTextResult | HermesReadFileErrorResult>
       /** Full-source read for runtime desktop plugins (readFileText truncates
-       *  at the 512 KiB preview cap). Absent on older shells — callers fall
-       *  back to readFileText and must reject a `truncated` result. */
+       *  at the default preview cap unless `{ full: true }`). Absent on older
+       *  shells — callers fall back to readFileText and must reject `truncated`. */
       readPluginSource?: (filePath: string) => Promise<HermesReadFileTextResult>
       selectPaths: (options?: HermesSelectPathsOptions) => Promise<string[]>
       /** Native save dialog; returns the chosen path or null on cancel. */

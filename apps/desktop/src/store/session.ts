@@ -1622,24 +1622,18 @@ export const setSelectedStoredSessionId = (next: Updater<string | null>) => {
 
   if (id) {
     markSessionRead(id)
-  }
-
-  // ...and the persisted watermark flag, when the row carried one, once its transcript is on screen
-  // (session-display.ts listens: it reads stores that import this module).
-  if (id) {
+    // ...and the persisted flag once its transcript is on screen (session-display.ts listens).
     selectionListeners.forEach(listener => listener(id))
   }
 }
 
 const selectionListeners = new Set<(storedSessionId: string) => void>()
 
-/** Hear every selection of a stored session (re-selecting the same one included); returns the unsubscribe. */
+/** Hear every selection of a stored session (the same one again included); returns the unsubscribe. */
 export function onStoredSessionSelected(listener: (storedSessionId: string) => void): () => void {
   selectionListeners.add(listener)
 
-  return () => {
-    selectionListeners.delete(listener)
-  }
+  return () => void selectionListeners.delete(listener)
 }
 
 /** Record that the user has seen a session (and its conversation family) at

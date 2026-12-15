@@ -2,7 +2,8 @@
 """Scan a PR's added lines for critical supply-chain indicators and unbounded PyPI deps.
 
 Run by two steps of ``.github/workflows/repo-guards.yml`` on pull requests, with the PR's base
-and head commits in ``_HERMES_PR_BASE_SHA`` and ``_HERMES_PR_HEAD_SHA``. Each subcommand appends ``found=true|false`` to
+and head commits in ``_HERMES_PR_BASE_SHA`` and ``_HERMES_PR_HEAD_SHA`` (a stale event base is
+replaced by the checked-out merge's verified base parent; see ``pr_base``). Each subcommand appends ``found=true|false`` to
 ``$GITHUB_OUTPUT`` and, on a finding, writes the report that
 ``scripts/ci/review_status.py emit`` publishes:
 
@@ -20,6 +21,7 @@ removes from a file of the same name is a moved line and is not judged; see ``nu
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import re
 import subprocess
@@ -64,9 +66,51 @@ INDICATORS = (
 UNBOUNDED_DEP = re.compile(r'"[a-zA-Z0-9_-]+(?:\[[^\\]\]*\])?>=[ 0-9.]+"')
 
 
+def _git_out(*args: str) -> str | None:
+    result = subprocess.run(("git", *args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, timeout=60, check=False)
+    return result.stdout.decode("utf-8", "replace").strip() if result.returncode == 0 else None
+
+
+def _is_ancestor(old: str, new: str) -> bool:
+    return subprocess.run(("git", "merge-base", "--is-ancestor", old, new), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+                          check=False).returncode == 0
+
+
+@functools.cache
+def pr_base() -> str:
+    """The base commit to diff the PR head against.
+
+    ``pull_request.base.sha`` is the base tip GitHub recorded on the event, and it goes stale: a PR
+    rebased onto a newer main keeps an older ``base.sha``, so base...head pulls in every main
+    commit between the two. The checked-out synthetic merge (refs/pull/N/merge) has the base tip
+    GitHub actually merged into as its first parent. That parent is used only when every check
+    holds: HEAD is the event's merge commit (``GITHUB_SHA``), it has exactly two parents, the
+    second is the exact event head, the first is on ``origin/$BASE_REF`` and descends from the
+    event base. Otherwise the event base is kept, whose diff only ever covers more, never less.
+    """
+    event_base, head = os.environ["_HERMES_PR_BASE_SHA"], os.environ["_HERMES_PR_HEAD_SHA"]
+    merge, base_ref = os.environ.get("GITHUB_SHA", ""), os.environ.get("BASE_REF", "")
+    parents = (_git_out("rev-list", "--parents", "-n", "1", "HEAD") or "").split()
+    trusted = (len(parents) == 3 and bool(merge) and parents[0] == merge and parents[2] == head
+               and bool(base_ref) and _is_ancestor(parents[1], f"refs/remotes/origin/{base_ref}")
+               and _is_ancestor(event_base, parents[1]))
+    if not trusted:
+        return event_base
+    if parents[1] != event_base:
+        print(f"::notice::Event base {event_base} is stale; diffing against the merge's base "
+              f"parent {parents[1]}.")
+    return parents[1]
+
+
+def _pr_range() -> str:
+    return f"{pr_base()}...{os.environ['_HERMES_PR_HEAD_SHA']}"
+
+
 def pr_diff(*pathspec: str) -> str:
     """Three-dot diff of the PR; a git failure yields an empty diff, as ``|| true`` did."""
-    commits = f"{os.environ['_HERMES_PR_BASE_SHA']}...{os.environ['_HERMES_PR_HEAD_SHA']}"
+    commits = _pr_range()
     result = subprocess.run(("git", "diff", "--no-renames", commits, "--", *pathspec), stdout=subprocess.PIPE,
                             stdin=subprocess.DEVNULL, timeout=300, check=False)
     return result.stdout.decode("utf-8", "surrogateescape")
@@ -74,7 +118,7 @@ def pr_diff(*pathspec: str) -> str:
 
 def pr_renames(*pathspec: str) -> dict[str, str]:
     """Map ``old_path -> new_path`` for files git rename detection identifies in the PR."""
-    commits = f"{os.environ['_HERMES_PR_BASE_SHA']}...{os.environ['_HERMES_PR_HEAD_SHA']}"
+    commits = _pr_range()
     result = subprocess.run(("git", "diff", "-M", "--name-status", "-z", commits, "--", *pathspec),
                             stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=300, check=False)
     tokens = result.stdout.decode("utf-8", "surrogateescape").split("\0")

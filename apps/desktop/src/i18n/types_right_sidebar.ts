@@ -36,6 +36,9 @@ export interface RightSidebarTranslations {
   loadingTree: string
   loadingFiles: string
   terminalHide: string
+  terminalClosed: string
+  terminalsClosed: (count: number) => string
+  terminalCloseUndo: string
   terminalsAria: string
   terminalNew: string
   terminalReadOnly: string

@@ -5,7 +5,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $terminalInjection, setTerminalTakeover } from '../store'
 
 import { shellGatewayFor, type TerminalGateway } from './terminal-gateway'
-import { $terminals, createTerminal, selectTerminal } from './terminals'
+import { $listedTerminals, createTerminal, selectTerminal } from './terminals'
 
 /** Where a shell on `connectionId`'s own machine runs from here, or undefined when none can. Native
  *  Desktop opens it over SSH or the gateway's host terminal (`shellGatewayFor`); the Webapp's
@@ -50,7 +50,7 @@ export function runInTerminal(command: string, connectionId: string, profile?: n
     return false
   }
 
-  const tab = $terminals
+  const tab = $listedTerminals
     .get()
     .find(
       term =>

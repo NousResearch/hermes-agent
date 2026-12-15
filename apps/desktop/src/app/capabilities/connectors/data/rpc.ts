@@ -84,6 +84,10 @@ function routeOf(scope: ProfileScope): GatewayRoute {
   return { connectionId: getApiRequestConnection(), profile: (scope ?? '').trim() }
 }
 
+/** The machine and profile a call made now reaches. A sign-in keeps it, so its later calls (status, wake,
+ *  cancel) stay with the backend holding the operation after the window moves to another machine. */
+export const connectorOwner = (scope: ProfileScope): ProfileScope => routeOf(scope)
+
 type Urgency = 'background' | 'foreground'
 
 type GatewayParams = NonNullable<Parameters<typeof requestGatewayForAgent>[3]>

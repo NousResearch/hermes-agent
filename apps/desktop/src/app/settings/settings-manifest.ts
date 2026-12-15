@@ -282,6 +282,22 @@ export const SETTINGS_MANIFEST = {
       ['composer', 'floating', 'drag', 'popout', 'pop out', 'dock', 'lock', 'peel', 'input'],
       'composerPopout'
     ),
+    historySuggestions: appearanceSetting(
+      'chat-display',
+      [
+        'composer',
+        'autocomplete',
+        'auto-suggest',
+        'autosuggest',
+        'suggestion',
+        'ghost text',
+        'history',
+        'past prompts',
+        'privacy',
+        'input'
+      ],
+      'historySuggestions'
+    ),
     userBubble: redesignedAppearanceSetting(
       'chat-display',
       ['user', 'opacity', 'transparent', 'transparency', 'message', 'bubble'],

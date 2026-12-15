@@ -1204,6 +1204,9 @@ export const frOverrides = {
       composerPopoutTitle: 'Détacher la zone de saisie',
       composerPopoutDesc:
         'Permet de faire glisser la zone de saisie hors de son emplacement. Désactivé, elle reste ancrée en bas.',
+      historySuggestionsTitle: 'Suggestions de l’historique des prompts',
+      historySuggestionsDesc:
+        'Pendant la saisie, propose la fin d’un prompt précédent, issu de cette conversation et de l’historique des prompts partagé avec la CLI. Désactivé, rien n’est proposé et les prompts envoyés ici ne sont pas ajoutés à cet historique.',
       fileBrowserTitle: 'Navigateur de fichiers',
       fileBrowserDesc:
         "Affiche le navigateur de fichiers à côté du chat lorsqu'un espace de travail est ouvert. Le bouton de la barre de titre modifie aussi ce réglage.",

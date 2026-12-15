@@ -1133,6 +1133,9 @@ export const en: Translations = {
         'Let Hermes spotlight each step as it guides you through the app. Turns off automatically after your first 30 days; you can turn it back on.',
       composerPopoutTitle: 'Floating Composer',
       composerPopoutDesc: 'Allow dragging the composer out of its dock. When off, it stays docked at the bottom.',
+      historySuggestionsTitle: 'Prompt History Suggestions',
+      historySuggestionsDesc:
+        'As you type, suggest the rest of an earlier prompt, from this chat and from the prompt history shared with the CLI. When off, nothing is suggested and prompts sent here are not added to that history.',
       fileBrowserTitle: 'File Browser',
       fileBrowserDesc:
         'Show the file browser beside the chat when a workspace is open. The titlebar toggle changes this too.',

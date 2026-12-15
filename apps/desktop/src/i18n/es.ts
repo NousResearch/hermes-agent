@@ -1201,6 +1201,9 @@ export const esOverrides = {
       composerPopoutTitle: 'Compositor flotante',
       composerPopoutDesc:
         'Permite arrastrar el compositor fuera de su posición fija. Si está desactivado, permanece anclado abajo.',
+      historySuggestionsTitle: 'Sugerencias del historial de prompts',
+      historySuggestionsDesc:
+        'Mientras escribes, sugiere el resto de un prompt anterior, de este chat y del historial de prompts compartido con la CLI. Si está desactivado, no se sugiere nada y los prompts enviados aquí no se añaden a ese historial.',
       fileBrowserTitle: 'Explorador de archivos',
       fileBrowserDesc:
         'Muestra el explorador de archivos junto al chat cuando hay un espacio de trabajo abierto. El botón de la barra de título también cambia este ajuste.',

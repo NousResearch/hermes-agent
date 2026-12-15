@@ -724,6 +724,9 @@ export const jaOverrides = {
       composerPopoutTitle: 'フローティング入力欄',
       composerPopoutDesc:
         '入力欄をドックからドラッグして外せるようにします。オフの間は画面下部にドッキングされたままです。',
+      historySuggestionsTitle: 'プロンプト履歴からの候補',
+      historySuggestionsDesc:
+        '入力中に、このチャットや CLI と共有されるプロンプト履歴から、以前のプロンプトの続きを候補として表示します。オフの間は候補を表示せず、ここで送信したプロンプトもその履歴に追加されません。',
       fileBrowserTitle: 'ファイルブラウザ',
       fileBrowserDesc:
         'ワークスペースを開いているとき、チャットの横にファイルブラウザを表示します。タイトルバーのボタンでも切り替わります。',

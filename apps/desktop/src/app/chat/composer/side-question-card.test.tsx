@@ -97,7 +97,26 @@ describe('SideQuestionCard', () => {
     // Back to the original chat: the staged question is still there for it.
     act(() => rerender(<Pane sessionId="chat-a" />))
     expect(card()).not.toBeNull()
+    expect(screen.getByRole('textbox')).toHaveProperty('value', 'stale?')
   })
+
+  it('dismisses from Ask without passing Escape to the running turn', () => {
+    stageSideQuestion(STAGED)
+    render(<Pane sessionId="chat-a" />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'why?' } })
+    const cancel = vi.fn()
+    window.addEventListener('keydown', cancel)
+    try {
+      const button = card()!.querySelector<HTMLButtonElement>('[data-slot="side-question-ask"]')!
+      button.focus()
+      fireEvent.keyDown(button, { key: 'Escape' })
+      expect(cancel).not.toHaveBeenCalled()
+      expect(card()).toBeNull()
+    } finally {
+      window.removeEventListener('keydown', cancel)
+    }
+  })
+
   it('starts a fresh question when another chat stages the same message id and excerpt', () => {
     stageSideQuestion(STAGED)
     const { rerender } = render(<Pane sessionId="chat-a" />)

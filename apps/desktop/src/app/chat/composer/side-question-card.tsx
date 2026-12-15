@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -10,7 +9,8 @@ import {
   clearStagedSideQuestion,
   sideQuestionText,
   type StagedSideQuestion,
-  stagedSideQuestionFor
+  stagedSideQuestionFor,
+  stageSideQuestion
 } from '@/store/side-question-stage'
 
 import { requestComposerSubmit } from './focus'
@@ -43,7 +43,7 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
   const { t } = useI18n()
   const copy = t.composer.sideQuestion
   const scope = useComposerScope()
-  const [question, setQuestion] = useState('')
+  const question = staged.question ?? ''
 
   const attribution =
     staged.role === 'user'
@@ -79,6 +79,13 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
       aria-label={copy.title}
       className="mx-2 mb-1.5 flex flex-col gap-1.5 rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-sm"
       data-slot="composer-side-question"
+      onKeyDown={event => {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+          event.preventDefault()
+          event.stopPropagation()
+          clearStagedSideQuestion(staged.surfaceId)
+        }
+      }}
       role="form"
     >
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -106,7 +113,11 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
           aria-label={copy.placeholder}
           autoFocus
           className="flex-1"
-          onChange={event => setQuestion(event.target.value)}
+          onChange={event => {
+            if ($stagedSideQuestions.get()[staged.surfaceId] === staged) {
+              stageSideQuestion({ ...staged, question: event.target.value })
+            }
+          }}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
               return
@@ -115,10 +126,6 @@ function StagedCard({ sessionId, staged }: { sessionId: null | string | undefine
               event.preventDefault()
               event.stopPropagation()
               ask()
-            } else if (event.key === 'Escape') {
-              event.preventDefault()
-              event.stopPropagation()
-              clearStagedSideQuestion(staged.surfaceId)
             }
           }}
           placeholder={copy.placeholder}

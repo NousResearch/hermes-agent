@@ -22,6 +22,7 @@ export const SIDE_QUESTION_EXCERPT_MAX = 600
 const ATTRIBUTION_MAX = 60
 
 export interface StagedSideQuestion {
+  question?: string
   /** The composer surface (pane) the selection was made in. */
   surfaceId: string
   /** The session that pane showed when the selection was made. */

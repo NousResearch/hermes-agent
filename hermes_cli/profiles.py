@@ -49,7 +49,7 @@ _PROFILE_DIRS = ["memories", "sessions", "skills", "skins", "logs", "plans", "wo
 _CLONE_CONFIG_FILES = ["config.yaml", ".env", "SOUL.md"]
 # Subdirectory files copied during --clone: memory files are part of the agent's curated
 # identity, as important as SOUL.md for continuity.
-_CLONE_SUBDIR_FILES = ["memories/MEMORY.md", "memories/USER.md"]
+_CLONE_SUBDIR_FILES = ["memories/MEMORY.md", "memories/USER.md", "memories/GOALS.md"]
 
 # Runtime files stripped after --clone-all. A post-copy step rather than an ignore filter
 # because they are created dynamically and may be absent at copy time.

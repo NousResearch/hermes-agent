@@ -28,6 +28,8 @@ def _cmd_memory_reset(args):
         files_to_reset.append(("MEMORY.md", "agent notes"))
     if target in {"all", "user"}:
         files_to_reset.append(("USER.md", "user profile"))
+    if target in {"all", "goals"}:
+        files_to_reset.append(("GOALS.md", "user goals"))
 
     existing = [(f, desc) for f, desc in files_to_reset if (mem_dir / f).exists()]
     if not existing:

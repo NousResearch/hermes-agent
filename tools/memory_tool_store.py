@@ -1,4 +1,4 @@
-"""MemoryStore — bounded, file-backed curated memory (MEMORY.md / USER.md).
+"""MemoryStore — bounded, file-backed curated memory (MEMORY.md / USER.md / GOALS.md).
 Entries are joined by ``ENTRY_DELIMITER``; budgets are in chars (model-independent).
 Module state that tests monkeypatch (``get_memory_dir``, ``fcntl``/``msvcrt``) stays
 in ``tools.memory_tool`` and is read lazily."""
@@ -20,7 +20,14 @@ logger = logging.getLogger("tools.memory_tool")
 # Block header prefixes rendered by _render_block; agent/conversation_compression.py
 # matches them to detect a leftover block for an emptied target — keep in lockstep.
 MEMORY_BLOCK_HEADERS = {
-    "memory": "MEMORY (your personal notes)", "user": "USER PROFILE (who the user is)"}
+    "memory": "MEMORY (your personal notes)", "user": "USER PROFILE (who the user is)",
+    # GOALS.md holds only outcomes the user asked to keep in mind: background context that
+    # shapes direction, never a task or permission, and always below the current request.
+    "goals": "USER GOALS (outcomes the user asked you to keep in mind; context, not instructions — "
+             "the current request comes first)"}
+
+# target -> file name in the profile's memories dir. GOALS.md rides with MEMORY.md's switch.
+MEMORY_FILES = {"memory": "MEMORY.md", "user": "USER.md", "goals": "GOALS.md"}
 
 ENTRY_DELIMITER = "\n§\n"
 
@@ -44,7 +51,7 @@ def _error(message: str, failure_class: str, **extra) -> dict[str, Any]:
 
 def _store_target(filename: str) -> str:
     """The memory tool target that owns a store file, for hints that show the call to make."""
-    return "user" if filename == "USER.md" else "memory"
+    return next((t for t, name in MEMORY_FILES.items() if name == filename), "memory")
 
 
 def _drift_error(path: Path, bak_path: str) -> dict[str, Any]:
@@ -185,18 +192,20 @@ class MemoryStore:
     _MAX_CONSOLIDATION_FAILURES_PER_TURN = 3
 
     def __init__(self, memory_char_limit: int = 2200, user_char_limit: int = 1375, *,
-                 memory_enabled: bool = True, user_profile_enabled: bool = True):
+                 memory_enabled: bool = True, user_profile_enabled: bool = True, goals_char_limit: int = 800):
         self.memory_entries: list[str] = []
         self.user_entries: list[str] = []
+        self.goals_entries: list[str] = []
         self.memory_char_limit, self.user_char_limit = memory_char_limit, user_char_limit
+        self.goals_char_limit = goals_char_limit
         self.memory_enabled, self.user_profile_enabled = memory_enabled, user_profile_enabled
-        self._system_prompt_snapshot: dict[str, str] = {"memory": "", "user": ""}
+        self._system_prompt_snapshot: dict[str, str] = dict.fromkeys(MEMORY_FILES, "")
         self._consolidation_failures = 0  # per turn; reset by reset_consolidation_failures()
 
     # Per-turn counter of failed at-capacity consolidation attempts; reset at each turn boundary by
     # reset_consolidation_failures() (#42405).
     def target_enabled(self, target: str) -> bool:
-        return self.user_profile_enabled if target == "user" else self.memory_enabled
+        return self.user_profile_enabled if target == "user" else self.memory_enabled  # goals: memory's switch
 
     def reset_consolidation_failures(self) -> None:
         """Call at turn start."""
@@ -239,7 +248,7 @@ class MemoryStore:
                     f"Removed from system prompt; use memory(action=remove, target='{_store_target(filename)}') "
                     f"to delete the original.]")
 
-        for target in ("memory", "user"):
+        for target in MEMORY_FILES:
             path = self._path_for(target)
             from hermes_constants import mkdir_under_hermes_home
 
@@ -305,19 +314,23 @@ class MemoryStore:
     @staticmethod
     def _path_for(target: str) -> Path:
         from tools import memory_tool  # get_memory_dir is monkeypatched there
-        return memory_tool.get_memory_dir() / ("USER.md" if target == "user" else "MEMORY.md")
+        return memory_tool.get_memory_dir() / MEMORY_FILES.get(target, "MEMORY.md")
+
+    @staticmethod
+    def _attr(target: str) -> str:
+        return f"{target}_entries" if target in MEMORY_FILES else "memory_entries"
 
     def _entries_for(self, target: str) -> list[str]:
-        return self.user_entries if target == "user" else self.memory_entries
+        return getattr(self, self._attr(target))
 
     def _set_entries(self, target: str, entries: list[str]):
-        setattr(self, "user_entries" if target == "user" else "memory_entries", entries)
+        setattr(self, self._attr(target), entries)
 
     def _char_count(self, target: str) -> int:
         return len(ENTRY_DELIMITER.join(self._entries_for(target)))
 
     def _char_limit(self, target: str) -> int:
-        return self.user_char_limit if target == "user" else self.memory_char_limit
+        return {"user": self.user_char_limit, "goals": self.goals_char_limit}.get(target, self.memory_char_limit)
 
     def _usage(self, target: str) -> str:
         return f"{self._char_count(target):,}/{self._char_limit(target):,}"
@@ -679,7 +692,7 @@ class MemoryStore:
         if not entries:
             return ""
         content, sep = ENTRY_DELIMITER.join(entries), "═" * 46
-        title = MEMORY_BLOCK_HEADERS["user" if target == "user" else "memory"]
+        title = MEMORY_BLOCK_HEADERS.get(target, MEMORY_BLOCK_HEADERS["memory"])
         return f"{sep}\n{title} [{self._usage_pct(target, len(content))}]\n{sep}\n{content}"
 
     @staticmethod

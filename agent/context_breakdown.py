@@ -93,7 +93,9 @@ def _memory_blocks(agent: Any) -> tuple[str, str]:
     store = getattr(agent, "_memory_store", None)
     try:
         if store is not None and getattr(agent, "_memory_enabled", True):
-            memory_block = store.format_for_system_prompt("memory") or ""
+            # GOALS.md shares memory's switch and is counted with it.
+            memory_block = "\n\n".join(
+                b for b in (store.format_for_system_prompt(k) for k in ("memory", "goals")) if b)
         if store is not None and getattr(agent, "_user_profile_enabled", True):
             user_block = store.format_for_system_prompt("user") or ""
     except Exception:

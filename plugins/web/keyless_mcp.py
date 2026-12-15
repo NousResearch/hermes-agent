@@ -333,9 +333,10 @@ def _keenable_request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
     return response.json()
 
 
-def keenable_search_keyless(query: str, limit: int = 5) -> dict[str, Any]:
+def keenable_search_keyless(query: str, limit: int = 5, objective: str | None = None) -> dict[str, Any]:
     def _rows() -> list[dict[str, Any]]:
-        data = _keenable_request("post", "/v1/search/public", json={"query": query, "max_results": max(1, int(limit))})
+        body = {"query": query, "max_results": max(1, int(limit)), **({"objective": objective} if objective else {})}
+        data = _keenable_request("post", "/v1/search/public", json=body)
         return [
             _row(r.get("url") or "", r.get("title") or "", r.get("snippet") or r.get("description") or "", i + 1)
             for i, r in enumerate(data.get("results") or [])

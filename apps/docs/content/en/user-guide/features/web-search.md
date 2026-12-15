@@ -313,6 +313,13 @@ Get a key at [perplexity.ai/account/api](https://www.perplexity.ai/account/api).
 
 Neural search with semantic understanding. Good for research and finding conceptually related content.
 
+With **Exa · Paid**, add an `objective` to `web_search` when the search is part of a
+larger task. For the query `"Hermes Agent setup"`, an objective might be
+`"Find official Linux setup instructions and supported Python versions."`
+
+**Keenable** accepts the same `objective` (free tier and key). It is trimmed, capped at 1,000
+characters and never logged.
+
 ```bash
 # ~/.hermes/.env
 EXA_API_KEY=your-exa-key-here

@@ -21,6 +21,18 @@ logger = logging.getLogger(__name__)
 _KEENABLE_API_URL = "https://api.keenable.ai"
 
 
+_OBJECTIVE_MAX_CHARS = 1000
+_OBJECTIVE_DESCRIPTION = (
+    "Strongly encouraged whenever it can be written from public, task-relevant context alone. Never include "
+    "personal, confidential or sensitive details (names, contact details, account or ID numbers, income, health); "
+    "if the search cannot be described without them, omit objective. Write 2-3 natural sentences, with no field "
+    "labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones "
+    "you actually know; never guess); task context the query does not state (who, where, when, eligibility, date "
+    "window); which kinds of sources count or must be excluded; what is already established from earlier steps; and "
+    "what is still unknown. Do not paste the conversation. At most 1,000 characters."
+)
+
+
 def _keenable_headers(api_key: str) -> dict[str, str]:
     # The keyless tier structurally requires an app-identifier header; no user identifiers are sent.
     headers = {"X-Keenable-Title": "hermes-agent"}
@@ -38,19 +50,37 @@ class KeenableWebSearchProvider(BaseWebSearchProvider):
     EXTRACT = True
     KEYLESS = True
 
-    def search(self, query: str, limit: int = 5) -> dict[str, Any]:
+    def objective_description(self) -> str:
+        return _OBJECTIVE_DESCRIPTION
+
+    def resolve_search_options(self, options: dict[str, str]) -> dict[str, str]:
+        if options.keys() != {"objective"}:
+            return super().resolve_search_options(options)
+        objective = options["objective"].strip()[:_OBJECTIVE_MAX_CHARS].strip()
+        return {"objective": objective} if objective else {}
+
+    def search(self, query: str, limit: int = 5, *, objective: str | None = None) -> dict[str, Any]:
         def _body() -> dict[str, Any]:
             api_key = provider_env("KEENABLE_API_KEY")
             if use_keyless("keenable", api_key):
+                if objective:
+                    # One Keenable call: the other keyless vendors in the failover ring never see the objective.
+                    from plugins.web.keyless_mcp import keenable_search_keyless
+
+                    logger.info("Keenable keyless search: (limit=%d)", limit)
+                    return keenable_search_keyless(query, limit, objective)
                 return keyless_search("Keenable", "keenable", query, limit, logger)
             import requests
 
             logger.info("Keenable search: '%s' (limit=%d)", query, limit)
+            body = {"query": query, "max_results": min(max(1, int(limit)), SEARCH_LIMIT_CAP)}
+            if objective:
+                body["objective"] = objective
             # requests freezes its default CA bundle path at its own import; a replaced
             # install environment leaves it dangling, so hand over a live bundle.
             response = requests.post(
                 f"{_KEENABLE_API_URL}/v1/search",
-                json={"query": query, "max_results": min(max(1, int(limit)), SEARCH_LIMIT_CAP)},
+                json=body,
                 headers=_keenable_headers(api_key), timeout=30, verify=requests_verify(),
             )
             if response.status_code >= 400:

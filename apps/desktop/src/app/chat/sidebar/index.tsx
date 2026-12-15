@@ -198,6 +198,7 @@ export { searchResultToSession, stripFtsMarkers } from './search-result-to-sessi
 // front, reveal more in larger steps on demand. Keeps a busy platform from
 // dominating the sidebar before the user asks to see it.
 const NON_SESSION_INITIAL_ROWS = 3
+const ordinarySession = (row: SessionInfo) => normalizeSessionSource(row.source) !== 'oneshot'
 const NON_SESSION_LOAD_STEP = 10
 
 // How long after connecting to warm the project tree for someone who isn't in
@@ -654,7 +655,9 @@ export function ChatSidebar({
   // anything the active filters exclude, so filtering works the same whether
   // you're looking at the flat list or the lanes.
   const isHiddenFromProjects = useCallback(
-    (session: SessionInfo) => isHiddenRow(session) || isPinnedSession(session) || (filtersNarrow && !sessionMatchesFilters(session)),
+    (session: SessionInfo) =>
+      isHiddenRow(session) || !ordinarySession(session) || isPinnedSession(session) ||
+      (filtersNarrow && !sessionMatchesFilters(session)),
     [isHiddenRow, isPinnedSession, filtersNarrow, sessionMatchesFilters]
   )
 
@@ -666,8 +669,8 @@ export function ChatSidebar({
   )
 
   const unpinnedAgentSessions = useMemo(
-    () => sortedSessions.filter(s => !isPinnedSession(s)),
-    [sortedSessions, isPinnedSession]
+    () => sortedSessions.filter(s => (showArchived || ordinarySession(s)) && !isPinnedSession(s)),
+    [sortedSessions, showArchived, isPinnedSession]
   )
 
   useEffect(() => {
@@ -1296,7 +1299,7 @@ export function ChatSidebar({
   // flag — otherwise a huge default profile keeps "Load more" stuck on while
   // you browse a small one. The backend reports whether its page was capped
   // rather than an exact count, so no COUNT(*) runs per refresh.
-  const loadedSessionCount = showAllProfiles ? sessions.length : scopedSessions.length
+  const loadedSessionCount = (showAllProfiles ? sessions : scopedSessions).filter(ordinarySession).length
 
   // The archived view is its own (single, capped) query — paging the live
   // sessions list from under it would just fold un-archived rows back in.

@@ -215,6 +215,8 @@ export async function listAllProfileSessions(
 // splices remote profiles per slice (see interceptSessionRequestForRemote).
 export interface SidebarSessionSlice {
   sessions: SessionInfo[]
+  /** Pinned one-shot rows omitted from the ordinary recents page. */
+  pinned_oneshots?: SessionInfo[]
   /** Per-profile "the window came back full, more rows exist on disk" flags —
    *  what pagination needs, without a COUNT(*) per profile DB per refresh. */
   profiles_truncated?: Record<string, boolean>
@@ -298,7 +300,10 @@ export function resetSidebarBatchCapability() {
 // archived excluded, recency order; every slice scoped to the caller's profile).
 // Rides the same Electron remote-splice
 // interception as the pre-batching desktop, so remote profiles stay correct.
-async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<SidebarSessionsResponse> {
+async function listSidebarSessionsLegacy(
+  req: SidebarSessionsRequest,
+  requestOwner: null | string
+): Promise<SidebarSessionsResponse> {
   const [recents, cron, messaging] = await Promise.all([
     listAllProfileSessions(req.recentsLimit, 1, 'exclude', 'recent', req.recentsProfile, {
       excludeSources: req.recentsExclude
@@ -338,7 +343,94 @@ async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<S
     response.storage = storage
   }
 
-  return response
+  return completePinnedOneshots(req, response, requestOwner)
+}
+
+function mergePinCoverage(result: SidebarSessionsResponse, page: PaginatedSessions) {
+  const recents = result.recents
+  if (page.errors?.length) {
+    recents.errors = [...(recents.errors ?? []), ...page.errors]
+  }
+  if (page.uncovered_connections?.length) {
+    recents.uncovered_connections = [...new Set([...(recents.uncovered_connections ?? []), ...page.uncovered_connections])]
+  }
+  if (page.storage) {
+    result.storage = { ...result.storage, ...page.storage }
+  }
+}
+
+function validPinnedOneshot(row: SessionInfo, profile: string, owner: null | string): boolean {
+  return (
+    typeof row?.id === 'string' && row.id.trim().length > 0 &&
+    typeof row.profile === 'string' && row.profile.trim().length > 0 &&
+    (profile === 'all' || row.profile === profile) &&
+    (row.connection_id == null || (typeof row.connection_id === 'string' && row.connection_id.trim().length > 0 &&
+      (!owner || profile === 'all' || row.connection_id === owner))) &&
+    row.source === 'oneshot' && row.pinned === true && !row.is_internal_child && !row.hidden &&
+    (row.message_count >= 1 || row._voice_chat === true)
+  )
+}
+
+function hasPinReadFailures(result: SidebarSessionsResponse): boolean {
+  return Boolean(
+    result.recents.errors?.length || result.errors?.length ||
+    Object.keys(result.recents.profiles_failed ?? {}).length ||
+    Object.keys(result.profiles_failed ?? {}).length || Object.keys(result.storage ?? {}).length
+  )
+}
+
+/** Absence is a capability miss. Never turn a rejected or malformed read into
+ *  evidence that an owner has removed all of its pins. */
+async function completePinnedOneshots(
+  req: SidebarSessionsRequest,
+  response: SidebarSessionsResponse,
+  owner: null | string
+): Promise<SidebarSessionsResponse> {
+  const recents = { ...response.recents }
+  const result = { ...response, recents }
+  const native = Object.hasOwn(recents, 'pinned_oneshots')
+  let rows = recents.pinned_oneshots
+  delete recents.pinned_oneshots
+  if (!req.recentsExclude.includes('oneshot') || recents.failed) {
+    return result
+  }
+  const unverified = () => ({ ...result, recents: { ...recents, retry: true } })
+  if (getApiRequestConnection() !== owner) {
+    return unverified()
+  }
+
+  if (!native) {
+    if (recents.retry || hasPinReadFailures(result)) {
+      return unverified()
+    }
+    // Older gateways and pooled three-slice responses have no supplement.
+    // One ordinary slot is enough: this endpoint appends pins beyond its limit.
+    try {
+      const page = await listAllProfileSessions(1, 1, 'exclude', 'recent', req.recentsProfile, { source: 'oneshot' })
+      if (getApiRequestConnection() !== owner || !Array.isArray(page.sessions)) {
+        return unverified()
+      }
+      mergePinCoverage(result, page)
+      rows = page.sessions.filter(row => row?.pinned !== false)
+      if (!rows.length && (page.errors?.length || Object.keys(page.storage ?? {}).length)) {
+        return unverified()
+      }
+    } catch {
+      return unverified()
+    }
+  }
+
+  if (!Array.isArray(rows) || !rows.every(row => validPinnedOneshot(row, req.recentsProfile, owner))) {
+    return unverified()
+  }
+  // Partial success is still usable for the owners that answered. Flag it
+  // for retry/count suppression without discarding their verified pins.
+  if (hasPinReadFailures(result)) {
+    recents.retry = true
+  }
+  recents.pinned_oneshots = stampRowsWithOwningConnection(rows, owner, true)
+
+  return result
 }
 
 /** The PR each of these sessions opened, recovered from its own transcript —
@@ -359,13 +451,12 @@ export function scanSessionPullRequests(
 }
 
 export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<SidebarSessionsResponse> {
+  const owner = captureListOwner()
   const capabilityKey = getApiRequestConnection() ?? ''
 
   if (sidebarBatchEndpointMissing.has(capabilityKey)) {
-    return listSidebarSessionsLegacy(req)
+    return listSidebarSessionsLegacy(req, owner)
   }
-
-  const owner = captureListOwner()
 
   const params = new URLSearchParams({
     recents_profile: req.recentsProfile,
@@ -398,9 +489,12 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
     }
 
     // Older backend without the batched route (desktop/runtime version skew).
+    if (getApiRequestConnection() !== owner) {
+      throw err
+    }
     sidebarBatchEndpointMissing.add(capabilityKey)
 
-    return listSidebarSessionsLegacy(req)
+    return listSidebarSessionsLegacy(req, owner)
   }
 
   const sliceErrors = (slice?: SidebarSessionSlice) =>
@@ -409,7 +503,7 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
   const cronErrors = sliceErrors(result.cron)
   const messagingErrors = sliceErrors(result.messaging)
 
-  return {
+  const response: SidebarSessionsResponse = {
     recents: {
       ...result.recents,
       sessions: stampRowsWithOwningConnection(result.recents?.sessions ?? [], owner, true),
@@ -429,6 +523,8 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
     profiles_failed: result.profiles_failed,
     storage: result.storage
   }
+
+  return completePinnedOneshots(req, response, owner)
 }
 
 const runSessionMutation = createSessionMutationClient()

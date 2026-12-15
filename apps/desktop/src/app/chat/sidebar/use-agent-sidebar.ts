@@ -62,6 +62,8 @@ import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
 import type { ChatSidebar } from './index'
 
+const ordinarySession = (row: SessionInfo) => normalizeSessionSource(row.source) !== 'oneshot'
+
 // A loaded row owns the rich metadata, but must not make a session look older than its search hit.
 function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<string, number>): SessionInfo {
   const reported = reportedActivity.get(sessionRowKey(row))
@@ -280,6 +282,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     const visible = searchRows.filter(
       row =>
         !row.hidden &&
+        (isSearching || showArchived || ordinarySession(row)) &&
         !isDelegatedSubagent(row) &&
         (showArchived
           ? Boolean(row.archived)
@@ -319,17 +322,28 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   // Search keystrokes re-render this hook; the pin bucket, its key set and owner collisions only move
   // when the sessions, pins or filters they read from do.
+  const pinValue = pinWrites.value
   const pinnedBase = useMemo(
     () =>
       showArchived
         ? []
         : filterPortalSessions(
-            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner),
+            simplifiedPins(all, pinIds, unconfirmed, row => {
+              const intent = pinValue(row)
+              // A history kept for an open tab is not proof of a pin. A stale
+              // order hint must not bring it back after a covered absence.
+              if (intent === undefined && !ordinarySession(row) && row.pinned === undefined &&
+                !unconfirmed.has(row.id) && !unconfirmed.has(sessionPinId(row))) {
+                return false
+              }
+
+              return intent
+            }, ambientOwner),
             statusFilter,
             dotStates,
             hideMessaging
           ),
-    [all, ambientOwner, dotStates, hideMessaging, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
+    [all, ambientOwner, dotStates, hideMessaging, pinIds, pinValue, showArchived, statusFilter, unconfirmed]
   )
   const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
   // Only a pinned main chat is held to one route, so the selection is read through the pins: opening
@@ -428,7 +442,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   )
 
   const fullConnections = useMemo(
-    () => fullWindowConnections(sessions, sessionWindows, sessionsLimit, agents.owner),
+    () => fullWindowConnections(sessions.filter(ordinarySession), sessionWindows, sessionsLimit, agents.owner),
     [agents.owner, sessionWindows, sessions, sessionsLimit]
   )
 

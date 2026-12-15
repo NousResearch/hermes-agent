@@ -8,6 +8,7 @@ import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/s
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { registry } from '@/contrib/registry'
 import * as hermesApi from '@/hermes'
+import type { SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
@@ -55,7 +56,12 @@ const sessionRows = [
   makeSessionInfo({ id: 'tile-two', last_active: 2, profile: 'default', started_at: 1, title: 'Tile two' })
 ]
 
-const renderSidebar = (pathname: string, currentView: AppView, onRetrySessions: () => Promise<void> = noopAsync) =>
+const renderSidebar = (
+  pathname: string,
+  currentView: AppView,
+  onRetrySessions: () => Promise<void> = noopAsync,
+  onResumeSession: (id: string, session?: SessionInfo) => void = noop
+) =>
   render(
     <MemoryRouter initialEntries={[pathname]}>
       <SidebarProvider>
@@ -69,7 +75,7 @@ const renderSidebar = (pathname: string, currentView: AppView, onRetrySessions: 
           onNavigate={noop}
           onNewSessionInWorkspace={noop}
           onNewSessionSplit={noop}
-          onResumeSession={noop}
+          onResumeSession={onResumeSession}
           onRetrySessions={onRetrySessions}
           onTriggerCronJob={noopAsync}
         />
@@ -694,5 +700,42 @@ describe('ChatSidebar Hide messaging chats across pinned, archived, messaging se
     act(() => setSidebarHideMessaging(false))
     expect(screen.getByText('Telegram pinned chat')).toBeTruthy()
     expect(screen.getByText('Telegram regular chat')).toBeTruthy()
+  })
+
+  it('B8a keeps one-shot pins only in Classic Pinned', async () => {
+    const oneShot = makeSessionInfo({ id: 'oneshot-pin', pinned: true, profile: 'default', source: 'oneshot', title: 'One-shot pin', _lineage_root_id: 'oneshot-root' })
+    const unpinned = makeSessionInfo({ id: 'oneshot-unpinned', pinned: false, profile: 'default', source: 'oneshot', title: 'Unpinned one-shot' })
+    const resume = vi.fn()
+    act(() => {
+      $sessions.set([oneShot, unpinned, makeSessionInfo({ id: 'ordinary', title: 'Ordinary chat' })])
+      // Cold local order must not hide the server pin; an ordered cache must
+      // still render the row only once.
+      $pinnedSessionIds.set([])
+    })
+    renderSidebar('/', 'chat', async () => {}, resume)
+
+    const toggleSection = screen.getByRole('button', { name: 'Pinned', expanded: true })
+    expect(screen.getAllByText('One-shot pin')).toHaveLength(1)
+    fireEvent.click(toggleSection)
+    expect(screen.queryByText('One-shot pin')).toBeNull()
+    fireEvent.click(toggleSection)
+    act(() => $pinnedSessionIds.set(['oneshot-root']))
+    act(() => $sidebarStatusFilter.set(['working']))
+    expect(screen.queryByText('One-shot pin')).toBeNull()
+    act(() => $sidebarStatusFilter.set([]))
+    expect(screen.queryByText('Unpinned one-shot')).toBeNull()
+    expect(screen.getAllByText('One-shot pin')).toHaveLength(1)
+    expect(screen.getByText('Ordinary chat')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('One-shot pin'))
+    expect(resume).toHaveBeenCalledWith('oneshot-pin', expect.objectContaining({ profile: 'default', source: 'oneshot' }))
+
+    // A just-unpinned row is removed from Pinned and does not leak into the
+    // ordinary list while the next server page is pending.
+    act(() => {
+      $pinnedSessionIds.set([])
+      $sessions.set([{ ...oneShot, pinned: false }, unpinned])
+    })
+    expect(screen.queryByText('One-shot pin')).toBeNull()
   })
 })

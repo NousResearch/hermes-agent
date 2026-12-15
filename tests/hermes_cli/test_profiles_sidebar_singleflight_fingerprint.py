@@ -99,6 +99,58 @@ def _recent_titles(payload: dict) -> dict[str, str | None]:
     return {row["id"]: row.get("title") for row in payload["recents"]["sessions"]}
 
 
+def test_pinned_oneshots_follow_store_fingerprint(client, profiles_on_disk, monkeypatch):
+    """B2 changes to the pin bit invalidate the per-store sidebar fingerprint."""
+    from persistence_assembly import open_persistence, profile_scope
+    from persistence.sqlite.conversation import sessions as sqlite_sessions
+
+    home = profiles_on_disk["default"]
+    _seed_session(home, "O1", source="oneshot")
+    _seed_session(profiles_on_disk["worker"], "W", source="oneshot")
+    with open_persistence(profile_scope(home=profiles_on_disk["worker"])) as store:
+        assert store.sessions.set_pinned("W", True)
+    scans: list[str] = []
+    real_list = sqlite_sessions.list_sessions_rich
+
+    def count_scans(holder, *args, **kwargs):
+        scans.append(str(Path(holder.db_path).resolve()))
+        return real_list(holder, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite_sessions, "list_sessions_rich", count_scans)
+    params = {
+        "recents_profile": "default", "recents_limit": 1,
+        "recents_exclude": "acp,cron,kanban,oneshot,subagent,tool,telegram",
+        "messaging_exclude": "cli,local,desktop,acp,cron,kanban,oneshot,subagent,tool",
+    }
+    with open_persistence(profile_scope(home=home)) as store:
+        assert store.sessions.set_pinned("O1", True)
+
+    first = client.get("/api/profiles/sessions/sidebar", params=params)
+    assert first.status_code == 200
+    assert [row["id"] for row in first.json()["recents"]["pinned_oneshots"]] == ["O1"]
+    assert all(row["source"] != "oneshot" for row in first.json()["messaging"]["sessions"])
+    first_scans = len(scans)
+    assert first_scans == 4
+    validator = first.headers["etag"]
+    cached = client.get("/api/profiles/sessions/sidebar", params=params,
+                        headers={"If-None-Match": validator})
+    assert cached.status_code == 304
+    assert len(scans) == first_scans
+
+    with open_persistence(profile_scope(home=home)) as store:
+        assert store.sessions.set_pinned("O1", False)
+    after = client.get("/api/profiles/sessions/sidebar", params=params,
+                       headers={"If-None-Match": validator})
+    assert after.status_code == 200
+    assert after.headers["etag"] != validator
+    assert after.json()["recents"]["pinned_oneshots"] == []
+    assert len(scans) > first_scans
+    worker_body = client.get("/api/profiles/sessions/sidebar",
+                             params={**params, "recents_profile": "worker"}).json()
+    assert [row["id"] for row in worker_body["recents"]["pinned_oneshots"]] == ["W"]
+    assert all(path == str(home / "state.db") for path in scans[:first_scans])
+
+
 def _wait_all_in_wrapper(worker_tids: set[int], wrapper: FunctionType) -> None:
     wrapper_code = wrapper.__code__
 

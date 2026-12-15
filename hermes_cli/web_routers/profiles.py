@@ -362,7 +362,7 @@ def _no_store_file(name: str, errors: Optional[list[dict[str, str]]]) -> None:
 
 
 def _slice_has_rows(slices: dict[str, Any]) -> bool:
-    return any(slices.get(key) for key in ("recents", "cron", "messaging"))
+    return any(slices.get(key) for key in ("recents", "pinned_oneshots", "cron", "messaging"))
 
 
 def _retryable_profile_errors(errors: list[dict[str, str]], scanned) -> list[dict[str, str]]:
@@ -722,9 +722,18 @@ def _sidebar_sessions_payload(
         slices = {"recents": recents,
                   "usage": {"tokens": usage.tokens, "cost_usd": usage.cost_usd, "sessions": sessions},
                   "cron": _slice(store, "cron"), "messaging": _slice(store, "messaging")}
+        if "oneshot" in recents_exclude_list:
+            # Zero ordinary slots: use only the native pin backfill. Keep this
+            # separate from the paginated rows, usage and truncation metadata.
+            slices["pinned_oneshots"] = _session_rows(
+                store, source="oneshot", exclude_sources=None, limit=0, offset=0,
+                min_message_count=1, include_archived=False, archived_only=False,
+                order_by_last_active=True, compact_rows=True, include_pinned=True,
+                include_subagents=False)
         _sidebar_profile_cache_put(cache_key, slices)
         return slices
 
+    pins: dict[tuple[str, str], dict[str, Any]] = {}
     scanned = []
     contributed: set = set()
     for name, home in targets:
@@ -758,6 +767,9 @@ def _sidebar_sessions_payload(
         profile_totals[name] = slices["usage"]
         for key in slice_scope:
             rows[key].extend(_tag_rows(slices[key], name, now))
+        for row in _tag_rows(slices.get("pinned_oneshots", []), name, now):
+            if row["pinned"] and row.get("source") == "oneshot" and row.get("id"):
+                pins.setdefault((name, row.get("_lineage_root_id") or row["id"]), row)
 
     def _window(key: str) -> list[dict[str, Any]]:
         rows[key].sort(key=_recency, reverse=True)
@@ -797,6 +809,9 @@ def _sidebar_sessions_payload(
         "cron": {"sessions": _window("cron")},
         "messaging": {"sessions": _window("messaging"), "total": len(rows["messaging"])},
         "errors": errors, "storage": storage}
+    if "oneshot" in recents_exclude_list and profile_totals:
+        ordered = sorted(pins.values(), key=_recency, reverse=True)
+        body["recents"]["pinned_oneshots"] = _strip_session_list_rows(ordered)
     # A sibling profile still listed does not make the failed profile's absence
     # a successful empty slice. Stamp that profile as a failed load with Retry.
     failed = _profiles_failed(retryable)

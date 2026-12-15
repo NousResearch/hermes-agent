@@ -3,35 +3,15 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
 import {
-  applyRegistrySessionTotals,
-  assembleSidebarSessionSlices,
-  buildSidebarSessionSliceParams,
-  composeUnifiedSessionResponse,
-  fetchAllProfilesAggregatePerProfile,
-  fetchAllProfilesSessionsPerProfile,
-  fetchPrimaryProfileSessions,
-  fetchRegistrySessionRows,
-  fetchRemoteProfileSessions,
-  findRemoteOwnerProfileForSession,
-  hasPinnedRegistrySessionSource,
-  isAllProfilesAggregateRequest,
-  isAllProfilesSessionListRequest,
-  isRemoteSessionRequestPath,
-  mergeProfileSessionWindow,
-  mergeRegistrySessionRows,
-  pathWithRemoteOwnerScope,
-  primaryAggregateConnectionId,
-  remoteOwnerRoutePath,
-  remoteProfileQueryScope,
-  settleRemoteProfileSessions,
-  shouldIncludeLocalRegistrySessionSource,
-  spliceRegistrySessionRows,
-  tagPrimaryAggregateRows,
-  tagPrimarySessionRows,
-  tagRegistrySessionResponse,
-  tagRemoteSessionRows,
-  uncoveredRegistryConnections,
-  withUncoveredConnections
+  applyRegistrySessionTotals, assembleSidebarSessionSlices, buildSidebarSessionSliceParams,
+  composeUnifiedSessionResponse, fetchAllProfilesAggregatePerProfile, fetchAllProfilesSessionsPerProfile,
+  fetchPrimaryProfileSessions, fetchRegistrySessionRows, fetchRemoteProfileSessions,
+  findRemoteOwnerProfileForSession, hasPinnedRegistrySessionSource, isAllProfilesAggregateRequest,
+  isAllProfilesSessionListRequest, isRemoteSessionRequestPath, mergeProfileSessionWindow, mergeRegistrySessionRows,
+  pathWithRemoteOwnerScope, primaryAggregateConnectionId, remoteOwnerRoutePath, remoteProfileQueryScope,
+  settleRemoteProfileSessions, shouldIncludeLocalRegistrySessionSource, spliceRegistrySessionRows,
+  tagPrimaryAggregateRows, tagPrimarySessionRows, tagRegistrySessionResponse, tagRemoteSessionRows,
+  uncoveredRegistryConnections, withUncoveredConnections
 } from './profile-session-routing'
 
 test('remote session routing includes the mutation snapshot and session reads, no other child route', () => {
@@ -81,24 +61,14 @@ test('pinned registry aggregation requires the selected gateway to be pooled', (
 
 test('pinned registry aggregation requires the selected profile backend for per-profile sources', () => {
   const sources = [
+    { connectionId: 'gateway-ssh', kind: 'ssh', backends: [{ descriptor: 'research-desc', profileLabel: 'research' }] },
     {
-      connectionId: 'gateway-ssh',
-      kind: 'ssh',
-      backends: [{ descriptor: 'research-desc', profileLabel: 'research' }]
-    },
-    {
-      connectionId: 'local',
-      kind: 'local',
-      backends: [
+      connectionId: 'local', kind: 'local', backends: [
         { descriptor: 'default-desc', profileLabel: 'default' },
         { descriptor: 'work-desc', profileLabel: 'work' }
       ]
     },
-    {
-      connectionId: 'gateway-remote',
-      kind: 'remote',
-      backends: [{ descriptor: 'remote-desc', profileLabel: null }]
-    }
+    { connectionId: 'gateway-remote', kind: 'remote', backends: [{ descriptor: 'remote-desc', profileLabel: null }] }
   ]
 
   assert.equal(hasPinnedRegistrySessionSource('gateway-ssh', 'research', sources), true)
@@ -106,6 +76,92 @@ test('pinned registry aggregation requires the selected profile backend for per-
   assert.equal(hasPinnedRegistrySessionSource('local', 'work', sources, false), true)
   assert.equal(hasPinnedRegistrySessionSource('local', 'missing', sources, false), false)
   assert.equal(hasPinnedRegistrySessionSource('gateway-remote', 'any-profile', sources), true)
+})
+
+test('B4 carries granted one-shot pins without recapping or relabeling', async () => {
+  const row = (id: string, profile: string) => ({
+    id, profile, source: 'oneshot', pinned: true, message_count: 1, last_active: 10,
+    connection_id: 'granted-route'
+  })
+  const reads: string[] = []
+  const fetchPage = async (profile: string, path: string) => {
+    reads.push(path)
+    assert.equal(new URL(path, 'http://desktop.test').searchParams.get('profile'), profile)
+
+    return {
+      recents: {
+        sessions: [
+          { id: `${profile}-ordinary`, profile, source: 'desktop', message_count: 1, last_active: 100 },
+          { id: `${profile}-unpinned`, profile, source: 'oneshot', pinned: false, message_count: 1, last_active: 90 }
+        ],
+        pinned_oneshots: [row(`${profile}-pin-a`, profile), row(`${profile}-pin-b`, profile)]
+      },
+      cron: { sessions: [] },
+      messaging: { sessions: [] }
+    }
+  }
+
+  const response = await fetchAllProfilesSessionsPerProfile(
+    '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=1&profile=default&recents_exclude=oneshot',
+    ['default', 'worker'],
+    fetchPage
+  ) as any
+
+  assert.deepEqual(reads.sort(), [
+    '/api/profiles/sessions/sidebar?recents_profile=default&recents_limit=1&profile=default&recents_exclude=oneshot',
+    '/api/profiles/sessions/sidebar?recents_profile=worker&recents_limit=1&profile=worker&recents_exclude=oneshot'
+  ])
+  assert.deepEqual(response.recents.sessions.map((item: any) => item.id), ['default-ordinary'])
+  assert.ok(Array.isArray(response.recents.pinned_oneshots))
+  assert.deepEqual(response.recents.pinned_oneshots.map((item: any) => item.id), [
+    'default-pin-a', 'default-pin-b', 'worker-pin-a', 'worker-pin-b'
+  ])
+  assert.ok(response.recents.pinned_oneshots.every((item: any) => item.message_count === 1))
+  assert.ok(response.recents.pinned_oneshots.every((item: any) => item.source === 'oneshot' && item.pinned === true))
+  assert.equal(response.recents.pinned_oneshots.some((item: any) => item.id.endsWith('unpinned')), false)
+  const tagged = tagRegistrySessionResponse(
+    '/api/profiles/sessions/sidebar', response, 'gateway-pinned'
+  ) as any
+  assert.ok(tagged.recents.pinned_oneshots.every((item: any) => item.connection_id === 'gateway-pinned'))
+  assert.deepEqual(tagged.recents.pinned_oneshots.map((item: any) => item.profile), [
+    'default', 'default', 'worker', 'worker'
+  ])
+
+  const primary = { sessions: [], pinned_oneshots: [row('kept', 'default'), { ...row('fresh', 'default'), connection_id: '' }] }
+  tagPrimarySessionRows(primary, 'cloud', 'other')
+  assert.deepEqual(primary.pinned_oneshots.map(item => item.connection_id), ['granted-route', 'cloud'])
+
+  const scoped = '/api/profiles/sessions/sidebar?recents_profile=all&recents_exclude=oneshot'
+  const pinOnly = await fetchAllProfilesSessionsPerProfile(scoped, ['worker'], async () => ({
+    recents: { sessions: [], pinned_oneshots: [row('W', 'worker')] }
+  })) as any
+  assert.deepEqual(pinOnly.recents.pinned_oneshots.map((item: any) => item.id), ['W'])
+  const invalid = await fetchAllProfilesSessionsPerProfile(scoped, ['worker'], async () => ({
+    recents: { sessions: [], pinned_oneshots: [row('leak', 'other')] }
+  })) as any
+  assert.equal(invalid.recents.pinned_oneshots, undefined)
+  assert.equal(invalid.recents.retry, true)
+
+  const mixed = await fetchAllProfilesSessionsPerProfile(
+    '/api/profiles/sessions/sidebar?recents_profile=all&recents_exclude=oneshot',
+    ['default', 'worker'],
+    async profile => profile === 'default'
+      ? await fetchPage(profile, '/api/profiles/sessions/sidebar?recents_profile=default&profile=default')
+      : { recents: { sessions: [] }, cron: { sessions: [] }, messaging: { sessions: [] } }
+  ) as any
+  assert.equal('pinned_oneshots' in mixed.recents, false)
+
+  const failed = await fetchAllProfilesSessionsPerProfile(
+    '/api/profiles/sessions/sidebar?recents_profile=all&recents_exclude=oneshot',
+    ['default', 'worker'],
+    async profile => profile === 'default'
+      ? await fetchPage(profile, '/api/profiles/sessions/sidebar?recents_profile=default&profile=default')
+      : Promise.reject(new Error('denied'))
+  ) as any
+  assert.deepEqual(failed.profiles_failed, { worker: { failed: true, retry: true, error: 'denied' } })
+  assert.deepEqual(failed.recents.pinned_oneshots.map((item: any) => item.id), ['default-pin-a', 'default-pin-b'])
+  assert.deepEqual(failed.recents.errors, [{ profile: 'worker', error: 'denied' }])
+  assert.equal(failed.recents.retry, true)
 })
 
 test('unscoped aggregates include local rows when the primary is remote', () => {
@@ -118,12 +174,8 @@ test('unscoped aggregates include local rows when the primary is remote', () => 
 test('remote sidebar slices all follow the selected profile', () => {
   const slices = buildSidebarSessionSliceParams(
     new URLSearchParams({
-      recents_profile: 'work-vps',
-      recents_limit: '30',
-      cron_limit: '40',
-      messaging_limit: '50',
-      recents_exclude: 'cron,signal',
-      messaging_exclude: 'desktop,cron'
+      recents_profile: 'work-vps', recents_limit: '30', cron_limit: '40', messaging_limit: '50',
+      recents_exclude: 'cron,signal', messaging_exclude: 'desktop,cron'
     })
   )
 
@@ -182,10 +234,7 @@ test('primary session reads report a failed read in errors', async () => {
   })
 
   assert.deepEqual(result, {
-    sessions: [],
-    total: 0,
-    profile_totals: {},
-    errors: [{ profile: 'default', error: 'remote unavailable' }]
+    sessions: [], total: 0, profile_totals: {}, errors: [{ profile: 'default', error: 'remote unavailable' }]
   })
 })
 
@@ -218,11 +267,8 @@ test('a primary aggregate supplies the full prefix before Desktop applies a late
       const limit = Number(page.get('limit'))
 
       return {
-        sessions: rows.slice(offset, offset + limit),
-        total: rows.length,
-        profile_totals: { default: rows.length },
-        limit,
-        offset
+        sessions: rows.slice(offset, offset + limit), total: rows.length, profile_totals: { default: rows.length },
+        limit, offset
       }
     },
     { prefixForMerge: true }
@@ -316,10 +362,7 @@ test('remote session reads split oversized sidebar windows into API-safe pages',
       }
 
       return {
-        sessions: rows.slice(offset, offset + limit),
-        total: rows.length,
-        limit,
-        offset
+        sessions: rows.slice(offset, offset + limit), total: rows.length, limit, offset
       }
     }
   )
@@ -395,10 +438,7 @@ test('remote paging treats malformed totals as unknown instead of truncating the
         const offset = Number(url.searchParams.get('offset'))
 
         return {
-          sessions: rows.slice(offset, offset + limit),
-          total: malformedTotal,
-          limit,
-          offset
+          sessions: rows.slice(offset, offset + limit), total: malformedTotal, limit, offset
         }
       }
     )
@@ -437,9 +477,7 @@ test('a deep primary prefix keeps a later page scan error instead of reporting a
       const limit = Number(params.get('limit'))
 
       return {
-        sessions: rows.slice(offset, offset + limit),
-        total: 650,
-        profile_totals: { default: 650, work: 10 },
+        sessions: rows.slice(offset, offset + limit), total: 650, profile_totals: { default: 650, work: 10 },
         errors: offset === 0 ? [] : [{ profile: 'work', error: 'database is locked' }],
         storage: offset === 0 ? {} : { work: { corrupt: true } }
       }
@@ -575,9 +613,7 @@ const rt42Host = (all: Array<{ id: string; profile: string; started_at: number }
 const rt42Rows = Array.from({ length: 650 }, (_, i) => ({ id: `s${i}`, profile: 'default', started_at: 650 - i }))
 
 const rt42Source = (connectionId: string, backendId?: string) => ({
-  connectionId,
-  kind: 'remote',
-  backends: [{ descriptor: 'r', profileLabel: null }],
+  connectionId, kind: 'remote', backends: [{ descriptor: 'r', profileLabel: null }],
   ...(backendId ? { backendId } : {})
 })
 
@@ -735,11 +771,7 @@ test('archived merged pages reach every archived row from older and current back
   }))
 
   const pins = ['p0', 'p1'].map((id, index) => ({
-    id,
-    profile: 'default',
-    archived: false,
-    pinned: true,
-    last_active: 2000 - index
+    id, profile: 'default', archived: false, pinned: true, last_active: 2000 - index
   }))
 
   // An older backend windows archived rows and live pins together; the current
@@ -886,9 +918,7 @@ test('registry sources: ssh backends use the shared cross-profile aggregate', as
   const rows = await fetchRegistrySessionRows(
     [
       {
-        connectionId: 'gw-spark',
-        kind: 'ssh',
-        backends: [
+        connectionId: 'gw-spark', kind: 'ssh', backends: [
           { descriptor: 'spark-desc', profileLabel: 'research' },
           { descriptor: 'spark-desc-2', profileLabel: '' }
         ]
@@ -995,9 +1025,7 @@ test('registry sources: an older ssh runtime without the aggregate reads each po
   const rows = await fetchRegistrySessionRows(
     [
       {
-        connectionId: 'gw-spark',
-        kind: 'ssh',
-        backends: [
+        connectionId: 'gw-spark', kind: 'ssh', backends: [
           { descriptor: 'spark-default', profileLabel: 'default' },
           { descriptor: 'spark-research', profileLabel: 'research' }
         ]
@@ -1033,9 +1061,7 @@ test('registry sources: an older ssh runtime without the aggregate reads each po
 
 test('pinned registry aggregation counts ssh profiles served through the default backend', () => {
   const source = {
-    connectionId: 'gateway-ssh',
-    kind: 'ssh',
-    backends: [{ descriptor: 'default-desc', profileLabel: 'default' }]
+    connectionId: 'gateway-ssh', kind: 'ssh', backends: [{ descriptor: 'default-desc', profileLabel: 'default' }]
   }
 
   assert.equal(hasPinnedRegistrySessionSource('gateway-ssh', 'gamma', [{ ...source, sharedProfiles: ['default', 'gamma'] }]), true)
@@ -1049,9 +1075,7 @@ test('registry sources: forced-local backends are read per profile', async () =>
   const rows = await fetchRegistrySessionRows(
     [
       {
-        connectionId: 'local',
-        kind: 'local',
-        backends: [
+        connectionId: 'local', kind: 'local', backends: [
           { descriptor: 'default-desc', profileLabel: 'default' },
           { descriptor: 'work-desc', profileLabel: 'work' }
         ]
@@ -1081,9 +1105,7 @@ test('registry sources: shared remote hosts read the cross-profile aggregate onc
   const rows = await fetchRegistrySessionRows(
     [
       {
-        connectionId: 'gw-cloud',
-        kind: 'remote',
-        backends: [{ descriptor: 'cloud-desc', profileLabel: null }]
+        connectionId: 'gw-cloud', kind: 'remote', backends: [{ descriptor: 'cloud-desc', profileLabel: null }]
       }
     ],
     new URLSearchParams({ limit: '20', offset: '0' }),
@@ -1550,11 +1572,8 @@ test('all-profiles session list is merged from one read per profile', async () =
       storage: {}
     },
     work: {
-      sessions: [{ id: 'w-mid', profile: 'work', last_active: 20 }],
-      total: 1,
-      profile_totals: { work: 1 },
-      errors: [],
-      storage: { work: 'corrupt' }
+      sessions: [{ id: 'w-mid', profile: 'work', last_active: 20 }], total: 1, profile_totals: { work: 1 },
+      errors: [], storage: { work: 'corrupt' }
     }
   }
 

@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { SessionInfo, SidebarSessionsResponse } from '@/hermes'
 import { gatewayActivationEpoch, setPrimaryGateway, setPrimaryGatewayConnection } from '@/store/gateway'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
+import { $pinnedSessionIds, $sessionsLimit } from '@/store/layout'
+import { ALL_PROFILES } from '@/store/profile'
 import {
   $selectedStoredSessionId,
   $sessions,
@@ -13,6 +15,8 @@ import {
   setSessionsLoadError,
   setSessionsLoading
 } from '@/store/session'
+import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
+import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import {
   $sidebarSnapshotRefreshing,
   _resetSidebarSnapshotForTests,
@@ -50,6 +54,13 @@ const page = (sessions: SessionInfo[]): SidebarSessionsResponse => ({
   cron: { sessions: [] },
   messaging: { sessions: [] }
 })
+
+const pinnedPage = (sessions: SessionInfo[], pinned: SessionInfo[]): SidebarSessionsResponse =>
+  ({
+    recents: { sessions, pinned_oneshots: pinned } as SidebarSessionsResponse['recents'] & { pinned_oneshots: SessionInfo[] },
+    cron: { sessions: [] },
+    messaging: { sessions: [] }
+  }) as SidebarSessionsResponse
 
 const localConnection = (): void => {
   setConnection({ baseUrl: 'http://local', connectionId: 'local', isFullscreen: false, mode: 'local' } as never)
@@ -129,6 +140,112 @@ it('clears the cached page when the live sidebar comes back empty', async () => 
 
   expect($sessions.get()).toEqual([])
   expect(readSidebarSnapshot(scope)).toBeNull()
+})
+
+it('B6 reconciles pin-only rows with coverage and fences', async () => {
+  const pinned = row('O1', { source: 'oneshot', pinned: true, _lineage_root_id: 'R' })
+  const tip = { ...pinned, id: 'V', title: 'Current', _lineage_ids: ['R', 'O1', 'V'] }
+  const scope = sidebarSnapshotScopeForProfile('default')!
+  const limit = $sessionsLimit.get()
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+  const refresh = async (response: SidebarSessionsResponse) => {
+    listSidebarSessions.mockResolvedValueOnce(response)
+    await act(async () => { await result.current.refreshSessions() })
+  }
+  const ids = () => $sessions.get().map(item => item.id).sort()
+  const full = (pins: SessionInfo[]) => pinnedPage([row('N')], pins)
+
+  try {
+    expect($pinnedSessionIds.get()).toEqual([])
+    await refresh(full([pinned]))
+    expect(ids()).toEqual(['N', 'O1'])
+    await refresh(full([pinned]))
+    expect(ids()).toEqual(['N', 'O1'])
+    expect(listSidebarSessions.mock.calls[1][0].recentsLimit).toBe(limit)
+    act(() => $pinnedSessionIds.set(['R']))
+    listSidebarSessions.mockResolvedValueOnce(full([tip]))
+    await act(async () => { await result.current.loadMoreSessions() })
+    expect(listSidebarSessions.mock.calls[2][0].recentsLimit).toBeGreaterThan(limit)
+    expect(ids()).toEqual(['N', 'V'])
+    expect($sessions.get().find(item => item.id === 'V')?.title).toBe('Current')
+    for (const unavailable of [
+      { retry: true },
+      { errors: [{ profile: 'default', error: 'locked' }] },
+      { uncovered_connections: ['local'] }
+    ]) {
+      await refresh({ ...page([]), recents: { sessions: [row('N')], ...unavailable } })
+      expect(ids()).toEqual(['N', 'V'])
+    }
+
+    const stale = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValueOnce(stale.promise)
+    let first!: Promise<void>
+    act(() => { first = result.current.refreshSessions() })
+    await refresh(full([]))
+    expect(ids()).toEqual(['N'])
+    stale.resolve(full([pinned]))
+    await act(async () => { await first })
+    expect(ids()).toEqual(['N'])
+    expect($pinnedSessionIds.get()).toEqual(['R'])
+
+    act(() => {
+      $pinnedSessionIds.set([])
+      $unconfirmedPinWrites.set(new Set(['R']))
+    })
+    await refresh(full([tip]))
+    expect($sessions.get().filter(item => item.pinned)).toEqual([])
+    act(() => {
+      $unconfirmedPinWrites.set(new Set())
+      tombstoneSessions(['R', 'V'])
+    })
+    await refresh(full([tip]))
+    expect(ids()).toEqual(['N'])
+    act(() => {
+      untombstoneSessions(['R', 'V'])
+      setSessions([])
+      saveSidebarSnapshot(scope, [pinned])
+    })
+    await refresh(full([]))
+    expect(ids()).toEqual(['N'])
+    const callsBeforeActivation = listSidebarSessions.mock.calls.length
+    const late = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValueOnce(late.promise).mockResolvedValueOnce(full([]))
+    act(() => { first = result.current.refreshSessions() })
+    $gatewayActivationEpoch.set(gatewayActivationEpoch() + 1)
+    late.resolve(full([tip]))
+    await act(async () => { await first })
+    expect(listSidebarSessions.mock.calls.length).toBe(callsBeforeActivation + 2)
+    expect(ids()).toEqual(['N'])
+  } finally {
+    act(() => {
+      untombstoneSessions(['R', 'V'])
+      $unconfirmedPinWrites.set(new Set())
+      $pinnedSessionIds.set([])
+      $sessionsLimit.set(limit)
+    })
+  }
+})
+
+it('B6 keeps only the failed owner across partial pin pages', async () => {
+  const stale = row('old', { source: 'oneshot', pinned: true })
+  const worker = row('kept', { profile: 'worker', source: 'oneshot', pinned: true })
+  const fresh = row('new', { source: 'oneshot', pinned: true })
+  const errors = [{ profile: 'worker', error: 'unavailable' }]
+  const profiles_failed = { worker: { failed: true, retry: true, error: 'unavailable' } }
+  const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+  const refresh = async (pins: SessionInfo[], fields = {}) => {
+    const response = pinnedPage([], pins)
+    listSidebarSessions.mockResolvedValueOnce({ ...response, recents: { ...response.recents, ...fields } })
+    await act(async () => { await result.current.refreshSessions() })
+
+    return $sessions.get().map(item => `${item.profile}:${item.id}`).sort()
+  }
+
+  for (const failure of [{ errors, profiles_failed }, { errors }, { profiles_failed }, { errors, retry: true }]) {
+    expect(await refresh([stale, worker])).toEqual(['default:old', 'worker:kept'])
+    expect.soft(await refresh([fresh], failure), JSON.stringify(failure)).toEqual(['default:new', 'worker:kept'])
+    expect(await refresh([fresh])).toEqual(['default:new'])
+  }
 })
 
 it('drops a deleted snapshot row even when it is the selected session', async () => {

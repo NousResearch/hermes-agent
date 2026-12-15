@@ -96,6 +96,66 @@ def _slice_ids(payload, slice_name):
     return {row["id"] for row in payload[slice_name]["sessions"]}
 
 
+def test_sidebar_backfills_only_eligible_pinned_oneshots(client, profiles_on_disk):
+    """B1: a separate, uncapped set of visible pins, never part of the page."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_holder import raw_holder
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    home = profiles_on_disk["default"]
+    for key, source in (("O1", "oneshot"), ("O2", "oneshot"), ("P", "desktop"),
+                        ("N", "desktop"), ("C", "cron"), ("M", "telegram"),
+                        ("T", "tool"), ("U", "oneshot")):
+        _seed_session(home, key, source=source, pinned=key == "P")
+    _seed_session(profiles_on_disk["worker"], "W", source="oneshot", pinned=True)
+    with open_persistence(profile_scope(home=home)) as store:
+        seed_session(store, "hidden", "oneshot", pinned=True, hidden=True)
+        seed_messages(store, "hidden", {"role": "user", "content": "hidden"})
+        seed_session(store, "child", "oneshot", parent_session_id="N", pinned=True)
+        seed_messages(store, "child", {"role": "user", "content": "child"})
+        seed_session(store, "empty-draft", "oneshot", pinned=True)
+        raw_holder(store)._execute_write(lambda conn: conn.executemany(
+            "UPDATE sessions SET started_at = ?, last_activity_at = ? WHERE id = ?",
+            [(i, i, key) for i, key in enumerate(
+                ("hidden", "child", "empty-draft", "O1", "O2", "P", "N", "C", "M", "T", "U"), 100)],
+        ))
+
+    def get(scope="default", limit=1, exclude="acp,cron,kanban,oneshot,subagent,tool,telegram"):
+        response = client.get("/api/profiles/sessions/sidebar", params={
+            "recents_profile": scope, "recents_limit": limit, "cron_limit": 1, "messaging_limit": 1,
+            "recents_exclude": exclude,
+            "messaging_exclude": "cli,local,desktop,acp,cron,kanban,oneshot,subagent,tool",
+        })
+        assert response.status_code == 200
+        return response.json()
+
+    before = get()
+    assert _slice_ids(before, "recents") == {"N", "P"}
+    assert _slice_ids(before, "cron") == {"C"}
+    assert _slice_ids(before, "messaging") == {"M"}
+    assert _slice_ids(get(limit=20, exclude="cron,tool,telegram"), "recents") == {"N", "P", "O1", "O2", "U"}
+    with open_persistence(profile_scope(home=home)) as store:
+        for key in ("O1", "O2"):
+            assert store.sessions.set_pinned(key, True)
+    after = get()
+    before["recents"].pop("pinned_oneshots", None)
+    pins = after["recents"].pop("pinned_oneshots", None)
+    assert before == after
+    assert pins is not None and len(pins) == 2
+    expected = {("default", "O1"), ("default", "O2")}
+    worker = {("worker", "W")}
+    for scope, owners in (("default", expected), ("worker", worker), ("all", expected | worker)):
+        for limit in (1, 20, 500):
+            rows = get(scope, limit)["recents"]["pinned_oneshots"]
+            assert {(r["profile"], r["id"]) for r in rows} == owners
+            assert len({(r["profile"], r.get("_lineage_root_id") or r["id"]) for r in rows}) == len(rows) == len(owners)
+            assert all(r["source"] == "oneshot" and r["pinned"] is True for r in rows)
+            assert all("model_config" not in r and "system_prompt" not in r for r in rows)
+    direct = get(exclude="cron,tool,telegram")["recents"]
+    assert "pinned_oneshots" not in direct
+    assert [row["id"] for row in direct["sessions"]].count("O1") == 1
+
+
 class TestSidebarScope:
 
     def test_concrete_profile_sees_only_its_own_slices(self, client, profiles_on_disk):

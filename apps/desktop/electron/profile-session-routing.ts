@@ -77,6 +77,13 @@ function tagRowsWithConnection(rows: unknown[], connectionId: string): void {
   }
 }
 
+function sidebarPins(data: unknown): unknown[] {
+  const slice = data as { pinned_oneshots?: unknown; recents?: { pinned_oneshots?: unknown } } | null
+  const pins = slice?.pinned_oneshots ?? slice?.recents?.pinned_oneshots
+
+  return Array.isArray(pins) ? pins : []
+}
+
 /** Tag the primary aggregate's rows with the connection that actually served them.
  *
  * The primary backend's rows carry no `connection_id`, and the renderer stamps
@@ -99,7 +106,7 @@ export function tagPrimarySessionRows(
     return data
   }
 
-  for (const row of rowsOf(data)) {
+  for (const row of [...rowsOf(data), ...sidebarPins(data)]) {
     if (row && typeof row === 'object') {
       const session = row as Record<string, unknown>
 
@@ -151,6 +158,7 @@ export function tagRegistrySessionResponse(path: string, data: unknown, connecti
     for (const key of ['recents', 'cron', 'messaging']) {
       tagRowsWithConnection(rowsOf(response[key]), connectionId)
     }
+    tagRowsWithConnection(sidebarPins(response.recents), connectionId)
 
     return data
   }
@@ -1570,6 +1578,27 @@ async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPa
   const failed: SessionScanError[] = []
   let messagingTotal = 0
   let contributed = false
+  const wantsPinnedOneshots = url.searchParams.get('recents_exclude')?.split(',').includes('oneshot') === true
+  let pinnedCoverage = wantsPinnedOneshots
+  let invalidPins = false
+  const pinnedOneshots: unknown[] = []
+
+  function collectPins(pins: unknown, profile: string) {
+    if (!wantsPinnedOneshots) {
+      return
+    }
+    // A missing field means version skew, not a successful empty scan.
+    if (pins === undefined) {
+      pinnedCoverage = false
+    } else if (!Array.isArray(pins) || pins.some(pin => pin?.profile !== profile)) {
+      pinnedCoverage = false
+      invalidPins = true
+      failed.push({ profile, error: 'Invalid pinned session owner' })
+    } else {
+      pinnedOneshots.push(...pins)
+      contributed ||= pins.length > 0
+    }
+  }
 
   for (const read of reads) {
     if ('error' in read) {
@@ -1589,6 +1618,8 @@ async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPa
 
       continue
     }
+
+    collectPins(data?.recents?.pinned_oneshots, read.profile)
 
     for (const err of Object.entries(data?.profiles_failed ?? {})) {
       failed.push({ profile: err[0], error: String((err[1] as any)?.error ?? '') })
@@ -1628,6 +1659,15 @@ async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPa
     messaging: { sessions: sortedWindow(rows.messaging, recencyOf, 0, caps.messaging), total: messagingTotal },
     errors,
     storage
+  }
+
+  if (pinnedCoverage) {
+    body.recents.pinned_oneshots = pinnedOneshots
+    if (failed.length) {
+      body.recents.retry = true
+    }
+  } else if (invalidPins) {
+    body.recents.retry = true
   }
 
   const profilesFailed = failedProfiles(failed)

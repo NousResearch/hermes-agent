@@ -51,6 +51,31 @@ describe('buildSessionByAnyId', () => {
 })
 
 describe('resolvePinnedSessions', () => {
+  it('B8c never binds an ambiguous pin to an unpinned twin', () => {
+    const pinned = row('same', {
+      source: 'oneshot', connection_id: 'alpha', pinned: true, profile: 'default', title: 'Alpha',
+      _lineage_root_id: 'root-alpha'
+    })
+    const unpinned = row('same', {
+      source: 'oneshot', connection_id: 'beta', pinned: false, profile: 'worker', title: 'Beta',
+      _lineage_root_id: 'root-beta'
+    })
+    const forward = buildSessionByAnyId([unpinned, pinned], [], [])
+    const reverse = buildSessionByAnyId([pinned, unpinned], [], [])
+
+    expect(resolvePinnedSessions(['same'], forward, [unpinned, pinned], settled)).toEqual([])
+    expect(resolvePinnedSessions(['same'], reverse, [pinned, unpinned], settled)).toEqual([])
+    expect(resolvePinnedSessions(['same'], buildSessionByAnyId([pinned], [], []), [pinned], settled)).toEqual([pinned])
+    expect(resolvePinnedSessions(['same'], buildSessionByAnyId([unpinned], [], []), [unpinned], settled)).toEqual([])
+
+    // A root/tip alias is safe only after the owner-scoped server view has
+    // removed the unrelated twin; insertion order is never that evidence.
+    const scoped = buildSessionByAnyId([row('tip', {
+      source: 'oneshot', connection_id: 'alpha', profile: 'default', pinned: true, title: 'Alpha tip', _lineage_root_id: 'root-alpha'
+    })], [], [])
+    expect(resolvePinnedSessions(['root-alpha'], scoped, [scoped.get('tip')!], settled)).toEqual([scoped.get('tip')])
+  })
+
   it('resolves local pin ids in their hand-picked order', () => {
     const sessions = [row('a'), row('b'), row('c')]
     const index = buildSessionByAnyId(sessions, [], [])

@@ -233,11 +233,7 @@ describe('Portal sidebar', () => {
   // A chat older than the loaded window, moved out of its project in this window, has no loaded row.
   it('lists an older chat moved out of its project under its agent until it is archived', () => {
     const older = makeSessionInfo({
-      id: 'moved-older',
-      last_active: 1,
-      profile: 'default',
-      started_at: 1,
-      title: 'Older moved chat'
+      id: 'moved-older', last_active: 1, profile: 'default', started_at: 1, title: 'Older moved chat'
     })
 
     carryPortalSession({ connectionId: null, profile: 'default' }, 'moved-older', '', {
@@ -260,11 +256,7 @@ describe('Portal sidebar', () => {
 
   it('lists an older detached chat from __no_project__ preview after reload without duplicating once loaded', () => {
     const olderDetached = makeSessionInfo({
-      id: 'older-detached',
-      last_active: 1,
-      profile: 'default',
-      project_id: '',
-      started_at: 1,
+      id: 'older-detached', last_active: 1, profile: 'default', project_id: '', started_at: 1,
       title: 'Detached after reload'
     })
 
@@ -289,11 +281,7 @@ describe('Portal sidebar', () => {
     $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
 
     const older = makeSessionInfo({
-      id: 'moved-here',
-      last_active: 1,
-      profile: 'default',
-      started_at: 1,
-      title: 'Carried local chat'
+      id: 'moved-here', last_active: 1, profile: 'default', started_at: 1, title: 'Carried local chat'
     })
 
     carryPortalSession({ connectionId: null, profile: 'default' }, 'moved-here', '', { hydrated: older, loaded: false })
@@ -307,21 +295,12 @@ describe('Portal sidebar', () => {
     $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
 
     const olderLocal = makeSessionInfo({
-      id: 'preview-local',
-      last_active: 1,
-      profile: 'default',
-      project_id: '',
-      started_at: 1,
+      id: 'preview-local', last_active: 1, profile: 'default', project_id: '', started_at: 1,
       title: 'Local loose preview'
     })
     const olderRemote = makeSessionInfo({
-      connection_id: 'remote-b',
-      id: 'preview-remote',
-      last_active: 1,
-      profile: 'default',
-      project_id: '',
-      started_at: 1,
-      title: 'Remote loose preview'
+      connection_id: 'remote-b', id: 'preview-remote', last_active: 1, profile: 'default', project_id: '',
+      started_at: 1, title: 'Remote loose preview'
     })
 
     setPortalNoProjectPreviewSessions({ connectionId: null, profile: 'default' }, [olderLocal])
@@ -505,26 +484,18 @@ describe('Portal sidebar', () => {
   // and a signed-out connection answers its list but cannot open the chat.
   it.each([
     {
-      name: 'the route its open tile uses',
-      owner: 'lan-direct',
-      sources: { 'lan-direct': {}, 'lan-ssh': {} },
+      name: 'the route its open tile uses', owner: 'lan-direct', sources: { 'lan-direct': {}, 'lan-ssh': {} },
       openOn: 'lan-ssh'
     },
     {
-      name: 'a signed-in route over a signed-out one',
-      owner: 'cloud',
-      sources: { cloud: { needsSignIn: true }, 'lan-ssh': {} },
-      openOn: undefined
+      name: 'a signed-in route over a signed-out one', owner: 'cloud',
+      sources: { cloud: { needsSignIn: true }, 'lan-ssh': {} }, openOn: undefined
     }
   ])('keeps the pinned copy that opens: $name', ({ owner, sources, openOn }) => {
     $apiRequestScope.set({ connectionId: owner, profile: null })
     $fleetRoster.set({
       sources: Object.entries(sources).map(([connectionId, extra]) => ({
-        connectionId,
-        installId: 'gw-lan',
-        kind: 'remote',
-        label: connectionId,
-        reachable: true,
+        connectionId, installId: 'gw-lan', kind: 'remote', label: connectionId, reachable: true,
         ...extra
       })),
       agents: []
@@ -673,9 +644,7 @@ describe('Portal sidebar', () => {
     $messagingSessions.set([telegram])
     $messagingTruncated.set(true)
     vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
-      sessions: [telegram],
-      total: 2,
-      profile_totals: { default: 1, research: 1 }
+      sessions: [telegram], total: 2, profile_totals: { default: 1, research: 1 }
     })
     const actions = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
     mount({ onLoadMoreMessaging: actions.result.current.loadMoreMessagingForPlatform })
@@ -841,9 +810,7 @@ describe('Portal sidebar', () => {
     act(() => {
       $selectedStoredSessionId.set('canonical-tip')
       $openBotChat.set({
-        key: 'legacy::research',
-        openedRegistryId: 'canonical-root',
-        openedSessionId: 'canonical-tip'
+        key: 'legacy::research', openedRegistryId: 'canonical-root', openedSessionId: 'canonical-tip'
       })
     })
     expect(agent.getAttribute('aria-current')).toBe('page')
@@ -896,17 +863,11 @@ describe('Portal sidebar', () => {
       ],
       agents: [
         {
-          connectionId: 'b',
-          connectionKind: 'remote',
-          connectionLabel: 'Beta',
-          profile: 'research',
+          connectionId: 'b', connectionKind: 'remote', connectionLabel: 'Beta', profile: 'research',
           handle: 'research-beta'
         },
         {
-          connectionId: 'a',
-          connectionKind: 'remote',
-          connectionLabel: 'Alpha',
-          profile: 'research',
+          connectionId: 'a', connectionKind: 'remote', connectionLabel: 'Alpha', profile: 'research',
           handle: 'research-alpha'
         }
       ]
@@ -951,9 +912,7 @@ describe('Portal sidebar', () => {
           switched
             ? pending.promise
             : Promise.resolve({
-                recents: { sessions: [local] },
-                cron: { sessions: [] },
-                messaging: { sessions: [] }
+                recents: { sessions: [local] }, cron: { sessions: [] }, messaging: { sessions: [] }
               })
         ) as never
       }
@@ -1091,18 +1050,11 @@ describe('Portal sidebar', () => {
     try {
       $sessions.set([
         makeSessionInfo({
-          id: 'recent',
-          title: 'Recent work',
-          profile: 'research',
-          pinned: true,
-          started_at: now / 1000 - 3 * 86400,
-          last_active: now / 1000 - 5 * 3600
+          id: 'recent', title: 'Recent work', profile: 'research', pinned: true,
+          started_at: now / 1000 - 3 * 86400, last_active: now / 1000 - 5 * 3600
         }),
         makeSessionInfo({
-          id: 'older',
-          title: 'Older work',
-          profile: 'research',
-          started_at: now / 1000 - 86400,
+          id: 'older', title: 'Older work', profile: 'research', started_at: now / 1000 - 86400,
           last_active: now / 1000 - 2 * 3600
         })
       ])
@@ -1131,10 +1083,7 @@ describe('Portal sidebar', () => {
     $apiRequestScope.set({ connectionId: 'a', profile: 'default' })
     $gatewayState.set('open')
     $connectionsRegistry.set({
-      version: 1,
-      secureTokenStorage: true,
-      primary: 'a',
-      connections: [
+      version: 1, secureTokenStorage: true, primary: 'a', connections: [
         {
           id: 'a',
           kind: 'remote',
@@ -1996,5 +1945,53 @@ describe('Portal sidebar', () => {
       view?.unmount()
       $freshDraftReady.set(false)
     }
+  })
+
+  it('B8b keeps one-shot pins only in Portal Pinned', async () => {
+    $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
+    $sessions.set([
+      makeSessionInfo({ id: 'portal-pin', pinned: true, profile: 'default', source: 'oneshot', title: 'Portal one-shot', connection_id: 'local', _lineage_root_id: 'portal-root' }),
+      makeSessionInfo({ id: 'portal-unpinned', pinned: false, profile: 'default', source: 'oneshot', title: 'Portal unpinned', connection_id: 'local' }),
+      makeSessionInfo({ id: 'portal-pin', pinned: true, profile: 'default', source: 'oneshot', title: 'Other machine', connection_id: 'foreign' }),
+      makeSessionInfo({ id: 'portal-ordinary', profile: 'default', title: 'Portal ordinary', connection_id: 'local' })
+    ])
+    $pinnedSessionIds.set([])
+
+    const view = mount()
+    expect(screen.getByRole('region', { name: 'Pinned' }).textContent).toContain('Portal one-shot')
+    expect(screen.getAllByText('Portal one-shot')).toHaveLength(1)
+    expect(screen.queryByText('Portal unpinned')).toBeNull()
+    expect(screen.getByText('Portal ordinary')).toBeTruthy()
+    fireEvent.click(screen.getByText('Portal one-shot'))
+    expect(resume).toHaveBeenCalledWith('portal-pin', expect.objectContaining({ connection_id: 'local', profile: 'default' }))
+
+    act(() => $pinnedSessionIds.set(['portal-root']))
+    act(() => setSidebarAgentHidden({ connectionId: 'local', profile: 'default' }, true))
+    expect(screen.queryByText('Portal one-shot')).toBeNull()
+    expect(screen.getAllByText('Other machine')).toHaveLength(1)
+    act(() => setSidebarAgentHidden({ connectionId: 'local', profile: 'default' }, false))
+    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({ results: [] })
+    searchFor('Portal one-shot')
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Search sessions' }), { key: 'Escape' })
+    const pins = within(screen.getByRole('region', { name: 'Pinned' }))
+    expect(pins.getAllByText('Portal one-shot')).toHaveLength(1)
+    // Twin IDs can be opened by owner, but their mutation menus are intentionally disabled.
+    expect(pins.queryByRole('button', { name: 'Session actions: Portal one-shot' })).toBeNull()
+    act(() => $sessions.set($sessions.get().map(row =>
+      row.connection_id === 'foreign' ? { ...row, id: 'other-pin' } : row
+    )))
+    const update = vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({})
+    try {
+      fireEvent.keyDown(pins.getByRole('button', { name: 'Session actions: Portal one-shot' }), { key: 'Enter' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Unpin/ }))
+      await waitFor(() => expect(update).toHaveBeenCalledWith(
+        'portal-pin', 'PATCH', { pinned: false }, expect.objectContaining({ connectionId: 'local', profile: 'default' })
+      ))
+      expect(screen.queryByText('Portal one-shot')).toBeNull()
+      expect(screen.getAllByText('Other machine')).toHaveLength(1)
+    } finally {
+      update.mockRestore()
+    }
+    view.unmount()
   })
 })

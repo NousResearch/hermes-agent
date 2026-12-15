@@ -76,6 +76,43 @@ def _assert_failed_load(slice_, profile):
 
 
 class TestSidebarFailedLoad:
+    def test_pin_only_profile_is_not_a_failed_or_empty_scan(
+        self, client, profiles_on_disk, monkeypatch
+    ):
+        """B3 preserves a successful pin-only owner beside a retryable failure."""
+        from persistence_assembly import open_persistence, profile_scope
+        from persistence.sqlite.conversation import sessions as sqlite_sessions
+
+        _seed_session(profiles_on_disk["default"], "default-pin", source="oneshot")
+        _seed_session(profiles_on_disk["worker"], "worker-chat")
+        with open_persistence(profile_scope(home=profiles_on_disk["default"])) as store:
+            assert store.sessions.set_pinned("default-pin", True)
+
+        real_list = sqlite_sessions.list_sessions_rich
+        worker_db = (profiles_on_disk["worker"] / "state.db").resolve()
+
+        def fail_worker(holder, *args, **kwargs):
+            if Path(holder.db_path).resolve() == worker_db:
+                raise sqlite3.OperationalError("database is locked")
+            return real_list(holder, *args, **kwargs)
+
+        monkeypatch.setattr(sqlite_sessions, "list_sessions_rich", fail_worker)
+        params = {"recents_profile": "all", "recents_exclude": "oneshot,tool,cron,telegram",
+                  "messaging_exclude": "oneshot,tool,cron,cli,desktop,local"}
+        body = client.get("/api/profiles/sessions/sidebar", params=params).json()
+        assert [row["id"] for row in body["recents"]["pinned_oneshots"]] == ["default-pin"]
+        assert body["recents"]["sessions"] == []
+        assert body["recents"]["profiles_failed"]["worker"]["retry"] is True
+        assert body["recents"]["errors"] == [{"profile": "worker", "error": "database is locked"}]
+        assert body["errors"] == [{"profile": "worker", "error": "database is locked"}]
+
+        scoped = client.get("/api/profiles/sessions/sidebar", params={**params, "recents_profile": "worker"}).json()
+        assert "sessions" not in scoped["recents"]
+        assert scoped["recents"]["failed"] is True
+        assert scoped["recents"]["retry"] is True
+        assert scoped["recents"]["errors"] == [{"profile": "worker", "error": "database is locked"}]
+        assert "pinned_oneshots" not in scoped["recents"]
+
     def test_read_error_is_a_failed_load_not_an_empty_list(
         self, client, profiles_on_disk, monkeypatch
     ):

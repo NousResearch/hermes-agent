@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { ambientOwnerConnectionId } from '@/api/client'
-import { getApiRequestConnection, listAllProfileSessions, listSidebarSessions, type SessionInfo } from '@/hermes'
+import {
+  getApiRequestConnection,
+  listAllProfileSessions,
+  listSidebarSessions,
+  type SessionInfo,
+  type SidebarSessionSlice,
+  type SidebarSessionsResponse
+} from '@/hermes'
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { sameCronSignature } from '@/lib/session-signatures'
 import {
@@ -35,6 +42,7 @@ import {
   MESSAGING_SECTION_LIMIT,
   type MessagingListServer,
   messagingListServerForFetch,
+  sessionPinId,
   setCorruptSessionStores,
   setCronSessions,
   setMessagingListServer,
@@ -51,6 +59,7 @@ import {
 } from '@/store/session'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
+import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { recordSessionWindows } from '@/store/session-windows'
@@ -93,6 +102,111 @@ import {
 // kept prune/archive away from them.
 function sidebarExcludedSources(): string[] {
   return ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool', ...allMessagingSessionSourceIds()]
+}
+
+const isOneshot = (row: SessionInfo) => normalizeSessionSource(row.source) === 'oneshot'
+const pinKey = (row: SessionInfo) =>
+  JSON.stringify([row.connection_id?.trim() || 'local', normalizeProfileKey(row.profile), sessionPinId(row)])
+
+// Some versions report a profile failure only in the summary map. Prefer
+// explicit errors: their connection tag must never be retargeted to primary.
+function recentsScanErrors({ recents, errors, profiles_failed, storage }: SidebarSessionsResponse) {
+  const reported = recents.errors ?? errors
+  if (!recents.pinned_oneshots) {
+    return reported
+  }
+  const failures = { ...profiles_failed, ...recents.profiles_failed }
+  const missing = Object.keys({ ...storage, ...failures }).filter(
+    profile => !reported?.some(error => error.profile === profile)
+  )
+
+  return missing.length
+    ? [...(reported ?? []), ...missing.map(profile => ({ profile, error: failures[profile]?.error ?? 'Unavailable' }))]
+    : reported
+}
+
+function displayRecents(result: SidebarSessionsResponse, recordPinCounts: ReturnType<typeof captureIaPinCounts>) {
+  const { recents } = result
+  const regularRecents = (recents.sessions ?? []).filter(row => !isMessagingSource(row.source) && !isOneshot(row))
+  // Both native and legacy pages have already been validated and owner-stamped by the API.
+  const pins = new Map<string, SessionInfo>()
+  for (const row of recents.pinned_oneshots ?? []) {
+    if (!pins.has(pinKey(row))) {
+      pins.set(pinKey(row), row)
+    }
+  }
+  const displayRows = [...regularRecents, ...pins.values()]
+  const recentsErrors = recentsScanErrors(result)
+  if (recents.pinned_oneshots && !recentsErrors?.length && !recents.failed && !recents.retry && !recents.uncovered_connections?.length) {
+    recordPinCounts({ ...result, recents: { ...recents, sessions: displayRows } })
+  }
+
+  return { regularRecents, displayRows, recentsErrors }
+}
+
+function mergeRecents(previous: SessionInfo[], incoming: SessionInfo[], slice: SidebarSessionSlice, profile: string) {
+  // Ordinary paging can retain a local pin hint and borrow a title from a
+  // bare row. Neither is evidence about a supplemental row's owner or pin.
+  const active = sessionsToKeep(profile, undefined, false)
+  const regular = mergeSessionPage(
+    previous.filter(row => !isOneshot(row)),
+    incoming.filter(row => !isOneshot(row)),
+    new Set([...active, ...$pinnedSessionIds.get()])
+  )
+  const pins = new Map<string, SessionInfo>()
+  // Coverage can re-sort carried rows by activity, so prefer the native
+  // projection even if its rotated tip is less recent than a stale one.
+  const fresh = new Set(slice.pinned_oneshots)
+  for (const row of incoming) {
+    if (isOneshot(row) && (fresh.has(row) || !pins.has(pinKey(row)))) {
+      pins.set(pinKey(row), row)
+    }
+  }
+  const pending = $unconfirmedPinWrites.get()
+  for (const row of dropTombstoned(previous)) {
+    if (!isOneshot(row) || pins.has(pinKey(row))) {
+      continue
+    }
+    const ids = [row.id, sessionPinId(row), ...(row._lineage_ids ?? [])]
+    const scoped = profile === 'all' || (normalizeProfileKey(row.profile) === profile &&
+      (!row.connection_id || row.connection_id === (ambientOwnerConnectionId() || 'local')))
+    // Failed owners were carried by reconcileCoveredSlicePage. Only an
+    // absent supplement or total failure leaves *every* owner unverified.
+    const incomplete = !slice.pinned_oneshots || slice.failed
+    if (scoped && ((incomplete && row.pinned) || ids.some(id => pending.has(id)))) {
+      pins.set(pinKey(row), row)
+    } else if (ids.some(id => active.has(id))) {
+      pins.set(pinKey(row), { ...row, pinned: undefined })
+    }
+  }
+
+  return [...regular, ...pins.values()]
+}
+
+// The synchronous pin watcher must see the actual page first so its write
+// fence can expire. Do not cache a stale positive while an unpin still owns it.
+function settledRecents(): SessionInfo[] {
+  const rows = $sessions.get()
+  const pending = $unconfirmedPinWrites.get()
+  if (!pending.size) {
+    return rows
+  }
+  const local = new Set($pinnedSessionIds.get())
+  const owner = ambientOwnerConnectionId() || 'local'
+  let changed = false
+  const settled = rows.map(row => {
+    if (isOneshot(row) && row.pinned && (!row.connection_id || row.connection_id === owner) &&
+      (pending.has(sessionPinId(row)) || pending.has(row.id)) && !local.has(sessionPinId(row)) && !local.has(row.id)) {
+      changed = true
+      return { ...row, pinned: undefined }
+    }
+    return row
+  })
+  if (changed) {
+    setSessions(settled)
+  }
+
+  return $sessions.get()
 }
 
 // The messaging slice is the inverse: drop cron + every local source so only
@@ -138,7 +252,7 @@ function publishMessagingRefresh(
 // for a chat the user has already navigated away from). `listProfile` is the
 // profile the page lists ('all' = the unified view). Pass `scope` to only
 // keep the active row when it belongs to the profile being paged.
-function sessionsToKeep(listProfile: string, scope?: string): Set<string> {
+function sessionsToKeep(listProfile: string, scope?: string, includePins = true): Set<string> {
   // A gateway PICK is a live activation: the outgoing backend keeps its socket
   // and its turns stay busy in the mirror (the fleet rail reports them there).
   // A scoped page belongs to the backend it was fetched from, so a row that is
@@ -154,7 +268,7 @@ function sessionsToKeep(listProfile: string, scope?: string): Set<string> {
 
   const keep = new Set<string>([
     ...$workingSessionIds.get().filter(local),
-    ...$pinnedSessionIds.get(),
+    ...(includePins ? $pinnedSessionIds.get() : []),
     ...getRecentlySettledSessionIds().filter(local)
   ])
 
@@ -670,9 +784,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         }
 
         if (owns()) {
-          recordPinCounts(result)
           const recents = result.recents
-          const recentsErrors = recents.errors ?? result.errors
+          const { regularRecents, displayRows, recentsErrors } = displayRecents(result, recordPinCounts)
           const primaryRecentsErrors = ownerScopedProfileErrors(recentsErrors, fetchConn)
 
           const scopedRetry =
@@ -688,7 +801,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             shouldSurfaceSessionsLoadError({
               loading: surfaceEmptyError,
               recentsErrors: primaryRecentsErrors,
-              recentsSessions: recents.sessions,
+              recentsSessions: displayRows,
               scopedRetry,
               snapshot,
               storage: result.storage
@@ -704,7 +817,6 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // that returns content-identical rows must keep the previous array
           // identity, or every sidebar memo keyed on $sessions recomputes and the
           // whole list re-renders once per turn/broadcast for nothing.
-          let committedRecents: SessionInfo[] | null = null
           let carriedRecents: SessionInfo[] = []
           setSessions(prev => {
             // An unverified snapshot is not a reconciliation baseline: its rows
@@ -715,10 +827,10 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             const incoming = dropTombstoned(
               reconcileCoveredSlicePage({
                 defaultOwner: fetchConn,
-                errors: recents.errors ?? result.errors,
-                incoming: (recents.sessions ?? []).filter(row => !isMessagingSource(row.source)),
+                errors: recentsErrors,
+                incoming: displayRows,
                 previous,
-                previousOnScreen: prev,
+                previousOnScreen: previous,
                 slice: 'recents',
                 uncoveredConnections: recents.uncovered_connections
               })
@@ -728,22 +840,22 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // (a stale previous slice can still hold the doomed row through
             // the keep set once the tombstone prune has cleared membership).
             const merged = dropRemovalRaced(
-              mergeSessionPage(previous, incoming, sessionsToKeep(sessionProfile)),
+              mergeRecents(previous, incoming, recents, sessionProfile),
               removalSnapshot
             )
-            carriedRecents = carriedRowsFromPrevious(previous, recents.sessions, merged)
+            carriedRecents = carriedRowsFromPrevious(previous, displayRows, merged)
             const next = keepLandedPortalMemberships(merged, membershipEpoch)
 
-            committedRecents = next
-
-            return sameCronSignature(prev, next) ? prev : next
+            return sameCronSignature(prev, next) && prev.every((row, i) => row.connection_id === next[i].connection_id)
+              ? prev
+              : next
           })
-          recordSessionWindows(recents.sessions, limit, recentsErrors ?? [], fetchConn)
+          recordSessionWindows(regularRecents, limit, recentsErrors ?? [], fetchConn)
           recordListSliceRefreshCommit('recents', {
             carriedRows: carriedRecents,
             connectionId: fetchConn,
             errors: primaryRecentsErrors,
-            fetchedRows: recents.sessions,
+            fetchedRows: displayRows,
             sessionProfile,
             startedAt: fetchStartedAt,
             uncoveredConnections: recents.uncovered_connections
@@ -752,9 +864,9 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // the selected row survive the merge) or clears it on an explicit
           // empty page, so deleted/archived rows cannot resurrect next launch.
           markSnapshotIfAuthoritative({
-            committed: committedRecents,
+            committed: settledRecents(),
             errors: recentsErrors,
-            recentsSessions: recents.sessions,
+            recentsSessions: displayRows,
             sessionProfile,
             snapshot
           })

@@ -341,6 +341,46 @@ describe('watchSessionPins', () => {
 })
 
 describe('watchSessionPins remote pull', () => {
+  it('B8d passive reconciliation does not write an unpin', async () => {
+    const profile = $activeGatewayProfile.get()
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(20_000)
+      const server = row('first', { pinned: true, source: 'oneshot', profile: 'default', _lineage_root_id: 'root' })
+      const tip = { ...server, id: 'tip', _lineage_ids: ['root', 'first', 'tip'] }
+      $sessions.set([server])
+      expect($pinnedSessionIds.get()).toEqual(['root'])
+      $sessions.set([])
+      $sessions.set([{ ...server, pinned: undefined }])
+      $activeGatewayProfile.set('worker')
+      $activeGatewayProfile.set('default')
+      $sessions.set([tip])
+      $sessions.set([{ ...server }])
+      $sessions.set([{ ...tip }])
+      await flush()
+      expect($pinnedSessionIds.get()).toEqual(['root'])
+      expect(patch).not.toHaveBeenCalled()
+
+      $pinnedSessionIds.set([])
+      await flush()
+      expect(patch.mock.calls).toEqual([['root', false, 'default']])
+      vi.setSystemTime(29_999)
+      $sessions.set([{ ...tip }])
+      expect($pinnedSessionIds.get()).toEqual([])
+      expect($unconfirmedPinWrites.get().has('root')).toBe(true)
+      vi.setSystemTime(30_000)
+      $sessions.set([{ ...tip }])
+      expect($pinnedSessionIds.get()).toEqual(['root'])
+      expect($unconfirmedPinWrites.get().has('root')).toBe(false)
+      $sessions.set([{ ...tip, pinned: false }])
+      expect($pinnedSessionIds.get()).toEqual([])
+      expect(patch.mock.calls).toEqual([['root', false, 'default']])
+    } finally {
+      $activeGatewayProfile.set(profile)
+      vi.useRealTimers()
+    }
+  })
+
   it('adopts and durably unpins a backend-only messaging pin', async () => {
     $messagingSessions.set([row('photon-pin', { pinned: true, profile: 'messages', source: 'photon' })])
     await flush()

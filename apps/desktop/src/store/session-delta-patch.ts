@@ -13,6 +13,7 @@ import {
   endDeltaFenceRead,
   isDeltaTargetCurrent
 } from '@/store/delta-refresh-watermarks'
+import { $pinnedSessionIds } from '@/store/layout'
 import {
   $gatewayBootGeneration,
   type MergedOwnerSessionsDelta,
@@ -27,10 +28,12 @@ import {
   $messagingSessions,
   $sessions,
   sessionMatchesStoredId,
+  sessionPinId,
   setCronSessions,
   setMessagingSessions,
   setSessions
 } from '@/store/session'
+import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -382,6 +385,37 @@ function fetchScopeFor(
 /** The listing's message floor: a row needs a message, unless it is a voice-only chat (`_voice_chat`). */
 const belowMessageFloor = (row: SessionInfo) => (row.message_count ?? 0) < 1 && row._voice_chat !== true
 
+function pendingContraryPin(row: SessionInfo): boolean {
+  const ids = [row.id, sessionPinId(row), ...(row._lineage_ids ?? [])]
+  const localPins = new Set($pinnedSessionIds.get())
+
+  return ids.some(id => $unconfirmedPinWrites.get().has(id) && localPins.has(id))
+}
+
+function shouldReconcilePinnedOneshot(
+  owner: { connectionId: null | string; profile: string },
+  row: SessionInfo,
+  raw: SessionInfo & { pinned?: unknown; hidden?: boolean | number },
+  rawPinnedSupplied: boolean,
+  allow: AllowedDeltaTargets
+): boolean {
+  if (!allow.recents || normalizeSessionSource(row.source) !== 'oneshot' || !rowMatchesOwner(row, owner)) {
+    return false
+  }
+
+  if (shouldRemoveFromSidebar(row, Boolean(raw.hidden))) {
+    return false
+  }
+
+  const pinIsExplicitlyFalse = rawPinnedSupplied && raw.pinned === false
+
+  if (pinIsExplicitlyFalse) {
+    return pendingContraryPin(row)
+  }
+
+  return true
+}
+
 function shouldRemoveFromSidebar(row: SessionInfo, hidden: boolean): boolean {
   return Boolean(row.archived || hidden || row.is_internal_child || belowMessageFloor(row) || rowIsTombstoned(row))
 }
@@ -644,6 +678,7 @@ async function applySingleSessionDelta(
     }
 
     const raw = fetched as SessionInfo & { end_reason?: null | string; hidden?: boolean | number }
+    const rawPinnedSupplied = Object.hasOwn(raw, 'pinned')
 
     if (raw.end_reason === 'compression' || (fetched.parent_session_id && !existing)) {
       return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
@@ -653,6 +688,10 @@ async function applySingleSessionDelta(
 
     if (tombstoneLifecycleChanged(tombstoneSnapshot, [sessionId, ...tombstoneRowIds(normalized)])) {
       return emptyDeltaPatchResult()
+    }
+
+    if (shouldReconcilePinnedOneshot(owner, normalized, raw, rawPinnedSupplied, allow)) {
+      return emptyDeltaPatchResult({ fallbackToFullRefresh: true })
     }
 
     const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)

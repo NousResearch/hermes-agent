@@ -479,10 +479,14 @@ def nous_api_mode(model: str = "") -> str:
 
 def _nous_anthropic_wire() -> str:
     """``nous.anthropic_wire``: ``"chat"`` (default), ``"native"``, or ``"auto"`` (chat, then per-session
-    promotion decided from the first response; see ``agent/nous_wire.py``). Anything else reads as ``chat``."""
+    promotion decided from the first response; see ``agent/nous_wire.py``). Anything else reads as ``chat``.
+    Use the resolver snapshot when present, otherwise the live config."""
     try:
         from hermes_cli.config import load_config_readonly
-        value = str(((load_config_readonly().get("nous") or {}).get("anthropic_wire")) or "chat").strip().lower()
+        from hermes_cli.runtime_provider import _FROZEN_RUNTIME_CONFIG
+        frozen = _FROZEN_RUNTIME_CONFIG.get()
+        config = load_config_readonly() if frozen is None else frozen
+        value = str(((config.get("nous") or {}).get("anthropic_wire")) or "chat").strip().lower()
     except Exception:
         return "chat"
     return value if value in ("native", "auto") else "chat"

@@ -553,14 +553,14 @@ def list_discovered_repos(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT root, label, last_seen FROM discovered_repos ORDER BY last_seen DESC").fetchall()]
 
 
-def _main_clone_path(target: str) -> Optional[str]:
+def _main_clone_path(target: str, folders: Iterable[str]) -> Optional[str]:
     """``target`` translated into its repository's main clone when it sits in a linked worktree
     (``<main>/<same relative path>``), else None. Read from the worktree's own git metadata (its
     ``commondir``), never from a remote URL, so a separate clone of the same remote never maps here."""
     top = git_toplevel(target)
     if top is None:
         return None
-    main = main_checkout(top)
+    main = main_checkout(top, folders=folders)
     if os.path.normcase(main) == os.path.normcase(top):
         return None
     rel = os.path.relpath(os.path.realpath(target), top)
@@ -574,23 +574,25 @@ def project_for_path(conn: sqlite3.Connection, path: str, *, include_archived: b
     ``git worktree add``/``remove`` wherever the worktree lives."""
     if not str(path or "").strip():
         return None
-    sql = "SELECT pf.project_id AS pid, pf.path AS folder FROM project_folders pf JOIN projects p ON p.id = pf.project_id"
-    if not include_archived:
-        sql += " WHERE p.archived = 0"
-    rows = conn.execute(sql).fetchall()
+    rows = conn.execute(
+        "SELECT pf.project_id AS pid, pf.path AS folder, p.archived FROM project_folders pf "
+        "JOIN projects p ON p.id = pf.project_id"
+    ).fetchall()
+    folders = [(r["folder"], r["pid"]) for r in rows if include_archived or not r["archived"]]
 
-    def owners_of(target: str, spell=lambda folder: folder) -> list[sqlite3.Row]:
-        def owns(folder: str) -> bool:
-            stem = folder.rstrip("/\\")
-            return target == folder or target.startswith(stem + os.sep) or target.startswith(stem + "/")
-        return [row for row in rows if owns(spell(row["folder"]))]
+    def owner(target: str, candidates: Iterable[tuple[str, str]]) -> Optional[str]:
+        matches = ((folder, pid) for folder, pid in candidates
+                   if target == folder or target.startswith(folder.rstrip("/\\") + os.sep))
+        return max(matches, key=lambda match: len(match[0]), default=("", None))[1]
 
-    owners = owners_of(_normalize_path(path))
-    if not owners and rows:
-        # git reports the main clone by its real path, so compare it with each folder's real path.
-        main_path = _main_clone_path(_normalize_path(path))
-        owners = owners_of(main_path, os.path.realpath) if main_path else []
-    return get_project(conn, max(owners, key=lambda r: len(r["folder"]))["pid"]) if owners else None
+    target = _normalize_path(path)
+    pid = owner(target, folders)
+    if not pid and folders:
+        # Archived checkout pointers still identify the repo, but cannot win the lookup.
+        main_path = _main_clone_path(target, (r["folder"] for r in rows))
+        if main_path:
+            pid = owner(main_path, ((os.path.realpath(folder), pid) for folder, pid in folders))
+    return get_project(conn, pid) if pid else None
 
 
 def branch_name_for(project: Project, task_id: str, *, title: str = "") -> str:

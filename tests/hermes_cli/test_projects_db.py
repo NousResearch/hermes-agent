@@ -111,6 +111,31 @@ def test_linked_worktree_outside_the_folder_keeps_its_project(conn, tmp_path):
     assert pdb.project_for_path(conn, str(sibling)) is None
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("storage", [None, "metadata", "metadata/.git"])
+def test_worktree_ownership_uses_checkout_depth_not_alias_or_git_storage(conn, tmp_path, storage):
+    main = tmp_path / "app"
+    (main / "pkg").mkdir(parents=True)
+    alias = tmp_path / "a-much-longer-path-to-app"
+    alias.symlink_to(main, target_is_directory=True)
+    args = []
+    if storage:
+        (tmp_path / storage).parent.mkdir(exist_ok=True)
+        args = ["--separate-git-dir", str(tmp_path / storage)]
+        pdb.create_project(conn, name="Storage", folders=[str(tmp_path / "metadata")])
+    _git(main, "init", "-q", "-b", "main", *args)
+    _git(main, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "i")
+    sibling = tmp_path / "feature"
+    _git(main, "worktree", "add", "-q", "--detach", str(sibling))
+    outer = pdb.create_project(conn, name="App", folders=[str(alias)])
+    inner = pdb.create_project(conn, name="Pkg", folders=[str(main / "pkg")])
+
+    assert pdb.project_for_path(conn, str(sibling)) == pdb.get_project(conn, outer)
+    assert pdb.project_for_path(conn, str(sibling / "pkg" / "deep")) == pdb.get_project(conn, inner)
+    explicit = pdb.create_project(conn, name="Feature", folders=[str(sibling)])
+    assert pdb.project_for_path(conn, str(sibling / "pkg")) == pdb.get_project(conn, explicit)
+
+
 def test_create_dedups_by_primary_path(conn):
     pid = pdb.create_project(conn, name="GeoTrace", folders=["/www/geotrace"])
 

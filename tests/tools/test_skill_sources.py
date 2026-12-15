@@ -56,7 +56,7 @@ def url_block(url: str, *, retrieved: str = "2026-10-22", name: str = "url") -> 
 @pytest.fixture(autouse=True)
 def _private_urls_reset(monkeypatch):
     """Each test starts from the secure default and a clean private-URL cache."""
-    from tools import url_safety
+    from utils import url_safety
 
     monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)
     url_safety._reset_allow_private_cache()
@@ -67,7 +67,7 @@ def _private_urls_reset(monkeypatch):
 
 def allow_private_urls(monkeypatch):
     """Opt into loopback fetches the way a user with a local mirror would."""
-    from tools import url_safety
+    from utils import url_safety
 
     monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "true")
     url_safety._reset_allow_private_cache()

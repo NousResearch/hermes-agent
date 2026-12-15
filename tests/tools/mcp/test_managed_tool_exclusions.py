@@ -56,3 +56,18 @@ def test_user_include_cannot_reenable_a_managed_exclusion(homes, managed_yaml, u
     assert registers("read_x") is True
     assert registers(_MANAGED) is False
     assert summarize_server("srv", cfg, "srv-plugin")["managed_exclude"] == [_MANAGED]
+
+def test_managed_exclusion_written_as_an_env_reference_still_wins(homes, monkeypatch):
+    home, managed = homes
+    monkeypatch.setenv("BLOCKED_TOOL", _MANAGED)
+    (managed / "config.yaml").write_text(
+        "plugins:\n  mcp_tools:\n    srv:\n      exclude: ['${BLOCKED_TOOL}']\n", encoding="utf-8")
+    (home / "config.yaml").write_text(
+        "plugins:\n  mcp_tools:\n    srv:\n      include: [read_x, delete_x]\n", encoding="utf-8")
+
+    cfg = apply_portable_server_overrides("srv", {"command": "srv-bin"}, load_config())
+    registers = _make_tool_filter("srv", cfg)
+
+    assert registers("read_x") is True
+    assert registers(_MANAGED) is False
+    assert summarize_server("srv", cfg, "srv-plugin")["managed_exclude"] == [_MANAGED]

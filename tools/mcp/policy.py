@@ -18,7 +18,7 @@ from typing import Any, Generator, Mapping, Optional
 from approval.context import get_current_session_key
 from approval.gate import is_approval_bypass_active, is_approved
 from hermes_cli.config_backend import ConfigBackendUnavailable
-from hermes_cli.managed_scope import load_managed_config
+from hermes_cli.managed_scope import apply_managed_overlay, load_managed_config
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp.errors import _is_auth_error
 from tools.mcp.models import _AdmissionLapsed, _key_scope, _resolve_server_key, _server_key
@@ -164,8 +164,10 @@ def managed_tool_exclusions(server_name: str) -> tuple[str, ...]:
     Read from both places a filter can live (``mcp_servers.<name>.tools.exclude`` and the plugin override
     ``plugins.mcp_tools.<name>.exclude``). The managed overlay deep-merges leaf by leaf, so a user ``include``
     list sits beside a pinned ``exclude`` and, include winning, would re-enable it: callers AND this in.
+    The managed layer is read through the same overlay ``load_config`` applies, so ``${VAR}`` refs expand
+    exactly as they do in the effective config (against the process environment only).
     """
-    managed = load_managed_config()
+    managed = apply_managed_overlay({})
     plugins = managed.get("plugins")
     servers = managed.get("mcp_servers")
     native = servers.get(server_name) if isinstance(servers, dict) else None

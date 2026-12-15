@@ -134,9 +134,17 @@ def _claim_onboarding(step: str, event: str) -> bool:
 
     directory = get_hermes_home() / "telemetry" / "shared_metrics" / ONBOARDING_LATCH_DIRNAME
     directory.mkdir(parents=True, exist_ok=True)
-    if not _first_use_in_order(directory, f"{step}:{event}"):
+    key = f"{step}:{event}"
+    if not _first_use_in_order(directory, key):
         return False
     try:
+        # Sibling files have different names. Elect one winner across processes
+        # before publishing its specific step for downstream prerequisites.
+        for group in DESKTOP_FIRST_USE_EXCLUSIVE:
+            if key in group:
+                slot = "choice" if step.startswith("choice_") else "auth-outcome"
+                os.close(os.open(directory / slot, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                break
         os.close(os.open(directory / f"{step}.{event}", os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     except FileExistsError:
         return False

@@ -497,21 +497,20 @@ telegram:
 
 仅在旧版群组中（明确提及不应覆盖回复和唤醒词触发）才将 `exclusive_bot_mentions: false`。
 
-要运行多个智能体，每个智能体运行一次 gateway 命令。例如：
+要运行多个智能体，请为每个智能体配置自己的 bot token，并从默认智能体运行一个 gateway——它服务主机上的所有智能体。针对单个智能体的生命周期命令只作用于该智能体：
 
 ```bash
-# 默认配置文件
+# 主机 gateway（所有智能体）
 hermes gateway start
 hermes gateway status
-hermes gateway stop
 
-# 命名配置文件
-hermes -p research gateway start
+# 主机上的某个命名智能体
+hermes -p research gateway stop      # 让 research 下线；其他智能体继续运行
+hermes -p research gateway start     # 让它重新上线
 hermes -p research gateway status
-hermes -p research gateway stop
 ```
 
-对于小型固定机器人集群，使用 shell 循环或脚本，对默认智能体调用 `hermes gateway <action>`，对每个命名智能体调用 `hermes -p <profile> gateway <action>`。这比假设单个进程级命令在每个服务管理器上控制所有命名智能体更可靠。
+详见英文文档 “Running Many Gateways at Once” 中的 “Stopping one agent without stopping the host” 一节。
 
 ### 故障排除：私聊正常但群组无响应
 

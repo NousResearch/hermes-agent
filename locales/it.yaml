@@ -2897,6 +2897,18 @@ cli:
       unsupported: "(._.) Non è un file immagine supportato: {name}"
       attached: "📎 Immagine allegata: {name}"
       now_type_prompt: "Ora digita il tuo prompt (o usa --image in modalità query singola): {text}"
+      brief:
+        usage: "Uso: /image brief [show|shape <landscape|square|portrait>|text <…>|ref <…>|starter <{starters}>|confirm|clear]"
+        empty: "Nessun brief immagine. Inizia con /image brief shape portrait (non viene generato nulla)."
+        summary: "Brief immagine (solo bozza): formato {shape} · testo da mantenere \"{text}\" · riferimento {ref} · modello {starter}"
+        target: "Backend attivo: {provider} {model} · formati: {shapes}"
+        converted: "⚠ Questo backend non può generare {intent}; genererebbe {shape} ({size}). La tua intenzione {intent} resta salvata."
+        status_draft: "Non ancora confermato. Esegui /image brief confirm quando va bene."
+        status_confirmed: "Confermato per il backend attivo."
+        status_needs_reconfirm: "Il backend immagini è cambiato dalla tua conferma. La generazione è in pausa fino a /image brief confirm o /image brief clear."
+        invalid_shape: "(._.) Formato sconosciuto {value}. Scegli: {choices}"
+        invalid_starter: "(._.) Modello sconosciuto {value}. Scegli: {choices}"
+        cleared: "Brief immagine cancellato."
     tools:
       usage: "(._.) Uso: /tools {subcommand} <name> [name ...]"
       example_toolset: "Toolset integrato:  /tools {subcommand} web"

@@ -28,6 +28,7 @@ def _load_fal_client() -> Any:
     return fal_client
 
 
+from agent import image_brief
 from tools.context import run_async
 from tools.debug_helpers import DebugSession
 from tools.fal_common import (
@@ -830,6 +831,9 @@ def _handle_image_generate(args, **kw):
         args.get("image_url"), args.get("reference_image_urls"), task_id)
     if confine_error is not None:
         return confine_error
+    brief_block = image_brief.generation_block(active_image_shapes)
+    if brief_block is not None:  # confirmed brief, backend changed since: no paid call until reconfirmed
+        return tool_error(brief_block)
     # Order matters: explicit plugin provider, then the model-driven managed gateways (Krea /
     # Portal — only under the "nous"/unset selection, so BYO/direct FAL stays untouched), then FAL.
     sources = dict(image_url=image_url, reference_image_urls=reference_image_urls,
@@ -880,6 +884,44 @@ def _fall_back_to_fal(raw: str, prompt: str, aspect_ratio: str, sources: dict[st
 _NO_CAPABILITIES = {"modalities": ["text"], "max_reference_images": 0, "supports_upscale": False}
 
 
+def _active_plugin_name() -> Optional[str]:
+    """Plugin that services the next call (managed Krea/Portal model, else a non-FAL provider)."""
+    managed = _managed_model_plugin()
+    if managed is not None:
+        return managed[0]
+    configured_provider = _read_configured_image_provider()
+    return configured_provider if configured_provider and configured_provider != "fal" else None
+
+
+def active_image_shapes() -> dict[str, Any]:
+    """``provider``, ``model`` and ``shapes`` (semantic shape -> native size) of the active backend.
+
+    FAL reads the model's catalog size table. A plugin declares ``aspect_ratios`` in
+    ``capabilities()`` (a list of shapes, or a shape -> native size mapping); undeclared means
+    every shape is accepted at the provider's own size (shown as ``""``). Never raises.
+    """
+    info = _active_image_capabilities()
+    shapes: dict[str, str] = {}
+    plugin_name = _active_plugin_name()
+    declared: Any = None
+    if plugin_name:
+        try:
+            provider = _get_plugin_provider(plugin_name)
+            declared = (provider.capabilities() or {}).get("aspect_ratios") if provider else None
+        except Exception:
+            declared = None
+        if isinstance(declared, dict):
+            shapes = {k: str(v) for k, v in declared.items() if k in VALID_ASPECT_RATIOS}
+        elif isinstance(declared, (list, tuple)):
+            shapes = {k: "" for k in declared if k in VALID_ASPECT_RATIOS}
+        else:
+            shapes = {k: "" for k in VALID_ASPECT_RATIOS}
+    else:
+        _model_id, meta = _resolve_fal_model()
+        shapes = {k: str(v) for k, v in meta["sizes"].items() if k in VALID_ASPECT_RATIOS}
+    return {"provider": info.get("provider", ""), "model": info.get("model", ""), "shapes": shapes}
+
+
 def _active_image_capabilities() -> dict[str, Any]:
     """Best-effort capabilities of the active backend/model; never raises.
 
@@ -888,14 +930,7 @@ def _active_image_capabilities() -> dict[str, Any]:
     Fail-closed: an undeclared capability is advertised as absent.
     """
     info: dict[str, Any] = dict(_NO_CAPABILITIES)
-    configured_provider = _read_configured_image_provider()
-    managed = _managed_model_plugin()
-    if managed is not None:
-        plugin_name = managed[0]
-    elif configured_provider and configured_provider != "fal":
-        plugin_name = configured_provider
-    else:
-        plugin_name = None
+    plugin_name = _active_plugin_name()
     if plugin_name:
         try:
             provider = _get_plugin_provider(plugin_name)

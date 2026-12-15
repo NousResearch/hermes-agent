@@ -2897,6 +2897,18 @@ cli:
       unsupported: "(._.) 不支持的图片文件：{name}"
       attached: "📎 已附加图片：{name}"
       now_type_prompt: "现在输入你的提示词（或在单次查询模式下使用 --image）：{text}"
+      brief:
+        usage: "用法：/image brief [show|shape <landscape|square|portrait>|text <…>|ref <…>|starter <{starters}>|confirm|clear]"
+        empty: "还没有图像简报。用 /image brief shape portrait 开始（不会生成任何内容）。"
+        summary: "图像简报（仅草稿）：形状 {shape} · 保留文字 \"{text}\" · 参考 {ref} · 起始模板 {starter}"
+        target: "当前后端：{provider} {model} · 形状：{shapes}"
+        converted: "⚠ 该后端无法生成 {intent}，将生成 {shape}（{size}）。你的 {intent} 意图已保留。"
+        status_draft: "尚未确认。确认无误后运行 /image brief confirm。"
+        status_confirmed: "已针对当前后端确认。"
+        status_needs_reconfirm: "确认后图像后端已更改。在 /image brief confirm 或 /image brief clear 之前暂停图像生成。"
+        invalid_shape: "(._.) 未知形状 {value}。可选：{choices}"
+        invalid_starter: "(._.) 未知起始模板 {value}。可选：{choices}"
+        cleared: "已清除图像简报。"
     tools:
       usage: "(._.) 用法：/tools {subcommand} <名称> [名称 ...]"
       example_toolset: "内置工具集：  /tools {subcommand} web"

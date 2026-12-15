@@ -347,6 +347,22 @@ GPT Image 2 maps to 4:3 presets rather than 16:9 because its minimum pixel count
 
 This translation happens in `_build_fal_payload()` — agent code never has to know about per-model schema differences.
 
+### Draft an image brief before rendering
+
+In the classic CLI, `/image brief` keeps a small, profile-local draft of what you want before anything is generated: the shape, text that must appear verbatim, an optional reference and a design starter. Editing or confirming a brief never generates an image.
+
+```
+/image brief shape portrait
+/image brief text "SUMMER SALE"
+/image brief starter poster        # poster, social-post, infographic, product-shot, banner
+/image brief ref ~/photos/product.png
+/image brief                       # show the brief against the active backend
+/image brief confirm
+/image brief clear
+```
+
+`/image brief` lists the shapes the active backend really offers with their native size (for example `portrait (1024x1536)`). If the backend cannot render your shape, the brief shows what it would render instead and keeps your original intent. After you confirm, switching to a backend or model that would render the brief differently pauses `image_generate`: it refuses before any provider call until you run `/image brief confirm` again or `/image brief clear`.
+
 ## Upscaling
 
 ### Opt-in only

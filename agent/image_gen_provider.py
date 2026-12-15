@@ -37,7 +37,9 @@ class ImageGenProvider(CatalogProviderBase):
         ``supports_upscale`` (bool), ``creative_controls`` (names from the tool's creative-control
         vocabulary: ``creativity``, ``intensity``, ``complexity``, ``movement``, ``thinking``,
         ``resolution``) and
-        ``source_image_role`` (``"style"`` when image inputs set the look and are not edited). Surfaced in the
+        ``source_image_role`` (``"style"`` when image inputs set the look and are not edited) and
+        ``aspect_ratios`` (renderable shapes as a list, or a shape -> native size mapping; read by
+        ``/image brief``, absent = every shape at the provider's own sizing). Surfaced in the
         dynamic tool schema so the model knows when ``image_url`` / ``upscale`` / each control is
         honored, and only declared controls are passed to :meth:`generate`; the text-only default
         keeps non-overriding providers backward compatible."""

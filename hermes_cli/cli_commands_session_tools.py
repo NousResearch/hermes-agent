@@ -253,6 +253,8 @@ class CLICommandsSessionToolsMixin:
             return
 
         path_token, _remainder = _split_path_input(raw_args)
+        if path_token == "brief" and _resolve_attachment_path(path_token) is None:
+            return self._handle_image_brief(raw_args.split(None, 1)[1] if " " in raw_args else "")
         image_path = _resolve_attachment_path(path_token)
         if image_path is None:
             return _cp(_dim_line(_t("image.not_found", path=path_token)))
@@ -262,6 +264,32 @@ class CLICommandsSessionToolsMixin:
         _cp(f"  {_t('image.attached', name=image_path.name)}")
         if _remainder:
             _cprint(f"  {_DIM}{_t('image.now_type_prompt', text=_remainder)}{_RST}")
+
+    def _handle_image_brief(self, args: str):
+        """``/image brief [shape|text|ref|starter <value>|confirm|clear]``: edit the draft-only
+        image brief. Never generates; ``confirm`` pins the active backend's resolved target."""
+        from agent import image_brief
+        from agent.image_gen_provider import VALID_ASPECT_RATIOS
+        from tools.image_generation_tool import active_image_shapes
+        sub, _, value = args.strip().partition(" ")
+        brief = image_brief.load_brief()
+        if sub == "clear":
+            image_brief.clear_brief()
+            return _cp(f"  {_t('image.brief.cleared')}")
+        if sub in image_brief.FIELDS:
+            if not value.strip():
+                return _cp(_dim_line(_t("image.brief.usage", starters="|".join(image_brief.STARTERS))))
+            error = image_brief.set_field(brief, sub, value)
+            if error:
+                choices = VALID_ASPECT_RATIOS if sub == "shape" else image_brief.STARTERS
+                return _cp(_dim_line(_t(f"image.brief.{error}", value=value.strip(), choices=", ".join(choices))))
+            image_brief.save_brief(brief)
+        elif sub == "confirm" and brief:
+            image_brief.save_brief(image_brief.confirm(brief, active_image_shapes()))
+        elif sub not in ("", "show", "confirm"):
+            return _cp(_dim_line(_t("image.brief.usage", starters="|".join(image_brief.STARTERS))))
+        for line in image_brief.describe(brief, active_image_shapes()):
+            _cp(f"  {line}")
 
     # ---- /tools, /profile -----------------------------------------------------------------
     def _handle_tools_command(self, cmd: str):

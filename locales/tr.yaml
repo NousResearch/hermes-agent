@@ -2897,6 +2897,18 @@ cli:
       unsupported: "(._.) Desteklenen bir görüntü dosyası değil: {name}"
       attached: "📎 Görüntü eklendi: {name}"
       now_type_prompt: "Şimdi isteminizi yazın (veya tek sorgu modunda --image kullanın): {text}"
+      brief:
+        usage: "Kullanım: /image brief [show|shape <landscape|square|portrait>|text <…>|ref <…>|starter <{starters}>|confirm|clear]"
+        empty: "Henüz görsel özeti yok. /image brief shape portrait ile başlayın (hiçbir şey üretilmez)."
+        summary: "Görsel özeti (yalnızca taslak): biçim {shape} · korunacak metin \"{text}\" · referans {ref} · başlangıç {starter}"
+        target: "Etkin arka uç: {provider} {model} · biçimler: {shapes}"
+        converted: "⚠ Bu arka uç {intent} üretemez; {shape} ({size}) üretir. {intent} niyetiniz korunur."
+        status_draft: "Henüz onaylanmadı. Uygun olduğunda /image brief confirm çalıştırın."
+        status_confirmed: "Etkin arka uç için onaylandı."
+        status_needs_reconfirm: "Onayınızdan sonra görsel arka ucu değişti. /image brief confirm veya /image brief clear yapılana kadar görsel üretimi duraklatıldı."
+        invalid_shape: "(._.) Bilinmeyen biçim {value}. Seçin: {choices}"
+        invalid_starter: "(._.) Bilinmeyen başlangıç {value}. Seçin: {choices}"
+        cleared: "Görsel özeti silindi."
     tools:
       usage: "(._.) Kullanım: /tools {subcommand} <ad> [ad ...]"
       example_toolset: "Yerleşik araç seti:  /tools {subcommand} web"

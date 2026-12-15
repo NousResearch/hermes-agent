@@ -2897,6 +2897,18 @@ cli:
       unsupported: "(._.) 対応していない画像ファイルです: {name}"
       attached: "📎 画像を添付しました: {name}"
       now_type_prompt: "続けてプロンプトを入力してください（単発クエリモードでは --image を使用）: {text}"
+      brief:
+        usage: "使い方: /image brief [show|shape <landscape|square|portrait>|text <…>|ref <…>|starter <{starters}>|confirm|clear]"
+        empty: "画像ブリーフはまだありません。/image brief shape portrait で始めましょう（生成は行われません）。"
+        summary: "画像ブリーフ（下書きのみ）: 形状 {shape} · 保持するテキスト \"{text}\" · 参照 {ref} · スターター {starter}"
+        target: "有効なバックエンド: {provider} {model} · 形状: {shapes}"
+        converted: "⚠ このバックエンドは {intent} を生成できず、{shape} ({size}) になります。{intent} の意図は保持されます。"
+        status_draft: "まだ確認されていません。問題なければ /image brief confirm を実行してください。"
+        status_confirmed: "有効なバックエンドで確認済みです。"
+        status_needs_reconfirm: "確認後に画像バックエンドが変わりました。/image brief confirm または /image brief clear まで画像生成は一時停止します。"
+        invalid_shape: "(._.) 不明な形状 {value}。選択肢: {choices}"
+        invalid_starter: "(._.) 不明なスターター {value}。選択肢: {choices}"
+        cleared: "画像ブリーフを削除しました。"
     tools:
       usage: "(._.) 使い方: /tools {subcommand} <name> [name ...]"
       example_toolset: "組み込みツールセット:  /tools {subcommand} web"

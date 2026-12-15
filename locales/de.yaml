@@ -2897,6 +2897,18 @@ cli:
       unsupported: "(._.) Keine unterstützte Bilddatei: {name}"
       attached: "📎 Bild angehängt: {name}"
       now_type_prompt: "Geben Sie jetzt Ihren Prompt ein (oder verwenden Sie --image im Einzelabfrage-Modus): {text}"
+      brief:
+        usage: "Verwendung: /image brief [show|shape <landscape|square|portrait>|text <…>|ref <…>|starter <{starters}>|confirm|clear]"
+        empty: "Noch kein Bild-Briefing. Beginne mit /image brief shape portrait (es wird nichts generiert)."
+        summary: "Bild-Briefing (nur Entwurf): Format {shape} · Text beibehalten \"{text}\" · Referenz {ref} · Vorlage {starter}"
+        target: "Aktives Backend: {provider} {model} · Formate: {shapes}"
+        converted: "⚠ Dieses Backend kann {intent} nicht rendern; es würde {shape} ({size}) rendern. Deine Absicht {intent} bleibt erhalten."
+        status_draft: "Noch nicht bestätigt. Führe /image brief confirm aus, wenn alles passt."
+        status_confirmed: "Für das aktive Backend bestätigt."
+        status_needs_reconfirm: "Das Bild-Backend hat sich seit deiner Bestätigung geändert. Die Bildgenerierung pausiert bis /image brief confirm oder /image brief clear."
+        invalid_shape: "(._.) Unbekanntes Format {value}. Wähle: {choices}"
+        invalid_starter: "(._.) Unbekannte Vorlage {value}. Wähle: {choices}"
+        cleared: "Bild-Briefing gelöscht."
     tools:
       usage: "(._.) Verwendung: /tools {subcommand} <name> [name ...]"
       example_toolset: "Integriertes Toolset:  /tools {subcommand} web"

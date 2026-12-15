@@ -123,6 +123,9 @@ class MyBackendImageGenProvider(ImageGenProvider):
         # `intensity`, `complexity`, `movement`, `thinking`, `resolution`. Only declared controls appear
         # in the schema and reach generate() as kwargs. "source_image_role": "style"
         # tells the model that image inputs set the look and are not edited.
+        # "aspect_ratios" names the shapes you can render, as a list
+        # (["square"]) or a shape -> native size map ({"portrait": "1024x1536"});
+        # `/image brief` shows it. Omitted = every shape at your own sizing.
         return {"modalities": ["text", "image"], "max_reference_images": 4}
 
     def generate(

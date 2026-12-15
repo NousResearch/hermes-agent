@@ -132,7 +132,6 @@ def _format_trust_gate_arguments(args: dict) -> str:
 
 def _raw_server_entry_trust(server_name: str, home: Path) -> Any:
     from hermes_cli.config_backend import read_config_doc_readonly
-    from hermes_cli.managed_scope import load_managed_config
 
     def entry(doc):
         servers = doc.get("mcp_servers") if isinstance(doc, dict) else None

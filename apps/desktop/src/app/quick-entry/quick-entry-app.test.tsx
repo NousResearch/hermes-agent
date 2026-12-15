@@ -136,6 +136,44 @@ describe('QuickEntryApp', () => {
     expect((input as HTMLInputElement).value).toBe('review')
   })
 
+  it.each(['reopen', 'switch chat'])('releases an unfinished file drop on %s', async action => {
+    let shown!: () => void
+    let finish!: (value: unknown) => void
+    const releaseFile = vi.fn()
+    const stageFile = vi.fn(
+      () =>
+        new Promise(resolve => {
+          finish = resolve
+        })
+    )
+    Object.assign(window.hermesDesktop!, { getPathForFile: () => '/docs/report.pdf' })
+    Object.assign(window.hermesDesktop!.quickEntry!, {
+      onShown: (fn: () => void) => {
+        shown = fn
+      },
+      releaseFile,
+      stageFile
+    })
+    const { container } = render(<QuickEntryApp />)
+    const select = (chat: string) =>
+      pushState?.({ connected: true, current: { agent: 'work', chat, machine: 'local' }, sessions: [] })
+    act(() => select('alpha'))
+    fireEvent.drop(screen.getByRole('textbox'), { dataTransfer: { files: [new File([], 'report.pdf')] } })
+    expect(stageFile).toHaveBeenCalledOnce()
+    act(() => {
+      if (action === 'reopen') {
+        window.dispatchEvent(new Event('blur'))
+        shown()
+      } else {
+        select('bravo')
+      }
+    })
+    await act(async () => finish({ id: 'held', label: 'report.pdf' }))
+    expect(releaseFile).toHaveBeenCalledExactlyOnceWith('held')
+    expect(container.querySelector('[data-slot=quick-entry-file]')).toBeNull()
+    expect(window.hermesDesktop!.quickEntry!.submit).not.toHaveBeenCalled()
+  })
+
   it('paints every native target option with matching theme foreground and background tokens', () => {
     render(<QuickEntryApp />)
 

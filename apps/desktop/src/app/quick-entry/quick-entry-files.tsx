@@ -6,7 +6,8 @@ import {
   type QuickComposerState,
   quickEntryBusy,
   quickEntryCanStageFile,
-  type QuickEntryFileAttachment
+  type QuickEntryFileAttachment,
+  sameQuickEntryRecipient
 } from '@/store/quick-entry'
 
 import { QUICK_ENTRY_SMALL_BUTTON_STYLE } from './quick-entry-window-picker'
@@ -38,11 +39,14 @@ export function useQuickEntryFiles(
       // A stage still in flight when the window is dismissed and summoned again
       // must not land as a chip in the new summon: its generation moved on.
       const owner = stateRef.current.generation
+      const recipient = stateRef.current.recipient ?? stateRef.current.current
+      const canStage = () =>
+        quickEntryCanStageFile(stateRef.current) && sameQuickEntryRecipient(recipient, stateRef.current.current)
 
       for (const file of files) {
         // A drop never changes where the prompt goes. With a picked or new
         // chat selected the file is refused, and the selection stays.
-        if (!quickEntryCanStageFile(stateRef.current)) {
+        if (!canStage()) {
           setFileError(copy.fileTargetLocked.replace('{file}', file.name || '?'))
           continue
         }
@@ -60,7 +64,7 @@ export function useQuickEntryFiles(
 
         if (!staged) {
           setFileError(copy.fileUnavailable.replace('{file}', file.name || '?'))
-        } else if (quickEntryCanStageFile(stateRef.current)) {
+        } else if (canStage()) {
           dispatch({ file: staged, generation: owner, type: 'file' })
         } else {
           void api?.quickEntry?.releaseFile?.(staged.id)

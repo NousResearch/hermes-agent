@@ -4,6 +4,7 @@ Imported into ``tests/conftest.py`` so pytest registers the fixture there;
 ``pytest_plugins`` is not an option because ``tests/conftest.py`` is not the
 rootdir conftest (the rootdir is the repo root, where ``pyproject.toml`` lives).
 """
+import errno
 from pathlib import Path
 
 import pytest
@@ -135,6 +136,10 @@ def _live_system_guard(request, monkeypatch):
             return False
         try:
             return _psutil.Process(pid).status() == _psutil.STATUS_ZOMBIE
+        except _psutil.NoSuchProcess:
+            # Reaped since the subtree walk (init collected the zombie): a real kill would find no
+            # process, so answer as it would, without sending a signal a reused PID could receive.
+            raise ProcessLookupError(errno.ESRCH, _os.strerror(errno.ESRCH), pid) from None
         except Exception:
             return False
 

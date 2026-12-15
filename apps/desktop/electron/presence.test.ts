@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { attachPresenceSource, PRESENCE_POLL_MS, type PresenceSnapshot } from './presence'
 
 class FakeWindow extends EventEmitter {
+  isDestroyed = () => false
   readonly sent: PresenceSnapshot[] = []
   readonly webContents = {
     isDestroyed: () => false,

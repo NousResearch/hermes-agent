@@ -109,12 +109,16 @@ class SSHEnvironment(BaseEnvironment):
 
     def __init__(self, host: str, user: str, cwd: str = "~",
                  timeout: int = 60, port: int = 22, key_path: str = "",
-                 probe_only: bool = False, sync_files: bool = True, persistent: bool = True):
+                 probe_only: bool = False, sync_files: bool = True, persistent: bool = True,
+                 passthrough_env: bool = True):
         from terminal_backends.config import coerce_ssh_remote_cwd
 
         # cwd may be a raw terminal.cwd naming a directory on the machine running Hermes; coercion is
         # idempotent, so callers that already coerced are unaffected.
         super().__init__(cwd=coerce_ssh_remote_cwd(cwd, "ssh"), timeout=timeout, persist_env=persistent)
+        self._passthrough_env = passthrough_env
+        if not passthrough_env:
+            self._profile_scoped_passthrough = False
         self.host, self.user, self.port, self.key_path = host, user, port, key_path
         self.control_dir, self._owns_control_dir = _open_control_dir()
         # Short, deterministic socket name: the path must stay under macOS's 104-byte sun_path
@@ -346,7 +350,10 @@ class SSHEnvironment(BaseEnvironment):
         client's env carries the values, so secrets never enter the remote ``bash -c`` argv. The
         remote sshd must ``AcceptEnv`` them (#14091). Profile-scoped names missing from the active
         scope are unset remotely so a shared host cannot serve another profile's value."""
-        values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
+        values, unset_names = (
+            resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
+            if getattr(self, "_passthrough_env", True) else ({}, set())
+        )
         pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
         script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
         cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(script), login)

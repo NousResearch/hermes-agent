@@ -39,6 +39,8 @@ export interface CanonicalRoom {
   room_id: string
   name: string
   members: CanonicalRoomMember[]
+  /** Served profile that owns the room, returned by `groups.list_all`. */
+  profile?: string
   authority_gateway_id?: string
   authority_epoch?: number
   disbanded_at?: number | null
@@ -124,16 +126,43 @@ export async function discoverCanonicalGroups(
 }
 
 /** Every live room on `route`, all pages. */
-export async function listCanonicalRooms(route: CanonicalGroupRoute): Promise<CanonicalRoom[]> {
+export function listCanonicalRooms(route: CanonicalGroupRoute): Promise<CanonicalRoom[]> {
+  return listCanonicalRoomPages(route, 'groups.list')
+}
+
+/** Every visible room this gateway serves, all pages. */
+/** Every served profile's rooms, and the profiles whose rooms could not be read this time
+ *  (their rooms are missing from this answer, not gone). */
+export async function listAllCanonicalRooms(
+  route: CanonicalGroupRoute
+): Promise<{ rooms: CanonicalRoom[]; unreadProfiles: string[] }> {
+  const unread = new Set<string>()
+  const rooms = await listCanonicalRoomPages(route, 'groups.list_all', page =>
+    page.unread_profiles?.forEach(profile => unread.add(profile))
+  )
+
+  return { rooms, unreadProfiles: [...unread] }
+}
+
+interface CanonicalRoomPage {
+  next_offset: number | null
+  rooms: CanonicalRoom[]
+  unread_profiles?: null | string[]
+}
+
+async function listCanonicalRoomPages(
+  route: CanonicalGroupRoute,
+  method: 'groups.list' | 'groups.list_all',
+  onPage?: (page: CanonicalRoomPage) => void
+): Promise<CanonicalRoom[]> {
   const rooms: CanonicalRoom[] = []
   let offset = 0
 
   for (;;) {
-    const page = await canonicalGroupRequest<{ rooms: CanonicalRoom[]; next_offset: number | null }>(
-      route, 'groups.list', { limit: 100, offset }
-    )
+    const page = await canonicalGroupRequest<CanonicalRoomPage>(route, method, { limit: 100, offset })
 
     rooms.push(...page.rooms)
+    onPage?.(page)
 
     if (page.next_offset === null) {break}
 

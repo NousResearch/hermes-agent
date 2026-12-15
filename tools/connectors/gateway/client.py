@@ -9,14 +9,17 @@ import logging
 import os
 import re
 import time
+from urllib.parse import urlsplit
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 
+import httpx
 import requests
 from pydantic import ValidationError
 
 from agent.redact import redact_sensitive_text
+from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.config import session_platform
 from tools.connectors.gateway.errors import (
@@ -82,19 +85,8 @@ class Transport(Protocol):
     ) -> Any: ...
 
 
-class StorageTransport(Protocol):
-    """Plain HTTP to presigned storage URLs: never carries the gateway's auth headers."""
-
-    def request(
-        self,
-        method: str,
-        url: str,
-        *,
-        headers: Optional[dict] = None,
-        data: Optional[bytes] = None,
-        timeout: Optional[float] = None,
-        stream: bool = False,
-    ) -> Any: ...
+def _public_storage_client() -> httpx.Client:
+    return create_ssrf_safe_client(public_only=True, trust_env=False, follow_redirects=False)
 
 
 def _default_transport() -> Transport:
@@ -127,10 +119,10 @@ class ConnectorClient:
         call: Optional[CallRef] = None,
         initiator: Optional[wire.ConnectorInitiator] = None,
         sleep: Callable[[float], None] = time.sleep,
-        storage: Optional[StorageTransport] = None,
+        storage_factory: Optional[Callable[[], httpx.Client]] = None,
     ) -> None:
         self._transport = transport or _default_transport()
-        self._storage = storage or requests
+        self._storage_client = storage_factory or _public_storage_client
         self._endpoint_resolver = endpoint_resolver or _default_endpoint_resolver
         self._header_provider = header_provider or _default_header_provider
         # The model call this client serves, and who asked for a connect; both go on the wire.
@@ -215,45 +207,57 @@ class ConnectorClient:
         reply = self._post(wire.CONNECTOR_FILE_UPLOAD_PATH, body, retries=0)
         return self._checked(wire.ConnectorFileUploadResponse, reply, "connector file upload").model_dump()
 
-    def put_file(self, url: str, headers: Mapping[str, str], body: bytes) -> None:
-        """PUT the bytes to a presigned storage URL with exactly the headers the gateway returned."""
+    def stage_files(self, request: wire.ConnectorFileStageRequest) -> wire.ConnectorFileStageResponse:
+        reply = self._post(wire.CONNECTOR_FILE_STAGE_PATH, request.model_dump(by_alias=True),
+                           idempotency_key=str(uuid.uuid4()))
+        return self._checked(wire.ConnectorFileStageResponse, reply, "connector stage")
+
+    def put_file(self, url: str, headers: Mapping[str, str], body: Any) -> None:
         try:
-            response = self._storage.request("PUT", url, headers=dict(headers), data=body,
-                                             timeout=STORAGE_TIMEOUT_SECONDS)
-        except requests.RequestException as exc:
+            with self._storage_client() as client, client.stream(
+                "PUT", url, headers=headers, content=body, timeout=STORAGE_TIMEOUT_SECONDS,
+            ) as response:
+                status = response.status_code
+        except (SSRFConnectionBlocked, httpx.InvalidURL) as exc:
+            log_connector_outcome(_STORAGE_PUT_ROUTE, None, code="FILE_NOT_ALLOWED", call=self._call)
+            raise ToolGatewayError("Invalid storage address.", code="FILE_NOT_ALLOWED") from exc
+        except httpx.HTTPError as exc:
             log_connector_outcome(_STORAGE_PUT_ROUTE, None, code="TRANSPORT_ERROR", call=self._call)
             raise ToolGatewayError(f"storage upload failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
-        status = int(getattr(response, "status_code", 0))
         failed = not 200 <= status < 300
         log_connector_outcome(_STORAGE_PUT_ROUTE, status, code=f"HTTP_{status}" if failed else None, call=self._call)
         if failed:
             raise ToolGatewayError(f"storage upload answered {status}", code=f"HTTP_{status}", status=status)
 
-    def get_file(self, url: str, sink: Callable[[bytes], None], *, max_bytes: int) -> None:
-        """Stream a presigned storage GET into ``sink``; more than ``max_bytes`` raises ``TOO_LARGE``."""
+    def get_file(self, url: str, sink: Callable[[bytes], None], *, max_bytes: int, deadline: float) -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ToolGatewayError("download deadline exceeded", code="DOWNLOAD_FAILED")
+        status = None
         try:
-            response = self._storage.request("GET", url, headers={}, timeout=STORAGE_TIMEOUT_SECONDS, stream=True)
-        except requests.RequestException as exc:
-            log_connector_outcome(_STORAGE_GET_ROUTE, None, code="TRANSPORT_ERROR", call=self._call)
-            raise ToolGatewayError(f"download failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
-        status = int(getattr(response, "status_code", 0))
-        try:
-            if not 200 <= status < 300:
-                log_connector_outcome(_STORAGE_GET_ROUTE, status, code=f"HTTP_{status}", call=self._call)
-                raise ToolGatewayError(f"download answered {status}", code=f"HTTP_{status}", status=status)
-            received = 0
-            for chunk in response.iter_content(chunk_size=_STORAGE_CHUNK_BYTES):
-                received += len(chunk)
-                if received > max_bytes:
-                    log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TOO_LARGE", call=self._call)
-                    raise ToolGatewayError(f"file is larger than {max_bytes // (1024 * 1024)} MiB",
-                                           code="TOO_LARGE", status=status)
-                sink(chunk)
-        except requests.RequestException as exc:
+            with self._storage_client() as client, client.stream(
+                "GET", url, headers={"Accept-Encoding": "identity"}, timeout=min(remaining, STORAGE_TIMEOUT_SECONDS),
+            ) as response:
+                status = response.status_code
+                if not 200 <= status < 300:
+                    log_connector_outcome(_STORAGE_GET_ROUTE, status, code=f"HTTP_{status}", call=self._call)
+                    raise ToolGatewayError(f"download answered {status}", code=f"HTTP_{status}", status=status)
+                received = 0
+                for chunk in response.iter_bytes(chunk_size=_STORAGE_CHUNK_BYTES):
+                    if time.monotonic() > deadline:
+                        raise ToolGatewayError("download deadline exceeded", code="DOWNLOAD_FAILED")
+                    received += len(chunk)
+                    if received > max_bytes:
+                        log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TOO_LARGE", call=self._call)
+                        raise ToolGatewayError(f"file is larger than {max_bytes // (1024 * 1024)} MiB",
+                                               code="TOO_LARGE", status=status)
+                    sink(chunk)
+        except (SSRFConnectionBlocked, httpx.InvalidURL) as exc:
+            log_connector_outcome(_STORAGE_GET_ROUTE, None, code="FILE_NOT_ALLOWED", call=self._call)
+            raise ToolGatewayError("Invalid storage address.", code="FILE_NOT_ALLOWED") from exc
+        except httpx.HTTPError as exc:
             log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TRANSPORT_ERROR", call=self._call)
             raise ToolGatewayError(f"download failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
-        finally:
-            response.close()
         log_connector_outcome(_STORAGE_GET_ROUTE, status, call=self._call)
 
     def _checked(self, model: Any, reply: _Reply, what: str) -> Any:
@@ -463,6 +467,8 @@ class ConnectorClient:
             )
         headers.update(connector_headers(self._call))
         headers["Content-Type"] = "application/json"
+        if urlsplit(url).path.endswith("/" + wire.CONNECTOR_EXECUTE_PATH):
+            headers["x-hermes-file-delivery"] = "1"
         if idempotency_key:
             headers["x-idempotency-key"] = idempotency_key
         return headers
@@ -506,6 +512,8 @@ def _route_key(path: str) -> str:
 def _result_dict(result: wire.ConnectorExecuteResult | wire.ConnectorExecuteSingleResult) -> dict[str, Any]:
     error = getattr(result, "error", None)
     entry = {"data": result.data, "error": _error_dict(error) if error is not None else None}
+    if result.files is not None:
+        entry["files"] = result.files
     if result.account:
         entry["account"] = result.account
     if result.data_use is not None and result.data_use.requires:

@@ -310,7 +310,8 @@ class StoreHolder:
             logger.warning("%s close failed for %s: %s", label, self.db_path, exc)
 
     def __init__(self, db_path: Path, read_only: bool = False, *, creation_site: Optional[str] = None,
-                 read_patience_s: Optional[float] = None, check_drift: bool = False):
+                 read_patience_s: Optional[float] = None, check_drift: bool = False,
+                 record_init_error: bool = True):
         self.db_path = db_path
         _ensure_test_isolation(self.db_path)  # before any connection/pragma/mkdir
         self.read_only = read_only
@@ -318,6 +319,7 @@ class StoreHolder:
         self._read_busy_timeout_s = _READ_BUSY_TIMEOUT_S if read_patience_s is None else read_patience_s
         # A browse's read-only open: also refuses a store behind the declared schema (DeclarativeDrift).
         self._check_drift = check_drift
+        self._record_init_error = record_init_error
         # Keep only the opening call site, never a frame (which pins caller locals).
         self._creation_site = creation_site or "unknown"
         caller = None
@@ -404,8 +406,9 @@ class StoreHolder:
             initialization_complete = True
         except Exception as exc:
             # Surface WHY via /resume and friends; callers keep their ``_session_db = None`` path. A browse open
-            # (check_drift) reports its own failure to its caller and leaves the process's record alone.
-            if not self._check_drift:
+            # (check_drift) and an open with record_init_error=False report their own failure to their caller and
+            # leave the process's record alone.
+            if self._record_init_error and not self._check_drift:
                 set_last_init_error(f"{type(exc).__name__}: {exc}")
             raise
         finally:

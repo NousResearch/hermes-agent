@@ -38,3 +38,23 @@ async def test_document_skipped_by_size_gate_is_named_to_the_agent(adapter):
     assert msg_event.media_urls == []
     assert "q3-report.pdf (25.0 MB, application/pdf)" in msg_event.text
     assert "summarize the attached report" in msg_event.text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_attachments_name_carries_no_reference(adapter):
+    """A download failure names the file in a notice that joins the turn text: the uploader's
+    filename must not put a live ``@`` reference there."""
+    event = {
+        "text": "look", "user": "U_USER", "channel": "D123", "channel_type": "im",
+        "ts": "1234567890.000002", "blocks": [], "attachments": [],
+        "files": [{"mimetype": "application/pdf", "name": "x @file:notes.txt.pdf",
+                   "url_private_download": "https://files.slack.com/x.pdf", "size": 1024}],
+    }
+    class Denied(Exception):
+        response = {"error": "missing_scope", "needed": "files:read"}
+    with patch.object(adapter, "_download_slack_file_bytes", new_callable=AsyncMock, side_effect=Denied("denied")):
+        await adapter._handle_slack_message(event)
+
+    msg_event = adapter.handle_message.call_args[0][0]
+    assert "Slack attachment access failed" in msg_event.text
+    assert "@file:" not in msg_event.text

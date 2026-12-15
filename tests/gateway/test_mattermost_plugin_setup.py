@@ -9,11 +9,12 @@ PR #58421 and extended in the follow-up.
 import hermes_cli.config as config_mod
 import hermes_cli.cli_output as cli_output_mod
 from plugins.platforms.mattermost.adapter import interactive_setup
+from tests.gateway.platform_setup import patch_setup_env_reader
 
 
 def _patch_setup_io(monkeypatch, prompts, saved, removed, existing):
     prompt_iter = iter(prompts)
-    monkeypatch.setattr(config_mod, "get_env_value", lambda key: existing.get(key, ""))
+    patch_setup_env_reader(monkeypatch, existing)
     monkeypatch.setattr(config_mod, "save_env_value", lambda k, v: saved.update({k: v}))
 
     def _remove(key):

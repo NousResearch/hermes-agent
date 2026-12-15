@@ -391,3 +391,48 @@ def test_cached_snapshot_survives_a_token_refresh_but_not_an_account_or_org_swit
 
 
 
+
+
+@pytest.mark.parametrize("ttl, expected_paid", [(900, True), (-60, None)])
+def test_local_account_info_reads_the_stored_token_and_never_refreshes_or_fetches(monkeypatch, ttl, expected_paid):
+    """Readiness reads (voice status) answer from the token's own claims while it is unexpired, and
+    with nothing (None) once it has expired: never a refresh, never an account fetch."""
+    from hermes_cli.nous_account import local_nous_portal_account_info
+
+    reset_nous_portal_account_info_cache()
+    token = _jwt({"sub": "user_123", "paid_access": True, "exp": int(time.time()) + ttl})
+    monkeypatch.setattr("hermes_cli.auth.get_provider_auth_state", lambda provider: _state(token))
+
+    def forbidden(*_a, **_kw):
+        raise AssertionError("a local read must not refresh or fetch")
+
+    monkeypatch.setattr("hermes_cli.auth.resolve_nous_access_token", forbidden)
+    monkeypatch.setattr("hermes_cli.nous_account._fetch_nous_account_info", forbidden)
+
+    info = local_nous_portal_account_info()
+
+    assert (info.paid_service_access if info else None) is expected_paid
+
+
+def test_a_refreshed_paid_token_outranks_an_old_cached_denial(monkeypatch):
+    """A top-up the refreshed token already carries must not stay hidden behind a stale snapshot
+    that denied paid access: past the cache TTL the live token answers first."""
+    from hermes_cli import nous_account
+    from hermes_cli.nous_account import local_nous_portal_account_info
+
+    def token(paid: bool, n: int) -> str:
+        return _jwt({"sub": "user_a", "org_id": "org_a", "paid_access": paid,
+                     "exp": int(time.time()) + 900, "jti": f"t{n}"})
+
+    denied = _account_payload(allowed=False, subscription=None, subscription_credits=0, purchased_credits=0)
+    auth_state = {"state": _state(token(False, 1))}
+    monkeypatch.setattr("hermes_cli.auth.get_provider_auth_state", lambda provider: auth_state["state"])
+    monkeypatch.setattr("hermes_cli.auth.resolve_nous_access_token", lambda: auth_state["state"]["access_token"])
+    monkeypatch.setattr("hermes_cli.nous_account._fetch_nous_account_info", lambda *a, **kw: denied)
+    reset_nous_portal_account_info_cache()
+    assert get_nous_portal_account_info(force_fresh=True).paid_service_access is False
+
+    auth_state["state"] = _state(token(True, 2))  # topped up; the refreshed token says so
+    monkeypatch.setattr(nous_account, "_ACCOUNT_INFO_CACHE_TTL", 0)  # the snapshot is past its TTL
+
+    assert local_nous_portal_account_info().paid_service_access is True

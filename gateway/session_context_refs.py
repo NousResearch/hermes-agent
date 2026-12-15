@@ -91,6 +91,20 @@ async def turn_references(runner, event, source, session_key, text):
     return f"{text}{tail}".strip() if tail else text
 
 
+async def authored_reference_context(runner, event, source, session_key):
+    """What the sender's own references attach to the turn: ``""`` when there are none, None when the
+    injection was refused. Only ``event.text`` is read for references. Everything the prepare step
+    puts around it (the sender label, channel history, media and document notes, transcripts, the
+    quoted reply) is other people's or generated text, so a reference inside it stays literal."""
+    authored = event.text or ""
+    expanded = await turn_references(runner, event, source, session_key, authored)
+    if expanded is None:
+        return None
+    # The expansion appends its warnings and attached context after the (stripped) message.
+    head = authored.lstrip()
+    return expanded[len(head):] if expanded != authored and expanded.startswith(head) else ""
+
+
 async def managed_turn_text(authority, row, policy):
     """``(text, refusal)`` for a managed worker's admitted text, expanded against the session's
     workspace. Built-in kinds only for a bypass session, which loads no plugins; the context length

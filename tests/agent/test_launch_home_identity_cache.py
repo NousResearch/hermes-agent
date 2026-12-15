@@ -1,6 +1,6 @@
 """Launch-home identity must not pay a Path.resolve() syscall per comparison.
 
-The gateway calls agent.secret_scope._is_process_home on the event loop for every admitted
+The gateway calls hermes_cli.profile_env.is_process_home on the event loop for every admitted
 turn (gateway/session_ingress.py::_launch_body_if_launch_owner); an uncached resolve there is a
 filesystem round-trip on the loop — the second stall site reported in #145022. The comparison
 goes through hermes_constants.hermes_home_key, whose resolved-key cache the repo already trusts
@@ -10,7 +10,7 @@ import pathlib
 
 import pytest
 
-from agent.secret_scope import _is_process_home
+from hermes_cli.profile_env import is_process_home
 from hermes_constants import reset_hermes_home_key_cache
 
 
@@ -40,10 +40,10 @@ def test_warm_launch_home_comparison_pays_no_syscalls(tmp_path, monkeypatch, res
     """After the key cache is warm, a repeated launch-home check is a pure dict hit: the
     per-turn gateway path must never reach the filesystem again."""
     home = _launch_home(tmp_path, monkeypatch)
-    assert _is_process_home(home) is True  # cold: resolves populate the resolved-key cache
+    assert is_process_home(home) is True  # cold: resolves populate the resolved-key cache
     resolve_calls.clear()
     for _ in range(3):
-        assert _is_process_home(home) is True
+        assert is_process_home(home) is True
     assert resolve_calls == []
 
 
@@ -56,5 +56,5 @@ def test_symlinked_launch_home_keeps_symlink_identity(tmp_path, monkeypatch):
     link.symlink_to(real_home, target_is_directory=True)
     monkeypatch.setenv("HERMES_HOME", str(link))
     reset_hermes_home_key_cache()
-    assert _is_process_home(real_home) is True
-    assert _is_process_home(link) is True
+    assert is_process_home(real_home) is True
+    assert is_process_home(link) is True

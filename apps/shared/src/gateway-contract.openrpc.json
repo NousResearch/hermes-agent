@@ -34930,7 +34930,7 @@
           "recall_only_since": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "number"
               },
               {
                 "type": "null"

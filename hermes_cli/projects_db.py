@@ -76,8 +76,9 @@ _INITIALIZED_PATHS: set[str] = set()
 # TEXT columns added to `projects` after v1; re-applied idempotently on every open so a legacy DB
 # upgrades in place.
 _OPTIONAL_PROJECT_COLUMNS = ("board_slug", "primary_path", "icon", "color")
-# Epoch second a project opted into project-only recall (NULL: shared recall). Sessions filed in the
-# project that started at or after it form the recall boundary (``agent/project_recall.py``).
+# Epoch time a project opted into project-only recall (NULL: shared recall), at the same sub-second precision as
+# ``sessions.started_at`` so a chat begun earlier in the same second stays outside. Sessions filed in the project
+# that started at or after it form the recall boundary (``agent/project_recall.py``).
 _RECALL_ONLY_COLUMN = "recall_only_since"
 # Nullable TEXT columns that may be absent from a legacy row.
 _OPTIONAL_ROW_FIELDS = ("description", "icon", "color", "board_slug", "primary_path")
@@ -133,7 +134,7 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
             if col not in cols:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
         if _RECALL_ONLY_COLUMN not in cols:
-            _add_column_if_missing(conn, "projects", _RECALL_ONLY_COLUMN, f"{_RECALL_ONLY_COLUMN} INTEGER")
+            _add_column_if_missing(conn, "projects", _RECALL_ONLY_COLUMN, f"{_RECALL_ONLY_COLUMN} REAL")
         _INITIALIZED_PATHS.add(resolved)
 
     return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
@@ -175,7 +176,7 @@ class Project:
     primary_path: Optional[str] = None
     archived: bool = False
     folders: list[ProjectFolder] = field(default_factory=list)
-    recall_only_since: Optional[int] = None
+    recall_only_since: Optional[float] = None
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "slug", "name", *_OPTIONAL_ROW_FIELDS)}
@@ -294,7 +295,7 @@ def is_active_project_id(home: Path | str, project_id: str) -> bool:
         conn.close()
 
 
-def set_recall_only(conn: sqlite3.Connection, project_id: str, enabled: bool) -> Optional[int]:
+def set_recall_only(conn: sqlite3.Connection, project_id: str, enabled: bool) -> Optional[float]:
     """Turn project-only recall on (stamping now; a project already on keeps its stamp) or off.
 
     Returns the stamp in effect, ``None`` when off. Only sessions that start at or after the stamp
@@ -304,14 +305,14 @@ def set_recall_only(conn: sqlite3.Connection, project_id: str, enabled: bool) ->
     with write_txn(conn):
         if enabled:
             conn.execute(f"UPDATE projects SET {_RECALL_ONLY_COLUMN} = COALESCE({_RECALL_ONLY_COLUMN}, ?) WHERE id = ?",
-                         (_now(), project_id))
+                         (time.time(), project_id))
         else:
             conn.execute(f"UPDATE projects SET {_RECALL_ONLY_COLUMN} = NULL WHERE id = ?", (project_id,))
         row = conn.execute(f"SELECT {_RECALL_ONLY_COLUMN} FROM projects WHERE id = ?", (project_id,)).fetchone()
     return row[0]
 
 
-def recall_only_projects(home: Path | str) -> dict[str, int]:
+def recall_only_projects(home: Path | str) -> dict[str, float]:
     """``{project_id: recall_only_since}`` for every project of ``<home>`` (archived ones too) in project-only recall.
 
     Read-only and never creates ``projects.db``: an absent store or a store older than the column has no such
@@ -326,7 +327,7 @@ def recall_only_projects(home: Path | str) -> dict[str, int]:
         if _RECALL_ONLY_COLUMN not in cols:
             return {}
         rows = conn.execute(f"SELECT id, {_RECALL_ONLY_COLUMN} FROM projects WHERE {_RECALL_ONLY_COLUMN} IS NOT NULL")
-        return {pid: int(since) for pid, since in rows}
+        return {pid: float(since) for pid, since in rows}
     finally:
         conn.close()
 

@@ -75,3 +75,21 @@ def test_refiling_across_the_boundary_is_refused(project_home):
         refile("outside", {"state": "assigned", "project_id": other})
         refile("outside", {"state": "detached"})
         refile("early", {"state": "detached"})
+
+
+def test_opt_in_keeps_a_chat_started_earlier_in_the_same_second_outside(tmp_path, monkeypatch):
+    """The opt-in stamp has the sessions' sub-second precision: a chat begun 0.4 s earlier stays outside."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    with projects_db.connect_closing() as conn:
+        pid = projects_db.create_project(conn, name="Alpha")
+        with monkeypatch.context() as clock:
+            clock.setattr(projects_db.time, "time", lambda: 1_800_000_000.9)
+            projects_db.set_recall_only(conn, pid, True)
+    with open_persistence(profile_scope(home=home)) as db:
+        seed_session(db, "before", "desktop")
+    with sqlite3.connect(home / "state.db") as conn:
+        conn.execute("UPDATE sessions SET project_id = ?, started_at = ? WHERE id = ?", (pid, 1_800_000_000.5, "before"))
+    from agent.project_recall import inside_project
+    assert inside_project(None, home, "before") is None

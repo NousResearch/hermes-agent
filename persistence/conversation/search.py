@@ -99,13 +99,13 @@ class SearchIndexRebuildStatus:
 class ProjectRecallScope:
     """Which sessions one reader may recall, under project-only recall.
 
-    ``protected`` maps every project in project-only recall to the epoch second it opted in; a session filed in such
+    ``protected`` maps every project in project-only recall to the epoch time it opted in; a session filed in such
     a project (``project_id``) that started at or after that second is *inside* it. ``inside`` is the project the
     reader itself is inside, ``None`` for a reader outside every one. A reader recalls exactly the sessions on its
     own side: inside the same project, or outside every protected one.
     """
 
-    protected: Mapping[str, int]
+    protected: Mapping[str, float]
     inside: Optional[str] = None
 
     def side_of(self, project_id: Optional[str], started_at: Optional[float]) -> Optional[str]:

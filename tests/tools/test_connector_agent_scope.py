@@ -7,6 +7,11 @@ import json
 
 import hermes_scope
 import hermes_yaml as yaml
+import pytest
+
+from tools.connectors.gateway.names import parse_connector_name
+from tools.connectors.managed import run_managed_action
+from tools.connectors.targets import HostedTarget
 
 from tools.connectors.gateway.client import ConnectorClient
 from tools.connectors.gateway.files import execute_with_files
@@ -47,8 +52,9 @@ def _profile(tmp_path, name, disabled):
 
 
 def test_app_off_for_one_agent_is_hidden_and_refused_there_only(tmp_path):
-    work, personal = _profile(tmp_path, "work", []), _profile(tmp_path, "personal", ["GMail"])
+    work, personal = _profile(tmp_path, "work", []), _profile(tmp_path, "personal", "GMail")  # a bare string too
     search = {"results": [{"index": 0, "useCase": "mail", "tools": ["GMAIL_SEND_EMAIL", "NOTION_SEARCH"],
+                           "relatedTools": ["GMAIL_CREATE_DRAFT", "NOTION_CREATE_PAGE"],  # no schema returned
                            "connectors": ["gmail", "notion"]}],
               "schemas": {"GMAIL_SEND_EMAIL": _schema("gmail", "GMAIL_SEND_EMAIL"),
                           "NOTION_SEARCH": _schema("notion", "NOTION_SEARCH")},
@@ -64,12 +70,18 @@ def test_app_off_for_one_agent_is_hidden_and_refused_there_only(tmp_path):
         found = _client(transport).search([{"use_case": "mail"}])
         results = execute_with_files(_client(transport), list(plans), None)
         rows = _client(transport).list_connectors()
+        connect = json.loads(run_managed_action("connect", [HostedTarget(name="gmail")], {},
+                                                client_factory=lambda: _client(_Transport())))
     assert list(found["schemas"]) == ["NOTION_SEARCH"]
     assert found["results"][0]["tools"] == ["NOTION_SEARCH"] and found["results"][0]["connectors"] == ["notion"]
+    assert found["results"][0]["related_tools"] == ["NOTION_CREATE_PAGE"]
+    assert "turned off for this agent" in connect["error"]
     assert [row["connector"] for row in found["connections"]] == ["notion"]
     assert results[0]["error"]["code"] == "CONNECTOR_OFF_FOR_AGENT" and results[1]["error"] is None
     assert [body["call"]["connector"] for body in transport.sent[1:2]] == ["notion"]  # gmail never sent
     assert [row["enabled"] for row in rows] == [False, True]
+
+    assert "hermes connectors" not in results[0]["error"]["hint"]  # never tells the agent how to undo it
 
     with hermes_scope.push_state(home=work):
         transport = _Transport(search, executed, executed)
@@ -160,3 +172,13 @@ def test_switch_keeps_connectors_off_and_concurrent_switches_keep_every_entry(tm
         thread.join()
     with hermes_scope.push_state(home=str(home)):
         assert load_config().disabled_connectors == {"gmail", *apps}
+
+
+@pytest.mark.parametrize("name", ["connectors__ linear__LIST_TEAMS", "connectors__linear __LIST_TEAMS",
+                                  "connectors__linear\t__LIST_TEAMS", "connectors__linear\n__LIST_TEAMS",
+                                  "connectors__linear__ LIST_TEAMS", "connectors__\ufefflinear__LIST_TEAMS"])
+def test_a_respelled_app_name_is_malformed_never_sent_past_the_off_check(name):
+    # The gateway trims names, so a padded spelling of an off app would reach it past an exact-match check.
+    assert parse_connector_name("connectors__linear__LIST_TEAMS") is not None
+    planned = partition_calls([{"name": name, "arguments": {}}])
+    assert list(planned.remote) == [] and planned.errors[0]["error"]["code"] == "TOOL_NOT_FOUND"

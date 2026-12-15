@@ -42,6 +42,8 @@ class ConnectorConfig:
             return cls(enabled=raw)
         if isinstance(raw, dict):
             off = raw.get("disabled_connectors")
+            if isinstance(off, str):
+                off = off.split(",")  # `disabled_connectors: gmail` or `gmail, slack`, not just a list
             return cls(
                 enabled=_coerce_bool(raw.get("enabled"), True),
                 disabled_connectors=frozenset(

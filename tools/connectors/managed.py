@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
 
 from tools.connectors.contract import Actor, SettleReason, TargetState, allowed
-from tools.connectors.gateway.config import ensure_guest_identity, operation_session_key
+from tools.connectors.gateway.config import ensure_guest_identity, load_config, operation_session_key
 from tools.connectors.gateway.errors import RateLimited, ToolGatewayError
 from tools.connectors.operation import ConnectionOperation, DetachedOperation, IllegalTransition, Target
 from tools.connectors.run import Kind, run_operation
@@ -439,6 +439,9 @@ def run_managed_action(
                 f"'{action}' requires 'connectors': the connector slugs to authorize (e.g. [\"gmail\"]). "
                 "Use action 'status' to list them."
             )
+        if off := sorted({t.name.strip().lower() for t in targets} & load_config().disabled_connectors):
+            return tool_error(f"{', '.join(off)} is turned off for this agent. Only the user can turn it on "
+                              "for this agent, in its Connections settings.")
         force = bool(args.get("force", False))
         session_key = operation_session_key(session_id)
         if connection_callback is None:

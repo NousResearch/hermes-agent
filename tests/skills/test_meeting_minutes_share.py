@@ -42,6 +42,12 @@ def _workspace(tmp_path):
 def test_refresh_keeps_private_note_and_share_projection_excludes_private(tmp_path):
     ws, gen, srcs = _workspace(tmp_path)
     before = (ws / "notes.md").read_bytes()
+    invalid = tmp_path / "invalid.json"
+    for change in ({"id": 1}, {"owner": ["Ada"]}, {"due": 42}, {"id": "A2"}):
+        bad = json.loads(gen.read_text(encoding="utf-8"))
+        bad["actions"][0].update(change)
+        invalid.write_text(json.dumps(bad), encoding="utf-8")
+        assert "REFUSED" in _run("refresh", ws, "--generated", invalid, check=False)
     out = _run("refresh", ws, "--generated", gen, "--sources", srcs)
     assert "D3: repeats your private note" in out
     assert (ws / "notes.md").read_bytes() == before
@@ -66,6 +72,12 @@ def test_refresh_keeps_private_note_and_share_projection_excludes_private(tmp_pa
 def test_export_needs_fresh_single_use_approval_of_exact_preview(tmp_path):
     ws, gen, _ = _workspace(tmp_path)
     _run("refresh", ws, "--generated", gen)
+    with (ws / "notes.md").open("a", encoding="utf-8") as fh:
+        fh.write("[share] See /agenda.md\n[share] File C:/Users/Ada/agenda.md\n")
+    data = json.loads(gen.read_text(encoding="utf-8"))
+    data["actions"][0]["outcome"] += " | updated"
+    gen.write_text(json.dumps(data), encoding="utf-8")
+    _run("refresh", ws, "--generated", gen)
     out = tmp_path / "share.md"
     assert "no fresh approval" in _run("export", ws, "--out", out, check=False)
     digest = _run("preview", ws).rsplit("digest: ", 1)[1].strip()
@@ -77,4 +89,6 @@ def test_export_needs_fresh_single_use_approval_of_exact_preview(tmp_path):
     _run("approve", ws, "--digest", digest)
     _run("export", ws, "--out", out)
     assert "no fresh approval" in _run("export", ws, "--out", tmp_path / "again.md", check=False)
-    assert "Send invite list" in out.read_text(encoding="utf-8")
+    text = out.read_text(encoding="utf-8")
+    assert "agenda.md" not in text
+    assert r"Send invite list \| updated | Priya | 2027-02-20" in text

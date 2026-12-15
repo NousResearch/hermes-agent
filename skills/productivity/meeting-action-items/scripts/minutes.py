@@ -34,7 +34,7 @@ APPROVAL_TTL_S = 15 * 60
 PRIVATE_PATTERNS = (
     ("embedded reference", re.compile(r"[<>\r\n]|\]\s*[(:\[]|\[\[|(?:^|\s)(?:\.{1,2}/|\\\\)")),
     ("link", re.compile(r"\b[a-z][a-z0-9+.-]*://|\bwww\.", re.IGNORECASE)),
-    ("file path", re.compile(r"(^|[\s(\"'])(~/|/[\w.-]+/|[A-Za-z]:\\)")),
+    ("file path", re.compile(r"(^|[\s(\"'])(~/|/[^\s]|[A-Za-z]:[\\/])")),
     ("transcript anchor", re.compile(r"\[\d{1,2}:\d{2}(?::\d{2})?\]|\btranscript\b|\brecording\b", re.IGNORECASE)),
     ("token", re.compile(r"\b(?:token|sig|key|secret)=|\b[A-Za-z0-9_-]{32,}\b", re.IGNORECASE)),
 )
@@ -125,12 +125,26 @@ def cmd_init(args) -> None:
 
 
 def _validate_generated(gen: dict) -> dict:
+    if not isinstance(gen, dict):
+        raise Refused("generated minutes must be an object")
     out = {"decisions": [], "actions": [], "questions": []}
     for key, text_field in (("decisions", "text"), ("actions", "outcome"), ("questions", "text")):
-        for item in gen.get(key, []):
-            if not item.get("id") or not item.get(text_field):
+        rows = gen.get(key, [])
+        if not isinstance(rows, list):
+            raise Refused(f"{key} must be a list")
+        seen = set()
+        for item in rows:
+            if not isinstance(item, dict):
+                raise Refused(f"{key} must contain objects")
+            for field in ("id", text_field, "source", "owner", "due"):
+                if field in item and not isinstance(item[field], str):
+                    raise Refused(f"{key}: {field} must be text")
+            if not item.get("id", "").strip() or not item.get(text_field, "").strip():
                 raise Refused(f"{key} item needs id and {text_field}: {item!r}")
-            if key != "questions" and not item.get("source"):
+            if item["id"] in seen:
+                raise Refused(f"duplicate {key} id: {item['id']}")
+            seen.add(item["id"])
+            if key != "questions" and not item.get("source", "").strip():
                 raise Refused(f"{key} {item['id']} has no source reference; cite it or drop it")
             row = dict(item)
             if key == "actions":
@@ -141,11 +155,19 @@ def _validate_generated(gen: dict) -> dict:
 
 
 def _acquire(ws: Path) -> int:
+    # Keep one stable inode: the OS releases the lock even on process death.
+    fd = os.open(ws / LOCK, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        return os.open(ws / LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise Refused("another refresh is in progress; nothing changed "
-                      f"(if none is running, delete {ws / LOCK})") from None
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        raise Refused("meeting workspace busy or lock unavailable; retry") from exc
+    return fd
 
 
 def _refresh_conflicts(ws: Path, cur: dict, new: dict, private: list[str]) -> list[str]:
@@ -171,29 +193,24 @@ def _refresh_conflicts(ws: Path, cur: dict, new: dict, private: list[str]) -> li
 def cmd_refresh(args) -> None:
     ws = Path(args.workspace)
     gen = _validate_generated(json.loads(Path(args.generated).read_text(encoding="utf-8")))
-    fd = _acquire(ws)
-    try:
-        cur = _read_json(ws / MINUTES, None)
-        if cur is None:
-            raise Refused(f"{ws} is not a meeting workspace (run init)")
-        if args.expect_rev is not None and cur["rev"] != args.expect_rev:
-            raise Refused(f"stale refresh: minutes are at rev {cur['rev']}, expected {args.expect_rev}")
-        if _sha(_canon(cur["generated"])) != cur["generated_sha"] and not args.force:
-            raise Refused("generated minutes were hand-edited since the last refresh; "
-                          "move edits into notes.md or pass --force to discard them")
-        private, _ = _notes(ws)
-        conflicts = _refresh_conflicts(ws, cur, gen, private)
-        share = _read_json(ws / SHARE, {"approved_actions": {}})
-        fps = {a["id"]: _action_fp(a) for a in gen["actions"]}
-        share["approved_actions"] = {k: v for k, v in share["approved_actions"].items() if fps.get(k) == v}
-        cur.update(rev=cur["rev"] + 1, generated=gen, generated_sha=_sha(_canon(gen)))
-        if args.sources:
-            _write_json(ws / SOURCES, json.loads(Path(args.sources).read_text(encoding="utf-8")))
-        _write_json(ws / SHARE, share)
-        _write_json(ws / MINUTES, cur)
-    finally:
-        os.close(fd)
-        os.unlink(ws / LOCK)
+    cur = _read_json(ws / MINUTES, None)
+    if cur is None:
+        raise Refused(f"{ws} is not a meeting workspace (run init)")
+    if args.expect_rev is not None and cur["rev"] != args.expect_rev:
+        raise Refused(f"stale refresh: minutes are at rev {cur['rev']}, expected {args.expect_rev}")
+    if _sha(_canon(cur["generated"])) != cur["generated_sha"] and not args.force:
+        raise Refused("generated minutes were hand-edited since the last refresh; "
+                      "move edits into notes.md or pass --force to discard them")
+    private, _ = _notes(ws)
+    conflicts = _refresh_conflicts(ws, cur, gen, private)
+    share = _read_json(ws / SHARE, {"approved_actions": {}})
+    fps = {a["id"]: _action_fp(a) for a in gen["actions"]}
+    share["approved_actions"] = {k: v for k, v in share["approved_actions"].items() if fps.get(k) == v}
+    cur.update(rev=cur["rev"] + 1, generated=gen, generated_sha=_sha(_canon(gen)))
+    if args.sources:
+        _write_json(ws / SOURCES, json.loads(Path(args.sources).read_text(encoding="utf-8")))
+    _write_json(ws / SHARE, share)
+    _write_json(ws / MINUTES, cur)
     print(f"refreshed generated minutes -> rev {cur['rev']} (notes.md untouched)")
     for line in conflicts:
         print(f"CONFLICT {line}")
@@ -283,7 +300,8 @@ def build_projection(ws: Path) -> tuple[str, list[str]]:
         if why:
             withheld.append(f"{a['id']}: {why}")
         else:
-            lines.append(f"| {a['outcome']} | {a['owner']} | {a['due']} |")
+            cells = [a[k].replace("\\", "\\\\").replace("|", r"\|") for k in ("outcome", "owner", "due")]
+            lines.append("| " + " | ".join(cells) + " |")
     kept = [n for n in shared if not _leak_reason(n, private, refs)]
     withheld += [f"shared note: {_leak_reason(n, private, refs)}" for n in shared if n not in kept]
     if kept:
@@ -355,7 +373,16 @@ def main(argv=None) -> int:
     s.set_defaults(fn=cmd_export)
     args = p.parse_args(argv)
     try:
-        args.fn(args)
+        ws = Path(args.workspace)
+        if args.fn is cmd_init:
+            ws.mkdir(parents=True, exist_ok=True)
+        if not ws.is_dir():
+            raise Refused("not a meeting workspace (run init)")
+        fd = _acquire(ws)
+        try:
+            args.fn(args)
+        finally:
+            os.close(fd)
     except Refused as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2

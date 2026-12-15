@@ -20,7 +20,7 @@ import httpx
 import pytest
 
 from agent import anthropic_adapter, anthropic_credentials
-from agent.credential_pool import CredentialPool, PooledCredential, load_pool
+from agent.credential_pool import STATUS_DEAD, CredentialPool, PooledCredential, load_pool
 from agent.credential_pool_bound_refresh import refresh_bound_entry
 from agent.runtime_scope import bind_profile_scope
 from hermes_cli.auth import _auth_store_lock, read_credential_pool, write_credential_pool
@@ -457,13 +457,14 @@ def test_bound_renewal_observes_peer_commit_while_waiting(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("borrowed", [False, True], ids=["owner", "borrower"])
 @pytest.mark.parametrize("due", [False, True], ids=["fresh", "due"])
-@pytest.mark.parametrize("remove", [True, False], ids=["removed", "retained"])
-def test_bound_login_save_respects_concurrent_removal(tmp_path, monkeypatch, borrowed, due, remove):
+@pytest.mark.parametrize("change", ["removed", "retained", "benched", "dead", "benched_previous", "benched_other"])
+def test_bound_login_save_respects_concurrent_removal(tmp_path, monkeypatch, borrowed, due, change):
     root = Path(os.environ["HERMES_HOME"])
     config = "model:\n  provider: anthropic\n"
     (root / "config.yaml").write_text(config, encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     fresh = int((time.time() + 3600) * 1000)
+    THIRD = "sk-ant-oat01-third-login-test-only"
 
     def login(token, grant, expiry):
         (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
@@ -484,12 +485,19 @@ def test_bound_login_save_respects_concurrent_removal(tmp_path, monkeypatch, bor
     login(OTHER, "fake-second", 1 if due else fresh)
     post = Mock(return_value={"access_token": RENEWED, "refresh_token": "fake-next", "expires_at_ms": fresh})
     monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
-    saving = Event()
+    saving, saved_other = Event(), Event()
     persist = live._persist
 
     def signal_then_save(**kwargs):
         saving.set()
-        return persist(**kwargs)
+        saved = persist(**kwargs)
+        if change == "benched_other" and not saved_other.is_set():  # a later login, benched before the re-read
+            saved_other.set()
+            login(THIRD, "fake-third", fresh)
+            third = peer._sync_anthropic_entry_from_credentials_file(peer.entries()[0])
+            peer._mark_exhausted(third, 429, {"reset_at": time.time() + 7200})
+            login(OTHER, "fake-second", 1 if due else fresh)
+        return saved
 
     def renew():
         with bind_profile_scope(home):
@@ -500,15 +508,32 @@ def test_bound_login_save_respects_concurrent_removal(tmp_path, monkeypatch, bor
         with _auth_store_lock():
             pending = worker.submit(renew)
             assert saving.wait(5)
-            if remove:
+            if change == "removed":
                 assert peer.remove_index(1).id == row.id
+            elif change == "benched_previous":  # a different login's cooldown is not the new login's
+                peer._mark_exhausted(peer.entries()[0], 429, {"reset_at": time.time() + 7200})
+            elif change != "retained":  # the owner adopts the new login, then benches it
+                adopted = peer._sync_anthropic_entry_from_credentials_file(peer.entries()[0])
+                if change == "benched":
+                    peer._mark_exhausted(adopted, 429, {"reset_at": time.time() + 7200})
+                else:
+                    peer._adopt(adopted, last_status=STATUS_DEAD, last_status_at=time.time())
         result = pending.result(timeout=10)
 
-    if remove:
+    if change == "removed":
         post.assert_not_called()
         assert result is None
         assert not live.entries()
         assert not read_credential_pool("anthropic")
+    elif change in ("benched", "dead"):
+        post.assert_not_called()
+        assert result is None
+        assert read_credential_pool("anthropic")[0]["last_status"] == ("exhausted" if change == "benched" else "dead")
+    elif change == "benched_other":
+        assert result is None or result.access_token != THIRD
+        if borrowed:  # the saved bench names another login, so the new one still serves
+            assert result.access_token == (RENEWED if due else OTHER)
+            assert post.call_count == int(due)
     elif due:
         post.assert_called_once_with("fake-second", use_json=False)
         assert result.access_token == RENEWED

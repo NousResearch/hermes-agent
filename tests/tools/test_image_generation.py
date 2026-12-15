@@ -41,7 +41,7 @@ def test_image_25_selection_routes_generation_and_edits(image_tool, monkeypatch,
     selected, meta = image_tool._resolve_fal_model()
     assert selected == model
     refs = [f"https://example.com/{i}.png" for i in range(17)]
-    for sources, endpoint in (([], model), (refs, f"openai/gpt-image-2.5/{variant}/edit")):
+    for sources, endpoint in (([], model), (refs[:16], f"openai/gpt-image-2.5/{variant}/edit")):
         actual, payload = image_tool._prepare_fal_request(
             selected, meta, "a cup", aspect, 42, {"guidance_scale": 9}, sources,
         )
@@ -49,7 +49,10 @@ def test_image_25_selection_routes_generation_and_edits(image_tool, monkeypatch,
         assert payload["quality"] == "medium"
         assert payload["image_size"] == size
         assert "seed" not in payload and "guidance_scale" not in payload
-        assert payload.get("image_urls", []) == sources[:16]
+        assert payload.get("image_urls", []) == sources
+    # Over the cap is refused, not silently cut to 16.
+    with pytest.raises(ValueError, match="at most 16 images"):
+        image_tool._prepare_fal_request(selected, meta, "a cup", aspect, 42, {}, refs)
     assert meta["upscale"] is False
 
 

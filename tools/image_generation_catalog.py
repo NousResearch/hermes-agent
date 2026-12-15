@@ -358,7 +358,7 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
     # estimate. Resolution and thinking drive the cost, and limit_generations=False lets one
     # request return (and bill) more images than num_images, so all three are pinned.
     "google/nano-banana-3": _model(
-        "Nano Banana 3", "~20s", "Gemini's newest image model, precise edits, transparency, up to 8K", "~$0.05/image (1K)",
+        "Nano Banana 3", "~20s", "Gemini's newest image model, precise multi-image edits, 1K output", "~$0.05/image (1K)",
         style="aspect_ratio",
         defaults={"num_images": 1, "output_format": "png", "safety_tolerance": "4"},
         pinned={"resolution": "1K", "thinking_level": "medium", "limit_generations": True},

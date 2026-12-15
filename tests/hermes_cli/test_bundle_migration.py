@@ -1047,11 +1047,45 @@ def test_desktop_switch_recognizes_generated_local_launchers_without_permitting_
     original = launcher.read_bytes()
     launcher.write_bytes(original.replace(b"exec ", b"export CUSTOM=1\nexec ", 1))
     assert switch().status == "deferred"
+    launcher.write_bytes(original.replace(b"import os, re, sys", b'import os, re, sys\nos.environ["CUSTOM"] = "1"'))
+    assert switch().status == "deferred"
     launcher.write_bytes(original)
     assert not inspect_source_install(home).can_delete_checkout
     assert switch().status == "switched_only"
     assert all((user_bin / name).resolve() == payload / name for name in commands)
     assert (local / "hermes").is_file()
+
+
+@pytest.mark.parametrize("suffix", [".cmd", ".exe"])
+def test_desktop_switch_requires_unmodified_windows_bootstrap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str,
+) -> None:
+    import base64
+    from zipfile import ZipFile
+
+    from hermes_cli import _launchers
+
+    _, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    _init_source_repo(root)
+    (root / ".git" / "info" / "exclude").write_text(".hermes/\n", encoding="utf-8")
+    launcher = root / ".hermes" / "bin" / f"hermes{suffix}"
+    launcher.parent.mkdir(parents=True)
+    generated = _launchers._launcher_script("hermes", root, None).encode()
+
+    def eligible(script: bytes) -> bool:
+        if suffix == ".exe":
+            launcher.write_bytes(b"MZ\0#!C:\\python.exe -I\n")
+            with ZipFile(launcher, "a") as archive:
+                archive.writestr("__main__.py", script)
+        else:
+            encoded = base64.b64encode(script).decode("ascii")
+            code = f"import base64; exec(base64.b64decode('{encoded}'))"
+            launcher.write_text(f'@echo off\n"C:\\python.exe" -I -c "{code}" %*\n', encoding="utf-8")
+        return inspect_source_install(home).git.safe_to_switch
+
+    assert eligible(generated)
+    assert not eligible(generated.replace(b"import os, re, sys", b'import os, re, sys\nos.environ["CUSTOM"] = "1"'))
 
 
 @pytest.mark.platforms("linux", "macos")

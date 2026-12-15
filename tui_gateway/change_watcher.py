@@ -622,10 +622,10 @@ def _sessions_sig():
 def _seed_sessions_fingerprints(sigs: dict) -> None:
     """Populate initial row fingerprints once at watcher seed so the first post-boot write
     attributes exact changed ``session_id``s without scanning on idle or heartbeat ticks."""
-    from tui_gateway.change_notice_log import read_session_fingerprints
+    from tui_gateway.change_notice_log import seed_session_baseline
 
     for entry in sigs.values():
-        entry.fingerprints = {} if entry.sig is None else read_session_fingerprints(entry.db_path)
+        seed_session_baseline(entry)
 
 
 def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
@@ -641,7 +641,7 @@ def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
         curr = after.get(profile)
         if prev == curr:
             if prev is not None and curr is not None:
-                curr.fingerprints = prev.fingerprints
+                curr.inherit_baseline(prev)
             continue
         if prev is None and curr is not None and curr.sig is None:
             curr.fingerprints = {}

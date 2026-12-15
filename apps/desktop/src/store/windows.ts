@@ -1,22 +1,9 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import { isBrowserHostedDesktop } from '@/lib/platform'
-import type { SessionInfo } from '@/types/hermes'
 
 import { notifyError } from './notifications'
 import type { SessionProfileRoute } from './session-request-router'
-
-/** True when a stored/lineage id resolves to this session — it matches either
- *  the live id or the stable lineage root (see sessionPinId). The one place the
- *  "same conversation across compression" test lives. */
-export const sessionMatchesStoredId = (
-  session: Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' | 'connection_id' | 'id' | 'profile'>,
-  storedSessionId: string
-): boolean =>
-  (session.id === storedSessionId ||
-    session._lineage_root_id === storedSessionId ||
-    Boolean(session._lineage_ids?.includes(storedSessionId))) &&
-  rowFitsWindowOwner(session)
 
 // Window flag set by the Electron main process when it opens a standalone
 // session window (see electron/main.ts buildSessionWindowUrl). It rides in the

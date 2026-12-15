@@ -29,7 +29,7 @@ import type { SessionInfo, UsageStats } from '@/types/hermes'
 
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
-import { rowFitsWindowOwner, sessionMatchesStoredId } from './windows'
+import { rowFitsWindowOwner } from './windows'
 
 type Updater<T> = T | ((current: T) => T)
 export type ComposerModelSource = '' | 'default' | 'manual'
@@ -460,7 +460,12 @@ function updateAtom<T>(store: AppAtom<T>, next: Updater<T>) {
 export const sessionPinId = (session: Pick<SessionInfo, '_lineage_root_id' | 'id'>): string =>
   session._lineage_root_id ?? session.id
 
-export { sessionMatchesStoredId }
+/** Match the live id or a compression alias within this window’s owner. */
+export function sessionMatchesStoredId(row: LineageRow & Pick<SessionInfo, 'connection_id' | 'profile'>, id: string) {
+  const matches = row.id === id || row._lineage_root_id === id || row._lineage_ids?.includes(id)
+
+  return Boolean(matches) && rowFitsWindowOwner(row)
+}
 
 // Alias lookup, memoized per sessions-list reference. `lineageAliases` runs
 // per cached session state per status projection per message delta — an

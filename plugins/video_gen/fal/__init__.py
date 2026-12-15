@@ -201,6 +201,12 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     "kling-o3": _family("Kling O3 (Standard)", "~60-180s", "premium", "Kuaishou frontier. Multi-shot native storytelling, optional audio, 3-15s.",
                         "fal-ai/kling-video/o3/standard/text-to-video", "fal-ai/kling-video/o3/standard/image-to-video",
                         image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "9:16", "1:1"), durations=(3, 15), audio=True, end_image=True),
+    # Kling 4.5 Preview (Dec 2026): integer duration 3-45, 480p (draft) / 1080p, i2v takes `start_image_url` and follows the image's
+    # aspect; neither endpoint declares `seed`, `negative_prompt` or an audio toggle (output always carries an audio track).
+    "kling-v4.5-preview": _family("Kling 4.5 Preview", "~60-240s", "premium", "Kuaishou. Long single-pass clips (3-45s), native audio, 1080p or cheap 480p drafts.",
+                                  "kling/v4.5-preview/text-to-video", "kling/v4.5-preview/image-to-video", image_param_key="start_image_url",
+                                  duration_int=True, image_drop_keys=("aspect_ratio",), aspect_ratios=("21:9", "16:9", "4:3", "1:1", "3:4", "9:16"),
+                                  resolutions=("480p", "1080p"), durations=(3, 45), audio_native=True),
     # Wan 3.0: i2v takes `start_image_url`; both modalities accept aspect_ratio (schema default "adaptive" is left to the endpoint);
     # integer duration 2-30 (None = smart duration); FAL's audio toggle key is `audio` (the managed gateway takes `generate_audio` and
     # maps it); `seed` on both endpoints.

@@ -21,6 +21,7 @@ from agent.message_metadata import data_use_requirement
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
 from agent.codex_headers import is_official_codex_base_url
+from tools.web_search_allowance import allowance_configured
 
 logger = logging.getLogger(__name__)
 
@@ -241,8 +242,11 @@ def _alias_wire_tools(
     def is_client_web_search(t: Any) -> bool:
         return isinstance(t, dict) and t.get("name") == "web_search"
 
+    # web.search_allowance meters only client-side searches: a server-side built-in searches inside the
+    # model call where nothing can count it, so a set allowance keeps the client tool on both routes.
+    metered = allowance_configured()
     if is_xai_responses and response_tools and any(is_client_web_search(t) for t in response_tools):
-        if _xai_prefers_native_web_search():
+        if not metered and _xai_prefers_native_web_search():
             response_tools = [t for t in response_tools if not is_client_web_search(t)] + [{"type": "web_search"}]
         else:
             response_tools = [
@@ -254,7 +258,7 @@ def _alias_wire_tools(
     # is no alias fallback: when the user has not selected ``openai-native`` we leave the
     # client tool untouched, so an endpoint that cannot host the built-in never breaks.
     if is_codex_backend and response_tools and any(is_client_web_search(t) for t in response_tools):
-        if _openai_prefers_native_web_search():
+        if not metered and _openai_prefers_native_web_search():
             response_tools = [t for t in response_tools if not is_client_web_search(t)] + [{"type": "web_search"}]
     # OpenCode Responses backends reserve web_search / search_files as function names (HTTP 400 "custom
     # function name 'X' is reserved", #85589). Alias them on the wire; normalize_response maps them back.

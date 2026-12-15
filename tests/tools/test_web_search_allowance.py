@@ -5,7 +5,9 @@ import threading
 
 import pytest
 
+import agent.transports.codex as codex_mod
 import tools.web_result_cache as wrc
+from hermes_constants import get_hermes_home
 from tools import web_search_allowance as wsa
 from tools.web_tools import _memoized_search
 
@@ -30,6 +32,10 @@ class _CountingProvider:
 def _fresh_memo(monkeypatch):
     monkeypatch.setattr(wrc, "_web_config", dict)  # cache on, default TTL
     monkeypatch.setattr(wrc, "search_memo", wrc.SearchMemo())
+
+
+def _set_allowance_in_config(limit):
+    (get_hermes_home() / "config.yaml").write_text(f"web:\n  search_allowance: {limit}\n", encoding="utf-8")
 
 
 def _race(queries):
@@ -79,3 +85,55 @@ def test_identical_requests_coalesce_and_exhaustion_differs_from_zero_results():
 
     wsa.begin_root_run(0)  # the next root turn with the setting off: unlimited, no annotation
     assert "search_allowance" not in _memoized_search(provider, "another topic", 5)
+
+
+def test_config_allowance_spans_automatic_turns_and_resumed_children():
+    """Read from config.yaml; only a user message refills it, automatic turns and resumed children spend it."""
+    _set_allowance_in_config(1)
+    provider = _CountingProvider()
+    turn = dict(depth=0, session_id="root-sid", parent_session_id=None)
+
+    first = wsa.open_turn(display_kind=None, previous=None, **turn)
+    assert first is not None and first.limit == 1
+    assert _memoized_search(provider, "alpha", 5)["success"]
+
+    # A background delegation result wakes the root agent: same allowance, no refill.
+    woke = wsa.open_turn(display_kind="async_delegation_complete", previous=first, **turn)
+    assert woke is first and _memoized_search(provider, "beta", 5)["allowance_exhausted"]
+
+    # An auto-resumed child runs from the watcher's empty context and finds its parent's allowance.
+    def resumed(parent_sid):
+        wsa.open_turn(depth=1, display_kind=None, session_id="child", parent_session_id=parent_sid, previous=None)
+        return _memoized_search(provider, "gamma", 5)
+
+    assert contextvars.Context().run(resumed, "root-sid")["allowance_exhausted"]
+    orphan = contextvars.Context().run(resumed, "gone-after-restart")
+    assert orphan["allowance_exhausted"] and "no longer available" in orphan["error"]
+    assert provider.calls == ["alpha"]
+
+    # The user's next message opens a fresh allowance.
+    wsa.open_turn(display_kind=None, previous=woke, **turn)
+    assert _memoized_search(provider, "beta", 5)["success"] and provider.calls == ["alpha", "beta"]
+
+
+def test_set_allowance_keeps_native_search_routes_on_the_metered_client_tool(monkeypatch):
+    monkeypatch.setattr(codex_mod, "_xai_prefers_native_web_search", lambda: True)
+    monkeypatch.setattr(codex_mod, "_openai_prefers_native_web_search", lambda: True)
+    client_tool = [{"type": "function", "name": "web_search", "parameters": {}}]
+
+    def wire(xai, codex):
+        return codex_mod._alias_wire_tools(list(client_tool), {}, xai, codex)[0]
+
+    _set_allowance_in_config(0)  # control: no allowance, the server-side built-in replaces the client tool
+    assert wire(True, False) == wire(False, True) == [{"type": "web_search"}]
+
+    _set_allowance_in_config(2)
+    assert [t["name"] for t in wire(True, False)] == [codex_mod._XAI_CLIENT_WEB_SEARCH_ALIAS]
+    assert wire(False, True) == client_tool
+
+    # A backend that exists only as the server-side built-in is refused, never silently uncapped.
+    native = _CountingProvider()
+    native.name = "openai-native"
+    wsa.begin_root_run()
+    refused = _memoized_search(native, "alpha", 5)
+    assert refused["allowance_unsupported"] and native.calls == []

@@ -449,6 +449,8 @@ _CONTROL_STATE: dict[str, Any] = {
     "_tool_worker_threads_lock": threading.Lock,
     # Subagent delegation: depth (0 = top-level) and running children (interrupt propagation).
     "_delegate_depth": 0,
+    # web.search_allowance of the user message this agent's turns spend from (tools/web_search_allowance.py).
+    "_web_search_allowance": None,
     "_active_children": list,
     "_active_children_lock": threading.Lock,
     # Background review (agent/background_review.py): the run is installed before the worker

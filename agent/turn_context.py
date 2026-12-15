@@ -40,6 +40,7 @@ from agent.model_metadata import (
 )
 from agent.image_token_cost import bind_image_token_cost
 from tools.connectors.data_use import record_data_use
+from tools.web_search_allowance import open_turn as open_search_allowance
 from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
 
@@ -704,10 +705,6 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
     agent._turn_failed_file_mutations = {}
     agent._turn_file_mutation_paths = set()
     agent._tool_guardrails.reset_for_turn()
-    if not getattr(agent, "_delegate_depth", 0):
-        # Root turn: fresh web.search_allowance; delegated children inherit it via their copied context.
-        from tools.web_search_allowance import begin_root_run
-        begin_root_run()
     _reset_consol = getattr(agent._memory_store, "reset_consolidation_failures", None)
     if callable(_reset_consol):
         _reset_consol()
@@ -1306,6 +1303,10 @@ def build_turn_context(
     _bot_chain_turn_start(agent, turn_author, persist_user_display_kind, persist_user_message or user_message)
     # Set every turn so a cached agent never carries a wake turn's kind into the human turn after it.
     agent._turn_display_kind = persist_user_display_kind
+    # web.search_allowance: a user message opens one; automatic turns and children spend from it.
+    agent._web_search_allowance = open_search_allowance(
+        depth=agent._delegate_depth, display_kind=persist_user_display_kind, session_id=agent.session_id,
+        parent_session_id=agent._parent_session_id, previous=agent._web_search_allowance)
 
     # Tag log records on this thread with the session ID for ``hermes logs``; bind the
     # skill write-origin ContextVar; restore the primary runtime after a fallback turn.

@@ -1,41 +1,58 @@
-"""Optional paid-search allowance shared by one root run and every subagent it spawns.
+"""Optional paid-search allowance shared by one user message and every run that message causes.
 
 ``web.search_allowance`` (default 0 = off) caps how many paid ``web_search`` vendor requests one
-user turn of the root agent may send, counted across the parent and all of its delegated workers.
-The root agent opens a fresh allowance at each turn start (:func:`begin_root_run`); the allowance
-lives in a ContextVar, so ``delegate_task`` children, which run in a copied context, share the
-same counter object rather than each getting their own.
+user message may send, counted across the root agent and all of its delegated workers. Only a
+message the user sent opens a fresh allowance (:func:`open_turn`); everything that message set in
+motion spends from the same counter:
+
+* delegated children run in a copied context, so they read the same ContextVar object;
+* automatic turns of the root agent (a background delegation result, a finished process: the
+  "machinery" display kinds) keep the allowance the originating message opened;
+* a stopped child that ``delegation.auto_resume`` continues later has no copied context; its turn
+  binds the allowance registered for its parent session. When that allowance is gone (the process
+  restarted, the parent was evicted) it gets an empty one, so it can never run uncapped.
 
 A slot is reserved at the paid dispatch point only (``tools.web_tools._memoized_search``, inside the
 memo's single-flight lock), so memo hits and coalesced identical requests never spend it; they are
 counted separately as cache hits. Reservation is atomic: when two workers race for the last slot,
 exactly one dispatches. A refused search says the allowance is exhausted, which the caller can tell
 apart from a search that ran and found nothing.
+
+Server-side native search (xAI or OpenAI Responses built-ins) cannot be metered here: the provider
+decides how many searches to run inside one model call. :func:`allowance_configured` lets the
+transport keep the client-side tool instead, and :func:`unmeterable_response` refuses a backend
+that only exists as a server-side built-in.
 """
 
 from __future__ import annotations
 
 import threading
+import weakref
 from contextvars import ContextVar
 from typing import Optional
 
-from tools.web_result_cache import _web_config
+# Display kinds of turns no user message started (agent/turn_empty_response.py keeps the same set).
+AUTOMATIC_TURN_KINDS = frozenset({"internal_notification", "process_complete", "async_delegation_complete"})
+# Backends that are only a server-side built-in: no client request exists to meter.
+SERVER_SIDE_ONLY_BACKENDS = frozenset({"openai-native"})
 
 
 class SearchAllowance:
-    """Thread-safe counter of paid searches for one root run."""
+    """Thread-safe counter of paid searches for one user message."""
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, *, lost: bool = False) -> None:
         self.limit = limit
         self.paid = 0
         self.cache_hits = 0
         self.refused = 0
+        # True when the originating message's allowance could not be found (see module docstring).
+        self.lost = lost
         self._lock = threading.Lock()
 
     def try_reserve(self) -> bool:
         """Take one paid-search slot; False (and count a refusal) when none is left."""
         with self._lock:
-            if self.paid >= self.limit:
+            if self.lost or self.paid >= self.limit:
                 self.refused += 1
                 return False
             self.paid += 1
@@ -47,26 +64,76 @@ class SearchAllowance:
 
     def snapshot(self) -> dict:
         with self._lock:
-            return {"paid_used": self.paid, "limit": self.limit, "remaining": max(self.limit - self.paid, 0),
-                    "cache_hits": self.cache_hits}
+            remaining = 0 if self.lost else max(self.limit - self.paid, 0)
+            return {"paid_used": self.paid, "limit": self.limit, "remaining": remaining, "cache_hits": self.cache_hits}
 
 
 _CURRENT: ContextVar[Optional[SearchAllowance]] = ContextVar("hermes_web_search_allowance", default=None)
+# Session id -> the allowance its latest user message opened; weak, so an entry lives exactly as
+# long as the root agent holding it.
+_BY_SESSION: weakref.WeakValueDictionary[str, SearchAllowance] = weakref.WeakValueDictionary()
+_BY_SESSION_LOCK = threading.Lock()
 
 
 def configured_limit() -> int:
-    """``web.search_allowance`` as a non-negative int; anything unparsable counts as off (0)."""
+    """``web.search_allowance`` as a non-negative int; anything unparsable counts as off (0).
+
+    Reads config directly: importing ``tools.web_tools`` here would load the web provider plugins
+    at every turn start, including in a safe-mode worker that must load no plugin.
+    """
+    from hermes_cli.config import load_config
+
+    web = load_config().get("web")
+    raw = web.get("search_allowance") if isinstance(web, dict) else None
     try:
-        return max(int(_web_config().get("search_allowance") or 0), 0)
+        return max(int(raw or 0), 0)
     except (TypeError, ValueError):
         return 0
 
 
+def allowance_configured() -> bool:
+    return configured_limit() > 0
+
+
 def begin_root_run(limit: Optional[int] = None) -> Optional[SearchAllowance]:
-    """Open this root turn's allowance (None when the setting is off) in the current context."""
+    """Open a fresh allowance (None when the setting is off) in the current context."""
     limit = configured_limit() if limit is None else limit
     allowance = SearchAllowance(limit) if limit > 0 else None
     _CURRENT.set(allowance)
+    return allowance
+
+
+def _register(session_id: Optional[str], allowance: SearchAllowance) -> None:
+    if session_id:
+        with _BY_SESSION_LOCK:
+            _BY_SESSION[session_id] = allowance
+
+
+def _for_session(session_id: Optional[str]) -> Optional[SearchAllowance]:
+    with _BY_SESSION_LOCK:
+        return _BY_SESSION.get(session_id) if session_id else None
+
+
+def open_turn(*, depth: int, display_kind: Optional[str], session_id: Optional[str],
+              parent_session_id: Optional[str], previous: Optional[SearchAllowance]) -> Optional[SearchAllowance]:
+    """Bind the allowance one turn spends from and return it (the agent keeps it for its next turn).
+
+    Root agent: a user message opens a fresh allowance; an automatic turn keeps ``previous``.
+    Child: the allowance already in its copied context, else its parent session's (auto-resume).
+    """
+    limit = configured_limit()
+    if limit <= 0:
+        _CURRENT.set(None)
+        return None
+    if depth:
+        allowance = _CURRENT.get() or _for_session(parent_session_id) or SearchAllowance(limit, lost=True)
+    elif display_kind in AUTOMATIC_TURN_KINDS:
+        allowance = previous or _for_session(session_id) or SearchAllowance(limit, lost=True)
+    else:
+        allowance = SearchAllowance(limit)
+    _CURRENT.set(allowance)
+    if not depth:
+        _register(session_id, allowance)
     return allowance
 
 
@@ -77,15 +144,32 @@ def current() -> Optional[SearchAllowance]:
 def exhausted_response(allowance: SearchAllowance) -> dict:
     """The refusal a worker sees: distinct from zero results, and it says what to do next."""
     snap = allowance.snapshot()
+    if allowance.lost:
+        spent = ("the allowance of the message that started this work is no longer available "
+                 "(Hermes restarted or the parent session ended)")
+    else:
+        spent = (f"this run (including its subagents) has sent {snap['paid_used']} of {snap['limit']} "
+                 "paid web searches")
     return {
         "success": False,
         "allowance_exhausted": True,
         "search_allowance": snap,
         "error": (
-            f"Search allowance used up: this run (including its subagents) has sent "
-            f"{snap['paid_used']} of {snap['limit']} paid web searches (web.search_allowance). "
-            "This search was NOT sent, so this is not an empty result. Finish with what you have and "
-            "list the open questions as gaps, or ask the user whether to continue: their next message "
-            "starts a fresh allowance."
+            f"Search allowance used up: {spent} (web.search_allowance). This search was NOT sent, "
+            "so this is not an empty result. Finish with what you have and list the open questions "
+            "as gaps, or ask the user whether to continue: their next message starts a fresh allowance."
+        ),
+    }
+
+
+def unmeterable_response(backend: str) -> dict:
+    """Refusal for a server-side-only backend while an allowance is set: the cap cannot be enforced."""
+    return {
+        "success": False,
+        "allowance_unsupported": True,
+        "error": (
+            f"web.search_allowance is set, but the '{backend}' search backend runs inside the model "
+            "provider, where Hermes cannot count or stop its searches. No search was sent. Use a "
+            "client-side web search backend, or set web.search_allowance to 0 to use this backend uncapped."
         ),
     }

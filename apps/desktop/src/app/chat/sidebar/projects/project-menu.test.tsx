@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { dismissAutoProject, restoreAutoProject } from '@/store/layout'
 import { notify } from '@/store/notifications'
+import { $projectInstructionsDialog } from '@/store/project-instructions'
 import { revealPath } from '@/store/projects'
 
 import { ProjectMenu } from './project-menu'
@@ -43,6 +44,7 @@ vi.mock('@/i18n', () => ({
           menuSetActive: 'Set active',
           noColor: 'No color',
           hiddenFromSidebar: 'Hidden from sidebar',
+          instructions: { menu: 'Project instructions…' },
           removeFromSidebar: 'Remove from sidebar',
           reveal: 'Reveal in file manager',
           undoHide: 'Undo'
@@ -128,6 +130,15 @@ describe('ProjectMenu', () => {
     // chain rather than getting silently dropped on an intermediate wrapper.
     expect(await screen.findByRole('button', { name: 'No color' })).toBeTruthy()
   }, 15000)
+
+  it('opens Project instructions for the project the menu belongs to', async () => {
+    render(<ProjectMenu isActive={false} project={project} />)
+
+    openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Project instructions…' }))
+
+    expect($projectInstructionsDialog.get()).toEqual({ name: project.label, projectId: project.id })
+  })
 
   // #73091: "Hide from sidebar" on an auto project used to be one-way — the
   // toast had no Undo and there was no restore control, so a mis-click was

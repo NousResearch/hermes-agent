@@ -1,3 +1,4 @@
+import { arProjectInstructions } from './ar_project_instructions'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChrome = {
@@ -261,6 +262,7 @@ export const arChrome = {
       noColor: 'بلا لون',
       defaultIcon: 'الأيقونة الافتراضية',
       menuAddFolder: 'إضافة مجلد',
+      instructions: arProjectInstructions,
       menuSetActive: 'تعيين كنشط',
       menuClearActive: 'إلغاء التعيين كنشط',
       menuDelete: 'حذف',

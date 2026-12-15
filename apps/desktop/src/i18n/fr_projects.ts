@@ -1,5 +1,6 @@
 // La section projets de la barre latérale, composée par fr.ts.
 import type { TranslationOverrides } from './define-locale'
+import { frProjectInstructions } from './fr_project_instructions'
 export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
   showAllSessions: 'Afficher toutes les sessions',
   sectionLabel: 'Projets',
@@ -28,6 +29,7 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   noColor: 'Aucune couleur',
   defaultIcon: 'Icône par défaut',
   menuAddFolder: 'Ajouter un dossier',
+  instructions: frProjectInstructions,
   menuSetActive: 'Définir comme actif',
   menuClearActive: 'Ne plus définir comme actif',
   menuDelete: 'Supprimer',

@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
 import { $panesFlipped, dismissAutoProject, restoreAutoProject } from '@/store/layout'
 import { notify } from '@/store/notifications'
+import { openProjectInstructions } from '@/store/project-instructions'
 import {
   copyPath,
   deleteProject,
@@ -101,6 +102,12 @@ function useProjectActions({
           key: 'add-folder',
           label: p.menuAddFolder,
           onSelect: () => openProjectAddFolder(target)
+        },
+        {
+          icon: 'book',
+          key: 'instructions',
+          label: p.instructions.menu,
+          onSelect: () => openProjectInstructions(target)
         },
         isActive
           ? {

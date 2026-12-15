@@ -1,4 +1,5 @@
 // The sidebar's projects-section copy, composed by en.ts.
+import { enProjectInstructions } from './en_project_instructions'
 import type { Translations } from './types'
 export const enProjects: Translations['sidebar']['projects'] = {
   showAllSessions: 'Show all sessions',
@@ -28,6 +29,7 @@ export const enProjects: Translations['sidebar']['projects'] = {
   noColor: 'No color',
   defaultIcon: 'Default icon',
   menuAddFolder: 'Add folder',
+  instructions: enProjectInstructions,
   menuSetActive: 'Set active',
   menuClearActive: 'Clear active',
   menuDelete: 'Delete',

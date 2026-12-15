@@ -1,4 +1,6 @@
 // The sidebar projects section's copy shape; `Translations.sidebar.projects`.
+import type { ProjectInstructionsTranslations } from './types_project_instructions'
+
 export interface SidebarProjectsTranslations {
   showAllSessions: string
   sectionLabel: string
@@ -27,6 +29,7 @@ export interface SidebarProjectsTranslations {
   noColor: string
   defaultIcon: string
   menuAddFolder: string
+  instructions: ProjectInstructionsTranslations
   menuSetActive: string
   /** The active project's menu: clears the active pointer again. */
   menuClearActive: string

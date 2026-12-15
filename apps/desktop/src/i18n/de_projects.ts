@@ -1,4 +1,5 @@
 // Die Projekt-Sektion der Sidebar, zusammengesetzt von de.ts.
+import { deProjectInstructions } from './de_project_instructions'
 import type { TranslationOverrides } from './define-locale'
 export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
   showAllSessions: 'Alle Sessions anzeigen',
@@ -28,6 +29,7 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   noColor: 'Keine Farbe',
   defaultIcon: 'Standardsymbol',
   menuAddFolder: 'Ordner hinzufügen',
+  instructions: deProjectInstructions,
   menuSetActive: 'Als aktiv festlegen',
   menuClearActive: 'Nicht mehr aktiv',
   menuDelete: 'Löschen',

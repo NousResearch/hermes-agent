@@ -58,6 +58,7 @@ import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
 import { FocusedSessionList } from '../focused-session-list'
 import type { ChatSidebar } from '../index'
 import { ProjectDialog } from '../project-dialog'
+import { ProjectInstructionsDialog } from '../project-instructions-dialog'
 import { WorktreeDialog } from '../projects/worktree-dialog'
 import { $sessionListPinDragging } from '../reorderable-list'
 import { moveRowFocus } from '../row-focus'
@@ -978,6 +979,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         />
       </SidebarContent>
       <ProjectDialog />
+      <ProjectInstructionsDialog />
       <PortalCreateProjectDialog />
       {botModeLoaded && <PortalBotAgentDialogs />}
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}

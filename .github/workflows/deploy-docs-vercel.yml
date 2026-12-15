@@ -54,14 +54,23 @@ jobs:
         run: |
           npx --yes "$VERCEL_CLI" pull --yes --environment=production
           # The /docs routing lives in hermes-portal; withMicrofrontends fails the build without it.
-          # `vercel microfrontends pull` cannot load the project with an OIDC token ("Could not
-          # retrieve Project Settings"), so read the endpoint it calls and drop the project IDs as it does.
+          # The OIDC token cannot read the project-level config (404 project_not_found: it resolves
+          # through hermes-marketing, outside the token's scope). Ask through hermes-docs' own production
+          # deployment instead. For a deployment built before the portal's routing landed, Vercel still
+          # answered with the current routing, so this is a live lookup rather than a build-time copy.
+          production=$(curl -fsS -H "Authorization: Bearer $VERCEL_TOKEN" \
+            "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID?teamId=$VERCEL_ORG_ID" \
+            | jq -er '.targets.production.id | strings | select(length > 0)')
           status=$(curl -sS -o "$RUNNER_TEMP/mfe.json" -w '%{http_code}' -H "Authorization: Bearer $VERCEL_TOKEN" \
-            "https://api.vercel.com/v1/microfrontends/projects/$VERCEL_PROJECT_ID/production-mfe-config?teamId=$VERCEL_ORG_ID")
+            "https://api.vercel.com/v1/microfrontends/$production/config?teamId=$VERCEL_ORG_ID")
           if [ "$status" != 200 ]; then
-            echo "::error::Vercel answered HTTP $status for the microfrontends config: $(head -c 300 "$RUNNER_TEMP/mfe.json")"
+            echo "::error::Vercel answered HTTP $status for the microfrontends config of $production: $(head -c 300 "$RUNNER_TEMP/mfe.json")"
             exit 1
           fi
+          jq -e --arg project "$VERCEL_PROJECT_ID" '.config.applications["hermes-docs"].projectId == $project' \
+            "$RUNNER_TEMP/mfe.json" > /dev/null \
+            || { echo "::error::The microfrontends config does not list hermes-docs as $VERCEL_PROJECT_ID."; exit 1; }
+          # Written as `vercel microfrontends pull` writes it: without the project IDs.
           jq -e '.config | .applications |= map_values(del(.projectId))' "$RUNNER_TEMP/mfe.json" > .vercel/microfrontends.json
 
       # Next.js stops a build once to print an upgrade notice for known advisories; a retry continues.

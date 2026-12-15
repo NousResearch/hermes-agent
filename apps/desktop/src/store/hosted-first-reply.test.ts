@@ -127,6 +127,26 @@ describe('consumeHostedLaunchMarker', () => {
     expect(sessionStorage.length).toBe(0)
   })
 
+  it('clears a previous build’s arm on a marker-free disabled reload', () => {
+    armed()
+    expect(sessionStorage.length).toBe(1)
+    vi.stubEnv('VITE_HOSTED_FIRST_REPLY_RECEIPT', '')
+    expect(consumeHostedLaunchMarker(T0 + 1)).toBe(false)
+    expect(sessionStorage.length).toBe(0)
+    admitted('adm-1')
+    expect(noteHostedFirstReply('adm-1')).toBe(false)
+    expect(notice()).toBeUndefined()
+  })
+
+  it('checks deployment again before sending a previously offered receipt', () => {
+    armed()
+    admitted('adm-1')
+    expect(noteHostedFirstReply('adm-1')).toBe(true)
+    vi.stubEnv('VITE_HOSTED_FIRST_REPLY_RECEIPT', '')
+    expect(answerHostedReceipt(true)).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('leaves self-hosted and unrelated hosts untouched', () => {
     for (const url of ['http://127.0.0.1:9119/?hermes_launch=1', 'https://hermes.example.com/?hermes_launch=1']) {
       at(url)

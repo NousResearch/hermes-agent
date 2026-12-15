@@ -134,7 +134,7 @@ function armed(now: number): boolean {
 
   const until = Number(raw)
 
-  if (Number.isFinite(until) && now < until && until - now <= HOSTED_LAUNCH_TTL_MS) {
+  if (hostedReceiptDeployed() && Number.isFinite(until) && now < until && until - now <= HOSTED_LAUNCH_TTL_MS) {
     return true
   }
 
@@ -151,6 +151,10 @@ export function consumeHostedLaunchMarker(now = Date.now()): boolean {
   try {
     if (!hostedWebappTab()) {
       return false
+    }
+
+    if (!hostedReceiptDeployed() || privacySignalSet()) {
+      disarm()
     }
 
     const { hash, pathname, search } = window.location

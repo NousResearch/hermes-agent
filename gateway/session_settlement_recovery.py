@@ -331,6 +331,9 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             # not stall every other session. Publication takes the stream lock only after
             # the write commits; this owner also outlives a cancelled drain.
             captured = authority.pending_results.get(admission_id)
+            from gateway.session_crash_resume import left_for_boot_resume
+            if left_for_boot_resume(authority, row, captured):
+                return False  # stays started: the next boot fences it unknown and resumes it
             try:
                 await settle_with_retry(authority, live, ref, row, response, outcome, captured, settlement)
             finally:

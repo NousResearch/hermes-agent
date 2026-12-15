@@ -1920,6 +1920,9 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     epoch = await persistence.aio.runtime.begin_epoch(instance_id=instance_id)
     # Hot-serve builds a profile while the loop serves the others: both writes stay off it.
     await persistence.aio.admissions.recover(epoch=epoch)
+    # A turn a process death cut short resumes (with a recovery note) when it is fresh; the rest stay below.
+    from gateway.session_crash_resume import resume_recovered_lost_turns
+    await asyncio.to_thread(resume_recovered_lost_turns, persistence, epoch)
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
     # Calls release_admission_media (file stat/delete), so keep it off the shared store pool.
     from gateway.session_unattended_unknown import settle_recovered_unattended

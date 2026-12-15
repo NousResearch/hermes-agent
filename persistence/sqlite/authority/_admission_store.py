@@ -398,6 +398,38 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
     return holder._execute_write(write)
 
 
+def resume_lost_session_inputs(holder, *, epoch: int, cutoff: float, max_attempts: int, skip_principals=()) -> list[str]:
+    """Queue each turn a dead process left ``unknown`` again, in its own FIFO place (its ``seq``),
+    marked ``crash_resume_v1`` so its execution runs a recovery turn instead of the request again.
+
+    Only a fresh turn (its conversation was active at or after ``cutoff``) with resume attempts
+    left; a resumed turn that dies again counts one more attempt. A Kanban card attempt (its
+    dispatcher owns retries) and ``skip_principals`` (cron) keep the fence. Returns the ids requeued."""
+    def write(conn):
+        _epoch(conn, epoch)
+        resumed = []
+        for row in conn.execute("SELECT * FROM session_admissions WHERE status='unknown' ORDER BY seq").fetchall():
+            payload = json.loads(row['payload_json'])
+            if row['principal_id'] in skip_principals or 'kanban_card_v1' in payload:
+                continue
+            attempt = int((payload.get('crash_resume_v1') or {}).get('attempt') or 0)
+            targets = list({row['target_session_id'], *json.loads(row['lineage_json'])})
+            last = conn.execute(f"SELECT MAX(timestamp) FROM messages WHERE session_id IN ({','.join('?' * len(targets))})",
+                                targets).fetchone()[0]
+            if attempt >= max_attempts or last is None or last < cutoff:
+                continue
+            payload['crash_resume_v1'] = {'attempt': attempt + 1}
+            _retire_admission_workers(conn, row, row['owner_epoch'])
+            # The digest stays: an exact retry of the original request still maps to this row.
+            conn.execute("UPDATE session_admissions SET status='queued',outcome=NULL,owner_epoch=?,generation=NULL,"
+                         "payload_json=? WHERE admission_id=? AND status='unknown'",
+                         (epoch, _sqlite_payload_json(payload), row['admission_id']))
+            conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
+            resumed.append(row['admission_id'])
+        return resumed
+    return holder._execute_write(write)
+
+
 def _canonical_chain(conn, session_id):
     # Same selector as the store's get_compression_chain, on OUR transaction connection.
     from ..conversation._store.compression import _CHAIN_STEP_SQL

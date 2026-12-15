@@ -142,6 +142,12 @@ class SQLiteAdmissionRepository:
         with refused():
             return store.recover_session_inputs(self._store.holder(), epoch=epoch)
 
+    def resume_lost(self, *, epoch: int, cutoff: float, max_attempts: int,
+                    skip_principals: Sequence[str] = ()) -> builtins.list[str]:
+        with refused():
+            return store.resume_lost_session_inputs(self._store.holder(), epoch=epoch, cutoff=cutoff,
+                                                    max_attempts=max_attempts, skip_principals=tuple(skip_principals))
+
     def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None,
                         captured: CapturedResult | None = None) -> AdmissionRecord:
         with refused():

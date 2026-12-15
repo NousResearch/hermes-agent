@@ -1120,7 +1120,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         mark_is_fresh = resume_pending and _is_fresh_gateway_interruption(
             getattr(entry, "last_resume_marked_at", None), window_secs=window,
         )
-        if resume_pending and (interruption_is_fresh or mark_is_fresh):
+        from gateway.session_crash_resume import crash_resume_active, crash_resume_message
+        if crash_resume_active():
+            # A turn a process death cut short, requeued at boot: a recovery turn, never the request again.
+            ctx.message, persist_override = crash_resume_message(
+                resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=agent_history)
+        elif resume_pending and (interruption_is_fresh or mark_is_fresh):
             # Empty message = the startup auto-resume turn; there is no NEW user message.
             had_text = isinstance(ctx.message, str) and bool(ctx.message.strip())
             ctx.message, resumed_persist = _prepare_resume_pending_message(

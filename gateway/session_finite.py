@@ -145,7 +145,8 @@ async def execute_finite_admission(authority, ref, row):
     from gateway.session_display import display_turn_scope, submission_turn_scope
     from gateway.session_surface import surface_turn_scope
     from gateway.session_cli_turn import cli_turn_scope
-    with finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,
+    from gateway.session_crash_resume import crash_resume_scope
+    with crash_resume_scope(row['payload']), finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,
                            row['payload'].get('hermes_launched') is True), \
             surface_turn_scope(row['payload'].get('surface_v1')), \
             display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \

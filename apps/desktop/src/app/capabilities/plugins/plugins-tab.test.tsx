@@ -604,6 +604,7 @@ describe('PluginsTab', () => {
         const view = renderPlugins({ agentControls: false, profile: 'workbot' })
 
         await confirmTurnOff()
+        expect(screen.getByRole('button', { name: 'Cancel' }).hasAttribute('disabled')).toBe(true)
         expect($pluginDecisions.get()['meter-ui']).toBeUndefined()
         if (outcome === 'switched agent') {
           view.unmount()

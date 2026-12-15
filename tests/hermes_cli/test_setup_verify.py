@@ -100,6 +100,7 @@ def test_no_provider_is_silent(route, capsys):
     ("codex_app_server", {}), ("bedrock_converse", {}),
     ("plugin_wire", {}), ("chat_completions", {"command": "external-agent"}),
     ("chat_completions", {"provider": "moa"}),
+    ("chat_completions", {"provider": "gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta"}),
 ])
 def test_unsupported_runtime_skips_without_http(route, capsys, mode, extra):
     route.runtime.update(api_mode=mode, **extra)
@@ -163,7 +164,7 @@ def flows(monkeypatch, tmp_path):
     monkeypatch.setattr(setup, "SETUP_SECTIONS", [("model", "Model & Provider", setup.setup_model_provider),
                                                 ("tools", "Tools", setup.setup_tools)])
     monkeypatch.setattr(setup, "prompt_choice", Mock(return_value=0))
-    monkeypatch.setattr(setup_quick, "_keep_imported_model", Mock(return_value=True))
+    monkeypatch.setattr(setup_quick, "_print_first_run_primer", Mock())
     monkeypatch.setattr(setup_quick, "_run_nous_flow", Mock(return_value=True))
     monkeypatch.setattr(setup_quick, "_reload_config_into", Mock())
     monkeypatch.setattr(setup_quick, "_set_bundled_skills_opt_out", Mock())
@@ -180,7 +181,7 @@ def test_each_flow_checks_once_at_end(flows, monkeypatch, flow):
     monkeypatch.setattr(s, "prompt_choice", Mock(return_value=int(flow == "walkthrough")))
     monkeypatch.setattr(s, "prompt_yes_no", Mock(return_value=False))
     actions = {
-        "quick": lambda: q._run_first_time_quick_setup(config, flows.home, False, "import fixture"),
+        "quick": lambda: q._run_first_time_quick_setup(config, flows.home, False, "imported"),
         "full": lambda: s._run_full_setup(config, flows.home, is_existing=True),
         "blank": lambda: q._run_blank_slate_setup(config, flows.home, False),
         "walkthrough": lambda: q._run_blank_slate_setup(config, flows.home, False),
@@ -345,12 +346,14 @@ def test_r2_ctrl_c_during_wait_still_records_completion(flows, monkeypatch, caps
         monkeypatch.setattr(flows.setup, "is_interactive_stdin", lambda: True)
         monkeypatch.setattr(flows.setup, "get_env_value", lambda _name: "")
         monkeypatch.setattr("hermes_cli.auth.get_active_provider", lambda: None)
+        monkeypatch.setattr("hermes_cli.anon_auth.free_inference_active", lambda: False)
         monkeypatch.setattr(flows.setup, "offer_agent_import", lambda _home: "import fixture")
+        monkeypatch.setattr(flows.quick, "first_run_power_rows", Mock(return_value=[("imported", "Keep imported")]))
         try:
             flows.setup.run_setup_wizard(SimpleNamespace())
         except KeyboardInterrupt:
             pytest.fail("Ctrl-C during the optional check must not cancel setup")
-        flows.setup._print_setup_summary.assert_called_once()
+        flows.quick._print_first_run_primer.assert_called_once_with(flows.config)
     else:
         monkeypatch.setattr(portal_cli, "load_config", lambda: flows.config)
         assert portal_cli.portal_command(SimpleNamespace(portal_command=None)) == 0
@@ -361,7 +364,7 @@ def test_r2_ctrl_c_during_wait_still_records_completion(flows, monkeypatch, caps
 
 
 def test_r2_resolution_cannot_install_provider_plugin(route):
-    from hermes_cli.left_core_migration import _installs_held
+    from hermes_cli.left_core_migration.locks import _installs_held
 
     observed = []
     def resolve(**_kwargs):

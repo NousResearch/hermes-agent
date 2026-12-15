@@ -386,7 +386,8 @@ def test_gateway_vbs_script_is_console_less(monkeypatch):
     assert "pythonw.exe" in content
     assert "hermes_cli.main" in content
     assert "gateway run" in content
-    assert ", 0, False" in content  # hidden window, detached/async
+    assert ", 0, True)" in content  # hidden window; waits, so the task sees the gateway's exit (#146976)
+    assert content.rstrip().endswith("WScript.Quit code")
     for var in ("HERMES_HOME", "PYTHONIOENCODING", "HERMES_GATEWAY_DETACHED", "VIRTUAL_ENV", "PYTHONPATH"):
         assert var in content
     assert "--profile" in content and "work" in content
@@ -407,6 +408,48 @@ def test_atomic_write_leaves_no_staging_file_when_swap_fails(monkeypatch, tmp_pa
         gateway_windows._atomic_write(entry, "launcher\r\n", staging)
 
     assert sorted(p.name for p in startup.iterdir()) == []
+
+
+def _arrange_locked_scheduled_task(monkeypatch, tmp_path):
+    """A Scheduled Task ``schtasks /Delete`` will not remove: it stays registered."""
+    monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
+    monkeypatch.setattr(gateway_windows, "get_task_name", lambda: "Hermes_Gateway_alice")
+    monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: tmp_path / "Hermes_Gateway_alice.cmd")
+    monkeypatch.setattr(gateway_windows, "get_startup_entry_path", lambda: tmp_path / "Hermes_Gateway_alice.vbs")
+    monkeypatch.setattr(gateway_windows, "_legacy_startup_entry_path", lambda: tmp_path / "legacy.cmd")
+    monkeypatch.setattr(gateway_windows, "_startup_staging_path", lambda: tmp_path / "Hermes_Gateway_alice.tmp")
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
+    monkeypatch.setattr(gateway_windows, "_exec_schtasks", lambda args, timeout=0: (1, "", "ERROR: task is locked"))
+
+
+def test_uninstall_exits_nonzero_when_the_scheduled_task_stays_registered(monkeypatch, tmp_path):
+    """A task schtasks would not delete keeps login start on: the ``gateway uninstall`` verb (and
+    ``--decline``) must see a failure, not exit 0."""
+    _arrange_locked_scheduled_task(monkeypatch, tmp_path)
+    monkeypatch.setattr(gateway, "_refuse_from_inside_gateway", lambda *a: None)
+    monkeypatch.setattr(gateway, "is_managed", lambda: False)
+    monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
+    monkeypatch.setattr(gateway, "_service_backend", lambda *a, **k: "windows")
+    assert gateway_windows.uninstall() is False
+    with pytest.raises(SystemExit) as exc:
+        gateway._cmd_uninstall(SimpleNamespace(system=False))
+    assert exc.value.code == 1
+
+
+def test_full_uninstall_goes_on_when_the_scheduled_task_stays_registered(monkeypatch, tmp_path):
+    """The full uninstaller warns about a lingering task and still reaches its PATH, env and data
+    cleanup: the gateway step must return False (not claim success or raise ``SystemExit``)."""
+    from hermes_cli import uninstall as full_uninstall
+
+    _arrange_locked_scheduled_task(monkeypatch, tmp_path)
+    monkeypatch.setattr(gateway_windows, "is_installed", lambda: True)
+    monkeypatch.setattr(gateway_windows, "stop", lambda: None)
+    warnings, successes = [], []
+    monkeypatch.setattr(full_uninstall, "log_warn", warnings.append)
+    monkeypatch.setattr(full_uninstall, "log_success", successes.append)
+    assert full_uninstall._remove_windows_gateway() is False
+    assert any("still registered" in msg for msg in warnings)
+    assert not successes
 
 
 def test_uninstall_and_reinstall_sweep_stale_startup_staging_file(monkeypatch, tmp_path):
@@ -686,6 +729,43 @@ def test_scheduled_task_drift_is_silent_when_aligned_or_unqueryable(monkeypatch)
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
     gateway_windows._print_scheduled_task_drift("Hermes_Gateway")
     assert printed == []
+
+
+def test_install_scheduled_task_registers_the_xml_principal_only(monkeypatch, tmp_path):
+    """#152218: ``/RU <user> /NP`` on top of ``/XML`` replaced the template's InteractiveToken +
+    LeastPrivilege principal with S4U, which an elevated install ran at High integrity in session 0.
+    The task must be created from the XML alone, and that XML must carry the user's principal."""
+    creates: list[list[str]] = []
+    xml_seen: dict[str, str] = {}
+
+    def fake_schtasks(args):
+        if args[0] == "/Create":
+            creates.append(list(args))
+            xml_seen["text"] = Path(args[args.index("/XML") + 1]).read_text(encoding="utf-16")
+        return (0, "SUCCESS", "")
+
+    monkeypatch.setattr(gateway_windows, "_resolve_task_user", lambda: r"PC\me")
+    monkeypatch.setattr(gateway_windows, "_exec_schtasks", fake_schtasks)
+    ok, _detail = gateway_windows._install_scheduled_task("Hermes_Gateway", tmp_path / "gateway.cmd")
+
+    assert ok is True
+    assert len(creates) == 1
+    assert not {"/RU", "/RP", "/NP", "/IT", "/RL"} & set(creates[0])
+    assert "<UserId>PC\\me</UserId>" in xml_seen["text"]
+    assert "<LogonType>InteractiveToken</LogonType>" in xml_seen["text"]
+    assert "<RunLevel>LeastPrivilege</RunLevel>" in xml_seen["text"]
+
+
+def test_scheduled_task_drift_flags_an_s4u_principal():
+    """An install registered before #152218 (S4U principal) is drift, so ``start()`` / ``hermes
+    update`` re-register it; an export that omits LogonType is not."""
+    launcher = Path(r"C:\Users\me\.hermes\gateway-service\Hermes_Gateway.vbs")
+    template = gateway_windows._build_scheduled_task_xml("Hermes_Gateway", launcher, r"PC\me")
+    s4u = template.replace("<LogonType>InteractiveToken</LogonType>", "<LogonType>S4U</LogonType>")
+    assert s4u != template
+    assert gateway_windows.compare_scheduled_task_drift(s4u, template) == ["LogonType S4U"]
+    no_logon = template.replace("<LogonType>InteractiveToken</LogonType>", "")
+    assert gateway_windows.compare_scheduled_task_drift(no_logon, template) == []
 
 
 def test_reconcile_scheduled_task_reregisters_only_on_drift(monkeypatch, tmp_path):

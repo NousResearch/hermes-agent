@@ -68,7 +68,7 @@ def _unsupported(runtime):
             or runtime.get("command") or runtime.get("provider") in {"moa", "bedrock", "vertex"}):
         return "its own runtime"
     if runtime.get("provider") == "gemini":
-        from agent.gemini_native_adapter import is_native_gemini_base_url
+        from agent.gemini_urls import is_native_gemini_base_url
         if is_native_gemini_base_url(runtime.get("base_url", "")):
             return "its own runtime"
     return ""
@@ -116,7 +116,7 @@ def _request(runtime, model, timeout):
         headers = {**build_or_headers(), **headers}
     headers.update(get_custom_provider_extra_headers(runtime["base_url"]))
     kwargs = {"extra_headers": headers} if headers else {}
-    from utils import model_forces_max_completion_tokens
+    from agent.provider_route_hooks import model_forces_max_completion_tokens
     kwargs["max_completion_tokens" if model_forces_max_completion_tokens(model) else "max_tokens"] = 16
     client.chat.completions.create(model=model, messages=[{"role": "user", "content": "Reply with the word OK."}],
                                    timeout=timeout, **kwargs)

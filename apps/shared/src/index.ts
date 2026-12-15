@@ -116,6 +116,8 @@ export {
   isGatewayWebSocketUrl,
   isRelayGatewayCloseCode,
   JsonRpcGatewayClient,
+  type SessionCatchUpOutcome,
+  type SessionProgress,
   type SocketCloseInfo,
   type WebSocketLike,
   WS_CLOSE_GATEWAY_LOST,

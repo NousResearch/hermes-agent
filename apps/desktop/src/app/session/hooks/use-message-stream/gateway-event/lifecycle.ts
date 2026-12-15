@@ -28,6 +28,7 @@ import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { markRuntimeGone } from '@/store/runtime-gone'
 import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
+import { noteSessionCatchUp } from '@/store/session-catch-up'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionTiles, dropSessionState, unbindTileRuntime } from '@/store/session-states'
 import { recoverTileSnapshot } from '@/store/tile-history-gap'
@@ -305,6 +306,12 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
 
     // The row's ended_at moved, so refresh the lists that render it.
     notifySessionsChanged()
+
+    return true
+  }
+
+  if (event.type === 'session.catch_up') {
+    noteSessionCatchUp(event.session_id || '', (event as GatewayEvent<'session.catch_up'>).payload)
 
     return true
   }

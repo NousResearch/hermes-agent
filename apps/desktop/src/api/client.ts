@@ -859,6 +859,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
       ...options,
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',
+      // A busy session's frames can go missing while other sessions keep the socket healthy:
+      // fetch only that session's lost window (store/session-catch-up.ts shows it).
+      catchUpLiveGaps: true,
       createRequestId: nextId => nextId,
       notConnectedErrorMessage: GATEWAY_NOT_CONNECTED_MESSAGE,
       // The channel already answered -32603; surface the crash in devtools like the dial-failure sink.

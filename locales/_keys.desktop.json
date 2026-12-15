@@ -4182,6 +4182,8 @@
     "redesign.routines.templateHint",
     "redesign.routines.templatesFailed",
     "redesign.routines.undoFailed",
+    "redesign.sessionCatchUp.catchingUp",
+    "redesign.sessionCatchUp.catchingUpUnknown",
     "redesign.settingsHome.agentSettingsLink",
     "redesign.settingsHome.banner.agentSettings",
     "redesign.settingsHome.banner.body",

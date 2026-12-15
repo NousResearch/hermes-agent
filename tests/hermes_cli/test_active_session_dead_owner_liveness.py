@@ -9,20 +9,30 @@ the user to delete a registry file that read perfectly well.
 """
 
 import os
+import subprocess
+import sys
 
 import pytest
 
 from hermes_cli import active_sessions
 
 
-DEAD_PID = 999_999  # no such process on any supported host
+def _dead_pid() -> int:
+    """A pid that exited and was reaped, so psutil proves it gone.
+
+    A hard-coded id can belong to a live process on a busy Linux host (pid_max
+    reaches 4_194_304); spawn-and-wait is what the repo's other tests use.
+    """
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
 
 
-def _seed(home, session_id="dead-owner-chat"):
+def _seed(home, pid, session_id="dead-owner-chat"):
     state_path = home / "runtime" / "active_sessions.json"
     active_sessions._write_entries(state_path, [{
         "lease_id": "stranded-lease", "session_id": session_id, "surface": "desktop",
-        "pid": DEAD_PID, "process_start_time": 1_793_684_221.3976328,
+        "pid": pid, "process_start_time": 1_793_684_221.3976328,
         "track_liveness": True,
     }])
     return state_path
@@ -35,17 +45,19 @@ def _as_windows_access_denied(monkeypatch):
 
 
 def test_pid_proven_gone_is_not_unknowable():
-    assert active_sessions._pid_proven_gone(DEAD_PID) is True
+    dead_pid = _dead_pid()
+    assert active_sessions._pid_proven_gone(dead_pid) is True
     assert active_sessions._pid_proven_gone(os.getpid()) is False  # a live pid is never "gone"
 
 
 def test_proven_dead_owner_is_pruned_and_the_chat_can_be_claimed(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     monkeypatch.setenv("HERMES_HOME", str(home))
-    state_path = _seed(home)
+    dead_pid = _dead_pid()
+    state_path = _seed(home, dead_pid)
     _as_windows_access_denied(monkeypatch)
 
-    assert active_sessions._pid_liveness(DEAD_PID, 1_793_684_221.3976328) is False
+    assert active_sessions._pid_liveness(dead_pid, 1_793_684_221.3976328) is False
 
     lease, message = active_sessions.try_acquire_active_session(
         session_id="dead-owner-chat", surface="desktop", config={}, track_liveness=True,
@@ -59,7 +71,7 @@ def test_proven_dead_owner_is_pruned_and_the_chat_can_be_claimed(tmp_path, monke
 def test_untracked_claim_does_not_blame_the_registry_file(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     monkeypatch.setenv("HERMES_HOME", str(home))
-    state_path = _seed(home)
+    state_path = _seed(home, _dead_pid())
     _as_windows_access_denied(monkeypatch)
 
     lease, message = active_sessions.try_acquire_active_session(
@@ -74,11 +86,12 @@ def test_unreadable_start_time_without_proof_still_fails_closed(tmp_path, monkey
     """No proof of death: the live writer might be another user's process — keep refusing."""
     home = tmp_path / ".hermes"
     monkeypatch.setenv("HERMES_HOME", str(home))
-    _seed(home)
+    dead_pid = _dead_pid()
+    _seed(home, dead_pid)
     _as_windows_access_denied(monkeypatch)
     monkeypatch.setattr(active_sessions, "_pid_proven_gone", lambda pid: False)
 
-    assert active_sessions._pid_liveness(DEAD_PID, 1_793_684_221.3976328) is None
+    assert active_sessions._pid_liveness(dead_pid, 1_793_684_221.3976328) is None
     with pytest.raises(active_sessions.ActiveSessionRegistryError, match="liveness is unknown"):
         active_sessions.try_acquire_active_session(
             session_id="dead-owner-chat", surface="desktop", config={}, track_liveness=True,

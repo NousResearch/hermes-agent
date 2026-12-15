@@ -800,7 +800,7 @@ platforms the gateway would start, and scheduled jobs. No key values are printed
 ## `hermes cron`
 
 ```bash
-hermes cron <list|create|edit|pause|resume|run|remove|status|runs|incidents|doctor|tick>
+hermes cron <list|create|edit|pause|resume|run|remove|share|import-shared|status|runs|incidents|doctor|tick>
 ```
 
 | Subcommand | Description |
@@ -812,6 +812,8 @@ hermes cron <list|create|edit|pause|resume|run|remove|status|runs|incidents|doct
 | `resume` | Resume a paused job. A recurring slot that came due while paused stays due (one catch-up run or a logged skip on the next tick); otherwise the next future run is computed. |
 | `run` | Trigger a job on the next scheduler tick. |
 | `remove` | Delete a scheduled job. |
+| `share` | Write one job as a `.routine.yaml` to give someone (`-o FILE`, `-o -` prints it). Leaves out delivery targets, the origin chat, local paths, scripts and run data; masks credential-shaped text. See [Sharing one routine](../user-guide/features/cron.md#sharing-one-routine-with-someone-else). |
+| `import-shared` | Preview (`--preview`) or add a shared routine file as a new **paused** job. `--deliver` sets where your copy delivers (default `local`); `--model`/`--provider` or `--default-model` is required when the routine's model is not set up here; `--name` renames your copy. |
 | `status` | Check whether the cron scheduler is running. |
 | `doctor` | Read-only fleet health check: failed runs, failed deliveries, overdue/missing `next_run_at`, missing scripts or workdirs. Exits non-zero when issues are found. |
 | `tick` | Run due jobs once and exit. |

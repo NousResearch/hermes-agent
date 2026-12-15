@@ -251,6 +251,24 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_notepad.add_argument("key", nargs="?", help="Notepad key (get/set/delete)")
     cron_notepad.add_argument("value", nargs="?", help="Value to store (set)")
 
+    cron_share = cron_subparsers.add_parser(
+        "share", help="Write one job as a shareable routine file (no delivery targets, paths or run data)")
+    cron_share.add_argument("job_id", help="Job ID or name to share")
+    cron_share.add_argument("-o", "--output", metavar="FILE",
+        help="Where to write it (default: <name>.routine.yaml here; '-' prints it)")
+
+    cron_import_shared = cron_subparsers.add_parser(
+        "import-shared", help="Preview or add a shared routine file as a new paused job")
+    cron_import_shared.add_argument("file", help="A .routine.yaml file from `hermes cron share`")
+    _flag(cron_import_shared, "--preview", help="Show what the routine does and needs; change nothing")
+    cron_import_shared.add_argument("--name", help="Name for your copy (default: the shared name)")
+    cron_import_shared.add_argument("--deliver",
+        help="Where YOUR copy delivers (same grammar as `cron create --deliver`; default: local)")
+    cron_import_shared.add_argument("--model", help="Model for your copy")
+    cron_import_shared.add_argument("--provider", help="Provider for your copy (must be set up here)")
+    _flag(cron_import_shared, "--default-model", dest="default_model",
+        help="Use this profile's default model instead of the one the routine asks for")
+
     cron_subparsers.add_parser("doctor", help="Check scheduled jobs for common health issues")
 
     cron_tick = cron_subparsers.add_parser("tick", help="Run due jobs once and exit")

@@ -371,8 +371,8 @@ _KEYED_LEDGERS = (
     "connect_errors",
     "lazy_configs", "lazy_fingerprints", "lazy_tool_names",
     "connect_retry_after", "connect_failures", "error_counts",
-    "breaker_opened_at", "errors_all_application", "trust_levels",
-    "tool_read_only_hints", "cost_policies",
+    "breaker_opened_at", "errors_all_application", "breaker_application_tool",
+    "trust_levels", "tool_read_only_hints", "cost_policies",
 )
 _KEYED_SETS = ("connecting", "parallel_safe")
 

@@ -6,11 +6,20 @@ import type { SessionInfo, SessionMessage } from '@/types/hermes'
 import { type ArtifactRecord, loadArtifactsForSessions } from './artifact-utils'
 import { briefingLastOpened, recordBriefingOpened, resolveBriefingSeries } from './briefings'
 import { BriefingsStrip } from './briefings-strip'
+import { codeRunResult } from './code-run-test-utils'
 
 const day = (n: number) => 1_781_000_000 + n * 86_400
 
 const tool = (n: number, payload: unknown, tool_name = 'execute_code') =>
-  ({ role: 'tool', tool_name, content: JSON.stringify(payload), timestamp: day(n) }) as unknown as SessionMessage
+  ({
+    role: 'tool',
+    tool_name,
+    content:
+      tool_name === 'execute_code'
+        ? codeRunResult(JSON.stringify(payload), n === 3 ? 'error' : 'success')
+        : JSON.stringify(payload),
+    timestamp: day(n)
+  }) as unknown as SessionMessage
 
 // Three runs of a morning briefing in separate chats, then a failed run and an unrelated newer file.
 const sessions = [

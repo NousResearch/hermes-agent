@@ -59,7 +59,7 @@ const ownerKey = (profile: string | undefined, sessionId: string) => `${profile 
 
 // TODO(w17): plain `{ ...record, connectionId }` once ArtifactRecord declares the field.
 const withOwner = (record: ArtifactRecord, connectionId: string | undefined): ArtifactRecord =>
-  connectionId ? ({ ...record, connectionId } as ArtifactRecord & { connectionId: string }) : record
+  connectionId ? { ...record, connectionId } : record
 
 function formatArtifactTime(timestamp: number): string {
   return fmtDayTime.format(new Date(timestamp))

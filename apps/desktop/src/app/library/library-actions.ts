@@ -13,7 +13,12 @@ import { openSessionFromPicker } from '../open-session'
 export function chatOfItem(chats: Record<string, IndexedChat>, item: ArtifactRecord): IndexedChat | undefined {
   const profile = item.profile || 'default'
 
-  return Object.values(chats).find(chat => chat.sessionId === item.sessionId && chat.profile === profile)
+  return Object.values(chats).find(
+    chat =>
+      chat.sessionId === item.sessionId &&
+      chat.profile === profile &&
+      (!item.connectionId || chat.connectionId === item.connectionId)
+  )
 }
 
 /** Open the item's chat on the machine and profile that own it, not on whichever is in front. */

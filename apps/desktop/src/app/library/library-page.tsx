@@ -401,7 +401,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           return item
         }
 
-        const connectionId = (item as ArtifactRecord & { connectionId?: string }).connectionId
+        const connectionId = item.connectionId
         const owner = connectionId ? undefined : chatOfItem(chats, item)?.connectionId
 
         return owner ? { ...item, connectionId: owner } : item

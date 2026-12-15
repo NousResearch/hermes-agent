@@ -43,7 +43,7 @@ export function MarkdownPreviewView({
 }: MarkdownPreviewViewProps) {
   const copy = useLibraryCopy()
   const chat = chatOfItem(chats, item)
-  const ownerConnectionId = chat?.connectionId
+  const ownerConnectionId = item.connectionId ?? chat?.connectionId
   const ownerProfile = chat?.profile ?? item.profile
   const titleRef = useRef<HTMLHeadingElement>(null)
   const [mode, setMode] = useState<MarkdownViewMode>('rendered')
@@ -59,7 +59,9 @@ export function MarkdownPreviewView({
   useEffect(() => {
     let live = true
     setState({ error: null, loading: true, text: '' })
-    const owner = itemOwner(chat) ?? (ownerProfile ? { profile: ownerProfile } : undefined)
+    const owner = item.connectionId
+      ? { connectionId: item.connectionId, profile: ownerProfile || 'default' }
+      : (itemOwner(chat) ?? (ownerProfile ? { profile: ownerProfile } : undefined))
 
     readDesktopFileText(item.value, { owner, sessionId: item.sessionId })
       .then(result => {

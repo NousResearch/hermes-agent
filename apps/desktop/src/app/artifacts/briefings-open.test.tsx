@@ -97,10 +97,10 @@ describe('briefing editions open through the machine that owns them', () => {
     fireEvent.click(current)
     await waitFor(() => expect(onOpen).toHaveBeenCalledTimes(1))
     await Promise.resolve()
-    expect(briefingLastOpened('work', 'Morning brief')).toBeNull()
+    expect(briefingLastOpened('work', 'Morning brief', 'gpu-box')).toBeNull()
 
     fireEvent.click(current)
-    await waitFor(() => expect(briefingLastOpened('work', 'Morning brief')?.id).toBe('brief-2'))
+    await waitFor(() => expect(briefingLastOpened('work', 'Morning brief', 'gpu-box')?.id).toBe('brief-2'))
   })
 
   it('opens a remote-owned file through its owner and a local-owned one on this computer, whatever is in front', async () => {

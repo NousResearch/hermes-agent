@@ -10,18 +10,9 @@ import { downloadGatewayMediaFile, isArtifactFilePath } from '@/lib/media'
 import { fmtDayTime } from '@/lib/time'
 import { notifyError } from '@/store/notifications'
 
-import type { ArtifactRecord as BaseArtifactRecord } from './artifact-utils'
+import type { ArtifactRecord } from './artifact-utils'
 import { briefingLastOpened, type BriefingSeries, recordBriefingOpened, resolveBriefingSeries } from './briefings'
 import { useBriefingsCopy } from './briefings-copy'
-
-// TODO(w17): drop once ArtifactRecord carries `connectionId` itself.
-type ArtifactRecord = BaseArtifactRecord & { connectionId?: string }
-
-// Takes the owning connection as its third argument once briefings.ts does; extra args are harmless until then.
-const lastOpened: (profile: string, series: string, connectionId?: string) => ReturnType<typeof briefingLastOpened> =
-  briefingLastOpened
-
-const seriesConnection = (entry: BriefingSeries) => (entry.current as ArtifactRecord).connectionId
 
 /** The machine and profile that own an edition: the chat it came from, never the window in front.
  *  An untagged record falls back to the session's known owner, then to the window's own route. */
@@ -146,7 +137,9 @@ function BriefingCard({
   onOpen: (record: ArtifactRecord) => Promise<boolean> | boolean
 }) {
   const copy = useBriefingsCopy()
-  const [opened, setOpened] = useState(() => lastOpened(entry.profile, entry.series, seriesConnection(entry)))
+  const [opened, setOpened] = useState(() =>
+    briefingLastOpened(entry.profile, entry.series, entry.current.connectionId)
+  )
   const [gone, setGone] = useState<null | string>(null)
   const [fallback, setFallback] = useState<ArtifactRecord | null>(null)
 
@@ -184,13 +177,13 @@ function BriefingCard({
 
       if (didOpen) {
         recordBriefingOpened(entry.profile, entry.series, record)
-        setOpened(lastOpened(entry.profile, entry.series, seriesConnection(entry)))
+        setOpened(briefingLastOpened(entry.profile, entry.series, entry.current.connectionId))
       }
     },
     [available, entry, onOpen]
   )
 
-  const unread = !opened || opened.at < entry.current.timestamp
+  const unread = !opened || opened.at < (entry.current.report?.declaredAt ?? entry.current.timestamp)
 
   return (
     <article

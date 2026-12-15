@@ -9,6 +9,7 @@ it waiting again. Pausing it still stops event fires, exactly as for a clocked j
 from typing import Any, Optional
 
 KIND = "manual"
+NEXT_RUN_TEXT = "only when you run it (no clock)"
 _WORDS = frozenset({"manual", "manually", "on demand", "on-demand"})
 
 

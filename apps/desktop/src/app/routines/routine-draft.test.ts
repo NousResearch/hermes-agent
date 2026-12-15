@@ -192,3 +192,17 @@ describe("a routine's time zone", () => {
     expect(zoneNotKept('', { ...stored })).toBe(false)
   })
 })
+
+describe('a one-shot moved to another zone', () => {
+  it('sends its date and time again so the backend reads them on the new zone, as the sheet previews', () => {
+    const once = {
+      ...stored,
+      schedule: { kind: 'once', run_at: '2026-11-14T09:00:00-05:00' },
+      timezone: 'America/New_York'
+    } as CronJob
+
+    const moved = updatePayload({ ...draftFromJob(once, NOW), timezone: 'Asia/Tokyo' }, once)
+
+    expect(moved).toMatchObject({ schedule: '2026-11-14T09:00', timezone: 'Asia/Tokyo' })
+  })
+})

@@ -46,20 +46,49 @@ interface CalendarDay {
 interface WallClock {
   /** Today's [year, month (1–12), day] on this clock. */
   today: (nowMs: number) => [number, number, number]
-  /** The instant `y-m-d h:mi` reads on this clock. */
-  instant: (y: number, m: number, d: number, h: number, mi: number) => number
+  /** Every instant `y-m-d h:mi` reads on this clock, earliest first: two inside a repeated (fall-back)
+   *  hour; inside a skipped (spring-forward) hour, the one the offset before the change gives. Same
+   *  rules as the scheduler (both folds of a repeated hour, fold 0 for a skipped one). */
+  instants: (y: number, m: number, d: number, h: number, mi: number) => number[]
 }
 
-const LOCAL_CLOCK: WallClock = {
-  instant: (y, m, d, h, mi) => new Date(y, m - 1, d, h, mi).getTime(),
-  today: nowMs => {
-    const day = new Date(nowMs)
+type WallReader = (ms: number) => [number, number, number, number, number]
 
-    return [day.getFullYear(), day.getMonth() + 1, day.getDate()]
+const MINUTE_MS = 60_000
+
+function wallClock(read: WallReader): WallClock {
+  // The zone's offset at an instant: what its clock reads there, minus the instant (to the minute).
+  const offsetAt = (ms: number) => {
+    const [y, m, d, h, mi] = read(ms)
+
+    return Date.UTC(y, m - 1, d, h, mi) - Math.floor(ms / MINUTE_MS) * MINUTE_MS
+  }
+
+  return {
+    instants: (y, m, d, h, mi) => {
+      const wall = Date.UTC(y, m - 1, d, h, mi)
+      // A day either side brackets any single offset change around this wall time.
+      const before = wall - offsetAt(wall - DAY_MS)
+      const after = wall - offsetAt(wall + DAY_MS)
+      const reads = [...new Set([before, after])].filter(at => at + offsetAt(at) === wall).sort((x, z) => x - z)
+
+      return reads.length ? reads : [before]
+    },
+    today: nowMs => {
+      const [y, m, d] = read(nowMs)
+
+      return [y, m, d]
+    }
   }
 }
 
-function zoneReader(zone: string): (ms: number) => [number, number, number, number, number] {
+const LOCAL_CLOCK: WallClock = wallClock(ms => {
+  const at = new Date(ms)
+
+  return [at.getFullYear(), at.getMonth() + 1, at.getDate(), at.getHours(), at.getMinutes()]
+})
+
+function zoneReader(zone: string): WallReader {
   const format = new Intl.DateTimeFormat('en-US', {
     day: 'numeric',
     hour: 'numeric',
@@ -77,43 +106,25 @@ function zoneReader(zone: string): (ms: number) => [number, number, number, numb
   }
 }
 
-function zoneClock(zone: string): WallClock {
-  const read = zoneReader(zone)
-
-  return {
-    // Guess the instant as if the zone were UTC, then correct by the zone's offset there (twice, so a
-    // guess that lands across a DST change settles on the offset of the answer itself).
-    instant: (y, m, d, h, mi) => {
-      const wall = Date.UTC(y, m - 1, d, h, mi)
-      let at = wall
-
-      for (let pass = 0; pass < 2; pass += 1) {
-        const [ry, rm, rd, rh, rmi] = read(at)
-        at = wall - (Date.UTC(ry, rm - 1, rd, rh, rmi) - at)
-      }
-
-      return at
-    },
-    today: nowMs => {
-      const [y, m, d] = read(nowMs)
-
-      return [y, m, d]
-    }
-  }
+/** Whether this runtime knows `zone` (a backend can store one a browser's zone data lacks). */
+export function isKnownZone(zone: string): boolean {
+  return safeZoneReader(zone) !== null
 }
 
-/** A clock for `zone` ('' or an unknown name: this device's). */
-function clockFor(zone: string | undefined): WallClock {
+/** A clock for `zone` ('' : this device's; a zone this runtime does not know: none, since its time
+ *  cannot be read here and this device's clock would be a wrong answer). */
+function clockFor(zone: string | undefined): WallClock | null {
   if (!zone) {
     return LOCAL_CLOCK
   }
 
-  try {
-    return zoneClock(zone)
-  } catch {
-    return LOCAL_CLOCK
-  }
+  const reader = safeZoneReader(zone)
+
+  return reader ? wallClock(reader) : null
 }
+
+const firstInstant = (wall: WallClock, y: number, m: number, d: number, h: number, mi: number) =>
+  wall.instants(y, m, d, h, mi)[0]
 
 /** The first day from today (at `hour:minute` on `wall`) that `matches` and is still ahead of `nowMs`. */
 function nextDay(
@@ -126,9 +137,16 @@ function nextDay(
 
   for (let offset = 0; offset < SEARCH_DAYS; offset += 1) {
     const day = new Date(Date.UTC(y, m - 1, d + offset))
-    const at = wall.instant(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), clock[0], clock[1])
 
-    if (at > nowMs && matches({ monthday: day.getUTCDate(), weekday: day.getUTCDay() })) {
+    if (!matches({ monthday: day.getUTCDate(), weekday: day.getUTCDay() })) {
+      continue
+    }
+
+    const at = wall
+      .instants(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), clock[0], clock[1])
+      .find(instant => instant > nowMs)
+
+    if (at !== undefined) {
       return new Date(at)
     }
   }
@@ -171,23 +189,22 @@ const RULES: Record<Exclude<FirstRunFrequency, 'custom' | 'hourly' | 'once'>, Ru
     dated(nextDay(nowMs, clock, day => day.monthday === Number(pick.monthday), wall))
 }
 
-function nextHour(nowMs: number, zone: string | undefined): FirstRun {
+function nextHour(nowMs: number, wall: WallClock): FirstRun {
   // A zone a half hour off this device's runs its hourly routine at this device's half hours.
-  const reader = zone ? safeZoneReader(zone) : null
+  const [y, m, d] = wall.today(nowMs)
 
-  if (reader) {
-    const [y, m, d, h] = reader(nowMs)
+  for (let hour = 0; hour < 48; hour += 1) {
+    const at = wall.instants(y, m, d, hour, 0).find(instant => instant > nowMs)
 
-    return { at: new Date(clockFor(zone).instant(y, m, d, h + 1, 0)), style: 'relative' }
+    if (at !== undefined) {
+      return { at: new Date(at), style: 'relative' }
+    }
   }
 
-  const at = new Date(nowMs)
-  at.setHours(at.getHours() + 1, 0, 0, 0)
-
-  return { at, style: 'relative' }
+  return { at: new Date(nowMs + 3_600_000), style: 'relative' }
 }
 
-function safeZoneReader(zone: string): ReturnType<typeof zoneReader> | null {
+function safeZoneReader(zone: string): null | WallReader {
   try {
     return zoneReader(zone)
   } catch {
@@ -200,7 +217,7 @@ function once(pick: FirstRunPick, clock: [number, number], wall: WallClock): Fir
 
   return match
     ? {
-        at: new Date(wall.instant(Number(match[1]), Number(match[2]), Number(match[3]), clock[0], clock[1])),
+        at: new Date(firstInstant(wall, Number(match[1]), Number(match[2]), Number(match[3]), clock[0], clock[1])),
         style: 'once'
       }
     : null
@@ -214,8 +231,14 @@ export function nextFirstRun(pick: FirstRunPick | null, nowMs: number, zone?: st
     return null
   }
 
+  const wall = clockFor(zone)
+
+  if (!wall) {
+    return null
+  }
+
   if (pick.frequency === 'hourly') {
-    return nextHour(nowMs, zone)
+    return nextHour(nowMs, wall)
   }
 
   const clock = clockOf(pick.time)
@@ -224,14 +247,12 @@ export function nextFirstRun(pick: FirstRunPick | null, nowMs: number, zone?: st
     return null
   }
 
-  const wall = clockFor(zone)
-
   return pick.frequency === 'once' ? once(pick, clock, wall) : RULES[pick.frequency](pick, clock, nowMs, wall)
 }
 
 /** "9:00 AM" as `zone`'s clock reads `at` (the routine's own time, where it is pinned). */
 export function zoneClockText(at: Date, zone: string, locale: string): string {
-  return at.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', timeZone: zone })
+  return at.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', ...(isKnownZone(zone) ? { timeZone: zone } : {}) })
 }
 
 /** "today, 9:00 AM" · "tomorrow, 9:00 AM" · "Mon, Nov 23, 9:00 AM" (with the year once it is not

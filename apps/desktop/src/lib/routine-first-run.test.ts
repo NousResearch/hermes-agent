@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { type FirstRunPick, firstRunText, nextFirstRun, zoneClockText } from './routine-first-run'
+import { type FirstRunPick, firstRunText, isKnownZone, nextFirstRun, zoneClockText } from './routine-first-run'
 
 // Thursday 19 November 2026, in the test's local zone.
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 10, day, hour, minute).getTime()
@@ -103,8 +103,32 @@ describe('a routine pinned to a named zone', () => {
 
     expect(next.at.toISOString()).toBe('2026-11-19T10:30:00.000Z')
   })
+})
 
-  it("falls back to this device's clock for a zone it cannot read", () => {
-    expect(nextFirstRun(pick({ time: '14:00' }), NOW, 'Not/AZone')).toEqual(nextFirstRun(pick({ time: '14:00' }), NOW))
+describe('a pinned zone around its clock changes, on the scheduler\'s rules', () => {
+  it('runs inside the repeated fall-back hour at its first occurrence still ahead', () => {
+    // 1 Nov 2026 06:15Z is 01:15 EST, the second 01:xx in New York; 01:30 EST (06:30Z) is still ahead.
+    const run = nextFirstRun(pick({ time: '01:30' }), Date.parse('2026-11-01T06:15:00Z'), 'America/New_York')
+
+    expect(run?.at.toISOString()).toBe('2026-11-01T06:30:00.000Z')
+  })
+
+  it('takes the earlier occurrence of a repeated hour while both are ahead', () => {
+    const run = nextFirstRun(pick({ time: '01:30' }), Date.parse('2026-11-01T04:00:00Z'), 'America/New_York')
+
+    expect(run?.at.toISOString()).toBe('2026-11-01T05:30:00.000Z')
+  })
+
+  it('reads a skipped spring-forward time on the offset before the change', () => {
+    // 14 Mar 2027: 02:30 does not exist in New York; the scheduler's fold-0 reading is 02:30 EST = 07:30Z.
+    const run = nextFirstRun(pick({ time: '02:30' }), Date.parse('2027-03-14T05:00:00Z'), 'America/New_York')
+
+    expect(run?.at.toISOString()).toBe('2027-03-14T07:30:00.000Z')
+  })
+
+  it('previews nothing for a zone this runtime does not know, and formats it without throwing', () => {
+    expect(isKnownZone('Mars/Olympus_Mons')).toBe(false)
+    expect(nextFirstRun(pick({}), NOW, 'Mars/Olympus_Mons')).toBeNull()
+    expect(() => zoneClockText(new Date(NOW), 'Mars/Olympus_Mons', 'en-US')).not.toThrow()
   })
 })

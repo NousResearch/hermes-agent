@@ -145,8 +145,10 @@ export function updatePayload(draft: RoutineDraft, job: CronJob): CronJobUpdates
       prompt: draft.prompt,
       // An untouched schedule is sent back as stored, so a natural phrase is never re-parsed. A
       // one-shot keeps its instant verbatim: recomposing YYYY-MM-DDTHH:MM would drop seconds/offset.
+      // Unless its zone changed: the sheet shows the one-shot's date and time read on the new zone's
+      // clock, so the backend must re-read that wall time there (the old run_at carries the old offset).
       schedule:
-        schedule === stored
+        schedule === stored && !(job.schedule?.kind === 'once' && draft.timezone !== before.timezone)
           ? job.schedule?.kind === 'once'
             ? (job.schedule.run_at ?? schedule)
             : (job.schedule?.expr ?? schedule)

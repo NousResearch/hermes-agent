@@ -25,6 +25,7 @@ import {
   getAutomationBlueprints,
   getPausedCronTarget,
   type PausedCronTarget,
+  pinCronOwner,
   updateCronJob
 } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -267,13 +268,17 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
       }
 
       const scope = source.createScope(draft.profile)
+      // Fixed when the create is sent (no await precedes either dispatch below): removing a routine
+      // the save could not keep must reach the machine it was made on, not the one the window
+      // switched to meanwhile.
+      let owner = pinCronOwner(scope)
       const body = createPayload(draft)
 
       if (!attempt) {
         const created = await createCronJob(body, scope)
 
         if (zoneNotKept(draft.timezone, created)) {
-          await deleteCronJob(created.id, scope)
+          await deleteCronJob(created.id, owner())
 
           throw new Error(copy.timezoneUnsupported)
         }
@@ -288,6 +293,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
       }
 
       setStaged({ ...attempt, resolved })
+      owner = pinCronOwner(scope)
       const saved = await createPausedCronJob(attempt.id, body, scope, resolved)
 
       if (!confirmedPaused(saved, resolved.profile)) {
@@ -295,7 +301,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
       }
 
       if (zoneNotKept(draft.timezone, saved)) {
-        await deleteCronJob(saved.id, scope)
+        await deleteCronJob(saved.id, owner())
 
         throw new Error(copy.timezoneUnsupported)
       }

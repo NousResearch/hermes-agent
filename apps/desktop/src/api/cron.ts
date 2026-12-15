@@ -10,6 +10,7 @@ import type {
 import type { SessionInfo } from '@/types/hermes'
 
 import {
+  ambientOwnerConnectionId,
   capabilityScoped,
   connectionScoped,
   getApiRequestConnection,
@@ -26,6 +27,18 @@ import {
 export interface CronOwnerScope {
   connectionId?: null | string
   profile?: null | string
+}
+
+/** A create's owner, fixed before its await: a follow-up on the routine it made (removing one a save
+ *  could not keep) reaches the same machine even if the window switched gateways meanwhile. An
+ *  untagged create that the local pool served is pinned to it once the window has moved off it. */
+export function pinCronOwner(scope: CronOwnerScope): () => CronOwnerScope {
+  const tag = resolveOwnerNow(scope).connectionId
+  const owner = tag && !scope.connectionId ? { ...scope, connectionId: tag } : scope
+  const servedBy = ambientOwnerConnectionId()
+
+  return () =>
+    owner.connectionId || !servedBy || ambientOwnerConnectionId() === servedBy ? owner : { ...owner, connectionId: servedBy }
 }
 
 function cronScoped(owner?: CronOwnerScope) {

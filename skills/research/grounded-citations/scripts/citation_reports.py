@@ -23,11 +23,12 @@ from citation_ledger import (
     LedgerLock,
     add_sources,
     cited_ids,
-    draft_lines,
+    draft_parts,
     load_ledger,
     match_key,
     render_sources,
     save_ledger,
+    split_draft,
     strip_sources_block,
     update_entries,
     verify_text,
@@ -135,13 +136,9 @@ def _annotations(record: dict[str, Any], local_map: dict[int, int], *fields: str
     result = record.copy()
     for field in fields:
         if record.get(field):
-            parts = []
-            for prose, url in provenance.annotation_parts(record[field]):
-                rewritten, unknown = rewrite_citations(prose, local_map)
-                if unknown:
-                    raise SystemExit(f"error: worker {field} cites unassigned ids: {unknown}")
-                parts.extend((rewritten, url))
-            result[field] = "".join(parts)
+            result[field], unknown = rewrite_citations(record[field], local_map)
+            if unknown:
+                raise SystemExit(f"error: worker {field} cites unassigned ids: {unknown}")
     return result
 
 
@@ -231,8 +228,8 @@ def rewrite_citations(text: str, local_map: dict[int, int]) -> tuple[str, list[i
             return m.group(0)
         return f"[{local_map[local]}]"
 
-    lines = draft_lines(text.splitlines(keepends=True))
-    rewritten = "".join(CITE_RE.sub(sub, line) if visible else line for line, visible in lines)
+    parts = draft_parts(text.splitlines(keepends=True))
+    rewritten = "".join(CITE_RE.sub(sub, prose) + literal for prose, literal in parts)
     return rewritten, sorted(unknown)
 
 
@@ -332,7 +329,7 @@ def publish(
     if code:
         return errors
     shared = compose_publication(data, draft_text, style, limitations, receipt)
-    if CITE_RE.findall(strip_sources_block(shared)) != CITE_RE.findall(strip_sources_block(private)):
+    if CITE_RE.findall(split_draft(shared)[0]) != CITE_RE.findall(split_draft(private)[0]):
         return ["redaction would change the draft's citations; move the citation away from the local path"]
     write_atomic(out, shared)
     return []

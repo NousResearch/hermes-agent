@@ -404,8 +404,7 @@ class AppendixRefs:
     def annotation(self, text: str) -> str:
         rendered = redact_text(text)
         if self.cited_ids:
-            for prose, _ in annotation_parts(rendered):
-                self.ids.update(self.cited_ids(prose))
+            self.ids.update(self.cited_ids(rendered))
         return rendered
 
 

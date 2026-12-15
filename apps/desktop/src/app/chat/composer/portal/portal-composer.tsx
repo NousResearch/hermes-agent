@@ -28,6 +28,19 @@ import { usePortalComposerGrown } from './use-portal-composer-grown'
 import { usePortalVoiceMetrics } from './use-portal-voice-metrics'
 
 
+function DictationFeedback({ dictation }: Pick<PortalComposerProps, 'dictation'>) {
+  const { t } = useI18n()
+  const { status, activity } = dictation
+  return (
+    <div className="portal-dictation-feedback" data-pending={status === 'transcribing' || undefined}>
+      {status !== 'idle' && <PortalDictationTranscript live={status === 'recording'} partial={activity.partial} />}
+      <div className="portal-dictation-pending" data-slot="portal-dictation-pending" role="status">
+        {status === 'transcribing' ? t.composer.transcribing : null}
+      </div>
+    </div>
+  )
+}
+
 /** Pure view flags, kept out of the component so its branch count stays flat. */
 function composerView(state: {
   attachments: number
@@ -210,9 +223,7 @@ export function PortalComposer(props: PortalComposerProps) {
       </div>
       {/* Dictation on: the words stream in under the draft as they are spoken, and stay until the
           transcript takes their place in it (dictation off). Every control stays where it was. */}
-      {dictating && (
-        <PortalDictationTranscript live={dictation.status === 'recording'} partial={dictation.activity.partial} />
-      )}
+      <DictationFeedback dictation={dictation} />
         <div className="portal-composer-tools" data-slot="composer-tools">
           {!hideModelPill && (
             <div className="portal-composer-model" data-slot="portal-composer-model-slot">

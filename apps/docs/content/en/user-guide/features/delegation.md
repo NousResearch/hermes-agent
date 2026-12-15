@@ -343,7 +343,7 @@ delegation:
           description: Writes and refactors code; runs tests.
 ```
 
-A route's `instructions` go into the system prompt of every subagent on that route, so you write a specialist once (a scout, a test writer, a reviewer) instead of repeating its brief in every task. Its `toolsets` cap is intersected with the parent's tools: a route can take tools away, never add them, and a cap that leaves the subagent no tool refuses the task.
+A route's `instructions` go into the system prompt of every subagent on that route, so you write a specialist once (a scout, a test writer, a reviewer) instead of repeating its brief in every task. Its `toolsets` cap is intersected with the parent's tools: a route can take tools away, never add them, and a cap that leaves the subagent no tool refuses the task. The cap is the subagent's whole tool list, so the parent's MCP servers reach it only when the cap names them (`mcp-<server>`).
 
 #### Worker roles (`role` on a route)
 

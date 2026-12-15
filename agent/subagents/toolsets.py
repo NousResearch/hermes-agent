@@ -83,14 +83,15 @@ def _blocked_toolsets_for_role(role: str) -> list[str]:
     )
 
 def _resolve_child_toolsets(
-    parent_agent, toolsets: Optional[list[str]], effective_role: str
+    parent_agent, toolsets: Optional[list[str]], effective_role: str, inherit_mcp: bool = True,
 ) -> tuple[list[str], list[str]]:
     """``(enabled_toolsets, disabled_toolsets)`` for a child. Children never gain tools the parent lacks: explicit
     ``toolsets`` are intersected with the parent's (composite-expanded) set, else the parent's enabled set is
     inherited. Blocked tools are stripped twice — whole blocked toolsets here, and exact one-tool deny toolsets via
     ``disabled_toolsets`` so blocked names inside mixed bundles (hermes-cli) are subtracted AFTER composite
     expansion and survive registry refreshes. Orchestrators get ``delegation`` re-added unconditionally
-    (role-granted, not inherited)."""
+    (role-granted, not inherited). ``inherit_mcp=False`` for a route's cap: its author listed every toolset the
+    child may reach, so the parent's MCP toolsets come only when the cap names them."""
     # enabled_toolsets=None means "all tools", so derive from loaded tool names.
     parent_enabled = getattr(parent_agent, "enabled_toolsets", None)
     if parent_enabled is not None:
@@ -106,7 +107,7 @@ def _resolve_child_toolsets(
     if toolsets:
         expanded_parent = _expand_parent_toolsets(parent_toolsets)
         child_toolsets = [t for t in toolsets if t in expanded_parent]
-        if _get_inherit_mcp_toolsets():
+        if inherit_mcp and _get_inherit_mcp_toolsets():
             # Append any parent MCP toolsets missing from the narrowed child.
             child_toolsets += [
                 name for name in sorted(parent_toolsets) if _is_mcp_toolset_name(name) and name not in child_toolsets
@@ -158,11 +159,8 @@ def route_cap_error(parent_agent, cap: list[str]) -> Optional[str]:
     from tools.schemas import get_tool_definitions
     role = child_role(delegate_tool_config._get_orchestrator_enabled(), getattr(parent_agent, "_delegate_depth", 0)
                       + 1, delegate_tool_config._get_max_spawn_depth(), cap)
-    enabled, disabled = _resolve_child_toolsets(parent_agent, cap, role)
-    # Judge the cap's own toolsets: parent MCP toolsets appended by inherit_mcp_toolsets would otherwise let a cap
-    # naming only absent or disabled toolsets pass while the child gets none of what it asked for.
-    capped = [name for name in enabled if name in set(cap)]
-    if capped and get_tool_definitions(capped, disabled, quiet_mode=True):  # what the child's tool list is built by
+    enabled, disabled = _resolve_child_toolsets(parent_agent, cap, role, inherit_mcp=False)
+    if enabled and get_tool_definitions(enabled, disabled, quiet_mode=True):  # what the child's tool list is built by
         return None
     return (f"none of this route's toolsets ({', '.join(cap)}) gives the subagent a usable tool in this session "
             "(the parent lacks or disables them, or their backend is not set up). Fix the route's toolsets or pick "

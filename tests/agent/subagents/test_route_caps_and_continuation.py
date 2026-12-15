@@ -28,6 +28,29 @@ def test_route_cap_check_matches_the_child_it_would_build(depth_two, monkeypatch
     assert narrow_caps(["web"], ["file"]) == [] and narrow_caps(None, ["file"]) == ["file"]
 
 
+def test_a_route_cap_is_the_whole_tool_list_without_parent_mcp(depth_two):
+    """inherit_mcp_toolsets widens a model's own toolset pick, never a route's (or role's) cap: the route author wrote
+    every toolset the worker may reach. Naming the MCP toolset on the route still grants it."""
+    from run_agent import AIAgent
+    from agent.subagents import spawn
+    parent = AIAgent(session_id="p", api_key="k", base_url="https://openrouter.ai/api/v1", provider="openrouter",
+                     api_mode="chat_completions", model="anthropic/claude-sonnet-4.6", platform="cli",
+                     quiet_mode=True, skip_context_files=True, skip_memory=True, save_trajectories=False,
+                     enabled_toolsets=["file", "web", "mcp-notes"])
+    build = dict(task_index=0, goal="check the notes", context=None, model=None, max_iterations=4, task_count=1,
+                 parent_agent=parent, toolsets=None)
+    capped = spawn._build_child_agent(route_toolsets=["file"], **build)
+    named = spawn._build_child_agent(route_toolsets=["file", "mcp-notes"], **build)
+    uncapped = spawn._build_child_agent(route_toolsets=None, **build)
+    try:
+        assert capped._delegate_resume["toolsets"] == ["file"]
+        assert "mcp-notes" in named._delegate_resume["toolsets"]
+        assert "mcp-notes" in uncapped._delegate_resume["toolsets"]
+    finally:
+        for agent in (capped, named, uncapped, parent):
+            agent.close()
+
+
 def test_a_continued_capped_child_stays_a_leaf_and_keeps_its_first_brief(depth_two, monkeypatch):
     from run_agent import AIAgent
     from agent.subagents import continuation, resumable, routes, spawn

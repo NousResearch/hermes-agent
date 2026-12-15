@@ -130,8 +130,9 @@ A route is a dict with any of:
 - `toolsets`: a non-empty list of toolset names that **narrows** the child's tools. Core intersects it
   with the parent's toolsets, so a route can take tools away and never add one; a list that leaves the
   child no tool (every listed toolset is missing from or disabled on the parent) refuses that task alone,
-  like any other route refusal. The parent's MCP toolsets stay unless
-  `delegation.inherit_mcp_toolsets: false` (the same rule as any narrowed child). A malformed
+  like any other route refusal. The list is the child's whole tool list: the parent's MCP toolsets
+  reach it only when the list names them (`mcp-<server>`), whatever `delegation.inherit_mcp_toolsets`
+  says. A malformed
   `instructions` or `toolsets` value refuses the task rather than running it uncapped. A capped
   route spawns a leaf unless its list names `delegation`.
 - `role`: a worker role file (`<name>`, `profile:<name>` or `project:<name>`; see

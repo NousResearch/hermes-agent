@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.delegation_context import owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
+from agent.prompt_refresh import PLUGIN_SECTIONS_DIGEST_KEY
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
     HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE,
@@ -143,7 +144,6 @@ def _frozen_plugin_prompt_sections(agent: Any) -> tuple:
     return rendered
 
 
-PLUGIN_SECTIONS_DIGEST_KEY = "plugin_sections_digest"
 
 
 def _plugin_container_digest(sections) -> str:
@@ -157,28 +157,10 @@ def _plugin_container_digest(sections) -> str:
 
 
 def record_plugin_sections_digest(agent: Any, sections) -> None:
-    """Remember which plugin container THIS render produced, on the agent and in the session row
-    (best effort; a row created later gets it from ``persist_plugin_sections_digest``). A resume
-    trusts only a container with this digest, never text that merely looks like one."""
+    """Remember which plugin container THIS render produced. It is written to the session row only
+    together with the prompt that contains it (``plugin_sections_digest_patch``), so a row never
+    carries a digest for another prompt, and a resume trusts only a container with that digest."""
     agent._plugin_sections_digest = _plugin_container_digest(sections)
-    persist_plugin_sections_digest(agent)
-
-
-def persist_plugin_sections_digest(agent: Any) -> None:
-    digest = getattr(agent, "_plugin_sections_digest", None)
-    db = getattr(agent, "_session_db", None)
-    # No container (or already recorded): nothing to write; a row without a digest restores nothing.
-    if not digest or digest == getattr(agent, "_plugin_sections_digest_saved", None) \
-            or not db or not getattr(agent, "session_id", None):
-        return
-    try:
-        from agent.agent_init_session import agent_interface
-        store = agent_interface(agent)
-        (store.sessions.patch_model_config if store is not None
-         else db.patch_session_model_config)(agent.session_id, {PLUGIN_SECTIONS_DIGEST_KEY: digest})
-        agent._plugin_sections_digest_saved = digest
-    except Exception:
-        logger.debug("Could not record the plugin sections digest (session=%s)", agent.session_id, exc_info=True)
 
 
 def stored_plugin_sections_digest(session_row: Any) -> Optional[str]:

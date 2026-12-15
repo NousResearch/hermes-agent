@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 # model_config key: the refresh epoch the session's stored prompt already satisfies.
 SESSION_EPOCH_KEY = "prompt_refresh_epoch"
+PLUGIN_SECTIONS_DIGEST_KEY = "plugin_sections_digest"
 
 
 def requested_epoch(agent: Any) -> int:
@@ -109,6 +110,7 @@ def rebuild_for_refresh(agent: Any, system_message: Any, conversation_history: A
         try:
             (store.sessions if store is not None else db).update_system_prompt(agent.session_id,
                                                                                agent._cached_system_prompt)
+            persist_plugin_sections_digest(agent)
         except Exception:
             logger.warning("Could not persist the refreshed system prompt (session=%s); the refresh "
                            "re-fires next turn.", agent.session_id, exc_info=True)
@@ -189,6 +191,7 @@ def continue_without_memory(agent: Any, prompt: str, system_message: Any, conver
     try:
         (store.sessions if store is not None else db).update_system_prompt(agent.session_id,
                                                                            agent._cached_system_prompt)
+        persist_plugin_sections_digest(agent)
     except Exception:
         logger.warning("Could not persist the memory opt-out prompt (session=%s); it rebuilds again "
                        "next turn.", agent.session_id, exc_info=True)
@@ -199,3 +202,34 @@ def opted_out_memory_in_prompt(prompt: str) -> bool:
     # health: allow PLC0415 -- keeps the tool layer out of this module's import (restricted update child)
     from tools.memory_tool_store import MEMORY_BLOCK_HEADERS
     return any(MEMORY_BLOCK_HEADERS[k] in prompt for k in ("memory", "goals"))
+
+
+def plugin_sections_digest_patch(agent: Any) -> dict:
+    """``model_config`` patch to write WITH the agent's current prompt: its digest, or ``None``
+    (removes a stale key) when the prompt has no plugin container. Empty when nothing rendered."""
+    digest = getattr(agent, "_plugin_sections_digest", None)
+    if digest is None:
+        return {}
+    return {PLUGIN_SECTIONS_DIGEST_KEY: digest or None}
+
+
+def persist_plugin_sections_digest(agent: Any) -> None:
+    """Write the digest beside a prompt just saved to an EXISTING row (a missing row is created
+    later with the digest in its initial ``model_config``)."""
+    patch = plugin_sections_digest_patch(agent)
+    db = getattr(agent, "_session_db", None)
+    if not patch or not db or not getattr(agent, "session_id", None):
+        return
+    try:
+        from agent.agent_init_session import agent_interface
+        store = agent_interface(agent)
+        (store.sessions.patch_model_config if store is not None
+         else db.patch_session_model_config)(agent.session_id, patch)
+    except Exception:
+        logger.debug("Could not record the plugin sections digest (session=%s)", agent.session_id, exc_info=True)
+
+
+def save_prompt_with_plugin_digest(agent: Any, store: Any, prompt: str) -> None:
+    """Write *prompt* to the agent's existing session row and, with it, that prompt's plugin digest."""
+    (store.sessions if store is not None else agent._session_db).update_system_prompt(agent.session_id, prompt)
+    persist_plugin_sections_digest(agent)

@@ -315,3 +315,24 @@ def test_resume_after_opt_out_keeps_refresh_bookkeeping(tmp_path, monkeypatch):
         assert calls == want
         if want == ["continue"]:
             assert agent._prompt_refresh_epoch == 3  # a later refresh-prompts request still fires
+
+
+def test_digest_rides_with_the_prompt_into_a_late_row_and_a_new_session(tmp_path, monkeypatch):
+    from agent import prompt_refresh as pr
+    from agent import system_prompt as sp
+    from hermes_cli.plugins_dispatch import RenderedPluginSystemPromptSection
+    sec = RenderedPluginSystemPromptSection(id="p", content="X", position="after_memory", plugin="p")
+    agent = SimpleNamespace(_cached_system_prompt=None, _session_db=None, session_id="s1")
+    sp.record_plugin_sections_digest(agent, [sec])
+    want = sp._plugin_container_digest([sec])
+    assert pr.plugin_sections_digest_patch(agent) == {"plugin_sections_digest": want}
+    patches = []
+    agent._session_db = SimpleNamespace(patch_session_model_config=lambda sid, p: patches.append((sid, p)))
+    monkeypatch.setattr("agent.agent_init_session.agent_interface", lambda a: None)
+    for sid in ("s1", "s1", "s2"):  # every save writes it again; a /new session id gets its own copy
+        agent.session_id = sid
+        pr.persist_plugin_sections_digest(agent)
+    assert patches == [("s1", {"plugin_sections_digest": want})] * 2 + [("s2", {"plugin_sections_digest": want})]
+    sp.record_plugin_sections_digest(agent, [])  # plugin removed, prompt rebuilt: the stale key goes
+    pr.persist_plugin_sections_digest(agent)
+    assert patches[-1] == ("s2", {"plugin_sections_digest": None})

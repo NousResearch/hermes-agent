@@ -756,7 +756,7 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
             from agent.tool_snapshot import persist_agent_tool_names
             persist_agent_tool_names(agent)
         # A first build rendered its plugin sections before the session row existed: record them now.
-        from agent.system_prompt import persist_plugin_sections_digest
+        from agent.prompt_refresh import persist_plugin_sections_digest
         persist_plugin_sections_digest(agent)
     except Exception as exc:
         logger.warning(failure_message, agent.session_id, exc)

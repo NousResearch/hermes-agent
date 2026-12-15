@@ -310,6 +310,13 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
+  return handleSessionGapEvent(ctx)
+}
+
+/** A session's frames went missing: a live catch-up's progress, or a gap only a snapshot fills. */
+function handleSessionGapEvent(ctx: GatewayEventContext): boolean {
+  const { event } = ctx
+
   if (event.type === 'session.catch_up') {
     noteSessionCatchUp(event.session_id || '', (event as GatewayEvent<'session.catch_up'>).payload)
 

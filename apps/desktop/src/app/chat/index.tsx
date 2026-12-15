@@ -725,12 +725,9 @@ const ChatViewContent = memo(function ChatViewContent({
         <ChatSwitchIndicator failure={profileSwitchFailure} syncing={hydrationSyncProfile} target={switchTarget} />
       )}
 
-      {/* Mounted for the primary AND every tile, each scoped to its own session
-          so a tiled/background session's blocking prompt surfaces instead of
-          stalling to timeout. Sessionless prompts render in the window shell. */}
+      {/* Primary AND every tile, each scoped to its own session: a tiled session's blocking prompt or
+          catch-up surfaces instead of stalling unseen. Sessionless prompts render in the window shell. */}
       <PromptOverlays sessionId={activeSessionId} />
-
-      {/* A live chat missing updates on a healthy connection; primary and tiles alike. */}
       <SessionCatchUpNotice sessionId={activeSessionId} />
 
       <ChatRuntimeBoundary

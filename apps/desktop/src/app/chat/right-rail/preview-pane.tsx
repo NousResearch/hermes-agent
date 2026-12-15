@@ -402,6 +402,7 @@ function PortalAnnotatePill({
   )
 }
 
+// health: allow FUNC_LINES -- one prop line wires the console's failed-request toggle; its logic lives in preview-network.ts
 export function PreviewPane({
   embedded = false,
   onClose,

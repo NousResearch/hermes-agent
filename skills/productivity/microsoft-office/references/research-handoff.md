@@ -8,12 +8,11 @@ footnote definitions `[^n]: URL — title` work too).
 "$PY" scripts/report_export.py report.md --out-dir out/ --formats md,docx,pdf
 ```
 
-- `sources.py render --style evidence` marks each ledger excerpt with
-  `    > [evidence:N] > ` (N is its line count)
-  and each continuation (including blank lines) with `    > |`. Keep these
-  markers intact. For ambiguous older excerpts, render again from the original
-  ledger and replace just the quoted lines, preserving any following caveats.
-  Export uses the approved Markdown, not a potentially stale adjacent ledger.
+- `sources.py render --style evidence` writes Markdown comments marking each
+  excerpt's line count, continuations, and end. Keep them intact. For older
+  count-only or ambiguous excerpts, render again from the original ledger and
+  replace just the quoted lines, preserving following caveats. Export uses
+  the approved Markdown, not a potentially stale adjacent ledger.
 - Desktop's **Export** menu on a rendered `.md` preview saves the text shown
   when the menu opened. The first delivery is `<name>-export/` beside the
   report; later deliveries use a fresh suffix. The CLI uses a fresh subfolder

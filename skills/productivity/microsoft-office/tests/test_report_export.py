@@ -170,7 +170,10 @@ def test_image_sources_must_be_plain_image_files_and_quote_images_count(tmp_path
 def test_ledger_keeps_multiline_evidence_caveats_and_literal_code(tmp_path):
     from report_export import read_docx_links
     text = ('# Results\n\nSee [1] and `data[0]`.\n\n```python\nrows[9] = "![literal](not.png)"\n```\n\n'
-            '## Sources\n[1] https://example.org/a — Study\n    > [evidence:2] > "Costs fell 40%.\n    > |This excludes start-up costs. [7]"\n'
+            '## Sources\n[1] https://example.org/a — Study\n'
+            '    <!--hermes-evidence:2--> > "Costs fell 40%.\n'
+            '    <!--hermes-evidence-line-->This excludes start-up costs. [7]"\n'
+            '    <!--/hermes-evidence-->\n'
             'Pilot only.\n\n## References\n- https://example.org/more\nDo not extrapolate.\n')
     code, result = run(tmp_path, text, '--formats', 'docx')
     assert code == 0, result
@@ -487,9 +490,9 @@ def test_multiline_ledger_quote_never_links_a_literal_reference(tmp_path, litera
     from docx import Document
     from report_export import read_docx_links, read_pdf_links
     quote = f'{first}\n> 90% completed the course [{literal}].'
-    framed = quote.replace('\n', '\n    > |')
+    framed = quote.replace('\n', '\n    <!--hermes-evidence-line-->')
     text = ('Pilot [1]. Budget [2].\n\n## Sources\n\n[1] https://example.org/pilot — Pilot\n'
-            f'    > [evidence:2] > "{framed}"\n[2] https://example.org/budget — Venue budget\n'
+            f'    <!--hermes-evidence:2--> > "{framed}"\n    <!--/hermes-evidence-->\n[2] https://example.org/budget — Venue budget\n'
             '    > "The venue cost was capped."\n')
     formats = 'docx,pdf' if shutil.which('soffice') else 'docx'
     code, result = run(tmp_path, text, '--formats', formats)
@@ -506,9 +509,9 @@ def test_multiline_ledger_quote_never_links_a_literal_reference(tmp_path, litera
 def test_evidence_frame_preserves_blank_lines_and_inner_quotes_then_resumes_citations():
     from report_md import parse_report, missing_sources
     quote = '"They called it "complete"\n\n> 90% [17].\n# Literal [3].\nThen said "done.""'
-    framed = quote.replace('\n', '\n    > |')
-    report = parse_report('## Sources\n[1] https://example.org/pilot\n    > [evidence:5] > ' + framed +
-                          '\n> Actual caveat [37].\n')
+    framed = quote.replace('\n', '\n    <!--hermes-evidence-line-->')
+    report = parse_report('## Sources\n[1] https://example.org/pilot\n    <!--hermes-evidence:5--> > ' + framed +
+                          '\n    <!--/hermes-evidence-->\n> Actual caveat [37].\n')
     assert report.sources[1]['quotes'] == [quote]
     assert missing_sources(report) == [37]
 
@@ -552,7 +555,7 @@ def test_inch_mark_is_not_a_delimiter_and_a_caveat_is_not_evidence(tmp_path):
 
 def test_marked_evidence_does_not_claim_an_indented_pipe_caveat():
     from report_md import parse_report, missing_sources
-    text = ('## Sources\n[1] https://example.org/a\n    > [evidence:1] > "Study [2]."\n'
+    text = ('## Sources\n[1] https://example.org/a\n    <!--hermes-evidence:1--> > "Study [2]."\n    <!--/hermes-evidence-->\n'
             '    > | Separate qualification [37] | 17"\n')
     report = parse_report(text)
     assert not report.problems and report.sources[1]['quotes'] == ['"Study [2]."']
@@ -563,6 +566,56 @@ def test_marked_evidence_does_not_claim_an_indented_pipe_caveat():
 def test_invalid_evidence_frame_never_consumes_unmarked_caveat(count):
     from report_md import parse_report, missing_sources
     text = ('## Sources\n[1] https://example.org/a\n'
-            f'    > [evidence:{count}] > "Study."\n> Caveat [37].\n')
+            f'    <!--hermes-evidence:{count}--> > "Study."\n> Caveat [37].\n')
     report = parse_report(text)
     assert report.problems and missing_sources(report) == [37]
+
+
+@pytest.mark.parametrize('fragment', [
+    '    > [evidence:1] > "17"\n    > |> Completed [2]."',
+    '    > [evidence:2] > "Cost cap."\n    > | Qualification [37] | 17"',
+    '    > |> Completed [2]."',
+])
+def test_unbounded_count_or_orphan_must_not_publish(tmp_path, fragment):
+    text = ('Pilot [1]. Budget [2].\n## Sources\n[1] https://example.org/pilot\n'
+            f'{fragment}\n[2] https://example.org/budget\n')
+    code, result = run(tmp_path, text, '--formats', 'md,docx')
+    assert code == 2 and 'evidence' in result['error'] and not (tmp_path / 'out').exists()
+
+
+def test_legacy_evidence_scan_stops_before_the_appendix():
+    from report_md import parse_report
+    text = ('Pilot [1].\n## Sources\n[1] https://example.org/pilot\n    > "Latency fell."\n'
+            '## Appendix\nStatus: "done"\n> Qualification [1].\n')
+    report = parse_report(text)
+    assert not report.problems and report.sources[1]['quotes'] == ['"Latency fell."']
+    assert [run.cite for run in report.all_runs() if run.cite] == [1, 1]
+
+
+@pytest.mark.parametrize('change', ['short', 'over', 'missing-end', 'orphan', 'extra-end', 'missing-line'])
+def test_framed_evidence_needs_both_boundaries_and_exact_count(tmp_path, change):
+    text = ('Pilot [1]. Budget [2].\n## Sources\n[1] https://example.org/pilot\n'
+            '    <!--hermes-evidence:2--> > "17"\n'
+            '    <!--hermes-evidence-line-->> Completed [2]."\n'
+            '    <!--/hermes-evidence-->\n'
+            '    > | Ordinary qualification [1] | 17"\n[2] https://example.org/budget\n')
+    close = '    <!--/hermes-evidence-->\n'
+    before, after = {
+        'short': ('evidence:2', 'evidence:1'),
+        'over': ('evidence:2', 'evidence:3'),
+        'missing-end': (close, ''),
+        'orphan': (close, close + '    <!--hermes-evidence-line-->[2]\n'),
+        'extra-end': (close, close + close),
+        'missing-line': ('<!--hermes-evidence-line-->', ''),
+    }[change]
+    code, result = run(tmp_path, text.replace(before, after), '--formats', 'md')
+    assert code == 2 and 'evidence' in result['error'] and not (tmp_path / 'out').exists()
+
+
+def test_orphan_evidence_marker_cannot_hide_in_a_pipe_table():
+    from report_md import parse_report
+    marker = '    <!--hermes-evidence-line-->Part | [2]'
+    text = ('## Sources\n[1] https://example.org/pilot\n[2] https://example.org/budget\n'
+            'Phase | Result\n--- | ---\n' + marker + '\n')
+    assert parse_report(text).problems
+    assert not parse_report('```md\n' + marker + '\n```').problems

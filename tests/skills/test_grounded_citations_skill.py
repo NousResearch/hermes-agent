@@ -411,8 +411,10 @@ def test_evidence_renderer_marks_every_continuation_including_empty_lines(source
     block = sources_mod.render_sources(
         [{"id": 1, "url": "https://example.org/pilot", "quotes": [{"text": quote}]}], style="evidence",
     )
-    assert block.splitlines()[-4:] == [
-        '    > [evidence:4] > "The screen measured 17"', '    > |', '    > |> 90% [2].', '    > |    > "literal""',
+    assert block.splitlines()[-5:] == [
+        '    <!--hermes-evidence:4--> > "The screen measured 17"', '    <!--hermes-evidence-line-->',
+        '    <!--hermes-evidence-line-->> 90% [2].', '    <!--hermes-evidence-line-->    > "literal""',
+        '    <!--/hermes-evidence-->',
     ]
 
 

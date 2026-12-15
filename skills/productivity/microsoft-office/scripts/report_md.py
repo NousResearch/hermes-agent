@@ -163,7 +163,7 @@ def _flush(blocks, para):
 def _table_candidate(line):
     # Markdown block openers take precedence over table syntax, both when
     # looking for a header and when deciding where an existing table ends.
-    if not _CELL_SEP.search(line) or line.lstrip().startswith(">"):
+    if not _CELL_SEP.search(line) or line.lstrip().startswith((">", *_EVIDENCE_MARKERS)):
         return False
     return not any(pattern.match(line) for pattern in (_HEADING, _BULLET, _NUMBERED, _FENCE, _SOURCE_LINE))
 
@@ -231,29 +231,32 @@ def _source_block(sid, source):
 
 
 _LEGACY_PREFIX = '    > "'
-_EVIDENCE_PREFIX = "    > [evidence:"
-_EVIDENCE_FRAME = re.compile(r'    > \[evidence:([1-9][0-9]{0,8})\] > (?=")')
-_EVIDENCE_CONTINUATION = "    > |"
+# Never infer an ending for the former count-only format. Its pipe marker
+# overlaps ordinary pipe quotes ("> | text"); those remain live caveats.
+_COUNT_ONLY = re.compile(r"    > (?:\[evidence:|\|(?! ))")
+_EVIDENCE_PREFIX = "    <!--hermes-evidence:"
+_EVIDENCE_FRAME = re.compile(r'    <!--hermes-evidence:([1-9][0-9]{0,8})--> > (?=")')
+_EVIDENCE_CONTINUATION = "    <!--hermes-evidence-line-->"
+_EVIDENCE_END = "    <!--/hermes-evidence-->"
+_EVIDENCE_MARKERS = ("<!--hermes-evidence", "<!--/hermes-evidence")
 
 
 def _take_evidence(lines, i, source, blocks, problems):
-    # New ledger snapshots tag every continuation, including empty lines. Do
-    # not consult a sibling file which may not match the approved snapshot.
+    # Read only the approved snapshot. Count the marked lines independently
+    # and require a separate closing delimiter before accepting the excerpt.
     end = i
     error = None
     if lines[i].startswith(_EVIDENCE_PREFIX):
         frame = _EVIDENCE_FRAME.match(lines[i])
-        # The declared size, not the punctuation of the last line or the
-        # first word of a following caveat, determines the frame boundary.
-        count = int(frame[1]) if frame else 0
-        if frame is None or i + count > len(lines) or not all(
-            lines[n].startswith(_EVIDENCE_CONTINUATION) for n in range(i + 1, i + count)
-        ):
+        end = i + 1
+        while end < len(lines) and lines[end].startswith(_EVIDENCE_CONTINUATION):
+            end += 1
+        if (frame is None or end - i != int(frame[1]) or end == len(lines)
+                or lines[end].rstrip() != _EVIDENCE_END):
             problems.append(f"invalid evidence frame at line {i + 1}; re-render with sources.py render --style evidence")
             return i
-        end = i + count - 1
         parts = [lines[i][frame.end():]]
-        parts.extend(line.removeprefix(_EVIDENCE_CONTINUATION) for line in lines[i + 1:end + 1])
+        parts.extend(line.removeprefix(_EVIDENCE_CONTINUATION) for line in lines[i + 1:end])
         quote = "\n".join(parts).rstrip()
     else:
         # Old renderers wrote raw newlines. A trailing quote can be an inch
@@ -262,7 +265,7 @@ def _take_evidence(lines, i, source, blocks, problems):
         quote = lines[i].removeprefix("    > ").rstrip()
         for n in range(i + 1, len(lines)):
             line = lines[n].rstrip()
-            if _source_entry(line) or line.startswith((_LEGACY_PREFIX, _EVIDENCE_PREFIX)):
+            if _HEADING.match(line) or _source_entry(line) or line.startswith((_LEGACY_PREFIX, _EVIDENCE_PREFIX)):
                 break
             if line.endswith('"'):
                 error = "ambiguous"
@@ -309,14 +312,14 @@ def parse_report(text: str) -> Report:
             # Only the ledger's Sources section owns evidence. Standalone
             # footnote definitions register a destination, not a quote scope.
             evidence_source = source if in_sources else None
+        elif evidence_source is not None and line.startswith((_LEGACY_PREFIX, _EVIDENCE_PREFIX)):
+            _flush(blocks, para)
+            i = _take_evidence(lines, i, evidence_source, blocks, problems)
+        elif line.lstrip().startswith(_EVIDENCE_MARKERS) or (in_sources and _COUNT_ONLY.match(line)):
+            problems.append(f"unmatched evidence marker at line {i + 1}; re-render with sources.py render --style evidence")
         elif line.lstrip().startswith(">"):
             _flush(blocks, para)
-            # render_sources(style="evidence") indents its verbatim quotes.
-            # Ordinary Markdown blockquotes contain live citations, even here.
-            if evidence_source is not None and line.startswith((_LEGACY_PREFIX, _EVIDENCE_PREFIX)):
-                i = _take_evidence(lines, i, evidence_source, blocks, problems)
-            else:
-                blocks.append(Block("quote", parse_inline(line.strip()[1:].strip())))
+            blocks.append(Block("quote", parse_inline(line.strip()[1:].strip())))
         elif _starts_sources(lines, i):
             _flush(blocks, para)
             blocks.append(_list_or_heading(line) or Block("heading", parse_inline(line.strip()), level=2))

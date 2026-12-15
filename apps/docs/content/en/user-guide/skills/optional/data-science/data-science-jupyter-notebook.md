@@ -16,7 +16,7 @@ Iterative Python via live Jupyter kernel (hamelnb).
 |---|---|
 | Source | Optional — install with `hermes skills install official/data-science/jupyter-notebook` |
 | Path | `optional-skills/data-science/jupyter-notebook` |
-| Version | `1.0.0` |
+| Version | `1.1.0` |
 | Author | Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
@@ -149,6 +149,36 @@ the notebook runs top-to-bottom:
 ```
 uv run "$SCRIPT" restart-run-all --path <notebook.ipynb> --save-outputs --compact
 ```
+
+### 6. Chart a CSV with its analysis note
+
+When a CSV result becomes a chart for the user, compute it with the bundled
+helper instead of typing numbers into a chart by hand. It runs the analysis
+and prints the body of a Desktop `chart` code fence (`--fence` wraps it)
+whose notes come from that run: input
+SHA-256, row range, missing-value policy with dropped counts per column,
+aggregation, denominator and a run ID. Standard library only.
+
+```
+NOTE="${HERMES_SKILL_DIR}/scripts/analysis_note.py"
+python3 "$NOTE" sales.csv --x region --y revenue --agg sum \
+  --unit revenue=USD --title "Revenue by region" --fence
+```
+
+- Paste stdout into the reply unchanged; do not round, rename or add values.
+- `--unit` only with a unit the user or data dictionary states. No unit is
+  inferred from column names.
+- Missing means an empty cell unless you pass `--na` tokens (repeatable).
+  Non-numeric value cells are dropped and counted separately, never coerced.
+- Line or area charts whose x values are out-of-order dates are refused:
+  pass `--x-kind date` to order by date or `--x-kind category` to keep file
+  order on purpose.
+- `--rows START:END` picks 1-based data rows; the range lands in the note.
+- The run receipt (`./analysis-runs/<run>.json`, or `--receipt PATH`) holds
+  the input hash, options and counts, never code or cell values. The same
+  input and options give the same run ID and identical output.
+- Before reusing a chart, run `python3 "$NOTE" sales.csv --verify <receipt>`:
+  `stale` (exit 3) means the CSV was edited since the run.
 
 ## Practical Tips from Experience
 

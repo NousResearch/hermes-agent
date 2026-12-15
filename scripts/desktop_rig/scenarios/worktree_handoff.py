@@ -125,7 +125,7 @@ class Recorder:
             lines += [f"file '{path}'", f"duration {max(nxt[1] - stamp, 0.001):.3f}"]
         lines.append(f"file '{self.frames[-1][0]}'")
         listing = self.dir / "frames.txt"
-        listing.write_text("\n".join(lines) + "\n")
+        listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
                         "-vf", "fps=30,format=yuv420p", "-c:v", "libx264", "-crf", "18", "-movflags", "+faststart",
                         str(self.out)], check=True, timeout=300)
@@ -271,7 +271,7 @@ def seed_part(leg, main: Path) -> None:
         time.sleep(0.5)
     time.sleep(2.0)
     leg.record("seed_lane_files", json.dumps({name: (lane / name).exists() for name in ("README.md", "scratch.txt", ".env")}))
-    leg.record("seed_lane_readme", (lane / "README.md").read_text() if lane.exists() else "")
+    leg.record("seed_lane_readme", (lane / "README.md").read_text(encoding="utf-8") if lane.exists() else "")
     leg.record("seed_lane_status", status(lane) if lane.exists() else "")
     leg.record("seed_source_unchanged", status(main) == source_before)
     leg.shot("seeded")

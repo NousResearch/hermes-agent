@@ -71,6 +71,7 @@ def _other_gateway(seen: dict) -> Starlette:
                              "expires_at": int(time.time()) + 900, "provider": "nous", "user_id": "u1"})
 
     return Starlette(routes=[
+        Route("/api/ops/import", echo, methods=["POST"]),
         Route("/api/profiles", echo), Route("/page", page), Route("/cached", cached),
         Route("/redirect", redirect, methods=["GET", "POST"]), Route("/offsite", offsite), Route("/forged", forged),
         Route("/auth/native/refresh", refresh, methods=["POST"])])
@@ -104,6 +105,43 @@ def test_a_saved_connection_is_reached_with_its_saved_credential_and_never_the_b
     for header in ("cookie", "authorization", "x-forwarded-for", "origin", "referer"):
         assert header not in sent, header
     assert "set-cookie" not in reached.headers
+
+
+@pytest.mark.parametrize("pin, expected", [
+    (None, 200), ("https://one.example", 200), ("HTTPS://ONE.example:443///?old=1#view", 200),
+    ("https://two.example", 409), ("http://one.example", 409), ("https://one.example:8443", 409),
+    ("https://one.example/prefix", 409), ("not a URL", 409),
+])
+def test_transfer_pin_only_narrows_the_relay_route(webapp, monkeypatch, pin, expected):
+    async def resolve(_state, connection_id, **_kwargs):
+        return webapp_relay_target.Target(connection_id, "One", "https://one.example",
+                                          {"X-Hermes-Session-Token": TOKEN})
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    headers = {} if pin is None else {"X-Hermes-Transfer-Url": pin}
+    response = webapp.browser.post(f"/api/relay/{webapp.id}/api/ops/import", headers={**_ORIGIN, **headers}, json={})
+    requests = webapp.seen.get("requests", [])
+    if expected == 409:
+        assert requests == []
+        assert response.headers["X-Hermes-Relay-Refusal"] == "transfer_target_changed"
+    else:
+        assert len(requests) == 1
+        assert "x-hermes-transfer-url" not in requests[0]
+    assert response.status_code == expected
+
+
+def test_transfer_pin_is_rechecked_after_refresh(webapp, monkeypatch):
+    async def resolve(_state, connection_id, *, rejected=None, **_kwargs):
+        if rejected is not None:
+            return webapp_relay_target.Target(connection_id, "Two", "https://two.example",
+                                              {"Authorization": "Bearer fresh"})
+        return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": "Bearer stale"})
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    response = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles", headers={"X-Hermes-Transfer-Url": OTHER})
+    assert len(webapp.seen["requests"]) == 1
+    assert response.status_code == 409
+    assert response.headers["X-Hermes-Relay-Refusal"] == "transfer_target_changed"
 
 
 def test_only_the_relay_reads_the_background_marker_and_it_never_leaves_this_gateway(webapp, monkeypatch):

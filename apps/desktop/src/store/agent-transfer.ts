@@ -151,6 +151,13 @@ async function savedSource(id: string) {
   return sourceDial(registry?.connections.find(row => row.id === id))
 }
 
+function transferRouteChanged(error: unknown) {
+  return (
+    error instanceof TransferTargetChanged ||
+    (error && typeof error === 'object' && 'hermesIpc' in error && error.hermesIpc === 'transfer-target-changed')
+  )
+}
+
 // Editing a saved address keeps its ID. Recheck even between upload, restore and polling.
 function boundRequest(operation: Operation, target: TransferEndpoint): TransferRequestFn {
   const destination = reservationUrl(operation.agent.dashboardUrl)
@@ -180,7 +187,7 @@ function boundRequest(operation: Operation, target: TransferEndpoint): TransferR
     try {
       return await transferRequest(endpoint, expected ? { ...request, expectedTransferUrl: expected } : request)
     } catch (error) {
-      if (error && typeof error === 'object' && 'hermesIpc' in error && error.hermesIpc === 'transfer-target-changed') {
+      if (transferRouteChanged(error)) {
         throw owner === target ? new TransferTargetChanged() : new TransferSourceChanged()
       }
       throw error

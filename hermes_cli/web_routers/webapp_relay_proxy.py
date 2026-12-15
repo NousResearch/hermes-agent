@@ -41,12 +41,13 @@ _log = logging.getLogger(__name__)
 router = APIRouter()
 
 _PREFIX = "/api/relay/"
+_TRANSFER_PIN = "x-hermes-transfer-url"
 _HOP_BY_HOP = frozenset({"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
                          "trailer", "transfer-encoding", "upgrade"})
 #: Request headers that never cross to the other gateway: this one's credentials and the browser's
 #: provenance. The saved connection's credential replaces them.
 _DROP_REQUEST = _HOP_BY_HOP | frozenset({
-    "host", "cookie", "authorization", "origin", "referer", "x-hermes-session-token", "forwarded",
+    _TRANSFER_PIN, "host", "cookie", "authorization", "origin", "referer", "x-hermes-session-token", "forwarded",
     "x-real-ip", "x-hermes-gateway-ticket", "x-hermes-window-ticket", "x-hermes-background"})
 #: Response headers that cross back from the gateway: what describes the body. Anything else would
 #: let the gateway act on this one's origin (cookies, CORS, HSTS, service workers, site-data
@@ -183,6 +184,24 @@ def _relayed_location(value: str, gateway_url: str, base: str) -> Optional[str]:
     return f"{base}{_without_dot_segments(value[:end])}{value[end:]}"
 
 
+class _TransferTargetChanged(Exception):
+    """The saved route no longer names the gateway confirmed by the user."""
+
+
+def _transfer_base(value: str) -> tuple[str, str, int | None, str]:
+    """Match Desktop's transferDestination: keep path case, ignore default ports and URL suffixes."""
+    try:
+        url = urllib.parse.urlsplit(value.strip())
+        port = url.port
+    except ValueError as exc:
+        raise _TransferTargetChanged from exc
+    if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
+        raise _TransferTargetChanged
+    if port == (443 if url.scheme == "https" else 80):
+        port = None
+    return url.scheme, url.hostname, port, url.path.rstrip("/")
+
+
 async def _send(request: Request, row: reach.Target, method: str, target: str, headers: dict[str, str],
                 has_body: bool) -> tuple[reach.Target, httpx.Response]:
     """Send the request to *row*; a sign-in the remote answers 401 to earns one forced refresh and
@@ -190,6 +209,10 @@ async def _send(request: Request, row: reach.Target, method: str, target: str, h
     client = relay_client(request.app.state)
 
     async def once(to: reach.Target) -> httpx.Response:
+        # A pin can only refuse a send, never select a route, including after a credential refresh.
+        pins = request.headers.getlist(_TRANSFER_PIN)
+        if pins and (len(pins) != 1 or _transfer_base(pins[0]) != _transfer_base(to.base_url)):
+            raise _TransferTargetChanged
         upstream = client.build_request(method, f"{to.base_url}{target}", headers={**headers, **to.headers},
                                         content=request.stream() if has_body else None)
         return await client.send(upstream, stream=True)
@@ -241,6 +264,8 @@ async def relay_http(request: Request, connection_id: str, path: str):
     has_body = method not in {"GET", "HEAD", "OPTIONS"} or request.headers.get("content-length") not in (None, "0")
     try:
         sent = await _send(request, row, method, target, headers, has_body)
+    except _TransferTargetChanged:
+        return _refusal("transfer_target_changed", connection_id, "Transfer gateway changed.", 409)
     except reach.SignInRequired as exc:
         return _refusal("cloud_signin_required", connection_id, str(exc), 409, reason=exc.reason)
     except reach.Unreachable as exc:

@@ -3154,16 +3154,12 @@ class _StreamingCall(StreamingWaitMonitor):
                     if finish_reason is None:
                         has_truncated_tool_args = True
                     else:
-                        # Repair before flagging (GLM via Ollama); "{}" = unrepairable.
+                        # Repair before flagging (GLM via Ollama); unrepairable = cutoff only if cut-shaped (router-rewritten "length"), else per-id validation judges it.
                         repaired = _repair_tool_call_arguments(arguments, tc["function"]["name"] or "?")
                         if repaired != "{}":
                             arguments = repaired
                         elif not arguments.rstrip().endswith(("}", "]")):
-                            # Cut off although a finish_reason arrived (a router rewrote "length").
                             has_truncated_tool_args = True
-                        # Otherwise the call arrived whole with a syntax error: the model's mistake,
-                        # not a cutoff. Tool validation judges it by its own call id, as on the
-                        # non-streaming path, so a well-formed sibling read is not thrown away.
                 # Parseable JSON does not prove that a dropped stream completed its
                 # action. Treat degenerate argument loops as partial calls too.
                 # A provider-confirmed call may legitimately write repetitive data.

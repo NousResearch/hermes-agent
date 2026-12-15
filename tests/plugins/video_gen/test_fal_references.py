@@ -104,7 +104,7 @@ def test_reference_jobs_use_the_reference_endpoint_and_the_routes_field_names(mo
     (True, "wan-3.0", {"reference_video_urls": ["https://e/v.mp4"]}, "reference_unsupported"),  # gateway rule takes images only
     (True, "seedance-2.0", {"reference_image_urls": ["https://e/a.png"]}, "reference_unsupported"),  # no gateway rule
     (True, "happy-wan", {"reference_video_urls": ["https://e/v.mp4"], "duration": 5}, "reference_unsupported"),
-    (True, "happy-wan", {"reference_audio_urls": ["/x/a.wav"], "duration": 5}, "reference_pending_rollout"),  # #2734 not live
+    (True, "happy-wan", {"reference_audio_urls": ["https://e/a.wav"], "duration": 5}, "reference_not_owned"),  # uploads only
     (True, "grok-imagine-1.5", {"reference_image_urls": ["https://e/a.png"]}, "reference_pending_rollout"),  # no price row
     (False, "wan-3.0", {"reference_video_urls": [f"https://e/v{i}.mp4" for i in range(6)]}, "too_many_references"),
     (False, "minimax-h3", {"reference_image_urls": [f"https://e/{i}.png" for i in range(9)],
@@ -152,20 +152,25 @@ def test_every_kind_is_read_and_checked_before_any_upload(monkeypatch, tmp_path)
 
 
 @pytest.mark.parametrize(("clip", "error"), [
+    ("HtTpS://e.com/a.wav", "must be local"),
+    (_data_url(_wav(3)[:-2], "audio/wav"), "incomplete"),
+    (_data_url(_wav(3)[:36] + _wav(3)[12:], "audio/wav"), "fmt"),
+    (_data_url(_wav(3)[:12] + b"data\0\0\0\0" + _wav(3)[12:], "audio/wav"), "incomplete"),
     (_data_url(b"ID3\x04\0\0\0\0\0\0" + b"\xff\xfb" * 4000, "audio/mpeg"), "ffmpeg -i in.mp3"),  # MP3: actionable conversion hint
     (_data_url(_wav(2.0, width=3), "audio/wav"), "16-bit PCM"),
     (_data_url(_wav(2.0, rate=11025), "audio/wav"), "16-bit PCM"),
+    (_data_url(_wav(2.0)[:28] + (1).to_bytes(4, "little") + _wav(2.0)[32:], "audio/wav"), "16-bit PCM"),  # byte rate the gateway refuses
     (_data_url(_wav(1.0), "audio/wav"), "each clip must be 2-45 s"),
 ])
 def test_managed_reference_audio_must_be_owned_pcm_wav_with_a_duration(monkeypatch, clip, error):
     from plugins.video_gen import fal as fal_plugin
     from plugins.video_gen.fal import references
 
-    monkeypatch.setitem(references.MANAGED_ROLLOUT, "happy_wan_reference_audio", True)
     jobs, uploads = [], []
     _stub_route(monkeypatch, managed=True, jobs=jobs, uploads=uploads)
     provider = fal_plugin.FALVideoGenProvider()
-    bad = provider.generate("go", model="happy-wan", duration=5, reference_audio_urls=[clip])
+    bad = provider.generate("go", model="happy-wan", duration=5, reference_audio_urls=[clip],
+                            reference_image_urls=["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="])
     assert error in bad["error"] and jobs == [] and uploads == []
     assert provider.generate("go", model="happy-wan", reference_audio_urls=[_data_url(_wav(2.0), "audio/wav")])["error_type"] == \
         "reference_needs_duration"
@@ -178,9 +183,25 @@ def test_managed_reference_audio_must_be_owned_pcm_wav_with_a_duration(monkeypat
     assert uploads == [("audio", "audio/wav")]
 
 
+def test_managed_route_offers_what_the_production_gateway_admits(monkeypatch):
+    """Shipped switch states: HappyWan reference audio and the Kling 4.5 end frame are live on the managed gateway;
+    Grok 1.5 references stay held (no price row) and reference video is never offered there."""
+    from plugins.video_gen import fal as fal_plugin
+
+    _stub_route(monkeypatch, managed=True, jobs=[])
+    rows = {row["id"]: row for row in fal_plugin.FALVideoGenProvider().list_models()}
+    for family_id in ("happy-wan", "happy-wan-prime"):
+        assert (rows[family_id]["max_reference_audios"], rows[family_id]["max_reference_videos"]) == (10, 0)
+        assert "unsupported_reasons" not in rows[family_id], family_id
+    assert rows["kling-v4.5-preview"]["supports_end_image"] is True and "unsupported_reasons" not in rows["kling-v4.5-preview"]
+    grok = rows["grok-imagine-1.5"]
+    assert grok["max_reference_images"] == 0 and "reference_image_urls" in grok["unsupported_reasons"]
+    assert not any(row["max_reference_videos"] for row in rows.values())
+
+
 @pytest.mark.parametrize(("family_id", "switch"), [("kling-v4.5-preview", "kling_45_end_frame"), ("happy-wan", None),
                                                    ("happy-wan-prime", None)])
-def test_end_frames_reach_the_endpoint_and_managed_waits_on_its_rollout_switch(monkeypatch, family_id, switch):
+def test_end_frames_reach_the_endpoint_and_managed_follows_its_rollout_switch(monkeypatch, family_id, switch):
     from plugins.video_gen import fal as fal_plugin
     from plugins.video_gen.fal import references
 

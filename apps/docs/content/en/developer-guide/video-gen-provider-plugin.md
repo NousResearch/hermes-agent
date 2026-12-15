@@ -200,7 +200,7 @@ Passing any reference list routes the FAL job to the family's reference-to-video
 |---|---|---|
 | `wan-3.0`, `wan-3.0-prime` | 10 / 5 / 5 | 10 images |
 | `wan-2.6` | 0 / 3 / 0 (at least 1 video; 5 or 10 s) | not yet |
-| `happy-wan`, `happy-wan-prime` | 50 / 10 / 10 | 50 images; audio behind `happy_wan_reference_audio` |
+| `happy-wan`, `happy-wan-prime` | 50 / 10 / 10 | 50 images, 10 audio clips (owned PCM WAV, see below) |
 | `minimax-h3` | 9 / 3 / 3 (12 files in all) | 9 images |
 | `minimax-h3-max`, `minimax-h3-max-turbo` | 9 / 3 / 3 (12 files in all) | not yet |
 | `gemini-omni-flash` | 10 / 3 / 0 | 10 images |
@@ -215,13 +215,15 @@ Passing any reference list routes the FAL job to the family's reference-to-video
 
 #### Managed rollout switches
 
-Some managed inputs need a tool gateway update that has not shipped yet. Each one sits behind a switch in `plugins/video_gen/fal/references.py` (`MANAGED_ROLLOUT`). While a switch is off, the managed route does not advertise the input; a caller that passes it anyway gets an error saying it is waiting on a gateway update and that a direct `FAL_KEY` runs it today. Direct FAL is unaffected. Turn a switch on only after the gateway change is live in production.
+Some managed inputs depend on a tool gateway update. Each one sits behind a switch in `plugins/video_gen/fal/references.py` (`MANAGED_ROLLOUT`). While a switch is off, the managed route does not advertise the input; a caller that passes it anyway gets an error saying it is waiting on a gateway update and that a direct `FAL_KEY` runs it today. Direct FAL is unaffected. Turn a switch on only after the gateway change is live in production.
 
-| Switch | Unlocks on the managed route | Rules once on |
-|---|---|---|
-| `happy_wan_reference_audio` | `reference_audio_urls` on `happy-wan` / `happy-wan-prime` (up to 10 clips) | Local files or `data:` URLs only (the gateway takes only audio uploaded through it), each a 16-bit PCM WAV (mono or stereo; 16, 22.05, 24, 32, 44.1 or 48 kHz) of 2-45 s and at most 15 MB, 45 s in all, and an explicit `duration`. Each clip uses two uploads from the daily upload allowance (yours plus the gateway's canonical copy). Convert with `ffmpeg -i in.mp3 -ac 2 -ar 44100 -c:a pcm_s16le -map_metadata -1 out.wav`. |
-| `kling_45_end_frame` | `end_image_url` on `kling-v4.5-preview` | Needs `image_url` too. An omitted `duration` sends 10 s. |
-| `grok_15_reference_billing` | reference images on `grok-imagine-1.5` | Same limits as direct FAL. |
+| Switch | State | Unlocks on the managed route | Rules |
+|---|---|---|---|
+| `happy_wan_reference_audio` | on (gateway live) | `reference_audio_urls` on `happy-wan` / `happy-wan-prime` (up to 10 clips) | Local files or `data:` URLs only (the gateway takes only audio uploaded through it), each a 16-bit PCM WAV (mono or stereo; 16, 22.05, 24, 32, 44.1 or 48 kHz) of 2-45 s and at most 15 MB, 45 s in all, and an explicit `duration`. Each clip uses two uploads from the daily upload allowance (yours plus the gateway's canonical copy). Convert with `ffmpeg -i in.mp3 -ac 2 -ar 44100 -c:a pcm_s16le -map_metadata -1 out.wav`. |
+| `kling_45_end_frame` | on (gateway live) | `end_image_url` on `kling-v4.5-preview` | Needs `image_url` too. An omitted `duration` sends 10 s. |
+| `grok_15_reference_billing` | off (no price row yet) | reference images on `grok-imagine-1.5` | Same limits as direct FAL. |
+
+Reference video stays direct-only on every family; no switch turns it on.
 
 ## Source video and driving audio
 

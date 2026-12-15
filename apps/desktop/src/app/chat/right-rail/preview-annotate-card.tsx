@@ -15,6 +15,8 @@ const GAP = 8
 
 interface AnnotateCardPlacement {
   left: number
+  /** Room left under the pill inside the pane; the Adjust panel scrolls past it. */
+  panelMaxHeight?: number
   top: number
 }
 
@@ -49,6 +51,24 @@ interface PreviewAnnotateCardProps extends AnnotateCardPlacement {
 }
 
 export function placeAnnotateCard({
+  clearTarget = false,
+  height = ANNOTATE_CARD_HEIGHT,
+  paneHeight,
+  paneWidth,
+  rect
+}: PlaceAnnotateCardInput): AnnotateCardPlacement {
+  const placed = placeCard({
+    clearTarget,
+    height: Math.min(height, Math.max(ANNOTATE_CARD_HEIGHT, paneHeight - PAD * 2)),
+    paneHeight,
+    paneWidth,
+    rect
+  })
+
+  return { ...placed, panelMaxHeight: Math.max(0, paneHeight - PAD - placed.top - ANNOTATE_CARD_HEIGHT - GAP) }
+}
+
+function placeCard({
   clearTarget = false,
   height = ANNOTATE_CARD_HEIGHT,
   paneHeight,
@@ -92,6 +112,7 @@ export function PreviewAnnotateCard({
   onCancel,
   onChange,
   onSave,
+  panelMaxHeight,
   placeholder,
   saveLabel,
   title,
@@ -108,7 +129,9 @@ export function PreviewAnnotateCard({
       className="absolute z-20 w-[min(17.5rem,calc(100%-1.5rem))]"
       onKeyDown={event => {
         if (event.key === 'Escape') {
+          // One gesture, one effect: the pane's own Escape would also navigate back.
           event.preventDefault()
+          event.stopPropagation()
           onCancel()
         }
       }}
@@ -161,7 +184,11 @@ export function PreviewAnnotateCard({
           <Codicon name="arrow-up" size="0.875rem" />
         </button>
       </form>
-      {adjust?.open ? adjust.panel : null}
+      {adjust?.open ? (
+        <div className="overflow-y-auto overscroll-contain rounded-2xl" style={{ maxHeight: panelMaxHeight }}>
+          {adjust.panel}
+        </div>
+      ) : null}
     </div>
   )
 }

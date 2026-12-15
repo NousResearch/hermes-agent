@@ -68,10 +68,26 @@ export function adjustRequest(original: AnnotateAdjustValues, fields: Record<str
 export function usePreviewAnnotateAdjust(guest: () => null | PreviewAnnotateGuest) {
   const [state, setState] = useState<PreviewAnnotateAdjustState>(closed)
   const sequence = useRef(0)
+  // What Save reads: the newest settled result and the guest call still in flight, if any.
+  const latest = useRef<AnnotateAdjustment | null>(null)
+  const pending = useRef<Promise<void>>(Promise.resolve())
 
   const reset = useCallback(() => {
     sequence.current += 1
+    latest.current = null
+    pending.current = Promise.resolve()
     setState(closed)
+  }, [])
+
+  /** The adjustment as of the user's last edit, waiting for that edit to reach the page first. */
+  const settle = useCallback(async (): Promise<AnnotateAdjustment | null> => {
+    for (let job = pending.current; ; job = pending.current) {
+      await job
+
+      if (job === pending.current) {
+        return latest.current
+      }
+    }
   }, [])
 
   const toggle = useCallback(async () => {
@@ -82,7 +98,13 @@ export function usePreviewAnnotateAdjust(guest: () => null | PreviewAnnotateGues
     }
 
     const target = guest()
+    const ticket = sequence.current
     const original = state.original ?? (target ? await readAnnotateAdjust(target).catch(() => null) : null)
+
+    // Cancel or a new pick while the read was out: that reply belongs to a draft that is gone.
+    if (ticket !== sequence.current) {
+      return
+    }
 
     setState(current =>
       original
@@ -103,24 +125,36 @@ export function usePreviewAnnotateAdjust(guest: () => null | PreviewAnnotateGues
       }
 
       const ticket = ++sequence.current
-      const result = await applyAnnotateAdjust(target, adjustRequest(original, fields)).catch(() => null)
 
-      if (ticket !== sequence.current || !result) {
-        return
-      }
+      const job = (async () => {
+        const result = await applyAnnotateAdjust(target, adjustRequest(original, fields)).catch(() => null)
 
-      setState(current => {
+        if (ticket !== sequence.current || !result) {
+          return
+        }
+
         if (result.ok) {
-          return { ...current, result: { after: result.after, before: result.before }, status: 'idle' }
+          const tried = { after: result.after, before: result.before }
+          latest.current = tried
+          setState(current => ({ ...current, result: tried, status: 'idle' }))
+
+          return
         }
 
         if (result.reason === 'rejected') {
-          return { ...current, status: 'rejected' }
+          setState(current => ({ ...current, status: 'rejected' }))
+
+          return
         }
 
         // The page replaced the element: keep what was tried, marked, and touch nothing else.
-        return { ...current, result: current.result && { ...current.result, stale: true }, status: 'stale' }
-      })
+        const marked = latest.current && { ...latest.current, stale: true }
+        latest.current = marked
+        setState(current => ({ ...current, result: marked, status: 'stale' }))
+      })()
+
+      pending.current = job
+      await job
     },
     [guest, state.fields, state.original]
   )
@@ -135,14 +169,21 @@ export function usePreviewAnnotateAdjust(guest: () => null | PreviewAnnotateGues
 
     setState(current => ({ ...current, fields: fieldsOf(original) }))
     const ticket = ++sequence.current
-    const result = await applyAnnotateAdjust(target, { styles: {} }).catch(() => null)
 
-    if (ticket === sequence.current && result) {
-      setState(current => ({ ...current, result: null, status: result.ok ? 'idle' : 'stale' }))
-    }
+    const job = (async () => {
+      const result = await applyAnnotateAdjust(target, { styles: {} }).catch(() => null)
+
+      if (ticket === sequence.current && result) {
+        latest.current = null
+        setState(current => ({ ...current, result: null, status: result.ok ? 'idle' : 'stale' }))
+      }
+    })()
+
+    pending.current = job
+    await job
   }, [guest, state.original])
 
-  return { change, reset, restore, state, toggle }
+  return { change, reset, restore, settle, state, toggle }
 }
 
 interface PreviewAnnotateAdjustPanelProps {

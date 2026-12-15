@@ -92,7 +92,11 @@ describe('annotate adjust (preview-only style and text overrides)', () => {
     api.install()
     pick(api, el)
 
-    expect(api.adjust({ styles: { position: 'fixed' } })).toEqual({ ok: false, property: 'position', reason: 'rejected' })
+    expect(api.adjust({ styles: { position: 'fixed' } })).toEqual({
+      ok: false,
+      property: 'position',
+      reason: 'rejected'
+    })
     expect(api.adjust({ styles: { color: 'url(https://example.test/x)' } })).toEqual({
       ok: false,
       property: 'color',
@@ -147,6 +151,46 @@ describe('annotate adjust (preview-only style and text overrides)', () => {
     api.showPins([])
 
     expect(el.style.getPropertyValue('letter-spacing')).toBe('')
+    api.teardown()
+  })
+
+  it('restores the exact original longhands and baseline after two saved tries on one element', () => {
+    const el = heading()
+    el.style.setProperty('padding-top', '8px')
+    el.style.setProperty('font-size', '12px')
+    const api = annotateInPage(document)
+    api.install()
+    pick(api, el)
+    api.adjust({ styles: { color: 'rgb(200, 0, 0)' } })
+    api.hideDraft()
+
+    expect(el.style.getPropertyValue('padding-top')).toBe('8px')
+
+    pick(api, el)
+    api.adjust({ styles: { 'font-size': '30px' } })
+    api.commitAdjust(1)
+    pick(api, el)
+    const second = api.adjust({ styles: { 'font-size': '40px' } })
+    api.commitAdjust(2)
+    api.showPins([])
+
+    expect(second.ok && Object.keys(second.after.styles)).toEqual(['font-size'])
+    expect(el.style.getPropertyValue('font-size')).toBe('12px')
+    expect(el.style.getPropertyPriority('font-size')).toBe('')
+    expect(el.style.getPropertyValue('padding-top')).toBe('8px')
+    api.teardown()
+  })
+
+  it('leaves text the page rewrote after a try alone on cancel', () => {
+    const el = heading('Pricing')
+    const api = annotateInPage(document)
+    api.install()
+    pick(api, el)
+    api.adjust({ styles: {}, text: 'Plans' })
+    el.textContent = 'Live price'
+    api.hideDraft()
+
+    expect(el.textContent).toBe('Live price')
     api.teardown()
   })
 

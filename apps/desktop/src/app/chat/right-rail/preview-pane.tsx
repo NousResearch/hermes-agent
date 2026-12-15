@@ -598,6 +598,7 @@ export function PreviewPane({
   const annotateGuest = useCallback(() => createPreviewAnnotateGuest(webviewRef.current), [])
   const adjust = usePreviewAnnotateAdjust(annotateGuest)
   const resetAdjust = adjust.reset
+  const settleAdjust = adjust.settle
 
   const stopAnnotate = useCallback(() => {
     annotateLoopRef.current?.abort()
@@ -624,13 +625,18 @@ export function PreviewPane({
   }, [resetAnnotateForConversation, selectedStoredSessionId])
 
   const saveAnnotateDraft = useCallback(async () => {
+    if (!annotateRef.current.draft) {
+      return
+    }
+
+    // An edit still on its way to the page is part of what the user is saving.
+    const tried = await settleAdjust()
     const session = annotateRef.current
 
     if (!session.draft) {
       return
     }
 
-    const tried = adjust.state.result
     const draft = { ...session.draft, ...(tried ? { adjust: tried } : {}), note: draftNote.trim() }
     const guest = annotateGuest()
 
@@ -655,7 +661,7 @@ export function PreviewPane({
       ).catch(() => undefined)
       await hideAnnotateDraft(guest).catch(() => undefined)
     }
-  }, [adjust.state.result, annotateGuest, draftNote, resetAdjust])
+  }, [annotateGuest, draftNote, resetAdjust, settleAdjust])
 
   const cancelAnnotateDraft = useCallback(async () => {
     setDraftNote('')

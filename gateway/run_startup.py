@@ -98,11 +98,6 @@ def _own_policy_envs(platform) -> Optional[tuple]:
     return (*own, authz_field(platform.value, "allow_all_env", entry))
 
 
-def _resume_interruption_token(entry) -> tuple:
-    """Identity of one restart interruption: scheduling claims it, dispatch re-checks it."""
-    return entry.session_id, entry.last_resume_marked_at or entry.updated_at
-
-
 class GatewayStartupMixin:
     """Startup sequence, resume/restore and handoff methods for GatewayRunner."""
 
@@ -159,10 +154,8 @@ class GatewayStartupMixin:
         until it finishes, else a user message can race it)."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         try:
-            # Scheduling and dispatch are separate event-loop turns; a reset, suspension or human
-            # message may have superseded this wake in between. Returning lets the finally release
-            # our pre-claimed slot.
-            if self._startup_resume_superseded(event, session_key):
+            from gateway.run_restored_delivery import startup_resume_superseded
+            if startup_resume_superseded(self, event, session_key):  # the finally releases our slot
                 return
             prime_revived_egress(adapter, event)
             await adapter.handle_message(event)
@@ -175,34 +168,6 @@ class GatewayStartupMixin:
             _pre_state = self._peek_session_state(session_key)
             if (_pre_state.turn.agent if _pre_state else None) is _AGENT_PENDING_SENTINEL:
                 self._release_running_agent_state(session_key)
-
-    def _startup_resume_superseded(self, event: MessageEvent, session_key: str) -> bool:
-        """True when a scheduled startup resume is no longer current: the entry left
-        ``resume_pending``, was suspended or replaced, a human message for it is queued behind the
-        restore gate, or the slot no longer holds our pending sentinel."""
-        from gateway.run import _AGENT_PENDING_SENTINEL
-        token = (event.metadata or {}).get("resume_interruption")
-        if token is None:
-            return False
-        store = self.session_store
-        store._ensure_loaded()
-        with store._lock:
-            entry = store._entries.get(session_key)
-            current = _resume_interruption_token(entry) if entry is not None else None
-            valid = bool(entry and entry.resume_pending and not entry.suspended)
-        human_waiting = any(
-            not queued.internal and self._session_key_for_source(queued.source) == session_key
-            for queued in getattr(self, "_startup_restore_queue", ())
-        )
-        state = self._peek_session_state(session_key)
-        ours = bool(state) and state.turn.agent is _AGENT_PENDING_SENTINEL
-        if valid and current == token and not human_waiting and ours:
-            return False
-        logger.info(
-            "Skipping superseded startup resume for %s (valid=%s same_interruption=%s human_waiting=%s "
-            "slot_ours=%s)", session_key, valid, current == token, human_waiting, ours,
-        )
-        return True
 
     def _queue_startup_restore_event(self, event: MessageEvent) -> None:
         queue = getattr(self, "_startup_restore_queue", None)
@@ -676,20 +641,17 @@ class GatewayStartupMixin:
         from gateway.run import (
             _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window, _is_fresh_gateway_interruption,
         )
+        from gateway.run_restored_delivery import resume_interruption_token
         window = _auto_continue_freshness_window()
         candidates = self._resume_pending_candidates(platform)
         if candidates is None:
             return 0
         scheduled = 0
-        # ``resume_pending`` is kept on a failed/interrupted resume so a human message can continue
-        # it, and ``_is_session_running`` only catches a resume still in flight: without a claim,
-        # every adapter reconnect re-enters here and replays the same finished interruption.
-        # One claim per session per process; a new interruption moves the marker and schedules.
-        claims = getattr(self, "_resume_interruption_claims", None)
-        if claims is None:
-            claims = self._resume_interruption_claims = {}
+        # One claim per interruption per process: resume_pending outlives a failed resume, so each
+        # adapter reconnect would otherwise replay it. A new interruption moves the marker.
+        claims = self.__dict__.setdefault("_resume_interruption_claims", {})
         for entry in candidates:
-            token = _resume_interruption_token(entry)
+            token = resume_interruption_token(entry)
             if claims.get(entry.session_key) == token:
                 continue
             # Canonical admissions own restart decisions, including unknown pauses.
@@ -724,7 +686,6 @@ class GatewayStartupMixin:
             note_running_chat_owner(self, entry.session_key, source)  # this loop runs in the launch scope
             self._persist_active_agents()
             # Empty-text internal event: the _is_resume_pending branch prepends the reason-aware note.
-            # The token lets dispatch re-check that this wake is still current.
             event = MessageEvent(text="", message_type=MessageType.TEXT, source=source, internal=True,
                                  metadata={"resume_interruption": token})
             task = self._retain_background_task(
@@ -802,13 +763,8 @@ class GatewayStartupMixin:
         with _log_suppressed(logging.WARNING, "Crash-left reply recovery on startup failed: %s"):
             ledgered = await self._ledger_crash_left_replies(max_age)
         with _log_suppressed(logging.WARNING, "Exact active-turn recovery on startup failed: %s"):
-            # The dead process never reached shutdown's stuck-loop count, so each turn it left in
-            # flight that recovery is about to replay is counted here (same age bound: a marker
-            # recovery discards is not a replay). Otherwise a resume that hangs until the next
-            # SIGKILL is replayed at every boot (#96181).
-            struck = await self.async_session_store.live_turn_marker_keys(max_age_seconds=max_age)
-            if struck:
-                await asyncio.to_thread(self._add_restart_failure_counts, struck)
+            from gateway.stuck_loop_counts import count_crash_left_turns
+            await count_crash_left_turns(self, max_age)
             resumed = await self.async_session_store.recover_interrupted_turns(max_age_seconds=max_age)
         return resumed, ledgered
 

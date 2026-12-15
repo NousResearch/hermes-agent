@@ -8,7 +8,7 @@ a submodule another thread already held, and Python 3.14 aborted the loser with
 ``_frozen_importlib._DeadlockError: deadlock detected by _ModuleLock('tools.connectors.tool')``
 — the Group Chat worker then failed to start ("mutating Group Chat commands will fail closed").
 
-Both checks run in a subprocess so the assertions see a pristine ``sys.modules`` and cannot
+These checks run in a subprocess so the assertions see a pristine ``sys.modules`` and cannot
 perturb the test session's own imports.
 """
 
@@ -24,6 +24,17 @@ import sys
 import tools.connectors  # noqa: F401
 loaded = sorted(k for k in sys.modules if k.startswith("tools.connectors."))
 print("\\n".join(loaded))
+"""
+
+_REGISTER_WITHOUT_OAUTH = """
+import sys
+import tools.connectors.tool
+from tools.registry import registry
+
+assert registry.get_entry("manage_connections") is not None
+assert registry.get_entry("manage_catalog") is not None
+assert "tools.mcp.auth.coordinator" not in sys.modules
+assert "mcp" not in sys.modules
 """
 
 _RACE = """
@@ -73,6 +84,12 @@ def test_package_import_does_not_load_submodules():
     proc = _run_snippet(_NO_EAGER_SUBMODULE)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == "", f"eagerly imported: {proc.stdout.strip()}"
+
+
+def test_registering_connector_tools_does_not_initialize_mcp_sdk():
+    """Discovery runs on every cold agent start, including profiles with no MCP servers."""
+    proc = _run_snippet(_REGISTER_WITHOUT_OAUTH)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_concurrent_package_and_submodule_import_never_deadlocks():

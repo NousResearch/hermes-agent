@@ -117,6 +117,38 @@ async function createdFrame(options: { source?: 'cli'; client?: { name: string }
   return params
 }
 
+// A client that judges the owner stops on a refused one instead of redialing it on the backoff.
+it.each([
+  ['lacks a required capability', { result: { capabilities: ['event-replay-v1'], session_create: { sources: ['tui'], parameters: [] } } }, ['event-replay-v1']],
+  ['has no runtime.describe', { error: { code: -32601, message: 'Method not found' } }, null]
+])('stops for good when the owner %s', async (_name, reply, judged) => {
+  vi.useFakeTimers()
+  vi.stubGlobal('WebSocket', FakeSocket)
+  const connect = vi.fn(async () => ({ url: 'ws://127.0.0.1:9/api/ws', protocols: [], profile_id: '/home/p', instance_id: 'owner' }))
+  const compatibility = vi.fn(() => 'needs durable-admission-v1')
+  const gw = new GatewayClient({ connect, compatibility })
+  const events: { type: string; payload?: unknown }[] = []
+
+  gw.on('event', (event: { type: string; payload?: unknown }) => events.push(event))
+  gw.start()
+  gw.drain()
+  await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
+  const socket = FakeSocket.instances[0]!
+
+  socket.open()
+  await vi.waitFor(() => expect(socket.sent.some(frame => frame.method === 'runtime.describe')).toBe(true))
+  const request = socket.sent.find(frame => frame.method === 'runtime.describe')!
+
+  socket.emit('message', { data: JSON.stringify({ jsonrpc: '2.0', id: request.id, ...reply }) })
+  await vi.waitFor(() => expect(events.map(event => event.type)).toContain('gateway.incompatible'))
+  expect(compatibility).toHaveBeenCalledWith(judged)
+  expect(events.find(event => event.type === 'gateway.incompatible')!.payload).toEqual({ reason: 'needs durable-admission-v1' })
+  expect(events.map(event => event.type)).not.toContain('gateway.ready')
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(connect).toHaveBeenCalledTimes(1)
+  expect(FakeSocket.instances).toHaveLength(1)
+})
+
 it('puts the source and client options on the session.create frame', async () => {
   const client = { name: 'example-client' }
 

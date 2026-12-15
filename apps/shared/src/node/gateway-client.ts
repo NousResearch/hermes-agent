@@ -78,6 +78,10 @@ export interface GatewayClientOptions {
    *  `session_create.parameters` (never to a non-canonical `attachUrl` listener). A label for
    *  attribution: the gateway never grants anything on it. */
   client?: ClientIdentity
+  /** Judges each owner this client reaches, from its `runtime.describe` `capabilities` (`null`: the owner
+   *  has no `runtime.describe`). A returned reason ends the client like `kill()`: no redial, and
+   *  `gateway.incompatible` carries the reason. Unset: every owner is used, as before. */
+  compatibility?: (capabilities: readonly string[] | null) => string | undefined
 }
 
 const truncateLine = (line: string) =>
@@ -263,12 +267,18 @@ export class GatewayClient extends EventEmitter {
     this.describeFlight = undefined
     this.runtimeCapabilities = []
     void this.describeRuntime().then(() => {
+      if (this.ws === ws && this.refuseIncompatible(this.runtimeCapabilities)) { return }
       // The owner's resolved profile skin (`runtime.describe.skin`, main's `gateway.ready.skin`)
       // unless the listener's own ready already carried one.
       const ready = payload.skin === undefined && this.describedSkin ? { ...payload, skin: this.describedSkin } : payload
 
       if (this.ws === ws) { this.publish({ type: 'gateway.ready', payload: ready } as unknown as AnyGatewayEvent) }
     }).catch(error => {
+      // -32601: an owner older than runtime.describe; a judged client stops there instead of redialing it.
+      if (this.ws === ws && error instanceof JsonRpcGatewayError && error.code === -32601 && this.refuseIncompatible(null)) {
+        return
+      }
+
       this.publish({ type: 'gateway.start_timeout', payload: {
         python: 'runtime.describe', cwd: '', stderr_tail: String(error)
       } })
@@ -278,6 +288,22 @@ export class GatewayClient extends EventEmitter {
         this.handleTransportExit(1, String(error))
       }
     })
+  }
+
+  /** Ends the client when the `compatibility` option refuses this owner; true when it did. */
+  private refuseIncompatible(capabilities: readonly string[] | null): boolean {
+    const reason = this.options.compatibility?.(capabilities)
+
+    if (reason === undefined) { return false }
+    this.publish({ type: 'gateway.incompatible', payload: { reason } } as AnyGatewayEvent)
+    this.kill('incompatible')
+
+    return true
+  }
+
+  /** The `runtime.describe` capabilities of the owner this client last reached. */
+  get capabilities(): readonly string[] {
+    return this.runtimeCapabilities
   }
 
   private publish(ev: AnyGatewayEvent) {

@@ -56,6 +56,9 @@ class _FakeSession:
     def supports_input_property(self, *args):
         return False
 
+    def supports_input_value(self, *args):
+        return False
+
     def supports_capability(self, *args, **kwargs):
         return False
 

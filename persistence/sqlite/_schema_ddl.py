@@ -5,7 +5,10 @@ import re
 import sqlite3
 from typing import Sequence
 
-from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
+from persistence.housekeeping.maintenance import (
+    SESSION_CHANGE_JOURNAL, SESSION_CHANGE_JOURNAL_ROWS, SESSION_PROJECTION_FIELDS, SESSIONS_LIST_REVISION_KEY,
+    SESSIONS_LIST_REVISION_TRIGGERS,
+)
 from persistence.sqlite._state.keys import CRON_PRINCIPAL_ID
 
 # Pre-split logger identity so log filtering/capture is unchanged.
@@ -372,6 +375,12 @@ CREATE TABLE IF NOT EXISTS state_meta (
     value TEXT
 );
 
+-- Which session each sessions_list_revision bump touched (written by the same triggers, newest rows only).
+CREATE TABLE IF NOT EXISTS {SESSION_CHANGE_JOURNAL} (
+    revision INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS gateway_routing (
     scope TEXT NOT NULL DEFAULT '',
     session_key TEXT NOT NULL,
@@ -548,14 +557,21 @@ def create_state_meta_value_indexes(cursor: sqlite3.Cursor) -> None:
     for sql in (LOCAL_LINEAGE_INDEX_SQL, LOCAL_POLICY_TARGET_INDEX_SQL, LOCAL_RECEIPT_TARGET_INDEX_SQL):
         cursor.execute(sql)
 
-SESSIONS_LIST_REVISION_KEY = "sessions_list_revision"
-SESSIONS_LIST_REVISION_TRIGGERS = (
-    "sessions_list_revision_insert", "sessions_list_revision_delete", "sessions_list_revision_update",
-)
-_LIST_REVISION_BUMP = (
-    f"    INSERT INTO state_meta(key, value) VALUES ('{SESSIONS_LIST_REVISION_KEY}', 1)\n"
-    "    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1;\n"
-)
+_LIST_REVISION_NOW = f"(SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSIONS_LIST_REVISION_KEY}')"
+
+
+def _list_revision_bump(row: str) -> str:
+    """Bump the revision and journal the touched row under it; the prune also drops rows a reset revision outran."""
+    return (
+        f"    INSERT INTO state_meta(key, value) VALUES ('{SESSIONS_LIST_REVISION_KEY}', 1)\n"
+        "    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1;\n"
+        f"    INSERT OR REPLACE INTO {SESSION_CHANGE_JOURNAL}(revision, session_id) VALUES ({_LIST_REVISION_NOW}, {row}.id);\n"
+        f"    DELETE FROM {SESSION_CHANGE_JOURNAL}\n"
+        f"    WHERE revision <= {_LIST_REVISION_NOW} - {SESSION_CHANGE_JOURNAL_ROWS} OR revision > {_LIST_REVISION_NOW};\n"
+    )
+
+
+
 _LIST_REVISION_FIELDS = ", ".join(SESSION_PROJECTION_FIELDS)
 _LIST_REVISION_CHANGES = "\n  OR ".join(f"old.{field} IS NOT new.{field}" for field in SESSION_PROJECTION_FIELDS)
 SESSIONS_LIST_REVISION_SQL = f"""
@@ -563,18 +579,18 @@ DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[0]};
 CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[0]}
 AFTER INSERT ON sessions
 BEGIN
-{_LIST_REVISION_BUMP}END;
+{_list_revision_bump("new")}END;
 DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[1]};
 CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[1]}
 AFTER DELETE ON sessions
 BEGIN
-{_LIST_REVISION_BUMP}END;
+{_list_revision_bump("old")}END;
 DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[2]};
 CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[2]}
 AFTER UPDATE OF {_LIST_REVISION_FIELDS} ON sessions
 WHEN {_LIST_REVISION_CHANGES}
 BEGIN
-{_LIST_REVISION_BUMP}END;
+{_list_revision_bump("new")}END;
 """
 
 # Indexes on later-added columns must run AFTER _reconcile_columns(), or executescript fails on legacy DBs.

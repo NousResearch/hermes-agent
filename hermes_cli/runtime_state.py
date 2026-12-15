@@ -223,11 +223,15 @@ def collect_generations(
 
     Generations skipped because a live lease still pins them are appended to
     ``leased_generations`` when given, so a caller like ``pm gc`` can report them
-    instead of printing a bare zero that reads as "nothing to reclaim"."""
-    from pm.environments import selected_venv
+    instead of printing a bare zero that reads as "nothing to reclaim".
+
+    A process whose launcher named its state folder collects nothing: no generation of the install is
+    its to reclaim, and the journal the collector replays first would come from a folder the process
+    itself can write (``pm.environments.named_install_state_dir``)."""
+    from pm.environments import named_install_state_dir, selected_venv
     removed = []
     root = install_state_dir(project)
-    if not root.exists():
+    if named_install_state_dir() is not None or not root.exists():
         return removed
     with runtime_lock(project) as held:
         if not held:

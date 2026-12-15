@@ -764,6 +764,7 @@ def _apply_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str, 
 
 
 def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
+    from tools.mcp import handlers as _registration  # health: allow PLC0415 -- avoid registration<->runtime cycle
     from tools.mcp import transport as _config  # health: allow PLC0415 -- avoid config<->runtime cycle
     from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid discovery<->runtime cycle
 
@@ -814,6 +815,7 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         shutdown_mcp_servers(scope=scope, names=set(teardown))
     for key in lazy:
         _discovery._forget_lazy_server(key)
+    _registration.reconcile_adopter_utilities(servers, scope)
     added = _discovery._awaiting_connect(wanted, scope)
     if added:
         _discovery.discover_mcp_tools()

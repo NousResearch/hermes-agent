@@ -6,7 +6,7 @@ import {
   captureEvidenceWorkspace,
   type EvidenceGitReader,
   formatOmissionRanges,
-  loadEvidencePatch,
+  loadEvidenceReplay,
   omissionRanges,
   workspaceDrift
 } from './preview-evidence-replay-model'
@@ -71,21 +71,22 @@ describe('evidence replay workspace and patch', () => {
     const workspace = (await captureEvidenceWorkspace(git, '/recorded'))!
     reads.length = 0
 
-    const patch = (await loadEvidencePatch(git, workspace, { maxChars: 10_000, maxFileLines: 10, maxFiles: 3 }))!
+    const { patch } = (await loadEvidenceReplay(git, workspace, { maxChars: 10_000, maxFileLines: 10, maxFiles: 3 }))!
 
     expect(patch.scope).toBe('uncommitted')
     expect(patch.totalFiles).toBe(5)
     expect(patch.files.map(entry => entry.path)).toEqual(['f0.ts', 'f1.ts', 'f2.ts'])
     expect(patch.files.every(entry => entry.diff.split('\n').length === 10 && entry.truncatedLines === 40)).toBe(true)
     expect(reads.every(read => read.cwd === '/recorded')).toBe(true)
-    expect(reads.filter(read => read.path)).toHaveLength(3)
+    // One read per file, shared by the drift digest and the displayed patch.
+    expect(reads.filter(read => read.path).map(read => read.path)).toEqual(files.map(entry => entry.path))
   })
 
   it('uses the branch patch when the workspace was clean at recording', async () => {
     const { git } = fakeGit({ files: [], head: 'd'.repeat(40) })
     const workspace = (await captureEvidenceWorkspace(git, '/repo'))!
 
-    expect((await loadEvidencePatch(git, workspace))?.scope).toBe('branch')
+    expect((await loadEvidenceReplay(git, workspace))?.patch.scope).toBe('branch')
     expect(await captureEvidenceWorkspace(undefined, '/repo')).toBeNull()
   })
 })

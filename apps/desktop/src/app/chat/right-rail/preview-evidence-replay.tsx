@@ -7,15 +7,13 @@ import { $reviewScope, openReview } from '@/store/review'
 
 import type { EvidenceSnapshot } from './preview-evidence'
 import {
-  captureEvidenceWorkspace,
   type EvidenceDrift,
   type EvidenceGitReader,
   type EvidencePatch,
   type EvidenceWorkspace,
   formatOmissionRanges,
-  loadEvidencePatch,
-  omissionRanges,
-  workspaceDrift
+  loadEvidenceReplay,
+  omissionRanges
 } from './preview-evidence-replay-model'
 
 /** The replay's copy: the shared `preview.web.evidence` catalog. */
@@ -177,13 +175,10 @@ export function EvidencePatchColumn({
 
     void (async () => {
       try {
-        const [current, patch] = await Promise.all([
-          captureEvidenceWorkspace(git, workspace.cwd),
-          loadEvidencePatch(git, workspace)
-        ])
+        const replay = await loadEvidenceReplay(git, workspace)
 
         if (alive) {
-          setState(patch ? { kind: 'ready', drift: workspaceDrift(workspace, current), patch } : { kind: 'unavailable' })
+          setState(replay ? { kind: 'ready', ...replay } : { kind: 'unavailable' })
         }
       } catch {
         if (alive) {

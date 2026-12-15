@@ -7,7 +7,7 @@ import { en } from '@/i18n/en'
 
 import type { EvidenceSnapshot } from './preview-evidence'
 import { EvidencePatchColumn, EvidenceReplayFrames } from './preview-evidence-replay'
-import type { EvidenceGitReader, EvidenceWorkspace } from './preview-evidence-replay-model'
+import { captureEvidenceWorkspace, type EvidenceGitReader, type EvidenceWorkspace } from './preview-evidence-replay-model'
 
 const copy = en.preview.web.evidence
 
@@ -99,6 +99,33 @@ describe('EvidencePatchColumn', () => {
     expect(warning?.getAttribute('role')).toBe('alert')
     expect(warning?.textContent).toContain('aaaaaaaaaaaa')
     expect(warning?.textContent).toContain('bbbbbbbbbbbb')
+  })
+
+  it('judges drift from the same single diff read the patch displays', async () => {
+    const reads: string[] = []
+    const contents = ['+recorded', '+recorded', '+edited later']
+
+    const git: EvidenceGitReader = {
+      review: {
+        diff: async (_cwd, path) => {
+          reads.push(path)
+
+          return contents[Math.min(reads.length - 1, contents.length - 1)]!
+        },
+        list: async () => ({ files: [{ added: 1, path: 'a.ts', removed: 0, staged: false, status: 'M' }] }),
+        revParse: async () => 'a'.repeat(40)
+      }
+    }
+
+    const recorded = (await captureEvidenceWorkspace(git, '/repo'))!
+    reads.length = 0
+    const { container } = render(<EvidencePatchColumn copy={copy} git={git} workspace={recorded} />)
+
+    await waitFor(() => expect(container.querySelector('[data-evidence-patch="ready"]')).not.toBeNull())
+
+    expect(reads).toEqual(['a.ts'])
+    expect(container.querySelector('[data-evidence-drift]')).toBeNull()
+    expect(container.querySelector('[data-evidence-patch-file="a.ts"]')?.textContent).toContain('recorded')
   })
 
   it('says there is no local patch when the recording had no git workspace', () => {

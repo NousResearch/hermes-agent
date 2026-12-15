@@ -45,9 +45,32 @@ export async function captureEvidenceWorkspace(
   git: EvidenceGitReader | null | undefined,
   cwd: string
 ): Promise<EvidenceWorkspace | null> {
-  const review = git?.review
+  return git ? ((await readWorkspace(git, cwd, changeReader(git, cwd, 'uncommitted')))?.workspace ?? null) : null
+}
 
-  if (!git || !cwd || !review?.revParse || !review.list) {
+type ChangeReader = (path: string) => Promise<string>
+
+/** Reads each file's diff at most once, so every consumer sees the same contents. */
+function changeReader(git: EvidenceGitReader, cwd: string, scope: HermesReviewScope): ChangeReader {
+  const reads = new Map<string, Promise<string>>()
+
+  return path => {
+    let read = reads.get(path)
+
+    if (!read) {
+      // Review's default diff is unstaged-only. Use the same HEAD comparison as file preview.
+      read = scope === 'uncommitted' && git.fileDiff ? git.fileDiff(cwd, path) : git.review!.diff(cwd, path, scope)
+      reads.set(path, read)
+    }
+
+    return read
+  }
+}
+
+async function readWorkspace(git: EvidenceGitReader, cwd: string, read: ChangeReader) {
+  const review = git.review
+
+  if (!cwd || !review?.revParse || !review.list) {
     return null
   }
 
@@ -58,22 +81,16 @@ export async function captureEvidenceWorkspace(
       return null
     }
 
-    const patchDigest = await digestWorkspace(git, cwd, list.files)
+    const patchDigest = await digestWorkspace(read, list.files)
+    const workspace: EvidenceWorkspace = { cwd, fingerprint: fingerprintFiles(list.files), head, patchDigest }
 
-    return { cwd, fingerprint: fingerprintFiles(list.files), head, patchDigest }
+    return { files: list.files, workspace }
   } catch {
     return null
   }
 }
 
-async function readChange(git: EvidenceGitReader, cwd: string, path: string, scope: HermesReviewScope) {
-  // Review's default diff is unstaged-only. Use the same HEAD comparison as file preview.
-  return scope === 'uncommitted' && git.fileDiff
-    ? git.fileDiff(cwd, path)
-    : git.review!.diff(cwd, path, scope)
-}
-
-async function digestWorkspace(git: EvidenceGitReader, cwd: string, files: HermesReviewFile[]) {
+async function digestWorkspace(read: ChangeReader, files: HermesReviewFile[]) {
   if (!files.length || files.length > EVIDENCE_PATCH_LIMITS.maxFiles) {
     return null
   }
@@ -83,7 +100,7 @@ async function digestWorkspace(git: EvidenceGitReader, cwd: string, files: Herme
     let remaining = EVIDENCE_PATCH_LIMITS.maxChars
 
     for (const path of files.map(file => file.path).sort()) {
-      const diff = await readChange(git, cwd, path, 'uncommitted')
+      const diff = await read(path)
 
       remaining -= diff.length
       if (!diff || remaining < 0 || diff.includes('Binary files ')) {
@@ -173,12 +190,21 @@ export function boundDiff(text: string, maxLines: number): { diff: string; trunc
   return { diff: lines.slice(0, maxLines).join('\n'), truncatedLines: lines.length - maxLines }
 }
 
-/** Bounded local read of the patch in the recorded folder. Null without a git bridge. */
-export async function loadEvidencePatch(
+export interface EvidenceReplay {
+  /** Drift judged from the same diff reads the patch below displays. */
+  drift: EvidenceDrift | null
+  patch: EvidencePatch
+}
+
+/**
+ * Bounded local read of the patch in the recorded folder plus its drift
+ * warning, both derived from ONE read per file. Null without a git bridge.
+ */
+export async function loadEvidenceReplay(
   git: EvidenceGitReader | null | undefined,
-  workspace: EvidenceWorkspace,
+  recorded: EvidenceWorkspace,
   limits: Partial<EvidencePatchLimits> = {}
-): Promise<EvidencePatch | null> {
+): Promise<EvidenceReplay | null> {
   const review = git?.review
   const bounds = { ...EVIDENCE_PATCH_LIMITS, ...limits }
 
@@ -186,8 +212,13 @@ export async function loadEvidencePatch(
     return null
   }
 
-  const scope = evidencePatchScope(workspace)
-  const { files: listed } = await review.list(workspace.cwd, scope)
+  const scope = evidencePatchScope(recorded)
+  const readUncommitted = changeReader(git, recorded.cwd, 'uncommitted')
+  const current = await readWorkspace(git, recorded.cwd, readUncommitted)
+  const shared = scope === 'uncommitted' && current
+
+  const listed = shared ? current.files : (await review.list(recorded.cwd, scope)).files
+  const read = shared ? readUncommitted : changeReader(git, recorded.cwd, scope)
   const files: EvidencePatchFile[] = []
   let chars = 0
 
@@ -196,7 +227,7 @@ export async function loadEvidencePatch(
       break
     }
 
-    const raw = await readChange(git, workspace.cwd, file.path, scope)
+    const raw = await read(file.path)
     const bounded = boundDiff(raw.slice(0, bounds.maxChars - chars), bounds.maxFileLines)
     const cut = raw.length > bounds.maxChars - chars
 
@@ -204,7 +235,10 @@ export async function loadEvidencePatch(
     files.push({ diff: bounded.diff, path: file.path, truncatedLines: bounded.truncatedLines + (cut ? 1 : 0) })
   }
 
-  return { files, scope, totalFiles: listed.length }
+  return {
+    drift: workspaceDrift(recorded, current?.workspace ?? null),
+    patch: { files, scope, totalFiles: listed.length }
+  }
 }
 
 /** Omitted frame indices (0-based) as sorted inclusive ranges, ignoring any past `total`. */

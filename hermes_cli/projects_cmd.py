@@ -275,7 +275,7 @@ def _merge_memberships(conn, source: str, target: str) -> list[dict] | None:
         lambda store, resolve: merge_preview(pdb, conn, store, source, target, resolve)["memberships"])
 
 
-def _print_merge_plan(plan, memberships: list[dict] | None, names: dict[str, str]) -> None:
+def _print_merge_plan(plan, memberships: list[dict] | None, names: dict[str, str], keep: dict[str, str]) -> None:
     print(f"Merge {plan.source.slug} -> {plan.target.slug}")
     for f in plan.added_folders:
         print(f"  folder added:   {f.path}{f' ({f.label})' if f.label else ''}")
@@ -284,7 +284,8 @@ def _print_merge_plan(plan, memberships: list[dict] | None, names: dict[str, str
     for name, value in plan.inherited:
         print(f"  inherits:       {name} = {value}")
     for c in plan.conflicts:
-        print(f"  needs a choice: {c.field}\n      target: {c.target_value}\n      source: {c.source_value}")
+        label = f"keeps {keep[c.field]}:" if c.field in keep else "needs a choice:"
+        print(f"  {label:<16}{c.field}\n      target: {c.target_value}\n      source: {c.source_value}")
     if memberships is None:
         print("  chats:          none yet (no chat history in this profile)")
         return
@@ -303,7 +304,7 @@ def _cmd_merge(args, conn) -> int:
     names["__no_project__"] = "Home"
     if not args.apply:
         plan = pdb.plan_merge(conn, args.source, args.target)
-        _print_merge_plan(plan, _merge_memberships(conn, args.source, args.target), names)
+        _print_merge_plan(plan, _merge_memberships(conn, args.source, args.target), names, keep)
         missing = [c.field for c in plan.conflicts if c.field not in keep]
         hint = "".join([*(f" --keep {name}={choice}" for name, choice in keep.items()),
                         *(f" --keep {name}=CHOICE" for name in missing)])

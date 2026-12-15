@@ -30,6 +30,10 @@ CHAT_ROWS = """(() => [...document.querySelectorAll('.portal-session-row')]
   .filter(e => !e.closest('[data-slot="project-path-results"]') && e.getBoundingClientRect().width > 0)
   .map(e => e.innerText.split('\\n')[0]))()"""
 
+# The sidebar's "no match" note, when shown ("" otherwise).
+EMPTY_NOTE = """(() => [...document.querySelectorAll('.portal-sidebar-empty')]
+  .filter(e => e.getBoundingClientRect().width > 0).map(e => e.innerText).join(' '))()"""
+
 
 class Frames:
     def __init__(self, leg):
@@ -133,6 +137,19 @@ def run(leg):
         frames.take(1.5)
         leg.record("opened_preview", True)
         leg.shot("file-opened")
+
+    # Same file name in the other project, and no chat mentions it: only the path answers, so the
+    # sidebar must list it instead of its "no match" note.
+    search(leg, frames, "Project B/Notes")
+    leg.record("b_qualified", ",".join(path_rows(leg, frames, True)))
+    leg.record("empty_note", leg.eval(EMPTY_NOTE))
+    leg.shot("only-path-matches")
+    if leg.eval(PATH_ROWS):
+        leg.eval("""document.querySelector('[data-slot="project-path-results"] [data-kind="file"]').click()""")
+        leg.wait_for("document.body.innerText.includes('Budget review')", 20, "Project B's file preview")
+        frames.take(1.5)
+        leg.record("b_opened", True)
+        leg.shot("b-file-opened")
 
     search(leg, frames, "Project")
     leg.record("projects", ",".join(path_rows(leg, frames, True)))

@@ -76,7 +76,7 @@ _PUBLIC_TARGET_RE = re.compile(r"https?://|//(?=" + _HOST + r")", re.IGNORECASE)
 _LINK_OPEN_RE = re.compile(r"!?\[([^\[\]\n]*)\]\(")
 _LINK_CLOSE_RE = re.compile(r">?(?:[ \t]+\"[^\"\n]*\")?[ \t]*\)")
 _CITATION_AT_RE = re.compile(r"\[\d{1,4}\]")
-_URL_STOP = frozenset("\"'`<>{}|")
+_URL_STOP = frozenset("\"`<>{}|")
 
 
 def _span_end(text: str, start: int) -> int:
@@ -105,6 +105,10 @@ def _span_end(text: str, start: int) -> int:
             depth += 1
         i += 1
     while i > start and text[i - 1] in ".,;:!?*" and depth == 0:
+        i -= 1
+    # RFC 3986 allows apostrophes within a URL. Strip only a closing prose
+    # quote after scanning the full span, never a delimiter inside the path.
+    if start and text[start - 1] == "'" and i > start and text[i - 1] == "'":
         i -= 1
     return i
 

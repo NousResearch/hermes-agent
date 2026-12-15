@@ -11,6 +11,7 @@ from contextlib import suppress
 from typing import Any
 
 from agent.message_metadata import append_message
+from agent.turn_api_call import local_inference_guard
 from agent.turn_context import _compression_warrants_another_preflight_pass
 from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
 
@@ -42,6 +43,13 @@ def run_preflight_gate(
         _provider_overflow_recovery_pending=_provider_overflow_recovery_pending,
         _last_preflight_pressure=None,
     )
+
+    # Before the call is announced: a refused turn leaves no thinking indicator running.
+    refused = local_inference_guard(agent, messages=messages, conversation_history=conversation_history,
+                                    api_call_count=api_call_count)
+    if refused.action == "return":
+        v.action, v.result = "return", refused.result
+        return v
 
     _runtime_context_error = _ollama_context_limit_error(agent, request_pressure_tokens)
     if _runtime_context_error:

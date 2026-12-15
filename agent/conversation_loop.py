@@ -1753,9 +1753,6 @@ def _run_conversation_turn(
             break
         if _pg.action == "continue":
             continue
-        _lg = _run_phase(local_inference_guard, agent, s)
-        if _lg.action == "return":
-            return _lg.result
         _run_phase(announce_api_call, agent, s)
 
         s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries

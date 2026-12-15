@@ -878,7 +878,7 @@ def test_managed_job_uploads_local_start_and_end_frames_and_sends_their_file_url
         request.read()
         sent.append(request)
         if request.method == "POST":
-            name = json.loads(request.content)["file_name"]
+            name = f"{sum(r.method == 'POST' for r in sent)}-{json.loads(request.content)['file_name']}"
             return httpx.Response(200, json={"upload_url": f"https://v3b.fal.media/up/{name}?sig=1",
                                              "file_url": f"https://v3b.fal.media/files/{name}", "expires_at": "x"})
         return httpx.Response(200)
@@ -891,8 +891,8 @@ def test_managed_job_uploads_local_start_and_end_frames_and_sends_their_file_url
     assert result["success"] is True, result
     (endpoint, payload), = jobs
     assert endpoint == "alibaba/wan-3.0/image-to-video"
-    assert payload["start_image_url"] == "https://v3b.fal.media/files/start.png"
-    assert payload["end_image_url"] == "https://v3b.fal.media/files/end.png"
+    assert payload["start_image_url"] == "https://v3b.fal.media/files/1-image.png"  # neutral public names, in order
+    assert payload["end_image_url"] == "https://v3b.fal.media/files/2-image.png"
     assert payload["generate_audio"] is True and "audio" not in payload
     assert str(tmp_path) not in json.dumps(payload)
     routes = [r for r in sent if r.method == "POST"]

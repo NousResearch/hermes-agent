@@ -401,6 +401,22 @@ def _detect_audio_mime(data: bytes) -> Optional[str]:
     return None
 
 
+def detect_video_mime_from_bytes(data: bytes) -> Optional[str]:
+    """Video MIME from the container's magic bytes alone, for callers that must not trust an
+    extension (uploaders declare this type to the storage they write to)."""
+    head = data[:64]
+    if head[4:8] == b"ftyp":
+        brand = head[8:12]
+        if brand[:3] in (b"M4A", b"M4B", b"M4P"):  # audio-only MPEG-4
+            return None
+        return "video/quicktime" if brand == b"qt  " else "video/mp4"
+    if head.startswith(b"\x1a\x45\xdf\xa3"):  # EBML: WebM or Matroska
+        return "video/webm" if b"webm" in head else "video/x-matroska"
+    if head[:4] == b"RIFF" and head[8:12] == b"AVI ":
+        return "video/x-msvideo"
+    return None
+
+
 def _detect_video_mime(data: bytes, src: str) -> Optional[str]:
     """Video MIME from the extension table, else the ISO base-media ``ftyp`` magic at
     offset 4 (covers extensionless data: URLs / query-string URLs)."""

@@ -1047,6 +1047,17 @@ The keyword mode supports standard FTS5 query syntax:
 
 `profile=` (and an `@session:<profile>/<id>` link) reads another agent's store. When one process serves several agents (a multiplexed gateway, a dashboard or `hermes serve` backend on a host with more than one agent), only the **default** agent may do that, except in your own Desktop, TUI, CLI and editor (ACP) sessions; a call from any other agent that names a different agent is refused with an error. A process running a single agent on its own keeps cross-agent reads.
 
+### Project-only recall
+
+A project can keep its history and memory to itself: `hermes project recall <project> only`. From then on, every chat **started** in that project is inside a two-way boundary:
+
+- `session_search` in such a chat finds, reads, scrolls and browses only that project's chats (started after the opt-in); every other chat in the agent, in another project or in none, finds none of them, and a session id from across the boundary reads as not found.
+- Built-in memory (`MEMORY.md` / `USER.md`) for such a chat lives in the project's own store under `memories/projects/<project id>/`; the agent's shared memory is not loaded and the project's notes never reach a chat outside it. External memory providers are switched off for these chats, since none keeps a per-project namespace.
+- A delegated subagent recalls as the chat that spawned it, and a chat inside the project cannot read another agent's sessions (`profile=`).
+- A chat cannot be moved into or out of the project in the sidebar: it would carry what it already saw across. Start a new chat there instead. Chats begun before the opt-in stay outside, so turning it on never edits an existing context.
+
+`hermes project recall <project> shared` returns the project to agent-wide recall (the default). This is a boundary between projects inside one agent, not between people: for that, use separate agents or instances as described above.
+
 ### When It's Used
 
 The agent is prompted to use session search automatically:

@@ -1361,6 +1361,7 @@ class _ConcurrentBatch:
         self.gate = _StartOrderGate(_start_order_gate_timeout(timeout_s))
         self.authorization_gate = _ConcurrentToolAuthorizationGate()
         self.timed_out_indices: set[int] = set()
+        self.still_running_indices: set[int] = set()  # abandoned by Stop mid-run: outcome unknown
 
     def _dispatch_worker(self, index: int, ref: _ToolCallRef, scope_block, start_gate: _WorkerStartOnce) -> Optional[_ToolOutcome]:
         """Run one call through the middleware and synthesize its slot outcome; ``None`` when
@@ -1428,6 +1429,8 @@ class _ConcurrentBatch:
             _set_worker_activity_callback(agent)
             start_gate = _WorkerStartOnce(self.gate, start_order, pc.name)
             try:
+                if agent._interrupt_requested:
+                    return  # picked up after Stop: never start it (the slot reads as not started)
                 outcome = self._dispatch_worker(index, pc.ref(self.effective_task_id), pc.scope_block, start_gate)
                 if outcome is not None:
                     self.results[index] = outcome
@@ -1520,6 +1523,9 @@ class _ConcurrentBatch:
             else:
                 # Give running tools a moment to notice the per-thread interrupt and exit gracefully.
                 concurrent.futures.wait(not_done, timeout=3.0)
+                # Still running = may yet take effect (unknown); a done future left its slot empty
+                # only by never dispatching (cancelled in the queue, gate-abandoned, picked up after Stop).
+                self.still_running_indices = {future_to_index[f] for f in not_done if f in future_to_index and not f.done()}
             return True
 
     def run(self) -> None:
@@ -1544,10 +1550,12 @@ class _ConcurrentBatch:
             executor.shutdown(wait=not abandon_executor, cancel_futures=abandon_executor)
 
 
-def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None) -> tuple[str, float, Optional[str]]:
+def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None,
+                            running: bool = False) -> tuple[str, float, Optional[str]]:
     """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread
     that never returned), emit its terminal post_tool_call, and return
-    ``(function_result, tool_duration, effect_disposition)``."""
+    ``(function_result, tool_duration, effect_disposition)``. On Stop, ``running`` (the worker
+    outlived the stop wait) is ``unknown``; otherwise the call never started (``none``)."""
     if timed_out:
         suffix = f"{timeout_s:.1f}s" if timeout_s is not None else "the configured timeout"
         function_result = f"Error executing tool '{ref.name}': timed out after {suffix}"
@@ -1555,9 +1563,12 @@ def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeou
         tool_duration, effect_disposition = float(timeout_s or 0.0), "unknown"
     elif agent._interrupt_requested:
         why = interrupt_skip_wording(agent)
-        function_result = f"[Tool execution cancelled — {ref.name} was skipped. {why}]"
+        if running:
+            function_result = f"[Tool execution abandoned — {ref.name} was still running; its outcome is unknown. {why}]"
+        else:
+            function_result = f"[Tool execution cancelled — {ref.name} was skipped. {why}]"
         outcome = dict(status="cancelled", error_type="keyboard_interrupt", error_message=f"Tool execution cancelled. {why}")
-        tool_duration, effect_disposition = 0.0, None
+        tool_duration, effect_disposition = 0.0, "unknown" if running else "none"
     else:
         function_result = f"Error executing tool '{ref.name}': thread did not return a result"
         outcome = dict(status="error", error_type="thread_missing_result", error_message=function_result)
@@ -1577,6 +1588,7 @@ def _append_batch_results(agent, messages: list, effective_task_id: str, batch: 
             ref, is_error, blocked = pc.ref(effective_task_id), True, False
             function_result, tool_duration, effect_disposition = _unfinished_tool_result(
                 agent, ref, timed_out=i in batch.timed_out_indices, timeout_s=batch.timeout_s,
+                running=i in batch.still_running_indices,
             )
         else:
             ref, function_result, tool_duration, is_error, blocked = r.ref, r.result, r.duration, r.is_error, r.blocked

@@ -3,12 +3,12 @@ repo: https://github.com/RajaRenga/RemediGenius-CE
 subdir: profiles/remedigenius/plugins/rg-triage
 sha: 5b73aeb047baa62d66f9f333b906205b454c2d35
 version: "0.9.3"
-title: RemediGenius: AWS Security Triage on Hermes
+title: "RemediGenius: AWS Security Triage on Hermes"
 description: >-
   Turns the AWS security findings you already have into a ranked, verified fix list. RemediGenius
   re-checks each finding with read-only calls and drafts the Terraform fix for you to approve.
   Nothing is applied for you. It runs in your account, with no SaaS and no telemetry.
-  Disclosure: runs the rgtriage engine locally (subprocess or local socket), which reads AWS with
+  Disclosure — runs the rgtriage engine locally (subprocess or local socket), which reads AWS with
   your configured read-only credentials and keeps state in a per-profile home under your Hermes
   home (existing ~/.rgtriage installs keep it); Terraform validation needs your approval and
   installs only providers already in the module's lock file or an operator-vetted plugin dir;

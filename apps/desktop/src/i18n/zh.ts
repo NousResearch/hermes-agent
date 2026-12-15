@@ -4603,8 +4603,8 @@ export const zhOverrides = {
     documentEncryptedTitle: '受密码保护的文档',
     documentEncryptedBody: label => `${label} 已加密。Hermes 不会为预览解密文件；请在其自己的编辑器中打开。`,
     documentTooLargeTitle: '文件过大，无法预览',
-    documentTooLargeBody: (label, limit) =>
-      `${label} 超过了 ${limit} 的内联预览上限。请在其自己的编辑器中打开，或让 Hermes 读取它。`,
+    documentTooLargeBody: label =>
+      `${label} 超过了内联预览上限。请在其自己的编辑器中打开，或让 Hermes 读取它。`,
     documentLegacyTitle: '旧版 Office 格式',
     documentLegacyBody: label =>
       `${label} 使用 Office 97-2003 二进制格式，没有本地预览。请在其自己的编辑器中打开，或另存为新版格式。`,

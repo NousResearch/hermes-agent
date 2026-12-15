@@ -5203,8 +5203,8 @@ export const deOverrides = {
     documentEncryptedBody: label =>
       `${label} ist verschlüsselt. Hermes entschlüsselt keine Dateien für die Vorschau; öffne sie in ihrem eigenen Editor.`,
     documentTooLargeTitle: 'Zu groß für die Vorschau',
-    documentTooLargeBody: (label, limit) =>
-      `${label} überschreitet das Inline-Vorschaulimit von ${limit}. Öffne die Datei in ihrem eigenen Editor oder bitte Hermes, sie zu lesen.`,
+    documentTooLargeBody: label =>
+      `${label} überschreitet das Inline-Vorschaulimit. Öffne die Datei in ihrem eigenen Editor oder bitte Hermes, sie zu lesen.`,
     documentLegacyTitle: 'Älteres Office-Format',
     documentLegacyBody: label =>
       `${label} verwendet das binäre Office-97-2003-Format, für das es keine lokale Vorschau gibt. Öffne die Datei in ihrem eigenen Editor oder speichere sie im neueren Format.`,

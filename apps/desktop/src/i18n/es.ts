@@ -5188,8 +5188,8 @@ export const esOverrides = {
     documentEncryptedBody: label =>
       `${label} está cifrado. Hermes no descifra archivos para la vista previa; ábrelo en su propio editor.`,
     documentTooLargeTitle: 'Demasiado grande para previsualizar',
-    documentTooLargeBody: (label, limit) =>
-      `${label} supera el límite de vista previa en línea de ${limit}. Ábrelo en su propio editor o pide a Hermes que lo lea.`,
+    documentTooLargeBody: label =>
+      `${label} supera el límite de vista previa en línea. Ábrelo en su propio editor o pide a Hermes que lo lea.`,
     documentLegacyTitle: 'Formato de Office antiguo',
     documentLegacyBody: label =>
       `${label} usa el formato binario de Office 97-2003, que no tiene vista previa local. Ábrelo en su propio editor o guárdalo en el formato más reciente.`,

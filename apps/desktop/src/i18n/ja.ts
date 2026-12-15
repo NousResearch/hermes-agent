@@ -3666,8 +3666,8 @@ export const jaOverrides = {
     documentEncryptedBody: label =>
       `${label} は暗号化されています。Hermes はプレビューのためにファイルを復号しません。専用のエディターで開いてください。`,
     documentTooLargeTitle: '大きすぎてプレビューできません',
-    documentTooLargeBody: (label, limit) =>
-      `${label} はインラインプレビューの上限 ${limit} を超えています。専用のエディターで開くか、Hermes に読み取りを依頼してください。`,
+    documentTooLargeBody: label =>
+      `${label} はインラインプレビューの上限 を超えています。専用のエディターで開くか、Hermes に読み取りを依頼してください。`,
     documentLegacyTitle: '古い Office 形式',
     documentLegacyBody: label =>
       `${label} は Office 97-2003 のバイナリ形式で、ローカルプレビューはありません。専用のエディターで開くか、新しい形式で保存してください。`,

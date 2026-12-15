@@ -90,8 +90,8 @@ export const arArtifacts = {
     documentEncryptedTitle: 'مستند محمي بكلمة مرور',
     documentEncryptedBody: label => `${label} مشفّر. لا يفك Hermes تشفير الملفات للمعاينة؛ افتحه في محرره الخاص.`,
     documentTooLargeTitle: 'أكبر من أن تتم معاينته',
-    documentTooLargeBody: (label, limit) =>
-      `يتجاوز ${label} حد المعاينة المضمّنة البالغ ${limit}. افتحه في محرره الخاص، أو اطلب من Hermes قراءته.`,
+    documentTooLargeBody: label =>
+      `يتجاوز ${label} حد المعاينة المضمّنة. افتحه في محرره الخاص، أو اطلب من Hermes قراءته.`,
     documentLegacyTitle: 'تنسيق Office قديم',
     documentLegacyBody: label =>
       `يستخدم ${label} تنسيق Office 97-2003 الثنائي الذي لا تتوفر له معاينة محلية. افتحه في محرره الخاص، أو احفظه بالتنسيق الأحدث.`,

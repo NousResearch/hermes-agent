@@ -4097,7 +4097,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     documentEncryptedTitle: string
     documentEncryptedBody: (label: string) => string
     documentTooLargeTitle: string
-    documentTooLargeBody: (label: string, limit: string) => string
+    documentTooLargeBody: (label: string) => string
     documentLegacyTitle: string
     documentLegacyBody: (label: string) => string
     documentUnreadableTitle: string

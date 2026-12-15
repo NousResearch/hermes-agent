@@ -92,8 +92,8 @@ export const zhHantArtifacts = {
     documentEncryptedTitle: '受密碼保護的文件',
     documentEncryptedBody: label => `${label} 已加密。Hermes 不會為預覽解密檔案；請在其自己的編輯器中開啟。`,
     documentTooLargeTitle: '檔案過大，無法預覽',
-    documentTooLargeBody: (label, limit) =>
-      `${label} 超過 ${limit} 的內嵌預覽上限。請在其自己的編輯器中開啟，或請 Hermes 讀取它。`,
+    documentTooLargeBody: label =>
+      `${label} 超過內嵌預覽上限。請在其自己的編輯器中開啟，或請 Hermes 讀取它。`,
     documentLegacyTitle: '舊版 Office 格式',
     documentLegacyBody: label =>
       `${label} 使用 Office 97-2003 二進位格式，沒有本機預覽。請在其自己的編輯器中開啟，或另存為新版格式。`,

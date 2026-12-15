@@ -4727,8 +4727,8 @@ export const en: Translations = {
     documentEncryptedBody: label =>
       `${label} is encrypted. Hermes does not decrypt files for preview; open it in its own editor.`,
     documentTooLargeTitle: 'Too large to preview',
-    documentTooLargeBody: (label, limit) =>
-      `${label} is over the ${limit} inline preview limit. Open it in its own editor, or ask Hermes to read it.`,
+    documentTooLargeBody: label =>
+      `${label} is over the inline preview limit. Open it in its own editor, or ask Hermes to read it.`,
     documentLegacyTitle: 'Older Office format',
     documentLegacyBody: label =>
       `${label} uses the Office 97-2003 binary format, which has no local preview. Open it in its own editor, or save it in the newer format.`,

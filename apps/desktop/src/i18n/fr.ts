@@ -5213,8 +5213,8 @@ export const frOverrides = {
     documentEncryptedBody: label =>
       `${label} est chiffré. Hermes ne déchiffre pas les fichiers pour l’aperçu ; ouvrez-le dans son propre éditeur.`,
     documentTooLargeTitle: 'Trop volumineux pour l’aperçu',
-    documentTooLargeBody: (label, limit) =>
-      `${label} dépasse la limite d’aperçu en ligne de ${limit}. Ouvrez-le dans son propre éditeur ou demandez à Hermes de le lire.`,
+    documentTooLargeBody: label =>
+      `${label} dépasse la limite d’aperçu en ligne. Ouvrez-le dans son propre éditeur ou demandez à Hermes de le lire.`,
     documentLegacyTitle: 'Ancien format Office',
     documentLegacyBody: label =>
       `${label} utilise le format binaire Office 97-2003, qui n’a pas d’aperçu local. Ouvrez-le dans son propre éditeur ou enregistrez-le au format récent.`,

@@ -4,7 +4,6 @@ import { type ReactNode, useMemo } from 'react'
 import type { Translations } from '@/i18n/types'
 import {
   DOCUMENT_PREVIEW_CLASS,
-  DOCUMENT_PREVIEW_MAX_BYTES,
   type DocumentActiveContent,
   DocumentPreviewError,
   type DocumentPreviewFailure,
@@ -351,7 +350,7 @@ const FAILURE_CARDS: Record<DocumentPreviewFailure, (copy: PreviewCopy, label: s
   legacy: (copy, label) => [copy.documentLegacyTitle, copy.documentLegacyBody(label)],
   'too-large': (copy, label) => [
     copy.documentTooLargeTitle,
-    copy.documentTooLargeBody(label, `${DOCUMENT_PREVIEW_MAX_BYTES / (1024 * 1024)} MB`)
+    copy.documentTooLargeBody(label)
   ],
   unsupported: (copy, label) => [copy.documentUnreadableTitle, copy.documentUnreadableBody(label)]
 }

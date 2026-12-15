@@ -15,7 +15,7 @@ description: >-
   stored in plugin-data/kovax/kovax.db; UI settings, favorites and one queued
   unsaved run live in Desktop plugin storage. No network calls, telemetry,
   accounts, credentials, shell commands or background processes. Independent
-  community project, not affiliated with Nous Research, KovaK's or Aimlabs.
+  community project, not affiliated with Nous Research, KovaaK's or Aimlabs.
 maintainer: Elshayib
 tier: community
 category: desktop

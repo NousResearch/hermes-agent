@@ -59,7 +59,9 @@ import {
   type DesktopOnboardingEvent,
   type DesktopOnboardingStep,
   FIRST_USE_STEPS,
+  mergeOnboardingMeta,
   type OnboardingOrder,
+  ownsFirstUseOwner,
   updateOnboarding
 } from './desktop-metrics-onboarding'
 import { IA_ACTION_IDS } from './ia-metrics-contract'
@@ -737,34 +739,11 @@ function mergeMeta(stored: MetricsMeta, view: MetricsMeta, base: MetricsMeta): M
     caps[key] = Math.max(caps[key] ?? 0, used)
   }
 
-  const open = { ...stored.onboarding.open }
-
-  for (const step of Object.keys(base.onboarding.open)) {
-    if (!(step in view.onboarding.open)) {
-      delete open[step]
-    }
-  }
-
-  for (const [step, launch] of Object.entries(view.onboarding.open)) {
-    if (base.onboarding.open[step] !== launch) {
-      open[step] = launch
-    }
-  }
-
   return {
     areas: [...new Set([...stored.areas, ...view.areas])],
     caps,
     day: view.day,
-    onboarding: {
-      open,
-      // Three-way like `open`: a key this window un-latched (an undelivered first-use step) stays out.
-      sent: [
-        ...new Set([
-          ...stored.onboarding.sent.filter(key => view.onboarding.sent.includes(key) || !base.onboarding.sent.includes(key)),
-          ...view.onboarding.sent
-        ])
-      ]
-    },
+    onboarding: mergeOnboardingMeta(stored.onboarding, view.onboarding, base.onboarding),
     v: 1
   }
 }
@@ -1384,12 +1363,9 @@ function heldForConsent(replay: () => void): boolean {
 export function recordOnboarding(step: DesktopOnboardingStep, event: DesktopOnboardingEvent, order?: OnboardingOrder): void {
   const owner = scope
 
-  if (FIRST_USE_STEPS.has(step)) {
-    // First-use steps are never held for a later answer: before opt-in they are not collected at
-    // all (no retrospective replay), and a step for another agent than the bound one is dropped.
-    if (!ownsRequestScope(boundOwner) || $desktopMetricsGate.get() !== 'on' || !ownsFirstUseOwner(order?.owner)) {
-      return
-    }
+  // First-use steps are never held: nothing before opt-in is sent later, nor another agent's step.
+  if (FIRST_USE_STEPS.has(step) && (!desktopMetricsEnabled() || !ownsFirstUseOwner(boundOwner, order?.owner))) {
+    return
   }
 
   // A held transition replays only for the profile it happened on, never under another one.
@@ -1412,33 +1388,13 @@ export function recordOnboarding(step: DesktopOnboardingStep, event: DesktopOnbo
   })
 }
 
-/** An explicit transition owner must name exactly the bound `connection|profile` (two connections
- *  that both have a `default` profile are different agents). Absent = the bound agent itself. */
-function ownsFirstUseOwner(target: OnboardingOrder['owner']): boolean {
-  if (target === undefined) {
-    return true
-  }
-
-  if (target === null || boundOwner === null) {
-    return false
-  }
-
-  const at = boundOwner.lastIndexOf('|')
-
-  return (target.connectionId ?? '') === boundOwner.slice(0, at) &&
-    (target.profile?.trim() || 'default') === boundOwner.slice(at + 1)
-}
-
 let firstUseChain: Promise<void> = Promise.resolve()
 let firstUseSeq = 0
-/** A failed first-use delivery drops the steps already queued behind it (same consent permit): their
- *  parent is not recorded, so the backend would reject them. Steps recorded afterwards go out. */
+/** A failed delivery drops the steps queued behind it in its consent permit (their parent is unsent). */
 let brokenFirstUse: { permit: number; through: number } | null = null
 
-/** First-use steps depend on each other in the backend latch, so they go out one at a time, each
- *  after the previous one settled, to the requester and profile that recorded it. One that is not
- *  delivered (consent withdrawn, the profile or gateway switched, the call failed) is un-latched for
- *  that profile so a later attempt can record it again instead of every child step being dropped. */
+/** First-use steps go out one at a time, in order, to the requester, profile and consent permit that
+ *  recorded them. One not delivered is un-latched (in that live permit only) so it can recur. */
 function sendFirstUse(step: DesktopOnboardingStep, event: DesktopOnboardingEvent): void {
   const owner = scope
   const requester = request
@@ -1446,9 +1402,8 @@ function sendFirstUse(step: DesktopOnboardingStep, event: DesktopOnboardingEvent
   // The consent cohort that recorded the step: delivery and rollback both need it still live.
   const permit = gateOwner
   const collector = frameMetrics
-  const live = () =>
-    scope === owner && gateOwner === permit && frameMetrics === collector && collector?.isCurrent() === true &&
-    desktopMetricsEnabled()
+  const live = () => scope === owner && gateOwner === permit && frameMetrics === collector &&
+    collector?.isCurrent() === true && desktopMetricsEnabled()
 
   if (!requester) {
     // Reconnect must use the same ordered delivery as a connected gateway (same cohort only).
@@ -1472,10 +1427,8 @@ function sendFirstUse(step: DesktopOnboardingStep, event: DesktopOnboardingEvent
     try {
       await requester('shared_metrics.desktop_onboarding', { event, step })
     } catch {
-      if (live()) {
-        // A failed parent must not let its queued children through (the backend would drop them).
-        brokenFirstUse = { permit, through: firstUseSeq }
-      }
+      // A failed parent must not let its queued children through (the backend would drop them).
+      brokenFirstUse = live() ? { permit, through: firstUseSeq } : brokenFirstUse
 
       forgetFirstUse(live, collector, key)
     }

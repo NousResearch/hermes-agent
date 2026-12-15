@@ -130,6 +130,20 @@ function firstUseTransition(prev: DesktopOnboardingState, next: DesktopOnboardin
   }
 }
 
+function legacyOAuthStep(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
+  if (next.flow.status === 'starting') {
+    recordOnboarding('provider_oauth', 'reached')
+  } else if (next.flow.status === 'success') {
+    recordOnboarding('provider_oauth', 'completed')
+  } else if (next.flow.status === 'confirming_model') {
+    recordOnboarding('model_pick', 'reached')
+  } else if (isOAuthCancel(prev, next)) {
+    // The sign-in was backed out of (Cancel / Back), not finished (auth_cancel: firstUseTransition).
+    recordDislike('cancelled', 'provider_oauth')
+    closeOnboardingStep('provider_oauth')
+  }
+}
+
 export function onboardingTransition(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
   firstUseTransition(prev, next)
 
@@ -149,17 +163,7 @@ export function onboardingTransition(prev: DesktopOnboardingState, next: Desktop
   }
 
   if (next.flow.status !== prev.flow.status) {
-    if (next.flow.status === 'starting') {
-      recordOnboarding('provider_oauth', 'reached')
-    } else if (next.flow.status === 'success') {
-      recordOnboarding('provider_oauth', 'completed')
-    } else if (next.flow.status === 'confirming_model') {
-      recordOnboarding('model_pick', 'reached')
-    } else if (isOAuthCancel(prev, next)) {
-      // The sign-in was backed out of (Cancel / Back), not finished (auth_cancel: firstUseTransition).
-      recordDislike('cancelled', 'provider_oauth')
-      closeOnboardingStep('provider_oauth')
-    }
+    legacyOAuthStep(prev, next)
   }
 
   // Only a picker the user actually saw (configured was false) completes a step: the boot readiness

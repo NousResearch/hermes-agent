@@ -79,3 +79,44 @@ export function updateOnboarding(
 
   return fresh
 }
+
+type OnboardingMeta = { open: Record<string, string>; sent: string[] }
+
+/** Three-way merge of a window's onboarding latch into the stored one: a step this window closed and
+ *  a key it un-latched (an undelivered first-use step) stay out; everything else is a union. */
+export function mergeOnboardingMeta(stored: OnboardingMeta, view: OnboardingMeta, base: OnboardingMeta): OnboardingMeta {
+  const open = { ...stored.open }
+
+  for (const step of Object.keys(base.open)) {
+    if (!(step in view.open)) {
+      delete open[step]
+    }
+  }
+
+  for (const [step, launch] of Object.entries(view.open)) {
+    if (base.open[step] !== launch) {
+      open[step] = launch
+    }
+  }
+
+  const kept = stored.sent.filter(key => view.sent.includes(key) || !base.sent.includes(key))
+
+  return { open, sent: [...new Set([...kept, ...view.sent])] }
+}
+
+/** An explicit transition owner must name exactly the bound `connection|profile` (two connections
+ *  that both have a `default` profile are different agents). Absent = the bound agent itself. */
+export function ownsFirstUseOwner(boundOwner: null | string, target: OnboardingOrder['owner']): boolean {
+  if (target === undefined) {
+    return true
+  }
+
+  if (target === null || boundOwner === null) {
+    return false
+  }
+
+  const at = boundOwner.lastIndexOf('|')
+
+  return (target.connectionId ?? '') === boundOwner.slice(0, at) &&
+    (target.profile?.trim() || 'default') === boundOwner.slice(at + 1)
+}

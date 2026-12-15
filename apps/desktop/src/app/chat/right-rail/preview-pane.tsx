@@ -469,7 +469,11 @@ export function PreviewPane({
   const annotateRef = useRef(annotate)
   const annotateLoopRef = useRef<AbortController | null>(null)
   const annotateConversationRef = useRef(selectedStoredSessionId)
+  // Which draft a Save belongs to: a new pick or a save moves it on (a reposition does not).
+  const draftGenerationRef = useRef(0)
+  const draftNoteRef = useRef(draftNote)
   annotateRef.current = annotate
+  draftNoteRef.current = draftNote
 
   const renderMode = target.renderMode
 
@@ -629,15 +633,18 @@ export function PreviewPane({
       return
     }
 
+    const generation = draftGenerationRef.current
     // An edit still on its way to the page is part of what the user is saving.
     const tried = await settleAdjust()
     const session = annotateRef.current
 
-    if (!session.draft) {
+    // Cancelled, re-picked or already saved while that edit landed: this Save has nothing left to save.
+    if (!session.draft || generation !== draftGenerationRef.current) {
       return
     }
 
-    const draft = { ...session.draft, ...(tried ? { adjust: tried } : {}), note: draftNote.trim() }
+    draftGenerationRef.current += 1
+    const draft = { ...session.draft, ...(tried ? { adjust: tried } : {}), note: draftNoteRef.current.trim() }
     const guest = annotateGuest()
 
     const stack = addAnnotatePin(session.stack, draft)
@@ -661,7 +668,7 @@ export function PreviewPane({
       ).catch(() => undefined)
       await hideAnnotateDraft(guest).catch(() => undefined)
     }
-  }, [annotateGuest, draftNote, resetAdjust, settleAdjust])
+  }, [annotateGuest, resetAdjust, settleAdjust])
 
   const cancelAnnotateDraft = useCallback(async () => {
     setDraftNote('')
@@ -786,6 +793,8 @@ export function PreviewPane({
         continue
       }
 
+      // The guest already dropped the old draft's try-out: a Save still waiting on it is void.
+      draftGenerationRef.current += 1
       const page = guestPage(webviewRef.current, liveUrlRef.current)
       const nextNumber = annotateRef.current.stack.nextNumber
       await showAnnotateDraft(guest, event.rect, nextNumber).catch(() => undefined)

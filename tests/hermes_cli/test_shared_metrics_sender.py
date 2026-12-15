@@ -454,9 +454,12 @@ class TestClaimingAndBounds:
         assert len(transport.calls) == 1
 
     def test_attempts_are_counted(self, store):
+        # Changed with the delivery fix: a 429 (like any transient answer) gives its claim back,
+        # because send_attempts is now the poison budget (claims that never settled). Counting
+        # transient answers there stranded whole backlogs after ~6 h offline.
         _add_package(store, "pkg-1", "2026-08-26")
         _sender(store, FakeTransport(FakeResponse(429))).send_pending()
-        assert _row(store, "pkg-1")["send_attempts"] == 1
+        assert _row(store, "pkg-1")["send_attempts"] == 0
 
     def test_a_pass_is_bounded(self, store):
         for i in range(MAX_PACKAGES_PER_PASS + 5):

@@ -308,6 +308,9 @@
           },
           {
             "$ref": "#/$defs/busy_arrival_counter"
+          },
+          {
+            "$ref": "#/$defs/telemetry_delivery_counter"
           }
         ]
       }
@@ -6581,6 +6584,47 @@
             }
           },
           "description": "One row per physical provider attempt, scored on the route it was sent on (fallback origin attempts keep their own provider/model/route_class)."
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "telemetry_delivery_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "dimensions",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "const": "hermes.telemetry.delivery"
+        },
+        "type": {
+          "const": "counter"
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event"
+          ],
+          "properties": {
+            "event": {
+              "enum": [
+                "deferred",
+                "sent",
+                "rejected",
+                "expired",
+                "overflow",
+                "retried"
+              ]
+            }
+          }
         },
         "value": {
           "type": "integer",

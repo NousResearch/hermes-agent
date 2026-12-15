@@ -51,6 +51,10 @@ _CLAIM_LEASE_SECONDS = 300
 #: Floor applied after a pass fails to deliver, so a hard-down service is not
 #: retried on every task completion.
 _FAILURE_BACKOFF_SECONDS = 15 * 60
+#: Ceiling of the per-package backoff, which doubles with each consecutive transient failure
+#: (15 min, 30 min, ... 12 h): a long outage costs a few requests a day per package, and the
+#: package still goes out within half a day of the service or network coming back.
+_MAX_FAILURE_BACKOFF_SECONDS = 12 * 3600
 
 #: Permanent statuses per the ingest contract, deliberately narrow: 400 never validates,
 #: 413 (over the 1 MiB cap) cannot shrink on retry. Everything else — including 403 from
@@ -58,8 +62,11 @@ _FAILURE_BACKOFF_SECONDS = 15 * 60
 #: resolves without the package changing, so it is retried.
 _PERMANENT_STATUSES = frozenset({400, 413})
 
-#: Attempts after which a package is abandoned; otherwise a poisoned row is retried until
-#: 30-day retention deletes it (~160 requests) and pins the head of the queue.
+#: Claims that never settled (the sender crashed or its lease lapsed mid-send) after which a
+#: package is abandoned as ``expired``; otherwise a poisoned row is retried until 30-day retention
+#: deletes it and pins the head of the queue. A claim that ends in a transport failure or a
+#: retryable HTTP status gives its claim back: an outage is not poison, and burning the budget on it
+#: silently stranded whole backlogs (offline ~6 h of active use emptied every queued package).
 MAX_SEND_ATTEMPTS = 25
 
 #: Max distance one reconcile can advance the 'obs' mark. Never binds for honest
@@ -216,6 +223,7 @@ class SharedMetricsSender:
         now=_utc_now,
         max_attempts: int = MAX_ATTEMPTS,
         consent_check=None,
+        resource: dict[str, str] | None = None,
     ) -> None:
         self._store = store
         self._endpoint = endpoint
@@ -226,6 +234,9 @@ class SharedMetricsSender:
         # Called before every package. None disables the check for callers that have
         # already established consent out of band (tests, E2E).
         self._consent_check = consent_check
+        # The running client's bounded resource for ``hermes.telemetry.delivery`` rows; None
+        # records no delivery health (callers outside the gated runtime path).
+        self._resource = resource
 
     @contextmanager
     def _write(self):
@@ -247,12 +258,13 @@ class SharedMetricsSender:
             stamp = _isoformat(now)
             lease_until = now + timedelta(seconds=_CLAIM_LEASE_SECONDS)
 
+            self._expire_exhausted(connection)
             placeholders = ",".join("?" for _ in seen)
             exclusion = f" AND package_id NOT IN ({placeholders})" if seen else ""
             # Consent is a READ here: the claim must never mutate the window table.
             row = connection.execute(
                 f"""
-                    SELECT package_id, payload_json, sent_install_id
+                    SELECT package_id, payload_json, sent_install_id, transient_failures
                     FROM package_outbox
                     WHERE exported_at IS NOT NULL
                       AND (send_state IS NULL OR send_state = 'pending')
@@ -289,8 +301,32 @@ class SharedMetricsSender:
             )
             return {
                 "package_id": package_id, "payload_json": str(row[1]), "derived": str(derived),
-                "claim_token": token, "skip": False,
+                "claim_token": token, "skip": False, "transient_failures": int(row[3] or 0),
             }
+
+    def _expire_exhausted(self, connection: sqlite3.Connection) -> None:
+        """Settle consented rows whose unsettled-claim budget is spent as ``expired`` (counted and
+        logged) instead of leaving them ``pending`` and invisible until retention deletes them."""
+        rows = connection.execute(
+            f"""
+                SELECT package_id FROM package_outbox
+                WHERE exported_at IS NOT NULL
+                  AND (send_state IS NULL OR send_state = 'pending')
+                  AND send_attempts >= ? AND {CONSENT_GATE_SQL}
+                """,
+            (MAX_SEND_ATTEMPTS,),
+        ).fetchall()
+        for row in rows:
+            logger.warning(
+                "Shared-metrics package %s abandoned after %d unsettled send claims",
+                row[0], MAX_SEND_ATTEMPTS,
+            )
+            connection.execute(
+                "UPDATE package_outbox SET send_state = 'expired', last_error = ?"
+                " WHERE package_id = ?",
+                ("claim budget exhausted", row[0]),
+            )
+            self._record(connection, "expired")
 
     @staticmethod
     def _freeze_identity(
@@ -344,7 +380,10 @@ class SharedMetricsSender:
         payload["install_id"] = transmitted_id
         return json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
 
-    def _mark(self, package_id: str, *, token: str | None = None, **columns) -> None:
+    def _mark(
+        self, package_id: str, *, token: str | None = None, event: str | None = None,
+        refund_claim: bool = False, **columns,
+    ) -> None:
         """Write send state for one package.
 
         Guarded on send_state so a lapsed pass cannot resurrect a row another process already
@@ -352,16 +391,25 @@ class SharedMetricsSender:
         superseded claimant writes zero rows.
         """
         assignments = ", ".join(f"{name} = ?" for name in columns)
+        if refund_claim:
+            # The claim settled with a definite transient outcome: it was not a poison attempt.
+            assignments += (
+                ", send_attempts = MAX(send_attempts - 1, 0), transient_failures = transient_failures + 1"
+            )
         predicate = " AND (send_state IS NULL OR send_state = 'pending')"
         params: list = [*columns.values(), package_id]
         if token is not None:
             predicate += " AND claim_token = ?"
             params.append(token)
         with self._write() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 f"UPDATE package_outbox SET {assignments} WHERE package_id = ?{predicate}",
                 params,
             )
+            if event is not None and cursor.rowcount == 1:
+                # Same transaction as the state change: counted once, and never by a claimant
+                # another process superseded.
+                self._record(connection, event)
 
     def _renew_claim(self, package_id: str, token: str | None) -> bool:
         """Atomically re-assert ownership and extend the lease (CAS, one row; rowcount == 1
@@ -402,6 +450,8 @@ class SharedMetricsSender:
         self._mark(
             package_id,
             token=token,
+            event="deferred",
+            refund_claim=True,
             send_state="pending",
             next_attempt_at=_isoformat(datetime.fromtimestamp(retry_at, tz=UTC)),
             last_error=reason[:500],
@@ -417,8 +467,12 @@ class SharedMetricsSender:
         token = package.get("claim_token")
         body = self._body(package["payload_json"], package["derived"])
 
+        failures = package.get("transient_failures", 0)
+
         def defer(delay: int, reason: str) -> str:
-            self._defer(package_id, delay, reason, token=token)
+            # The first failure keeps the contract's delay (a 429's Retry-After included).
+            floor = min(_FAILURE_BACKOFF_SECONDS * 2 ** min(failures, 16), _MAX_FAILURE_BACKOFF_SECONDS) if failures else 0
+            self._defer(package_id, max(delay, floor), reason, token=token)
             return "deferred"
 
         for attempt in range(1, self._max_attempts + 1):
@@ -436,7 +490,7 @@ class SharedMetricsSender:
             else:
                 if response.status == 202:
                     self._mark(
-                        package_id, token=token, send_state="sent",
+                        package_id, token=token, event="sent", send_state="sent",
                         sent_at=_isoformat(self._now()), last_error=None,
                     )
                     return "sent"
@@ -447,7 +501,7 @@ class SharedMetricsSender:
                         response.status,
                     )
                     self._mark(
-                        package_id, token=token, send_state="rejected",
+                        package_id, token=token, event="rejected", send_state="rejected",
                         last_error=f"HTTP {response.status}: {response.body[:400]}",
                     )
                     return "rejected"
@@ -461,8 +515,26 @@ class SharedMetricsSender:
             if attempt >= self._max_attempts:
                 return defer(_FAILURE_BACKOFF_SECONDS, reason)
             self._sleep(self._backoff(attempt))
+            if not self._still_consented():
+                # Consent is re-read before every POST, not only before each package.
+                return defer(_FAILURE_BACKOFF_SECONDS, "send consent withdrawn")
+            self._count_retry()
 
         return defer(_FAILURE_BACKOFF_SECONDS, "attempts exhausted")
+
+    def _record(self, connection: sqlite3.Connection, event: str) -> None:
+        if self._resource is not None:
+            self._store.record_delivery(connection, event, self._resource)
+
+    def _count_retry(self) -> None:
+        if self._resource is None:
+            return
+        try:
+            with self._write() as connection:
+                self._record(connection, "retried")
+        except sqlite3.Error:
+            # Health counting never blocks delivery.
+            logger.debug("Unable to count a shared-metrics retry", exc_info=True)
 
     @staticmethod
     def _backoff(attempt: int) -> float:

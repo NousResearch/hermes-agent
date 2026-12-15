@@ -1367,7 +1367,10 @@ class _Runtime:
             resolved = _resolved_send_config()
             return resolved.send and resolved.endpoint == endpoint
 
-        sender = SharedMetricsSender(self.subscriber.store, endpoint, consent_check=still_consented)
+        sender = SharedMetricsSender(
+            self.subscriber.store, endpoint, consent_check=still_consented,
+            resource=getattr(self.subscriber, "_client_resource", None),
+        )
         self._guarded("Shared-metrics send pass failed", sender.send_pending)
 
     def _event_metadata(self) -> dict[str, str]:

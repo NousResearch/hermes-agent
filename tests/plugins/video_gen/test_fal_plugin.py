@@ -172,6 +172,20 @@ def test_happy_wan_payload_matches_live_schema():
     assert _normalize_family_key("alibaba/happy-wan") == "happy-wan"
 
 
+def test_kling_45_preview_payload_matches_live_schema():
+    """Kling 4.5 Preview (kling/v4.5-preview/*): `start_image_url` on i2v, integer duration clamped to 3..45,
+    480p/1080p only, and no `seed`/`negative_prompt`/audio keys (neither endpoint declares them)."""
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload, _normalize_family_key
+
+    kw = dict(prompt="x", duration=60, aspect_ratio="21:9", resolution="480p", negative_prompt="blurry", audio=True, seed=7)
+    fam = FAL_FAMILIES["kling-v4.5-preview"]
+    t2v = _build_payload(fam, image_url=None, **kw)
+    assert t2v == {"prompt": "x", "aspect_ratio": "21:9", "resolution": "480p", "duration": 45}
+    i2v = _build_payload(fam, image_url="https://i.png", **kw)
+    assert i2v == {"prompt": "x", "start_image_url": "https://i.png", "resolution": "480p", "duration": 45}
+    assert _normalize_family_key("kling/v4.5-preview/image-to-video") == "kling-v4.5-preview"
+
+
 def test_wan_27_payload_matches_live_schema():
     """Wan 2.7 (fal-ai/wan/v2.7/*): integer duration clamped to 2..15, aspect_ratio on t2v only,
     seed + negative_prompt on both, and no audio toggle key (audio is auto-generated)."""

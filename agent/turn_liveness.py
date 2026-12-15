@@ -87,6 +87,54 @@ def resolve_turn_liveness_settings(
     return timeout_s, poll_s
 
 
+STEER_PENDING = "pending"
+STEER_CONSUMED = "consumed"
+STEER_NEEDS_CONFIRMATION = "needs_confirmation"
+
+
+def reconcile_steer_tickets(agent: Any) -> dict:
+    """``{ticket: state}`` for each ticketed steer (a gateway transfer; the ticket is its admission id)
+    the turn still owns: ``pending`` while buffered (settlement returns it to its queue place, so it
+    runs once), ``consumed`` once a model call that read it returned, ``needs_confirmation`` when the
+    model was sent it but no answer came back (it never re-runs; the user decides). A drain at
+    ``api_call_count == n`` reaches the model in call ``n + 1``: that call answered once call ``n + 2``
+    started or its tool batch is executing."""
+    from agent.interrupt_control import _ic_lock, _steer_fates, _steer_parts, steer_drain_calls
+
+    calls = getattr(agent, "_api_call_count", 0) or 0
+    answered_through = calls - 1 + (1 if getattr(agent, "_executing_tools", False) else 0)
+    states = {}
+    with _ic_lock(agent, "_pending_steer_lock"):
+        for part in _steer_parts(agent):
+            if part.ticket is not None:
+                states[part.ticket] = STEER_PENDING
+        drained_at = steer_drain_calls(agent)
+        for ticket, delivered in _steer_fates(agent).items():
+            if delivered and ticket not in states:
+                states[ticket] = (STEER_CONSUMED if drained_at.get(ticket, -1) + 1 <= answered_through
+                                  else STEER_NEEDS_CONFIRMATION)
+    return states
+
+
+def _resend_guidance(states: dict) -> str:
+    """The abort notice's last sentence: a resend is offered only once every correction the turn held
+    is reconciled, and never for one the model already read."""
+    if not states:
+        return "You can retry your message."
+    by_state = {}
+    for ticket, state in states.items():
+        by_state.setdefault(state, []).append(str(ticket))
+    lines = []
+    if by_state.get(STEER_CONSUMED):
+        lines.append(f"Applied before the stall (do not resend): {', '.join(by_state[STEER_CONSUMED])}.")
+    if by_state.get(STEER_NEEDS_CONFIRMATION):
+        lines.append("Sent to the model but unanswered; check the result before resending: "
+                     f"{', '.join(by_state[STEER_NEEDS_CONFIRMATION])}.")
+    if by_state.get(STEER_PENDING):
+        lines.append(f"Not yet read; kept queued and will run once: {', '.join(by_state[STEER_PENDING])}.")
+    return " ".join(lines)
+
+
 class TurnLivenessWatchdog:
     """Sampled-idle watchdog bound to one conversation turn (via the shared
     periodic scheduler; timer thread orders, body runs on its own worker).
@@ -226,6 +274,19 @@ class TurnLivenessWatchdog:
             "Failed to emit turn liveness warning",
         )
 
+    def _reconciled_steers(self) -> dict:
+        """Per-admission state of each correction the aborted turn held; logged by ingress id so a
+        lost acknowledgement can be matched to its outcome. Never raises into the tick."""
+        try:
+            states = reconcile_steer_tickets(self._agent)
+        except Exception:
+            logger.debug("steer reconciliation failed", exc_info=True)
+            return {}
+        if states:
+            logger.warning("Turn liveness abort for session %s: queued corrections %s",
+                           getattr(self._agent, "session_id", None) or self._session_id, states)
+        return states
+
     def _surface_committed_abort(self, snapshot: ActivitySnapshot) -> None:
         """Publish the definitive settlement once the abort has authority.
 
@@ -245,6 +306,6 @@ class TurnLivenessWatchdog:
             "⚠️ Turn aborted by the liveness watchdog "
             f"({int(snapshot.idle_seconds)}s without activity); "
             "lease renewal stopped so the session can be reclaimed. "
-            "You can retry your message.",
+            + _resend_guidance(self._reconciled_steers()),
             "Failed to emit committed-abort warning",
         )

@@ -13,6 +13,7 @@ import {
   releasePreviewTyping,
   trackPreviewTyping
 } from '@/app/chat/right-rail/preview-typing-abort'
+import { forgetPopoutViewport, notePopoutViewport } from '@/app/chat/right-rail/preview-viewport-popout'
 import { readActiveTerminal } from '@/app/right-sidebar/terminal/buffer'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
 import { abortPluginRequest, runPluginRequest } from '@/contrib/plugin-requests'
@@ -622,6 +623,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
     max: p.max as never,
     ref: p.ref as never,
     reset: p.reset === true,
+    scale: p.scale as never,
     selector: p.selector as never,
     submit: p.submit as never,
     text: p.text as never,
@@ -640,6 +642,14 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
         const remote = await requestPopoutPreviewAct(action, owner)
 
         if (remote) {
+          if (p.action === 'viewport') {
+            if (remote.success && p.reset !== true) {
+              notePopoutViewport(owner)
+            } else if (p.reset === true) {
+              forgetPopoutViewport(owner)
+            }
+          }
+
           answerValue(request, remote)
 
           return
@@ -848,7 +858,8 @@ const pluginRequest: Handler = ({ isActiveSession, request, sessionId }) => {
   // tile must never act on the foreground profile's data.
   const profile = normalizeProfileKey(request.profile)
   const owner = `${request.connectionId ?? ''}|${profile}`
-  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  const restOwner = (scope = $apiRequestScope.get()) =>
+    `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
   const inWindowScope = owner === restOwner()
 
   const windowShowsSession =

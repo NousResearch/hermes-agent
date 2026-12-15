@@ -972,7 +972,7 @@ export function PreviewPane({
   }, [tabId, usesWebview])
 
   usePreviewDriveChannels(webviewRef, tabId, usesWebview)
-  usePreviewViewportFrame(tabId, previewContentRef, hostRef)
+  usePreviewViewportFrame(tabId, previewContentRef, hostRef, webviewRef)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {

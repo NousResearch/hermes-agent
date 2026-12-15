@@ -99,7 +99,11 @@ declare global {
       // re-dialing a dead remote forever. No-op for local backends (they
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
-      revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<{ ok: boolean; rebuilt: boolean }>
+      revalidateConnection: (opts?: {
+        connectionId?: null | string
+        force?: boolean
+        primary?: boolean
+      }) => Promise<{ ok: boolean; rebuilt: boolean }>
       getGatewayWsUrl: (
         profile?: null | string,
         options?: { signal?: AbortSignal; wake?: boolean }
@@ -522,6 +526,11 @@ declare global {
       setPreviewShortcutActive?: (active: boolean) => void
       /** Tell main a preview guest is off screen, so focused-guest gestures skip it. */
       setPreviewGuestHidden?: (webContentsId: number, hidden: boolean) => void
+      /** Lay this window's preview guest out at a temporary CSS viewport (null = its own size). */
+      setPreviewGuestViewport?: (
+        webContentsId: number,
+        size: null | { height: number; scale?: number; width: number }
+      ) => Promise<void>
       /** Wake only this window's preview guest while an automation script is pending. */
       beginPreviewGuestActivity?: (webContentsId: number) => Promise<number>
       endPreviewGuestActivity?: (token: number) => Promise<void>

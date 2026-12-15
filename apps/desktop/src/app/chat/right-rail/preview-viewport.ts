@@ -3,10 +3,12 @@
  * puts a Browser tab at, so a responsive check runs at a known width instead of
  * whatever size the pane happens to be.
  *
- * The page's CSS viewport is the size of the element hosting it, so a lease
- * sizes that host to exactly W×H CSS px and scales it down to fit the pane
+ * A lease lays the guest page out at exactly W×H CSS px (main-process device
+ * emulation on the guest) and shows it scaled down to fit the pane
  * (`preview-viewport-frame.tsx`). Media queries see W; the device pixel ratio
- * is the monitor's, untouched, and is reported as measured.
+ * is the monitor's unless the agent asked for one (`scale`). Success means the
+ * page itself measured the size asked for: anything else is a failure and the
+ * lease is dropped.
  *
  * A lease is temporary by construction: it ends on `size=reset`, on the
  * user's Restore click, or when the turn that set it settles (Stop included),
@@ -25,10 +27,14 @@ import { activePreviewScriptRunner, type PreviewScriptRunner } from './preview-s
 export interface PreviewViewportLease {
   height: number
   label: string
+  /** What the page measured at this size, once it answered. */
+  measured?: { dpr: number; height: number; width: number }
   /** The runtime whose turn set it; its settling restores the pane. Absent
    *  when no turn owns it (a pop-out window's copy), which only reset and the
    *  user's Restore clear. */
   runtimeId?: string
+  /** Emulated device pixel ratio; absent = the monitor's. */
+  scale?: number
   width: number
 }
 
@@ -49,8 +55,8 @@ export function clearPreviewViewport(tabId: string): void {
 
 /** Leases whose owning turn has settled. A runtime the window has no state
  *  for is not judged: it may be another window's session. */
-export function settledViewportTabs(
-  leases: Readonly<Record<string, PreviewViewportLease>>,
+export function settledViewportTabs<Lease extends { runtimeId?: string }>(
+  leases: Readonly<Record<string, Lease>>,
   states: Readonly<Record<string, { busy: boolean }>>
 ): string[] {
   return Object.entries(leases)
@@ -146,15 +152,26 @@ async function measure(run: PreviewScriptRunner): Promise<null | PreviewViewport
   }
 }
 
-/** Measure once the page has laid out at `width` (null = whatever it settles at). */
-async function measureSettled(run: PreviewScriptRunner, width: null | number): Promise<null | PreviewViewportMeasure> {
+type Wanted = null | { dpr?: number; height: number; width: number }
+
+/** True when the page laid out at exactly what was asked for. */
+export function viewportMatches(seen: PreviewViewportMeasure, wanted: NonNullable<Wanted>): boolean {
+  return (
+    seen.width === wanted.width &&
+    seen.height === wanted.height &&
+    (wanted.dpr === undefined || Math.abs(seen.dpr - wanted.dpr) < 0.01)
+  )
+}
+
+/** Measure once the page has laid out at `wanted` (null = whatever it settles at). */
+async function measureSettled(run: PreviewScriptRunner, wanted: Wanted): Promise<null | PreviewViewportMeasure> {
   const deadline = Date.now() + APPLY_DEADLINE_MS
   let last: null | PreviewViewportMeasure = null
 
   do {
     await wait(POLL_MS)
     last = await measure(run)
-  } while ((!last || (width !== null && last.width !== width)) && Date.now() < deadline)
+  } while ((!last || (wanted !== null && !viewportMatches(last, wanted))) && Date.now() < deadline)
 
   return last
 }
@@ -200,31 +217,38 @@ export async function actOnPreviewViewport(action: PreviewActAction, owner?: Pre
     }
   }
 
-  const runtimeId = ownerIdentity(owner ?? null).runtimeId ?? undefined
-  setPreviewViewport(tab.id, {
+  const scale = action.scale || undefined
+  const lease: PreviewViewportLease = {
     height,
     label: action.label || `${width}x${height}`,
-    runtimeId,
+    runtimeId: ownerIdentity(owner ?? null).runtimeId ?? undefined,
+    scale,
     width
-  })
-  const seen = await measureSettled(run, width)
+  }
+  setPreviewViewport(tab.id, lease)
+  const seen = await measureSettled(run, { dpr: scale, height, width })
+  const asked = `${width}x${height}${scale ? ` @${scale}x` : ''}`
 
-  if (!seen) {
+  // Never report a size the page is not at: drop the lease and say what it measured.
+  if (!seen || !viewportMatches(seen, { dpr: scale, height, width })) {
+    clearPreviewViewport(tab.id)
+
     return {
-      acted: `viewport ${width}x${height}`,
-      note: 'The page did not answer a measurement.',
-      success: true
+      error: seen
+        ? `The page measures ${seen.width}x${seen.height} @${seen.dpr}x, not the ${asked} asked for; the pane was restored.`
+        : `The page did not answer a measurement at ${asked}; the pane was restored.`,
+      success: false,
+      viewport: seen ?? undefined
     }
   }
 
-  const applied = seen.width === width && seen.height === height
-  const note = applied
-    ? overflowNote(seen)
-    : `The page measures ${seen.width}x${seen.height}, not the ${width}x${height} asked for. ${overflowNote(seen)}`
+  if ($previewViewports.get()[tab.id] === lease) {
+    setPreviewViewport(tab.id, { ...lease, measured: { dpr: seen.dpr, height: seen.height, width: seen.width } })
+  }
 
   return {
-    acted: `viewport ${width}x${height}`,
-    note: `${note} Temporary: restored at the end of this turn, or with size=reset.`,
+    acted: `viewport ${asked}`,
+    note: `Measured ${seen.width}x${seen.height} @${seen.dpr}x. ${overflowNote(seen)} Temporary: restored at the end of this turn, or with size=reset.`,
     success: true,
     viewport: seen
   }

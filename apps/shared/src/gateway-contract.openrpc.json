@@ -32524,6 +32524,18 @@
             "default": null,
             "title": "Reset"
           },
+          "scale": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scale"
+          },
           "vault": {
             "anyOf": [
               {

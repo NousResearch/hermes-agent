@@ -6203,6 +6203,7 @@ export interface PreviewActRequestParams {
   height?: number | null
   label?: string | null
   reset?: boolean | null
+  scale?: number | null
   vault?: PreviewVaultOperation | null
 }
 /** Internal vault transport, never arguments exposed to the model. */

@@ -25,7 +25,8 @@ SCROLL_TO = ("top", "bottom")
 VIEWPORT_PRESETS = {"mobile": (390, 844), "tablet": (768, 1024), "desktop": (1440, 900)}
 VIEWPORT_WIDTH = (240, 3840)
 VIEWPORT_HEIGHT = (240, 2160)
-_SIZE_RE = re.compile(r"^(\d{2,5})x(\d{2,5})$")
+VIEWPORT_SCALE = (1, 4)
+_SIZE_RE = re.compile(r"^(?:(\d{2,5})x(\d{2,5})|([a-z]+))(?:@([0-9]+(?:\.[0-9]+)?)x?)?$")
 
 # Verbs that need something to act on — a ref from the last inventory, or a
 # raw CSS selector. `scroll` is deliberately absent: bare, it scrolls the page.
@@ -34,20 +35,27 @@ NEEDS_TARGET = ("click", "hover", "type", "press")
 
 def _viewport_fields(size: Optional[str]) -> dict | str:
     """``size`` → the renderer's payload, or the refusal text."""
-    wanted = (size or "").strip().lower()
+    wanted = (size or "").strip().lower().replace(" ", "")
     if wanted == "reset":
         return {"reset": True}
-    if wanted in VIEWPORT_PRESETS:
-        width, height = VIEWPORT_PRESETS[wanted]
-        return {"width": width, "height": height, "label": wanted}
     match = _SIZE_RE.match(wanted)
     if match:
-        width, height = int(match.group(1)), int(match.group(2))
-        if VIEWPORT_WIDTH[0] <= width <= VIEWPORT_WIDTH[1] and VIEWPORT_HEIGHT[0] <= height <= VIEWPORT_HEIGHT[1]:
-            return {"width": width, "height": height, "label": f"{width}x{height}"}
+        width_text, height_text, preset, scale_text = match.groups()
+        if preset is not None:
+            width, height = VIEWPORT_PRESETS.get(preset, (0, 0))
+        else:
+            width, height = int(width_text), int(height_text)
+        scale = float(scale_text) if scale_text else None
+        if (VIEWPORT_WIDTH[0] <= width <= VIEWPORT_WIDTH[1] and VIEWPORT_HEIGHT[0] <= height <= VIEWPORT_HEIGHT[1]
+                and (scale is None or VIEWPORT_SCALE[0] <= scale <= VIEWPORT_SCALE[1])):
+            fields = {"width": width, "height": height, "label": preset or f"{width}x{height}"}
+            if scale is not None:
+                fields["scale"] = scale
+            return fields
     return (
         f"viewport size must be one of {', '.join(VIEWPORT_PRESETS)}, reset, or WIDTHxHEIGHT "
-        f"({VIEWPORT_WIDTH[0]}-{VIEWPORT_WIDTH[1]} x {VIEWPORT_HEIGHT[0]}-{VIEWPORT_HEIGHT[1]} CSS px).")
+        f"({VIEWPORT_WIDTH[0]}-{VIEWPORT_WIDTH[1]} x {VIEWPORT_HEIGHT[0]}-{VIEWPORT_HEIGHT[1]} CSS px), "
+        f"optionally @SCALE for a device pixel ratio ({VIEWPORT_SCALE[0]}-{VIEWPORT_SCALE[1]}), e.g. mobile@3.")
 
 
 def drive_preview_tool(
@@ -174,7 +182,7 @@ ACT_PREVIEW_SCHEMA = {
                 "type": "boolean",
                 "description": "elements: full re-read instead of a delta. Rarely needed.",
             },
-            "size": {"type": "string", "description": "viewport: mobile, tablet, desktop, WxH, or reset."},
+            "size": {"type": "string", "description": "viewport: mobile, tablet, desktop, WxH, or reset; @N sets the pixel ratio (mobile@3)."},
         },
         "required": ["action"],
     },

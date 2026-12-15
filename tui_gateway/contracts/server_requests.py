@@ -334,6 +334,7 @@ class PreviewActRequestParams(ServerRequestParams):
     height: int | None = None
     label: str | None = None
     reset: bool | None = None
+    scale: float | None = None
     vault: PreviewVaultOperation | None = None
 
 

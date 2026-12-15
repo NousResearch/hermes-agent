@@ -15,7 +15,10 @@ from persistence.conversation.sessions import (
     RECOVERABLE_END_REASONS,
     RUNTIME_LOCK_KEY,
     YOLO_KEY,
+    READ_STATE_KEY,
+    READ_STATE_MARKER,
     ArchiveChange,
+    ReadWrite,
     CanonicalTitleLocked,
     KeyedSessionRow,
     MarkerListingPage,
@@ -502,8 +505,30 @@ class SessionTitlesConfigMixin:
         return bool(self._set_lineage_flag(scope, session_id, {"hidden": bool(hidden)}))
 
     def set_read(self, session_id: SessionId, read: bool = True) -> bool:
+        written = self.write_read(session_id, read)
+        return written is not None and session_id in self._table(self._backend.scope)
+
+    def write_read(self, session_id: SessionId, read: bool, *,
+                   expected_revision: Optional[int] = None) -> Optional[ReadWrite]:
         scope = self._backend.scope
-        return bool(self._set_lineage_flag(scope, session_id, {"last_read_at": time.time() if read else 0.0}))
+        from .lineage import compression_tip
+
+        with self._backend._lock:
+            tip = compression_tip(self._backend, scope, str(session_id))
+            row = self._table(scope).get(tip)
+            if row is None:
+                return None
+            config = row["model_config"]
+            state = config.get(READ_STATE_KEY)
+            current = int(state.get("revision") or 0) if isinstance(state, dict) else 0
+            if expected_revision is not None and expected_revision != current:
+                return ReadWrite(applied=False, revision=current)
+            now = time.time()
+            self._set_lineage_flag(scope, session_id, {"last_read_at": now if read else 0.0})
+            if not isinstance(config.get(READ_STATE_MARKER), dict):
+                return ReadWrite(applied=True, revision=current)
+            self._set_config(row, self._merged(config, {READ_STATE_KEY: {"revision": current + 1, "at": now}}))
+            return ReadWrite(applied=True, revision=current + 1)
 
     def _unarchive_auto_archived_lineage(self, table: dict[str, dict[str, Any]], session_id: str) -> bool:
         """Un-hide a lineage only the idle sweep archived; any deliberately archived row keeps the whole lineage archived."""

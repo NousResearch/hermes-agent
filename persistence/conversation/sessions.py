@@ -36,6 +36,8 @@ __all__ = [
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
     "PREVIEW_MAX_CHARS",
+    "READ_STATE_KEY",
+    "READ_STATE_MARKER",
     "RECENT_BROWSE_CANDIDATE_CAP",
     "RECENT_BROWSE_LINEAGE_CAP",
     "RECOVERABLE_END_REASONS",
@@ -66,6 +68,7 @@ __all__ = [
     "PickerFacts",
     "PickerRoot",
     "PickerSegment",
+    "ReadWrite",
     "RecentBrowseQuery",
     "RecentBrowseTimeout",
     "RecentSessionEntry",
@@ -176,6 +179,13 @@ YOLO_KEY = "yolo_mode"
 
 #: The ``model_config`` key holding a chat's first-run onboarding run (``session_rules.onboarding_flow``'s record).
 ONBOARDING_RUN_KEY = "onboarding_run"
+
+#: A row whose live tip carries ``READ_STATE_MARKER`` (an Inbox result, ``cron/inbox.py``) keeps a read-state
+#: revision under ``READ_STATE_KEY`` (``{revision, at}``) that every read or unread write bumps in its own
+#: transaction, so a receipt naming an older revision is refused instead of clearing a newer mark-unread.
+#: Ordinary chats carry no marker and get no key.
+READ_STATE_KEY = "cron_inbox_read"
+READ_STATE_MARKER = "cron_inbox"
 
 #: Finish reasons of a last transcript row that classify the session ``ERROR``.
 ERROR_FINISH_REASONS: frozenset[str] = frozenset({"error", "agent_error", "content_filter"})
@@ -713,6 +723,15 @@ class DeleteManyOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class ReadWrite:
+    """A read-state write: ``applied`` False when ``expected_revision`` was not the stored one (nothing
+    written); ``revision`` is the stored read-state revision after the call."""
+
+    applied: bool
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
 class ArchiveChange:
     """``changed`` is True when the lineage had rows; ``archived_ids`` is non-empty only for a real flip to archived with ``notify``."""
 
@@ -1104,7 +1123,15 @@ class SessionRepository(Protocol):
         ...
 
     def set_read(self, session_id: SessionId, read: bool = True) -> bool:
-        """Set the ``last_read_at`` watermark across the lineage: now when read, 0 when unread."""
+        """Set the ``last_read_at`` watermark across the lineage: now when read, 0 when unread (``write_read``
+        with no expected revision: a marked row's read-state revision is bumped in the same write)."""
+        ...
+
+    def write_read(self, session_id: SessionId, read: bool, *,
+                   expected_revision: Optional[int] = None) -> Optional[ReadWrite]:
+        """In ONE write transaction: compare ``expected_revision`` with the live tip's ``READ_STATE_KEY``
+        revision (None skips the compare) and, when it matches, set the lineage's ``last_read_at`` watermark
+        and, for a tip carrying ``READ_STATE_MARKER``, store revision + 1. None when the row does not exist."""
         ...
 
     def unarchive_recoverable(self, session_id: SessionId) -> bool:

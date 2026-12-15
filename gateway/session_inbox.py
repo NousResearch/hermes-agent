@@ -42,7 +42,7 @@ import time
 from dataclasses import asdict, replace
 from functools import partial
 
-from persistence.conversation.sessions import MarkerListingQuery
+from persistence.conversation.sessions import READ_STATE_KEY, MarkerListingQuery
 from persistence.core.errors import AuthorityRefusal
 
 from cron.inbox import INBOX_MARKER
@@ -57,10 +57,10 @@ CONTINUED = 'cron_inbox_continued'
 # The review decision beside the marker: ``{reviewed, revision, at}``.
 REVIEW = 'cron_inbox_review'
 # The read-state revision beside the marker: ``{revision, at}``, distinct from the review decision.
-READ = 'cron_inbox_read'
+READ = READ_STATE_KEY
 FILTERS = ('all', 'unread', 'needs_review')
-# One gateway owns a home (multiplex-only), so a process lock makes a review's or a receipt's
-# read-check-write atomic; both patch the same ``model_config``, so they share it.
+# One gateway owns a home (multiplex-only), so a process lock makes a review's read-check-write atomic.
+# A receipt needs none: its compare and write are one store transaction.
 _WRITE_LOCK = threading.Lock()
 
 
@@ -149,19 +149,19 @@ async def list_items(connection, ref, params):
 
 
 def _mark(store, session_id, read, seen=None):
-    """Write a receipt (or a mark-unread) unless *seen*, the read revision the client displayed, is
-    older than the stored one: then report the current state unapplied."""
-    with _WRITE_LOCK:
+    """Write a receipt (or a mark-unread) unless *seen*, the read revision the client displayed, is not the
+    stored one: then report the current state unapplied. The compare and the write are one store
+    transaction (``write_read``), shared with the sidebar's ``session.mutate {unread}``."""
+    if _item(store, session_id) is None:
+        raise AuthorityRefusal('not_found')
+    written = store.sessions.write_read(session_id, read, expected_revision=seen)
+    if written is None:
+        raise AuthorityRefusal('not_found')
+    if not written.applied:
         item = _item(store, session_id)
-        if item is None:
-            raise AuthorityRefusal('not_found')
-        current = item['read_revision']
-        if seen is not None and seen != current:
-            return {'session_id': session_id, 'unread': item['unread'], 'read_revision': current,
-                    'applied': False}
-        store.sessions.set_read(session_id, read)
-        store.sessions.patch_model_config_at_tip(session_id, {READ: {'revision': current + 1, 'at': time.time()}})
-        return {'session_id': session_id, 'unread': not read, 'read_revision': current + 1, 'applied': True}
+        return {'session_id': session_id, 'unread': bool(item and item['unread']),
+                'read_revision': written.revision, 'applied': False}
+    return {'session_id': session_id, 'unread': not read, 'read_revision': written.revision, 'applied': True}
 
 
 async def mark_read(connection, ref, params):

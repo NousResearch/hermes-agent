@@ -1080,7 +1080,9 @@ def set_session_hidden(holder: StoreHolder, session_id: str, hidden: bool) -> bo
 def set_session_read(holder: StoreHolder, session_id: str, read: bool = True) -> bool:
     """Mark read/unread across the compression lineage. ``last_read_at`` is a watermark: unread when
     activity postdates it (no write on the message path). NULL = never tracked = read; 0 = unread."""
-    return _set_lineage_column(holder, "last_read_at", session_id, time.time() if read else 0.0)
+    from persistence.sqlite.conversation._store.model_config import write_read_state
+    written = write_read_state(holder, session_id, read)
+    return bool(written and written[1])
 
 
 def session_unread(session_row: dict[str, Any]) -> bool:

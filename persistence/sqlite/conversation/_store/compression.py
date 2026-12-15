@@ -76,7 +76,10 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    # conversation-level provenance. Without these a continued item
                                    # would leave the Inbox the moment its chat compressed, or re-badge
                                    # as unread on the rotation.
-                                   "cron_inbox", "cron_inbox_continued",
+                                   # Its review decision and read-state revision (gateway/session_inbox.py)
+                                   # likewise: a rotation must not reopen a decision or reset the revision
+                                   # a held receipt is compared with.
+                                   "cron_inbox", "cron_inbox_continued", "cron_inbox_review", "cron_inbox_read",
                                    # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
                                    # without it a rotation empties the composer's branch list.
                                    "_worktrees")

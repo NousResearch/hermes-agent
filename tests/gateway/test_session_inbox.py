@@ -60,10 +60,10 @@ async def test_inbox_lists_a_filed_run_unread_and_marks_it_read(owner, tmp_path)
     assert listed['unread_count'] == 1
     assert listed['items'] == [{'session_id': sid, 'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0,
                                 'preview': 'Remember standup', 'unread': True, 'running': False, 'archived': False,
-                                'reviewed': False, 'review_revision': 0, 'needs_review': True, 'read_revision': 0}]
+                                'reviewed': False, 'review_revision': 0, 'needs_review': True, 'read_revision': 1}]
 
     assert await mark_read(connection, None, {'session_id': sid}) == {
-        'session_id': sid, 'unread': False, 'read_revision': 1, 'applied': True}
+        'session_id': sid, 'unread': False, 'read_revision': 2, 'applied': True}
     assert (await list_items(connection, None, {}))['unread_count'] == 0
 
 
@@ -460,3 +460,40 @@ async def test_a_delayed_read_receipt_never_clears_a_newer_mark_unread(owner, tm
     await mark_read(phone, None, {'session_id': sid, 'read': False})
     assert (await mark_read(desktop, None, {'session_id': sid}))['applied'] is True  # an older client
     assert (await list_items(phone, None, {}))['unread_count'] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_sidebar_mark_unread_is_a_read_revision_a_held_receipt_cannot_clear(owner, tmp_path):
+    """The phone marks a result read, then unread from the session list (``session.mutate`` operation
+    ``sidebar``, the Desktop sidebar's own write): that write advances the read revision in its own
+    transaction, so the Desktop's receipt held from before is refused and the result stays unread. An
+    ordinary chat's sidebar toggle still works and gains no read-state key."""
+    from gateway.session_inbox import READ, list_items, mark_read
+    from persistence.authority.runtime import parse_mutation
+    from tests.fixtures.storage_seed import seed_session
+    desktop, phone = _connection(owner), _connection(owner, desktop_local=False)
+    sid = _filed_run(owner, tmp_path)
+    seen = (await list_items(desktop, None, {}))['items'][0]
+
+    def sidebar(session_id, request_id, unread):
+        # The receipted write ``session.mutate`` commits (persistence/sqlite/authority/_mutation.py).
+        revision = owner.persistence.sessions.get(session_id).runtime_revision
+        owner.persistence.runtime.mutate(owner.epoch, principal_id='phone', session_id=session_id,
+                                         request_id=request_id, expected_revision=revision,
+                                         command=parse_mutation('sidebar', {'unread': unread}), owner=None)
+
+    sidebar(sid, 'phone-read', False)
+    sidebar(sid, 'phone-unread', True)
+    fresh = (await list_items(phone, None, {}))['items'][0]
+    assert fresh['unread'] is True and fresh['read_revision'] == seen['read_revision'] + 2
+
+    stale = await mark_read(desktop, None, {'session_id': sid, 'read_revision': seen['read_revision']})
+    assert stale['applied'] is False and stale['unread'] is True
+    assert (await list_items(phone, None, {}))['unread_count'] == 1
+    assert (await mark_read(desktop, None, {'session_id': sid, 'read_revision': fresh['read_revision']}))['applied']
+
+    chat = 'plain-chat'
+    seed_session(owner.persistence, chat, 'cli')
+    sidebar(chat, 'chat-unread', True)
+    row = owner.persistence.sessions.get(chat)
+    assert row.last_read_at == 0 and READ not in (row.model_config or {})

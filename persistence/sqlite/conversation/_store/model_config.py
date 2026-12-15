@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 import json
+import time
 from typing import Any, Callable, Optional
+from persistence.conversation.sessions import READ_STATE_KEY, READ_STATE_MARKER, ReadWrite
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
 
@@ -30,6 +32,35 @@ def update_conversation_model_config_value(db, session_id: str, key: str,
         conn.execute("UPDATE sessions SET model_config = ? WHERE id = ?", (json.dumps(config), tip))
         return tip
     return db._execute_write(_do)
+
+
+def write_read_state(db, session_id: str, read: bool, expected_revision: Optional[int] = None):
+    """``SessionStore.write_read`` in one write transaction: the revision compare, the lineage's
+    ``last_read_at`` watermark and the marked tip's revision bump commit together or not at all, so no
+    other writer (a second process included) can land between the compare and the write."""
+    return db._execute_write(lambda conn: write_read_state_in_transaction(db, conn, session_id, read, expected_revision))
+
+
+def write_read_state_in_transaction(db, conn, session_id: str, read: bool, expected_revision: Optional[int] = None):
+    """The read-state write inside the caller's transaction (the sidebar's ``session.mutate`` runs it in
+    its receipted write). Returns ``(ReadWrite, affected ids)``, or None when the row does not exist."""
+    from persistence.sqlite.conversation._store.sessions import _parse_model_config, _set_lineage_column_in_transaction
+    tip = _compression_tip_on(db, conn, session_id)
+    row = conn.execute("SELECT model_config FROM sessions WHERE id = ?", (tip,)).fetchone()
+    if row is None:
+        return None
+    config = _parse_model_config(row[0])
+    state = config.get(READ_STATE_KEY)
+    current = int(state.get("revision") or 0) if isinstance(state, dict) else 0
+    if expected_revision is not None and expected_revision != current:
+        return ReadWrite(applied=False, revision=current), []
+    now = time.time()
+    affected = _set_lineage_column_in_transaction(db, conn, "last_read_at", session_id, now if read else 0.0)
+    if not isinstance(config.get(READ_STATE_MARKER), dict):
+        return ReadWrite(applied=True, revision=current), affected
+    config[READ_STATE_KEY] = {"revision": current + 1, "at": now}
+    conn.execute("UPDATE sessions SET model_config = ? WHERE id = ?", (json.dumps(config), tip))
+    return ReadWrite(applied=True, revision=current + 1), affected
 
 
 def session_ids_with_model_config_key(db, key: str) -> list[str]:

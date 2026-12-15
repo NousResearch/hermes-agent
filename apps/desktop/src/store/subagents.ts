@@ -303,11 +303,36 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     stream,
     summary: str(payload.summary) || timeoutSummary(payload) || prev?.summary || undefined,
     currentTool: TERMINAL.has(status) ? undefined : tool || prev?.currentTool,
+    ...stopFields(payload, prev)
+  }
+}
+
+/** A stop's facts on a row: when it was accepted, the receipt, and whether the worker outlived the run
+ *  (a stopped child's completion carries `cleanup: pending`; it never clears a pending flag itself). */
+function stopFields(payload: SubagentPayload, prev: SubagentProgress | undefined) {
+  return {
     stopRequestedAt: (num(payload.stop_requested_at) ?? 0) * 1000 || prev?.stopRequestedAt,
     stopReceipt: asStopReceipt(payload.stop_receipt) ?? prev?.stopReceipt,
-    // A stopped child's completion says when its worker outlived the run (`cleanup: pending`).
     ...(str(payload.cleanup) === 'pending' || prev?.cleanupPending ? { cleanupPending: true } : {})
   }
+}
+
+/** A settled row only learns whether its stopped worker is still alive; the roster never reopens it. */
+function withRosterCleanup(prev: SubagentProgress, payload: SubagentPayload): SubagentProgress {
+  const cleanupPending = str(payload.cleanup) === 'pending'
+
+  return Boolean(prev.cleanupPending) === cleanupPending
+    ? prev
+    : { ...prev, cleanupPending, stopRequestedAt: (num(payload.stop_requested_at) ?? 0) * 1000 || prev.stopRequestedAt }
+}
+
+/** The stopped worker exited (its record left the roster): close the row's cleanup without a new completion. */
+function closeExitedCleanups(rows: SubagentProgress[], rosterIds: Set<string>) {
+  rows.forEach((item, index) => {
+    if (item.cleanupPending && !rosterIds.has(item.id)) {
+      rows[index] = { ...item, cleanupPending: false }
+    }
+  })
 }
 
 const failedDelegationId = (p: SubagentPayload) => `delegation:${str(p.delegation_id)}:${num(p.task_index) ?? 0}`
@@ -328,20 +353,12 @@ export function reconcileSubagentSnapshot(
 
   for (const payload of children) {
     const id = str(payload.subagent_id)
-    const index = id ? next.findIndex(item => item.id === id) : -1
+    // Rows always carry an id, so an id-less payload matches none.
+    const index = next.findIndex(item => item.id === id)
     const prev = next[index]
 
-    // A settled row only learns whether its stopped worker is still alive; the roster never reopens it.
     if (prev && TERMINAL.has(prev.status)) {
-      const cleanupPending = str(payload.cleanup) === 'pending'
-
-      if (Boolean(prev.cleanupPending) !== cleanupPending) {
-        next[index] = {
-          ...prev,
-          cleanupPending,
-          stopRequestedAt: (num(payload.stop_requested_at) ?? 0) * 1000 || prev.stopRequestedAt
-        }
-      }
+      next[index] = withRosterCleanup(prev, payload)
 
       continue
     }
@@ -367,12 +384,7 @@ export function reconcileSubagentSnapshot(
     }
   }
 
-  // The stopped worker exited (its record left the roster): close the row's cleanup without a new completion.
-  next.forEach((item, index) => {
-    if (item.cleanupPending && !ids.has(item.id)) {
-      next[index] = { ...item, cleanupPending: false }
-    }
-  })
+  closeExitedCleanups(next, ids)
 
   for (const payload of failedDelegations) {
     const id = failedDelegationId(payload)

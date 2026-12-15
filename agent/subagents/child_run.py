@@ -17,6 +17,7 @@ from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
 from dataclasses import dataclass, field
 from tools.builtin.files import state as file_state
+from agent.memory_provider import spawn_context_thread
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
 from agent.subagents.progress import _quiet, _resolve_workspace_hint, _safe_progress
 from agent.subagents.registry import (
@@ -582,15 +583,13 @@ def _after_tool_workers_exit(child: Any, then: Any) -> None:
     """Run *then* once every tool worker of *child* has returned. A worker that ignores cancellation cannot be
     joined or killed from here (a thread has no safe kill), so a daemon watcher waits it out; the parent never
     blocks on it, and a worker that never returns keeps its record live until process exit."""
-    context = contextvars.copy_context()
-
     def _wait() -> None:
         while tool_workers_running(child):
             time.sleep(_WORKER_EXIT_POLL_SECONDS)
         with _quiet("Late subagent cleanup failed: %s"):
-            context.run(then)
+            then()
 
-    threading.Thread(target=_wait, name="subagent-worker-exit", daemon=True).start()
+    spawn_context_thread(_wait, name="subagent-worker-exit").start()
 
 def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
     """Lease a credential from the child's pool (if any) and bind it; ``(pool, lease_id)``. The bound entry must
@@ -1418,9 +1417,11 @@ class _ChildRun:
                 _mark_subagent_resumable(self.subagent_id, retained)
 
         if worker_pending:
+            subagent_id = self.subagent_id or ""  # worker_pending implies an id
+
             def finish_after_worker_exit():
                 nonlocal retained
-                retained = _unregister_subagent(self.subagent_id, agent=child, stopping=True)
+                retained = _unregister_subagent(subagent_id, agent=child, stopping=True)
                 logger.info("subagent %s: its last tool worker exited %.1fs after the run settled; cleanup closed",
                             self.subagent_id, time.monotonic() - settled)
                 finish()

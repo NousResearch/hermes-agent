@@ -1397,19 +1397,21 @@ def _publish_live_source_values(home_key: str, home_path: Path, values: dict[str
     from agent.redact_secret_sources import publish_secret_source_values
 
     failed = {src.name for src in sources if not src.result.ok}
-    previous = _SKIPPED_SOURCE_VALUES_BY_HOME.pop(home_key, {})
-    skipped = {(source, name): value for (source, name), value in previous.items()
-               if source in failed and os.environ.get(name) == value}
-    skipped.update({(src.name, name): values[name] for src in sources
-                    for name in src.skipped_existing if name in values})
-    if skipped:
-        _SKIPPED_SOURCE_VALUES_BY_HOME[home_key] = skipped
+    # Concurrent refreshes must not publish the gap between taking and replacing the skipped values.
+    with _DOTENV_LOCK:
+        previous = _SKIPPED_SOURCE_VALUES_BY_HOME.pop(home_key, {})
+        skipped = {(source, name): value for (source, name), value in previous.items()
+                   if source in failed and os.environ.get(name) == value}
+        skipped.update({(src.name, name): values[name] for src in sources
+                        for name in src.skipped_existing if name in values})
+        if skipped:
+            _SKIPPED_SOURCE_VALUES_BY_HOME[home_key] = skipped
 
-    live = {name: rec[1] for name, rec in _SECRET_SOURCE_WRITES_BY_HOME.get(home_key, {}).items()
-            if os.environ.get(name) == rec[1]}
-    live.update({name: value for (_, name), value in skipped.items()})
-    live.update(values)
-    publish_secret_source_values(home_path, live)
+        live = {name: rec[1] for name, rec in _SECRET_SOURCE_WRITES_BY_HOME.get(home_key, {}).items()
+                if os.environ.get(name) == rec[1]}
+        live.update({name: value for (_, name), value in skipped.items()})
+        live.update(values)
+        publish_secret_source_values(home_path, live)
 
 
 def _published_value(name: str, staged: dict) -> str | None:

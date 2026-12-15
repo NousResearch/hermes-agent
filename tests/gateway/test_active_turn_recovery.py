@@ -575,3 +575,29 @@ async def test_a_turn_killed_mid_flight_at_every_boot_is_suspended_not_replayed_
     from gateway.stuck_loop_counts import read_restart_failure_counts
     assert stale_key not in read_restart_failure_counts(tmp_path / GatewayRunner._STUCK_LOOP_FILE)
     _close_store_handles(store)
+
+
+@pytest.mark.asyncio
+async def test_strikes_belong_to_the_session_they_hit_not_its_replacement(tmp_path, monkeypatch):
+    """Two crash strikes, then /new: one crash of the replacement conversation is its first strike,
+    never the old one's third (the route key outlives /new, so it used to suspend the new chat)."""
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+    runner, store = _db_runner(tmp_path)
+    source = _turn(store, "replaced", marked=True, reply=None)
+    key = _entry_for(store, source).session_key
+    threshold = GatewayRunner._STUCK_LOOP_THRESHOLD
+    for boot in range(threshold):
+        if boot == threshold - 1:
+            replacement = store.reset_session(key)  # /new between the crashes
+            store.mark_turn_active(key)
+        _close_store_handles(store)
+        runner.session_store = store = _make_db_store(tmp_path)  # the process died mid-turn
+        await runner._recover_unclean_sessions()
+        assert runner._suspend_stuck_loop_sessions() == 0
+        if boot < threshold - 2:
+            store.mark_turn_active(key)  # the auto-resume turn starts and hangs
+    entry = _entry_for(store, source)
+    assert (entry.session_id, entry.suspended) == (replacement.session_id, False)
+    from gateway.stuck_loop_counts import read_restart_failure_counts
+    assert read_restart_failure_counts(tmp_path / GatewayRunner._STUCK_LOOP_FILE) == {key: 1}
+    _close_store_handles(store)

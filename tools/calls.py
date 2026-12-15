@@ -218,7 +218,7 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         return tool_error(err or "tool_call could not be resolved"), None
     if underlying_name == ts.CONNECTOR_BATCH_SENTINEL:
         if not ts.connections_in_scope(current_defs):
-            from tools.connectors import CONNECTOR_BATCH_SENTINEL, refuse_connector_call
+            from tools.connectors import CONNECTOR_BATCH_SENTINEL, refuse_connector_call  # health: allow PLC0415 -- connector package stays lazy on the tool path
             return refuse_connector_call(CONNECTOR_BATCH_SENTINEL, tool_error(
                 "Connectors are not available in this session.")), None
         return None, (underlying_name, underlying_args, False)
@@ -391,7 +391,7 @@ def _apply_transform_tool_result_hook(function_name: str, function_args: dict[st
 
 def _refused(function_name: str, result: Any) -> Any:
     """A connector call stopped before dispatch says it was not sent; any other tool keeps its error."""
-    from tools.connectors import refuse_connector_call
+    from tools.connectors import refuse_connector_call  # health: allow PLC0415 -- connector package stays lazy on the tool path
     return refuse_connector_call(function_name, result)
 
 

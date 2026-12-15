@@ -673,11 +673,7 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
         block_msg, modified_args = _dispatch_pre_tool_call_hooks(
-            ref.name,
-            ref.args,
-            **tool_hook_ids(agent, ref.task_id, ref.call_id),
-            middleware_trace=list(ref.trace),
-        )
+            ref.name, ref.args, **tool_hook_ids(agent, ref.task_id, ref.call_id), middleware_trace=list(ref.trace))
         return block_msg, (ref.args if modified_args is None else modified_args)
     except Exception:
         return None, ref.args

@@ -31,6 +31,7 @@ import { type AccountOperation, retryable, syncAccountOperation } from '../data/
 import { aliasProblem, type AliasProblem } from '../data/alias'
 import { accountName, type ConnectorPolicyView, connectorToolRows, memberRevision } from '../data/join'
 import { useConnectorToolsSave, type WriteOutcome } from '../data/mutations'
+import { type ImpactName, joinImpactNames } from '../data/package-refs'
 import type { ConnectorToolsView } from '../data/queries'
 import { localServerName, localWord } from '../derive'
 import { facetSummary, toolDisplayName, toolRows } from '../derive-tools'
@@ -1293,7 +1294,8 @@ export function DisconnectModal({
   body,
   busy,
   onCancel,
-  onConfirm
+  onConfirm,
+  users
 }: {
   appName: string
   /** What disconnecting takes away, when it is not the app's tools. */
@@ -1301,6 +1303,8 @@ export function DisconnectModal({
   busy: boolean
   onCancel: () => void
   onConfirm: () => void
+  /** This agent's installed packages that refer to the app; inferred ones are marked "may use". */
+  users?: readonly ImpactName[]
 }) {
   const copy = useConnectionsCopy()
 
@@ -1324,6 +1328,14 @@ export function DisconnectModal({
         <p className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)">
           {body ?? copy.disconnect.body(appName)}
         </p>
+        {users?.length ? (
+          <p
+            className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)"
+            data-slot="disconnect-app-users"
+          >
+            {copy.disconnect.usedBy(joinImpactNames(users, copy.disconnect.mayUse))}
+          </p>
+        ) : null}
         <div className="conn-sheet-actions mt-auto pt-6">
           <Button
             className="bg-(--portal-surface-danger-solid) text-(--portal-text-on-danger) hover:opacity-90"

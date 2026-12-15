@@ -64,3 +64,9 @@ export interface DesktopHalfMismatchTranslations {
   /** The app kept its copy because the package's new desktop half was refused. */
   desktopHalfRefused: (name: string, reason: string) => string
 }
+
+/** Plugin uninstall confirmation: what happens to the connected apps the package refers to. */
+export interface PluginUninstallImpactTranslations {
+  uninstallAppsStay: (apps: string) => string
+  uninstallAppMayUse: (app: string) => string
+}

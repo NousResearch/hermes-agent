@@ -16,6 +16,7 @@ import { ConnectionSheet, type ConnectionSheetProps } from './connection-sheet'
 import { ConnectionToolsPage } from './connection-tools-page'
 
 vi.mock('../data/queries', () => ({
+  useAppUsers: () => undefined,
   useConnectorTools: () => ({ refresh: () => undefined, retry: () => undefined, signedOut: false, status: null, tools: [] })
 }))
 

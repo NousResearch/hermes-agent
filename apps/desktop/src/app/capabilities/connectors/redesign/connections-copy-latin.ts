@@ -71,7 +71,9 @@ export const fr: ConnectionsCopy = {
     body: name => `${name} cessera de fonctionner dans la conversation jusqu’à ce que vous le reconnectiez.`,
     cancel: 'Annuler',
     confirm: 'Déconnecter',
-    title: name => `Déconnecter ${name} ?`
+    mayUse: name => `${name} (peut l’utiliser)`,
+    title: name => `Déconnecter ${name} ?`,
+    usedBy: names => `Plugins de cet agent qui l’utilisent : ${names}.`
   },
   errors: {
     connectBody: 'Vérifiez que vous avez terminé la connexion, puis réessayez.',
@@ -333,7 +335,9 @@ export const de: ConnectionsCopy = {
     body: name => `${name} funktioniert nicht mehr im Chat, bis du es erneut verbindest.`,
     cancel: 'Abbrechen',
     confirm: 'Trennen',
-    title: name => `${name} trennen?`
+    mayUse: name => `${name} (nutzt es möglicherweise)`,
+    title: name => `${name} trennen?`,
+    usedBy: names => `Plugins dieses Agenten, die es nutzen: ${names}.`
   },
   errors: {
     connectBody: 'Prüfe, ob du die Anmeldung abgeschlossen hast, und versuche es erneut.',
@@ -597,7 +601,9 @@ export const es: ConnectionsCopy = {
     body: name => `${name} dejará de funcionar en el chat hasta que la vuelvas a conectar.`,
     cancel: 'Cancelar',
     confirm: 'Desconectar',
-    title: name => `¿Desconectar ${name}?`
+    mayUse: name => `${name} (puede usarla)`,
+    title: name => `¿Desconectar ${name}?`,
+    usedBy: names => `Plugins de este agente que la usan: ${names}.`
   },
   errors: {
     connectBody: 'Comprueba que terminaste de iniciar sesión y vuelve a intentarlo.',

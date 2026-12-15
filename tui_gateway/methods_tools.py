@@ -1650,6 +1650,7 @@ def _plugin_rows() -> list[dict]:
     out = []
     active = pc._category_active_names()
     owned_tools = _plugin_tool_ownership()
+    connector_refs = _tools_mod("tools.connectors.package_refs").package_connector_refs
     entries = pc._discover_all_plugins()
     keys = {entry[5] for entry in entries}
     for name, version, desc, source, _dir, key in sorted(entries):
@@ -1672,6 +1673,9 @@ def _plugin_rows() -> list[dict]:
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
+            # Connected apps the package refers to: the uninstall/disconnect confirmations name them.
+            "connectors": [{"slug": ref.slug, "basis": ref.basis}
+                           for ref in connector_refs(_dir_path)] if source != "bundled" else [],
             **cat.catalog_row_fields(_dir, pins, versions),
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),

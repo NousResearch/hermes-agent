@@ -89,6 +89,14 @@ vi.mock('../data/rpc', async importOriginal => {
 })
 
 vi.mock('../data/queries', () => ({
+  // Two packages on this agent refer to the app: one declares it, one only names its tools.
+  useAppUsers: (_scope: unknown, _app: unknown, enabled: boolean) =>
+    enabled
+      ? [
+          { name: 'mail-digest', uncertain: false },
+          { name: 'triage', uncertain: true }
+        ]
+      : undefined,
   useConnectorTools: () => ({
     refresh: () => undefined,
     retry: () => undefined,
@@ -605,6 +613,13 @@ describe('ConnectionSheet', () => {
     expect(confirm).toBeTruthy()
     fireEvent.click(within(confirm).getByRole('button', { name: 'Disconnect' }))
     await waitFor(() => expect(onDisconnectApp).toHaveBeenCalledTimes(1))
+  })
+
+  it('names the packages on this agent that use the app, marking the inferred one', () => {
+    renderSheet({ initialDisconnect: true })
+
+    const confirm = screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })
+    expect(within(confirm).getByText('Plugins on this agent that use it: mail-digest, triage (may use).')).toBeTruthy()
   })
 
   it('asks the parent to clear its disconnect state when the confirmation is canceled', () => {

@@ -71,7 +71,9 @@ export const ja: ConnectionsCopy = {
     body: name => `再接続するまで、${name} はチャットで使えなくなります。`,
     cancel: 'キャンセル',
     confirm: '切断',
-    title: name => `${name} を切断しますか？`
+    mayUse: name => `${name}（使用している可能性あり）`,
+    title: name => `${name} を切断しますか？`,
+    usedBy: names => `このエージェントでこのアプリを使うプラグイン: ${names}。`
   },
   errors: {
     connectBody: 'サインインを完了したか確認して、もう一度お試しください。',
@@ -335,7 +337,9 @@ export const zh: ConnectionsCopy = {
     body: name => `在你重新连接之前，${name} 将无法在对话中使用。`,
     cancel: '取消',
     confirm: '断开连接',
-    title: name => `断开 ${name}？`
+    mayUse: name => `${name}（可能使用）`,
+    title: name => `断开 ${name}？`,
+    usedBy: names => `此智能体中使用它的插件：${names}。`
   },
   errors: {
     connectBody: '请确认已完成登录，然后重试。',
@@ -597,7 +601,9 @@ export const zhHant: ConnectionsCopy = {
     body: name => `在你重新連線之前，${name} 將無法在對話中使用。`,
     cancel: '取消',
     confirm: '中斷連線',
-    title: name => `中斷 ${name} 的連線？`
+    mayUse: name => `${name}（可能使用）`,
+    title: name => `中斷 ${name} 的連線？`,
+    usedBy: names => `此代理中使用它的外掛程式：${names}。`
   },
   errors: {
     connectBody: '請確認已完成登入，然後再試一次。',
@@ -876,7 +882,9 @@ export const ru: ConnectionsCopy = {
     body: name => `${name} перестанет работать в чате, пока вы снова его не подключите.`,
     cancel: 'Отмена',
     confirm: 'Отключить',
-    title: name => `Отключить ${name}?`
+    mayUse: name => `${name} (возможно, использует)`,
+    title: name => `Отключить ${name}?`,
+    usedBy: names => `Плагины этого агента, которые его используют: ${names}.`
   },
   errors: {
     connectBody: 'Убедитесь, что вход завершён, и повторите попытку.',
@@ -1142,7 +1150,9 @@ export const ar: ConnectionsCopy = {
     body: name => `سيتوقف ${name} عن العمل في المحادثة حتى تعيد الاتصال به.`,
     cancel: 'إلغاء',
     confirm: 'قطع الاتصال',
-    title: name => `قطع اتصال ${name}؟`
+    mayUse: name => `${name} (قد يستخدمه)`,
+    title: name => `قطع اتصال ${name}؟`,
+    usedBy: names => `الإضافات في هذا الوكيل التي تستخدمه: ${names}.`
   },
   errors: {
     connectBody: 'تأكد من إكمال تسجيل الدخول ثم أعد المحاولة.',

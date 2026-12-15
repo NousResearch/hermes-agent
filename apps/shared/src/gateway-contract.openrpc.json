@@ -5389,6 +5389,13 @@
             },
             "title": "Tools",
             "type": "array"
+          },
+          "connectors": {
+            "items": {
+              "$ref": "#/components/schemas/PluginConnectorRef"
+            },
+            "title": "Connectors",
+            "type": "array"
           }
         },
         "required": [
@@ -31044,6 +31051,32 @@
         ],
         "title": "PluginCheckRow",
         "type": "object"
+      },
+      "PluginConnectorRef": {
+        "additionalProperties": false,
+        "properties": {
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "basis": {
+            "$ref": "#/components/schemas/PluginConnectorRefBasis"
+          }
+        },
+        "required": [
+          "slug",
+          "basis"
+        ],
+        "title": "PluginConnectorRef",
+        "type": "object"
+      },
+      "PluginConnectorRefBasis": {
+        "enum": [
+          "declared",
+          "mentioned"
+        ],
+        "title": "PluginConnectorRefBasis",
+        "type": "string"
       },
       "PluginLiveNow": {
         "additionalProperties": false,

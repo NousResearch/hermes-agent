@@ -450,6 +450,20 @@ hermes plugins adopt my-plugin               # track a self-cloned plugin dir (r
 hermes plugins trust-update-url my-plugin    # confirm a changed update_url after review
 ```
 
+### Uninstalling a plugin that uses a connected app
+
+Removing a plugin from one agent never signs Hermes out of an app: a connected app
+(Gmail, Notion and the other apps on the Connections page) belongs to your account, so other
+plugins and agents keep using it. Disconnect the app on the Connections page to sign out.
+
+Hermes Desktop says this on both confirmations. Uninstalling a plugin that refers to a
+connected app names that app as staying connected. Disconnecting an app lists the agent's
+installed plugins that use it; another agent's plugins are never listed. A plugin refers to an app
+through the app's tool names (`connectors__<app>__<tool>`). When one of its skills lists such a tool
+under `metadata.hermes.requires_tools` or `fallback_for_tools`, it **declares** the app. When the
+name only appears in its code, docs or manifest, the confirmation marks it **may use**. That second
+case is a guess, which is why it is labelled. The read never runs plugin code.
+
 ### Update checks and provenance
 
 Hermes records Git install source and revision in `.install-metadata.json`.

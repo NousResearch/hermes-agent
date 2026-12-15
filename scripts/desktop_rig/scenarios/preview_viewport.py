@@ -27,8 +27,13 @@ from pathlib import Path
 EDITOR = '[data-slot="composer-rich-input"]'
 VISIBLE = f"[...document.querySelectorAll('{EDITOR}')].find(e => e.getBoundingClientRect().width > 0)"
 PILL = "[data-preview-viewport]"
-# The visible preview page (a re-shoot leaves the previous run's tab mounted, hidden).
+# This run's preview page (a re-shoot leaves the previous run's tab mounted); run() pins its URL.
 GUEST = "[...document.querySelectorAll('webview')].find(w => w.getBoundingClientRect().width > 0)"
+
+
+def _pin_guest(url: str) -> None:
+    global GUEST
+    GUEST = f"[...document.querySelectorAll('webview')].find(w => w.src.startsWith({json.dumps(url)}))"
 
 PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Acme Console</title>
@@ -132,6 +137,33 @@ def _last_tool_result(leg) -> str:
     return (row or [""])[0] or ""
 
 
+def _await_measured(leg, want: str, timeout: float = 12.0) -> str:
+    """Poll until the pane's badge reports the size the page measured (main never shows one)."""
+    deadline = time.monotonic() + timeout
+    seen = "none"
+    while time.monotonic() < deadline:
+        seen = leg.eval("document.querySelector('[data-preview-viewport]')"
+                        "?.getAttribute('data-preview-viewport-measured') || 'none'")
+        if seen.startswith(want):
+            break
+        time.sleep(0.3)
+    time.sleep(0.6)  # one more paint so the shot shows the page at the new size
+    return seen
+
+
+def _open_last_tool_result(leg) -> str:
+    """Expand the newest tool row so the shot shows what the tool answered (overflow, size)."""
+    # Tool calls fold into the turn's "Worked for Ns" summary: open it, then its tool row.
+    summary = "[...document.querySelectorAll('[data-slot=\"aui_turn-work-summary\"]')].pop()"
+    leg.eval(f"(() => {{ const s = {summary}; const b = s && (s.matches('button') ? s : s.querySelector('button')); "
+             "b && b.click() })()")
+    time.sleep(0.8)
+    leg.eval(f"(() => {{ const s = {summary}; const b = s && [...s.parentElement.querySelectorAll('button')]"
+             ".filter(x => /Drive Preview/.test(x.innerText)).pop(); b && b.click() })()")
+    time.sleep(0.8)
+    return "overflow" if leg.eval("document.body.innerText.includes('Horizontal overflow')") else "hidden"
+
+
 class _Frames:
     """~4 fps full-window PNGs for the MP4 (one leg only)."""
 
@@ -170,8 +202,76 @@ class _Frames:
             self.thread.join(5)
 
 
+def _popout_page(leg, timeout: float = 20.0):
+    """A second CDP session on the popped-out Browser window, or None."""
+    from scripts.desktop_rig.cdp import Leg
+
+    port = leg._ws.socket.getpeername()[1]
+    main = leg.eval("location.href")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pages = [t for t in leg.cdp("Target.getTargets")["targetInfos"]
+                 if t["type"] == "page" and t["url"] != main and not t["url"].startswith("devtools")]
+        hosts = [t for t in pages if "popout" in t["url"].lower() or "browser" in t["url"].lower()] or pages
+        for target in hosts:
+            win = Leg.__new__(Leg)
+            win.name, win.out_dir, win.shots, win.records, win._next = leg.name, leg.out_dir, {}, {}, 0
+            from websockets.sync.client import connect
+            win._ws = connect(f"ws://127.0.0.1:{port}/devtools/page/{target['targetId']}",
+                              max_size=128 * 1024 * 1024, open_timeout=20)
+            if win.eval(f"!!{GUEST}"):
+                return win
+            win.close()
+        time.sleep(0.5)
+    return None
+
+
+def _popout_cancel(leg) -> None:
+    """Pop the Browser out, size it from the chat's turn, Stop the turn: the pop-out restores."""
+    import base64
+
+    # The Browser's "More actions" menu opens on a real pointer press, then "Pop out".
+    at = leg.eval(f"(() => {{ const w = {GUEST}; if (!w) return null; const g = w.getBoundingClientRect(); "
+                  "const b = [...document.querySelectorAll('button[aria-label=\"More actions\"]')].find(x => { "
+                  "const r = x.getBoundingClientRect(); return r.width > 0 && r.left >= g.left && r.right <= g.right + 4 }); "
+                  "if (!b) return null; "
+                  "const r = b.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()")
+    for kind in ("mousePressed", "mouseReleased") if at else ():
+        leg.cdp("Input.dispatchMouseEvent", type=kind, x=at[0], y=at[1], button="left", clickCount=1)
+    time.sleep(0.8)
+    clicked = leg.eval("(() => { const m = [...document.querySelectorAll('[role=menuitem]')]"
+                       ".find(x => x.innerText.trim() === 'Pop out'); m && m.click(); return !!m })()")
+    leg.record("popout_clicked", bool(clicked))
+    win = _popout_page(leg) if clicked else None
+    leg.record("popout_window", bool(win))
+    if not win:
+        return
+    try:
+        leg.record("popout_before_guest", _guest(win).split("@")[0])
+        _send(leg, "Phone width in the popped-out Browser, then wait. "
+              + _bridged("drive_preview", {"action": "viewport", "size": "mobile"}) + " rig-hold: 40")
+        _await_measured(win, "390x844")
+        leg.record("popout_during_guest", _guest(win).split("@")[0])
+        path = leg.out_dir / f"{leg.name}-6-popout-during-turn.png"
+        path.write_bytes(base64.b64decode(win.cdp("Page.captureScreenshot", format="png")["data"]))
+        leg.shots["6-popout-during-turn"] = str(path)
+        leg.click(selector="button.portal-composer-stop", timeout=10)
+        _wait_idle(leg, 30)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and _guest(win).startswith("390x844"):
+            time.sleep(0.4)
+        time.sleep(0.8)
+        leg.record("popout_after_stop_guest", _guest(win).split("@")[0])
+        path = leg.out_dir / f"{leg.name}-7-popout-after-stop.png"
+        path.write_bytes(base64.b64decode(win.cdp("Page.captureScreenshot", format="png")["data"]))
+        leg.shots["7-popout-after-stop"] = str(path)
+    finally:
+        win.close()
+
+
 def run(leg):
     url, server = _serve()
+    _pin_guest(url)
     frames_for = os.environ.get("RIG_VIEWPORT_FRAMES_LEG", "")
     frames = os.environ.get("RIG_VIEWPORT_FRAMES") if leg.name == frames_for else None
     try:
@@ -196,8 +296,9 @@ def run(leg):
             leg.shot("1-pane-size")
 
             _send(leg, "Check the drawer at phone width. "
-                  + _bridged("drive_preview", {"action": "viewport", "size": "mobile"}) + " rig-hold: 9")
-            time.sleep(4.5)
+                  + _bridged("drive_preview", {"action": "viewport", "size": "mobile"}) + " rig-hold: 15")
+            _await_measured(leg, "390x844")
+            leg.shot("2-mobile-during-turn")
             leg.record("mobile_guest", _guest(leg).split("@")[0])
             leg.record("mobile_dpr", _guest(leg).split("@")[-1])
             leg.record("mobile_pill", _pill(leg))
@@ -206,28 +307,28 @@ def run(leg):
                                                 "?.getAttribute('data-preview-viewport-measured') || 'none'"))
             leg.record("mobile_drawer", leg.eval(f"{GUEST}.executeJavaScript("
                                                  "\"getComputedStyle(document.querySelector('nav.drawer')).display\")"))
-            leg.shot("2-mobile-during-turn")
             _wait_idle(leg)
             leg.record("mobile_tool_result", _last_tool_result(leg)[:600])
             time.sleep(1.0)
             leg.record("after_turn_guest", _guest(leg).split("@")[0])
             leg.record("after_turn_pill", _pill(leg))
+            leg.record("after_turn_result_row", _open_last_tool_result(leg))
             leg.shot("3-after-turn")
 
             _send(leg, "Check it at desktop width. "
-                  + _bridged("drive_preview", {"action": "viewport", "size": "desktop"}) + " rig-hold: 7")
-            time.sleep(4.0)
+                  + _bridged("drive_preview", {"action": "viewport", "size": "desktop"}) + " rig-hold: 15")
+            _await_measured(leg, "1440x900")
+            leg.shot("4-desktop-during-turn")
             leg.record("desktop_guest", _guest(leg).split("@")[0])
             leg.record("desktop_pill", _pill(leg))
             leg.record("desktop_drawer", leg.eval(f"{GUEST}.executeJavaScript("
                                                   "\"getComputedStyle(document.querySelector('nav.drawer')).display\")"))
-            leg.shot("4-desktop-during-turn")
             _wait_idle(leg)
             leg.record("desktop_tool_result", _last_tool_result(leg)[:600])
 
             _send(leg, "Phone width at a 3x pixel ratio. "
-                  + _bridged("drive_preview", {"action": "viewport", "size": "mobile@3"}) + " rig-hold: 7")
-            time.sleep(4.0)
+                  + _bridged("drive_preview", {"action": "viewport", "size": "mobile@3"}) + " rig-hold: 15")
+            _await_measured(leg, "390x844@3")
             leg.record("scale_guest", _guest(leg))
             leg.record("scale_badge", leg.eval("document.querySelector('[data-preview-viewport]')"
                                                "?.getAttribute('data-preview-viewport-measured') || 'none'"))
@@ -239,7 +340,7 @@ def run(leg):
 
             _send(leg, "Phone width again, then wait. "
                   + _bridged("drive_preview", {"action": "viewport", "size": "390x844"}) + " rig-hold: 40")
-            time.sleep(4.0)
+            _await_measured(leg, "390x844")
             leg.record("cancel_before_guest", _guest(leg).split("@")[0])
             leg.record("cancel_before_pill", _pill(leg))
             leg.click(selector="button.portal-composer-stop", timeout=10)  # the composer's Stop, a real click
@@ -249,6 +350,7 @@ def run(leg):
             leg.record("cancel_after_guest", _guest(leg).split("@")[0])
             leg.record("cancel_after_pill", _pill(leg))
             leg.shot("5-after-stop")
+            _popout_cancel(leg)
     finally:
         server.terminate()
         server.wait(5)

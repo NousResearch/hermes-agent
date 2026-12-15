@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { createProfile, PROFILE_CREATE_TIMEOUT_MS } from './profiles'
+import { setApiRequestConnection } from './client'
+import { createProfile, exportProfileArchive, PROFILE_CREATE_TIMEOUT_MS } from './profiles'
 
 describe('createProfile request timeout', () => {
   const originalDesktop = window.hermesDesktop
@@ -26,4 +27,23 @@ describe('createProfile request timeout', () => {
       })
     )
   })
+})
+
+it('keeps a native save path on this device even if the active gateway changed while picking it', async () => {
+  const previous = window.hermesDesktop
+  const api = vi.fn(async () => ({ archive: '/tmp/agent.tar.gz', ok: true }))
+  window.hermesDesktop = { api } as unknown as Window['hermesDesktop']
+  setApiRequestConnection('ssh-1')
+
+  try {
+    await exportProfileArchive('glam', { output: '/tmp/agent.tar.gz' })
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'local', path: '/api/profiles/glam/export' })
+    )
+    await exportProfileArchive('glam')
+    expect(api).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 'ssh-1' }))
+  } finally {
+    setApiRequestConnection(null)
+    window.hermesDesktop = previous
+  }
 })

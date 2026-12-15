@@ -1,3 +1,5 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { forgetUserDeviceAgent } from '@/store/user-device'
 import type {
   ProfileCreatePayload,
@@ -133,6 +135,9 @@ export function exportProfileArchive(
   opts: { extraFiles?: Record<string, string>; output?: string } = {}
 ): Promise<{ archive: string; ok: boolean }> {
   return hermesApi<{ archive: string; ok: boolean }>({
+    // A native save path belongs to this device, even if the user switched
+    // gateways while the file picker was open. Staged exports stay ambient.
+    ...(opts.output ? profileOwnerScoped({ connectionId: LOCAL_CONNECTION_ID }) : {}),
     path: `/api/profiles/${encodeURIComponent(name)}/export`,
     method: 'POST',
     body: { extra_files: opts.extraFiles ?? {}, output: opts.output ?? '' },

@@ -22,6 +22,8 @@ import {
   createPausedCronJob,
   type CronJob,
   getAutomationBlueprints,
+  getPausedCronTarget,
+  type PausedCronTarget,
   updateCronJob
 } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -74,7 +76,33 @@ function pausedTarget(source: RoutineSource, profile: string) {
     connectionId, connection?.url, connection?.host, connection?.port, connection?.user, override, profile, backend
   ])
 
-  return { backend, key }
+  return key
+}
+
+interface PausedAttempt {
+  id: string
+  target: string
+  resolved?: PausedCronTarget
+}
+
+/** Bind before the first POST, not after its (possibly lost) response. Repeat the read on every retry. */
+async function resolvePausedAttempt(attempt: PausedAttempt, source: RoutineSource, profile: string, changed: string) {
+  if (attempt.target !== pausedTarget(source, profile)) {
+    throw new Error(changed)
+  }
+
+  const current = await getPausedCronTarget(attempt.id, source.createScope(profile))
+  const previous = attempt.resolved
+
+  if (!current?.install_id || !current.profile || attempt.target !== pausedTarget(source, profile)) {
+    throw new Error(changed)
+  }
+
+  if (previous && (current.install_id !== previous.install_id || current.profile !== previous.profile)) {
+    throw new Error(changed)
+  }
+
+  return current
 }
 
 function confirmedPaused(saved: CronJob, profile: string): boolean {
@@ -189,7 +217,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const [error, setError] = useState<DraftError | null>(null)
   const [saving, setSaving] = useState(false)
   // A retry belongs to this draft on this machine, even if its text changes after a lost response.
-  const [staged, setStaged] = useState<null | { id: string; target: string }>(null)
+  const [staged, setStaged] = useState<null | PausedAttempt>(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const templates = useTemplates(source, draft.profile, !job && start === 'template')
   const set = (patch: Partial<RoutineDraft>) => setDraft(current => ({ ...current, ...patch }))
@@ -216,8 +244,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
       return
     }
 
-    const target = pausedTarget(source, draft.profile)
-    const attempt = staged ?? (paused ? { id: randomUuid(), target: target.key } : null)
+    const attempt = staged ?? (paused ? { id: randomUuid(), target: pausedTarget(source, draft.profile) } : null)
     setStaged(attempt)
     const invalid = validateDraft(draft, job ?? undefined)
     setError(invalid)
@@ -234,13 +261,14 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     const recordFirstRoutine = firstRoutineRecorder(job, source)
 
     try {
-      if (attempt && attempt.target !== target.key) {
-        throw new Error(copy.pausedTargetChanged)
-      }
+      const resolved = attempt
+        ? await resolvePausedAttempt(attempt, source, draft.profile, copy.pausedTargetChanged)
+        : null
+      const bound = attempt && resolved ? { ...attempt, resolved } : null
+      setStaged(bound)
+      const saved = await save(job, draft, source, bound)
 
-      const saved = await save(job, draft, source, attempt?.id)
-
-      if (attempt && saved !== null && !confirmedPaused(saved, target.backend)) {
+      if (resolved && saved !== null && !confirmedPaused(saved, resolved.profile)) {
         throw new Error(copy.pauseUnconfirmed)
       }
 
@@ -393,7 +421,12 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
 }
 
 /** A stale answer after a switch is null. A paused attempt never uses the armed create route. */
-function save(job: CronJob | null, draft: RoutineDraft, source: RoutineSource, draftId?: string): Promise<CronJob | null> {
+function save(
+  job: CronJob | null,
+  draft: RoutineDraft,
+  source: RoutineSource,
+  attempt: null | { id: string; resolved: PausedCronTarget }
+): Promise<CronJob | null> {
   return source.mutate(() => {
     if (job) {
       return updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
@@ -402,6 +435,6 @@ function save(job: CronJob | null, draft: RoutineDraft, source: RoutineSource, d
     const scope = source.createScope(draft.profile)
     const body = createPayload(draft)
 
-    return draftId ? createPausedCronJob(draftId, body, scope) : createCronJob(body, scope)
+    return attempt ? createPausedCronJob(attempt.id, body, scope, attempt.resolved) : createCronJob(body, scope)
   })
 }

@@ -43,6 +43,7 @@ const api = vi.hoisted(() => ({
   getCronJobRuns: vi.fn(),
   getCronJobs: vi.fn(),
   getOwnerCronDeliveryTargets: vi.fn(),
+  getPausedCronTarget: vi.fn(),
   pauseCronJob: vi.fn(),
   resumeCronJob: vi.fn(),
   triggerCronJob: vi.fn(),
@@ -672,7 +673,9 @@ describe('creating a routine', () => {
   })
 
   it('saves a new routine paused in its one create request, then opens it to inspect before it is armed', async () => {
-    api.createPausedCronJob.mockResolvedValue({ ...paused, next_run_at: null, id: 'job-staged', name: 'Inbox sweep', profile: 'ops' })
+    const target = { install_id: 'machine', profile: 'main-ops' }
+    api.getPausedCronTarget.mockResolvedValue(target)
+    api.createPausedCronJob.mockResolvedValue({ ...paused, next_run_at: null, id: 'job-staged', name: 'Inbox sweep', profile: target.profile })
     openRoutineSheet({ mode: 'create', profile: 'ops' })
     renderPage()
     const created = await screen.findByRole('dialog', { name: copy.createTitle })
@@ -689,7 +692,8 @@ describe('creating a routine', () => {
     expect(api.createPausedCronJob).toHaveBeenCalledWith(
       expect.any(String),
       { deliver: 'local', name: 'Inbox sweep', prompt: 'Summarize my inbox', schedule: '0 9 * * *' },
-      { profile: 'ops' }
+      { profile: 'ops' },
+      target
     )
     expect(api.pauseCronJob).not.toHaveBeenCalled()
     expect(api.resumeCronJob).not.toHaveBeenCalled()
@@ -697,13 +701,15 @@ describe('creating a routine', () => {
       expect.objectContaining({ message: `Inbox sweep · ${copy.savedPaused}`, title: en.cron.created })
     )
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect($routineSelection.get()).toEqual({ id: 'job-staged', profile: 'ops' })
+    expect($routineSelection.get()).toEqual({ id: 'job-staged', profile: target.profile })
   })
 
   it('keeps the paused draft in its sheet when the save fails, and never sends an armed copy', async ({ onTestFinished }) => {
     const before = $apiRequestScope.get()
     onTestFinished(() => $apiRequestScope.set(before))
     $apiRequestScope.set({ ...before, connectionId: 'gateway' })
+    const target = { install_id: 'machine', profile: 'default' }
+    api.getPausedCronTarget.mockResolvedValue(target)
     api.createPausedCronJob.mockRejectedValue(new Error('network down'))
     renderPage()
     const created = await openNewRoutine()
@@ -727,7 +733,11 @@ describe('creating a routine', () => {
     }
 
     await act(async () => fireEvent.submit(form))
-    expect(api.createPausedCronJob).toHaveBeenLastCalledWith(key, { ...payload, prompt: 'Updated draft' }, owner)
+    expect(api.createPausedCronJob).toHaveBeenLastCalledWith(key, { ...payload, prompt: 'Updated draft' }, owner, target)
+    for (const change of [{ profile: 'remapped' }, { install_id: 'different' }]) {
+      api.getPausedCronTarget.mockResolvedValueOnce({ ...target, ...change })
+      await act(async () => fireEvent.submit(form))
+    }
     expect(api.createPausedCronJob).toHaveBeenCalledTimes(2)
     const original = $apiRequestScope.get()
     const registry = $connectionsRegistry.get()

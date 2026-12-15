@@ -398,15 +398,20 @@ The same `paused` boolean and optional `paused_reason` string are accepted by
 future run.
 
 In the desktop app, choose **Save paused** to review the routine before pressing
-**Resume**. Desktop sends `paused: true` to `POST /api/cron/jobs/paused/{draft_id}`
-with the selected profile. An older server without that route cannot create the
-routine. Desktop never falls back to an enabled save.
+**Resume**. Desktop reads `GET /api/cron/jobs/paused/{draft_id}` to identify the
+machine and the actual profile behind the selected agent, including a remote
+alias. It sends `paused: true` in a single POST to the same route, guarded by
+`expected_install` and `expected_profile`. If the destination changes or an
+older server lacks the route, Desktop stops rather than creating an enabled
+routine or sending the draft to another agent.
 
 If the response is lost, retry **Save paused** in the same sheet on the same machine.
 Pressing Enter also retries paused. An unchanged retry opens the original routine.
 If you changed the draft after the server saved it, open the saved routine in
 **Routines** to edit it instead. Closing the sheet and starting a new routine
-creates a new draft, so check the list first.
+creates a new draft, so check the list first. A retry cannot restore a deleted
+or expired routine. The profile keeps an empty marker named by a hash of the
+draft key, not the routine's name, instructions, or schedule.
 
 Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run

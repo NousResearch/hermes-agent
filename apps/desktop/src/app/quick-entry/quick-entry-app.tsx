@@ -350,20 +350,6 @@ function QuickComposer() {
             ))}
           </select>
           <span style={{ flex: 1 }} />
-          {state.recipient && state.files.length > 0 && (
-            <span
-              data-slot="quick-entry-recipient"
-              style={{ color: 'var(--muted-foreground, #8a8a8a)', fontSize: 11, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-            >
-              {copy.fileRecipient.replace('{recipient}', quickEntryRecipientName(state.recipient, copy.currentChat))}
-            </span>
-          )}
-          <QuickEntryFileChips
-            busy={quickEntryBusy(state)}
-            files={state.files}
-            onRemove={removeFile}
-            removeLabel={copy.fileRemove}
-          />
           {state.window ? (
             <span
               data-slot="quick-entry-window"
@@ -409,6 +395,20 @@ function QuickComposer() {
             </button>
           ) : null}
         </div>
+        {state.files.length > 0 && (
+          <QuickEntryFileChips
+            busy={quickEntryBusy(state)}
+            files={state.files}
+            hidden={picking}
+            onRemove={removeFile}
+            recipient={
+              state.recipient
+                ? copy.fileRecipient.replace('{recipient}', quickEntryRecipientName(state.recipient, copy.currentChat))
+                : null
+            }
+            removeLabel={copy.fileRemove}
+          />
+        )}
         <QuickEntryFileError message={state.error ? null : fileError} />
         {state.error ? (
           <div role="alert" style={{ color: 'var(--destructive, #ef4444)', fontSize: 11 }}>

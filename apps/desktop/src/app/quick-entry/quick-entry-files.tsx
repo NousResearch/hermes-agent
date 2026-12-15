@@ -98,45 +98,87 @@ export function useQuickEntryFiles(
   }
 }
 
+/** Staged files get their own row, so a long chat name in the target row can
+ *  never squeeze them: one line high (the window has a fixed size), scrolling
+ *  sideways, every chip keeping its name and its remove button. */
 export function QuickEntryFileChips({
   busy,
   files,
+  hidden,
   onRemove,
+  recipient,
   removeLabel
 }: {
   busy: boolean
   files: QuickEntryFileAttachment[]
+  hidden: boolean
   onRemove: (id: string) => void
+  recipient: null | string
   removeLabel: string
 }) {
-  return files.map(file => (
-    <span
-      data-slot="quick-entry-file"
-      key={file.id}
-      style={{ alignItems: 'center', display: 'flex', gap: 4, maxWidth: 180, minWidth: 0 }}
+  return (
+    <div
+      data-slot="quick-entry-files"
+      style={{
+        alignItems: 'center',
+        display: hidden ? 'none' : 'flex',
+        flexWrap: 'nowrap',
+        gap: 8,
+        maxWidth: '100%',
+        minWidth: 0,
+        overflowX: 'auto',
+        overflowY: 'hidden'
+      }}
     >
-      <span
-        style={{
-          color: 'var(--foreground, #eee)',
-          fontSize: 11,
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap'
-        }}
-      >
-        {file.label}
-      </span>
-      <button
-        aria-label={removeLabel.replace('{file}', file.label)}
-        disabled={busy}
-        onClick={() => onRemove(file.id)}
-        style={QUICK_ENTRY_SMALL_BUTTON_STYLE}
-        type="button"
-      >
-        ×
-      </button>
-    </span>
-  ))
+      {recipient && (
+        <span
+          data-slot="quick-entry-recipient"
+          style={{
+            color: 'var(--muted-foreground, #8a8a8a)',
+            flexShrink: 0,
+            fontSize: 11,
+            maxWidth: 220,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap'
+          }}
+          title={recipient}
+        >
+          {recipient}
+        </span>
+      )}
+      {files.map(file => (
+        <span
+          data-slot="quick-entry-file"
+          key={file.id}
+          style={{ alignItems: 'center', display: 'flex', flexShrink: 0, gap: 4, maxWidth: 180 }}
+          title={file.label}
+        >
+          <span
+            style={{
+              color: 'var(--foreground, #eee)',
+              fontSize: 11,
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            {file.label}
+          </span>
+          <button
+            aria-label={removeLabel.replace('{file}', file.label)}
+            disabled={busy}
+            onClick={() => onRemove(file.id)}
+            style={{ ...QUICK_ENTRY_SMALL_BUTTON_STYLE, flexShrink: 0 }}
+            type="button"
+          >
+            ×
+          </button>
+        </span>
+      ))}
+    </div>
+  )
 }
 
 export function QuickEntryFileError({ message }: { message: null | string }) {

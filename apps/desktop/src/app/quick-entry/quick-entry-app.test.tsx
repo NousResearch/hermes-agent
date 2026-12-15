@@ -144,7 +144,7 @@ describe('QuickEntryApp', () => {
       stageFile: vi.fn(() => new Promise(resolve => pending.push(resolve))),
       submit
     })
-    render(<QuickEntryApp />)
+    const { container } = render(<QuickEntryApp />)
     act(() => pushState?.({ connected: true, current: { agent: 'work', chat: 'alpha', machine: 'local' }, sessions: [] }))
     const input = screen.getByRole('textbox')
     fireEvent.change(input, { target: { value: 'summarize' } })
@@ -157,6 +157,11 @@ describe('QuickEntryApp', () => {
     await enter()
     expect(submit).not.toHaveBeenCalled()
     await act(async () => pending[1]({ id: 'b', label: 'b.pdf' }))
+    // Files sit in their own sideways-scrolling row, never squeezed by the target picker.
+    const row = container.querySelector<HTMLElement>('[data-slot=quick-entry-files]')!
+    expect(row.querySelectorAll('[data-slot=quick-entry-file] button')).toHaveLength(2)
+    expect(row.querySelector('select')).toBeNull()
+    expect(row.style.overflowX).toBe('auto')
     await enter()
     expect(submit).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ fileAttachments: ['a', 'b'], target: 'current', text: 'summarize' })

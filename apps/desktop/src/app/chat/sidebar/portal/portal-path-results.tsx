@@ -39,14 +39,17 @@ export function PortalPathResults({ hits, onQuery }: PortalPathResultsProps) {
       return
     }
 
+    // The file is read and its tab kept under the agent that answered, never the chat on screen.
+    const owner = { connectionId: hit.connectionId ?? undefined, profile: hit.profile }
+
     try {
-      const target = await normalizeOrLocalPreviewTarget(hit.path)
+      const target = await normalizeOrLocalPreviewTarget(hit.path, null, { owner })
 
       if (!target) {
         throw new Error(copy.pathOpenFailed(hit.display))
       }
 
-      openPreview(target)
+      openPreview(target, undefined, undefined, hit.profile, hit.connectionId)
     } catch (error) {
       notifyError(error, copy.pathOpenFailed(hit.display))
     }

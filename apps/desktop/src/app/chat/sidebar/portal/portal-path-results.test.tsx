@@ -14,6 +14,7 @@ import { PortalPathResults } from './portal-path-results'
 import type { AgentProjectPathHit } from './use-project-path-search'
 
 const hit = (kind: AgentProjectPathHit['kind'], display: string, path: null | string, profile = 'default') => ({
+  connectionId: 'machine-b',
   display,
   kind,
   path,
@@ -50,7 +51,11 @@ describe('project and file answers in sidebar search', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Notes\.md/ }))
     await waitFor(() => expect(preview.open).toHaveBeenCalledTimes(1))
-    expect(preview.normalize).toHaveBeenCalledWith('/w/a/Notes.md')
+    // Read and kept under the agent that answered (machine B's `default`), not the chat on screen.
+    expect(preview.normalize).toHaveBeenCalledWith('/w/a/Notes.md', null, {
+      owner: { connectionId: 'machine-b', profile: 'default' }
+    })
+    expect(preview.open.mock.calls[0].slice(3)).toEqual(['default', 'machine-b'])
     expect(onQuery).toHaveBeenCalledTimes(2)
   })
 
@@ -60,7 +65,10 @@ describe('project and file answers in sidebar search', () => {
 
     rerender(
       <PortalPathResults
-        hits={[hit('file', 'Project A/Notes.md', '/w/a/Notes.md'), hit('file', 'Project A/Notes.md', '/x/a/Notes.md', 'work')]}
+        hits={[
+          hit('file', 'Project A/Notes.md', '/w/a/Notes.md'),
+          hit('file', 'Project A/Notes.md', '/x/a/Notes.md', 'work')
+        ]}
         onQuery={() => undefined}
       />
     )

@@ -42,6 +42,8 @@ export interface PortalProjectsCopy {
   /** Sidebar search section for project and file answers (portal-path-results.tsx). */
   pathResults: string
   pathOpenFailed: (path: string) => string
+  /** Shown when a backend could not answer the project and file search (not when it lacks it). */
+  pathSearchFailed: string
 }
 
 const COPY: Record<BundledLocale, PortalProjectsCopy> = {
@@ -83,7 +85,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importDone: count => `Synced ${count} local project filing${count === 1 ? '' : 's'} to this Hermes.`,
     importNothing: 'All local project filings were already synced or no longer apply.',
     pathResults: 'Projects and files',
-    pathOpenFailed: path => `Could not open ${path}.`
+    pathOpenFailed: path => `Could not open ${path}.`,
+    pathSearchFailed: 'Could not search project files.'
   },
   fr: {
     newChat: 'Nouvelle discussion',
@@ -124,7 +127,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importDone: count => `Classements locaux synchronisés avec ce Hermes : ${count}.`,
     importNothing: 'Tous les classements locaux sont déjà synchronisés ou ne s’appliquent plus.',
     pathResults: 'Projets et fichiers',
-    pathOpenFailed: path => `Impossible d’ouvrir ${path}.`
+    pathOpenFailed: path => `Impossible d’ouvrir ${path}.`,
+    pathSearchFailed: 'Impossible de rechercher dans les fichiers des projets.'
   },
   de: {
     newChat: 'Neuer Chat',
@@ -164,7 +168,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importDone: count => `Lokale Projektzuordnungen mit diesem Hermes synchronisiert: ${count}.`,
     importNothing: 'Alle lokalen Projektzuordnungen sind bereits synchronisiert oder gelten nicht mehr.',
     pathResults: 'Projekte und Dateien',
-    pathOpenFailed: path => `${path} konnte nicht geöffnet werden.`
+    pathOpenFailed: path => `${path} konnte nicht geöffnet werden.`,
+    pathSearchFailed: 'Projektdateien konnten nicht durchsucht werden.'
   },
   es: {
     newChat: 'Nuevo chat',
@@ -204,7 +209,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importDone: count => `Asignaciones locales sincronizadas con este Hermes: ${count}.`,
     importNothing: 'Todas las asignaciones locales a proyectos ya estaban sincronizadas o ya no aplican.',
     pathResults: 'Proyectos y archivos',
-    pathOpenFailed: path => `No se pudo abrir ${path}.`
+    pathOpenFailed: path => `No se pudo abrir ${path}.`,
+    pathSearchFailed: 'No se pudieron buscar los archivos de los proyectos.'
   },
   ja: {
     newChat: '新しいチャット',
@@ -244,7 +250,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importDone: count => `ローカルで整理したチャット ${count} 件をこの Hermes に同期しました。`,
     importNothing: 'ローカルのプロジェクト整理はすべて同期済みか、もう適用されません。',
     pathResults: 'プロジェクトとファイル',
-    pathOpenFailed: path => `${path} を開けませんでした。`
+    pathOpenFailed: path => `${path} を開けませんでした。`,
+    pathSearchFailed: 'プロジェクトのファイルを検索できませんでした。'
   },
   zh: {
     newChat: '新建对话',
@@ -283,7 +290,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importDone: count => `已将本地归入项目的 ${count} 个对话同步到此 Hermes。`,
     importNothing: '所有本地项目归类均已同步，或已不再适用。',
     pathResults: '项目和文件',
-    pathOpenFailed: path => `无法打开 ${path}。`
+    pathOpenFailed: path => `无法打开 ${path}。`,
+    pathSearchFailed: '无法搜索项目文件。'
   },
   'zh-hant': {
     newChat: '新增對話',
@@ -322,7 +330,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importDone: count => `已將本機歸入專案的 ${count} 個對話同步到此 Hermes。`,
     importNothing: '所有本機專案歸類皆已同步，或已不再適用。',
     pathResults: '專案與檔案',
-    pathOpenFailed: path => `無法開啟 ${path}。`
+    pathOpenFailed: path => `無法開啟 ${path}。`,
+    pathSearchFailed: '無法搜尋專案檔案。'
   },
   ru: {
     newChat: 'Новый чат',
@@ -362,7 +371,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importDone: count => `Локальные привязки к проектам синхронизированы с этим Hermes: ${count}.`,
     importNothing: 'Все локальные привязки к проектам уже синхронизированы или больше не действуют.',
     pathResults: 'Проекты и файлы',
-    pathOpenFailed: path => `Не удалось открыть ${path}.`
+    pathOpenFailed: path => `Не удалось открыть ${path}.`,
+    pathSearchFailed: 'Не удалось выполнить поиск по файлам проектов.'
   },
   ar: {
     newChat: 'محادثة جديدة',
@@ -402,7 +412,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importDone: count => `تمت مزامنة الروابط المحلية بين المحادثات والمشاريع مع Hermes هذا: ${count}.`,
     importNothing: 'كل الروابط المحلية بين المحادثات والمشاريع متزامنة بالفعل أو لم تعد سارية.',
     pathResults: 'المشاريع والملفات',
-    pathOpenFailed: path => `تعذّر فتح ${path}.`
+    pathOpenFailed: path => `تعذّر فتح ${path}.`,
+    pathSearchFailed: 'تعذّر البحث في ملفات المشاريع.'
   }
 }
 

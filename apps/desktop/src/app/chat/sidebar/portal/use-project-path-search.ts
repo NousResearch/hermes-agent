@@ -2,6 +2,9 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import { capabilityScoped, hermesApi } from '@/api/client'
+import { isMissingRestEndpoint } from '@/lib/gateway-rpc'
+import { changeNoticeConnectionMatches, normalizeChangeProfile } from '@/store/change-notice-keys'
+import { $projectsChangeTick, type ProjectsChangeNotice, projectsChangeNoticeForTick } from '@/store/live-sync'
 import { $profiles } from '@/store/profile'
 
 import { useSimplifiedOwner } from '../use-simplified-agents'
@@ -18,20 +21,65 @@ export interface ProjectPathHit {
 }
 
 export interface AgentProjectPathHit extends ProjectPathHit {
+  /** The connection whose agent answered: its file opens through that machine only. */
+  connectionId: null | string
   /** The agent (profile) whose project answered. */
   profile: string
 }
 
+/** The current search's answers: only those of exactly this scope (connection, agents, query and
+ *  project-tree revision), whether they are still coming, and whether a backend failed to answer.
+ *  An older backend without the endpoint is neither: it simply has no answers. */
+export interface ProjectPathSearch {
+  failed: boolean
+  hits: AgentProjectPathHit[]
+  pending: boolean
+}
+
 const SEARCH_DEBOUNCE_MS = 200
+const IDLE: ProjectPathSearch = { failed: false, hits: [], pending: false }
+
+/** Does a `projects.changed` notice touch one of these agents' project trees on this connection? */
+export function projectsNoticeTouches(notice: ProjectsChangeNotice, owner: null | string, profiles: string[]): boolean {
+  if (notice.connectionId === null && notice.profiles === null) {
+    return true
+  }
+
+  if (!changeNoticeConnectionMatches(notice.connectionId, owner)) {
+    return false
+  }
+
+  const names = new Set(profiles.map(normalizeChangeProfile))
+
+  return notice.profiles === null || notice.profiles.some(profile => names.has(profile))
+}
+
+/** Counts project-tree changes of these agents, so a folder taken off a project (or a project
+ *  archived) drops its answers while the search text stays the same. */
+function useProjectTreeRevision(owner: null | string, profileKey: string): number {
+  const tick = useStore($projectsChangeTick)
+  const [revision, setRevision] = useState(0)
+
+  useEffect(() => {
+    if (tick && projectsNoticeTouches(projectsChangeNoticeForTick(tick), owner, JSON.parse(profileKey))) {
+      setRevision(current => current + 1)
+    }
+  }, [owner, profileKey, tick])
+
+  return revision
+}
 
 /** Projects by name and their files by a `<project>/<path>` query, from the agents on this window's
  *  machine only: a file hit opens through this window's file preview, so another machine's paths are
- *  never asked for. A backend without the endpoint answers nothing. */
-export function useProjectPathSearch(query: string): AgentProjectPathHit[] {
+ *  never asked for. Answers are kept under the full scope that produced them, so switching
+ *  connection, losing an agent or changing a project's folders never shows an older scope's rows. */
+export function useProjectPathSearch(query: string): ProjectPathSearch {
   const profiles = useStore($profiles)
   const owner = useSimplifiedOwner()
   const profileKey = JSON.stringify(profiles.map(profile => profile.name))
-  const [state, setState] = useState<{ hits: AgentProjectPathHit[]; query: string }>({ hits: [], query: '' })
+  const revision = useProjectTreeRevision(owner, profileKey)
+  const scope = JSON.stringify([owner, profileKey, query, revision])
+  const [answer, setAnswer] = useState<ProjectPathSearch & { scope: string }>({ ...IDLE, scope: '' })
 
   useEffect(() => {
     if (!query) {
@@ -49,12 +97,17 @@ export function useProjectPathSearch(query: string): AgentProjectPathHit[] {
             path: `/api/files/project-paths?q=${encodeURIComponent(query)}&profile=${encodeURIComponent(profile)}`
           })
 
-          return response.results.map(hit => ({ ...hit, profile }))
+          return response.results.map(hit => ({ ...hit, connectionId: owner, profile }))
         })
       )
 
       if (!cancelled) {
-        setState({ hits: answers.flatMap(answer => (answer.status === 'fulfilled' ? answer.value : [])), query })
+        setAnswer({
+          failed: answers.some(result => result.status === 'rejected' && !isMissingRestEndpoint(result.reason)),
+          hits: answers.flatMap(result => (result.status === 'fulfilled' ? result.value : [])),
+          pending: false,
+          scope
+        })
       }
     }, SEARCH_DEBOUNCE_MS)
 
@@ -62,8 +115,15 @@ export function useProjectPathSearch(query: string): AgentProjectPathHit[] {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [owner, profileKey, query])
+  }, [owner, profileKey, query, scope])
 
-  // A stale answer never shows under a newer query.
-  return query && state.query === query ? state.hits : []
+  if (!query) {
+    return IDLE
+  }
+
+  if (answer.scope !== scope) {
+    return { ...IDLE, pending: true }
+  }
+
+  return { failed: answer.failed, hits: answer.hits, pending: false }
 }

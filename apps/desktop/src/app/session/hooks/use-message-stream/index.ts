@@ -17,7 +17,6 @@ import {
   mergeFinalAssistantText,
   normalizeWs,
   partsText,
-  queuedPromptAwaitsNextTurn,
   reasoningPart,
   renderMediaTags,
   sealOpenToolParts,
@@ -695,11 +694,7 @@ export function useMessageStream({
           // completion) would otherwise draw that call a second time. A queued
           // prompt row is passed over only until its own turn starts; from then
           // on it is that turn's boundary.
-          skip: state =>
-            isRedeliveredToolEvent(state.messages, payload, phase, {
-              queuedIsNextTurn: queuedPromptAwaitsNextTurn(state.messages),
-              turnAnchorId: state.turnAnchorId
-            })
+          skip: state => isRedeliveredToolEvent(state.messages, payload, phase, state.turnAnchorId)
         },
         occurredAt
       )
@@ -1147,9 +1142,7 @@ export function useMessageStream({
         // tool-call parts that never saw their completion event.
         // A bubble a steer sealed while its tool ran stays pending for that tool's
         // result; the turn is over now, so a lost tool.complete must not keep it spinning.
-        nextMessages = nextMessages.map(message =>
-          message.pending ? { ...message, pending: false } : message
-        )
+        nextMessages = nextMessages.map(message => (message.pending ? { ...message, pending: false } : message))
         nextMessages = bindReceiptUserRows(sealOpenToolParts(nextMessages), persistedTurn)
 
         const hasInlineError = nextMessages.some(

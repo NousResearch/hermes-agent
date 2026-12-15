@@ -262,6 +262,17 @@ describe('a re-delivered event for a call this turn already finished', () => {
     expect(rows()).toHaveLength(1)
   })
 
+  it('uses the latest projected prompt when several queued rows precede a replay', () => {
+    dispatch('none')
+    projectQueuedPrompt(106)
+    event('message.start', 107)
+    projectQueuedPrompt(108)
+    start(109)
+    complete(110)
+
+    expect(rows()).toHaveLength(1)
+  })
+
   it('draws a copy once when it arrives after the turn ends but before the queued prompt starts', () => {
     dispatch('none')
     projectQueuedPrompt(106)

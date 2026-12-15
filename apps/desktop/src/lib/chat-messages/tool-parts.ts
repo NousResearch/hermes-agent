@@ -471,7 +471,7 @@ export function toolCallOwnerMessageId(
     return null
   }
 
-  const anchorIndex = turnAnchorId ? messages.findIndex(message => message.id === turnAnchorId) : -1
+  let anchorIndex: number | undefined
 
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = messages[messageIndex]
@@ -491,10 +491,18 @@ export function toolCallOwnerMessageId(
       // (`pending`/`interim` both false) is history, not the new call's owner;
       // a session-wide boundary bit is deliberately not consulted, since it
       // can be raised by a different bubble than the candidate row.
-      const inFlight = message.pending || (message.interim && messageIndex > anchorIndex)
+      if (phase === 'running' && part.completedAt !== undefined && !message.pending) {
+        if (!message.interim) {
+          continue
+        }
 
-      if (phase === 'running' && part.completedAt !== undefined && !inFlight) {
-        continue
+        // Only this ambiguous sealed row needs the turn boundary. A completion
+        // usually owns the tail and must not scan the whole transcript first.
+        anchorIndex ??= turnAnchorId ? messages.findIndex(row => row.id === turnAnchorId) : -1
+
+        if (messageIndex <= anchorIndex) {
+          continue
+        }
       }
 
       return message.id
@@ -555,21 +563,6 @@ export function toolEventOwnerMessageId(
 
 const isQueuedPromptRow = (message: ChatMessage) => message.role === 'user' && message.id.startsWith('user-queued-')
 
-/**
- * True while a projected queued prompt still waits for a later turn.
- *
- * Resume projects the queued prompt below the running turn's rows, and it
- * stays on screen after its own turn starts, until history replaces it. The
- * next `message.start` after it is drawn is that prompt's turn starting, so
- * `markQueuedPromptStarted` records it on the row. Until then the row belongs
- * to a later turn, whatever the running turn has drawn above or below it.
- */
-export function queuedPromptAwaitsNextTurn(messages: ChatMessage[]): boolean {
-  const queued = messages.findLast(isQueuedPromptRow)
-
-  return Boolean(queued && !queued.queuedTurnStarted)
-}
-
 /** Record that the queued prompt's turn has started (on `message.start`). */
 export function markQueuedPromptStarted(messages: ChatMessage[]): ChatMessage[] {
   const queuedIndex = messages.findLastIndex(isQueuedPromptRow)
@@ -596,7 +589,7 @@ export function markQueuedPromptStarted(messages: ChatMessage[]): ChatMessage[] 
  * arguments (the same keys, ignoring the ones the event itself adds), a
  * completion the same result. The search stops at the newest user message;
  * a projected queued prompt is passed over only while it still waits for a
- * later turn (`queuedPromptAwaitsNextTurn`). A later turn that reuses an id
+ * later turn. A later turn that reuses an id
  * with the same arguments gets its own row.
  *
  * Content can't tell one case apart: an older constant-id backend running the
@@ -608,7 +601,7 @@ export function isRedeliveredToolEvent(
   messages: ChatMessage[],
   payload: GatewayEventPayload | undefined,
   phase: 'running' | 'complete',
-  { queuedIsNextTurn = false, turnAnchorId }: { queuedIsNextTurn?: boolean; turnAnchorId?: null | string } = {}
+  turnAnchorId?: null | string
 ): boolean {
   const stableId = toolId(payload)
 
@@ -625,11 +618,27 @@ export function isRedeliveredToolEvent(
       ? payload?.result !== undefined && sameJson(payload.result, part.result)
       : sameCallArgs(part.args, payload)
 
+  let queuedIsNextTurn: boolean | undefined
+
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = messages[messageIndex]
 
-    if (message.id === ownerId || (message.role === 'user' && !(queuedIsNextTurn && isQueuedPromptRow(message)))) {
+    if (message.id === ownerId) {
       return false
+    }
+
+    if (message.role === 'user') {
+      if (!isQueuedPromptRow(message)) {
+        return false
+      }
+
+      // Resume can project queued rows while the running turn is still
+      // producing. The newest projection decides, just as at message.start.
+      queuedIsNextTurn ??= !message.queuedTurnStarted
+
+      if (!queuedIsNextTurn) {
+        return false
+      }
     }
 
     for (const part of message.parts) {

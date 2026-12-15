@@ -38,7 +38,7 @@ def stamp_profile(projects: list[dict], profile: str) -> None:
     rows whose ``profile_name`` is NULL) for cross-profile routing."""
     for project in projects:
         lanes = [g for repo in project.get("repos") or [] for g in repo.get("groups") or []]
-        for session in (project.get("previewSessions") or []) + [
+        for session in (project.get("previewSessions") or []) + (project.get("shelfSessions") or []) + [
                 s for g in lanes for s in g.get("sessions") or []]:
             session["profile"] = profile
 
@@ -114,6 +114,11 @@ def _field(row: dict, key: str) -> str:
 
 def _session_time(session: dict) -> float:
     return float(session.get("last_active") or session.get("started_at") or 0)
+
+
+def session_order_key(session: dict) -> tuple[float, str]:
+    """Total-order sort key (timestamp, id) so equal-timestamp chats page deterministically."""
+    return (_session_time(session), str(session.get("id") or ""))
 
 
 def _last_active(sessions: list[dict]) -> float:
@@ -257,12 +262,37 @@ def _repo_node(root: str, label: str) -> dict:
     return {"id": root, "label": label, "path": root, "groups": [], "sessionCount": 0}
 
 
-def _build_repos(sessions: list[dict], resolve: Optional[Resolve], hydrate: bool) -> list[dict]:
-    """Build the ``repo -> lane -> sessions`` subtree for a set of sessions."""
+def _placement_memo(resolve: Optional[Resolve]) -> Callable[[dict], Optional[dict]]:
+    """``_place_session`` memoized for one pass over sessions. Rows sharing a cwd, branch and
+    persisted root place identically, and an unresolvable cwd costs up to
+    ``_MAX_SIBLING_PROBES`` resolver calls plus path rewrites per row. Callers only read the
+    shared placement dicts."""
+    memo: dict[tuple[str, str, str], Optional[dict]] = {}
+
+    def place(session: dict) -> Optional[dict]:
+        key = (_field(session, "cwd"), _field(session, "git_branch"), _field(session, "git_repo_root"))
+        if key not in memo:
+            memo[key] = _place_session(session, resolve)
+        return memo[key]
+
+    return place
+
+
+def _build_repos(
+        sessions: list[dict], resolve: Optional[Resolve], hydrate: bool, *,
+        include_unplaced: bool = False, include_lane_counts: bool = False) -> list[dict]:
+    """Build the ``repo -> lane -> sessions`` subtree for a set of sessions.
+
+    When *include_unplaced* is True (explicit Tier 1 projects), sessions with no cwd or git root
+    keep a synthetic folder-less lane so ``projects.project_sessions`` never drops them."""
     lanes: dict[str, tuple[dict, dict]] = {}  # lane identity -> (group, placement)
+    unplaced: list[dict] = []
+    place = _placement_memo(resolve)
     for session in sessions:
-        placement = _place_session(session, resolve)
+        placement = place(session)
         if not placement:
+            if include_unplaced:
+                unplaced.append(session)
             continue
         lane_identity = _lane_key(placement["lane_key"])
         if lane_identity not in lanes:
@@ -272,7 +302,9 @@ def _build_repos(sessions: list[dict], resolve: Optional[Resolve], hydrate: bool
         lanes[lane_identity][0]["sessions"].append(session)
     repos: dict[str, dict] = {}
     for group, placement in lanes.values():
-        group["sessions"].sort(key=_session_time, reverse=True)
+        group["sessions"].sort(key=session_order_key, reverse=True)
+        if include_lane_counts:
+            group["sessionCount"] = len(group["sessions"])
         repo_key = placement["repo_key"]
         repo = repos.setdefault(_path_key(repo_key), _repo_node(repo_key, placement["repo_label"]))
         repo["groups"].append(group)
@@ -286,6 +318,16 @@ def _build_repos(sessions: list[dict], resolve: Optional[Resolve], hydrate: bool
             for group in repo["groups"]:
                 group["sessions"] = []
     _disambiguate_labels(repo_list)
+    if unplaced:
+        unplaced.sort(key=session_order_key, reverse=True)
+        lane = {
+            "id": NO_PROJECT_ID, "label": NO_PROJECT_LABEL, "path": None, "isMain": False,
+            "isKanban": False, "isGit": False, "sessions": unplaced if hydrate else []}
+        if include_lane_counts:
+            lane["sessionCount"] = len(unplaced)
+        repo_list.append({
+            "id": NO_PROJECT_ID, "label": NO_PROJECT_LABEL, "path": None,
+            "groups": [lane], "sessionCount": len(unplaced)})
     return repo_list
 
 
@@ -376,6 +418,7 @@ def _auto_buckets(
     for non-git workspaces); the rest go to the Home bucket."""
     by_auto_root: dict[str, dict] = {}
     homeless: list[dict] = []
+    place = _placement_memo(resolve)
     for session in unowned:
         root = _session_repo_root(session, resolve)
         if root:
@@ -386,7 +429,7 @@ def _auto_buckets(
         elif (cwd := _field(session, "cwd")) and not junk_cwd(cwd):
             # A path-only heuristic placement whose dir is gone from disk would mint a phantom
             # project that can only be dismissed by hand -> Home.
-            placement = _place_session(session, resolve)
+            placement = place(session)
             if placement and exists(placement["repo_key"]):
                 root = placement["repo_key"]
         key = _path_key(root) if root else ""
@@ -397,11 +440,15 @@ def _auto_buckets(
     return by_auto_root, homeless
 
 
-def _home_project(homeless: list[dict], hydrate: bool, previews: list[dict]) -> dict:
+def _home_project(
+    homeless: list[dict], hydrate: bool, previews: list[dict], *, include_lane_counts: bool = False,
+) -> dict:
     """The synthetic Home bucket: no folder => no repo/lane structure, one lane carries the rows."""
     lane = {
         "id": NO_PROJECT_ID, "label": NO_PROJECT_LABEL, "path": None, "isMain": False,
         "isKanban": False, "sessions": homeless if hydrate else []}
+    if include_lane_counts:
+        lane["sessionCount"] = len(homeless)
     home_repo = {
         "id": NO_PROJECT_ID, "label": NO_PROJECT_LABEL, "path": None, "groups": [lane],
         "sessionCount": len(homeless)}
@@ -414,22 +461,37 @@ def build_tree(
     projects: list[dict], sessions: list[dict], discovered_repos: list[dict],
     resolve: Optional[Resolve] = None, *, preview_limit: int = 3, hydrate: bool = False,
     is_junk_root: Optional[Callable[[str], bool]] = None,
-    is_junk_cwd: Optional[Callable[[str], bool]] = None, exists: Optional[Exists] = None) -> dict:
+    is_junk_cwd: Optional[Callable[[str], bool]] = None, exists: Optional[Exists] = None,
+    only_project_id: Optional[str] = None, include_lane_counts: bool = False,
+    collect_sessions: Optional[dict[str, list[dict]]] = None) -> dict:
     """Build the authoritative project tree -> ``{"projects", "scoped_session_ids"}``.
 
     ``is_junk_root`` flags git roots that must never become an AUTO project; ``is_junk_cwd``
     is the narrower non-git policy (explicit projects are honored regardless); ``exists``
     keeps a DELETED workspace from becoming a phantom AUTO project (omit on remote backends).
     ``hydrate`` False empties lane ``sessions`` but keeps counts + ``previewSessions``.
+    ``only_project_id`` returns just that project's node, exactly as the full tree has it;
+    other explicit projects are not built, and an explicit target skips the auto tiers.
+    ``scoped_session_ids`` is then partial.
     """
     active_projects = [p for p in projects if not p.get("archived")]
+    active_by_id = {p["id"]: p for p in active_projects if p.get("id")}
     _junk = is_junk_root or (lambda _root: False)
     _junk_cwd = is_junk_cwd or (lambda _cwd: False)
     _exists = exists or (lambda _path: True)
     folder_index = _FolderIndex(active_projects)
     by_project: dict[str, list[dict]] = {}  # explicit project id -> owned rows
     unowned: list[dict] = []
+    detached: list[dict] = []
     for session in sessions:
+        explicit_id = session.get("project_id")
+        if explicit_id == "":
+            detached.append(session)
+            continue
+        if isinstance(explicit_id, str) and explicit_id in active_by_id:
+            by_project.setdefault(explicit_id, []).append(session)
+            continue
+        # NULL, absent, or pointing at an archived/deleted project: fall back to folder inference.
         owner = _project_for_session(session, folder_index, resolve)
         (by_project.setdefault(owner["id"], []) if owner else unowned).append(session)
 
@@ -439,28 +501,42 @@ def build_tree(
     def _previews(project_sessions: list[dict]) -> list[dict]:
         if preview_limit <= 0:
             return []
-        return sorted(project_sessions, key=_session_time, reverse=True)[:preview_limit]
+        return sorted(project_sessions, key=session_order_key, reverse=True)[:preview_limit]
 
     def _scope(project_sessions: list[dict]) -> None:
         scoped_ids.extend(s["id"] for s in project_sessions if s.get("id"))
+
+    def _record_ordered(pid: str, project_sessions: list[dict]) -> None:
+        if collect_sessions is not None:
+            collect_sessions[pid] = sorted(project_sessions, key=session_order_key, reverse=True)
+
     # Tier 1: explicit, user-created projects (always shown, even with 0 sessions).
     for project in active_projects:
         psessions = by_project.get(project["id"], [])
         _scope(psessions)
-        repos = _build_repos(psessions, resolve, hydrate)
+        if only_project_id is not None and project["id"] != only_project_id:
+            continue
+        repos = _build_repos(
+            psessions, resolve, hydrate, include_unplaced=True, include_lane_counts=include_lane_counts)
         repos = _seed_folder_repos(repos, project.get("folders") or [], resolve)
+        _record_ordered(project["id"], psessions)
         result.append(_project_node(
             project["id"], project.get("name") or project["id"], project.get("primary_path"), repos,
             len(psessions), _last_active(psessions), _previews(psessions), psessions,
             color=project.get("color"), icon=project.get("icon")))
+    # Auto projects never change an explicit project's node (Home's id is reserved).
+    if only_project_id is not None and result and only_project_id != NO_PROJECT_ID:
+        return {"projects": result, "scoped_session_ids": scoped_ids}
 
     # Tier 2: auto projects from leftover sessions.
     by_auto_root, homeless = _auto_buckets(unowned, resolve, _junk, _junk_cwd, _exists)
+    if detached:
+        homeless.extend(detached)
     seen: set[str] = set()
     for bucket in by_auto_root.values():
         auto_root, auto_sessions = bucket["root"], bucket["sessions"]
         auto_key = _path_key(auto_root)
-        repos = _build_repos(auto_sessions, resolve, hydrate)
+        repos = _build_repos(auto_sessions, resolve, hydrate, include_lane_counts=include_lane_counts)
         repo_node = next(
             (r for r in repos if _path_key(r.get("id") or r.get("path") or "") == auto_key), None)
         if repo_node is None:
@@ -468,6 +544,7 @@ def build_tree(
             continue
         seen.add(auto_key)
         _scope(auto_sessions)
+        _record_ordered(auto_root, auto_sessions)
         result.append(_project_node(
             auto_root, base_name(auto_root) or auto_root, auto_root, repos,
             repo_node["sessionCount"], _last_active(auto_sessions), _previews(auto_sessions),
@@ -485,6 +562,7 @@ def build_tree(
             continue
         seen.add(root_key)
         label = repo.get("label") or base_name(root) or root
+        _record_ordered(root, [])
         result.append(_project_node(
             root, label, root, [_repo_node(root, label)], int(repo.get("sessions") or 0),
             float(repo.get("last_active") or 0), [], isAuto=True))
@@ -494,8 +572,12 @@ def build_tree(
 
     # Tier 0: whatever the tiers above could not place. Leads the list; omitted when empty.
     if homeless:
-        homeless.sort(key=_session_time, reverse=True)
+        homeless.sort(key=session_order_key, reverse=True)
         _scope(homeless)
-        result.insert(0, _home_project(homeless, hydrate, _previews(homeless)))
+        _record_ordered(NO_PROJECT_ID, homeless)
+        result.insert(0, _home_project(
+            homeless, hydrate, _previews(homeless), include_lane_counts=include_lane_counts))
 
+    if only_project_id is not None:
+        result = [p for p in result if p["id"] == only_project_id][:1]
     return {"projects": result, "scoped_session_ids": scoped_ids}

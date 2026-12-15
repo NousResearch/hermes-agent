@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $shellChoice } from '@/store/shell-variant'
 
 import { normalizePreviewAddress, PreviewBrowserBar } from './preview-browser-bar'
-
 const baseProps = {
   canGoBack: false,
   canGoForward: false,
@@ -29,9 +30,14 @@ function installBridge(writeClipboard: ReturnType<typeof vi.fn>) {
   desktopWindow.hermesDesktop = { writeClipboard } as unknown as Window['hermesDesktop']
 }
 
+beforeEach(() => {
+  $shellChoice.set(false)
+})
+
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  $shellChoice.set(null)
   delete desktopWindow.hermesDesktop
 })
 
@@ -79,6 +85,16 @@ describe('normalizePreviewAddress', () => {
 })
 
 describe('PreviewBrowserBar', () => {
+  it('offers saved logins only for the native browser surface', () => {
+    const view = render(<PreviewBrowserBar {...baseProps} tabId="preview" />)
+    expect(view.container.querySelector('[data-slot="preview-vault-button"]')).not.toBeNull()
+
+    view.rerender(<PreviewBrowserBar {...baseProps} nativeControls={false} tabId="preview" />)
+    expect(view.container.querySelector('[data-slot="preview-vault-button"]')).toBeNull()
+    expect(view.getByRole('textbox', { name: 'Address' })).toBeTruthy()
+    expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy()
+  })
+
   it('disables back and forward when there is no history', () => {
     const rendered = render(<PreviewBrowserBar {...baseProps} />)
 
@@ -301,5 +317,29 @@ describe('PreviewBrowserBar', () => {
     fireEvent.click(rendered.getByRole('button', { name: 'Pop in' }))
 
     expect(onPopIn).toHaveBeenCalledOnce()
+  })
+})
+
+// A page's tab ✕ rides the strip, but a lone page (or a hidden strip) must
+// still have a close in reach: the redesigned bar keeps one beside the address.
+describe('browser bar close control', () => {
+  it('closes the page from the bar in the portal shell', () => {
+    $shellChoice.set(true)
+    const onClose = vi.fn()
+    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
+
+    fireEvent.click(rendered.getByLabelText('Close'))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the classic bar close control', () => {
+    $shellChoice.set(false)
+    const onClose = vi.fn()
+    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
+
+    fireEvent.click(rendered.getByLabelText('Close'))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

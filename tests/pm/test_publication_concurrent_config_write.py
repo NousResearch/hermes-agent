@@ -177,6 +177,59 @@ def test_eviction_rolls_back_only_its_own_edits_on_a_late_profile_conflict(prepa
 
 
 @pytest.mark.platforms("posix")
+def test_eviction_rollback_keeps_an_edit_started_after_replacing_a_link(prepared, monkeypatch):
+    from hermes_cli import runtime_state
+    from hermes_cli.config_backend import write_config_key
+    from hermes_yaml import safe_load
+    from pm import publication
+    from pm.plugin_eviction import PluginEviction
+    from tests.lock_contention import watch_file_lock_contention
+    from tests.waiting import wait_until
+
+    home, repo = prepared
+    first = home / "config.yaml"
+    target = first.rename(home / "settings.yaml")
+    first.symlink_to(target)
+    profile = home / "profiles" / "work"
+    trees = [root / "plugins" / "feishu" for root in (home, profile)]
+    for tree in trees:
+        tree.mkdir(parents=True)
+    second = profile / "config.yaml"
+    second.write_bytes(first.read_bytes())
+    theirs = b"plugins: {enabled: [other]}\n"
+    waiting = watch_file_lock_contention(monkeypatch)
+    write = publication.durable_write_bytes
+    restore = runtime_state._atomic_bytes
+    peer = None
+
+    def conflict_after_first(path, data):
+        write(path, data)
+        if path == first:
+            second.write_bytes(theirs)
+
+    def start_peer_before_restore(path, data):
+        nonlocal peer
+        future = pool.submit(write_config_key, first, "terminal.cwd", "work")
+        peer = future
+        wait_until(lambda: waiting.is_set() or future.done(), timeout=10)
+        restore(path, data)
+
+    monkeypatch.setattr(publication, "durable_write_bytes", conflict_after_first)
+    monkeypatch.setattr(runtime_state, "_atomic_bytes", start_peer_before_restore)
+    with ThreadPoolExecutor(max_workers=1) as pool, runtime_state.runtime_lock(repo):
+        change = PluginEviction([(tree.parent, tree.name, tree) for tree in trees],
+                                {tree.resolve(): "cannot build" for tree in trees})
+        with pytest.raises(publication.SelectionChanged):
+            change.publish(repo)
+        assert peer is not None
+        peer.result(timeout=10)
+    doc = safe_load(first.read_bytes())
+    assert doc["plugins"]["enabled"] == ["feishu"]
+    assert doc.get("terminal", {}).get("cwd") == "work"
+    assert second.read_bytes() == theirs
+
+
+@pytest.mark.platforms("posix")
 def test_eviction_of_plugins_in_two_homes_sharing_one_config(prepared):
     from hermes_cli.runtime_state import finish_publication, runtime_lock
     from hermes_yaml import safe_load

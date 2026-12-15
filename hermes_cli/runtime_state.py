@@ -104,12 +104,18 @@ def config_write_locks(configs: Iterable[Path]):
     """
     from hermes_cli.auth_store_paths import open_lock_file, store_lock_path
 
-    locks = {store_lock_path(path, append_suffix=True).resolve() for path in configs}
+    paths = {path.parent.resolve() / path.name for path in configs}
+    locks = {store_lock_path(path, append_suffix=True).resolve() for path in paths}
+    # Publication replaces a link unless its target is itself in the batch. Keep the
+    # replacement's lock through any rollback, alongside the original target's lock.
+    locks.update(path.with_name(path.name + ".lock").resolve() for path in paths if path.resolve() not in paths)
     with ExitStack() as stack:
         for path in sorted(locks):
             handle = stack.enter_context(open_lock_file(path, "a+"))
             if not _lock(handle.fileno(), wait=True, timeout=INSTALL_LOCK_TIMEOUT_SECONDS):
                 raise TimeoutError(f"Timed out waiting for the config file lock ({path})")
+        if any(store_lock_path(path, append_suffix=True).resolve() not in locks for path in paths):
+            raise OSError("config lock path changed while waiting; retry")
         yield
 
 

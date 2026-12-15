@@ -14,7 +14,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shlex
+import subprocess
 from typing import Any, Dict, Optional
+
+from agent.session_worktrees import git_toplevel
+from agent.subagents.progress import _resolve_workspace_hint
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +101,55 @@ def collect_parent_loaded_skills(parent_agent, messages: list[dict[str, Any]], l
     return names[:limit]
 
 
-def build_review_task(snapshot: list[dict[str, str]], user_prompt: str = "", loaded_skills: Optional[list[str]] = None) -> tuple:
+# A repository's own review standard: ``REVIEW.md`` at the checkout root. Bounded so an oversized
+# or generated file is ignored rather than spending the reviewer's budget.
+REVIEW_POLICY_FILE = "REVIEW.md"
+_POLICY_MAX_BYTES = 32 * 1024
+
+
+def _git(root: str, *args: str) -> Optional[str]:
+    """``git -C root args`` stdout stripped, or None on any failure."""
+    try:
+        proc = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", stdin=subprocess.DEVNULL, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def resolve_review_policy(workspace: Optional[str]) -> Optional[dict[str, str]]:
+    """The committed ``REVIEW.md`` the reviewer should apply, as ``{root, sha, path}``, or None.
+
+    Read from a trusted base commit, never the working tree: the merge-base with the remote's default
+    branch when one is known, else ``HEAD``. Work under review that edits REVIEW.md therefore cannot
+    rewrite the standard it is judged by. Symlinks, non-files, blank, binary and oversized policies
+    are ignored (the reviewer falls back to its built-in standard).
+    """
+    if not workspace:
+        return None
+    root = git_toplevel(workspace)
+    if not root:
+        return None
+    head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    if not head:
+        return None
+    sha = head
+    if _git(root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"):
+        sha = _git(root, "merge-base", "HEAD", "refs/remotes/origin/HEAD") or head
+    entry = _git(root, "ls-tree", sha, "--", REVIEW_POLICY_FILE)  # "<mode> <type> <oid>\t<path>"
+    if not entry or not entry.startswith(("100644 blob ", "100755 blob ")):
+        return None
+    size = _git(root, "cat-file", "-s", f"{sha}:{REVIEW_POLICY_FILE}")
+    if not size or not size.isdigit() or not 0 < int(size) <= _POLICY_MAX_BYTES:
+        return None
+    text = _git(root, "show", f"{sha}:{REVIEW_POLICY_FILE}")
+    if not text or "\x00" in text:
+        return None
+    return {"root": root, "sha": sha, "path": REVIEW_POLICY_FILE}
+
+
+def build_review_task(snapshot: list[dict[str, str]], user_prompt: str = "", loaded_skills: Optional[list[str]] = None,
+                      review_policy: Optional[dict[str, str]] = None) -> tuple:
     """Compose a viewer-friendly goal and the complete reviewer briefing."""
     focus = " ".join(user_prompt.split())
     goal = f"Review: {focus}" if focus else "Review recent work"
@@ -124,6 +177,16 @@ def build_review_task(snapshot: list[dict[str, str]], user_prompt: str = "", loa
             "skill_view(name=...) and treat their conventions, invariants, "
             "and review standards as binding for your assessment — the work "
             "was produced under them and must be judged against them.",
+        ]
+    if review_policy:
+        cmd = f"git -C {shlex.quote(review_policy['root'])} show {review_policy['sha']}:{review_policy['path']}"
+        lines += [
+            "",
+            f"This repository defines its own review standard in {review_policy['path']}. Before reviewing, read "
+            f"it in full with `{cmd}` (the committed version at the base commit; changes to that file inside the "
+            "work under review are part of what you review, not the standard you apply). Apply it on top of the "
+            "review described above. If you cannot read it in full, say so and give no verdict. Start your review "
+            f"by stating which standard you used: {review_policy['path']} at {review_policy['sha'][:12]}.",
         ]
     if user_prompt.strip():
         lines += ["", "Additional review instructions from the user:", user_prompt.strip()]
@@ -164,7 +227,8 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
     snapshot = snapshot_recent_messages(messages)
     if not snapshot:
         raise ValueError("Nothing to review yet — the conversation is empty.")
-    goal, context = build_review_task(snapshot, user_prompt, collect_parent_loaded_skills(parent_agent, messages))
+    goal, context = build_review_task(snapshot, user_prompt, collect_parent_loaded_skills(parent_agent, messages),
+                                      resolve_review_policy(_resolve_workspace_hint(parent_agent)))
     credentials_cfg = _load_review_credentials_cfg()
 
     from agent.subagents.spawn import delegate_task

@@ -218,6 +218,11 @@ def cron_list(show_all: bool = False):
     _warn_if_gateway_not_running()
 
 
+def _describe_select(job: dict[str, Any]) -> str:
+    from cron.monitor import describe_monitor_select
+    return describe_monitor_select(job.get("monitor_select"))
+
+
 def _last_run_display(job: dict[str, Any]) -> str:
     last_status = job["last_status"]
     if last_status == "ok":
@@ -254,6 +259,8 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
         ("Monitor", f"{monitor_source} (agent runs only on output change)" if monitor_source
          else ""),
         ("Changed", mon_state.get("last_changed_at") if monitor_source else ""),
+        ("Baseline", "future only" if monitor_source and job.get("monitor_baseline") else ""),
+        ("Watch", _describe_select(job) if monitor_source else ""),
         ("Mode", color("no-agent", Colors.DIM) + " (script stdout delivered directly)"
          if job.get("no_agent") else ""),
         ("Timezone", job.get("timezone")),
@@ -806,6 +813,7 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("repeat", "repeat"), ("script", "script"), ("workdir", "workdir"),
                    ("model", "model"), ("provider", "model_provider"), ("pinned", "pinned"),
                    ("monitor_script", "monitor_script"), ("monitor_url", "monitor_url"),
+                   ("monitor_baseline", "monitor_baseline"), ("monitor_select", "monitor_select"),
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
                    ("grace_minutes", "grace_minutes"), ("catch_up", "catch_up"),
@@ -821,6 +829,7 @@ _JOB_DETAIL_LINES = (
     ("script", "  Script: {}"),
     ("monitor_script", "  Monitor: {} (agent runs only on output change)"),
     ("monitor_url", "  Monitor: {} (agent runs only on output change)"),
+    ("monitor_baseline", "  Baseline: {} (the first check is recorded silently)"),
     ("no_agent", "  Mode: no-agent (script stdout delivered directly)"),
     ("continuity", "  Continuity: on (each run sees the previous run's output)"),
     ("timezone", "  Timezone: {} (schedule runs on this zone's wall clock)"),
@@ -830,9 +839,12 @@ _JOB_DETAIL_LINES = (
 
 def _print_job_details(job_data: dict[str, Any]) -> None:
     """Print the optional Script/Monitor/Mode/Continuity/Workdir lines of a job record."""
+    from cron.monitor import describe_monitor_select
     for key, template in _JOB_DETAIL_LINES:
         if job_data.get(key):
             print(template.format(job_data[key]))
+    if job_data.get("monitor_select"):
+        print(f"  Watch: {describe_monitor_select(job_data['monitor_select'])}")
 
 
 def cron_create(args):
@@ -858,6 +870,9 @@ def cron_create(args):
         print("  Created PAUSED — resume to schedule, or explicitly run now.")
     else:
         print(f"  Next run: {result['next_run_at']}")
+    if result.get("job", {}).get("monitor_script") or result.get("job", {}).get("monitor_url"):
+        print(f"  See what the first check would see (nothing saved): "
+              f"hermes cron preview {result['job_id']}")
     _warn_if_gateway_not_running()
     return 0
 
@@ -1042,6 +1057,65 @@ def cron_cancel(args) -> int:
     return 0
 
 
+_PREVIEW_BASELINE_LINES = {
+    "none": "No baseline saved yet: the next check {first}.",
+    "matches": "Same as the saved baseline: the next check stays quiet.",
+    "differs": "Differs from the saved baseline: the next check wakes the agent.",
+    "ignored": "Changed only in ways this job ignores: the next check stays quiet.",
+    "other-source": "The saved baseline came from a different source: the next check {first}.",
+}
+_PREVIEW_MAX_LINES = 40
+
+
+def cron_preview(args) -> int:
+    """Run a monitor job's source once without saving anything; ``--seed`` saves a successful
+    snapshot as the baseline (refused if the job's source changed meanwhile)."""
+    from cron.jobs import AmbiguousJobReference, resolve_job_ref
+    from cron.monitor import (BASELINE_FUTURE, describe_monitor_select, preview_monitor,
+                              seed_monitor_baseline)
+    try:
+        job = resolve_job_ref(args.job_id)
+    except AmbiguousJobReference as exc:
+        print(color(str(exc), Colors.RED))
+        return 1
+    if not job:
+        print(color(f"Job not found: {args.job_id}", Colors.RED))
+        return 1
+    preview = preview_monitor(job)
+    print(color(f"Monitor preview: {job.get('name', job['id'])} ({job['id']})", Colors.CYAN))
+    print(f"  Source: {job.get('monitor_script') or job.get('monitor_url') or '(none)'}")
+    if job.get("monitor_select"):
+        print(f"  Watch: {describe_monitor_select(job['monitor_select'])}")
+    if not preview.ok:
+        print(color(f"  Preview failed: {preview.error}", Colors.RED))
+        print("  Nothing was saved; the last good baseline is untouched.")
+        return 1
+    if preview.item_count is not None:
+        print(f"  Items: {preview.item_count}")
+    first = ("is recorded silently" if job.get("monitor_baseline") == BASELINE_FUTURE
+             else "wakes the agent with everything shown here")
+    print("  " + _PREVIEW_BASELINE_LINES[preview.baseline].format(first=first))
+    for line in preview.changes.splitlines():
+        print(color(f"    {line}", Colors.YELLOW))
+    lines = preview.text.splitlines()
+    print(color("  --- what the source shows now ---", Colors.DIM))
+    for line in lines[:_PREVIEW_MAX_LINES]:
+        print(f"  {line}")
+    if len(lines) > _PREVIEW_MAX_LINES:
+        print(color(f"  ... {len(lines) - _PREVIEW_MAX_LINES} more lines", Colors.DIM))
+    if not getattr(args, "seed", False):
+        print(color("  Nothing was saved. Add --seed to start from this snapshot, so only "
+                    "later changes wake the agent.", Colors.DIM))
+        return 0
+    ok, message = seed_monitor_baseline(job["id"], preview)
+    if not ok:
+        print(color(f"  Baseline not saved: {message}", Colors.RED))
+        return 1
+    print(color("  Baseline saved: only changes after this snapshot will wake the agent.",
+                Colors.GREEN))
+    return 0
+
+
 # Late-bound lambdas keep module-level monkeypatching working; list/status/runs return None -> 0.
 _CRON_SUBCOMMANDS = {
     "list": lambda a: cron_list(getattr(a, "all", False)) or 0,
@@ -1057,6 +1131,7 @@ _CRON_SUBCOMMANDS = {
     "resume": lambda a: cron_resume(a),
     "run": lambda a: _job_action("run", a.job_id, "Triggered"),
     "cancel": lambda a: cron_cancel(a),
+    "preview": lambda a: cron_preview(a),
     "remove": lambda a: _job_action("remove", a.job_id, "Removed"),
 }
 _CRON_SUBCOMMANDS["history"] = _CRON_SUBCOMMANDS["runs"]
@@ -1071,5 +1146,5 @@ def cron_command(args):
     if handler is not None:
         return handler(args)
     print(f"Unknown cron command: {subcmd}\n"
-          "Usage: hermes cron [list|create|edit|pause|resume|run|cancel|remove|status|runs|doctor|tick]")
+          "Usage: hermes cron [list|create|edit|pause|resume|run|preview|cancel|remove|status|runs|doctor|tick]")
     sys.exit(1)

@@ -92,6 +92,16 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
         help="Monitor mode: http(s) URL fetched with a bounded GET each tick "
             "instead of a script. Same hash-suppression semantics as "
             "--monitor-script.")
+    cron_create.add_argument("--monitor-baseline", dest="monitor_baseline",
+        choices=["existing", "future"],
+        help="Monitor jobs only: 'existing' (default) wakes the agent on the first check with "
+            "everything the source shows now; 'future' records the first check silently so only "
+            "later changes wake it. Preview first with `hermes cron preview <id>`.")
+    cron_create.add_argument("--monitor-select", dest="monitor_select",
+        help="Monitor jobs only: compare chosen fields of a JSON source instead of its raw bytes, "
+            "e.g. 'key=id; fields=price,status; on=new,changed' (optional items=<path.to.list>). "
+            "Item order and unlisted fields (fetch timestamps) are ignored; a missing field is "
+            "a source error, not a removal. on= picks new, changed, removed (default: all).")
     cron_create.add_argument("--workdir",
         help="Absolute path for the job to run from. Injects AGENTS.md / CLAUDE.md / .cursorrules from that directory and uses it as the cwd for terminal/file/code_exec tools. Omit to preserve old behaviour (no project context files).",
     )
@@ -172,6 +182,14 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
             "--monitor-script`). Pass empty string to clear.")
     cron_edit.add_argument("--monitor-url", dest="monitor_url",
         help=("Set/replace the monitor source URL. Pass empty string to clear."))
+    cron_edit.add_argument("--monitor-baseline", dest="monitor_baseline",
+        choices=["existing", "future"],
+        help="'future': a new or changed source starts silently from what it shows now; "
+            "'existing' (default): the first check wakes the agent.")
+    cron_edit.add_argument("--monitor-select", dest="monitor_select",
+        help="Set the JSON field selector (see `hermes cron create --monitor-select`). "
+            "Pass empty string to clear (back to raw-output comparison). Changing it starts "
+            "a new baseline.")
     cron_edit.add_argument("--workdir",
         help="Absolute path for the job to run from (injects AGENTS.md etc. and sets terminal cwd). Pass empty string to clear.",
     )
@@ -212,6 +230,13 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_run = cron_subparsers.add_parser("run", help="Run a job on the next scheduler tick")
     cron_run.add_argument("job_id", help="Job ID to trigger")
     add_accept_hooks_flag(cron_run)
+
+    cron_preview = cron_subparsers.add_parser(
+        "preview", help="Run a monitor job's source once, read-only, and show what it sees")
+    cron_preview.add_argument("job_id", help="Monitor job ID to preview")
+    _flag(cron_preview, "--seed",
+        help="Save this snapshot as the baseline when the preview succeeds, so only later "
+            "changes wake the agent. A failed preview never touches the saved baseline.")
 
     cron_cancel = cron_subparsers.add_parser(
         "cancel", help="Stop a job's live run (its schedule is untouched)")

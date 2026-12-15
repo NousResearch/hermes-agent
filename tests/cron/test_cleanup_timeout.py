@@ -164,7 +164,8 @@ def test_monitor_suppressed_tick_ends_owner_session_row(tmp_path):
     fake_db.db_path = tmp_path / "state.db"
     job = {"id": "vm-monitor", "name": "worker VM monitor", "prompt": "check",
            "monitor_script": "echo same"}
-    outcome = SimpleNamespace(ok=True, changed=False, first_run=False, context_block=None, error=None)
+    outcome = SimpleNamespace(ok=True, changed=False, first_run=False, context_block=None, error=None,
+                              quiet_reason=None)
 
     with _owner_execution(fake_db, job), \
          patch("cron.scheduler._hermes_home", tmp_path), \

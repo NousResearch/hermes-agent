@@ -474,3 +474,121 @@ def test_cronjob_tool_update_clears_monitor_script(hermes_env):
     )
     assert result.get("success") is True
     assert get_job(created["job_id"]).get("monitor_script") is None
+
+
+
+# ---------------------------------------------------------------------------
+# Baseline choice, preview and field selection
+# ---------------------------------------------------------------------------
+
+
+def _monitor_job_via_tool(hermes_env, script_body: str, **fields):
+    from cron.jobs import get_job
+    from tools.cronjob_tools import cronjob
+
+    _write_script(hermes_env, "feed.sh", script_body)
+    created = json.loads(cronjob(action="create", prompt="Tell me what is new",
+                                 schedule="every 1h", monitor_script="feed.sh",
+                                 deliver="local", **fields))
+    assert created.get("success") is True, created
+    return get_job(created["job_id"])
+
+
+def test_future_baseline_ignores_existing_items_and_rebaselines_a_new_source(
+        hermes_env, monkeypatch):
+    """A prepopulated feed stays silent after future-only setup; a new item wakes the agent once;
+    switching the source starts a new silent baseline instead of diffing two unrelated pages."""
+    from cron.jobs import get_job, update_job
+    from cron.scheduler import SILENT_MARKER, run_job
+
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+    job = _monitor_job_via_tool(hermes_env, "echo 'old 1'\necho 'old 2'\n",
+                                monitor_baseline="future")
+
+    for _ in range(2):
+        success, doc, final, _err = run_job(get_job(job["id"]))
+        assert (success, final) == (True, SILENT_MARKER)
+    assert observed["agent_runs"] == 0
+
+    _write_script(hermes_env, "feed.sh", "echo 'old 1'\necho 'old 2'\necho 'NEW 3'\n")
+    run_job(get_job(job["id"]))
+    run_job(get_job(job["id"]))
+    assert observed["agent_runs"] == 1
+    assert "+NEW 3" in observed["prompts"][0]
+
+    _write_script(hermes_env, "other.sh", "echo 'an unrelated page'\n")
+    update_job(job["id"], {"monitor_script": "other.sh"})
+    success, doc, final, _err = run_job(get_job(job["id"]))
+    assert (success, final) == (True, SILENT_MARKER)
+    assert "baseline recorded" in doc
+    assert observed["agent_runs"] == 1
+
+
+def test_failed_preview_keeps_last_good_baseline_and_seed_needs_the_previewed_source(hermes_env):
+    from cron.jobs import get_job, update_job
+    from cron.monitor import check_monitor, preview_monitor, seed_monitor_baseline
+
+    job = _monitor_job_via_tool(hermes_env, "echo 'state A'\n")
+    preview = preview_monitor(job)
+    assert preview.ok and preview.baseline == "none"
+    assert get_job(job["id"])["monitor_state"] is None  # preview is read-only
+    assert seed_monitor_baseline(job["id"], preview) == (True, "baseline saved")
+    good = get_job(job["id"])["monitor_state"]
+    assert check_monitor(get_job(job["id"])).changed is False  # seeded: existing state is quiet
+
+    _write_script(hermes_env, "feed.sh", "echo boom >&2\nexit 3\n")
+    failed = preview_monitor(get_job(job["id"]))
+    assert failed.ok is False
+    assert seed_monitor_baseline(job["id"], failed)[0] is False
+    assert get_job(job["id"])["monitor_state"] == good
+
+    _write_script(hermes_env, "feed.sh", "echo 'state B'\n")
+    stale = preview_monitor(get_job(job["id"]))
+    _write_script(hermes_env, "other.sh", "echo 'elsewhere'\n")
+    update_job(job["id"], {"monitor_script": "other.sh"})
+    ok, message = seed_monitor_baseline(job["id"], stale)
+    assert ok is False and "changed since this preview" in message
+    assert get_job(job["id"])["monitor_state"] == good
+
+
+def test_field_selector_fires_once_per_watched_change_and_rejects_schema_gaps(
+        hermes_env, monkeypatch):
+    """Shuffled items and a changing fetch timestamp stay quiet; a price change fires once;
+    a missing required field is a source error that leaves the baseline alone."""
+    from cron.jobs import get_job
+    from cron.scheduler import SILENT_MARKER, run_job
+
+    def feed(items, fetched):
+        payload = json.dumps({"fetched_at": fetched, "data": {"items": items}})
+        return f"cat <<'EOF'\n{payload}\nEOF\n"
+
+    a = {"id": "a", "price": 10, "status": "open", "seen": 1}
+    b = {"id": "b", "price": 20, "status": "open", "seen": 1}
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+    job = _monitor_job_via_tool(
+        hermes_env, feed([a, b], "t1"), monitor_baseline="future",
+        monitor_select="items=data.items; key=id; fields=price,status; on=new,changed")
+    assert get_job(job["id"])["monitor_select"]["on"] == ["new", "changed"]
+    run_job(get_job(job["id"]))
+
+    _write_script(hermes_env, "feed.sh", feed([dict(b, seen=9), a], "t2"))
+    assert run_job(get_job(job["id"]))[2] == SILENT_MARKER
+
+    _write_script(hermes_env, "feed.sh", feed([dict(b, price=25), a], "t3"))
+    run_job(get_job(job["id"]))
+    run_job(get_job(job["id"]))
+    assert observed["agent_runs"] == 1
+    assert '~ b: {"price": 20, "status": "open"} → {"price": 25, "status": "open"}' in \
+        observed["prompts"][0]
+
+    _write_script(hermes_env, "feed.sh", feed([a], "t4"))  # removal is not watched
+    assert run_job(get_job(job["id"]))[2] == SILENT_MARKER
+
+    good = get_job(job["id"])["monitor_state"]
+    _write_script(hermes_env, "feed.sh", feed([{"id": "a", "status": "open"}], "t5"))
+    success, _doc, _final, error = run_job(get_job(job["id"]))
+    assert success is False and "missing required field 'price'" in error
+    assert get_job(job["id"])["monitor_state"] == good
+    assert observed["agent_runs"] == 1

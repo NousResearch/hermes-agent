@@ -923,27 +923,8 @@ def _brief_gate(route: "_ImageRoute", aspect_ratio: str) -> tuple:
     A confirmed brief must still match ``route`` (backend, provider id, model, shape, size); on a
     match the call renders the confirmed shape whatever ``aspect_ratio`` the model passed. Without a
     brief the backend's capabilities are never read."""
-    brief = image_brief.load_brief()
-    if not (brief.get("confirmed") or brief.get("edited")):
-        return None, None, aspect_ratio
-    result = image_brief.plan(brief, _route_shapes(route))
-    if result["status"] == "needs_reconfirm":
-        if result["reason"] == "edited":
-            return None, ("The user's image brief was edited after it was confirmed and has not been "
-                          "confirmed again. Nothing was generated. Ask the user to review it with "
-                          "`/image brief` and run `/image brief confirm` (or `/image brief clear`) "
-                          "before generating."), aspect_ratio
-        old, new = brief["confirmed"], result["target"]
-        return None, (f"The user's image brief was confirmed for {old.get('provider')} {old.get('model')} "
-                      f"({old.get('shape')}); the active backend is now {new['provider']} {new['model']}, which "
-                      f"would render {result['intent'] or new['shape']} as {new['shape']} "
-                      f"({new['size'] or 'provider size'}). Nothing was generated. Ask the user to review it "
-                      "with `/image brief` and run `/image brief confirm` (or `/image brief clear`) before "
-                      "generating."), aspect_ratio
-    pinned = image_brief.pinned_target(brief)
-    if pinned is None:
-        return None, None, aspect_ratio
-    return pinned, None, result["target"]["shape"] or aspect_ratio
+    pinned, refusal = image_brief.generation_decision(lambda: _route_shapes(route))
+    return pinned, refusal, (pinned or {}).get("shape") or aspect_ratio
 
 
 def _fall_back_to_fal(raw: str, prompt: str, aspect_ratio: str, sources: dict[str, Any]) -> str:

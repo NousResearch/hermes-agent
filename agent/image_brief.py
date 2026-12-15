@@ -198,23 +198,28 @@ def generation_block(read_caps: Callable[[], dict[str, Any]]) -> Optional[str]:
 
     ``read_caps`` is only called when a confirmed brief exists, so calls without one pay nothing.
     """
+    return generation_decision(read_caps)[1]
+
+
+def generation_decision(read_caps: Callable[[], dict[str, Any]]) -> tuple[Optional[dict], Optional[str]]:
+    """Return the approved target and refusal from the same profile snapshot."""
     try:
         brief = load_brief()
-    except BriefUnreadable as exc:
-        return (f"The user's image brief ({brief_path()}) could not be read ({exc}), so whether it "
+    except BriefUnreadable:
+        return None, ("The user's image brief could not be read, so whether it "
                 "allows this render is unknown. Nothing was generated. Ask the user to check it with "
                 "`/image brief` and run `/image brief clear` to start over before generating.")
     if brief.get("edited") and not brief.get("confirmed"):
-        return ("The user's image brief was edited after it was confirmed and has not been confirmed "
+        return None, ("The user's image brief was edited after it was confirmed and has not been confirmed "
                 "again. Nothing was generated. Ask the user to review it with `/image brief` and run "
                 "`/image brief confirm` (or `/image brief clear`) before generating.")
     if not brief.get("confirmed"):
-        return None
+        return None, None
     result = plan(brief, read_caps())
     if result["status"] != "needs_reconfirm":
-        return None
+        return pinned_target(brief), None
     old, new = brief["confirmed"], result["target"]
-    return (f"The user's image brief was confirmed for {old.get('provider')} {old.get('model')} "
+    return None, (f"The user's image brief was confirmed for {old.get('provider')} {old.get('model')} "
             f"({old.get('shape')}); the active backend is now {new['provider']} {new['model']}, which "
             f"would render {result['intent'] or new['shape']} as {new['shape']} ({new['size'] or 'provider size'}). "
             "Nothing was generated. Ask the user to review it with `/image brief` and run "

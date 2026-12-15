@@ -477,6 +477,7 @@ gateway:
     cache_learned: "Geleer: {rule}."
     cache_miss_last: "Laaste kasmis om {at}: {cause} ({confidence})."
     cache_miss_counts: "Mislukkings: {expected} verwag, {surprises} onverwag ({written} tokens geskryf, soos gerapporteer; ~{recached} geskat herkas)."
+    cache_miss_counts_writes_unknown: "Mislukkings: {expected} verwag, {surprises} onverwag ({written} tokens geskryf, soos gerapporteer; {unknown} daarvan het nie skryfwerk gerapporteer nie; ~{recached} geskat herkas)."
     cache_miss_children: "Subagent-mislukkings: {expected} verwag, {surprises} onverwag."
     cache_miss_none: "Nog geen kasmis nie."
     cache_miss_unreported: "Kasmisse: onbekend (hierdie verskaffer rapporteer nie kaslesings nie)."

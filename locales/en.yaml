@@ -481,6 +481,7 @@ gateway:
     cache_learned: "Learned: {rule}."
     cache_miss_last: "Last cache miss at {at}: {cause} ({confidence})."
     cache_miss_counts: "Misses: {expected} expected, {surprises} unexpected ({written} tokens written, as reported; ~{recached} estimated re-cached)."
+    cache_miss_counts_writes_unknown: "Misses: {expected} expected, {surprises} unexpected ({written} tokens written, as reported; {unknown} of them did not report writes; ~{recached} estimated re-cached)."
     cache_miss_children: "Subagent misses: {expected} expected, {surprises} unexpected."
     cache_miss_none: "No cache miss yet."
     cache_miss_unreported: "Cache misses: unknown (this provider does not report cache reads)."

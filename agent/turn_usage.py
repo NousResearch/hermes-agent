@@ -465,7 +465,23 @@ def record_response_usage(
     agent.session_api_calls += 1
     agent._current_response_anchor = None
     if not (hasattr(response, 'usage') and response.usage):
-        _record_usage_less_response(agent, compressor, api_duration, accepted=accepted)
+        if getattr(compressor, "awaiting_real_usage_after_compression", False):
+            # No usage -> cannot adjudicate the prior compaction; consume the
+            # pending verdict so later readings aren't charged to it and
+            # preflight deferral isn't latched indefinitely.
+            compressor.update_from_response({})
+        _note_usage_less = getattr(compressor, "note_usage_less_response", None)
+        if callable(_note_usage_less):
+            _note_usage_less()
+        # The request was answered: its cache reading is "unreported", never the previous reply's verdict.
+        from agent.prompt_cache_lifecycle.miss import observe_response as observe_cache_miss_response
+        from agent.prompt_cache_clock import response_upstream
+        observe_cache_miss_response(agent, None, upstream=response_upstream(response))
+        logger.info(
+            "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable%s",
+            agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
+            api_timing_field(agent),
+        )
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
     # Preserve the dispatch identity across a concurrent /model, including during pricing.

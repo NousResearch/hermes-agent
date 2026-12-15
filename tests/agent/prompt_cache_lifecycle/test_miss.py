@@ -154,3 +154,34 @@ def test_a_rebuilt_agent_keeps_its_profiles_history_and_another_profile_never_se
     assert miss_payload(_agent(agent.session_id))["surprises"] == 1  # same profile, rebuilt agent
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "beta"))
     assert miss_payload(_agent(agent.session_id)) is None  # same session id, other profile
+
+
+def test_reads_without_write_counters_keep_counting_each_cold_reply_and_show_writes_as_unknown():
+    """A route reporting reads but never writes: every cold read after a warm one is its own miss, and
+    ``/context`` never claims a reported zero write for them."""
+    agent = _agent()
+    reply = lambda cached: observe_response(agent, normalize_usage(
+        {"prompt_tokens": 10_000, "prompt_tokens_details": {"cached_tokens": cached}}, provider="openrouter"))
+    for turn, cached in enumerate((9_000, 9_000, 0, 0, 0), start=1):
+        observe_request(agent, _request(turns=turn))
+        reply(cached)
+    state = miss_payload(agent)
+    assert (state["observed"], state["surprises"], state["writes_unknown"]) == ("miss", 3, 3)
+    line = render_miss_line(state)
+    assert "3 of them did not report writes" in line, line
+
+
+def test_a_background_review_fork_never_moves_its_chats_baseline_or_in_flight_request():
+    """The review fork shares the chat's session id; its own requests and replies stay out of the chat's
+    ledger, so a reply is always judged against the request that produced it."""
+    chat = _agent()
+    _turn(chat, _request(), read=0, write=9_000)
+    fork = _agent(chat.session_id)
+    fork._persist_disabled, fork._memory_write_origin = True, "background_review"
+    observe_request(chat, _request(turns=2))  # the chat's request is in flight ...
+    _turn(fork, _request(effort="low", turns=9), read=0, write=0)  # ... while the review runs cold
+    observe_response(chat, SimpleNamespace(cache_read_tokens=9_000, cache_write_tokens=500, prompt_tokens=9_500,
+                                           cache_reported=True, cache_write_reported=True))
+    state = miss_payload(chat)
+    assert (state["observed"], state["requests"], state["surprises"]) == ("hit", 2, 0)
+    assert miss_payload(_agent(chat.session_id))["requests"] == 2  # a rebuilt chat agent sees only its own

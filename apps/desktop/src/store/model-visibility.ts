@@ -48,8 +48,18 @@ export function familyModelIds(family: ModelFamily): string[] {
 
 /** Collapse a provider's model list so a base model and its `…-fast` / `…-900k`
  *  variants become a single family (one row, the variants as option toggles). Order
- *  is preserved by the base model's position. A variant with no base stands on its own. */
-export function collapseModelFamilies(models: readonly string[]): ModelFamily[] {
+ *  is preserved by the base model's position. A variant with no base stands on its own.
+ *  Takes the provider row, not a bare id list: MoA preset names are user labels, not model
+ *  ids (`review` and `review-20261213` are two presets), so they never collapse. */
+export function collapseModelFamilies(
+  provider: Pick<ModelOptionProvider, 'models' | 'slug'> | null | undefined
+): ModelFamily[] {
+  const models = provider?.models ?? []
+
+  if (provider?.slug.toLowerCase() === 'moa') {
+    return models.map(id => ({ fastId: null, id }))
+  }
+
   const present = new Set(models)
   const families: ModelFamily[] = []
   const consumed = new Set<string>()
@@ -119,7 +129,7 @@ function allFamilyKeys(providers: readonly ModelOptionProvider[]): Set<string> {
   const keys = new Set<string>()
 
   for (const provider of providers) {
-    for (const family of collapseModelFamilies(provider.models ?? [])) {
+    for (const family of collapseModelFamilies(provider)) {
       keys.add(modelVisibilityKey(provider.slug, family.id))
     }
   }
@@ -226,7 +236,7 @@ function expandProviderDefaults(
   target: Set<string>,
   admit: (key: string) => boolean = () => true
 ): void {
-  const families = collapseModelFamilies(provider.models ?? [])
+  const families = collapseModelFamilies(provider)
 
   const featured = provider.featured_models ?? []
 
@@ -293,7 +303,7 @@ export function resolveVisibleKeys(
 /** A `…-900k` row the user kept visible before it folded into its base row counts as the base's
  *  key, so the picker and Edit Models read and edit one choice (the next save drops the old key). */
 function foldSiblingKeys(provider: ModelOptionProvider, keys: Set<string>): void {
-  for (const family of collapseModelFamilies(provider.models ?? [])) {
+  for (const family of collapseModelFamilies(provider)) {
     const siblingKey = family.contextId ? modelVisibilityKey(provider.slug, family.contextId) : null
 
     if (siblingKey && keys.delete(siblingKey)) {
@@ -375,7 +385,7 @@ export function setProviderVisibility(
   const next = resolveVisibleKeys(stored, providers, known)
   const sentinel = emptyProviderSentinelKey(providerSlug)
   const provider = providers.find(p => p.slug === providerSlug)
-  const families = collapseModelFamilies(provider?.models ?? [])
+  const families = collapseModelFamilies(provider)
 
   // Drop every existing entry for this provider (real keys + sentinel); we
   // rebuild its state from scratch below.

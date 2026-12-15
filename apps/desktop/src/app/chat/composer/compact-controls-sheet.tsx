@@ -18,9 +18,8 @@ import { formatModelPillLabel } from '@/lib/model-status-label'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $approvalModes, type ApprovalMode } from '@/store/approval-mode'
+import type { ApprovalMode } from '@/store/approval-mode'
 import { repoStatusForCwd } from '@/store/coding-status'
-import { $activeGatewayProfile } from '@/store/profile'
 import { $projectTree, $worktreeDialog, projectNameForCwd } from '@/store/projects'
 import { $currentCwd, $currentModelSource, $defaultReasoningEffort, setModelPickerOpen } from '@/store/session'
 import { $signUpRequired } from '@/store/visitor-access'
@@ -35,13 +34,14 @@ import { RICH_INPUT_SLOT } from './rich-editor'
 import { useComposerScope } from './scope'
 import { CodingStatusRow } from './status-stack/coding-row'
 import type { ChatBarState } from './types'
-import { ComposerApprovalPill, ComposerProjectPill } from './workspace-controls'
+import { ComposerApprovalPill, ComposerProjectPill, useComposerApprovalMode } from './workspace-controls'
 
 const UNKNOWN_TIER = atom('')
 
 interface CompactControlsSummary {
   approvalLabel: string
-  approvalMode: ApprovalMode
+  /** null while unread (never read, or its gateway went away): labelled Unknown, never Smart. */
+  approvalMode: ApprovalMode | null
   effortLabel: string | null
   modelLabel: string
   nonDefaultApproval: boolean
@@ -257,14 +257,10 @@ function useCompactControlsSummary({
   const runtimeId = useStore(view.$runtimeId)
   const viewCwd = useStore(view.$cwd)
   const globalCwd = useStore($currentCwd)
-  const activeProfile = useStore($activeGatewayProfile)
-  const modes = useStore($approvalModes)
+  const approvalMode = useComposerApprovalMode(profile).mode
   const effectiveCwd = (cwd || viewCwd || globalCwd || '').trim()
   // Subscribed: the project tree loads, and projects get renamed, after the composer mounts.
   const projectName = useStoreSelector($projectTree, () => projectNameForCwd(effectiveCwd))
-
-  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
-  const approvalMode: ApprovalMode = modes[targetProfile] ?? 'smart'
 
   const approvalLabels: Record<ApprovalMode, string> = {
     manual: t.shell.approvalMode.manual,
@@ -281,7 +277,7 @@ function useCompactControlsSummary({
   })
 
   return {
-    approvalLabel: approvalLabels[approvalMode],
+    approvalLabel: approvalMode ? approvalLabels[approvalMode] : t.shell.approvalMode.unread,
     approvalMode,
     effortLabel: resolveEffortSummaryLabel({
       defaultEffort,
@@ -345,7 +341,7 @@ export function ComposerCompactControlsTrigger({
       aria-haspopup="dialog"
       aria-label={ariaParts.join(' · ')}
       className="h-(--composer-control-size) min-w-0 flex-1 gap-1.5 rounded-md px-1 text-xs font-normal text-(--ui-text-secondary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-      data-approval-mode={summary.approvalMode}
+      data-approval-mode={summary.approvalMode ?? 'unknown'}
       data-non-default-approval={summary.nonDefaultApproval ? '' : undefined}
       data-slot="composer-compact-summary"
       data-testid="composer-compact-controls-trigger"
@@ -409,24 +405,16 @@ export function ComposerCompactKeyboardControlsButton({
   profile?: null | string
 }) {
   const { t } = useI18n()
-  const activeProfile = useStore($activeGatewayProfile)
-  const modes = useStore($approvalModes)
+  const approvalMode = useComposerApprovalMode(profile).mode
   const press = usePressCapturedOpen(onOpen)
 
   if (!active) {
     return null
   }
 
-  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
-  const approvalMode: ApprovalMode = modes[targetProfile] ?? 'smart'
   const nonDefaultApproval = approvalMode !== 'smart'
 
-  const approvalLabel =
-    approvalMode === 'off'
-      ? t.shell.approvalMode.off
-      : approvalMode === 'manual'
-        ? t.shell.approvalMode.manual
-        : t.shell.approvalMode.smart
+  const approvalLabel = approvalMode ? t.shell.approvalMode[approvalMode] : t.shell.approvalMode.unread
 
   const ariaLabel = nonDefaultApproval
     ? `${t.composer.sessionControls} · ${t.shell.approvalMode.title}: ${approvalLabel}`
@@ -437,7 +425,7 @@ export function ComposerCompactKeyboardControlsButton({
       aria-haspopup="dialog"
       aria-label={ariaLabel}
       className={cn(GHOST_ICON_BTN, 'relative shrink-0 p-0')}
-      data-approval-mode={approvalMode}
+      data-approval-mode={approvalMode ?? 'unknown'}
       data-non-default-approval={nonDefaultApproval ? '' : undefined}
       data-slot="composer-compact-keyboard-trigger"
       data-testid="composer-compact-settings-button"

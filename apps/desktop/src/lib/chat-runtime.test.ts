@@ -213,6 +213,25 @@ describe('toRuntimeMessage timeline metadata', () => {
   })
 })
 
+describe('toRuntimeMessage text parts', () => {
+  it('turns non-string text into a string and leaves well-formed parts untouched', () => {
+    const healthy: ChatMessagePart[] = [
+      { text: 'thinking', type: 'reasoning' },
+      { text: 'reply', type: 'text' }
+    ]
+
+    // Same array back: a healthy row costs no copy and no re-render downstream.
+    expect(toRuntimeMessage({ id: 'ok', parts: healthy, role: 'assistant' }).content).toBe(healthy)
+
+    // A row put in the store without passing hydration can still hold a non-string part.
+    const stray = [{ text: { summary: 'why' }, type: 'reasoning' } as unknown as ChatMessagePart, healthy[1]]
+    const content = toRuntimeMessage({ id: 'stray', parts: stray, role: 'assistant' }).content as ChatMessagePart[]
+
+    expect(content.map(part => (part as { text: unknown }).text)).toEqual(['{"summary":"why"}', 'reply'])
+    expect(content[1]).toBe(healthy[1])
+  })
+})
+
 describe('coalesceToolOnlyAssistants toolCallId uniqueness', () => {
   // Regression contract for #87857: two individually-clean assistant rows can
   // share a toolCallId (structural carry-over re-attaching a cached row's tool

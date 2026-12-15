@@ -467,7 +467,7 @@ class TestRealSSHBackend:
         assert r["output"].strip() == "p=through-sendenv q=unset"
 
     def test_file_tools_write_and_read_on_the_remote(self):
-        from tools.file_tools import read_file_tool, write_file_tool
+        from tools.builtin.files.tool import read_file_tool, write_file_tool
 
         home = _run("pwd")["output"].strip()
         path = f"{home}/notes/remote.txt"

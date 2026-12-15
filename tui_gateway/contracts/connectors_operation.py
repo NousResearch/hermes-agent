@@ -31,9 +31,11 @@ class ConnectionTargetKind(WireEnum):
 class ConnectionTargetAction(WireEnum):
     authorize = "authorize"
     connect = "connect"
+    disable = "disable"
     enable = "enable"
     install = "install"
     reconnect = "reconnect"
+    remove = "remove"
 
 
 class ConnectionTargetState(WireEnum):
@@ -135,6 +137,8 @@ class ConnectionTargetLaunch(Payload):
     env: list[str] | None = None
     # stdio only: the configured working directory, when one is set.
     cwd: str | None = None
+    # MCP update only: the previous scrubbed target so the card shows an old -> new diff.
+    previous_target: str | None = None
 
 
 class ConnectionOperationTarget(Payload):
@@ -161,6 +165,12 @@ class ConnectionOperationTarget(Payload):
     # MCP rows only: shown on the card before the user approves.
     launch: ConnectionTargetLaunch | None = None
     tools: list[str] | None = None
+    tool_count: int | None = None
+    tools_listing: str | None = None
+    server_instructions: str | None = None
+    update: bool | None = None
+    disabled: bool | None = None
+    removed: bool | None = None
     hint: str | None = None
     # Catalog rows (kind ``plugin`` / ``skill``) only; field set agreed in CATALOG-ROW-CONTRACT.md.
     display: str | None = None

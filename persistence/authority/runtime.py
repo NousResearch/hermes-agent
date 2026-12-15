@@ -259,8 +259,13 @@ class Rename(_Command):
     """``rename``: the user's title, written on the live tip of the addressed row's compression chain (the receipt's ``title`` is the tip's). A committed write advances the revision of every row of that lineage and of a row the uniqueness rule freed the name from; a title that sanitizes to empty clears every row of the lineage under the same title rules, so the hidden canonical Bot Chat refuses. ``sidebar``'s ``title`` writes the same way."""
 
     title: str
+    #: The chat of a Desktop voice call the live voice answered itself (its spoken lines are client display rows,
+    #: never messages): the title is written at ``derived`` authority (a later turn's auto-title may replace it; a
+    #: name another chat holds takes the next ``#N``) and the row is marked ``_voice_chat`` in ``model_config``,
+    #: which the listing's message floor admits with no message.
+    voice_chat: bool | None = None
     operation: ClassVar[str] = "rename"
-    _keys: ClassVar[tuple[str, ...]] = ("title",)
+    _keys: ClassVar[tuple[str, ...]] = ("title", "voice_chat")
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,16 +415,24 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
     allowed_sidebar = METADATA_FIELDS.keys() | {"project_membership"}
     if operation == "sidebar":
         valid = bool(payload) and not set(payload) - allowed_sidebar
+    elif operation == "rename" and "voice_chat" in payload:
+        # A voice chat is listed with no messages, so it needs a name to be listed by.
+        valid = (
+            set(payload) == {"title", "voice_chat"}
+            and payload["voice_chat"] is True
+            and isinstance(payload["title"], str)
+            and payload["title"].strip() != ""
+        )
     else:
         valid = operation in required and set(payload) == required[operation]
     if not valid:
         raise AuthorityRefusal("invalid_params")
     membership = parse_project_membership(payload["project_membership"]) if "project_membership" in payload else None
-    scalars = {key: value for key, value in payload.items() if key != "project_membership"}
+    scalars = {key: value for key, value in payload.items() if key not in {"project_membership", "voice_chat"}}
     if any(type(value) is not METADATA_FIELDS[key] for key, value in scalars.items()):
         raise AuthorityRefusal("invalid_params")
     if operation == "rename":
-        return Rename(scalars["title"])
+        return Rename(scalars["title"], payload.get("voice_chat"))
     if operation == "archive":
         return Archive(scalars["archived"])
     return Sidebar(**scalars, project_membership=membership)

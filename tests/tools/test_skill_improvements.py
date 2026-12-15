@@ -1,4 +1,4 @@
-"""Tests for skill fuzzy patching via tools.fuzzy_match."""
+"""Tests for skill fuzzy patching via tools.builtin.files.fuzzy."""
 
 import json
 import os

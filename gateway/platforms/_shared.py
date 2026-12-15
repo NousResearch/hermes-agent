@@ -22,7 +22,7 @@ from typing import Any, Callable, Iterable, Optional
 # Profile-scoped secret reader for multiplexing support (PR #50094)
 from agent.secret_scope import UnscopedSecretError as _UnscopedSecretError
 from agent.secret_scope import get_secret as _scoped_get_secret
-from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest
+from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, bridged_text, check_bridged_env
 from gateway.bridged_env import YAML_ENV_LOCK as _YAML_ENV_LOCK
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,11 @@ logger = logging.getLogger(__name__)
 # treated as a replay. Providers retry within seconds; per-message dedup caches expire long before
 # a captured request stops verifying, so the signature alone never bounds replay.
 WEBHOOK_REPLAY_WINDOW_SECONDS = 300
+
+
+def bearer_token(authorization: str) -> str:
+    """Token of an ``Authorization: Bearer <token>`` field; ``""`` for any other scheme or none."""
+    return authorization[7:].strip() if authorization.startswith("Bearer ") else ""
 
 
 def secrets_match(provided: Any, expected: Any) -> bool:
@@ -382,6 +387,7 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
     skip = bridge_env_skipped()
 
     def set_env(name: str, value: Any) -> None:
+        check_bridged_env(name, value)
         if value is None or skip:
             return
         with _YAML_ENV_LOCK:
@@ -390,7 +396,7 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
                 if fallback and name in load.seen:
                     return  # The plugin already resolved authored/managed precedence this load.
                 load.seen.add(name)
-            bridged = ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
+            bridged = bridged_text(value)
             marker = bridged_env_marker(name)
             current = os.getenv(name)
             if current is not None and current.strip():

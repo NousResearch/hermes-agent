@@ -550,6 +550,11 @@ def get_custom_provider_session_affinity_header(
     Opt-in per provider (default off): Hermes never ships a session identifier to an endpoint
     that did not ask for one (#86241).
     """
+    if custom_providers is None and config is None:
+        # Asked on every request build: the read-only loader skips the whole-config deepcopy
+        # load_config() pays (same pattern as get_custom_provider_context_length).
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
     for entry in _entries_for_route(base_url, custom_providers, config):
         header = entry.get("session_affinity_header")
         if isinstance(header, str) and header.strip():

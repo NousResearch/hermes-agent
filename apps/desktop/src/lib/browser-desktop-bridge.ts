@@ -238,15 +238,24 @@ export function installBrowserDesktopBridge(): boolean {
     ...createBrowserDesktopPluginsBridge({ api, files, previews: previewWatch.bridge }),
     ...uploads,
     api: rendererApi,
-    // This renderer is built from the serving checkout, so its version is the
-    // server's, read the way native Desktop reads its runtime's.
-    getVersion: async () => ({
-      appVersion: await resolveGatewayVersion(path => api({ path, timeoutMs: 5000 })),
-      electronVersion: '',
-      hermesRoot: '',
-      nodeVersion: '',
-      platform: 'browser'
-    }),
+    // This renderer is built from the serving checkout, so the app's version is the serving host's.
+    // The backend's is the gateway the scope names (else the window's), as in native Desktop.
+    // Passive: refreshing a label never wakes a sleeping Cloud machine or asks for a sign-in.
+    getVersion: async scope => {
+      const versionOf = (connectionId: string) =>
+        resolveGatewayVersion(path => browserApi(bootstrapFor(connectionId), { passive: true, path, timeoutMs: 5000 }))
+      const backendId = scope?.connectionId || activeConnectionId()
+      const appVersion = await versionOf(LOCAL_CONNECTION_ID)
+
+      return {
+        appVersion,
+        backendVersion: backendId === LOCAL_CONNECTION_ID ? appVersion : await versionOf(backendId),
+        electronVersion: '',
+        hermesRoot: '',
+        nodeVersion: '',
+        platform: 'browser'
+      }
+    },
     findInPage: async (query: string) => {
       const find = (window as Window & { find?: (value: string) => boolean }).find
 

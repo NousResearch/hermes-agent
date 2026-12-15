@@ -697,7 +697,8 @@ async def test_large_context_guard_reads_the_persisted_anchor_with_no_resident_a
     large-context guard must measure from the session's persisted usage anchor; reading only a live
     agent let the switch right after another one apply with no prompt."""
     from types import SimpleNamespace
-    from agent.usage_anchor import USAGE_ANCHOR_MODEL_CONFIG_KEY, capture_usage_anchor
+    from agent.usage_anchor import capture_usage_anchor
+    from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore

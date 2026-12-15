@@ -24,6 +24,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Optional
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
 
@@ -72,7 +73,7 @@ def _formats(requested: list[str]) -> list[str]:
     bad = [f for f in requested if f not in FORMATS]
     if bad or not requested:
         raise HTTPException(status_code=400, detail=f"formats must be chosen from {list(FORMATS)}")
-    return ["md", *[f for f in requested if f != "md"]]  # Markdown is always written
+    return list(dict.fromkeys(requested))
 
 
 def _run_helper(python: Path, args: list[str]) -> dict:
@@ -115,19 +116,20 @@ async def export_report_preflight(path: str, profile: Optional[str] = None, sess
     return {"formats": _availability(formats, preflight)}
 
 
-def _helper_route(python: Optional[Path], formats: list[str]) -> tuple[Path, list[str], dict]:
-    """(interpreter, formats it runs, formats it cannot) for this host.
-
-    Without the documents environment the same helper still runs, under this server's interpreter, for
-    Markdown only: its citation check, image check, manifest and reopen check need no third-party
-    library, so a report refused on one machine is refused on every machine."""
-    if python is not None:
-        return python, formats, {}
-    return Path(sys.executable), ["md"], {f: _DOCUMENTS_MISSING for f in formats if f != "md"}
-
-
-def _with_codes(result: dict, missing: dict) -> dict:
-    return {**result, "unavailable_codes": {**(result.get("unavailable_codes") or {}), **missing}}
+async def _delivery_folder(source, names, session, session_id, profile):
+    """Check each final path. A retry never reuses a previous export's files."""
+    folder = source.parent / f"{source.stem}-export"
+    for name in names:
+        target = folder / name
+        await _guard_host_write(target, str(target), session, session_id, profile)
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise HTTPException(status_code=403, detail="Export destination is not a plain folder")
+    if folder.exists():
+        folder = source.parent / f"{source.stem}-export-{uuid4().hex[:10]}"
+        for name in names:
+            target = folder / name
+            await _guard_host_write(target, str(target), session, session_id, profile)
+    return folder
 
 
 @router.post("/api/fs/export-report")
@@ -143,15 +145,19 @@ async def export_report(payload: ReportExportBody, profile: Optional[str] = None
     source = await _fs_download_path(
         payload.path, profile, payload.session_id, session=session, decode_fallback=False, own_sandbox_only=True,
     )
-    out_dir = source.parent / f"{source.stem}-export"
     if not source.parent.is_dir():
         raise HTTPException(status_code=400, detail="Parent directory does not exist")
     with _config_profile_scope(profile):
-        python, run_formats, missing = _helper_route(await asyncio.to_thread(_documents_python), formats)
-        with tempfile.TemporaryDirectory(prefix=".hermes-export-", dir=source.parent) as staging:
+        documents = await asyncio.to_thread(_documents_python)
+        python = documents or Path(sys.executable)
+        # The report's directory is not a scratch space: only the final guarded
+        # delivery belongs there. Planning reads no image bytes.
+        with tempfile.TemporaryDirectory(prefix=".hermes-export-") as staging:
             snapshot = Path(staging) / f"{source.stem}.md"
             snapshot.write_bytes(payload.content.encode("utf-8"))
-            args = [str(snapshot), "--base-dir", str(source.parent), "--formats", ",".join(run_formats)]
+            args = [str(snapshot), "--base-dir", str(source.parent), "--formats", ",".join(formats), "--fresh"]
+            if documents is None:
+                args.append("--without-documents")
             plan = await asyncio.to_thread(_run_helper, python, [*args, "--plan"])
             if not plan.get("ok"):  # dangling citation, unexportable image: refused before any write
                 raise HTTPException(status_code=422, detail=plan.get("error") or "report cannot be exported")
@@ -164,12 +170,9 @@ async def export_report(payload: ReportExportBody, profile: Optional[str] = None
                 if not await asyncio.to_thread(_is_host_file, str(image), profile):
                     await asyncio.to_thread(_hosted_fs_read_guard, image)
                 await asyncio.to_thread(_fs_regular_file, image, profile_home)
-            # Every file the helper will write (manifest, PDF's Word input, copied images too) passes the
-            # same checks as a spot-editor save before the helper starts.
-            for name in plan.get("writes") or []:
-                target = out_dir / name
-                await _guard_host_write(target, str(target), session, payload.session_id, profile)
+            out_dir = await _delivery_folder(source, plan["writes"], session, payload.session_id, profile)
             result = await asyncio.to_thread(_run_helper, python, [*args, "--out-dir", str(out_dir)])
-    result = _with_codes(result, missing)
+            if not result.get("ok"):
+                raise HTTPException(status_code=422, detail=result.get("error") or "report cannot be exported")
     result.pop("source", None)  # the staging copy, gone by now
-    return {**result, "out_dir": str(out_dir), "formats": _availability(formats, result)}
+    return {**result, "formats": _availability(formats, result)}

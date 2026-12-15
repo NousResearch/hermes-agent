@@ -35,6 +35,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -65,16 +66,18 @@ def _has_module(name):
 _REASONS = {
     "python_docx_missing": "python-docx is not importable in this interpreter",
     "needs_word": "PDF is converted from the Word file, which needs python-docx",
-    "documents_env_missing": "pypdf is needed to verify the PDF; install the documents environment",
+    "documents_env_missing": "the documents environment with python-docx and pypdf is required",
     "libreoffice_missing": "LibreOffice (soffice) is not installed",
 }
 
 
-def preflight_codes(formats):
+def preflight_codes(formats, without_documents=False):
     """Return ({fmt: reason code} for unavailable formats, soffice path) without writing."""
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     codes = {}
-    if not _has_module("docx"):
+    if without_documents:
+        codes["docx"] = codes["pdf"] = "documents_env_missing"
+    elif not _has_module("docx"):
         codes["docx"] = "python_docx_missing"
         codes["pdf"] = "needs_word"
     elif not soffice:
@@ -404,23 +407,24 @@ def _refusal(report, base_dir):
     return f"images that cannot be exported: {images}" if images else None
 
 
-def plan(source, formats, base_dir=None):
+def plan(source, formats, without_documents=False):
     """What ``export`` would write and whether it would refuse, without writing anything."""
     with open(source, "rb") as fh:
         report = parse_report(fh.read().decode("utf-8"))
-    base_dir = base_dir or os.path.dirname(os.path.abspath(source))
-    codes, _ = preflight_codes(formats)
+    codes, _ = preflight_codes(formats, without_documents)
     ready = [f for f in formats if f not in codes]
-    stem = os.path.splitext(os.path.basename(source))[0]
+    stem = Path(source).stem
     # Planning must not open any image before the gateway approves its read.
     error = _refusal(report, None)
+    if not ready and not error:
+        error = "; ".join(dict.fromkeys(_REASONS[code] for code in codes.values()))
     return {"ok": error is None, **({"error": error} if error else {}),
             "writes": [] if error else planned_files(report, stem, ready),
             "reads": [] if error else [i.replace("\\", "/") for i in dict.fromkeys(report.images())],
             "unavailable_codes": codes}
 
 
-def export(source, out_dir, formats, require_all=False, base_dir=None, fresh=False):
+def export(source, out_dir, formats, require_all=False, base_dir=None, fresh=False, without_documents=False):
     with open(source, "rb") as fh:
         raw = fh.read()
     report = parse_report(raw.decode("utf-8"))
@@ -431,7 +435,7 @@ def export(source, out_dir, formats, require_all=False, base_dir=None, fresh=Fal
     if error:  # the snapshot cannot be carried into every format as it is: write nothing
         result.update(ok=False, error=error)
         return result, 2
-    codes, soffice = preflight_codes(formats)
+    codes, soffice = preflight_codes(formats, without_documents)
     ready = [f for f in formats if f not in codes]
     unavailable = {f: _REASONS[c] for f, c in codes.items()}
     result.update(unavailable=unavailable, unavailable_codes=codes)
@@ -476,6 +480,7 @@ def main(argv=None):
                                  epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("report", nargs="?", help="approved Markdown report (the snapshot)")
     ap.add_argument("--out-dir")
+    ap.add_argument("--without-documents", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--fresh", action="store_true", help="require an unused output directory")
     ap.add_argument("--preflight", action="store_true",
                     help="print which formats can be written here and why not, then exit")
@@ -495,7 +500,7 @@ def main(argv=None):
     if bad:
         ap.error(f"unknown format(s): {bad}")
     if args.preflight:
-        codes, _ = preflight_codes(formats)
+        codes, _ = preflight_codes(formats, args.without_documents)
         print(json.dumps({"ready": [f for f in formats if f not in codes],
                           "unavailable": {f: _REASONS[c] for f, c in codes.items()},
                           "unavailable_codes": codes}, indent=2))
@@ -504,12 +509,14 @@ def main(argv=None):
         ap.error("report and --out-dir are required unless --preflight or --plan")
     try:
         if args.plan:
-            result, code = plan(args.report, formats, args.base_dir), 0
+            result, code = plan(args.report, formats, args.without_documents), 0
         else:
-            result, code = export(args.report, args.out_dir, formats, args.require_all, args.base_dir, args.fresh)
+            result, code = export(args.report, args.out_dir, formats, args.require_all, args.base_dir, args.fresh,
+                                  args.without_documents)
     except Exception as exc:
         # Third-party readers have independent exception hierarchies. At the
         # subprocess boundary even a malformed stream must yield a JSON refusal.
+        logging.exception("Report export failed")
         result, code = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 2
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return code

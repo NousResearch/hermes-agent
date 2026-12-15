@@ -106,7 +106,7 @@ def test_with_converters_every_format_is_built_from_the_snapshot(client, report,
     assert body["outputs"]["docx"]["verified"], body
     assert set(body["outputs"]["docx"]["link_targets"]) == {"https://example.com/pilot", "https://example.org/plan"}
     assert body["formats"]["pdf"]["available"] == ("pdf" in body["outputs"])
-    assert (report.parent / "review-export" / "review.md").read_text(encoding="utf-8") == APPROVED
+    assert not (report.parent / "review-export" / "review.md").exists()  # not selected
 
 
 def test_export_refuses_unknown_formats_before_writing(client, report):
@@ -127,3 +127,27 @@ def test_an_image_linked_to_a_secret_is_refused_in_every_mode(client, report, mo
         resp = client.post("/api/fs/export-report", json={"path": str(report), "content": content})
         assert resp.status_code in (403, 422), resp.text
         assert not (report.parent / "review-export").exists()
+
+def test_no_unselected_fallback_or_replacement_on_retry(client, report):
+    from pathlib import Path
+
+    payload = {"path": str(report), "content": APPROVED, "formats": ["pdf"]}
+    unavailable = client.post("/api/fs/export-report", json=payload)
+    assert unavailable.status_code == 422 and "documents" in unavailable.text
+    assert not (report.parent / "review-export").exists()
+    payload["formats"] = ["md"]
+    first = client.post("/api/fs/export-report", json=payload).json()
+    payload["content"] = "# Updated"
+    second = client.post("/api/fs/export-report", json=payload).json()
+    assert first["out_dir"] != second["out_dir"]
+    for result, expected in ((first, APPROVED), (second, "# Updated")):
+        copy = Path(result["outputs"]["md"]["path"])
+        assert copy.parent == Path(result["out_dir"]) and copy.read_text(encoding="utf-8") == expected
+
+
+def test_invalid_chart_is_a_refusal_not_a_success_toast(client, report):
+    (report.parent / "chart.png").write_bytes(b"not a real PNG")
+    payload = {"path": str(report), "content": "![chart](chart.png)"}
+    response = client.post("/api/fs/export-report", json=payload)
+    assert response.status_code == 422 and "PNG" in response.text
+    assert not (report.parent / "review-export").exists()

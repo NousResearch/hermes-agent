@@ -134,9 +134,9 @@ def load_cohort(path: Path) -> Cohort:
         entities.append(Entity(str(item["id"]), str(item["name"]), _strings(item, "aliases")))
     if not entities:
         raise CohortError("cohort has no entities")
-    floor = int(raw.get("evidence_floor", 1))
-    if floor < 0:
-        raise CohortError("evidence_floor must be zero or more")
+    floor = raw.get("evidence_floor", 1)
+    if type(floor) is not int or floor < 0:
+        raise CohortError("evidence_floor must be a nonnegative integer")
     return Cohort(
         entities=tuple(entities),
         required_fields=_strings(raw, "required_fields"),
@@ -170,6 +170,13 @@ def load_results(paths: list[Path]) -> list[dict]:
             records.extend(json.loads(text))
         else:
             records.extend(json.loads(line) for line in text.split("\n") if line.strip())
+    for number, record in enumerate(records, 1):
+        if not isinstance(record, dict):
+            raise CohortError(f"result {number} must be an object")
+        if not isinstance(record.get("fields", {}), dict):
+            raise CohortError(f"fields for result {number} must be an object")
+        if not isinstance(record.get("sources", []), list):
+            raise CohortError(f"sources for result {number} must be a list of URLs")
     return records
 
 
@@ -187,37 +194,44 @@ def _resource_path(path: str) -> str:
     return "/" + "/".join(segments)
 
 
+def _resource_key(url: str) -> tuple[str, str, int, str, str]:
+    """RFC 3986 syntax normalization, without decoding reserved delimiters."""
+    def escape(match: re.Match) -> str:
+        char = chr(int(match[1], 16))
+        if char.isascii() and (char.isalnum() or char in "-._~"):
+            return char
+        return match[0].upper()
+
+    # Check before urlsplit: it silently strips tabs and newlines.
+    if not url.isprintable() or any(c.isspace() for c in url) or re.search(r"%(?![0-9a-fA-F]{2})", url):
+        raise ValueError("invalid URL characters")
+    scheme, _, rest = url.partition(":")
+    if scheme.lower() not in ("http", "https"):
+        raise ValueError("invalid scheme")
+    parts = urlsplit(scheme + ":" + re.sub(r"%([0-9a-fA-F]{2})", escape, rest))
+    host = parts.hostname or ""
+    if ":" not in host:
+        host = host.encode("idna").decode("ascii").removesuffix(".")
+    if ":" in host or re.fullmatch(r"[0-9.]+", host):
+        host = ipaddress.ip_address(host).compressed
+    elif len(host) > 253 or not all(
+        re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?", label) for label in host.split(".")
+    ):
+        raise ValueError("invalid host")
+    port = parts.port  # Forces validation of nonnumeric and out-of-range ports.
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.scheme, host.lower(), port, _resource_path(parts.path), parts.query
+
+
 def _merge_sources(row: Row, record: dict) -> None:
-    """The record's trimmed source URLs; anything but a list of http(s) URLs with a host is refused, not counted."""
-    sources = record.get("sources") or []
-    if not isinstance(sources, list):
-        raise CohortError(f"sources for {record.get('entity')!r} must be a list of URLs, got {type(sources).__name__}")
-    for url in sources:
+    """One vote per resource across aliases and retries; display its first spelling."""
+    for url in record.get("sources", []):
         trimmed = url.strip() if isinstance(url, str) else ""
-        # urlsplit silently strips tabs/newlines; never count a malformed copy as a second source.
-        error = f"source {url!r} for {record.get('entity')!r} is not an http(s) URL"
-        if not trimmed.isprintable() or any(c.isspace() for c in trimmed):
-            raise CohortError(error)
         try:
-            parts = urlsplit(trimmed)
-            host = parts.hostname or ""
-            port = parts.port  # Forces validation of nonnumeric and out-of-range ports.
-            if ":" in host:
-                host = ipaddress.IPv6Address(host).compressed
-            else:
-                host = host.encode("idna").decode("ascii").removesuffix(".")
-                if len(host) > 253 or not all(
-                    re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?", label) for label in host.split(".")
-                ):
-                    raise ValueError(error)
+            key = _resource_key(trimmed)
         except ValueError as exc:
-            raise CohortError(error) from exc
-        if parts.scheme not in ("http", "https"):
-            raise CohortError(error)
-        # One vote per resource across aliases and retries; keep the first spelling for display.
-        if port is None:
-            port = 443 if parts.scheme == "https" else 80
-        key = (parts.scheme, host.lower(), port, _resource_path(parts.path), parts.query)
+            raise CohortError(f"source {url!r} for {record.get('entity')!r} is not an http(s) URL") from exc
         row.sources.setdefault(key, trimmed)
 
 
@@ -230,7 +244,7 @@ def _blank(value: object) -> bool:
 
 def _merge_ok(row: Row, record: dict, cohort: Cohort) -> None:
     row.ok += 1
-    for name, value in (record.get("fields") or {}).items():
+    for name, value in record.get("fields", {}).items():
         if _blank(value):
             continue
         value = str(value).strip()

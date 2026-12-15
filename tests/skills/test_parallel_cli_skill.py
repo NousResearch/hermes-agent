@@ -116,6 +116,16 @@ def test_ambiguous_cohorts_and_malformed_sources_are_refused(tmp_path):
             capture_output=True, text=True, encoding="utf-8", check=False,
         )
         assert out.returncode == 2 and message in out.stderr, (message, out.stderr)
+    for value in (False, None, "", {}, 0):
+        out = _run(tmp_path, [{**ok, "sources": value}])
+        assert out.returncode == 2 and "must be a list of URLs" in out.stderr
+    for floor in (-1, 1.9, True, False, None, "2"):
+        out = _run(tmp_path, [ok], cohort={**COHORT, "evidence_floor": floor})
+        assert out.returncode == 2 and "evidence_floor" in out.stderr and "Traceback" not in out.stderr
+    for record in (None, 0, {**ok, "fields": ["price"]}, {**ok, "fields": None}):
+        out = _run(tmp_path, [record])
+        assert out.returncode == 2 and "object" in out.stderr and "Traceback" not in out.stderr
+    assert "✅ complete" in _run(tmp_path, [ok], cohort={**COHORT, "evidence_floor": 0}).stdout
 
 
 def test_blank_values_and_padded_or_hostless_urls_never_complete_a_row(tmp_path):
@@ -148,21 +158,26 @@ def test_blank_values_and_padded_or_hostless_urls_never_complete_a_row(tmp_path)
 def test_same_url_across_aliases_counts_once_but_path_and_query_case_matter(tmp_path):
     original = "https://A.EXAMPLE:443/x?q=A"
     first = {"entity": "Acme Corp", "maturity": "beta", "fields": {"pricing": "$5"}, "sources": [original]}
-    alias = {**first, "entity": "ACME Inc", "sources": ["https://a.example/x?q=A", "https://a.example:443/x?q=A"]}
+    equivalent = ["https://a.example/x?q=A", "https://a.example:443/x?q=A", "https://a.example/%78?q=%41",
+                  "https://a.example/%2e/x?q=A", "https://a.example/d/%2E%2e/x?q=A#part"]
+    alias = {**first, "entity": "ACME Inc", "sources": equivalent}
     out = _run(tmp_path, [first], [alias], extra=["--json"])
     assert json.loads(out.stdout)["rows"][0]["sources"] == [original]
     assert json.loads((tmp_path / "retry.json").read_text())["entities"][0]["id"] == "acme"
-    distinct = ["https://a.example/X?q=A", "https://a.example/x?q=a", "https://a.example:444/x?q=A"]
-    out = _run(tmp_path, [first, alias], [{**alias, "sources": distinct}], extra=["--json"])
+    distinct = ["https://a.example/X?q=A", "https://a.example/x?q=a", "https://a.example:444/x?q=A",
+                "https://a.example/x%2fy?q=A", "https://a.example/x/y?q=A", "https://a.example/x?q=A%26b",
+                "https://a.example/x?q=A&b", "https://a.example/%2578?q=A"]
+    out = _run(tmp_path, [first, alias], [{**alias, "sources": [*distinct, "https://a.example/x%2Fy?q=A"]}], extra=["--json"])
     assert json.loads(out.stdout)["rows"][0]["sources"] == [original, *distinct]
 
 
 def test_malformed_second_source_cannot_meet_evidence_floor(tmp_path):
     row = {"entity": "Globex", "maturity": "GA", "fields": {"pricing": "$5"}}
-    for invalid in ("a.\texample/x", "b.example:bad/x", ".", "b.example:99999/x", "b..example", "b.example/x\x00"):
+    for invalid in ("a.\texample/x", "b.example:bad/x", ".", "b.example:99999/x", "b..example", "b.example/x\x00",
+                    "999.999.999.999", "127.0.1", "a.example/1%", "a.example/?q=%xy", "a.example/#%0"):
         out = _run(tmp_path, [{**row, "sources": ["https://a.example/x", f"https://{invalid}"]}], cohort=COHORT)
         assert out.returncode == 2 and "is not an http(s) URL" in out.stderr, (invalid, out.stdout, out.stderr)
-    valid = _run(tmp_path, [{**row, "sources": ["https://[::1]:443/x", "https://bücher.example./"]}], cohort=COHORT)
+    valid = _run(tmp_path, [{**row, "sources": ["https://[::1]:443/x", "https://bücher.example./", "https://192.0.2.1/"]}], cohort=COHORT)
     assert valid.returncode == 0, valid.stderr
 
 

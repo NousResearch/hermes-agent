@@ -474,7 +474,7 @@ export function toolCallOwnerMessageId(
     return null
   }
 
-  const anchorIndex = turnAnchorId ? messages.findIndex(message => message.id === turnAnchorId) : -1
+  let anchorIndex: number | undefined
 
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = messages[messageIndex]
@@ -494,10 +494,18 @@ export function toolCallOwnerMessageId(
       // (`pending`/`interim` both false) is history, not the new call's owner;
       // a session-wide boundary bit is deliberately not consulted, since it
       // can be raised by a different bubble than the candidate row.
-      const inFlight = message.pending || (message.interim && messageIndex > anchorIndex)
+      if (phase === 'running' && part.completedAt !== undefined && !message.pending) {
+        if (!message.interim) {
+          continue
+        }
 
-      if (phase === 'running' && part.completedAt !== undefined && !inFlight) {
-        continue
+        // Only this ambiguous sealed row needs the turn boundary. A completion
+        // usually owns the tail and must not scan the whole transcript first.
+        anchorIndex ??= turnAnchorId ? messages.findIndex(row => row.id === turnAnchorId) : -1
+
+        if (messageIndex <= anchorIndex) {
+          continue
+        }
       }
 
       return message.id
@@ -627,7 +635,7 @@ export function isRedeliveredToolEvent(
   messages: ChatMessage[],
   payload: GatewayEventPayload | undefined,
   phase: 'running' | 'complete',
-  { queuedIsNextTurn = false, turnAnchorId }: { queuedIsNextTurn?: boolean; turnAnchorId?: null | string } = {}
+  turnAnchorId?: null | string
 ): boolean {
   const stableId = toolId(payload)
 
@@ -644,11 +652,27 @@ export function isRedeliveredToolEvent(
       ? payload?.result !== undefined && sameResult(payload.result, part.result)
       : sameCallArgs(part.args, payload)
 
+  let queuedIsNextTurn: boolean | undefined
+
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = messages[messageIndex]
 
-    if (message.id === ownerId || (isTurnPrompt(message) && !(queuedIsNextTurn && isQueuedPromptRow(message)))) {
+    if (message.id === ownerId) {
       return false
+    }
+
+    if (isTurnPrompt(message)) {
+      if (!isQueuedPromptRow(message)) {
+        return false
+      }
+
+      // Resume can project queued rows while the running turn is still
+      // producing. The newest projection decides, just as at message.start.
+      queuedIsNextTurn ??= !message.queuedTurnStarted
+
+      if (!queuedIsNextTurn) {
+        return false
+      }
     }
 
     for (const part of message.parts) {

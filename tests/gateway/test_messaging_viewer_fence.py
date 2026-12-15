@@ -200,3 +200,34 @@ async def test_a_conversation_a_chat_takes_over_is_fenced(tmp_path, monkeypatch)
         assert store.sessions.get(moved.session_id).ended_at is None
     finally:
         runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_a_chat_takeover_lifts_the_viewer_close_refusal(tmp_path, monkeypatch):
+    """A viewer closes a local conversation mid-turn, then a chat resumes it before the FIFO idles.
+    The close no longer applies, so neither does its refusal of new background work."""
+    from agent.subagents.background import refused_for_session
+    from gateway.config import Platform
+    from gateway.session_contract import SessionActor
+    from gateway.session_local import create_local_session
+    from gateway.session_viewer_close import close_viewer_session
+
+    runner, owner = await _owner(tmp_path, monkeypatch)
+    store = owner.persistence
+    actor = SessionActor('native', 'default', frozenset({'session:create', 'session:submit', 'session:read'}),
+                         'fixture')
+    source = _adapter(Platform.TELEGRAM).build_source(chat_id='648', chat_type='dm', user_id='42')
+    try:
+        sid = create_local_session(owner, actor, {'request_id': 'busy', 'source': 'cli', 'toolsets': []}).session_id
+        store.admissions.admit(epoch=owner.epoch, principal_id='native', session_id=sid,
+                               request_id='turn', payload={'text': 'still running'})
+        await close_viewer_session(owner, sid, 'tui_close')
+        assert refused_for_session((owner.profile_id, sid))
+
+        route = runner.session_store.get_or_create_session(source).session_key
+        runner.session_store.switch_session(route, sid)  # the chat's /resume
+
+        assert owner.sessions[sid].route == route
+        assert not refused_for_session((owner.profile_id, sid))
+    finally:
+        runner.session_store.close_all_db_handles()

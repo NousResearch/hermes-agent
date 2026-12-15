@@ -368,6 +368,8 @@ class SessionAuthority:
         if (live := self.sessions.get(sid)) is not None and live.route != route:
             left = live.route if live.detached else None
             live.source, live.route = source, route
+            from agent.subagents.background import allow_for_session
+            allow_for_session((self.profile_id, sid))  # a viewer's earlier close must not fence the chat's turns
             if left is not None:
                 forget_detached(self, left)
 

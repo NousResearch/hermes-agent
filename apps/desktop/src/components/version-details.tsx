@@ -91,7 +91,7 @@ function VersionRows({ show, version }: { show: boolean; version: DesktopVersion
         <dt className="text-muted-foreground">{u.versionDetailsVersion}</dt>
         <dd>
           {version.appVersion ? `v${shortVersion(version.appVersion)}` : u.versionUnavailable}
-          {version.builtAt && <span className="text-muted-foreground"> · {buildStampLabel(version.builtAt)}</span>}
+          {buildStampLabel(version.builtAt) && <span className="text-muted-foreground"> · {buildStampLabel(version.builtAt)}</span>}
           {version.dirty && <span className="text-warning"> (!)</span>}
         </dd>
       </div>

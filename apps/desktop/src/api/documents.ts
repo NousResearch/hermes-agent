@@ -37,7 +37,7 @@ export function extractDocument(
 ): Promise<DocumentExtractResult> {
   const query = new URLSearchParams({ path: filePath })
 
-  if (options.maxChars) {
+  if (options.maxChars !== undefined) {
     query.set('max_chars', String(options.maxChars))
   }
 

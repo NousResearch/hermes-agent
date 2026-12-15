@@ -248,6 +248,7 @@ export function PreviewAttachment({ target }: { target: string }) {
       return
     }
 
+    const requestToken = requestTokenRef.current
     setDownloading(true)
 
     try {
@@ -256,15 +257,17 @@ export function PreviewAttachment({ target }: { target: string }) {
       // and prompts for a save location.
       const result = await downloadGatewayMediaFile(target, sessionId ? { sessionId } : undefined)
 
-      if (mountedRef.current && result.saved) {
+      // The card may have been retargeted while the dialog was open — a stale
+      // result must not overwrite the new attachment's saved path.
+      if (mountedRef.current && requestTokenRef.current === requestToken && result.saved) {
         setSavedPath(result.path ?? null)
       }
     } catch (error) {
-      if (mountedRef.current) {
+      if (mountedRef.current && requestTokenRef.current === requestToken) {
         notifyError(error, t.fileMenu.downloadFailed)
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && requestTokenRef.current === requestToken) {
         setDownloading(false)
       }
     }

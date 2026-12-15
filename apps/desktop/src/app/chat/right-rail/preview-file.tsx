@@ -11,7 +11,7 @@ import type {
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown'
 
-import { getApiRequestConnection } from '@/api/client'
+import { getApiRequestConnection, sessionFileOwnerScope } from '@/api/client'
 import { extractDocument } from '@/api/documents'
 import { requestComposerFocus, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
@@ -30,6 +30,7 @@ import {
   desktopFsCacheKey,
   desktopFsRequestRouteKey,
   desktopGitRoot,
+  isDesktopFsRemoteMode,
   isReadFileErrorResult,
   readDesktopFileText,
   writeDesktopFileText
@@ -41,6 +42,7 @@ import { isComposerChord } from '@/lib/keybinds/chords'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { normalizeFilePreviewMath } from '@/lib/markdown-preprocess'
+import { downloadGatewayMediaFile } from '@/lib/media'
 import { isDocumentFile } from '@/lib/preview-file-target'
 import {
   decodeHashFragment,
@@ -52,6 +54,7 @@ import {
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
 import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
+import { notifyError } from '@/store/notifications'
 import {
   isPreviewTargetRetargeted,
   isRenamedPreviewTarget,
@@ -924,7 +927,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const hoverRef = useRef(false)
   const connection = useStore($connection)
   const fsCacheKey = desktopFsCacheKey(connection)
-  const filePath = nativeFilePath(filePathForTarget(target))
+  const filePath = filePathForTarget(target)
   const filePathRef = useRef(filePath)
   filePathRef.current = filePath
   const renameAbortErrorRef = useRef(false)
@@ -938,6 +941,40 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const isDocument = target.previewKind === 'document' || isDocumentFile(filePath)
 
   useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+
+  // "Open original" for an extracted document. A remote backend's absolute path
+  // is not a file on this machine — save it through the session's connection
+  // first and open the local copy. Locally, openPath goes through shell.openPath
+  // (openExternal on a file:// URL only reveals the enclosing folder).
+  async function openOriginalFile() {
+    const bridge = window.hermesDesktop
+
+    if (!bridge) {
+      return
+    }
+
+    let targetPath = nativeFilePath(filePath)
+
+    if (isDesktopFsRemoteMode()) {
+      try {
+        const result = await downloadGatewayMediaFile(filePath, sessionId ? { sessionId } : undefined)
+        if (!result.saved || !result.path) {
+          return
+        }
+        targetPath = result.path
+      } catch (error) {
+        notifyError(error, t.preview.unavailable)
+        return
+      }
+    }
+
+    if (bridge.openPath) {
+      void bridge.openPath(targetPath)
+      return
+    }
+
+    void bridge.openExternal?.(pathToFileUrl(targetPath))
+  }
 
   useInPlaceRenameReset(
     filePath,
@@ -988,7 +1025,15 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
         setState({ loading: true })
 
         try {
-          const result = await extractDocument(filePath)
+          // The extractor endpoint wants a native absolute path; the read bridge
+          // above keeps the `<session>:file://` spec it understands. Scope the
+          // request to the session's own owner so a document from another
+          // profile/connection resolves on the backend that holds it.
+          const owner = sessionId ? sessionFileOwnerScope(sessionId) : null
+          const result = await extractDocument(
+            nativeFilePath(filePath),
+            owner ? { profile: owner } : undefined
+          )
 
           if (active) {
             setState({
@@ -1422,7 +1467,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
           <span>{t.preview.documentNotice(state.documentFormat || target.label)}</span>
           <button
             className="text-[0.65rem] font-medium underline underline-offset-4 hover:text-foreground"
-            onClick={() => void window.hermesDesktop?.openExternal?.(pathToFileUrl(filePath))}
+            onClick={() => void openOriginalFile()}
             type="button"
           >
             {t.preview.openOriginal}

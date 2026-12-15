@@ -8,7 +8,7 @@ const PDF_EXTENSIONS = new Set(['.pdf'])
 // renderer's own fallback classification (main process bridge absent, or a
 // remote backend whose paths live elsewhere) types these as `document` too.
 const DOCUMENT_EXTENSIONS = new Set([
-  '.ipynb', '.docx', '.docm', '.xlsx', '.xlsm', '.xlsb', '.pptx', '.pptm', '.ppsx', '.ppsm',
+  '.docx', '.docm', '.xlsx', '.xlsm', '.xlsb', '.pptx', '.pptm', '.ppsx', '.ppsm',
   '.doc', '.ppt', '.pps', '.pot', '.xls', '.odt', '.ods', '.odp', '.rtf', '.epub'
 ])
 

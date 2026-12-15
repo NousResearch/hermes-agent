@@ -293,7 +293,13 @@ export async function preferReachablePrimary(
     return { registry }
   }
 
-  if (await probe(primaryUrl)) {
+  let reachable = false
+  try {
+    reachable = await probe(primaryUrl)
+  } catch {
+    reachable = false
+  }
+  if (reachable) {
     return { registry }
   }
 

@@ -1739,8 +1739,7 @@ const PREVIEW_PDF_EXTENSIONS = new Set(['.pdf'])
 // /api/files/extract falls back to the refusal card.
 const PREVIEW_DOCUMENT_EXTENSIONS = new Set([
   '.docx', '.docm', '.xlsx', '.xlsm', '.xlsb', '.pptx', '.pptm', '.ppsx', '.ppsm',
-  '.doc', '.ppt', '.pps', '.pot', '.xls', '.odt', '.ods', '.odp', '.rtf', '.epub',
-  '.ipynb'
+  '.doc', '.ppt', '.pps', '.pot', '.xls', '.odt', '.ods', '.odp', '.rtf', '.epub'
 ])
 const PREVIEW_WATCH_DEBOUNCE_MS = 120
 const TEXT_PREVIEW_MAX_BYTES = 512 * 1024

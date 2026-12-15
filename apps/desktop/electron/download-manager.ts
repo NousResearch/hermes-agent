@@ -97,6 +97,10 @@ interface Task {
   handle: fsp.FileHandle | null
   /** Set once the caller asked to stop; distinguishes pause from failure. */
   stopReason: 'pause' | 'cancel' | null
+  /** True for transfers this manager runs itself (start()). Tracked rows — the
+   *  gateway save-dialog stream registered via track() — have no request handle
+   *  here, so pause/cancel stay a no-op for them. */
+  managed: boolean
   /** Resolves when the run loop has unwound (state persisted, handle closed).
    *  `pause()`/`cancel()` await this so the reported status never runs ahead of
    *  the durable resume point — a kill in that window used to lose the
@@ -356,6 +360,7 @@ export class DownloadManager extends EventEmitter {
       headers: {},
       id: `dl-${Date.now().toString(36)}-${this.counter}`,
       lastEmit: 0,
+      managed: false,
       ranged: false,
       receivedBytes: options.totalBytes ?? 0,
       samples: [],
@@ -403,6 +408,7 @@ export class DownloadManager extends EventEmitter {
       headers: {},
       id: `dl-${Date.now().toString(36)}-${this.counter}`,
       lastEmit: 0,
+      managed: false,
       ranged: false,
       receivedBytes: 0,
       samples: [],
@@ -491,6 +497,7 @@ export class DownloadManager extends EventEmitter {
       filename: path.basename(savePath),
       handle: null,
       id,
+      managed: true,
       receivedBytes: 0,
       lastEmit: 0,
       samples: [],
@@ -531,7 +538,7 @@ export class DownloadManager extends EventEmitter {
       return
     }
 
-    if (!task.controller) {
+    if (!task.managed) {
       // A tracked row (gateway save dialog streams its own bytes): there is no
       // abort handle here, and `finished` would never settle — pause is a no-op.
       return
@@ -587,9 +594,17 @@ export class DownloadManager extends EventEmitter {
       return
     }
 
-    if (!task.controller) {
+    if (!task.managed) {
       // Tracked row: this manager cannot stop the save-dialog stream, so a
       // cancel would lie about a transfer that is still writing. No-op.
+      return
+    }
+
+    if (task.status === 'paused') {
+      // Nothing is in flight; drop the partial file and its sidecar directly.
+      await this.cleanup(task, { removeFile: true })
+      task.status = 'canceled'
+      this.emitProgress(task)
       return
     }
 
@@ -630,6 +645,9 @@ export class DownloadManager extends EventEmitter {
     // Every exit path — completion, failure, pause, or a stop requested during
     // the probe phase — must settle `finished`, or pause()/cancel() hang on it.
     this.resetFinished(task)
+    // Owned for the whole run: pause/cancel while still probing (before
+    // runSegments builds its own controller) must still take effect.
+    task.controller = new AbortController()
 
     try {
       await this.runInner(task, connections, options)
@@ -653,6 +671,10 @@ export class DownloadManager extends EventEmitter {
     const acceptedRanges = probe.ranged && connections > 1 && probe.total > 0
     task.ranged = acceptedRanges
     task.totalBytes = probe.total
+
+    if (task.stopReason) {
+      return
+    }
 
     if (!options.resumed) {
       await fsp.mkdir(path.dirname(task.savePath), { recursive: true })
@@ -822,7 +844,7 @@ export class DownloadManager extends EventEmitter {
 
     task.validator = undefined
     const head = await this.requestHeaders(task, 'HEAD')
-      .then(headers => request(task.url, { headers, method: 'HEAD' }))
+      .then(headers => request(task.url, { headers, method: 'HEAD', signal: task.controller?.signal }))
       .catch(() => null)
 
     if (head) {
@@ -844,7 +866,7 @@ export class DownloadManager extends EventEmitter {
     }
 
     // Inconclusive HEAD: probe directly so redirects remain visible.
-    const probe = await request(task.url, { headers: await this.requestHeaders(task, 'GET', { range: 'bytes=0-0' }) })
+    const probe = await request(task.url, { headers: await this.requestHeaders(task, 'GET', { range: 'bytes=0-0' }), signal: task.controller?.signal })
     const status = probe.statusCode ?? 0
     const contentRange = String(probe.headers['content-range'] || '')
 
@@ -899,8 +921,32 @@ export class DownloadManager extends EventEmitter {
     previous: { totalBytes: number; segments: Segment[] },
     probe: { total: number }
   ): Promise<boolean> {
-    if (previous.totalBytes !== probe.total || previous.segments.length === 0) {
+    if (
+      previous.totalBytes !== probe.total ||
+      previous.segments.length === 0 ||
+      !Number.isFinite(previous.totalBytes) ||
+      previous.totalBytes < 0
+    ) {
       return false
+    }
+
+    // A sidecar file is plain JSON on disk: validate every segment before
+    // trusting its offsets/done counts (a tampered/truncated row would write at
+    // the wrong offset or report missing ranges as complete).
+    for (const segment of previous.segments) {
+      if (
+        !segment ||
+        !Number.isInteger(segment.start) ||
+        !Number.isInteger(segment.end) ||
+        !Number.isInteger(segment.done) ||
+        segment.start < 0 ||
+        segment.end < segment.start ||
+        segment.end >= previous.totalBytes ||
+        segment.done < 0 ||
+        segment.done > segment.end - segment.start + 1
+      ) {
+        return false
+      }
     }
 
     const requiredBytes = previous.segments.reduce(

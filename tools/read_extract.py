@@ -518,7 +518,7 @@ def _docx_heading_level(para: ET.Element, w: str, style_names: dict[str, str]) -
     style = ppr.find(f"{w}pStyle")
     if style is not None:
         style_id = style.get(f"{w}val") or ""
-        name = style_names.get(style_id, style_id).strip().lower()
+        name = (style_names.get(style_id) or style_id).strip().lower()
         match = re.match(r"^(?:heading|标题)\s*([1-6])$", name)
         if match:
             return int(match.group(1))
@@ -567,10 +567,14 @@ def _extract_docx_markdown(path: str) -> str:
         root = _zip_xml(zf, "word/document.xml")
         styles = _zip_xml(zf, "word/styles.xml", optional=True)
     w = f"{{{_NS_W}}}"
-    style_names = {
-        (style.get(f"{w}styleId") or ""): style.findtext(f"{w}name", default="")
-        for style in styles.iter(f"{w}style")
-    }
+    style_names: dict[str, str] = {}
+    for style in styles.iter(f"{w}style"):
+        style_id = style.get(f"{w}styleId") or ""
+        # Word stores a style's name as the w:val ATTRIBUTE of <w:name w:val="heading 1"/>,
+        # not as element text — findtext() returned "" and every Heading 1/2 paragraph
+        # fell back to body text.
+        name_el = style.find(f"{w}name")
+        style_names[style_id] = (name_el.get(f"{w}val") or "") if name_el is not None else ""
     body = root.find(f"{w}body")
     if body is None:
         raise ExtractionError("DOCX contains no extractable text")

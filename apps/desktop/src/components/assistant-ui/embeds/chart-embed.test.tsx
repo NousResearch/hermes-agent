@@ -288,6 +288,11 @@ describe('ChartRenderer', () => {
 
     expect(xs.every(Number.isFinite)).toBe(true)
     expect(xs[1]).toBeGreaterThan(xs[0]!)
+    const labels = [...container.querySelectorAll('svg text[dominant-baseline="hanging"]')].map(el => el.textContent)
+
+    expect(labels.length).toBeGreaterThan(1)
+    expect(new Set(labels).size).toBe(labels.length)
+    expect(container.textContent).toContain('x = 1699999999999.5 + Δx')
   })
   it('labels tiny values with distinct ticks instead of rounding them all to 0', () => {
     const { container } = render(

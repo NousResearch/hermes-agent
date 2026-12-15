@@ -29,9 +29,33 @@ function clip(label: string): string {
   return chars.length > MAX_LABEL_CHARS ? `${chars.slice(0, MAX_LABEL_CHARS - 1).join('')}…` : label
 }
 
+// If compact labels collide, show the exact origin above the plot and label
+// distances from it. Keep full data values for hover, the table and export.
+function tickOrigin(scale: LinearScale): number {
+  return new Set(scale.ticks.map(formatTick)).size < scale.ticks.length ? scale.ticks[0]! : 0
+}
+
+function fitAxes(plot: PlotBox, y: LinearScale, x?: LinearScale): LinearScale {
+  const rows = Number(Boolean(tickOrigin(y))) + Number(Boolean(x && tickOrigin(x)))
+
+  if (!rows) {
+    return y
+  }
+
+  const height = plot.bottom - plot.top
+
+  plot.top += rows * 16
+  return { ticks: y.ticks, at: value => plot.bottom - ((plot.bottom - y.at(value)) * (plot.bottom - plot.top)) / height }
+}
+
 export function YAxis({ plot, scale }: { plot: PlotBox; scale: LinearScale }) {
-  return scale.ticks.map(tick => (
+  const origin = tickOrigin(scale)
+
+  return scale.ticks.map((tick, i) => (
     <g key={tick}>
+      {i === 0 && origin !== 0 && (
+        <text fill="currentColor" x={plot.left} y={12}>{`y = ${origin} + Δy`}</text>
+      )}
       <line
         stroke="currentColor"
         strokeOpacity={0.15}
@@ -41,7 +65,7 @@ export function YAxis({ plot, scale }: { plot: PlotBox; scale: LinearScale }) {
         y2={scale.at(tick)}
       />
       <text dominantBaseline="middle" fill="currentColor" textAnchor="end" x={plot.left - 6} y={scale.at(tick)}>
-        {formatTick(tick)}
+        {formatTick(tick - origin)}
       </text>
     </g>
   ))
@@ -56,10 +80,17 @@ function XLabel({ children, plot, x }: { children: string; plot: PlotBox; x: num
 }
 
 export function ValueXAxis({ plot, scale }: { plot: PlotBox; scale: LinearScale }) {
-  return scale.ticks.map(tick => (
-    <XLabel key={tick} plot={plot} x={scale.at(tick)}>
-      {formatTick(tick)}
-    </XLabel>
+  const origin = tickOrigin(scale)
+
+  return scale.ticks.map((tick, i) => (
+    <g key={tick}>
+      {i === 0 && origin !== 0 && (
+        <text fill="currentColor" x={plot.left} y={plot.top - 16}>{`x = ${origin} + Δx`}</text>
+      )}
+      <XLabel plot={plot} x={scale.at(tick)}>
+        {formatTick(tick - origin)}
+      </XLabel>
+    </g>
   ))
 }
 
@@ -94,7 +125,7 @@ export function categoryGeometry(spec: CategoryChartSpec, width: number): Catego
     spec.type === 'line' ? [Math.min(...values), Math.max(...values)] : [Math.min(0, ...values), Math.max(0, ...values)]
   const band = (plot.right - plot.left) / spec.x.length
 
-  return { band, center: i => plot.left + band * (i + 0.5), plot, y: linearScale(min, max, plot.bottom, plot.top) }
+  return { band, center: i => plot.left + band * (i + 0.5), plot, y: fitAxes(plot, linearScale(min, max, plot.bottom, plot.top)) }
 }
 
 // Runs of consecutive non-null values; a null breaks the line.
@@ -168,11 +199,10 @@ export function pointGeometry(spec: PointChartSpec, width: number): PointGeometr
   const xs = points.map(([x]) => x)
   const ys = points.map(([, y]) => y)
 
-  return {
-    plot,
-    x: linearScale(...padded(xs), plot.left, plot.right),
-    y: linearScale(...padded(ys), plot.bottom, plot.top)
-  }
+  const x = linearScale(...padded(xs), plot.left, plot.right)
+  const y = linearScale(...padded(ys), plot.bottom, plot.top)
+
+  return { plot, x, y: fitAxes(plot, y, x) }
 }
 
 export function ScatterMarks({ geometry: { x, y }, spec }: { geometry: PointGeometry; spec: PointChartSpec }) {

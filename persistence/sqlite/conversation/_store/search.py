@@ -14,6 +14,7 @@ from persistence.sqlite._state.health import note_storage_error
 from sqlite_support import routed_sessions_setting
 from storage_errors import is_fts_scoped_corruption_error, is_malformed_db_error
 from persistence.conversation.search import ProjectRecallScope
+from persistence.sqlite.conversation._store.recall_scope import project_scope_clause
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import _enter_fts_fail_open, _mark_fts_detached, _present_fts_tables
 from persistence.sqlite._schema_ddl import (
@@ -229,18 +230,7 @@ def _search_filter_clauses(
         where.append(f"m.session_id IN ({','.join('?' for _ in session_ids) or 'NULL'})")
         params.extend(session_ids)
     if project_scope is not None:
-        _project_scope_clause(where, params, project_scope)
-
-
-def _project_scope_clause(where: list[str], params: list, scope: ProjectRecallScope) -> None:
-    """``ProjectRecallScope.permits`` in SQL, so LIMIT is never filled by rows across the boundary."""
-    if scope.inside is not None:
-        where.append("(s.project_id = ? AND s.started_at >= ?)")
-        params.extend((scope.inside, scope.protected[scope.inside]))
-        return
-    for project_id, since in scope.protected.items():
-        where.append("(s.project_id IS NULL OR s.project_id <> ? OR s.started_at < ?)")
-        params.extend((project_id, since))
+        project_scope_clause(where, params, project_scope)
 
 
 _SEARCH_MESSAGE_RESULT_FIELDS = (

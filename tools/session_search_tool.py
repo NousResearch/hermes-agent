@@ -22,9 +22,10 @@ from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
 from agent.message_metadata import DATA_USE
-from agent.project_recall import outside_scope, recall_scope
+from agent.project_recall import outside_scope, recall_membership, recall_scope
 from agent.redact import redact_derived_text
 from hermes_cli import profiles as profiles_mod
+from hermes_cli.projects_db import recall_only_projects
 from hermes_constants import get_hermes_home
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
@@ -120,11 +121,18 @@ def _get_session_meta(persistence, session_id: str) -> Optional[SessionRecord]:
 
 
 def _permitted(persistence, scope: Optional[ProjectRecallScope], session_id: Optional[str]) -> bool:
-    """True when project-only recall lets this reader see ``session_id`` (no scope: every session)."""
+    """True when project-only recall lets this reader see ``session_id`` (no scope: every session).
+
+    Judged like the reader itself (``recall_membership``: a delegated child by its spawner, a carried-forward
+    session by its conversation's start). A missing or unreadable row is refused, never read unchecked."""
     if scope is None or not session_id:
         return True
-    meta = _get_session_meta(persistence, session_id)
-    return meta is None or scope.permits(meta.project_id, meta.started_at)
+    try:
+        membership = recall_membership(persistence, session_id)
+    except Exception:  # health: allow BLE001 -- an unreadable row cannot be admitted across the boundary
+        logging.warning("session_search: recall boundary lookup failed for %s", session_id, exc_info=True)
+        return False
+    return membership is not None and scope.permits(*membership)
 
 
 def _outside_boundary(session_id: str) -> str:
@@ -813,6 +821,13 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
     return reader
 
 
+def _is_other_profile(profile: Optional[str]) -> bool:
+    """True when ``profile`` names a store other than the caller's own (its own name selects its own store)."""
+    from hermes_constants import hermes_home_key
+    target = profiles_mod.get_profile_dir(profiles_mod.normalize_profile_name(profile))
+    return hermes_home_key(target) != hermes_home_key(get_hermes_home())
+
+
 def _recall_boundary(own, current_session_id: Optional[str], other_profile: Optional[str]):
     """The project-only recall scope of this read (``None``: no project opted in), or a tool error string.
 
@@ -1073,9 +1088,9 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             return tool_error(f"profile '{profile}': {e}", success=False)
         # No handle: recall reads the store file ``db`` holds through its own read-only handle, or the home's
         # store when ``db`` has no file (a managed worker's RuntimeSessionStore, whose every read is an owner
-        # RPC without the FTS read API, #141705). A read of another profile needs none: with no store of its own
-        # the caller has no session that could be inside a project.
-        if persistence is None and profile_store is None:
+        # RPC without the FTS read API, #141705). Opened for a read of another profile too when this profile has a
+        # project-only recall project: the caller's own session decides whether it may read no other profile.
+        if persistence is None and (profile_store is None or recall_only_projects(get_hermes_home())):
             db_path = getattr(db, "db_path", None)
             target = Path(db_path) if isinstance(db_path, (str, Path)) else get_hermes_home()
 
@@ -1086,7 +1101,9 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             persistence = _quiet(_open_own, None, "session store unavailable for session_search")
             if persistence is None:
                 return tool_error(format_session_db_unavailable(), success=False)
-        scope = _recall_boundary(persistence, current_session_id, profile if profile_store is not None else None)
+        other = profile if profile_store is not None and _quiet(lambda: _is_other_profile(profile), True,
+                                                                 "profile home comparison failed") else None
+        scope = _recall_boundary(persistence, current_session_id, other)
         if isinstance(scope, str):
             return scope
         if profile_store is not None:

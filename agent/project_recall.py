@@ -27,24 +27,41 @@ def _get(persistence, session_id: Optional[str]):
     return persistence.sessions.get(session_id) if session_id else None
 
 
-def _judged_session(persistence, session_id: Optional[str]):
-    """The row a session's recall is judged by: its own, or for a delegated child the spawning session's."""
+def recall_membership(persistence, session_id: Optional[str]) -> Optional[tuple[Optional[str], Optional[float]]]:
+    """``(project_id, started_at)`` a session's recall side is judged by; ``None`` when the session does not exist.
+
+    The project is the session's own, or for a delegated child (filed nowhere) its spawner's. The start is the
+    earliest along its parent chain: a compression continuation, ``/branch`` or delegated child carries its
+    parent's context forward, so it stays on the side of the conversation it continues instead of looking newer.
+    Lookup errors propagate, so every caller fails closed."""
     record = _get(persistence, session_id)
+    if record is None:
+        return None
+    project, judged, started = None, False, record.started_at
     for _ in range(_MAX_DELEGATION_DEPTH):
-        if record is None or record.source != _DELEGATED_SOURCE or not record.parent_session_id:
-            return record
-        record = _get(persistence, record.parent_session_id)
-    return record
+        if not judged and record.source != _DELEGATED_SOURCE:
+            project, judged = record.project_id, True
+        if record.started_at is not None and (started is None or record.started_at < started):
+            started = record.started_at
+        parent = _get(persistence, record.parent_session_id)
+        if parent is None:
+            break
+        record = parent
+    return project, started
 
 
 def recall_scope(persistence, home: Path | str, session_id: Optional[str]) -> ProjectRecallScope:
-    """The scope a reader in ``session_id`` of the store at ``home`` recalls under (no session: outside)."""
+    """The scope a reader in ``session_id`` of the store at ``home`` recalls under (no session: outside).
+
+    A session that cannot be judged (no store handle to read it from) raises: the caller refuses the read."""
     protected = recall_only_projects(home)
     if not protected:
         return ProjectRecallScope(protected={})
     scope = ProjectRecallScope(protected=protected)
-    record = _judged_session(persistence, session_id) if persistence is not None else None
-    inside = scope.side_of(record.project_id, record.started_at) if record is not None else None
+    if session_id and persistence is None:
+        raise LookupError("project recall: the calling session's store is unavailable")
+    membership = recall_membership(persistence, session_id) if session_id else None
+    inside = scope.side_of(*membership) if membership is not None else None
     return ProjectRecallScope(protected=protected, inside=inside)
 
 
@@ -76,11 +93,14 @@ def refuse_refile_across_boundary(store, session_id: str, membership) -> None:
     store of the profile at ``store.scope.profile_dir``; ``membership`` a ``ProjectMembership``."""
     from persistence.core.errors import AuthorityRefusal
     scope = outside_scope(store.scope.profile_dir)
-    record = store.sessions.get(session_id) if scope.protected else None
-    if record is None:
+    current = recall_membership(store, session_id) if scope.protected else None
+    if current is None:
         return
+    # Judged at the conversation's earliest start: a refile moves the whole compression conversation, and every
+    # row of it shares that start, so the requested row's side is the side of each row the refile changes.
+    project, started = current
     target = membership.project_id if membership.state == "assigned" else None
-    if scope.side_of(record.project_id, record.started_at) != scope.side_of(target, record.started_at):
+    if scope.side_of(project, started) != scope.side_of(target, started):
         raise AuthorityRefusal("invalid_project", field="project_id", detail=(
             "a chat cannot move into or out of a project with project-only recall; start a new chat there instead"))
 

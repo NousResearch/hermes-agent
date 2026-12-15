@@ -99,3 +99,44 @@ def test_shared_project_keeps_profile_wide_recall(recall_home):
         for proj in projects_db.list_projects(conn):
             projects_db.set_recall_only(conn, proj.id, False)
     assert _seen(_call(home, "s_out_now", query="zephyr OR codename", limit=10)) == set(FACTS)
+
+
+def test_carried_and_delegated_sessions_keep_their_conversations_side(recall_home):
+    """A protected chat's delegated transcript stays inside; a pre-opt-in chat's /branch or compression child
+    stays outside even though it was published after the opt-in with the project copied."""
+    home, _ = recall_home
+    with open_persistence(profile_scope(home=home)) as db:
+        seed_session(db, "s_alpha_deleg", "subagent", parent_session_id="s_alpha")
+        seed_messages(db, "s_alpha_deleg", {"role": "assistant", "content": "delegated: client is zephyr-deleg"})
+        seed_session(db, "s_early_branch", "cli", parent_session_id="s_early")
+        seed_messages(db, "s_early_branch", {"role": "user", "content": "carried: client is zephyr-carried"})
+    with sqlite3.connect(home / "state.db") as conn:
+        since = conn.execute("SELECT started_at FROM sessions WHERE id = 's_alpha'").fetchone()[0] - 5
+        project = conn.execute("SELECT project_id FROM sessions WHERE id = 's_early'").fetchone()[0]
+    _file(home, "s_early_branch", project, since + 20)
+    for current, deleg, carried in (("s_out_now", False, True), ("s_alpha_now", True, False)):
+        for sid, word, allowed in (("s_alpha_deleg", "zephyr-deleg", deleg), ("s_early_branch", "zephyr-carried", carried)):
+            read = _call(home, current, session_id=sid)
+            assert (word in json.dumps(read)) is allowed, (current, sid, read)
+        found = json.dumps(_call(home, current, query="carried", limit=10))
+        assert ("zephyr-carried" in found) is carried, (current, found)
+
+
+def test_profile_selection_keeps_the_callers_boundary(recall_home, monkeypatch):
+    """Naming the caller's own profile stays on the scoped path; a worker with no persistence handle that names
+    another profile is still judged as inside its project and refused."""
+    home, _ = recall_home
+    from tools import session_search_tool as sst
+    monkeypatch.setattr(sst.profiles_mod, "get_profile_dir", lambda name: home if name == "default" else home / "x" / name)
+    monkeypatch.setattr(sst, "_resolve_profile_db", lambda profile, handles: handles.enter_context(
+        open_persistence(profile_scope(home=sst.profiles_mod.get_profile_dir(profile)))))
+    own = _call(home, "s_alpha_now", session_id="s_alpha", profile="default")
+    assert _seen(own) == {"alpha"}, own
+    (home / "x" / "work").mkdir(parents=True)
+    with open_persistence(profile_scope(home=home / "x" / "work")) as other:
+        seed_session(other, "w1", "cli")
+        seed_messages(other, "w1", {"role": "user", "content": "work profile note"})
+    worker_db = type("RuntimeStoreLike", (), {})()  # a managed worker's store: no db_path, no persistence handle
+    refused = json.loads(session_search(db=worker_db, current_session_id="s_alpha_now", session_id="w1",
+                                        profile="work"))
+    assert refused["success"] is False and "work profile note" not in json.dumps(refused), refused

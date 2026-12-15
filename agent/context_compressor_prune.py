@@ -119,8 +119,21 @@ def execute_code_outcome(content: str, args: dict) -> tuple[str | None, str]:
     return None, _code_result_suffix(payload)
 
 
+_REFUSAL_STUB = re.compile(
+    r"(?s)^\[[\w.-]+\](?: `.{0,60}`)? (BLOCKED, not run|awaiting the user's approval, not run)"
+    r"(; the user did NOT consent, do not retry or reach the same outcome another way)?"
+    r"(?=$| — full result: | — the full output was demoted unread;)"
+)
+
+
 def fallback_tool_action(name: str, args: str, content: Any, text: str) -> tuple[str, list[str]]:
     cc = _cc()
+    # A pruned refusal is already a summary, not a successful tool payload.
+    # Classify before folding multiline targets; render only the redacted stub.
+    if isinstance(content, str) and content.startswith(f"[{name}] "):
+        if refusal := _REFUSAL_STUB.match(content):
+            stub = refusal[0]
+            return cc._compact_fallback_turn(stub), _fallback_outcomes(stub, args)
     if name == "execute_code" and isinstance(content, str):
         # Elision breaks JSON and can discard the only refusal or kernel status.
         stub = cc._summarize_tool_result(name, args, cc._redact_compaction_text(content))
@@ -149,10 +162,7 @@ def _fallback_outcomes(item: str, args: str) -> list[str]:
             return []
         if item.startswith(prefix) and (header := re.match(r"\d+ lines output\)", item[len(prefix):])):
             item = item[len(prefix) + header.end():].lstrip()
-    refusal = re.match(
-        r"(?s)^\[[\w.-]+\](?: `.{0,60}`)? (BLOCKED, not run|awaiting the user's approval, not run)"
-        r"(; the user did NOT consent, do not retry)?", item,
-    )
+    refusal = _REFUSAL_STUB.match(item)
     if refusal:
         return ["denied" if refusal[2] else refusal[1]]
     labels = item.partition(":")[0].partition(" — ")[0].split("; ")

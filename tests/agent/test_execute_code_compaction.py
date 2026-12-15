@@ -110,6 +110,14 @@ def test_fallback_reserves_distinct_cell_outcomes_under_pressure(noise, tmp_path
         ])
     ordinary = [{"role": "assistant", "content": f"ordinary {i}"} for i in range(12)]
     assert any("do not retry" in a for a in cc._fallback_anchors(ordinary + raw[-2:])["completed"])
+    shell = raw[-2:]
+    shell[-1]["content"] = json.dumps({"status": "blocked", "error": "BLOCKED: NOT consented" + "!" * 2000})
+    compacted, _ = cc._prune_old_tool_results(
+        ordinary + shell + ordinary, protect_tail_count=2)
+    stub = next(m["content"] for m in compacted if m.get("tool_call_id") == "shell")
+    assert stub.startswith("[terminal]") and "do not retry" in stub
+    summary = cc._build_static_fallback_summary(compacted)
+    assert "do not retry" in summary and "exit ?" not in summary
     lean, _ = demote_stale_tail_tools(raw, 0, "test")
     for rows in (raw, lean, pruned):
         actions = cc._fallback_anchors(rows)["completed"]

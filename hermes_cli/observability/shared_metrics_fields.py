@@ -14,6 +14,7 @@ from . import shared_metrics_contract as contract
 from .shared_metrics_contract import (
     MODEL_IDENTIFIER_MAX_LENGTH, PROVIDER_IDENTIFIER_MAX_LENGTH, _bucket, _metric_identifier, _norm,
 )
+from .shared_metrics_route import ROUTE_CLASSES, model_error_class
 from .shared_metrics_signals import user_created_skill
 
 _MINUTE_MS = 60_000
@@ -86,7 +87,7 @@ _USAGE_KEYS = {
 
 
 def model_token_fields(
-    usage: Any, *, model: Any, provider: Any, call_role: str, aux_task: Any = None,
+    usage: Any, *, model: Any, provider: Any, call_role: str, aux_task: Any = None, route_class: Any = "unknown",
 ) -> dict[str, Any] | None:
     """Token-usage mark data (dimensions + integer amounts); None when there is no usage."""
     if not isinstance(usage, dict):
@@ -104,6 +105,7 @@ def model_token_fields(
             model, provider_identifier(provider), max_length=MODEL_IDENTIFIER_MAX_LENGTH,
         ),
         "provider": provider_identifier(provider),
+        "route_class": route_class if route_class in ROUTE_CLASSES else "unknown",
         **amounts,
     }
 
@@ -174,7 +176,7 @@ def model_switch_fields(*, from_provider: Any, to_provider: Any, surface: Any) -
 def fallback_fields(*, from_provider: Any, to_provider: Any, reason: Any) -> dict[str, str]:
     value = getattr(reason, "value", reason)
     return {
-        "error_class": contract.model_error_class({"reason": value}),
+        "error_class": model_error_class({"reason": value}),
         "from_provider": provider_identifier(from_provider),
         "to_provider": provider_identifier(to_provider),
     }

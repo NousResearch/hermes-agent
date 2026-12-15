@@ -25,6 +25,7 @@ from .shared_metrics_desktop_contract import (
     DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS, desktop_connection_dimension_values,
 )
 from .shared_metrics_group_chats import GROUP_CHAT_SNAPSHOT_FIELDS
+from .shared_metrics_route import MODEL_ATTEMPT_MARK, MODEL_ATTEMPT_METRIC, PROVIDER_KINDS, ROUTE_CLASSES
 from .shared_metrics_busy import BUSY_ARRIVAL_DISPOSITIONS, BUSY_ARRIVAL_METRIC, BUSY_PEAK_FIELD, BUSY_WAIT_BUCKETS
 from .shared_metrics_desktop_frames import DESKTOP_LONG_FRAME_ROW_BUCKETS, DESKTOP_LONG_FRAMES_METRIC, DESKTOP_OS_FAMILIES
 
@@ -889,8 +890,9 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues |
     },
     MODEL_ROUTE_METRIC: {
         "call_role": MODEL_CALL_ROLES, "error_class": MODEL_ERROR_CLASSES, "outcome": MODEL_OUTCOMES,
-        "ttft_bucket": TTFT_BUCKETS,
+        "ttft_bucket": TTFT_BUCKETS, "route_class": ROUTE_CLASSES,
     },
+    MODEL_ATTEMPT_METRIC: {"call_role": MODEL_CALL_ROLES, "error_class": MODEL_ERROR_CLASSES, "outcome": MODEL_OUTCOMES, "provider_kind": PROVIDER_KINDS, "route_class": ROUTE_CLASSES},
     TOOL_CALL_METRIC: {
         "approval_outcome": TOOL_APPROVAL_OUTCOMES, "latency_bucket": TOOL_LATENCY_BUCKETS,
         "outcome": TOOL_OUTCOMES, "retry_count_bucket": TOOL_RETRY_BUCKETS,
@@ -932,7 +934,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues |
     },
     MILESTONE_METRIC: {"install_age_bucket": INSTALL_AGE_BUCKETS, "milestone": MILESTONES},
     SETUP_COMPLETED_METRIC: {"surface": SETUP_SURFACES},
-    MODEL_TOKENS_METRIC: {"aux_task": AUX_TASKS, "call_role": MODEL_CALL_ROLES, "token_type": TOKEN_TYPES},
+    MODEL_TOKENS_METRIC: {"aux_task": AUX_TASKS, "call_role": MODEL_CALL_ROLES, "route_class": ROUTE_CLASSES, "token_type": TOKEN_TYPES},
     COMPRESSION_METRIC: {
         "context_fill_bucket": CONTEXT_FILL_BUCKETS, "failure_class": COMPRESSION_FAILURE_CLASSES,
         "outcome": COMPRESSION_OUTCOMES, "trigger": COMPRESSION_TRIGGERS,
@@ -1125,7 +1127,7 @@ _IDENTIFIER_FIELDS: dict[str, dict[str, int]] = {
     PROVIDER_SETUP_METRIC: {"provider": PROVIDER_IDENTIFIER_MAX_LENGTH},
     FEATURE_DISABLED_METRIC: {"name": FEATURE_DISABLED_NAME_MAX_LENGTH},
     # ---- end v5 signals ----
-    TOOL_BATCH_METRIC: _MODEL_ROUTE_MAX_LENGTHS,
+    TOOL_BATCH_METRIC: _MODEL_ROUTE_MAX_LENGTHS, MODEL_ATTEMPT_METRIC: _MODEL_ROUTE_MAX_LENGTHS,
 }
 # ---- v5 engagement ----
 # Conversation volume on the session row: new fields, so rows recorded before them still package.
@@ -1152,8 +1154,10 @@ _METRIC_FIELDS[TOOL_CALL_METRIC] -= _TOOL_CALL_V2_ONLY
 # Older field sets still accepted at packaging so counters recorded before an upgrade drain.
 _LEGACY_METRIC_FIELDS: dict[str, tuple[frozenset[str], ...]] = {
     MODEL_ROUTE_METRIC: (
-        frozenset(_MODEL_ROUTE_MAX_LENGTHS), _METRIC_FIELDS[MODEL_ROUTE_METRIC] - {"ttft_bucket"},
+        frozenset(_MODEL_ROUTE_MAX_LENGTHS), _METRIC_FIELDS[MODEL_ROUTE_METRIC] - {"ttft_bucket", "route_class"},
+        _METRIC_FIELDS[MODEL_ROUTE_METRIC] - {"route_class"},  # rows recorded before route_class drain
     ),
+    MODEL_TOKENS_METRIC: (_METRIC_FIELDS[MODEL_TOKENS_METRIC] - {"route_class"},),
     TASK_STARTED_METRIC: (_METRIC_FIELDS[TASK_STARTED_METRIC] - {"platform"},),
     TASK_FINISHED_METRIC: (frozenset(_COUNTER_DIMENSION_VALUES[TASK_FINISHED_METRIC]) - {"failure_class", "platform"},),
     TOOL_CALL_METRIC: (frozenset(_COUNTER_DIMENSION_VALUES[TOOL_CALL_METRIC]),),
@@ -1200,7 +1204,7 @@ _SKILL_MARK_METRICS = {
 _DECISION_MARK_METRICS = {
     SESSION_MARK: SESSION_METRIC, SETUP_COMPLETED_MARK: SETUP_COMPLETED_METRIC,
     COMPRESSION_MARK: COMPRESSION_METRIC, MODEL_SWITCH_MARK: MODEL_SWITCH_METRIC,
-    FALLBACK_MARK: FALLBACK_METRIC, SLASH_COMMAND_MARK: SLASH_COMMAND_METRIC,
+    FALLBACK_MARK: FALLBACK_METRIC, SLASH_COMMAND_MARK: SLASH_COMMAND_METRIC, MODEL_ATTEMPT_MARK: MODEL_ATTEMPT_METRIC,
     EXTENSION_INSTALL_MARK: EXTENSION_INSTALL_METRIC,
     # ---- v4 loop ----
     MEMORY_OP_MARK: MEMORY_OP_METRIC, CURATOR_RUN_MARK: CURATOR_RUN_METRIC,
@@ -1409,7 +1413,7 @@ def _auxiliary_model_call_dimensions(event: Any) -> dict[str, str] | None:
             scope_category="end", category_profile=None,
         )
         or not isinstance(data, dict)
-        or set(data) - {"response_model", "error_class"} != {"model", "outcome", "provider"}
+        or set(data) - {"response_model", "error_class", "route_class"} != {"model", "outcome", "provider"}
         or data.get("outcome") not in _LEGACY_MODEL_OUTCOMES
     ):
         return None
@@ -1522,7 +1526,7 @@ def decision_counter(event: Any) -> tuple[str, dict[str, str]] | None:
     return _mark_counter(event, _DECISION_MARK_METRICS)
 
 
-_TOKEN_MARK_DIMENSIONS = frozenset({"aux_task", "call_role", "model", "provider"})
+_TOKEN_MARK_DIMENSIONS = frozenset({"aux_task", "call_role", "model", "provider", "route_class"})
 
 
 def model_token_counters(event: Any) -> list[tuple[str, dict[str, str], int]]:
@@ -1955,21 +1959,15 @@ def model_route_fields(
     kwargs: dict[str, Any], *, call_role: str, outcome: str, error_class: str,
     ttft_bucket: str = "unknown",
 ) -> dict[str, str]:
-    """The terminal route plus how the logical call ended. ``error_class`` is the last
-    classified attempt error, so ``success`` + ``rate_limit`` reads as "recovered from a 429"."""
+    """The terminal route plus how the logical call ended. ``error_class`` is the last classified attempt error
+    (``success`` + ``rate_limit`` = recovered from a 429); which route owned it is on the attempt rows."""
     return {
-        **model_call_fields(kwargs),
+        **model_call_fields(kwargs), "route_class": _allowlisted(kwargs.get("route_class") or "", ROUTE_CLASSES),
         "call_role": _allowlisted(call_role, MODEL_CALL_ROLES),
         "error_class": error_class if error_class in MODEL_ERROR_CLASSES else "unknown",
         "outcome": outcome if outcome in MODEL_OUTCOMES else "failed",
         "ttft_bucket": ttft_bucket if ttft_bucket in TTFT_BUCKETS else "unknown",
     }
-
-
-def model_error_class(kwargs: dict[str, Any]) -> str:
-    """The classifier's FailoverReason for one failed provider attempt."""
-    reason = _norm(kwargs.get("reason"))
-    return reason if reason in MODEL_ERROR_CLASSES - {"none"} else "unknown"
 
 
 # (exclusive upper bound, label) for install-scale counts (skills routinely exceed 100).

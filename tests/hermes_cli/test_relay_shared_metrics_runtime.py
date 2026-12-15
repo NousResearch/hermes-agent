@@ -405,6 +405,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "model": "claude-sonnet",
         "outcome": "success",
         "provider": "anthropic",
+        "route_class": "other",
         "ttft_bucket": "unknown",
     }
     serialized_events = json.dumps(direct_runtime.events)
@@ -427,6 +428,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "hermes.client.active",
         "hermes.install.milestone",
         "hermes.install.snapshot",
+        "hermes.model_attempt.count",
         "hermes.model_route.count",
         "hermes.task_cost.count",
         "hermes.task_run.duration",
@@ -454,6 +456,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "model": "claude-sonnet",
         "outcome": "success",
         "provider": "anthropic",
+        "route_class": "other",
         "ttft_bucket": "unknown",
     }
     assert metrics["hermes.model_route.count"]["value"] == 1
@@ -700,6 +703,7 @@ def test_real_binding_drives_lifecycle_aggregation_export_and_snapshot(
             "model": "custom",
             "outcome": outcome,
             "provider": "custom",
+            "route_class": "other",
             "ttft_bucket": route_by_outcome[outcome]["dimensions"]["ttft_bucket"],
         }
         assert route_by_outcome[outcome]["value"] == 1
@@ -1749,6 +1753,7 @@ def test_terminal_model_error_retains_the_failed_route(direct_runtime):
         "model": "claude-sonnet",
         "outcome": "failed",
         "provider": "anthropic",
+        "route_class": "unknown",
         "ttft_bucket": "unknown",
     }
 
@@ -1795,6 +1800,7 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
         "model": "gpt-5",
         "outcome": "success",
         "provider": "openai-api",
+        "route_class": "unknown",
         "ttft_bucket": "unknown",
     }
 

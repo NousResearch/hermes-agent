@@ -264,6 +264,7 @@ def test_auxiliary_provider_fallback_records_one_terminal_model_route(
         "model": "accepted/model",
         "outcome": "success",
         "provider": "openrouter",
+        "route_class": "unknown",  # the aux logical scope carries no endpoint (attempt rows do)
         "ttft_bucket": "unknown",
     }
     assert snapshot[0]["value"] == 1

@@ -103,6 +103,9 @@
             "$ref": "#/$defs/model_route_counter"
           },
           {
+            "$ref": "#/$defs/model_attempt_counter"
+          },
+          {
             "$ref": "#/$defs/task_started_counter"
           },
           {
@@ -490,6 +493,14 @@
                 "not_streamed",
                 "unknown"
               ]
+            },
+            "route_class": {
+              "enum": [
+                "other",
+                "portal",
+                "unknown",
+                "welcome"
+              ]
             }
           },
           "dependentRequired": {
@@ -509,7 +520,7 @@
               "outcome"
             ]
           },
-          "description": "v3 rows carry call_role/error_class/outcome (and ttft_bucket from the decision-data build); rows counted by an older build carry only model/provider."
+          "description": "v3 rows carry call_role/error_class/outcome (and ttft_bucket from the decision-data build); rows counted by an older build carry only model/provider. route_class (closed endpoint class of the terminal route: welcome/portal/other/unknown, never a URL) arrived with the provider-truth build; older rows omit it."
         },
         "value": {
           "type": "integer",
@@ -1516,9 +1527,17 @@
                 "output",
                 "reasoning"
               ]
+            },
+            "route_class": {
+              "enum": [
+                "other",
+                "portal",
+                "unknown",
+                "welcome"
+              ]
             }
           },
-          "description": "value is the summed token count for the day, not an event count."
+          "description": "value is the summed token count for the day, not an event count. route_class arrived with the provider-truth build; older rows omit it."
         },
         "value": {
           "type": "integer",
@@ -6480,6 +6499,88 @@
             }
           },
           "description": "busy-wait: one per human message that arrived while its chat's turn was running, once its fate is known. disposition: queued (ran later as its own turn), steered (delivered into the running turn), interrupted (stopped the running turn, then ran), merged (folded into another busy message), dropped (never ran: cleared, /stop, /new, refused or over the queue cap), other. wait_bucket: arrival to the moment it reached the agent; never when it did not."
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "model_attempt_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "dimensions",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "const": "hermes.model_attempt.count"
+        },
+        "type": {
+          "const": "counter"
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "call_role",
+            "error_class",
+            "model",
+            "outcome",
+            "provider",
+            "provider_kind",
+            "route_class"
+          ],
+          "properties": {
+            "call_role": {
+              "enum": [
+                "auxiliary",
+                "primary"
+              ]
+            },
+            "error_class": {
+              "$ref": "#/$defs/vocabulary_identifier"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[a-z0-9][a-z0-9._:/@+\\-]*$"
+            },
+            "outcome": {
+              "enum": [
+                "cancelled",
+                "failed",
+                "success"
+              ]
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9._:/@+\\-]*$"
+            },
+            "provider_kind": {
+              "enum": [
+                "custom",
+                "local",
+                "shipped",
+                "unresolved"
+              ]
+            },
+            "route_class": {
+              "enum": [
+                "other",
+                "portal",
+                "unknown",
+                "welcome"
+              ]
+            }
+          },
+          "description": "One row per physical provider attempt, scored on the route it was sent on (fallback origin attempts keep their own provider/model/route_class)."
         },
         "value": {
           "type": "integer",

@@ -25,6 +25,7 @@ from . import shared_metrics_efficiency as eff
 from . import shared_metrics_engagement as engagement_
 from . import shared_metrics_fields as fields_
 from . import shared_metrics_model as model_
+from . import shared_metrics_route as route_
 from .shared_metrics_contract import MODEL_CALL_SCOPE, SUBSCRIBER_NAME, TASK_SCOPE
 from .shared_metrics_subscriber import SharedMetricsSubscriber
 
@@ -143,6 +144,9 @@ class _ModelCall:
     error_class: str = "none"
     ttft_bucket: str = "unknown"
     started_ns: int = field(default_factory=monotonic_ns)
+    # The physical attempt in flight: its own route (incl. route_class/provider_kind) and error.
+    route: dict[str, str] = field(default_factory=dict)
+    attempt_error: str = "none"
 
 
 @dataclass
@@ -413,8 +417,12 @@ class _Runtime:
             if task is not None and not self._admits(session, task, event, current=True):
                 return
             existing = session.model_calls.get(model_call_key)
+            route = route_.call_route(event)
             if existing is not None:
-                existing.fields = fields
+                # The previous physical attempt ended without a response: score it on ITS route.
+                # The logical row keeps the error it recovered from; the attempt row owns it per route.
+                self._emit_attempt(session, task, existing, "failed", existing.attempt_error)
+                existing.fields, existing.route, existing.attempt_error = fields, route, "none"
                 if task is not None:
                     # Every repeated start for one logical request is another physical
                     # attempt. Provider fallback resets Hermes's provider-local retry
@@ -434,7 +442,7 @@ class _Runtime:
                 handle=_scope_handle(session, task), metadata=self._event_metadata(),
                 model_name=contract.MODEL_CALL_PROFILE_MODEL,
             )
-            session.model_calls[model_call_key] = _ModelCall(handle, task_id, fields)
+            session.model_calls[model_call_key] = _ModelCall(handle, task_id, fields, route=route)
 
     def update_model_call(self, event: dict[str, Any], *, finish: bool) -> None:
         """Refresh the located model call's fields from ``event``; ``finish`` closes it.
@@ -453,6 +461,7 @@ class _Runtime:
             if model_call is None:
                 return
             model_call.fields = contract.model_call_fields(event)
+            model_call.route = route_.call_route(event)
             if finish:
                 task = session.tasks.get(model_call.task_id)
                 session.replies += task is not None and task.cost.user_turn
@@ -461,7 +470,8 @@ class _Runtime:
                 model_call.ttft_bucket = fields_.ttft_bucket(event)
                 self._finish_model_call(session, model_call_key, "success")
                 tokens = fields_.model_token_fields(
-                    event.get("usage"), call_role="primary", **model_call.fields
+                    event.get("usage"), call_role="primary", route_class=model_call.route["route_class"],
+                    **model_call.fields,
                 )
                 if tokens is not None:
                     self._guarded(
@@ -469,7 +479,7 @@ class _Runtime:
                         session, session.tasks.get(model_call.task_id), contract.MODEL_TOKENS_MARK, tokens,
                     )
             else:
-                model_call.error_class = contract.model_error_class(event)
+                model_call.error_class = model_call.attempt_error = route_.model_error_class(event)
                 session.model_state.observe_error(model_call.fields, model_call.error_class)
 
     def start_tool_call(self, event: dict[str, Any]) -> None:
@@ -937,9 +947,13 @@ class _Runtime:
         error_class = model_call.error_class
         if outcome == "failed" and error_class == "none":
             error_class = "unknown"
+        task = session.tasks.get(model_call.task_id)
+        self._emit_attempt(
+            session, task, model_call, outcome, model_call.attempt_error if outcome == "failed" else "none",
+        )
         fields = contract.model_route_fields(
-            model_call.fields, call_role="primary", outcome=outcome, error_class=error_class,
-            ttft_bucket=model_call.ttft_bucket,
+            {**model_call.fields, "route_class": model_call.route.get("route_class")}, call_role="primary",
+            outcome=outcome, error_class=error_class, ttft_bucket=model_call.ttft_bucket,
         )
         self._guarded(
             "Hermes shared-metrics model call close failed",
@@ -947,6 +961,15 @@ class _Runtime:
             self.relay.llm.call_end, model_call.handle, fields,
             metadata=self._event_metadata(),
         )
+
+    def _emit_attempt(
+        self, session: _MetricsSession, task: _TaskRun | None, call: _ModelCall, outcome: str, error_class: str,
+    ) -> None:
+        """One ``hermes.model_attempt`` row for the physical attempt that just ended."""
+        if not call.route:
+            return
+        data = route_.attempt_fields(call.route, call_role="primary", outcome=outcome, error_class=error_class)
+        self._guarded("Hermes shared-metrics attempt mark failed", self._mark, session, task, route_.MODEL_ATTEMPT_MARK, data)
 
     def _end_pending_model_calls(self, session: _MetricsSession, event: dict[str, Any]) -> None:
         """Close calls that never saw a successful response as failed or cancelled."""
@@ -1282,9 +1305,18 @@ class _Runtime:
             return wait(_SAVED_WAIT_TIMEOUT)
 
     def record_auxiliary_tokens(self, event: dict[str, Any]) -> None:
+        route = route_.call_route(event)
+        attempt = route_.attempt_fields(
+            route, call_role="auxiliary", outcome=_text(event, "outcome") or ("failed" if event.get("error") else "success"),
+            error_class=_text(event, "error_class") or "none",
+        )
+        self._with_scope_stack(
+            self.relay.scope.event, route_.MODEL_ATTEMPT_MARK, data=attempt, metadata=self._event_metadata(),
+        )
         tokens = fields_.model_token_fields(
             event.get("usage"), call_role="auxiliary", aux_task=event.get("aux_task"),
             model=event.get("response_model") or event.get("model"), provider=event.get("provider"),
+            route_class=route["route_class"],
         )
         if tokens is not None:
             self._with_scope_stack(

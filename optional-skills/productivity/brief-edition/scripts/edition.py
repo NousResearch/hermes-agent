@@ -566,8 +566,8 @@ def take_snapshot(edition: dict, ttl_hours: float) -> dict:
         problem, access[src["name"]] = _check_access(src, edition["base"])
         if problem:
             raise Refused(f"{problem}; nothing was snapshotted")
-        if src["kind"] in PROTECTED_KINDS and not access[src["name"]]:
-            raise Refused(f"source {src['name']!r} check printed nothing; it must name the "
+        if src["kind"] in PROTECTED_KINDS and not (access[src["name"]] or "").startswith("account:"):
+            raise Refused(f"source {src['name']!r} check must print a JSON object naming the "
                           f"account it reads (google-workspace: {PROTECTED_KINDS[src['kind']]})")
     now = _wall_clock()
     snap = {"edition": edition["name"], "created_at": now.isoformat(),
@@ -596,7 +596,21 @@ def _check_access(src: dict, base: str) -> tuple[str | None, str | None]:
         return f"access to source {src['name']!r} could not be checked ({type(exc).__name__})", None
     if returncode != 0:
         return f"access to source {src['name']!r} lapsed (check exit {returncode})", None
-    return None, (_digest(out.strip()) if out.strip() else None)
+    return None, _identity(out)
+
+
+def _identity(out: str) -> str | None:
+    """What a replay compares. Output that is one JSON object naming an account is
+    compared as that object (Gmail/Calendar checks must print one, so changing status
+    text such as a token-refresh notice can never be what is compared); any other
+    non-empty output is compared as text."""
+    try:
+        data = json.loads(out)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and data.get("account"):
+        return "account:" + _digest(data)
+    return _digest(out.strip()) if out.strip() else None
 
 
 def _access_problem(src: dict, base: str, stored: dict) -> str | None:

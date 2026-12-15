@@ -27,7 +27,7 @@ FAKE_CHECK = """
 import sys, pathlib
 if pathlib.Path(sys.argv[1]).exists():
     sys.exit(1)
-print("account: ana@example.com")
+print('{"account": "ana@example.com"}')
 """
 
 
@@ -452,6 +452,13 @@ def test_google_replay_needs_the_same_account_and_the_grant_the_brief_reads_with
     def grant(scopes, account="ana@example.com"):
         (g / "scopes").write_text(scopes, encoding="utf-8")
         (g / "account").write_text(account, encoding="utf-8")
+
+    status_only = dict(next(s for s in example["sources"] if s["kind"] == "calendar"),
+                       check=[sys.executable, str(gw / "setup.py")])  # prints a status line
+    status_only["run"] = [sys.executable] + status_only["run"][1:]
+    grant("calendar")
+    rc, _, err = _run(fx.home, "snapshot", "--edition", fx.edition(status_only, name="st"), env=env)
+    assert rc == 2 and "JSON object naming the account" in err
 
     for kind, shown, scopes, narrower in (
             ("gmail", "Approve the venue deposit", "gmail.readonly", ("gmail.labels", "gmail.metadata")),

@@ -97,3 +97,44 @@ def test_generated_file_rpc_kwargs_correlation_and_authority(tmp_path, monkeypat
         stop.set()
         poller.join(timeout=10)
         assert not poller.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_file_rpc_surrogate_result_is_answered_once(tmp_path, monkeypatch):
+    """A lone-surrogate tool result must still reach the caller, with no replay."""
+    from pm.shell import bash
+
+    shell = bash()
+    assert shell
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+
+    class Shell:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            result = subprocess.run([shell, "-c", command], cwd=cwd, timeout=timeout,
+                                    input=stdin_data or "", capture_output=True, text=True, check=False)
+            return {"output": result.stdout}
+
+    calls = []
+
+    def dispatch(name, args):
+        calls.append(name)
+        return json.dumps({"output": "\udcff"}, ensure_ascii=False)
+
+    stop = threading.Event()
+    monkeypatch.setattr("tools.code_execution_rpc._default_dispatch", lambda *a, **k: dispatch)
+    poller = threading.Thread(target=_rpc_poll_loop, args=(Shell(), str(rpc), "owner", [], [0],
+                               10, frozenset({"terminal"}), stop, "tok"), daemon=True)
+    (rpc / "req_000001").write_text(json.dumps({"seq": 1, "token": "tok", "tool": "terminal", "args": {}}))
+    poller.start()
+    try:
+        res = rpc / "res_000001"
+        deadline = time.monotonic() + 3
+        while not res.exists() and time.monotonic() < deadline:
+            stop.wait(.05)
+        assert res.exists()
+        assert json.loads(res.read_text())["output"] == "\udcff"
+        assert calls == ["terminal"]
+    finally:
+        stop.set()
+        poller.join(timeout=10)

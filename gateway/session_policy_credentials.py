@@ -395,7 +395,7 @@ def _route_credential_entry(config, model):
     return named_custom_provider_config_path(provider, config) if provider else None
 
 
-def replaced_route_endpoint(policy, home):
+def replaced_route_endpoint(policy, home, skip=()):
     """``(field, detail)`` when the profile replaced the endpoint of the provider this session's route
     pins AND the reference its entry authenticates with; else None.
 
@@ -409,8 +409,16 @@ def replaced_route_endpoint(policy, home):
     plain HTTP 401 — a failure the app cannot tell apart from a wrong key, and no refusal the user can act
     on (#168422, #132640). Refuse by name instead, the way a revoked route secret already is.
 
-    A route whose entry kept its reference keeps running (the edit moved a host, not the credential), and a
-    route that names no such entry (``custom`` at its own URL, a built-in provider) is not this check's."""
+    A following session's route is the profile's, not the receipt's: its *skip* is its followed sections,
+    and those always carry ``model`` together with ``providers``/``custom_providers``
+    (``FOLLOW_MODEL_SECTIONS``), so a re-setup there is a key rotation the live profile supplies — the
+    same read ``recover_config_secrets`` already gives every other followed secret.
+
+    A route whose entry kept its reference keeps running (the edit moved a host, not the credential), and
+    a route that names no such entry (``custom`` at its own URL, a built-in provider) is not this
+    check's."""
+    if 'model' in skip:
+        return None
     from gateway.run import _load_gateway_config
     from hermes_cli.runtime_provider_custom import _entry_url
     config = json.loads(policy.config_json)
@@ -461,7 +469,7 @@ def recover_config_secrets(authority, policy, skip=None):
         source = json.loads(ref[len(PREFIX):])
         home = authority_persistence(authority).scope.profile_dir
         _check_scope(authority, source, policy, home, skip)
-        replaced = replaced_route_endpoint(policy, home)
+        replaced = replaced_route_endpoint(policy, home, skip)
         if replaced is not None:
             raise AuthorityRefusal('launch_credentials_unavailable', field=replaced[0], detail=replaced[1])
         cached = getattr(authority, '_local_config_secrets', {}).get(ref)

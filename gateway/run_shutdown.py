@@ -148,10 +148,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         started_at: Optional[float] = None
         active_agents: dict = dataclasses.field(default_factory=dict)
         timed_out: bool = False
-        # Sessions still running when the drain timed out: the only ones a restart counts as stuck.
-        # Those whose durable turn marker outlives the unwind are left for the next boot to count.
-        stuck_keys: set = dataclasses.field(default_factory=set)
-        stuck_marked: set = dataclasses.field(default_factory=set)
+        # Turns still running when the drain timed out, ``{key: (session_id, turn_token)}``: the only
+        # ones a restart counts as stuck. Taken before the interrupt, while each marker is still held.
+        stuck_strikes: dict = dataclasses.field(default_factory=dict)
         drain_elapsed: float = 0.0
         # API-server runs still live when the adapters were released; the adapter map is empty by the
         # time the SessionDB close gate runs, so the count has to be taken before ``adapters.clear()``.
@@ -1228,10 +1227,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         from gateway.run import _hermes_home
         return _hermes_home / self._STUCK_LOOP_FILE
 
-    def _increment_restart_failure_counts(self, active_session_keys: set, *, carry: frozenset | set = frozenset()) -> None:
-        """Increment persisted restart-failure counters for *active_session_keys*, keep *carry*, drop the rest."""
+    def _increment_restart_failure_counts(self, strikes) -> None:
+        """Count each stuck turn in *strikes* (``{key: (session_id, turn_token)}`` or bare keys), drop the rest."""
         from gateway.stuck_loop_counts import increment_restart_failure_counts
-        increment_restart_failure_counts(self._stuck_loop_counts_path(), active_session_keys, carry=carry)
+        increment_restart_failure_counts(self._stuck_loop_counts_path(), strikes)
 
     def _suspend_stuck_loop_sessions(self) -> int:
         """Suspend sessions active across too many restarts (startup, AFTER crash-turn recovery)."""
@@ -1689,7 +1688,13 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         )
         # Mark resume_pending BEFORE interrupting so the next message auto-resumes (stuck sessions
         # still escalate via .restart_failure_counts). CURRENT _running_agents, not the drain snapshot.
-        ctx.stuck_keys = set(self._snapshot_running_agents())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        stuck_keys = list(self._snapshot_running_agents())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        ctx.stuck_strikes = dict.fromkeys(stuck_keys)
+        if stuck_keys:  # must never abort the teardown; a bare key still counts, just undeduplicated
+            from gateway.session_lifecycle import crash_turn_max_age
+            with _log_suppressed(logging.DEBUG, "Stuck-turn snapshot failed: %s"):
+                ctx.stuck_strikes.update(await self.async_session_store.turn_strikes(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    crash_turn_max_age(), keys=stuck_keys))
         await GatewayRunner._mark_running_sessions_resume_pending(self, "mark_resume_pending")
         reason = GatewayRunner._shutdown_interrupt_reason(self)
         self._interrupt_running_agents(reason)
@@ -1714,11 +1719,6 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         # Off-loop: the sweep does blocking kills that must not monopolize the event loop (#116327).
         _interrupted_cron_jobs = await GatewayRunner._stop_kill_tool_subprocesses_off_loop("post-interrupt")
         logger.info("Shutdown phase: post-interrupt tool kill done at +%.2fs", ctx.elapsed())
-        if ctx.stuck_keys:  # read before the SessionDBs close; must never abort the teardown
-            from gateway.session_lifecycle import crash_turn_max_age
-            with _log_suppressed(logging.DEBUG, "Stuck-loop marker read failed: %s"):
-                ctx.stuck_marked = ctx.stuck_keys & await self.async_session_store.live_turn_marker_keys(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                    max_age_seconds=crash_turn_max_age())
         # Last window with the transport up (the cron worker's own notice arrives after teardown).
         with _log_suppressed(logging.DEBUG, "Cron interrupt notification failed: %s"):
             # The cron worker whose run we just killed will try to deliver its own "interrupted" notice, but
@@ -1904,10 +1904,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             logger.info("Skipping .clean_shutdown marker — drain timed out with interrupted agents; "
                         "next startup will recover their interrupted turns.")
         # Stuck-loop counter: sessions active across 3 consecutive restarts are auto-suspended next boot.
-        # Only turns the drain could not finish count; a turn whose durable marker survives is counted
-        # by the next boot's crash recovery instead, so one death is never counted twice.
-        if ctx.stuck_keys or ctx.stuck_marked:
-            self._increment_restart_failure_counts(ctx.stuck_keys - ctx.stuck_marked, carry=ctx.stuck_marked)
+        # Only turns the drain could not finish count, each here whether or not its marker outlives the
+        # unwind; the next boot's recovery skips a marker whose turn token was already counted.
+        if ctx.stuck_strikes:
+            self._increment_restart_failure_counts(ctx.stuck_strikes)
         if self._restart_requested and self._restart_command_source is None:
             # One writer for the marker (gateway/restart_notice.py): the CLI restart stamps the same
             # file, and a rename on either side must not strand the other's write.

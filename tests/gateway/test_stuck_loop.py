@@ -9,7 +9,7 @@ import asyncio
 import json
 import threading
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -128,3 +128,37 @@ class TestStuckLoopDetection:
         asyncio.run(complete_both())
         remaining = json.loads(real_read_text(path)) if path.exists() else {}
         assert remaining == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_clear", [True, False], ids=["marker-cleared-in-teardown", "marker-survives"])
+async def test_a_turn_stuck_at_shutdown_counts_exactly_once(tmp_path, monkeypatch, late_clear):
+    """A turn the drain could not finish is one strike whether its marker is cleared during adapter
+    teardown (it used to be left for a boot that then found no marker) or survives into the next
+    boot's crash recovery (which must not count it a second time)."""
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.stuck_loop_counts import read_restart_failure_counts
+    from tests.gateway.restart_test_helpers import make_restart_source
+
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+    runner, adapter = make_restart_runner()
+    runner._restart_drain_timeout = 0.01
+    runner.session_store = store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
+    key = store.get_or_create_session(make_restart_source()).session_key
+    token = store.mark_turn_active(key)
+    agent = MagicMock()
+    agent.interrupt.side_effect = lambda *a, **k: runner._running_agents.clear()
+    runner._running_agents = {key: agent}
+
+    async def disconnect():  # adapter teardown cancels the turn; its finally clears the marker
+        if late_clear:
+            store.clear_turn_active(key, token)
+
+    adapter.disconnect = disconnect
+    with patch("gateway.status.remove_pid_file"), patch("gateway.status.publish_runtime_status"):
+        await runner.stop()
+
+    runner.session_store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
+    await runner._recover_unclean_sessions()
+    assert read_restart_failure_counts(tmp_path / runner._STUCK_LOOP_FILE) == {key: 1}

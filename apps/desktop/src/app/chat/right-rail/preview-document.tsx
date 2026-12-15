@@ -2,6 +2,7 @@ import DOMPurify from 'dompurify'
 import { type ReactNode, useMemo } from 'react'
 
 import type { Translations } from '@/i18n/types'
+import { type DocumentPreviewSource, documentPreviewSourceAttributes, fingerprintDocumentBytes } from '@/lib/document-anchor'
 import {
   DOCUMENT_PREVIEW_CLASS,
   type DocumentActiveContent,
@@ -58,6 +59,7 @@ const ANCHOR_ATTR = new Set([
   'data-cell',
   'data-para-id',
   'data-shape-id',
+  'data-shape-kind',
   'data-sheet-name',
   'data-slide-part'
 ])
@@ -195,6 +197,14 @@ const DOCUMENT_CSS = `
   margin-bottom: 0.35rem;
   text-transform: uppercase;
 }
+.${DOCUMENT_PREVIEW_CLASS} .doc-chart {
+  border: 1px dashed var(--color-border);
+  border-radius: 0.375rem;
+  color: var(--color-muted-foreground);
+  font-size: 0.8125rem;
+  margin: 0.5rem 0;
+  padding: 0.75rem;
+}
 .${DOCUMENT_PREVIEW_CLASS} .doc-bullet { position: relative }
 .${DOCUMENT_PREVIEW_CLASS} .doc-bullet::before {
   color: var(--color-muted-foreground);
@@ -226,11 +236,14 @@ export function DocumentPreviewBody({
   activeContent,
   html,
   labels,
+  source,
   truncated
 }: {
   activeContent?: DocumentActiveContent
   html: string
   labels: DocumentNoticeLabels
+  /** Path + byte fingerprint of the rendered file; selections anchor to it. */
+  source?: DocumentPreviewSource
   truncated?: boolean
 }) {
   const clean = useMemo(() => sanitizeDocumentHtml(html), [html])
@@ -251,7 +264,7 @@ export function DocumentPreviewBody({
       >
         {notices.join(' · ')}
       </div>
-      <div className={DOCUMENT_PREVIEW_CLASS}>
+      <div className={DOCUMENT_PREVIEW_CLASS} {...(source ? documentPreviewSourceAttributes(source) : {})}>
         <div className="doc-page" dangerouslySetInnerHTML={{ __html: clean }} />
       </div>
     </div>
@@ -265,6 +278,7 @@ export interface DocumentPreviewState {
   documentFailure?: DocumentPreviewFailure
   /** Rendered Office/ODF fragment. */
   documentHtml?: string
+  documentSource?: DocumentPreviewSource
   documentTruncated?: boolean
 }
 
@@ -323,11 +337,13 @@ export async function loadDocumentPreviewState(
 async function readDocumentPreviewState(filePath: string, sessionId?: string): Promise<DocumentPreviewState> {
   try {
     const dataUrl = await resolveBinaryPreviewDataUrl(filePath, undefined, true, sessionId)
-    const rendered = renderDocumentPreview(dataUrlToBytes(dataUrl), filePath)
+    const bytes = dataUrlToBytes(dataUrl)
+    const rendered = renderDocumentPreview(bytes, filePath)
 
     return {
       documentActiveContent: rendered.activeContent,
       documentHtml: rendered.html,
+      documentSource: { fingerprint: await fingerprintDocumentBytes(bytes), path: filePath },
       documentTruncated: rendered.truncated
     }
   } catch (error) {
@@ -390,6 +406,7 @@ export function documentPreviewView<Action>(
         macros: copy.documentMacrosBlocked,
         truncated: copy.documentTruncated
       }}
+      source={state.documentSource}
       truncated={state.documentTruncated}
     />
   )

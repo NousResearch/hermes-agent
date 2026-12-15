@@ -1084,7 +1084,7 @@ function renderPresentation(zip: Record<string, Uint8Array>, slides: string[]): 
     }
 
     for (const frame of descendantsNamed(document.documentElement, 'graphicFrame')) {
-      renderSlideTables(frame, blocks)
+      renderSlideFrame(frame, blocks)
     }
 
     const anchor = pushAnchor(anchors, { id: `slide${index}`, kind: 'slide', label: title || `Slide ${index}` })
@@ -1145,8 +1145,18 @@ function renderSlideShape(shape: Element, blocks: string[]): string {
 }
 
 /** Tables inside a slide's graphic frame, as plain read-only tables. */
-function renderSlideTables(frame: Element, blocks: string[]): void {
+function renderSlideFrame(frame: Element, blocks: string[]): void {
   const shapeAttribute = slideShapeAttribute(frame)
+  const uri = descendantsNamed(frame, 'graphicData', A_NS)[0]?.getAttribute('uri') ?? ''
+
+  // Keep the chart addressable without loading its external data or inflating its part.
+  if (uri.endsWith('/chart') || uri.endsWith('/chartex')) {
+    const name = descendantsNamed(frame, 'cNvPr')[0]?.getAttribute('name') || 'Chart'
+
+    blocks.push(`<div class="doc-chart"${shapeAttribute} data-shape-kind="chart">${escapeHtml(name)}</div>`)
+
+    return
+  }
 
   for (const table of descendantsNamed(frame, 'tbl', A_NS)) {
     const rows = descendantsNamed(table, 'tr', A_NS).map(row => {
@@ -1158,7 +1168,7 @@ function renderSlideTables(frame: Element, blocks: string[]): void {
     })
 
     if (rows.length > 0) {
-      blocks.push(`<table class="doc-table"${shapeAttribute}><tbody>${rows.join('')}</tbody></table>`)
+      blocks.push(`<table class="doc-table"${shapeAttribute} data-shape-kind="table"><tbody>${rows.join('')}</tbody></table>`)
     }
   }
 }

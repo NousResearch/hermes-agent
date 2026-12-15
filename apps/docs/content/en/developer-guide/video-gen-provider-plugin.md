@@ -194,22 +194,34 @@ Advertise the end frame and camera moves with `"supports_end_image": True` and `
 
 ### Reference-to-video on FAL
 
-Passing any reference list routes the FAL job to the family's reference-to-video endpoint. It cannot be combined with `image_url`, `end_image_url` or `camera_motion`. Limits differ by route: direct `FAL_KEY` calls send the endpoint's own field names and get fal's published limits, while the Nous managed route sends `reference_image_urls` (the gateway maps it to the endpoint's field) and takes only what the gateway admits for that endpoint. Counts below come from fal's live schemas (December 2026).
+Passing any reference list routes the FAL job to the family's reference-to-video endpoint. It cannot be combined with `image_url`, `end_image_url` or `camera_motion`. Limits differ by route: direct `FAL_KEY` calls send the endpoint's own field names and get fal's published limits, while the Nous managed route sends the tool's field names (the gateway maps them to the endpoint's fields) and takes only what the gateway admits for that endpoint. Reference video is never sent on the managed route: the gateway cannot bound the input seconds fal bills for it. Counts below come from fal's live schemas (December 2026).
 
 | Family | Direct FAL: images / videos / audio | Nous managed route |
 |---|---|---|
 | `wan-3.0`, `wan-3.0-prime` | 10 / 5 / 5 | 10 images |
-| `happy-wan`, `happy-wan-prime` | 50 / 10 / 10 | 50 images, 10 audio clips (local files or `data:` URLs, which are uploaded through the gateway; needs an explicit `duration`) |
+| `wan-2.6` | 0 / 3 / 0 (at least 1 video; 5 or 10 s) | not yet |
+| `happy-wan`, `happy-wan-prime` | 50 / 10 / 10 | 50 images; audio behind `happy_wan_reference_audio` |
 | `minimax-h3` | 9 / 3 / 3 (12 files in all) | 9 images |
 | `minimax-h3-max`, `minimax-h3-max-turbo` | 9 / 3 / 3 (12 files in all) | not yet |
 | `gemini-omni-flash` | 10 / 3 / 0 | 10 images |
 | `kling-o3` | 7 / 0 / 0 | 7 images |
-| `grok-imagine-1.5` | 7 / 0 / 0 (at least 1 image; 480p or 720p) | 7 images (at least 1) |
+| `grok-imagine` | 7 / 0 / 0 (at least 1 image; 480p or 720p; 1-10 s) | 7 images (at least 1) |
+| `grok-imagine-1.5` | 7 / 0 / 0 (at least 1 image; 480p or 720p) | behind `grok_15_reference_billing` |
 | `happy-horse` | 9 / 0 / 0 (at least 1 image) | 9 images (at least 1) |
-| `seedance-2.0`, `seedance-2.0-mini` | 9 / 3 / 3 (12 files; audio needs an image or video) | not yet |
+| `seedance-2.0`, `seedance-2.0-mini`, `seedance-2.0-fast` | 9 / 3 / 3 (12 files; audio needs an image or video) | not yet |
 | `seedance-2.5` | 30 / 10 / 10 (50 files in all) | not yet |
 
-"Not yet" means the managed gateway has no rule for that reference endpoint, so the route refuses the request. A reference kind outside these limits is refused with the reason; nothing is dropped. Local files and `data:` URLs are uploaded first (fal storage on the direct route, the gateway's fal CDN route on the managed one).
+"Not yet" means the managed gateway has no rule for that reference endpoint, so the route refuses the request. A reference kind outside these limits is refused with the reason; nothing is dropped. Blank or non-string list entries, and a blank `end_image_url` or `camera_motion`, are refused rather than ignored. Local files and `data:` URLs are uploaded first (fal storage on the direct route, the gateway's fal CDN route on the managed one), and every file of every kind is read and checked before the first upload.
+
+#### Managed rollout switches
+
+Some managed inputs need a tool gateway update that has not shipped yet. Each one sits behind a switch in `plugins/video_gen/fal/references.py` (`MANAGED_ROLLOUT`). While a switch is off, the managed route does not advertise the input; a caller that passes it anyway gets an error saying it is waiting on a gateway update and that a direct `FAL_KEY` runs it today. Direct FAL is unaffected. Turn a switch on only after the gateway change is live in production.
+
+| Switch | Unlocks on the managed route | Rules once on |
+|---|---|---|
+| `happy_wan_reference_audio` | `reference_audio_urls` on `happy-wan` / `happy-wan-prime` (up to 10 clips) | Local files or `data:` URLs only (the gateway takes only audio uploaded through it), each a 16-bit PCM WAV (mono or stereo; 16, 22.05, 24, 32, 44.1 or 48 kHz) of 2-45 s and at most 15 MB, 45 s in all, and an explicit `duration`. Each clip uses two uploads from the daily upload allowance (yours plus the gateway's canonical copy). Convert with `ffmpeg -i in.mp3 -ac 2 -ar 44100 -c:a pcm_s16le -map_metadata -1 out.wav`. |
+| `kling_45_end_frame` | `end_image_url` on `kling-v4.5-preview` | Needs `image_url` too. An omitted `duration` sends 10 s. |
+| `grok_15_reference_billing` | reference images on `grok-imagine-1.5` | Same limits as direct FAL. |
 
 ## Source video and driving audio
 

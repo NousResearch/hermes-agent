@@ -171,27 +171,19 @@ the file tools read, write and search the host directly, run the bundled
 ripgrep, stat paths on the host, write oversized tool output straight to
 `~/.hermes/cache/spillover` and enable LSP diagnostics.
 
-A backend that subclasses `LocalEnvironment` to confine its commands (a
-bubblewrap or other host sandbox that hides paths, mounts them read-only or
-gives commands their own `$TMPDIR`) inherits `True` and must turn it off, or
-the file tools bypass the sandbox:
+For a new sandbox backend, implement the environment contract above and leave
+`uses_host_filesystem` unset (the default is `False`). File tools then run
+through the same `execute()` implementation as commands.
 
-```python
-from terminal_backends.local import LocalEnvironment
+**Existing plugins:** if your backend subclasses `LocalEnvironment` to hide
+paths, mount them read-only or give commands their own `$TMPDIR`, explicitly
+set `uses_host_filesystem = False` on the subclass. Otherwise it inherits `True`
+and file tools bypass the sandbox. `terminal_backends.local.LocalEnvironment`
+(formerly `tools.environments.local.LocalEnvironment`) is an internal class,
+not part of the [published plugin API](plugins/public-api.md). `hermes plugins validate`
+warns about importing it. Pin `requires_hermes` tightly if you depend on it.
 
-
-class AcmeJailEnvironment(LocalEnvironment):
-    uses_host_filesystem = False  # file tools run inside the jail, via execute()
-```
-
-`LocalEnvironment` is not part of the [published plugin API](plugins/public-api.md):
-`hermes plugins validate` warns about the import, and the class can change between
-releases, so pin `requires_hermes` tightly when you subclass it. Import it from
-`terminal_backends.local`; the old `tools.environments.local` path is kept only
-for already-published plugins and is removed no earlier than v0.27.0.
-
-Leave it unset on backends that don't subclass `LocalEnvironment`; the default
-is `False`. Hermes v0.22.5 and earlier ignore the attribute and use the host
+Hermes v0.22.5 and earlier ignore the attribute and use the host
 fast path for every `LocalEnvironment` subclass, so pin `requires_hermes` past
 that.
 

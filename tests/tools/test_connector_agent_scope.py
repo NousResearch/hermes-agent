@@ -35,6 +35,20 @@ class _Transport:
         return _Response(self.bodies.pop(0))
 
 
+class _Minting:
+    """Records which apps a connect request asks the gateway to authorize."""
+
+    def __init__(self):
+        self.asked = []
+
+    def list_connectors(self, **_):
+        return []
+
+    def connections(self, names, **_):
+        self.asked.append(list(names))
+        return {"results": []}
+
+
 def _client(transport):
     return ConnectorClient(transport=transport, endpoint_resolver=lambda: "https://tool-gateway.test",
                            header_provider=lambda url: {"Authorization": "Bearer t"})
@@ -72,10 +86,14 @@ def test_app_off_for_one_agent_is_hidden_and_refused_there_only(tmp_path):
         rows = _client(transport).list_connectors()
         connect = json.loads(run_managed_action("connect", [HostedTarget(name="gmail")], {},
                                                 client_factory=lambda: _client(_Transport())))
+        minted = _Minting()
+        both = json.loads(run_managed_action("connect", [HostedTarget(name="gmail"), HostedTarget(name="notion")], {},
+                                             client_factory=lambda: minted))
     assert list(found["schemas"]) == ["NOTION_SEARCH"]
     assert found["results"][0]["tools"] == ["NOTION_SEARCH"] and found["results"][0]["connectors"] == ["notion"]
     assert found["results"][0]["related_tools"] == ["NOTION_CREATE_PAGE"]
     assert "turned off for this agent" in connect["error"]
+    assert minted.asked == [["notion"]] and both["turned_off_for_this_agent"]["connectors"] == ["gmail"]
     assert [row["connector"] for row in found["connections"]] == ["notion"]
     assert results[0]["error"]["code"] == "CONNECTOR_OFF_FOR_AGENT" and results[1]["error"] is None
     assert [body["call"]["connector"] for body in transport.sent[1:2]] == ["notion"]  # gmail never sent

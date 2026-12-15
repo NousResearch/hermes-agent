@@ -38,9 +38,23 @@ hermes acp --setup          # interactive provider/model setup for ACP terminal 
 
 `tui_gateway/server.py` is the method and event catalog behind the Ink TUI (`hermes --tui`), the Desktop app and the embedded dashboard PTY bridge. The Ink TUI reaches it on the agent's shared gateway over WebSocket (`/api/ws`, protocol `hermes-gateway-v1`, a single-use ticket per connection); any external host can speak the same frames over stdio (`tui_gateway/entry.py`) or a WebSocket (`tui_gateway/ws.py`).
 
+### The supported TypeScript client: `@nousresearch/hermes-client`
+
+`apps/client` is a versioned package for programs outside this repository. The tarball has no runtime dependencies and installs into a plain Node 22+ project; Hermes itself only needs to be installed. It attaches to a profile's gateway with `hermes [-p <profile>] gateway attach --json` and checks the grant's profile. It starts and resumes threads, streams replies, cancels a turn when its `AbortSignal` aborts, and sends each approval to an `onApproval` callback, denying it when there is none. When the connection drops, it re-subscribes and settles running turns from their saved receipts.
+
+```ts
+import { HermesClient } from '@nousresearch/hermes-client'
+
+const client = await HermesClient.connect({ profile: 'work', onApproval: request => 'deny' })
+const thread = await client.startThread({ cwd: process.cwd() })
+const { outcome, text } = await thread.run('Summarise the failing tests', { signal: AbortSignal.timeout(600_000) })
+```
+
+Before it uses a gateway, the client checks the gateway's `runtime.describe` capabilities against its compatibility matrix (`COMPATIBILITY`, in `apps/client/README.md`). A gateway or `hermes` CLI that is too old is refused with an `IncompatibleGatewayError` naming the release to update to, and the client does not retry it. Version 0.1.x needs Hermes v0.23.1 or later. Build the tarball with `pnpm --filter @nousresearch/hermes-client build`, then run `npm pack apps/client/dist/package` from outside the checkout. `apps/client/src/package.test.ts` installs that tarball into an empty project and imports and typechecks it there.
+
 ### A Node client: `@hermes/shared/gateway-client`
 
-The Ink TUI's gateway client lives in `apps/shared` (`@hermes/shared`), so another Node frontend can use it without compiling Ink's source. It dials the owner with a ticket, reads `runtime.describe` before `session.create`, translates requests and results for `hermes-gateway-v1` (`@hermes/shared/gateway-canonical`), reconnects with backoff, re-ensures a gone owner a bounded number of times per minute, and emits typed events (`@hermes/shared/gateway-types`).
+The package above is built on this transport. Ink and Desktop use it directly. The Ink TUI's gateway client lives in `apps/shared` (`@hermes/shared`), so another Node frontend can use it without compiling Ink's source. It dials the owner with a ticket, reads `runtime.describe` before `session.create`, translates requests and results for `hermes-gateway-v1` (`@hermes/shared/gateway-canonical`), reconnects with backoff, re-ensures a gone owner a bounded number of times per minute, and emits typed events (`@hermes/shared/gateway-types`).
 
 The client does not know where its connection comes from. The caller passes `connect(start, recover)`, which returns `{url, protocols, profile_id, instance_id}` and runs again for every reconnect (tickets are single-use). Ink passes its `gateway_bootstrap.py` helper; any other local client can run [`hermes gateway attach --json`](./gateway-internals.md#hermes-gateway-attach), with `--start` on the first call and `--recover` when asked to recover, and pass its `url` and `protocols`:
 
@@ -79,7 +93,7 @@ const gw = new GatewayClient({
 })
 ```
 
-Other options (`terminalConnectFailure`, `attachUrl`, `sidecarUrl`, timeouts, `toolProgress`, `onLifecycle`, `text`, `fallbackWebSocket`) are documented on `GatewayClientOptions`. Browser-safe modules stay in `apps/shared/src/`; Node-only ones (the client, `prompt-history`) are in `apps/shared/src/node/`, and `apps/shared/src/node/boundary.test.ts` fails if the package's program ever includes a file from another workspace.
+`compatibility(capabilities)` judges every owner the client reaches from its `runtime.describe` capabilities (`null` when the owner has no `runtime.describe`). When it returns a reason, the client stops for good: it does not redial, and it publishes `gateway.incompatible` with that reason. Without the option, every owner is used, as before. Other options (`terminalConnectFailure`, `attachUrl`, `sidecarUrl`, timeouts, `toolProgress`, `onLifecycle`, `text`, `fallbackWebSocket`) are documented on `GatewayClientOptions`. Browser-safe modules stay in `apps/shared/src/`; Node-only ones (the client, `prompt-history`) are in `apps/shared/src/node/`, and `apps/shared/src/node/boundary.test.ts` fails if the package's program ever includes a file from another workspace.
 
 ### Which methods the shared gateway answers
 

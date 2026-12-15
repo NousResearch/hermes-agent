@@ -1,0 +1,32 @@
+{
+  "name": "@nousresearch/hermes-client",
+  "description": "Supported TypeScript client for a local Hermes Agent gateway: threads, streaming, cancellation, approvals, reconnect",
+  "private": true,
+  "engines": {
+    "node": ">=22",
+    "npm": "npm is refused here: run pnpm install --frozen-lockfile at the repository root"
+  },
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "lint": "oxlint --deny-warnings src/ scripts/",
+    "lint:fix": "oxlint --fix src/ scripts/",
+    "fix": "pnpm run lint:fix",
+    "typecheck": "node ../../scripts/build/run-tsrs.mjs -p . --noEmit",
+    "check": "pnpm run typecheck && pnpm run test && pnpm run lint",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@hermes/shared": "workspace:*",
+    "@types/node": "22.20.5",
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12"
+  }
+}

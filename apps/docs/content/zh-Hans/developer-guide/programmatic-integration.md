@@ -37,6 +37,20 @@ hermes acp --bootstrap      # 打印适用于支持 ACP 的 IDE 的安装代码�
 
 `tui_gateway/server.py` 是 Ink TUI（`hermes --tui`）和嵌入式仪表板 PTY 桥接所使用的协议。任何外部宿主均可通过 stdio（或经由 `tui_gateway/ws.py` 的 WebSocket）使用相同协议。
 
+### 受支持的 TypeScript 客户端：`@nousresearch/hermes-client`
+
+`apps/client` 是供本仓库之外的程序使用的版本化软件包。打包后的 tarball 没有运行时依赖，可安装到任意 Node 22+ 项目中，只需本机已安装 Hermes，无需克隆仓库。它通过 `hermes [-p <profile>] gateway attach --json` 连接到某个 profile 的 gateway，并校验授权所属的 profile；可以新建或恢复会话线程、流式接收回复；`AbortSignal` 中止时取消该轮；每个审批请求交给 `onApproval` 回调（未提供回调时一律拒绝）；连接断开后会重新订阅，并根据已保存的回执结算仍在运行的轮次。
+
+```ts
+import { HermesClient } from '@nousresearch/hermes-client'
+
+const client = await HermesClient.connect({ profile: 'work', onApproval: request => 'deny' })
+const thread = await client.startThread({ cwd: process.cwd() })
+const { outcome, text } = await thread.run('总结失败的测试', { signal: AbortSignal.timeout(600_000) })
+```
+
+客户端在使用 gateway 之前，会按兼容性矩阵（`COMPATIBILITY`，见 `apps/client/README.md`）检查其 `runtime.describe` 能力。gateway 或 `hermes` CLI 版本过旧时，会抛出 `IncompatibleGatewayError` 并注明需要升级到的版本，且不会再重试。0.1.x 版本需要 Hermes v0.23.1 或更高版本。
+
 ### 方法目录（精选）
 
 ```

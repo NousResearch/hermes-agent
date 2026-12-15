@@ -106,17 +106,20 @@ def _merge_entry(target: dict[str, Any], src: dict[str, Any], local_map: dict[in
 
 def _merge_claims(data: dict[str, Any], claims: list[dict[str, Any]], local_map: dict[int, int]) -> None:
     existing = data.setdefault("claims", [])
-    seen = {(c["text"], tuple(c["accounts"])) for c in existing}
+    seen = {(c["text"], tuple(c["accounts"])): c for c in existing}
     for raw in claims:
         claim = _annotations(raw, local_map, "text", "reason", "resolution")
         accounts = sorted({local_map[a] for a in claim.get("accounts", []) if a in local_map})
-        if (claim.get("text"), tuple(accounts)) in seen:
-            continue
-        merged = {**claim, "id": f"C{len(existing) + 1}", "accounts": accounts}
+        key = (claim["text"], tuple(accounts))
         if claim.get("resolved_by") is not None:
-            merged["resolved_by"] = local_map[claim["resolved_by"]]
-        existing.append(merged)
-        seen.add((claim.get("text"), tuple(accounts)))
+            claim["resolved_by"] = local_map[claim["resolved_by"]]
+        current = seen.get(key)
+        if current is None:
+            seen[key] = {**claim, "id": f"C{len(existing) + 1}", "accounts": accounts}
+            existing.append(seen[key])
+        elif current["status"] == "unresolved" and claim["status"] == "resolved":
+            # Replaying a fragment must not override a decision already made in the report.
+            current.update(status="resolved", resolved_by=claim["resolved_by"], resolution=claim["resolution"])
 
 
 def merge_fragments(report: str | Path) -> dict[str, dict[int, int]]:

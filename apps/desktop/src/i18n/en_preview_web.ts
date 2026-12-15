@@ -64,5 +64,23 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   vaultFilled: label => `Filled ${label}. Review the form, then sign in.`,
   vaultFillFailed: 'Could not fill the login',
   vaultLoadFailed: 'Could not load saved logins',
-  vaultPageNotReady: 'The page is still loading. Try again when it has finished.'
+  vaultPageNotReady: 'The page is still loading. Try again when it has finished.',
+  servers: {
+    button: 'Dev servers',
+    title: 'Dev servers',
+    lane: name => `Lane ${name}`,
+    notSandbox:
+      'Each checkout gets its own port, so two lanes of one project run side by side. Servers run as you on the computer that runs your agent; this is not a sandbox.',
+    noFolder: 'Choose a project folder to run its dev servers.',
+    noCommands: 'No dev server command found in package.json or a Procfile.',
+    run: 'Run',
+    approveTitle: 'Run this command?',
+    approveBody: (cwd, source) => `Runs in ${cwd} (from ${source}). Hermes remembers this approval for this repository.`,
+    approveRun: 'Approve and run',
+    restart: 'Restart',
+    stop: 'Stop',
+    stopAll: 'Stop all',
+    states: { starting: 'Starting', ready: 'Ready', failed: 'Failed' },
+    loadFailed: message => `Could not load dev servers: ${message}`
+  }
 }

@@ -2190,6 +2190,72 @@ export interface MachineInfo {
   wsl?: boolean | null
   container?: boolean | null
 }
+export interface PreviewServersParams {
+  cwd: string
+  profile?: string | null
+}
+export interface PreviewServersResult {
+  checkout: string
+  lane: string
+  recipes: PreviewRecipe[]
+  servers: PreviewServer[]
+}
+/** A launch command found in the checkout's project files; ``approved`` = the user ran it before. */
+export interface PreviewRecipe {
+  id: string
+  command: string
+  cwd: string
+  source: string
+  approved: boolean
+}
+/** ``tools/preview_servers/servers.py::_row``. */
+export interface PreviewServer {
+  id: string
+  recipe_id: string
+  command: string
+  cwd: string
+  url: string
+  port: number
+  lane: string
+  state: PreviewServerState
+  error?: string
+  process_id: string
+  exit_code?: number | null
+  log_tail?: string
+}
+export type PreviewServerState = 'starting' | 'ready' | 'failed'
+export interface PreviewServersStartParams {
+  cwd: string
+  recipe_id: string
+  approve?: boolean
+  profile?: string | null
+}
+/** ``approval_required`` = the command was never approved here: show ``recipe`` and resend with ``approve: true``. Otherwise ``server`` is the started (or already running) server; a command whose server failed relaunches that server. */
+export interface PreviewServersStartResult {
+  approval_required?: boolean
+  recipe?: PreviewRecipe | null
+  server?: PreviewServer | null
+}
+export interface PreviewServersRestartParams {
+  cwd: string
+  server_id: string
+  approve?: boolean
+  profile?: string | null
+}
+/** ``approval_required`` = the server's command is no longer approved in this profile: show ``recipe``; the server keeps running until the user approves it, which resends with ``approve: true`` and relaunches this same server. */
+export interface PreviewServersRestartResult {
+  approval_required?: boolean
+  recipe?: PreviewRecipe | null
+  server?: PreviewServer | null
+}
+export interface PreviewServersStopParams {
+  cwd: string
+  server_id?: string | null
+  profile?: string | null
+}
+export interface PreviewServersStopResult {
+  stopped: number
+}
 /** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. */
 export interface CompletePathParams {
   profile?: string | null
@@ -7174,6 +7240,14 @@ export interface RpcMethods {
   'plugins.manage': { params: PluginsManageParams; result: PluginsManageResult }
   /** Spawn a hidden agent that brings the desktop preview's dev server back up. */
   'preview.restart': { params: PreviewRestartParams; result: TaskIdResult }
+  /** The folder's checkout, its lane name, the launch commands its project files name and the servers started there. Reads only; nothing runs. */
+  'preview.servers.list': { params: PreviewServersParams; result: PreviewServersResult }
+  /** Stop and relaunch one server this profile started in the checkout, after re-checking that its command is still approved. */
+  'preview.servers.restart': { params: PreviewServersRestartParams; result: PreviewServersRestartResult }
+  /** Start an approved launch command in the folder's checkout on that lane's own port. */
+  'preview.servers.start': { params: PreviewServersStartParams; result: PreviewServersStartResult }
+  /** Stop one server, or every server this profile started for the checkout; never another lane's, profile's or chat's process. */
+  'preview.servers.stop': { params: PreviewServersStopParams; result: PreviewServersStopResult }
   /** Kill one background process the caller's session owns and return its output snapshot. */
   'process.kill': { params: ProcessKillParams; result: ProcessKillResult }
   /** Background processes owned by the caller's session (desktop status stack poll). */
@@ -7572,6 +7646,10 @@ export const RPC_METHODS = [
   'plugins.list',
   'plugins.manage',
   'preview.restart',
+  'preview.servers.list',
+  'preview.servers.restart',
+  'preview.servers.start',
+  'preview.servers.stop',
   'process.kill',
   'process.list',
   'process.stop',

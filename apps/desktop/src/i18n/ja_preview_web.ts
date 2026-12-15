@@ -56,5 +56,23 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `${label} を入力しました。フォームを確認してからサインインしてください。`,
   vaultFillFailed: 'ログインを入力できませんでした',
   vaultLoadFailed: '保存済みのログインを読み込めませんでした',
-  vaultPageNotReady: 'ページを読み込み中です。完了してから再試行してください。'
+  vaultPageNotReady: 'ページを読み込み中です。完了してから再試行してください。',
+  servers: {
+    button: '開発サーバー',
+    title: '開発サーバー',
+    lane: name => `レーン ${name}`,
+    notSandbox:
+      'チェックアウトごとに専用のポートが割り当てられるため、同じプロジェクトの 2 つのレーンを並行して実行できます。サーバーはエージェントが動いているマシン上であなたの権限で実行されます。サンドボックスではありません。',
+    noFolder: '開発サーバーを実行するプロジェクトフォルダーを選択してください。',
+    noCommands: 'package.json または Procfile にサーバーコマンドが見つかりません。',
+    run: '実行',
+    approveTitle: 'このコマンドを実行しますか?',
+    approveBody: (cwd, source) => `${cwd} で実行します (${source} より)。Hermes はこのリポジトリに対する承認を記憶します。`,
+    approveRun: '承認して実行',
+    restart: '再起動',
+    stop: '停止',
+    stopAll: 'すべて停止',
+    states: { starting: '起動中', ready: '準備完了', failed: '失敗' },
+    loadFailed: message => `開発サーバーを読み込めませんでした: ${message}`
+  }
 }

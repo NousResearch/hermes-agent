@@ -1728,6 +1728,8 @@ cli:
     nothing: "· {profile}: kopyalanacak bir şey yok."
     failed: "✗ {profile}: kopyalanmadı. {detail}"
     no_sync: "Bu tek seferlik bir kopyaydı. Buradaki sonraki düzenlemeler diğer profillere ulaşmaz."
+    kept: "· {profile}: {count} alanda kendi değeri korundu; hiçbir şey kopyalanmadı. Üzerine yazmak için --replace ekleyin."
+    full: "✗ {profile}: kopyalanmadı; kullanıcı profili dolu ({detail} karakter). Önce orada girdileri kaldırın."
   backtrack:
     title: "↺ Döküm — düzenlemek için bir istem seç"
     keys_hint: "Döküme göz atılıyor · ↑↓/jk kaydır · ←→/hl istemler · ↵ düzenle · f çatalla · esc geri"

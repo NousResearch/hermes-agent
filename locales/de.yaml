@@ -1728,6 +1728,8 @@ cli:
     nothing: "· {profile}: nichts zu kopieren."
     failed: "✗ {profile}: nicht kopiert. {detail}"
     no_sync: "Das war eine einmalige Kopie. Spätere Änderungen hier erreichen andere Profile nicht."
+    kept: "· {profile}: eigener Wert für {count} Feld(er) behalten; nichts kopiert. Mit --replace überschreiben."
+    full: "✗ {profile}: nicht kopiert; sein Nutzerprofil ist voll ({detail} Zeichen). Dort zuerst Einträge entfernen."
   backtrack:
     title: "↺ Verlauf — einen Prompt zum Bearbeiten wählen"
     keys_hint: "Verlauf durchsuchen · ↑↓/jk scrollen · ←→/hl Prompts · ↵ bearbeiten · f abzweigen · esc zurück"

@@ -1728,6 +1728,8 @@ cli:
     nothing: "· {profile}: níl aon rud le cóipeáil."
     failed: "✗ {profile}: níor cóipeáladh. {detail}"
     no_sync: "Cóip aonuaire a bhí ann. Ní shroicheann eagarthóireacht níos déanaí anseo próifílí eile."
+    kept: "· {profile}: choinnigh sé a luach féin do {count} réimse; níor cóipeáladh aon rud. Cuir --replace leis chun forscríobh."
+    full: "✗ {profile}: níor cóipeáladh; tá a phróifíl úsáideora lán ({detail} carachtar). Bain iontrálacha ansin ar dtús."
   backtrack:
     title: "↺ Tras-scríbhinn — roghnaigh leid le cur in eagar"
     keys_hint: "Ag brabhsáil na tras-scríbhinne · ↑↓/jk scrollaigh · ←→/hl leideanna · ↵ cuir in eagar · f gabhlaigh · esc siar"

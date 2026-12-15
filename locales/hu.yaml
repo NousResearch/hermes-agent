@@ -1745,6 +1745,8 @@ cli:
     nothing: "· {profile}: nincs mit másolni."
     failed: "✗ {profile}: nem másolódott. {detail}"
     no_sync: "Ez egyszeri másolás volt. A későbbi itteni módosítások nem jutnak el más profilokba."
+    kept: "· {profile}: {count} mezőnél megtartotta a saját értékét; semmi sem másolódott. Felülíráshoz add hozzá: --replace."
+    full: "✗ {profile}: nem másolódott; a felhasználói profilja megtelt ({detail} karakter). Előbb ott törölj bejegyzéseket."
   backtrack:
     title: "↺ Átirat — válassz egy szerkesztendő promptot"
     keys_hint: "Átirat böngészése · ↑↓/jk görgetés · ←→/hl promptok · ↵ szerkesztés · f elágazás · esc vissza"

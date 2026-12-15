@@ -1728,6 +1728,8 @@ cli:
     nothing: "· {profile}: nada que copiar."
     failed: "✗ {profile}: no se copió. {detail}"
     no_sync: "Fue una copia única. Los cambios posteriores aquí no llegan a otros perfiles."
+    kept: "· {profile}: conservó su propio valor en {count} campo(s); no se copió nada. Añade --replace para sobrescribir."
+    full: "✗ {profile}: no se copió; su perfil de usuario está lleno ({detail} caracteres). Elimina entradas allí primero."
   backtrack:
     title: "↺ Transcripción — elige un prompt para editar"
     keys_hint: "Explorando la transcripción · ↑↓/jk desplazar · ←→/hl prompts · ↵ editar · f bifurcar · esc volver"

@@ -1728,6 +1728,8 @@ cli:
     nothing: "· {profile}: niks om te kopieer nie."
     failed: "✗ {profile}: nie gekopieer nie. {detail}"
     no_sync: "Dit was 'n eenmalige kopie. Latere wysigings hier bereik nie ander profiele nie."
+    kept: "· {profile}: het sy eie waarde vir {count} veld(e) behou; niks gekopieer nie. Voeg --replace by om te oorskryf."
+    full: "✗ {profile}: nie gekopieer nie; sy gebruikersprofiel is vol ({detail} karakters). Verwyder eers inskrywings daar."
   backtrack:
     title: "↺ Transkripsie — kies 'n opdrag om te wysig"
     keys_hint: "Blaai deur transkripsie · ↑↓/jk rol · ←→/hl opdragte · ↵ wysig · f vurk · esc terug"

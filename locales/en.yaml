@@ -1795,6 +1795,8 @@ cli:
     nothing: "· {profile}: nothing to copy."
     failed: "✗ {profile}: not copied. {detail}"
     no_sync: "This was a one-time copy. Later edits here do not reach other profiles."
+    kept: "· {profile}: kept its own value for {count} field(s); nothing copied. Add --replace to overwrite."
+    full: "✗ {profile}: not copied; its user profile is full ({detail} chars). Remove entries there first."
   backtrack:
     title: "↺ Transcript — pick a prompt to edit"
     keys_hint: "Browsing transcript · ↑↓/jk scroll · ←→/hl prompts · ↵ edit · f fork · esc back"

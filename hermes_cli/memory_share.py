@@ -18,6 +18,14 @@ from pathlib import Path
 from typing import Callable, Literal, Optional
 
 from agent.i18n import t
+from agent.runtime_scope import bind_profile_scope
+from approval import write_approval as wa
+from hermes_cli.curses_ui import curses_checklist
+from hermes_cli.profiles import get_profile_dir, normalize_profile_name, profile_exists
+from hermes_constants import get_hermes_home, profile_name_for_home
+from tools.context import host_feature_enabled
+from tools.memory_tool import _batch_op_line, load_on_disk_store
+from tools.memory_tool_store import FAILURE_CLASS, MemoryStore
 
 EntryStatus = Literal["add", "same", "conflict"]
 _LABEL_MAX = 40
@@ -42,7 +50,7 @@ class RecipientPlan:
 @dataclass(frozen=True)
 class ShareOutcome:
     profile: str
-    kind: Literal["saved", "staged", "nothing", "failed"]
+    kind: Literal["saved", "staged", "nothing", "kept", "full", "failed"]
     count: int = 0
     detail: str = ""
 
@@ -69,20 +77,18 @@ def classify(entry: str, local_entries: list[str]) -> EntryPlan:
 
 
 def _bound(home: Path):
-    from agent.runtime_scope import bind_profile_scope
     return bind_profile_scope(home, hydrate_secrets=False)
 
 
 def source_entries() -> list[str]:
-    """The active profile's USER.md entries; MEMORY.md is never surfaced from here."""
-    from tools.memory_tool import load_on_disk_store
-    return list(load_on_disk_store().user_entries)
+    """The active profile's USER.md entries. Only that file is opened: MEMORY.md is never read."""
+    if not host_feature_enabled("builtin_memory"):  # hosted: this home's USER.md is not the user's
+        return []
+    return list(dict.fromkeys(MemoryStore._read_file(MemoryStore._path_for("user"))))
 
 
 def plan_recipient(profile: str, home: Path, entries: list[str]) -> RecipientPlan:
     """Preview ``entries`` against the recipient's own USER.md and gate, read inside its scope."""
-    from approval import write_approval as wa
-    from tools.memory_tool import load_on_disk_store
     with _bound(home):
         store = load_on_disk_store()
         staged = wa.write_approval_enabled(wa.MEMORY)
@@ -104,26 +110,34 @@ def build_operations(plan: RecipientPlan, replace: set[str]) -> list[dict[str, s
     return ops
 
 
+def _refused(profile: str, result: dict) -> ShareOutcome:
+    """A store refusal as the user should read it: a full store names its usage, not the
+    consolidation advice the store writes for the model."""
+    if FAILURE_CLASS.get() == "over_budget":
+        return ShareOutcome(profile, "full", detail=str(result.get("usage") or ""))
+    return ShareOutcome(profile, "failed", detail=str(result.get("error") or ""))
+
+
 def apply_recipient(plan: RecipientPlan, ops: list[dict[str, str]], source: str) -> ShareOutcome:
     """Write ``ops`` into the recipient through its own store and memory gate."""
-    from approval import write_approval as wa
-    from tools.memory_tool import load_on_disk_store
     if not ops:
-        return ShareOutcome(plan.profile, "nothing")
+        kept = sum(1 for item in plan.entries if item.status == "conflict")
+        return ShareOutcome(plan.profile, "kept" if kept else "nothing", kept)
     with _bound(plan.home):
         store = load_on_disk_store()
         if not wa.write_approval_enabled(wa.MEMORY):
             result = store.apply_batch("user", ops)
             if not result.get("success"):
-                return ShareOutcome(plan.profile, "failed", detail=str(result.get("error") or ""))
+                return _refused(plan.profile, result)
             return ShareOutcome(plan.profile, "saved", len(ops))
         resolved = store.resolve_batch_entries("user", ops)
         if not resolved.get("success"):
-            return ShareOutcome(plan.profile, "failed", detail=str(resolved.get("error") or ""))
+            return _refused(plan.profile, resolved)
         pinned = [op if entry is None else {**op, "matched_entry": entry}
                   for op, entry in zip(ops, resolved["matched_entries"])]
+        lines = " ".join(_batch_op_line(op) for op in ops)
         record = wa.stage_write(wa.MEMORY, {"action": "batch", "target": "user", "operations": pinned},
-                                summary=f"shared from profile '{source}': {len(ops)} user profile op(s)",
+                                summary=f"shared from profile '{source}' to user profile: {lines}",
                                 origin="foreground")
     return ShareOutcome(plan.profile, "staged", len(ops), record["id"])
 
@@ -133,7 +147,8 @@ def apply_recipient(plan: RecipientPlan, ops: list[dict[str, str]], source: str)
 _STATUS_KEYS = {"add": "cli.memory_share.line_add", "same": "cli.memory_share.line_same",
                 "conflict": "cli.memory_share.line_conflict"}
 _OUTCOME_KEYS = {"saved": "cli.memory_share.saved", "staged": "cli.memory_share.staged",
-                 "nothing": "cli.memory_share.nothing", "failed": "cli.memory_share.failed"}
+                 "nothing": "cli.memory_share.nothing", "kept": "cli.memory_share.kept",
+                 "full": "cli.memory_share.full", "failed": "cli.memory_share.failed"}
 
 
 def _one_line(text: str, width: int = 90) -> str:
@@ -142,7 +157,6 @@ def _one_line(text: str, width: int = 90) -> str:
 
 
 def _resolve_recipients(names: list[str], source: str) -> tuple[list[tuple[str, Path]], str]:
-    from hermes_cli.profiles import get_profile_dir, normalize_profile_name, profile_exists
     out: list[tuple[str, Path]] = []
     for raw in names:
         try:
@@ -166,7 +180,6 @@ def _pick_entries(entries: list[str], indexes: list[int]) -> tuple[list[str], st
         return [entries[i - 1] for i in dict.fromkeys(indexes)], ""
     if not sys.stdin.isatty():
         return [], t("cli.memory_share.need_entry")
-    from hermes_cli.curses_ui import curses_checklist
     chosen = curses_checklist(t("cli.memory_share.pick_title"), [_one_line(e, 70) for e in entries], set())
     return [entries[i] for i in sorted(chosen)], ""
 
@@ -212,7 +225,6 @@ def _list_entries(entries: list[str]) -> int:
 
 def run_share(args, *, confirm: Callable[[str], bool] = _confirm) -> int:
     """``hermes memory share``: returns the process exit code."""
-    from hermes_constants import get_hermes_home, profile_name_for_home
     source = profile_name_for_home(get_hermes_home()) or "default"
     entries = source_entries()
     if not entries:
@@ -240,9 +252,9 @@ def run_share(args, *, confirm: Callable[[str], bool] = _confirm) -> int:
         return 0
     failed = False
     for plan in plans:
-        outcome = (ShareOutcome(plan.profile, "failed", detail=plan.error) if plan.error
+        outcome = (ShareOutcome(plan.profile, "failed") if plan.error  # the preview already said why
                    else apply_recipient(plan, build_operations(plan, approved.get(plan.profile, set())), source))
-        failed = failed or outcome.kind == "failed"
+        failed = failed or outcome.kind in {"full", "failed"}
         print("  " + t(_OUTCOME_KEYS[outcome.kind], profile=outcome.profile, count=outcome.count,
                        detail=outcome.detail))
     print("\n  " + t("cli.memory_share.no_sync") + "\n")

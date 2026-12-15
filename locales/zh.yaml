@@ -1728,6 +1728,8 @@ cli:
     nothing: "· {profile}：没有需要复制的内容。"
     failed: "✗ {profile}：未复制。{detail}"
     no_sync: "这是一次性复制。之后在这里的修改不会同步到其他配置文件。"
+    kept: "· {profile}：{count} 个字段保留了它自己的值，未复制任何内容。加 --replace 可覆盖。"
+    full: "✗ {profile}：未复制；它的用户档案已满（{detail} 字符）。请先在那里删除条目。"
   backtrack:
     title: "↺ 对话记录 — 选择要编辑的提示"
     keys_hint: "浏览对话记录 · ↑↓/jk 滚动 · ←→/hl 提示 · ↵ 编辑 · f 分叉 · esc 返回"

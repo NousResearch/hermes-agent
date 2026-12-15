@@ -101,6 +101,7 @@ from hermes_upgrade.passes.pool_open_memory import (
     env_candidates,
     env_value,
     export,
+    manual,
     mapping,
     merge_status,
     provider_env_inputs,
@@ -401,8 +402,11 @@ def _graph_inputs(ctx: StepContext, provider: str) -> list[_ForkInput]:
 type _Node = tuple[int, int]  # home index, row index (-1 denotes a block/singleton)
 
 
-def _signatures(row: dict, broad: bool) -> Iterator[tuple[str, str]]:
-    for key in ("id", "access_token", "refresh_token"):
+def _signatures(row: dict, broad: bool) -> Iterator[tuple[str, object]]:
+    row_id = row.get("id")
+    if row_id and isinstance(row_id, (str, int, float)):
+        yield "id", row_id
+    for key in ("access_token", "refresh_token"):
         value = row.get(key)
         if isinstance(value, str) and value.strip():
             yield key, value
@@ -410,9 +414,28 @@ def _signatures(row: dict, broad: bool) -> Iterator[tuple[str, str]]:
         yield "account", account
 
 
+def _couples_typed_slices(provider: str, inputs: list[_ForkInput]) -> bool:
+    # The only separable shape is a device-provider pool of manual rows with
+    # no usable block. It has no env/singleton upsert or stale-source pruning,
+    # no Anthropic ranking, and no borrowed sanitization/write-through.
+    if provider == "anthropic":
+        return True
+    for item in inputs:
+        blocks = mapping(item.doc.get("providers"))
+        if provider in blocks:
+            return True
+        if any(
+            not isinstance(row, dict) or not manual(row.get("source"))
+            or row.get("auth_type") not in ("oauth", "api_key")
+            for row in fork_0211.rows(item.doc, provider)
+        ):
+            return True
+    return False
+
+
 def _components(provider: str, inputs: list[_ForkInput], broad: bool) -> list[list[_Node]]:
     parent: dict[_Node, _Node] = {}
-    index: dict[tuple[str, str], _Node] = {}
+    index: dict[tuple[str, object], _Node] = {}
     shared_aux = []
     weak = False
 
@@ -426,12 +449,10 @@ def _components(provider: str, inputs: list[_ForkInput], broad: bool) -> list[li
         parent[find(left)] = find(right)
 
     for home, item in enumerate(inputs):
-        local = []
         for slot, row in enumerate(fork_0211.rows(item.doc, provider)):
             if not fork_0211.oauth(row):
                 continue
             node = home, slot
-            local.append(node)
             parent[node] = node
             for signature in _signatures(row, broad):
                 join(node, index.setdefault(signature, node))
@@ -441,19 +462,35 @@ def _components(provider: str, inputs: list[_ForkInput], broad: bool) -> list[li
             aux = home, -1
             parent[aux] = aux
             shared_aux.append(aux)
-            for node in local:
+            for slot in range(len(fork_0211.rows(item.doc, provider))):
+                node = home, slot
+                parent.setdefault(node, node)
                 join(aux, node)
     # Singleton synchronization, block fallback and broad fallback can connect
     # otherwise unrelated credentials. Include every candidate, not just the
     # row that matches before the first adoption.
-    if weak or shared_aux:
-        nodes = list(parent) if weak or (0, -1) in parent else shared_aux
+    coupled = weak or bool(shared_aux) or _couples_typed_slices(provider, inputs)
+    if coupled:
+        if not parent:
+            return []
+        for home, item in enumerate(inputs):
+            rows = fork_0211.rows(item.doc, provider)
+            for slot in range(len(rows)) if rows else (-1,):
+                node = home, slot
+                parent.setdefault(node, node)
+        nodes = list(parent)
         for node in nodes[1:]:
             join(node, nodes[0])
     grouped: dict[_Node, list[_Node]] = {}
     for node in parent:
         grouped.setdefault(find(node), []).append(node)
-    return [nodes for nodes in grouped.values() if nodes[0][0] == 0 and nodes[-1][0] != 0]
+    result = []
+    for nodes in grouped.values():
+        if coupled:
+            nodes.sort()
+        if nodes[0][0] == 0 and nodes[-1][0] != 0:
+            result.append(nodes)
+    return result
 
 
 def _clone_witness(ctx, provider, inputs, component, machine, actions) -> bool:

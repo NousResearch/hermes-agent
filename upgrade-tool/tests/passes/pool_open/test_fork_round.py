@@ -173,7 +173,8 @@ def test_ordinary_clone_round_has_linear_cost(tmp_path, count):
     finally:
         stop()
     print(f"clone profiles={count} order analysis={elapsed:.3f}s peak traced bytes={peak}")
-    assert elapsed < 2 and peak < 8 * 1024 ** 2
+    assert elapsed < min(2, 0.25 + 0.008 * count)
+    assert peak < 16_384 + count * 5_000
     if count > 5:
         return  # Time the order analyzer, not filesystem-specific transaction fsyncs.
     result, _ = execute(tmp_path, "0.21.3", "0.21.4")

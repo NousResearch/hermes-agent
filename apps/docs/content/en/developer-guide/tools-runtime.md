@@ -254,6 +254,10 @@ cutoff) has broken JSON only in calls whose well-formed siblings are all no-effe
 batch runs as emitted: the reads run once and each broken call gets its own "not executed" result.
 If any sibling may have a side effect, the whole answer is retried, so nothing runs from it; after
 the retries run out, only the broken call ids get the invalid-JSON error and the rest are skipped.
+On the streaming route, `agent/chat_completion_helpers.py::_StreamingCall._assemble_tool_calls`
+treats a call as cut off only when the stream ended without a finish reason or its arguments do
+not end in `}` or `]`; a call that arrived whole with a syntax error reaches this same per-id
+check instead of the output-length path.
 
 ## Related docs
 

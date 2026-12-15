@@ -67,6 +67,33 @@ class TestConfigureWindowsStdio:
         stdio._reconfigure_stream(buf)
 
 
+@pytest.mark.platforms("windows")
+def test_startup_path_keeps_managed_runtime_ahead_of_retired_venv(monkeypatch, tmp_path):
+    """Children must get the ``hermes``/``python`` that activation put on PATH, not those of a
+    leftover ``hermes-agent\\venv`` (#136346). The other known tool dirs are still added."""
+    import shutil
+
+    from hermes_cli import stdio
+
+    install = tmp_path / "hermes" / "hermes-agent"
+    legacy = install / "venv" / "Scripts"
+    launchers = install / ".hermes" / "bin"
+    environment = tmp_path / "environment" / "Scripts"
+    git = tmp_path / "hermes" / "git" / "cmd"
+    winget = tmp_path / "Microsoft" / "WinGet" / "Links"
+    for directory, command in ((legacy, "hermes"), (legacy, "python"), (launchers, "hermes"),
+                               (environment, "python"), (git, "git"), (winget, "rg")):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{command}.exe").touch()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(launchers), str(environment)]))
+
+    stdio._augment_path_with_known_tools()
+
+    found = {name: Path(shutil.which(name)).parent for name in ("hermes", "python", "git", "rg")}
+    assert found == {"hermes": launchers, "python": environment, "git": git, "rg": winget}
+
+
 # ---------------------------------------------------------------------------
 # terminate_pid — the centralized kill primitive
 # ---------------------------------------------------------------------------

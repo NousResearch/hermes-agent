@@ -151,6 +151,34 @@ export function customDefaultSupersedesPick(pickProvider: string, defaultProvide
 // A pricing poll or remount can start a new read even after the original fetch was cancelled.
 // Keep the exact query's optimistic selection until the owning switch settles.
 const pendingCatalogs = new WeakSet<object>()
+const queuedCatalogs = new WeakMap<object, { model: string; provider: string }>()
+
+// A deferred receipt confirms the queue, not the active inference route.
+function catalogHeld(query: object) {
+  return pendingCatalogs.has(query) || queuedCatalogs.has(query)
+}
+
+export function queueCatalogPick(query: object | undefined, pick?: { model: string; provider: string }) {
+  if (!query) {
+    return
+  }
+  if (pick) {
+    queuedCatalogs.set(query, { model: pick.model, provider: pick.provider })
+  } else {
+    queuedCatalogs.delete(query)
+  }
+}
+
+export function releaseCatalogPick(query: object | undefined, model: unknown, provider?: unknown) {
+  if (!query) {
+    return false
+  }
+  const queued = queuedCatalogs.get(query)
+  if (!queued || queued.model !== model || (provider && queued.provider !== provider)) {
+    return false
+  }
+  return queuedCatalogs.delete(query)
+}
 
 export function markCatalogPending(query: object | undefined, pending: boolean) {
   if (query) {
@@ -257,7 +285,7 @@ export async function requestModelOptions({
 }: ModelOptionsRequest): Promise<ModelOptionsResult> {
   if (catalog) {
     const query = catalog.client.getQueryCache().find<ModelOptionsResult>({ queryKey: catalog.queryKey, exact: true })
-    if (query?.state.data && pendingCatalogs.has(query)) {
+    if (query?.state.data && catalogHeld(query)) {
       return query.state.data
     }
   }

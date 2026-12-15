@@ -12,6 +12,7 @@ import {
   markCatalogPending,
   moaPickRemoved,
   modelOptionsQueryKey,
+  queueCatalogPick,
   requestModelOptions,
   withoutRouteUsage
 } from '@/lib/model-options'
@@ -561,6 +562,9 @@ export function useModelControls({
           liveAuthoritative: readLiveAuthoritative(liveSessionId),
           receipt
         })
+        if (settlement.kind === 'reconcile' || (settlement.kind === 'keep' && settlement.superseded === false)) {
+          queueCatalogPick(queryClient.getQueryCache().find(catalog), result?.deferred ? selection : undefined)
+        }
         pending(hasPendingModelPick(pickKey))
 
         if (settlement.kind !== 'reconcile') {

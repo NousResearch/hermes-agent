@@ -2,7 +2,7 @@ import { mergeUsage, usageFromTick } from '@hermes/shared'
 
 import { finalizeInterruptedMessages } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
-import { modelOptionsQueryKey } from '@/lib/model-options'
+import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
 import { reconcileApprovalModeForOwner } from '@/store/approval-mode'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
@@ -482,15 +482,42 @@ function reconcileSessionInfoApprovalMode({
 }
 
 /** session.info / session.usage / session.title. */
+function refreshSessionCatalog(ctx: GatewayEventContext, holdModel: boolean, invalidateModelOptions: boolean) {
+  const { deps: { queryClient, activeGatewayProfile }, explicitSid, sessionId, event } = ctx
+  // A turn-end report can name the queued target while model.options still
+  // serves the previous agent. Only a matching live report confirms it, even
+  // when the session slice already shows the new model and has no delta.
+  if (!confirmQueuedCatalog(ctx, holdModel) && invalidateModelOptions) {
+    void queryClient.invalidateQueries({
+      queryKey:
+        explicitSid && sessionId
+          ? modelOptionsQueryKey(event.profile || activeGatewayProfile, sessionId)
+          : ['model-options']
+    })
+  }
+}
+
+function confirmQueuedCatalog({ deps, event, explicitSid, payload, sessionId }: GatewayEventContext, holdModel: boolean) {
+  if (!explicitSid || !sessionId || holdModel || payload?.running !== true) {
+    return false
+  }
+  const queryKey = modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId, event.connectionId)
+  const filters = { queryKey, exact: true }
+  const query = deps.queryClient.getQueryCache?.().find(filters)
+  if (!releaseCatalogPick(query, payload.model, payload.provider)) {
+    return false
+  }
+  void deps.queryClient.invalidateQueries(filters)
+  return true
+}
+
 export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, explicitSid, isActiveEvent, occurredAt, fromActiveSource } = ctx
 
   const {
-    activeGatewayProfile,
     activeSessionIdRef,
     hydrateFromStoredSession,
     lastCwdInfoSessionRef,
-    queryClient,
     scheduleSessionsRefresh,
     sessionStateByRuntimeIdRef,
     updateSessionState
@@ -822,14 +849,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
       ctx.scheduleConfigRefresh()
     }
 
-    if (invalidateModelOptions) {
-      void queryClient.invalidateQueries({
-        queryKey:
-          explicitSid && sessionId
-            ? modelOptionsQueryKey(event.profile || activeGatewayProfile, sessionId)
-            : ['model-options']
-      })
-    }
+    refreshSessionCatalog(ctx, holdModel, invalidateModelOptions)
 
     return true
   }

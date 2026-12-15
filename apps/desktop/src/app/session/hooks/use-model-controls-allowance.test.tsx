@@ -10,6 +10,9 @@ import { $activeSessionId } from '@/store/session'
 import { deferred } from '@/test/deferred'
 
 import { A, B, cleanupRevisionFenceState, resetRevisionFenceState } from './model-controls-revision-fence-harness'
+import { handleDeferredPickEvent } from './use-message-stream/gateway-event/deferred-pick'
+import { handleSessionInfoEvent } from './use-message-stream/gateway-event/session-info'
+import type { GatewayEventContext } from './use-message-stream/gateway-event/types'
 import { useModelControls } from './use-model-controls'
 
 vi.mock('@/store/notifications', () => ({ dismissNotification: vi.fn(), notify: vi.fn(), notifyError: vi.fn() }))
@@ -84,10 +87,10 @@ function setup(sid: string) {
       pick = result.current.selectModel(B)
     })
   }
-  const settle = async (accepted: boolean) => {
+  const settle = async (accepted: boolean, queued = false) => {
     await act(async () => {
       if (accepted) {
-        mutation.resolve({})
+        mutation.resolve({ deferred: queued })
       } else {
         mutation.reject(new Error('rejected'))
       }
@@ -163,4 +166,69 @@ it('keeps a pricing refetch from publishing pre-switch usage while rejection is 
   await h.settle(false)
   await act(async () => h.reads.at(-1)?.resolve(catalog(A, 23)))
   expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.23 }] })
+})
+
+function receipt(client: QueryClient, sid: string, payload: Record<string, unknown>, connectionId = 'source') {
+  const refusal = payload.status === 'refused'
+  const ctx = {
+    deps: {
+      activeGatewayProfile: 'beta',
+      activeSessionIdRef: { current: 'other' },
+      queryClient: client,
+      sessionInterrupted: () => false,
+      sessionStateByRuntimeIdRef: { current: new Map([[sid, { ...B, revision: 7 }]]) },
+      updateSessionState: vi.fn(),
+      scheduleSessionsRefresh: vi.fn()
+    },
+    event: { connectionId, profile: 'beta', session_id: sid, type: refusal ? 'session.updated' : 'session.info' },
+    explicitSid: sid,
+    fromActiveSource: () => false,
+    isActiveEvent: false,
+    payload,
+    sessionId: sid
+  } as unknown as GatewayEventContext
+  act(() => {
+    if (refusal) {
+      handleDeferredPickEvent(ctx)
+    } else {
+      handleSessionInfoEvent(ctx)
+    }
+  })
+}
+
+it('keeps queued quota hidden through turn end and refetches on matching running info even without a route delta', async () => {
+  const sid = 'queued'
+  const h = setup(sid)
+  await act(async () => h.reads[0].resolve(catalog(A, 61)))
+  h.start()
+  await h.settle(true, true)
+  receipt(h.client, sid, { ...B, running: false })
+  receipt(h.client, sid, { ...B, running: true }, 'other')
+  receipt(h.client, sid, { ...B, running: true, revision: 6 })
+  await act(async () => {
+    const poll = h.client.invalidateQueries({ queryKey: h.key })
+    h.reads[1]?.resolve(catalog(A, 61))
+    await poll
+  })
+  expect(routeAllowance(h.current())).toBeUndefined()
+  expect(h.reads).toHaveLength(1)
+  receipt(h.client, sid, { ...B, running: true, revision: 8 })
+  await waitFor(() => expect(h.reads).toHaveLength(2))
+  await act(async () => h.reads[1].resolve(catalog(B, 33)))
+  expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.33 }] })
+  receipt(h.client, sid, { ...B, running: true, revision: 8 })
+  expect(h.reads).toHaveLength(2)
+})
+
+it('refetches the committed route after refusal of the queued pick', async () => {
+  const sid = 'refusal'
+  const h = setup(sid)
+  await act(async () => h.reads[0].resolve(catalog(A, 61)))
+  h.start()
+  await h.settle(true, true)
+  receipt(h.client, sid, { ...A, status: 'refused', operation: 'model', target_model: B.model })
+  await waitFor(() => expect(h.reads).toHaveLength(2))
+  expect(routeAllowance(h.current())).toBeUndefined()
+  await act(async () => h.reads[1].resolve(catalog(A, 22)))
+  expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.22 }] })
 })

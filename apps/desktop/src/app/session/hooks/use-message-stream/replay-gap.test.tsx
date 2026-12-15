@@ -15,7 +15,12 @@ import {
   sessionTileDelegate,
   setSessionTileDelegate
 } from '@/store/session-states'
-import { $tileHistoryGaps, TILE_SNAPSHOT_RETRY_DELAYS_MS, visibleTileHistoryGap } from '@/store/tile-history-gap'
+import {
+  $tileHistoryGaps,
+  recoverTileSnapshot,
+  TILE_SNAPSHOT_RETRY_DELAYS_MS,
+  visibleTileHistoryGap
+} from '@/store/tile-history-gap'
 
 import { renderMessageStream } from './test-harness'
 
@@ -178,6 +183,100 @@ describe('session.replay_gap recovery', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('lets a manual reload replace the pending automatic retry instead of starting a second schedule', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const owner = { connectionId: 'machine-a', mode: 'remote' as const, profile: 'p', targetProfile: 'p' }
+      const readTimes: number[] = []
+      const start = Date.now()
+
+      const resumeTile = vi.fn(async () => {
+        readTimes.push(Date.now() - start)
+
+        throw new Error('snapshot unavailable')
+      })
+
+      const tile = { ownerRoute: owner, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }
+
+      $sessionTiles.set([tile] as never)
+      setSessionTileDelegate({ ...inertDelegate(), resumeTile } as never)
+
+      const stream = renderMessageStream('runtime-other', {
+        states: new Map([['runtime-tile', createClientSessionState('stored-tile')]])
+      })
+
+      await act(async () => {
+        stream.handleEvent(replayGap('runtime-tile', owner))
+        await vi.advanceTimersByTimeAsync(1_000)
+        // The notice's Reload history button.
+        await recoverTileSnapshot($sessionTiles.get()[0]!)
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+
+      // One schedule, restarted by the manual read: 0, 1 (manual), 1+2, 3+10.
+      expect(readTimes).toEqual([0, 1_000, 3_000, 13_000])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('gives a matching-id tile on another machine its own recovery while the old machine read is still pending', async () => {
+    const machineA = { connectionId: 'machine-a', mode: 'remote' as const, profile: 'p', targetProfile: 'p' }
+    const machineB = { connectionId: 'machine-b', mode: 'remote' as const, profile: 'p', targetProfile: 'p' }
+    let rejectA: (error: Error) => void = () => undefined
+    let readsB = 0
+    const outcomesB = [false, true]
+
+    const resumeTile = vi.fn(() => {
+      const owner = $sessionTiles.get()[0]?.ownerRoute as { connectionId: string } | undefined
+
+      if (owner?.connectionId === 'machine-a') {
+        return new Promise<string>((_resolve, reject) => {
+          rejectA = reject
+        })
+      }
+
+      const ok = outcomesB[readsB++]
+
+      return ok ? Promise.resolve('runtime-tile') : Promise.reject(new Error('snapshot unavailable'))
+    })
+
+    const delegate = { ...inertDelegate(), resumeTile }
+    const tileB = { ownerRoute: machineB, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }
+
+    $sessionTiles.set([{ ownerRoute: machineA, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }] as never)
+    setSessionTileDelegate(delegate as never)
+
+    const stream = renderMessageStream('runtime-other', {
+      states: new Map([['runtime-tile', createClientSessionState('stored-tile')]])
+    })
+
+    act(() => stream.handleEvent(replayGap('runtime-tile', machineA)))
+    await waitFor(() => expect(resumeTile).toHaveBeenCalledTimes(1))
+
+    $sessionTiles.set([tileB] as never)
+    act(() => stream.handleEvent(replayGap('runtime-tile', machineB)))
+
+    await waitFor(() => expect(readsB).toBe(1))
+    await waitFor(() => expect(visibleTileHistoryGap(tileB, $tileHistoryGaps.get())).not.toBeNull())
+
+    // Machine A's stale read finally fails: it must not touch B's record.
+    await act(async () => {
+      rejectA(new Error('late failure'))
+      await Promise.resolve()
+    })
+    expect(visibleTileHistoryGap(tileB, $tileHistoryGaps.get())).toMatchObject({ retrying: false })
+
+    await act(async () => {
+      await recoverTileSnapshot(tileB as never)
+    })
+
+    expect(readsB).toBe(2)
+    expect(visibleTileHistoryGap(tileB, $tileHistoryGaps.get())).toBeNull()
+    expect(delegate.submitToSession).not.toHaveBeenCalled()
   })
 
   it('drops the marker when the tile moves to another machine with matching ids', async () => {

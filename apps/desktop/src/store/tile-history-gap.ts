@@ -27,18 +27,31 @@ export interface TileHistoryGap {
 /** Keyed by the tile's stored session id. */
 export const $tileHistoryGaps = atom<ReadonlyMap<string, TileHistoryGap>>(new Map())
 
-/** Bounded automatic retries after the first failure; the notice's button is the way out after that. */
+/** Bounded automatic retries after a failure; the notice's button is the way out after that. */
 export const TILE_SNAPSHOT_RETRY_DELAYS_MS: readonly number[] = [2_000, 10_000]
 
-const inFlight = new Set<string>()
+type TileGeneration = Pick<SessionTile, 'ownerRoute' | 'runtimeId' | 'storedSessionId'>
+
+/**
+ * The one recovery a tile generation owns: its pending retry timer, whether a
+ * read is in flight and how many automatic retries it has used. A different
+ * generation for the same stored id replaces the record, so a stale read or
+ * timer can recognise itself (`records.get(id) !== record`) and stand down.
+ */
+interface RecoveryRecord {
+  attempt: number
+  generation: TileGeneration
+  reading: boolean
+  timer?: ReturnType<typeof setTimeout>
+}
+
+const records = new Map<string, RecoveryRecord>()
 
 function sameRoute(left: SessionOwnerRoute | undefined, right: SessionOwnerRoute | undefined): boolean {
   return left === right || Boolean(left && right && sameSessionOwner(left, right))
 }
 
-type TileGeneration = Pick<SessionTile, 'ownerRoute' | 'runtimeId' | 'storedSessionId'>
-
-function sameGeneration(tile: TileGeneration | undefined, gap: TileHistoryGap | undefined): boolean {
+function sameGeneration(tile: TileGeneration | undefined, gap: Omit<TileGeneration, 'storedSessionId'> | undefined): boolean {
   return Boolean(tile && gap && tile.runtimeId === gap.runtimeId && sameRoute(tile.ownerRoute, gap.ownerRoute))
 }
 
@@ -73,55 +86,78 @@ function writeGap(storedSessionId: string, gap: TileHistoryGap | null): void {
 function liveTile(generation: TileGeneration): SessionTile | undefined {
   const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === generation.storedSessionId)
 
-  return tile && tile.runtimeId === generation.runtimeId && sameRoute(tile.ownerRoute, generation.ownerRoute)
-    ? tile
-    : undefined
+  return tile && sameGeneration(tile, generation) ? tile : undefined
 }
 
-function scheduleRetry(generation: TileGeneration, attempt: number): void {
-  const delay = TILE_SNAPSHOT_RETRY_DELAYS_MS[attempt]
+function retire(storedSessionId: string): void {
+  const record = records.get(storedSessionId)
+
+  if (record) {
+    clearTimeout(record.timer)
+    records.delete(storedSessionId)
+  }
+}
+
+/** This generation's record, replacing (and silencing) one left by an earlier generation. */
+function recordFor(generation: TileGeneration): RecoveryRecord {
+  const existing = records.get(generation.storedSessionId)
+
+  if (existing && sameGeneration(generation, existing.generation)) {
+    return existing
+  }
+
+  retire(generation.storedSessionId)
+
+  const record: RecoveryRecord = { attempt: 0, generation, reading: false }
+
+  records.set(generation.storedSessionId, record)
+
+  return record
+}
+
+const current = (record: RecoveryRecord) => records.get(record.generation.storedSessionId) === record
+
+function scheduleRetry(record: RecoveryRecord): void {
+  const delay = TILE_SNAPSHOT_RETRY_DELAYS_MS[record.attempt]
 
   if (delay === undefined) {
     return
   }
 
-  setTimeout(() => {
-    const tile = liveTile(generation)
+  record.timer = setTimeout(() => {
+    record.timer = undefined
 
-    // Only while this generation still shows the gap: a manual retry that
-    // recovered, a rebind or a closed tile all end the schedule.
-    if (tile && sameGeneration(tile, $tileHistoryGaps.get().get(tile.storedSessionId))) {
-      void recoverTileSnapshot(tile, attempt + 1)
+    if (current(record) && liveTile(record.generation)) {
+      record.attempt += 1
+      void readSnapshot(record)
     }
   }, delay)
 }
 
-/**
- * Re-read the tile's authoritative snapshot under its current owner and
- * runtime. True once the snapshot landed (the marker is cleared); false when
- * it failed (the marker is set and a bounded retry scheduled) or did not run.
- */
-export async function recoverTileSnapshot(tile: SessionTile, attempt = 0): Promise<boolean> {
-  const { ownerRoute, runtimeId, storedSessionId } = tile
+async function readSnapshot(record: RecoveryRecord): Promise<boolean> {
   const delegate = sessionTileDelegate()
+  const { ownerRoute, runtimeId, storedSessionId } = record.generation
 
-  if (!runtimeId || !delegate || inFlight.has(storedSessionId)) {
+  if (!runtimeId || !delegate || record.reading) {
     return false
   }
 
-  const generation: TileGeneration = { ownerRoute, runtimeId, storedSessionId }
-  const shown = $tileHistoryGaps.get().get(storedSessionId)
+  record.reading = true
 
-  inFlight.add(storedSessionId)
-
-  if (sameGeneration(generation, shown)) {
+  if (sameGeneration(record.generation, $tileHistoryGaps.get().get(storedSessionId))) {
     writeGap(storedSessionId, { ownerRoute, retrying: true, runtimeId })
   }
 
   try {
     const recoveredRuntimeId = await delegate.resumeTile(storedSessionId, { authoritativeSnapshot: true })
 
-    if (liveTile(generation)) {
+    if (!current(record)) {
+      return false
+    }
+
+    retire(storedSessionId)
+
+    if (liveTile(record.generation)) {
       writeGap(storedSessionId, null)
 
       if (recoveredRuntimeId !== runtimeId) {
@@ -131,36 +167,58 @@ export async function recoverTileSnapshot(tile: SessionTile, attempt = 0): Promi
 
     return true
   } catch {
-    if (!liveTile(generation)) {
+    if (!current(record) || !liveTile(record.generation)) {
       return false
     }
 
     writeGap(storedSessionId, { ownerRoute, retrying: false, runtimeId })
-    scheduleRetry(generation, attempt)
+    scheduleRetry(record)
 
     return false
   } finally {
-    inFlight.delete(storedSessionId)
+    record.reading = false
   }
 }
 
-// A rebind, owner change or closed tile retires its marker: the next
-// generation's resume re-reads the transcript on its own.
+/**
+ * Re-read the tile's authoritative snapshot under its current owner and
+ * runtime. A call (a new replay gap or the notice's Reload history) replaces
+ * any pending automatic retry and restarts the bounded schedule. True once the
+ * snapshot landed (the marker is cleared); false when it failed (the marker is
+ * set and a retry scheduled), was already in flight, or did not run.
+ */
+export function recoverTileSnapshot(tile: SessionTile): Promise<boolean> {
+  const record = recordFor({ ownerRoute: tile.ownerRoute, runtimeId: tile.runtimeId, storedSessionId: tile.storedSessionId })
+
+  if (record.reading) {
+    return Promise.resolve(false)
+  }
+
+  clearTimeout(record.timer)
+  record.timer = undefined
+  record.attempt = 0
+
+  return readSnapshot(record)
+}
+
+// A rebind, owner change or closed tile retires its marker and recovery: the
+// next generation's resume re-reads the transcript on its own.
 $sessionTiles.listen(tiles => {
+  const live = (storedSessionId: string) => tiles.find(tile => tile.storedSessionId === storedSessionId)
+
+  for (const [storedSessionId, record] of records) {
+    if (!sameGeneration(live(storedSessionId), record.generation)) {
+      retire(storedSessionId)
+    }
+  }
+
   const gaps = $tileHistoryGaps.get()
 
   if (gaps.size === 0) {
     return
   }
 
-  const kept = new Map(
-    [...gaps].filter(([storedSessionId, gap]) =>
-      sameGeneration(
-        tiles.find(tile => tile.storedSessionId === storedSessionId),
-        gap
-      )
-    )
-  )
+  const kept = new Map([...gaps].filter(([storedSessionId, gap]) => sameGeneration(live(storedSessionId), gap)))
 
   if (kept.size !== gaps.size) {
     $tileHistoryGaps.set(kept)

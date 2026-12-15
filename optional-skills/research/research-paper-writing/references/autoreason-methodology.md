@@ -102,14 +102,16 @@ Every role is a **fresh, isolated agent** with no shared context:
 | Parameter | Value | Rationale |
 |-----------|-------|-----------|
 | **Convergence k** | 2 | k=1 premature (94% displaced later). k=2 converges 100%, quality plateaus. k=3 fails 24%, 2x cost, no quality gain. |
-| **Author temperature** | 0.7-0.8 | Encourages diverse revisions |
-| **Judge temperature** | 0.3 | Encourages consistent evaluation |
+| **Author temperature** (original runs) | 0.7-0.8 | Encourages diverse revisions |
+| **Judge temperature** (original runs) | 0.3 | Encourages consistent evaluation |
 | **In-loop judges** | 3 | Balance per-pass cost vs evaluation stability |
 | **Final evaluation judges** | 7 | Higher statistical power for final comparison |
 | **Max tokens** | 4096 | Standard; 8192 for long-form (papers) |
 | **Judge type** | Chain-of-thought | 3x faster convergence on some tasks. Always use. |
 | **Tiebreak** | Conservative (incumbent wins) | Prevents false positives — A must be genuinely beaten |
 | **Max passes** | 25 (constrained), 50 (remedy) | Safety cap; most converge by pass 10-15 |
+
+The temperature rows above record the original experiments' parameters, not a current recommendation: current Claude models reject non-default `temperature`/`top_p`/`top_k`, so on those models author diversity and judge consistency come from prompting (and `effort`), not sampling. Keep the sampling parameters only for providers and models that still accept them.
 
 ### Prompts
 

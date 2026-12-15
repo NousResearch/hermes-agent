@@ -17,7 +17,7 @@ import time
 import traceback
 from contextlib import suppress
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -190,14 +190,14 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
     return client
 
 
-def _get_bedrock_runtime_client(region: str, model: Optional[str] = None):
-    """The ``bedrock-runtime`` client for *region* whose read timeout is *model*'s configured
-    request timeout (``providers.bedrock.models.<model>.timeout_seconds`` over
-    ``providers.bedrock.request_timeout_seconds``). Resolved per call, so a model switch or a
-    fallback to another Bedrock model gets that model's budget, not the one the session started with."""
+def _get_bedrock_runtime_client(region: str, model: Optional[str] = None, *, read_timeout: Optional[float] = None):
+    """Use the task's explicit read budget, else the model/provider setting resolved per call."""
     from hermes_cli.timeouts import get_provider_request_timeout
-    return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region,
-                          read_timeout=get_provider_request_timeout("bedrock", model))
+    # An auxiliary call may have its own idle budget. The timeout is part of the cache key;
+    # never mutate the shared chat client or send a timeout in the Converse request body.
+    if read_timeout is None:
+        read_timeout = get_provider_request_timeout("bedrock", model)
+    return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region, read_timeout=read_timeout)
 
 
 def _get_bedrock_control_client(region: str):
@@ -1467,33 +1467,59 @@ def call_converse(
     region: str, model: str, messages: list[dict], tools: Optional[list[dict]] = None,
     max_tokens: Optional[int] = 4096, temperature: Optional[float] = None, top_p: Optional[float] = None,
     stop_sequences: Optional[list[str]] = None, guardrail_config: Optional[dict] = None,
+    *, read_timeout: Optional[float] = None, on_progress: Optional[Callable[[bool], None]] = None,
 ) -> SimpleNamespace:
-    """Non-streaming Converse call → OpenAI-compatible response. Retries once without a rejected cachePoint
-    placement; evicts the cached client on stale-connection errors."""
+    """Auxiliary Converse, aggregating ConverseStream when progress is requested."""
     from agent.prompt_caching import is_one_shot_request
-    client = _get_bedrock_runtime_client(region, model)
+    client = _get_bedrock_runtime_client(region, model, read_timeout=read_timeout)
     # Auxiliary-only entry point: a one-shot's cachePoint is a write no later call reads.
     # Converse rejects toolUse/toolResult without toolConfig: a tools-free aux request sends that history as text.
     messages = tool_history_for_request(messages, bool(tools) and _model_supports_tool_use(model))
     kwargs = build_converse_kwargs(model, messages, tools, max_tokens, temperature, top_p, stop_sequences, guardrail_config,
                                    prompt_cache=not is_one_shot_request(messages, tools))
+
+    def send(body: dict) -> SimpleNamespace:
+        if on_progress is not None:
+            try:
+                response = client.converse_stream(**body)
+            except Exception as exc:
+                # Only a denial of the streaming action can safely downgrade. Never replay a
+                # partially consumed stream or convert a missing messageStop into a summary.
+                if not is_streaming_access_denied_error(exc):
+                    raise
+            else:
+                return _consume_aux_stream(response["stream"], on_progress)
+        return normalize_converse_response(client.converse(**body))
+
     try:
-        response = client.converse(**kwargs)
+        return send(kwargs)
     except Exception as exc:
-        retry_kwargs = recover_from_cache_point_rejection(exc, kwargs)
+        retry_kwargs = (recover_from_cache_point_rejection(exc, kwargs)
+                        or recover_from_redacted_reasoning_rejection(exc, kwargs))
         if retry_kwargs is not None:
-            return normalize_converse_response(client.converse(**retry_kwargs))
-        redacted_retry_kwargs = recover_from_redacted_reasoning_rejection(exc, kwargs)
-        if redacted_retry_kwargs is not None:
-            return normalize_converse_response(client.converse(**redacted_retry_kwargs))
+            return send(retry_kwargs)
         if is_stale_connection_error(exc):
-            logger.warning(
-                "bedrock: stale-connection error on converse(region=%s, model=%s): "
-                "%s — evicting cached client so the next call reconnects.", region, model, type(exc).__name__,
-            )
+            logger.warning("bedrock: stale-connection error on converse(region=%s, model=%s): "
+                           "%s — evicting cached client so the next call reconnects.", region, model, type(exc).__name__)
             invalidate_runtime_client(region)
         raise
-    return normalize_converse_response(response)
+
+
+def _consume_aux_stream(stream: Any, on_progress: Callable[[bool], None]) -> SimpleNamespace:
+    """Observe frames before normalization: the chat parser's on_event suppresses deadline errors."""
+    def events():
+        for event in stream:
+            delta = event.get("contentBlockDelta", {}).get("delta", {})
+            on_progress(bool(delta.get("text") or delta.get("reasoningContent", {}).get("text")
+                             or delta.get("toolUse", {}).get("input")))
+            yield event
+
+    try:
+        return normalize_converse_stream_events({"stream": events()})
+    finally:
+        close = getattr(stream, "close", None)
+        if close is not None:
+            close()
 
 
 # --- Model discovery ---

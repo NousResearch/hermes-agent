@@ -306,15 +306,8 @@ class _AuxiliaryCancellationDecision:
 _aux_progress = threading.local()
 _aux_dispatch = threading.local()
 _aux_provider_response = threading.local()
-# Absolute monotonic deadline of the waiting HOST. The stream's own ceiling
-# (_aux_stream_total_ceiling, >= the host's and started later) would otherwise leave an
-# orphaned stream still billing after every host-ceiling timeout.
-# Absolute wall-clock deadline (time.monotonic) of the HOST waiting for this auxiliary call, when it has one
-# (#99692). Liveness alone is not enough: a host also stops waiting at its own total ceiling, and the
-# streamed consumer below bounds itself only by _aux_stream_total_ceiling() — a budget derived from the aux
-# request timeout, which is >= the host ceiling for every configured value AND starts counting later. So the
-# stream that outlives its abandoned host is not an edge case; it is the guaranteed outcome of every
-# total-ceiling timeout.
+# Carry the host deadline into the stream consumer: its own longer ceiling could
+# leave an abandoned summary running after the host has released the lease (#99692).
 _aux_stream_deadline = threading.local()
 
 
@@ -446,6 +439,24 @@ def aux_stream_deadline(deadline: float | Callable[[], float | None] | None):
         _aux_stream_deadline.value = previous
 
 
+def _bind_aux_worker_hooks(call: Callable[[], Any], cancel_check: Optional[Callable[[], Any]]) -> Callable[[], Any]:
+    """ContextVars cross asyncio.to_thread; the progress, timing and deadline hooks are thread-local."""
+    progress = getattr(_aux_progress, "hook", None)
+    dispatch = getattr(_aux_dispatch, "hook", None)
+    response = getattr(_aux_provider_response, "hook", None)
+    deadline = getattr(_aux_stream_deadline, "value", None)
+    reading = current_prompt_reading_hook()
+    protected = _aux_interrupt_protected()
+
+    def run():
+        with (aux_progress_hook(progress), _aux_thread_local_hook(_aux_dispatch, dispatch),
+              _aux_thread_local_hook(_aux_provider_response, response), aux_stream_deadline(deadline),
+              prompt_reading_hook(reading), aux_interrupt_protection(protected, cancel_check=cancel_check)):
+            return call()
+
+    return run
+
+
 def _run_protected_sync_provider_call(callback: Callable[[dict[str, Any]], Any], kwargs: dict[str, Any]) -> Any:
     """Run one protected provider callback in an attempt-isolated daemon thread.
 
@@ -462,30 +473,14 @@ def _run_protected_sync_provider_call(callback: Callable[[dict[str, Any]], Any],
     cancel_check = _AuxiliaryCancellationDecision(source_cancel_check)
     if cancel_check():
         raise AuxiliaryExplicitCancellation()
-    # Thread-locals do not cross into the daemon: timing hooks fire from the thread running
-    # the callback, and the host deadline is inert unless carried along.
-    progress_hook = getattr(_aux_progress, "hook", None)
-    dispatch_hook = getattr(_aux_dispatch, "hook", None)
-    provider_response_hook = getattr(_aux_provider_response, "hook", None)
-    host_deadline = getattr(_aux_stream_deadline, "value", None)
-    reading_hook = current_prompt_reading_hook()
-    # #99692: the stream is consumed on the daemon below, and thread-locals do not cross that boundary — an
-    # owner-thread-only deadline would leave the fix inert on exactly the path large-session compression
-    # takes (protected call + hard-cancel source installed).
+    run_provider = _bind_aux_worker_hooks(lambda: callback(kwargs), cancel_check)
     provider_context = contextvars.copy_context()
     done = threading.Event()
     outcome: dict[str, Any] = {}
 
     def _provider_worker() -> None:
         try:
-            with (
-                aux_progress_hook(progress_hook),
-                _aux_thread_local_hook(_aux_dispatch, dispatch_hook),
-                _aux_thread_local_hook(_aux_provider_response, provider_response_hook),
-                aux_stream_deadline(host_deadline), prompt_reading_hook(reading_hook),
-                aux_interrupt_protection(cancel_check=cancel_check),
-            ):
-                outcome["result"] = callback(kwargs)
+            outcome["result"] = run_provider()
         except BaseException as exc:
             outcome["exception"] = exc
         finally:
@@ -1550,6 +1545,9 @@ class _AsyncCompletionsAdapter:
 
     async def create(self, **kwargs) -> Any:
         import asyncio
+        if isinstance(self._sync, _BedrockCompletionsAdapter):
+            call = _bind_aux_worker_hooks(lambda: self._sync.create(**kwargs), _capture_aux_cancel_check())
+            return await asyncio.to_thread(call)
         return await asyncio.to_thread(self._sync.create, **kwargs)
 
 
@@ -1746,6 +1744,18 @@ class AsyncAnthropicAuxiliaryClient(_AsyncAuxiliaryClientBase):
     pass
 
 
+def _bedrock_aux_progress(has_content: bool) -> None:
+    if _aux_interrupt_cancel_requested():
+        raise AuxiliaryExplicitCancellation()
+    deadline = _current_aux_stream_deadline()
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("Bedrock auxiliary stream timed out at the host compression deadline")
+    if has_content:
+        _notify_aux_provider_response()
+    else:
+        _notify_aux_timing_response()
+
+
 class _BedrockCompletionsAdapter:
     """Translates ``chat.completions.create(**kwargs)`` into Bedrock Converse."""
 
@@ -1757,32 +1767,21 @@ class _BedrockCompletionsAdapter:
         from agent.bedrock_adapter import call_converse
         model = kwargs.get("model", self._model)
         max_tokens = kwargs.get("max_tokens") or kwargs.get("max_completion_tokens")
-        # OpenAI accepts ``stop`` as str or list; Converse requires a list.
         stop = kwargs.get("stop")
         if isinstance(stop, str):
             stop = [stop]
         if kwargs.get("tool_choice") is not None:
-            # Converse toolChoice isn't wired through call_converse(); surface the drop.
-            logger.debug(
-                "BedrockAuxiliaryClient: tool_choice=%r not supported by the "
-                "Converse shim — ignored.", kwargs.get("tool_choice"),
-            )
-        if kwargs.get("stream"):
-            # Converse streaming isn't wired here; call_llm's streaming consumer
-            # detects a final object and downgrades to non-live output.
-            logger.debug(
-                "BedrockAuxiliaryClient: stream=True requested for %s — returning a complete response "
-                "(Converse shim does not stream); caller downgrades to non-streaming.", model,
-            )
+            logger.debug("BedrockAuxiliaryClient: ignoring unsupported tool_choice=%r", kwargs["tool_choice"])
+        # The summary route supplies its own idle budget. It must not share the SDK's
+        # default 60s client with chat, even if streaming permissions are unavailable.
+        summary = (_RELAY_AUX_CALL_CONTEXT.get() or {}).get("task") == "compression"
         response = call_converse(
             region=self._region, model=model, messages=kwargs.get("messages", []), tools=kwargs.get("tools"),
-            # None lets build_converse_kwargs send Claude's ceiling (Bedrock's own default is 4096).
-            # Truthiness mirrors the Anthropic shim: explicit 0 means omit.
             max_tokens=int(max_tokens) if max_tokens else None, temperature=kwargs.get("temperature"),
             top_p=kwargs.get("top_p"), stop_sequences=stop,
+            read_timeout=_coerce_positive_timeout(kwargs.get("timeout")) if summary else None,
+            on_progress=_bedrock_aux_progress if summary or _aux_progress_active() else None,
         )
-        # Converse is complete-response here: mark provider progress only after
-        # return so TTFP reflects real Bedrock latency, not dispatch/setup.
         _notify_aux_provider_response()
         return response
 
@@ -6721,8 +6720,7 @@ def _aux_stream_total_ceiling(effective_timeout: Optional[float]) -> float:
 
 
 def _client_streams_internally(client: Any) -> bool:
-    """Adapters that stream inside .create() tick the hook themselves (Codex, Anthropic) or
-    cannot stream (Bedrock); none accept ``stream=True`` from us."""
+    """These adapters consume streams and tick progress inside .create()."""
     return isinstance(client, (CodexAuxiliaryClient, AnthropicAuxiliaryClient, BedrockAuxiliaryClient))
 
 

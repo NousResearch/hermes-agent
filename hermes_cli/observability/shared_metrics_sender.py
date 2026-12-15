@@ -52,9 +52,10 @@ _CLAIM_LEASE_SECONDS = 300
 #: retried on every task completion.
 _FAILURE_BACKOFF_SECONDS = 15 * 60
 #: Ceiling of the per-package backoff, which doubles with each consecutive transient failure
-#: (15 min, 30 min, ... 12 h): a long outage costs a few requests a day per package, and the
-#: package still goes out within half a day of the service or network coming back.
-_MAX_FAILURE_BACKOFF_SECONDS = 12 * 3600
+#: (15 min, 30 min, 1 h): a package still goes out within an hour of the network or service
+#: coming back, and an already-failing package gets ONE request per pass (not MAX_ATTEMPTS), so a
+#: long outage costs at most one request an hour per queued package.
+_MAX_FAILURE_BACKOFF_SECONDS = 3600
 
 #: Permanent statuses per the ingest contract, deliberately narrow: 400 never validates,
 #: 413 (over the 1 MiB cap) cannot shrink on retry. Everything else — including 403 from
@@ -475,7 +476,9 @@ class SharedMetricsSender:
             self._defer(package_id, max(delay, floor), reason, token=token)
             return "deferred"
 
-        for attempt in range(1, self._max_attempts + 1):
+        # An already-failing package gets one request per pass; in-pass retries are for blips.
+        max_attempts = 1 if failures else self._max_attempts
+        for attempt in range(1, max_attempts + 1):
             # Renew before EVERY external POST so a lapsed claimant yields even before anyone
             # reclaims. The ingest key is minute-prefixed: duplicates are distinct objects.
             if not self._renew_claim(package_id, token):
@@ -512,7 +515,7 @@ class SharedMetricsSender:
                     )
                 # 5xx and anything unexpected: retryable.
                 reason = f"HTTP {response.status}"
-            if attempt >= self._max_attempts:
+            if attempt >= max_attempts:
                 return defer(_FAILURE_BACKOFF_SECONDS, reason)
             self._sleep(self._backoff(attempt))
             if not self._still_consented():

@@ -74,7 +74,7 @@ def test_a_long_outage_never_strands_a_package(store, clock):
         _consent(store, clock[0])
         _pass(store, clock, post)
     online[0] = True
-    clock[0] += timedelta(hours=12, minutes=1)
+    clock[0] += timedelta(hours=1)
     _consent(store, clock[0])
     assert _pass(store, clock, post).sent == 1
     with store._connection() as connection:
@@ -83,7 +83,7 @@ def test_a_long_outage_never_strands_a_package(store, clock):
     events: dict[str, int] = {}
     for (_day, event), value in _delivery(store).items():
         events[event] = events.get(event, 0) + value
-    assert events["sent"] == 1 and 1 <= events["deferred"] < 10, events  # backoff stretches
+    assert events["sent"] == 1 and 1 <= events["deferred"] <= 15, events  # backoff stretches
 
 
 def test_an_unsettled_claim_budget_expires_visibly(store, clock, monkeypatch):

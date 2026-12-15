@@ -65,6 +65,45 @@ describe('Quick Entry window picker', () => {
     expect(save).not.toHaveBeenCalled()
   })
 
+  it('invalidates pending captures when the owner hides, navigates or exits', async () => {
+    const { getSources, picker, save } = setup()
+    const listed = await picker.list(7)
+    if (!listed.ok) {
+      throw Error('list failed')
+    }
+    getSources.mockImplementationOnce(async () => {
+      picker.clear(7)
+      return [source('window:12:0')]
+    })
+    expect(await picker.capture(7, listed.windows[1].id)).toMatchObject({ ok: false })
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('never persists a released, dismissed or expired preview', async () => {
+    const { advance, picker, save } = setup()
+    for (const action of ['release', 'clear', 'expire']) {
+      const listed = await picker.list(7)
+      if (!listed.ok) {
+        throw Error('list failed')
+      }
+      const shot = await picker.capture(7, listed.windows[1].id)
+      if (!shot.ok) {
+        throw Error('capture failed')
+      }
+      if (action === 'release') {
+        picker.release(7, shot.attachmentId)
+      }
+      if (action === 'clear') {
+        picker.clear(7)
+      }
+      if (action === 'expire') {
+        advance(600_000)
+      }
+      expect(await picker.claim(7, shot.attachmentId)).toBeNull()
+    }
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it('names each window by app, binds a pick to its renderer and window, and hands the image to one submit', async () => {
     const { advance, getSources, picker } = setup()
     const listed = await picker.list(7)
@@ -86,12 +125,12 @@ describe('Quick Entry window picker', () => {
     expect(await picker.capture(7, mail.id)).toEqual({ ok: false, reason: 'expired' })
 
     const attachmentId = shot.ok ? shot.attachmentId : ''
-    expect(picker.claim(8, attachmentId)).toBeNull()
-    expect(picker.claim(7, attachmentId)).toEqual({
+    expect(await picker.claim(8, attachmentId)).toBeNull()
+    expect(await picker.claim(7, attachmentId)).toEqual({
       label: 'Mail \u2014 Invoice 2041.pdf',
       path: '/composer-images/window.png'
     })
-    expect(picker.claim(7, attachmentId)).toBeNull()
+    expect(await picker.claim(7, attachmentId)).toBeNull()
 
     advance(61_000)
     expect(await picker.capture(7, preview2.id)).toEqual({ ok: false, reason: 'expired' })

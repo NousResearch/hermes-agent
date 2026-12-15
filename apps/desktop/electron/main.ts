@@ -12659,8 +12659,7 @@ function spawnQuickEntryWindow() {
   // its own OS window and a zoomed composer would overflow it.
   wireCommonWindowHandlers(win, zoomWiringForWindowKind('quickEntry'))
 
-  // Log-only renderer lifecycle (#81290): a dead quick-entry window must never
-  // resurrect itself over the app, but its loss belongs in desktop.log.
+  windowPicker.bind(win)
   installWindowRendererLifecycle(win, { kind: 'quick', callbacks: { log: rememberLog } })
 
   // Hide on blur. The window must never hold the user's focus captive — losing
@@ -15922,8 +15921,8 @@ const quickEntrySubmitRelay = createQuickEntrySubmitRelay({
 
 // Main owns the request lifecycle so the capture window can keep text until
 // the primary renderer confirms delivery (#85590).
-ipcMain.handle('hermes:quick-entry:submit', (event, payload) => {
-  if (!quickEntryWindow || event.sender !== quickEntryWindow.webContents) {
+ipcMain.handle('hermes:quick-entry:submit', async (event, payload) => {
+  if (!quickEntryWindow?.isVisible() || event.sender !== quickEntryWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
     return { code: 'forbidden', message: 'Quick Entry sender is not authorized.', ok: false, retryable: false }
   }
 
@@ -15931,18 +15930,19 @@ ipcMain.handle('hermes:quick-entry:submit', (event, payload) => {
     return { code: 'no-primary', message: 'The primary Hermes window is unavailable.', ok: false, retryable: true }
   }
 
-  const request = parseQuickEntrySubmit(payload, id => windowPicker.claim(event.sender.id, id))
+  const primary = mainWindow.webContents.mainFrame
+  const request = await parseQuickEntrySubmit(payload, id => windowPicker.claim(event.sender.id, id))
 
   if ('refusal' in request) {
     return request.refusal
   }
 
   return quickEntrySubmitRelay.begin(correlationId => {
-    mainWindow?.webContents.send('hermes:quick-entry:submit', { correlationId, ...request })
+    primary.send('hermes:quick-entry:submit', { correlationId, ...request })
   })
 })
 
-const windowPicker = installQuickEntryWindowPicker(sender => sender === quickEntryWindow?.webContents, writeComposerImage)
+const windowPicker = installQuickEntryWindowPicker(sender => !!quickEntryWindow?.isVisible() && sender === quickEntryWindow.webContents, writeComposerImage)
 
 // Main cannot invoke the primary renderer, so the primary returns by id. Stale
 // or duplicate acknowledgements are intentionally ignored (#85590).

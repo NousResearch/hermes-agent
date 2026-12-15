@@ -2,7 +2,7 @@
 // the Quick Entry renderer only. The decisions live in quick-entry-window-picker.ts.
 
 import { desktopCapturer, ipcMain, nativeImage, systemPreferences } from 'electron'
-import type { IpcMainInvokeEvent, WebContents } from 'electron'
+import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron'
 
 import { createScreenshotCapture } from './command-screenshot-capture'
 import { createQuickEntryWindowPicker } from './quick-entry-window-picker'
@@ -42,7 +42,10 @@ export function installQuickEntryWindowPicker(
 
   const handle = (name: string, callback: (owner: number, value: unknown) => unknown) =>
     ipcMain.handle(`hermes:quick-entry:${name}`, (event: IpcMainInvokeEvent, value: unknown) => {
-      if (!isQuickEntrySender(event.sender)) {
+      if (!isQuickEntrySender(event.sender) || event.senderFrame !== event.sender.mainFrame) {
+        if (name === 'release-window') {
+          return
+        }
         throw new Error('Window picker request from outside Quick Entry')
       }
 
@@ -53,5 +56,19 @@ export function installQuickEntryWindowPicker(
   handle('capture-window', (owner, choiceId) => picker.capture(owner, choiceId))
   handle('release-window', (owner, attachmentId) => picker.release(owner, attachmentId))
 
-  return picker
+  return {
+    claim: picker.claim,
+    bind(win: BrowserWindow) {
+      const owner = win.webContents.id
+      const clear = () => picker.clear(owner)
+      win.on('hide', clear)
+      win.webContents.on('did-start-navigation', details => {
+        if (details.isMainFrame && !details.isSameDocument) {
+          clear()
+        }
+      })
+      win.webContents.on('render-process-gone', clear)
+      win.webContents.once('destroyed', clear)
+    }
+  }
 }

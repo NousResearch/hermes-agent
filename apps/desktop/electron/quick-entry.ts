@@ -54,10 +54,12 @@ export interface QuickEntryWindowImage {
  * so only the image this Quick Entry captured and showed can travel, and only
  * to the chat in front.
  */
-export function parseQuickEntrySubmit(
+export async function parseQuickEntrySubmit(
   payload: unknown,
-  claimImage: (attachmentId: unknown) => null | QuickEntryWindowImage
-): { image: null | QuickEntryWindowImage; target: string; text: string } | { refusal: QuickEntrySubmitRelayResult } {
+  claimImage: (attachmentId: unknown) => Promise<null | QuickEntryWindowImage>
+): Promise<
+  { image: null | QuickEntryWindowImage; target: string; text: string } | { refusal: QuickEntrySubmitRelayResult }
+> {
   const record = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {}
   const raw = typeof payload === 'string' ? payload : record.text
   const text = typeof raw === 'string' ? raw.trim() : ''
@@ -67,9 +69,9 @@ export function parseQuickEntrySubmit(
   }
 
   const target = typeof record.target === 'string' && record.target ? record.target : 'current'
-  const image = record.windowAttachment ? claimImage(record.windowAttachment) : null
+  const image = record.windowAttachment && target === 'current' ? await claimImage(record.windowAttachment) : null
 
-  if (record.windowAttachment && (!image || target !== 'current')) {
+  if ('windowAttachment' in record && !image) {
     return { refusal: { code: 'window-expired', message: 'That window capture expired.', ok: false, retryable: false } }
   }
 

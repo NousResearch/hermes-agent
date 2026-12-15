@@ -33,11 +33,17 @@ it('refreshes stale choices and releases a late capture after Escape without att
   vi.stubGlobal('hermesDesktop', { quickEntry: { captureWindow, listWindows, releaseWindow } })
   try {
     await act(async () => root.render(<QuickEntryWindowPicker onCancel={close} onPicked={picked} />))
+    await act(async () => {
+      host
+        .querySelector('input')!
+        .dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', isComposing: true, keyCode: 229 }))
+    })
+    expect.soft(captureWindow).not.toHaveBeenCalled()
     await act(async () => host.querySelector('button')!.click())
     expect.soft(listWindows).toHaveBeenCalledTimes(2)
     await act(async () => host.querySelector('button')!.click())
     await act(async () => {
-      host.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
+      host.querySelector('button')!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
     })
     await act(async () => finish({ ok: true, attachmentId: 'late' }))
     expect(picked).not.toHaveBeenCalled()

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
+import { isImeComposing, isSubmitEnter } from '@/lib/ime'
 import type { QuickEntryWindowAttachment } from '@/store/quick-entry'
 
 import type { QuickEntryWindowChoice } from '../../../electron/quick-entry-window-picker'
@@ -115,17 +116,23 @@ export function QuickEntryWindowPicker({
   }
 
   return (
-    <div data-slot="quick-entry-window-picker" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <div
+      data-slot="quick-entry-window-picker"
+      onKeyDown={event => {
+        if (event.key === 'Escape' && !isImeComposing(event)) {
+          event.preventDefault()
+          event.stopPropagation()
+          cancelled.current = true
+          onCancel()
+        }
+      }}
+      style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+    >
       <input
         aria-label={copy.windowSearch}
         onChange={event => setQuery(event.target.value)}
         onKeyDown={event => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            event.stopPropagation()
-            cancelled.current = true
-            onCancel()
-          } else if (event.key === 'Enter' && matches[0]) {
+          if (isSubmitEnter(event) && matches[0]) {
             event.preventDefault()
             void pick(matches[0])
           }
@@ -145,8 +152,8 @@ export function QuickEntryWindowPicker({
       <div role="listbox" style={{ display: 'flex', flexDirection: 'column', maxHeight: 78, overflowY: 'auto' }}>
         {matches.map(choice => (
           <button
+            aria-disabled={busy}
             aria-selected={false}
-            disabled={busy}
             key={choice.id}
             onClick={() => void pick(choice)}
             role="option"

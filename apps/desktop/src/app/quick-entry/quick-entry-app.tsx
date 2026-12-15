@@ -1,7 +1,7 @@
-import { useEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { isSubmitEnter } from '@/lib/ime'
+import { isImeComposing, isSubmitEnter } from '@/lib/ime'
 import {
   initialQuickComposerState,
   QUICK_TARGET_CURRENT,
@@ -47,8 +47,14 @@ export function QuickEntryApp() {
   // The reducer returns { send, state }; this wrapper performs the side effect
   // (hand the payload to the shell, ask to hide) and stores the next state, so
   // the decision stays pure and testable while the effects stay in one place.
-  const [state, dispatch] = useReducer((current: QuickComposerState, event: QuickComposerEvent) => {
+  // React may replay reducers in StrictMode. Run IPC once per event instead.
+  const [state, setState] = useState(initialQuickComposerState)
+  const stateRef = useRef<QuickComposerState>(initialQuickComposerState)
+  const dispatch = useCallback((event: QuickComposerEvent) => {
+    const current = stateRef.current
     const { send, state: next } = quickComposerReducer(current, event)
+    stateRef.current = next
+    setState(next)
     const api = window.hermesDesktop?.quickEntry
 
     if (send) {
@@ -60,12 +66,10 @@ export function QuickEntryApp() {
           requestAnimationFrame(() => inputRef.current?.focus())
         }
       })
-    } else if (!next.visible && current.visible) {
+    } else if (!next.visible && current.visible && event.type !== 'blur') {
       api?.dismiss()
     }
-
-    return next
-  }, initialQuickComposerState)
+  }, [])
 
   // A capture that leaves the surface unsent is dropped in main too. One that
   // was sent was already spent there, so releasing it is a no-op.
@@ -91,7 +95,13 @@ export function QuickEntryApp() {
   useEffect(() => {
     const api = window.hermesDesktop?.quickEntry
 
+    const blur = () => {
+      setPicking(false)
+      dispatch({ type: 'blur' })
+    }
+    window.addEventListener('blur', blur)
     const offShown = api?.onShown(() => {
+      setPicking(false)
       dispatch({ type: 'shown' })
       requestAnimationFrame(() => inputRef.current?.focus())
     })
@@ -115,11 +125,12 @@ export function QuickEntryApp() {
     inputRef.current?.focus()
 
     return () => {
+      window.removeEventListener('blur', blur)
       offShown?.()
       offState?.()
       offLateResult?.()
     }
-  }, [])
+  }, [dispatch])
 
   return (
     <div
@@ -182,18 +193,12 @@ export function QuickEntryApp() {
             autoComplete="off"
             autoCorrect="off"
             disabled={!state.connected}
-            onBlur={event => {
-              // Moving focus to the target picker is not leaving the window.
-              if (!event.relatedTarget) {
-                dispatch({ type: 'blur' })
-              }
-            }}
             onChange={event => dispatch({ draft: event.target.value, type: 'edit' })}
             onKeyDown={event => {
               if (isSubmitEnter(event) && !event.shiftKey) {
                 event.preventDefault()
                 dispatch({ submitId: ++submitIdRef.current, type: 'submit' })
-              } else if (event.key === 'Escape') {
+              } else if (event.key === 'Escape' && !isImeComposing(event)) {
                 event.preventDefault()
                 dispatch({ type: 'dismiss' })
               }
@@ -232,7 +237,7 @@ export function QuickEntryApp() {
             id="quick-entry-target"
             onChange={event => dispatch({ target: event.target.value, type: 'target' })}
             onKeyDown={event => {
-              if (event.key === 'Escape') {
+              if (event.key === 'Escape' && !isImeComposing(event)) {
                 event.preventDefault()
                 dispatch({ type: 'dismiss' })
               }

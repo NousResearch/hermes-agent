@@ -77,7 +77,19 @@ const ATTACHMENT_TTL_MS = 10 * 60_000
 export function createQuickEntryWindowPicker(deps: PickerDependencies) {
   const now = deps.now ?? Date.now
   const choices = new Map<string, { expires: number; label: string; owner: number; window: EnumeratedWindow }>()
-  const attachments = new Map<string, { expires: number; label: string; owner: number; path: string }>()
+  const generations = new Map<number, symbol>()
+  const attachments = new Map<
+    number,
+    { id: string; expires: number; label: string; png: Uint8Array; timer: NodeJS.Timeout }
+  >()
+
+  function release(owner: number, id: unknown) {
+    const entry = attachments.get(owner)
+    if (entry && entry.id === id) {
+      clearTimeout(entry.timer)
+      attachments.delete(owner)
+    }
+  }
 
   // OS window IDs can be recycled between listing and capture (even on X11).
   // Re-check both sides of the asynchronous thumbnail read, before exposing pixels.
@@ -112,7 +124,13 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
     /** A fresh list replaces this owner's earlier one, so stale rows die with it. */
     async list(owner: number): Promise<QuickEntryWindowList> {
       dropOwner(choices, owner)
+      const generation = Symbol()
+      generations.set(owner, generation)
       const windows = await deps.enumerate()
+
+      if (generations.get(owner) !== generation) {
+        return { ok: false, reason: 'expired' }
+      }
 
       if (!Array.isArray(windows)) {
         return { ok: false, reason: windows.reason }
@@ -138,11 +156,17 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
         return { ok: false, reason: 'expired' }
       }
 
-      choices.delete(choiceId as string)
+      dropOwner(choices, owner)
+      const generation = generations.get(owner)
+      const stale = () => generations.get(owner) !== generation || choice.expires <= now()
       const before = await validate(choice.window)
 
       if (before) {
         return { ok: false, reason: before }
+      }
+
+      if (stale()) {
+        return { ok: false, reason: 'expired' }
       }
 
       const { bounds, id: windowId } = choice.window
@@ -164,42 +188,42 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
         return { ok: false, reason: after }
       }
 
-      const path = await deps.save(shot.png)
-
-      if (!path) {
-        return { ok: false, reason: 'unavailable' }
+      if (stale()) {
+        return { ok: false, reason: 'expired' }
       }
 
-      const attachmentId = randomUUID()
-      attachments.set(attachmentId, { expires: now() + ATTACHMENT_TTL_MS, label: choice.label, owner, path })
+      // Keep at most one unsent PNG per renderer, in memory only. Persist it
+      // only when an authorized submit spends the reviewed handle.
+      const preview = deps.preview(shot.png)
+      const id = randomUUID()
+      release(owner, attachments.get(owner)?.id)
+      const timer = setTimeout(() => release(owner, id), ATTACHMENT_TTL_MS)
+      timer.unref()
+      attachments.set(owner, { id, expires: now() + ATTACHMENT_TTL_MS, label: choice.label, png: shot.png, timer })
 
-      return { attachmentId, label: choice.label, ok: true, preview: deps.preview(shot.png) }
+      return { attachmentId: id, label: choice.label, ok: true, preview }
     },
 
-    /** The image this owner reviewed, once; anything else is null. */
-    claim(owner: number, attachmentId: unknown): { label: string; path: string } | null {
-      const entry = typeof attachmentId === 'string' ? attachments.get(attachmentId) : undefined
-
-      if (!entry || entry.owner !== owner) {
+    async claim(owner: number, attachmentId: unknown): Promise<{ label: string; path: string } | null> {
+      const entry = attachments.get(owner)
+      if (!entry || entry.id !== attachmentId) {
         return null
       }
-
-      attachments.delete(attachmentId as string)
-
-      return entry.expires > now() ? { label: entry.label, path: entry.path } : null
-    },
-
-    release(owner: number, attachmentId: unknown) {
-      const entry = typeof attachmentId === 'string' ? attachments.get(attachmentId) : undefined
-
-      if (entry?.owner === owner) {
-        attachments.delete(attachmentId as string)
+      release(owner, attachmentId)
+      if (entry.expires <= now()) {
+        return null
       }
+      const path = await deps.save(entry.png)
+
+      return path ? { label: entry.label, path } : null
     },
+
+    release,
 
     clear(owner: number) {
+      generations.delete(owner)
       dropOwner(choices, owner)
-      dropOwner(attachments, owner)
+      release(owner, attachments.get(owner)?.id)
     }
   }
 }

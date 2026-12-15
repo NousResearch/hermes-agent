@@ -31,6 +31,7 @@ import { $freeTierRoute, $freeTierStatus, freeTierStripPending } from '@/store/f
 import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
 import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview-status'
 import { $sessionControlBySession, refreshSessionControl } from '@/store/session-control'
+import { onSessionRebound } from '@/store/session-gone-latch'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { usePortalShell } from '@/store/shell-variant'
 import { $threadScrolledUpBySession } from '@/store/thread-scroll'
@@ -203,6 +204,11 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   useEffect(() => {
     if (sessionId) {
       void refreshSessionControl(sessionId)
+      return onSessionRebound(ids => {
+        if (ids.includes(sessionId) && !$sessionControlBySession.get()[sessionId]?.pendingAction) {
+          void refreshSessionControl(sessionId)
+        }
+      })
     }
   }, [sessionId])
 

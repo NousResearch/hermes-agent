@@ -7198,6 +7198,8 @@
     "statusStack.control.pauseHeartbeat",
     "statusStack.control.pauseLoop",
     "statusStack.control.qualityGatesTitle",
+    "statusStack.control.refreshTimeout",
+    "statusStack.control.refreshTimeoutWorking",
     "statusStack.control.removeCriterion",
     "statusStack.control.removeCriterionConfirmBody",
     "statusStack.control.removeCriterionConfirmTitle",

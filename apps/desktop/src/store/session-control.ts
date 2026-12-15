@@ -642,8 +642,7 @@ function beginRead(sessionId: string, background: boolean): number {
   publishEntry(sessionId, {
     ...current,
     error: null,
-    // Keep stale goal actions guarded when clearing the timeout to try again.
-    loading: !background || current.loading || isControlReadTimeout(current.error)
+    loading: background ? current.loading : true
   })
 
   return token
@@ -738,9 +737,8 @@ function isMethodNotFound(error: unknown): boolean {
 }
 
 /** Both gateway readiness and the RPC channel report their deadline without an error code. */
-export function isControlReadTimeout(message: string | null): boolean {
-  return /^request timed out after \d+s: session\.control\.read$/.test(message ?? '')
-}
+export const isControlReadTimeout = (message?: string | null) =>
+  /^request timed out after \d+s: session\.control\.read$/.test(message ?? '')
 
 /** Hydrates one session's structured controls; background refreshes never flash a loading state. */
 export async function refreshSessionControl(
@@ -885,9 +883,9 @@ export async function runSessionControlAction(
 /** A timeout on first load leaves support unknown. Give it another chance when the turn settles. */
 export async function refreshSupportedSessionControlAfterTurn(sessionId: string): Promise<void> {
   const entry = $sessionControlBySession.get()[sessionId]
-  if (!entry || (entry.capability !== 'supported' && !isControlReadTimeout(entry.error))) {
-    return
-  }
+  const timedOut = isControlReadTimeout(entry?.error)
 
-  await refreshSessionControl(sessionId, { background: true })
+  if (entry?.capability === 'supported' || timedOut) {
+    await refreshSessionControl(sessionId, { background: !timedOut })
+  }
 }

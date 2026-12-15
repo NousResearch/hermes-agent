@@ -1,12 +1,12 @@
-import { memo, useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useState } from 'react'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { useStoresSelector } from '@/lib/use-session-slice'
+import { $sessionsWaitingOnCard, sessionNeedsInput } from '@/store/session-card-wait'
 import { isControlReadTimeout, refreshSessionControl, type SessionControlEntry } from '@/store/session-control'
-import { onSessionRebound } from '@/store/session-gone-latch'
 import { $sessionStates, $stalledSessionIds } from '@/store/session-states'
 
 import { SessionControlGoalSection } from './session-control-goal'
@@ -16,27 +16,17 @@ import { SessionControlLoopSection } from './session-control-loop'
 function ControlRefreshWarning({ sessionId }: { sessionId: string }) {
   const { t } = useI18n()
   const [dismissed, setDismissed] = useState(false)
-  const working = useStoresSelector([$sessionStates, $stalledSessionIds], () => {
+  const working = useStoresSelector([$sessionStates, $stalledSessionIds, $sessionsWaitingOnCard], () => {
     const state = $sessionStates.get()[sessionId]
 
     return (
       state?.turnLive &&
       state.busy &&
       !state.interrupted &&
-      !state.needsInput &&
+      !sessionNeedsInput(state, sessionId) &&
       !$stalledSessionIds.get().includes(state.storedSessionId ?? '')
     )
   })
-
-  useEffect(
-    () =>
-      onSessionRebound(ids => {
-        if (ids.includes(sessionId)) {
-          void refreshSessionControl(sessionId)
-        }
-      }),
-    [sessionId]
-  )
 
   if (dismissed) {
     return null

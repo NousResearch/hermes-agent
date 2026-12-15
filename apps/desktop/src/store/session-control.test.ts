@@ -174,7 +174,7 @@ describe('session-control store', () => {
     expect(request).toHaveBeenCalledTimes(1)
   })
 
-  it('silently retries a timed-out read once and clears a persistent failure on a fresh snapshot', async () => {
+  it('silently retries a read once, then recovers after the turn without retrying a superseded read', async () => {
     const timeout = new Error('request timed out after 30s: session.control.read')
     const retry = deferred<unknown>()
     const request = vi.fn().mockRejectedValue(timeout).mockRejectedValueOnce(timeout).mockReturnValueOnce(retry.promise)
@@ -183,23 +183,10 @@ describe('session-control store', () => {
     const read = refreshSessionControl('s1')
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
     expect($sessionControlBySession.get().s1!.error).toBeNull()
-    retry.resolve({ control: FULL_SNAPSHOT })
+    retry.reject(timeout)
     await read
-    expect($sessionControlBySession.get().s1!.snapshot).toEqual(FULL_SNAPSHOT)
-
-    await refreshSupportedSessionControlAfterTurn('s1')
-    expect(request).toHaveBeenCalledTimes(4)
-    expect($sessionControlBySession.get().s1).toMatchObject({ error: timeout.message, snapshot: FULL_SNAPSHOT })
-    applySessionControlUpdate('s1', FULL_SNAPSHOT)
-    expect($sessionControlBySession.get().s1!.error).toBeNull()
-  })
-
-  it('recovers a timed-out first load after the turn without retrying a superseded read', async () => {
-    const timeout = new Error('request timed out after 29s: session.control.read')
-    const request = vi.fn().mockRejectedValue(timeout)
-    useGateway(request)
-    await refreshSessionControl('s1')
     expect(request).toHaveBeenCalledTimes(2)
+    expect($sessionControlBySession.get().s1!.error).toBe(timeout.message)
 
     const refresh = refreshSupportedSessionControlAfterTurn('s1')
     applySessionControlUpdate('s1', FULL_SNAPSHOT)

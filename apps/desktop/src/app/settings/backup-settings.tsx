@@ -282,6 +282,23 @@ function useOrphanRestore(selected: Phase, target?: TransferEndpoint) {
   return orphan?.[1]
 }
 
+type StoredTransfer = ReturnType<typeof $agentTransfers.get>[string]
+
+// The unknown restore this screen shows: its own, one whose source profile is gone, or another
+// profile's for the agent being confirmed. Only its own resumes the status reads closing paused.
+function usePendingRestore(selected: Phase, operation?: StoredTransfer) {
+  const targets = useStore($busyTransferTargets)
+  const orphan = useOrphanRestore(selected, operation?.target)
+  const shared = selected.kind === 'confirm' && !orphan ? targets.unknown(selected.agent, operation?.target) : undefined
+  const pending = orphan ?? shared ?? operation
+  useEffect(() => {
+    if (!shared && pending?.status.kind === 'unknown' && pending.polling.signal.aborted) {
+      void checkRestore(pending)
+    }
+  }, [pending, shared])
+  return { detached: Boolean(orphan || shared), pending }
+}
+
 function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const navigate = useNavigate()
   const { locale, t } = useI18n()
@@ -315,14 +332,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
 
   const targets = useStore($busyTransferTargets)
   const selected: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
-  const orphan = useOrphanRestore(selected, operation?.target)
-  const pending = orphan ?? operation
-  // Closing Settings only pauses status reads; resume them when this page shows the restore again.
-  useEffect(() => {
-    if (pending?.status.kind === 'unknown' && pending.polling.signal.aborted) {
-      void checkRestore(pending)
-    }
-  }, [pending])
+  const { detached, pending } = usePendingRestore(selected, operation)
   const phase: Phase = pending?.status.kind === 'unknown' ? { ...pending.status, agent: pending.agent } : selected
   const target = 'agent' in phase ? phase.agent : undefined
   const activity = target && targets.activity(target, operation?.target, operation?.controller)
@@ -379,7 +389,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
       pending && phase.kind === 'unknown' && (
         <Outcome
           actions={[
-            ...(orphan ? [{ label: copy.cancel, onClick: backToAgents }] : []),
+            ...(detached ? [{ label: copy.cancel, onClick: backToAgents }] : []),
             { label: t.shell.gatewayMenu.checkAgain, onClick: () => void checkRestore(pending), primary: true }
           ]}
           body={phase.error.cause instanceof TransferTargetChanged

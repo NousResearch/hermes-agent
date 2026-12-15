@@ -67,6 +67,15 @@ export const cloudDashboardKey = (url?: string | null) => (url ?? '').trim().rep
 
 export class TransferTargetChanged extends Error {}
 
+export class ImportReplyLost extends Error {}
+
+function acceptedImport(error: unknown) {
+  if (error instanceof ImportReplyLost) {
+    return { name: 'import' }
+  }
+  throw error
+}
+
 /** A Hermes Cloud agent hosts one profile. */
 export const cloudEndpoint = (connectionId: string): TransferEndpoint => ({ connectionId, profile: 'default' })
 
@@ -208,14 +217,26 @@ export async function waitForAction(
       onLine(last)
     }
 
-    if (!status.running) {
-      if (status.exit_code !== 0) {
-        throw new Error(failureText(status.lines) || `${name} failed.`)
-      }
-
+    if (actionSettled(status, name, polling)) {
       return status
     }
   }
+}
+
+/** Whether a read status is the action's end. A stopped action with no exit code has no record
+ *  here (the status route's answer for an import it never saw), which is not a result: while
+ *  polling an accepted import, its outcome stays unknown. */
+function actionSettled(status: ActionStatus, name: string, polling?: AbortSignal) {
+  if (status.running) {
+    return false
+  }
+  if (polling && status.exit_code == null) {
+    throw new StatusUnavailable()
+  }
+  if (status.exit_code !== 0) {
+    throw new Error(failureText(status.lines) || `${name} failed.`)
+  }
+  return true
 }
 
 /** The import's closing line when the only files it left out may come with its second run. */
@@ -437,7 +458,7 @@ export async function undoTransfer(
     body: { archive: undoArchive, force: true, keep_host: true },
     method: 'POST',
     path: '/api/ops/import'
-  })
+  }).catch(acceptedImport)
 
   await pollUndo(request, target, started.name || 'import', onLine, polling, timing)
 }
@@ -522,7 +543,7 @@ export async function transferAgent(
     method: 'POST',
     path: '/api/ops/transfer/restore',
     timeoutMs: 300_000
-  })
+  }).catch(acceptedImport)
   onRestoreAccepted?.()
 
   return pollRestore(

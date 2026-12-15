@@ -576,6 +576,55 @@ describe('Transfer to Hermes Cloud', () => {
     expect(mocks.undoTransfer.mock.calls[0]).toContain('/before-2.zip')
   })
 
+  it('retires another profile’s failed attempt without an Undo point once a newer restore is accepted', async () => {
+    mocks.transferAgent
+      .mockRejectedValueOnce(new Error('The backup failed'))
+      .mockImplementationOnce(async (_request, _source, _target, _progress, options) => {
+        options.onRestoreAccepted()
+        return { gatewayDown: false, messagingOff: [], routinesPaused: 0, undoArchive: '/before-2.zip' }
+      })
+    const page = renderPage()
+    await startTransfer()
+    await screen.findByRole('button', { name: 'Retry' })
+    page.unmount()
+    $settingsScopeOverride.set('work')
+    const work = renderPage()
+    await startTransfer()
+    await screen.findByRole('button', { name: 'Undo' })
+    work.unmount()
+    $settingsScopeOverride.set(null)
+    renderPage()
+    await screen.findByRole('button', { name: /Agent One/ })
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect($agentTransfers.get()[transferKey(source)]).toBeUndefined()
+  })
+
+  it('lets another profile check a restore whose outcome is unknown without taking it over', async () => {
+    const original = window.hermesDesktop
+    window.hermesDesktop = {
+      api: async () => ({ ok: true }),
+      connections: { list: async () => ({ connections: [{ id: 'cloud-conn', kind: 'cloud', url: AGENT.dashboardUrl }] }) }
+    } as unknown as Window['hermesDesktop']
+    try {
+      mocks.transferAgent.mockRejectedValueOnce(new RestoreUnknown('import', 0, '/before.zip', undefined))
+      const page = renderPage()
+      await startTransfer()
+      await screen.findByRole('button', { name: 'Check again' })
+      page.unmount()
+      $settingsScopeOverride.set('work')
+      renderPage()
+      fireEvent.click(await screen.findByRole('button', { name: /Agent One/ }))
+      vi.mocked(transferRequest).mockResolvedValueOnce({ exit_code: 0, lines: [], running: false, undo_archive: '/before.zip' })
+      fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
+      await waitFor(() => expect($agentTransfers.get()[transferKey(source)]?.status.kind).toBe('done'))
+      expect(transferRequest).toHaveBeenCalledTimes(1)
+      expect($agentTransfers.get()[transferKey(other)]).toBeUndefined()
+    } finally {
+      window.hermesDesktop = original
+      vi.mocked(transferRequest).mockReset()
+    }
+  })
+
   it('keeps recovery scoped to the source connection and profile until Start again', async () => {
     mocks.transferAgent.mockResolvedValueOnce({
       gatewayDown: false,

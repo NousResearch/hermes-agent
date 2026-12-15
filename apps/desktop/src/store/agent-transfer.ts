@@ -74,6 +74,9 @@ export const $busyTransferTargets = computed($agentTransfers, transfers => {
     ({ status }) => status.kind === 'working' || status.kind === 'unknown' || status.kind === 'undoing'
   )
   return {
+    unknown(agent: DesktopCloudAgent, target?: TransferEndpoint) {
+      return active.find(other => other.status.kind === 'unknown' && sameDestination(other, agent, target))
+    },
     orphan(agent: DesktopCloudAgent, target?: TransferEndpoint) {
       return Object.entries(transfers).find(([key, other]) =>
         key !== transferKey(other.owner) && sameDestination(other, agent, target)
@@ -264,7 +267,6 @@ async function run(flow: Flow, previous?: TransferStatus) {
       for (const [key, other] of Object.entries($agentTransfers.get())) {
         if (
           (other.status.kind === 'done' || other.status.kind === 'failed') &&
-          other.points.get(other.agent.id) &&
           sameDestination(other, agent, target)
         ) {
           $agentTransfers.setKey(key, undefined)

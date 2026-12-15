@@ -14,6 +14,8 @@ import {
   cloudEndpoint,
   createUndoLedger,
   failureText,
+  ImportReplyLost,
+  RestoreUnknown,
   runBackup,
   transferAgent,
   type TransferEndpoint,
@@ -704,6 +706,37 @@ describe('transferAgent', () => {
       '502: gateway restarting'
     )
     expect(targetCalls(calls).filter(c => c.req.path.includes('/status?'))).toHaveLength(11)
+  })
+
+  // The status route answers `running: false, exit_code: null` when it has no record of the import.
+  it('treats a status read without a result as unknown, not as a failed import', async () => {
+    const backend = fakeBackends(new Uint8Array([1]))
+    const request: TransferRequestFn = async <T>(owner: TransferEndpoint, req: HermesApiRequest) =>
+      owner === TARGET && req.path.includes('/status?')
+        ? ({ exit_code: null, lines: [], running: false } as T)
+        : backend.request<T>(owner, req)
+    const polling = new AbortController().signal
+    await expect(transferAgent(request, SOURCE, TARGET, () => undefined, { polling, timing: instant }))
+      .rejects.toBeInstanceOf(RestoreUnknown)
+  })
+
+  it.each(['restore', 'undo'])('follows an accepted %s whose reply body was lost', async action => {
+    const backend = fakeBackends(new Uint8Array([1]))
+    const accepted = action === 'restore' ? '/api/ops/transfer/restore' : '/api/ops/import'
+    const request: TransferRequestFn = async <T>(owner: TransferEndpoint, req: HermesApiRequest) => {
+      const reply = await backend.request<T>(owner, req)
+      if (req.path === accepted) {
+        throw new ImportReplyLost('Import accepted but reply lost')
+      }
+      return reply
+    }
+    const polling = new AbortController().signal
+    const run = action === 'restore'
+      ? transferAgent(request, SOURCE, TARGET, () => undefined, { polling, timing: instant })
+      : undoTransfer(request, TARGET, '/cloud/pre-transfer.zip', undefined, instant, polling)
+    await run
+    expect(backend.calls.filter(({ req }) => req.path === accepted)).toHaveLength(1)
+    expect(targetCalls(backend.calls).some(({ req }) => req.path.includes('/status?'))).toBe(true)
   })
 })
 

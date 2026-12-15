@@ -3,7 +3,7 @@ import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, cloudSignInIpcFacts, norm
 import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import type { HermesApiRequest } from '@/global'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
-import { TransferTargetChanged } from '@/lib/agent-transfer'
+import { ImportReplyLost, TransferTargetChanged } from '@/lib/agent-transfer'
 import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
 import { announceCloudSignIn } from '@/lib/cloud-signin-refusal'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
@@ -422,6 +422,14 @@ export async function browserFetch(
     try {
       text = await response.text()
     } catch (error) {
+      if (
+        response.status === 200 && !response.redirected && request.method === 'POST' &&
+        (request.path === '/api/ops/transfer/restore' || request.path === '/api/ops/import') &&
+        new Headers(request.headers).has('X-Hermes-Transfer-Url') &&
+        response.headers.get('content-type')?.startsWith('application/json')
+      ) {
+        throw new ImportReplyLost('Import accepted but reply lost', { cause: error })
+      }
       throw classifyFetchError(error, request, abort.didTimeout())
     }
 

@@ -10,7 +10,7 @@ description: >-
   capture and cross-session sharing are optional. Processes queued work when Hermes is idle.
 maintainer: BluntforceRiot
 tier: community
-category: memory
+category: tools
 requires_hermes: ">=1.0.3"
 docs_url: https://github.com/BluntforceRiot/epic-continuum/blob/a96f907167cd0363a6263e42fc751d9f90f42db8/src/continuum/README.md
 readme: true

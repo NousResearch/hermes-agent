@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { HermesReadDirResult } from '@/global'
+import type { HermesReadDirResult, HermesReadFileErrorResult } from '@/global'
 import type * as HermesModule from '@/hermes'
 import { $previewScriptGrants, grantPreviewScript } from '@/store/plugin-preview-grants'
 
@@ -27,7 +27,8 @@ vi.mock('@/hermes', async importActual => ({
 const desktopPluginsRoot = vi.fn<() => Promise<string>>()
 const readDir = vi.fn<(path: string) => Promise<HermesReadDirResult>>()
 const readFileText = vi.fn<(path: string) => Promise<{ text: string; truncated?: boolean }>>()
-const readPluginSource = vi.fn<(path: string) => Promise<{ text: string; truncated?: boolean }>>()
+const readPluginSource =
+  vi.fn<(path: string) => Promise<{ text: string; truncated?: boolean } | HermesReadFileErrorResult>>()
 const watchDirectory = vi.fn<(path: string) => Promise<{ id: string }>>()
 const watchPreviewFile = vi.fn<(path: string) => Promise<{ id: string }>>()
 const stopPreviewFileWatch = vi.fn<(id: string) => Promise<boolean>>()
@@ -305,6 +306,23 @@ describe('plugin source reads (512 KiB preview-cap bug)', () => {
       restore()
       delete (globalThis as unknown as { __bigRegister?: unknown }).__bigRegister
     }
+  })
+
+  it('reports the shell size-limit error in the plugin inventory', async () => {
+    ;(window.hermesDesktop as unknown as { readPluginSource: unknown }).readPluginSource = readPluginSource
+    desktopPluginsRoot.mockResolvedValue('/local/.hermes/desktop-plugins')
+    standaloneRootWith('large')
+    readPluginSource.mockResolvedValue({ ok: false, error: 'EFBIG', message: 'Plugin source exceeds the read limit' })
+    watchPreviewFile.mockResolvedValue({ id: 'w-large' })
+
+    await discoverRuntimePlugins()
+
+    expect($pluginRecords.get().large).toMatchObject({
+      kind: 'disk',
+      status: 'error',
+      error: 'Plugin source exceeds the read limit'
+    })
+    expect(readFileText).not.toHaveBeenCalled()
   })
 
   it('older shell without readPluginSource: a truncated preview read fails LOUDLY, never evaluates', async () => {

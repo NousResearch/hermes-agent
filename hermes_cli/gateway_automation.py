@@ -202,9 +202,10 @@ class GatewayLoopManager(_Remote):
     is_due = _Local.is_due
     del _Local
 
-    def set(self, prompt, *, interval_seconds=None, times=0, until="", route=None, forever=False, later=False):
+    def set(self, prompt, *, interval_seconds=None, times=0, until="", route=None, forever=False, later=False,
+            for_seconds=0):
         return self._rpc("set", prompt, interval_seconds=interval_seconds, times=times, until=until,
-                         forever=forever, later=later)
+                         forever=forever, later=later, for_seconds=for_seconds)
 
     def pause(self, reason="user-paused"):
         return self._rpc("pause", reason=reason)
@@ -220,6 +221,11 @@ class GatewayLoopManager(_Remote):
 
     def abandon_tick(self):
         self._rpc("abandon_tick")
+
+    def expire_if_past(self):
+        decision = self._rpc("expire_if_past")
+        return decision if isinstance(decision, dict) else {"status": None, "stopped": False,
+                                                             "reason": "gateway unavailable", "message": ""}
 
     def complete_tick(self, last_response):
         decision = self._rpc("complete_tick", last_response or "")

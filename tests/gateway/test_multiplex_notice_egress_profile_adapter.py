@@ -87,6 +87,9 @@ async def test_loop_wakeup_from_secondary_route_fires_through_its_own_bot(monkey
         def is_due(self, now):
             return True
 
+        def expire_if_past(self):
+            return {"stopped": False}
+
         def fire_tick(self):
             fired.append(1)
             return "tick"
@@ -137,6 +140,9 @@ async def test_routed_loop_wakeup_answers_through_the_bot_that_received_the_chat
 
         def is_due(self, now):
             return True
+
+        def expire_if_past(self):
+            return {"stopped": False}
 
         def fire_tick(self):
             return "tick"

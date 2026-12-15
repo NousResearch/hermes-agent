@@ -71,6 +71,7 @@ A loop ends when any of these fires:
 |---|---|
 | The agent decides it's done | The wakeup prompt teaches the agent to end its reply with `LOOP_COMPLETE` on its own line when the task is finished or moot. |
 | A run cap | `--times N` — stop after N wakeups. |
+| A time limit | `--for DURATION` (`30m`, `2h`, `1d`) — no wakeup runs once that much wall-clock time has passed since you set the loop, even with runs left. The end is stored as an absolute time, so a session that was asleep (laptop closed, gateway down) wakes to a finished loop and a notice, not a paid catch-up turn. A loop whose next wakeup would land past the limit finishes right after its last run. |
 | An evidence-based condition | `--until <condition>` — after each wakeup, the same auxiliary judge that powers `/goal` checks the reply against your condition. If the judge rules the condition unachievable, the loop **pauses** with the reason instead of re-firing until the tick budget (fail-open: a broken judge never wedges the loop). |
 | You | `/loop stop` (or `/loop pause` to keep it around). |
 | The backstop budget | `loops.max_ticks` (default 100) pauses the loop so an unattended session can't burn tokens forever. `0` = unlimited; `--forever` lifts it for one loop. |
@@ -81,16 +82,19 @@ Examples:
 /loop 2m poll CI --times 30
 /loop 5m watch the queue --until queue depth reaches zero
 /loop 30m check the inbox and flag anything urgent --forever
+/loop 5m poll the deploy --for 2h
 ```
 
-`--forever` drops the backstop budget for that loop: it runs until the agent says `LOOP_COMPLETE`, an `--until` condition is met, or you stop it. `--times N` still caps a `--forever` loop if you give both.
+`--forever` drops the backstop budget for that loop: it runs until the agent says `LOOP_COMPLETE`, an `--until` condition is met, or you stop it. `--times N` still caps a `--forever` loop if you give both, and so does `--for`.
+
+`/loop resume` does not revive a loop whose time limit has passed: it says so, and you start a new one.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `/loop [interval] <prompt> [--times N] [--forever] [--later] [--until <cond>]` | Start (or replace) the loop for this session. The first wakeup fires immediately (with `--later`, after one interval); later ones follow the cadence. |
-| `/loop` or `/loop status` | Show cadence, ticks fired, and time to the next wakeup. |
+| `/loop [interval] <prompt> [--times N] [--for DURATION] [--forever] [--later] [--until <cond>]` | Start (or replace) the loop for this session. The first wakeup fires immediately (with `--later`, after one interval); later ones follow the cadence. |
+| `/loop` or `/loop status` | Show cadence, ticks fired, time to the next wakeup, and time left on a `--for` limit. |
 | `/loop pause` | Stop firing without losing the loop. |
 | `/loop resume` | Pick it back up. |
 | `/loop stop` (or `/loop off`) | End the loop. |

@@ -641,6 +641,48 @@ class TestDispatchLoopCommand:
         assert "--times" in result["output"]
 
 
+class TestWallClockExpiry:
+    def test_session_waking_past_limit_ends_loop_without_a_wakeup(self, hermes_home):
+        """A dormant session resumed after its --for limit fires nothing, even with ticks left, and
+        /loop resume does not revive it."""
+        from hermes_cli.loops import LoopManager, dispatch_loop_command, load_loop, save_loop
+
+        out = dispatch_loop_command(LoopManager("exp1"), "5m poll the build --for 1h")["output"]
+        assert "Ends after 1h" in out
+        state = load_loop("exp1")
+        assert state.prompt == "poll the build" and state.expires_at - state.created_at == 3600
+        mgr = LoopManager("exp1")
+        assert mgr.fire_tick() is not None
+        mgr.complete_tick("still building")
+        state = load_loop("exp1")
+        for name in ("created_at", "last_fired_at", "next_due_at", "expires_at"):
+            setattr(state, name, getattr(state, name) - 7200)  # slept two hours
+        save_loop("exp1", state)
+
+        mgr = LoopManager("exp1")
+        assert mgr.state.ticks_fired < mgr.state.max_ticks and mgr.is_due()
+        assert mgr.fire_tick() is None
+        assert LoopManager("exp1").state.status == "done"
+        assert LoopManager("exp1").state.ticks_fired == 1
+        assert "time limit has passed" in dispatch_loop_command(LoopManager("exp1"), "resume")["output"]
+        assert LoopManager("exp1").state.status == "done"
+
+    def test_loops_without_a_limit_keep_their_policy(self, hermes_home):
+        """No --for: nothing expires however old the loop is, and --forever stays uncapped."""
+        from hermes_cli.loops import LoopManager, load_loop, save_loop
+
+        mgr = LoopManager("exp2")
+        mgr.set("watch", interval_seconds=300, forever=True)
+        state = load_loop("exp2")
+        state.created_at -= 30 * 86400
+        state.next_due_at -= 30 * 86400
+        save_loop("exp2", state)
+        mgr = LoopManager("exp2")
+        assert mgr.expire_if_past()["stopped"] is False
+        assert mgr.fire_tick() is not None
+        assert mgr.complete_tick("ok")["status"] == "active" and mgr.state.max_ticks == 0
+
+
 # ──────────────────────────────────────────────────────────────────────
 # Command registry
 # ──────────────────────────────────────────────────────────────────────

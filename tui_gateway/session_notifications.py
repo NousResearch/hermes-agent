@@ -399,6 +399,10 @@ def _maybe_fire_tui_loop_tick(sid: str, session: dict) -> None:
     mgr = LoopManager(session_id=sid_key)
     if not mgr.is_due() or goal_blocks_loop_tick(sid_key) or _loop_route_is_gateway_chat(mgr.state):
         return  # not due, or the gateway's wakeup scanner owns the routed chat — stays due there
+    if (expired := mgr.expire_if_past())["stopped"]:
+        _notif_loop_status(sid, expired["message"])  # its --for limit passed while idle: no wakeup turn
+        _publish_session_control_snapshot(sid, session)
+        return
     if not _notif_claim_turn(session):
         return  # busy — stays due, next poll retries
     claim = session.get("_notif_turn_claim")

@@ -642,6 +642,13 @@ class GatewayGoalsMixin:
         mgr = LoopManager(session_id=sid)
         if not mgr.is_due(now):
             return
+        # A --for limit that passed while the chat was idle (or the gateway down) ends the loop with a notice,
+        # never a wakeup turn.
+        expired = await self._run_in_executor_with_context(mgr.expire_if_past)
+        if expired["stopped"]:
+            await self._send_goal_status_notice(source, expired["message"])
+            await self._publish_local_control(source)
+            return
         # An interval loop that comes due during a reply waits its turn behind it, as a heartbeat did:
         # under a session authority its tick is admitted into the durable FIFO now. A self-paced or
         # slash-command loop (and any loop without an authority) waits for the chat to go idle: it stays

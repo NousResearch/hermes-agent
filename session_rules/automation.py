@@ -196,6 +196,9 @@ class LoopState:
     created_at: float = 0.0
     last_fired_at: float = 0.0
     next_due_at: float = 0.0
+    # Absolute wall-clock end (``--for``): no wakeup is claimed at or after it, however many ticks remain,
+    # so a session that slept past it wakes to a finished loop instead of a paid turn. 0 = no time limit.
+    expires_at: float = 0.0
     # True between "wakeup injected" and "that turn's response evaluated": stops a tick from
     # double-firing mid-turn and tells the post-turn hook the turn that just ended was ours.
     awaiting_response: bool = False

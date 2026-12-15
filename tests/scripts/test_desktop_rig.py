@@ -63,16 +63,22 @@ def test_allocated_ports_are_bindable_and_never_busy_or_taken():
     probe.bind(("127.0.0.1", 0))
     low = probe.getsockname()[1]
     probe.close()
-    listeners, busy = [], set()
+    # Hold live listeners the way a real server does (SO_REUSEADDR, so a TIME_WAIT leftover
+    # does not stop us). Only ports this test holds are busy for the whole call: a port another
+    # process held while we probed can be released before allocate_ports runs, and is then
+    # legitimately free.
+    listeners = []
     for port in range(low, low + 12):
         sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", port))
             sock.listen()
             listeners.append(sock)
         except OSError:
             sock.close()
-        busy.add(port)
+    busy = {sock.getsockname()[1] for sock in listeners}
+    assert busy, "no port in the window could be held"
     taken = {low + 12, low + 14}
     try:
         chosen = procs.allocate_ports(3, taken, low=low, high=low + 30)

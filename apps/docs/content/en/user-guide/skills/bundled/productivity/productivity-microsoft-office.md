@@ -157,9 +157,11 @@ so rather than approximating. For other sheets use
 A Markdown report with `[n]` citations and a Sources block (the
 `grounded-citations` skill's output) goes through `report_export.py`
 instead: never `soffice` on the `.md`, which turns tables, links and
-citations into plain text. It writes Markdown, Word and PDF from one
-snapshot, keeps every link clickable, reports a missing converter before
-writing anything, and reopens each file to check its link targets:
+citations into plain text. It publishes the selected, available formats
+from one snapshot after checking the Markdown copy, Word and PDF links,
+evidence quotes and chart counts. Use inline HTTP(S) links and relative
+image paths. Check `out_dir` and `unavailable` in the JSON result; add
+`--require-all` to refuse a partial set if a converter is missing:
 
 ```bash
 "$PY" scripts/report_export.py report.md --out-dir out/ --formats md,docx,pdf

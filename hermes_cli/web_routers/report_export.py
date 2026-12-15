@@ -8,7 +8,7 @@ bundled microsoft-office skill's ``report_export.py`` in the profile's shared
   here and why not, before anything is written. It never builds the
   environment: a missing one is reported as the reason Word and PDF are
   unavailable.
-- ``POST /api/fs/export-report`` writes every available format into a
+- ``POST /api/fs/export-report`` writes selected available formats into a
   ``<stem>-export`` folder beside the report, from the exact text the preview
   showed (the approved snapshot), and returns the helper's reopen check.
 

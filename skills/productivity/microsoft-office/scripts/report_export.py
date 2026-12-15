@@ -8,9 +8,10 @@ Usage:
 
 Every format is built from the same snapshot of report.md (its sha256 is in
 the manifest). Before anything is written the script checks which converters
-exist: Word needs python-docx, PDF needs python-docx plus LibreOffice
+exist: Word needs python-docx, PDF needs python-docx, pypdf and LibreOffice
 (``soffice``). A requested format whose converter is missing is listed under
-``unavailable`` with the reason, and the other selected formats are still written; ``--require-all`` turns that into exit 3 before any output.
+``unavailable`` with the reason, and other selected formats are still written. If none are
+available or ``--require-all`` is set, missing formats mean exit 3 and no output.
 
 Citations ``[n]`` become superscript links to the matching Sources entry,
 each Sources entry and every inline ``[text](url)`` stays a clickable

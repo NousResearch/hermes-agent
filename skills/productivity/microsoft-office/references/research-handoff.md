@@ -8,24 +8,27 @@ footnote definitions `[^n]: URL — title` work too).
 "$PY" scripts/report_export.py report.md --out-dir out/ --formats md,docx,pdf
 ```
 
-- In the Desktop app the user can do the same from the **Export** menu on a
-  rendered `.md` preview; it runs this script on the computer running Hermes
-  and writes `<name>-export/` next to the report. `--preflight` prints what
-  this computer can write without writing anything.
-- All formats come from one snapshot; its sha256 is in `out/report.export.json`.
-  Re-export after any edit so the formats never drift apart.
-- Word: `[n]` becomes a superscript link to its Sources entry (repeated
-  citations all point to the same entry), Sources entries and inline links
-  are real hyperlinks, pipe tables become Word tables.
-- PDF is LibreOffice's conversion of that Word file, so links survive.
-- Converters are checked before any write. A missing one is listed under
-  `unavailable` with the reason; the Markdown copy (and Word, if possible)
-  is still written. Say which format is missing and why. `--require-all`
-  exits 3 with nothing written instead.
-- A `[n]` with no Sources entry exits 2 before writing: fix the report.
-- Evidence quotes under a source (`render --style evidence`) stay under that
-  source in Word and PDF.
-- `outputs.<fmt>.verified` is the reopen check: every Sources URL and every
-  `[text](url)` target in the raw Markdown is a link target in that file, and
-  each evidence quote is in the Word text. Report any `missing_link_targets`
-  or `missing_quotes`.
+- Desktop's **Export** menu on a rendered `.md` preview saves the text shown
+  when the menu opened. The first delivery is `<name>-export/` beside the
+  report; later deliveries use a fresh suffix. The CLI uses a fresh subfolder
+  if `--out-dir` already exists. Use the returned `out_dir` and output paths,
+  not paths guessed from an earlier export.
+- `--preflight` checks converters without writing. `--plan` lists the files
+  that would be published and the images to read; it does not open images.
+- Only selected formats are published. Word needs python-docx; PDF also
+  needs LibreOffice and pypdf. A PDF-only export uses a private Word file.
+  If a converter is missing, report `unavailable` and deliver only the other
+  selected formats. `--require-all` or no available selection exits 3 without
+  a delivery. Do not substitute Markdown unless it was selected.
+- Use a unique Sources entry for each numeric id. Repeat citations in prose
+  as needed; they become superscript links to the same entry. Fenced and
+  inline code is literal. Use pipe tables, inline `[label](https://...)`
+  links and local `![chart](charts/plot.png)` images (PNG/JPEG/GIF/BMP).
+  No remote images, symlinks, parent traversal or reference-style links.
+- All formats use one snapshot and private copies of its images. Word and
+  PDF are reopened to check links, chart counts and evidence quotes from
+  `render --style evidence`. The Markdown copy is checked byte for byte.
+  The delivery includes `<name>.export.json` with the snapshot SHA-256 and
+  relative output paths. Invalid citations, unsupported links, bad charts,
+  conversion or verification failures stop publication (exit 2). Correct
+  the report or converter and export again; earlier deliveries are untouched.

@@ -15,12 +15,21 @@ still runs at most the configured cycles. A failure with no HTTP status that the
 as connection-level (such as refused, reset or dropped, DNS, network unreachable) charges only
 the call's own count: it may be this machine's own network, and spending the route's budget on it
 would refuse a real provider outage on that route afterwards.
+
+The ladder is sized for a provider that is briefly away, not for a machine that has lost its own
+network: when the failure is a connect-class error with no HTTP response AND this route's first hop
+(the configured proxy, else the ``base_url`` host) does not accept a TCP connection, the turn instead
+waits for that hop to come back — polled every 5-15 s, no retry or cycle spent — then resumes the
+SAME API call. ``agent.offline_wait_minutes`` (default 360, 0 = off) bounds the wait per API call.
 """
 
 from __future__ import annotations
 
 import logging
+import socket
+import time
 from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
 
 from agent.error_classifier import TRANSIENT_REASONS
 
@@ -73,6 +82,122 @@ def ladder_notice(agent: Any, *, wait_s: float, cycle: int, total: int) -> str:
     return f"{text}; {hint}" if hint else text
 
 
+# Exception names (anywhere in the chain) meaning no HTTP exchange ever happened: the socket to the
+# first hop never opened. Read timeouts are absent — a connection WAS made, so the network works.
+_CONNECT_FAILURE_TYPES = frozenset({
+    "ConnectError", "ConnectTimeout", "ProxyError", "APIConnectionError", "gaierror",
+    "ConnectionRefusedError",
+})
+_DEFAULT_OFFLINE_WAIT_MINUTES = 360.0
+_OFFLINE_POLL_S = (5.0, 10.0, 15.0)  # then 15 s flat
+_PROBE_TIMEOUT_S = 2.0
+_DEFAULT_PORTS = {"http": 80, "https": 443, "socks5": 1080, "socks5h": 1080, "socks4": 1080}
+
+
+def offline_wait_seconds() -> float:
+    """``agent.offline_wait_minutes`` in seconds (default 360 min; 0 restores fail-after-ladder)."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        raw = ((load_config_readonly() or {}).get("agent") or {}).get(
+            "offline_wait_minutes", _DEFAULT_OFFLINE_WAIT_MINUTES)
+        return max(float(raw), 0.0) * 60.0
+    except (TypeError, ValueError, OSError):
+        logger.debug("offline_wait_minutes unreadable; using the default", exc_info=True)
+        return _DEFAULT_OFFLINE_WAIT_MINUTES * 60.0
+
+
+def is_connect_failure(api_error: Any) -> bool:
+    """True when no HTTP response was ever received: a connect-class error with no status code."""
+    if getattr(api_error, "status_code", None) is not None:
+        return False
+    node, seen = api_error, set()
+    while node is not None and id(node) not in seen:
+        seen.add(id(node))
+        if type(node).__name__ in _CONNECT_FAILURE_TYPES:
+            return True
+        node = getattr(node, "__cause__", None) or getattr(node, "__context__", None)
+    return False
+
+
+def first_hop(agent: Any) -> Optional[tuple[str, int]]:
+    """``(host, port)`` this route connects to first: the env proxy (honouring NO_PROXY) when one
+    applies to ``base_url``, else the ``base_url`` host itself."""
+    from agent.process_bootstrap import _get_proxy_for_base_url
+    base_url = str(getattr(agent, "base_url", "") or "")
+    target = _get_proxy_for_base_url(base_url) or base_url
+    parts = urlsplit(target if "://" in target else f"//{target}")
+    try:
+        port = parts.port or _DEFAULT_PORTS.get((parts.scheme or "https").lower(), 443)
+    except ValueError:
+        return None
+    return (parts.hostname, port) if parts.hostname else None
+
+
+def hop_reachable(hop: tuple[str, int]) -> bool:
+    """One cheap TCP connect (DNS included) to the first hop; any OSError means not reachable."""
+    try:
+        with socket.create_connection(hop, timeout=_PROBE_TIMEOUT_S):
+            return True
+    except OSError:
+        return False
+
+
+def wait_for_network(
+    agent: Any, api_error: Any, classified: Any, _retry: Any, *, messages: Any,
+    conversation_history: Any, api_call_count: int,
+) -> Optional[dict[str, Any]]:
+    """Park the turn until the route's first hop accepts a connection again, then resume the same
+    API call (``{"action": "continue"}``). ``None`` when this is not an offline failure (the hop
+    answers, or the error carried an HTTP status), the wait is off, or its budget is spent — the
+    ordinary ladder then decides. Stop/interrupt ends the wait at once, like the ladder's."""
+    from agent.turn_interrupt_exit import interruptible_backoff_sleep
+
+    cap_s = offline_wait_seconds()
+    waited = float(getattr(_retry, "offline_waited_s", 0.0) or 0.0)
+    streamed = getattr(agent, "_current_streamed_assistant_text", "") or ""
+    if (cap_s <= waited or classified.reason not in TRANSIENT_REASONS or not is_connect_failure(api_error)
+            or agent._has_content_after_think_block(streamed)):
+        return None
+    hop = first_hop(agent)
+    if hop is None or hop_reachable(hop):
+        return None
+    hint = _STOP_HINTS.get(str(getattr(agent, "platform", "") or "").lower(), _DEFAULT_STOP_HINT)
+    notice = (f"🌐 Waiting for network — can't reach {hop[0]}:{hop[1]}. The turn continues by itself "
+              f"when it's back (up to {cap_s / 60:.0f} min)")
+    notice = f"{notice}; {hint}" if hint else notice
+    agent._emit_diagnostic_status(notice)
+    agent._emit_diagnostic_wait(notice)
+    logger.warning("%sNetwork unreachable (%s:%s) — waiting for connectivity, budget %.0fs left %s",
+                   agent.log_prefix, hop[0], hop[1], cap_s - waited, agent._client_log_context())
+    started, polls = time.monotonic(), 0
+    while True:
+        elapsed = time.monotonic() - started
+        slice_s = min(_OFFLINE_POLL_S[min(polls, len(_OFFLINE_POLL_S) - 1)], cap_s - waited - elapsed)
+        if slice_s <= 0:
+            _retry.offline_waited_s = cap_s
+            agent._emit_diagnostic_status(f"🌐 Still no network after {cap_s / 60:.0f} min — giving up the wait.")
+            return None
+        polls += 1
+        agent._touch_activity(f"waiting for network ({elapsed:.0f}s)")
+        interrupted = interruptible_backoff_sleep(
+            agent, slice_s, _retry, messages=messages, conversation_history=conversation_history,
+            api_call_count=api_call_count, abort_message="Interrupt detected while waiting for network, aborting.",
+            interrupt_text="Operation interrupted: waiting for the network to come back.",
+            activity_label="waiting for network",
+        )
+        if interrupted is not None:
+            return {"action": "return", "result": interrupted}
+        if _retry.restart_with_redirected_messages:
+            return {"action": "break"}
+        if hop_reachable(hop):
+            break
+    elapsed = time.monotonic() - started
+    _retry.offline_waited_s = waited + elapsed
+    agent._emit_diagnostic_status(f"🌐 Network back after {elapsed:.0f}s — continuing.")
+    logger.warning("%sNetwork back (%s:%s) after %.0fs — resuming the API call", agent.log_prefix, hop[0], hop[1], elapsed)
+    return {"action": "continue"}
+
+
 def auto_recover_after_exhaustion(
     agent: Any, api_error: Any, classified: Any, _retry: Any, *, messages: Any,
     conversation_history: Any, api_call_count: int,
@@ -84,6 +209,12 @@ def auto_recover_after_exhaustion(
     from agent import provider_outage_budget as budget
     from agent.turn_interrupt_exit import interruptible_backoff_sleep
 
+    offline = wait_for_network(
+        agent, api_error, classified, _retry, messages=messages,
+        conversation_history=conversation_history, api_call_count=api_call_count,
+    )
+    if offline is not None:
+        return offline
     if not ladder_eligible(agent, classified):
         return None
     total = auto_recovery_cycles(agent)

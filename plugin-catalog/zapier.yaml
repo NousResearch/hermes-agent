@@ -4,7 +4,7 @@ repo: https://github.com/zapier/mcp
 sha: "d42ab6bdab59320619ca3c830a74365c35017f28"
 subdir: plugins/hermes
 version: "1.0.0"
-description: "Zapier for Hermes: connect your agent to 10,000+ apps through Zapier MCP and get work done in plain English. Send Slack messages, draft Gmail replies, book Google Calendar events, add rows to Google Sheets, create Jira and Linear tickets, log HubSpot and Salesforce updates, and save notes to Notion. Build Zaps with triggers and actions that keep running on Zapier after you close Hermes, or find a ready-made one for lead intake, sales follow-up, customer support, reporting and more. Hosted server, OAuth sign-in, no keys in config. Disclosure: tool calls go to Zapier's hosted MCP server and can read or write data in the apps you connect, and results go to your model provider."
+description: "Zapier for Hermes: connect your agent to 10,000+ apps through Zapier MCP and get work done in plain English. Send Slack messages, draft Gmail replies, book Google Calendar events, add rows to Google Sheets, create Jira and Linear tickets, log HubSpot and Salesforce updates, and save notes to Notion. Build Zaps with triggers and actions that keep running on Zapier after you close Hermes, or find a ready-made one for lead intake, sales follow-up, customer support, reporting and more. Hosted server, OAuth sign-in, no keys in config. Disclosure: tool calls go to Zapier's hosted MCP server and can read or write data in the apps you connect."
 maintainer: Zapier
 tier: community
 category: automation

@@ -617,6 +617,29 @@ def test_windows_base64_cmd_launcher_is_detected_and_removed(
 
 
 
+@pytest.mark.platforms("linux", "macos")
+def test_switch_only_retains_node_and_user_tools_in_shell_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_home, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    _init_source_repo(root)
+    bashrc = fake_home / ".bashrc"
+    fish = fake_home / ".config" / "fish" / "config.fish"
+    fish.parent.mkdir(parents=True)
+    tools = "$HOME/.hermes/hermes-agent/tools/bin"
+    node = "$HOME/.hermes/node/bin"
+    bashrc.write_text(f'export PATH="{tools}:{root}/venv/bin:{node}:$PATH"\n', encoding="utf-8")
+    fish.write_text(f'fish_add_path {node} {root}/.hermes/bin {tools}\n', encoding="utf-8")
+
+    result = migrate_from_source(
+        hermes_home=home, source_root=root, delete_checkout=False, require_compatible=True,
+    )
+    assert result.status == "switched_only"
+    assert bashrc.read_text(encoding="utf-8") == f'export PATH="{tools}:{node}:$PATH"\n'
+    assert fish.read_text(encoding="utf-8") == f"fish_add_path {node} {tools}\n"
+
+
 def test_shell_path_cleanup_preserves_sibling_dirs_and_unrelated_hermes_agent_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

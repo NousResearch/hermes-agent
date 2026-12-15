@@ -81,12 +81,13 @@ def _remove_source_shims(
     return removed
 
 
-def _source_path_prefixes(source_root: Path, hermes_home: Path) -> set[str]:
-    raw_targets = {
-        str(source_root).rstrip("/"),
-        str(source_root.resolve()).rstrip("/"),
-        str((hermes_home / "node").resolve()).rstrip("/"),
-    }
+def _source_path_matcher(source_root: Path, hermes_home: Path, deleting: bool) -> Callable[[str], bool]:
+    raw_targets = {str(source_root).rstrip("/"), str(source_root.resolve()).rstrip("/")}
+    if deleting:
+        raw_targets.add(str((hermes_home / "node").resolve()).rstrip("/"))
+    else:
+        # Retaining the tree also retains its tools and the separately installed Node runtime.
+        raw_targets = {f"{root}/{env}/bin" for root in raw_targets for env in (".hermes", "venv", ".venv")}
     home_str = str(Path.home().resolve()).rstrip("/")
     expanded: set[str] = set()
     for target in raw_targets:
@@ -98,18 +99,16 @@ def _source_path_prefixes(source_root: Path, hermes_home: Path) -> set[str]:
             expanded.add(f"~{suffix}")
             expanded.add(f"$HOME{suffix}")
             expanded.add(f"${{HOME}}{suffix}")
-    return {os.path.normcase(p.rstrip("/")) for p in expanded if p}
+    paths = {os.path.normcase(p.rstrip("/")) for p in expanded if p}
+
+    def matches(entry: str) -> bool:
+        norm = os.path.normcase(entry.strip().strip("\"'").rstrip("/"))
+        return norm in paths or (deleting and any(norm.startswith(p + "/") for p in paths))
+
+    return matches
 
 
-def _entry_matches_source_prefix(entry: str, prefixes: set[str]) -> bool:
-    cleaned = entry.strip().strip("\"'").rstrip("/")
-    if not cleaned:
-        return False
-    norm = os.path.normcase(cleaned)
-    return any(norm == p or norm.startswith(p + "/") for p in prefixes)
-
-
-def _rewrite_posix_path_line(line: str, prefixes: set[str]) -> str | None:
+def _rewrite_posix_path_line(line: str, matches: Callable[[str], bool]) -> str | None:
     """Remove only source-owned entries from an ``export PATH=...`` / ``PATH=...`` line.
 
     Returns the rewritten line, the original line if unchanged, or ``None`` if the whole line
@@ -125,7 +124,7 @@ def _rewrite_posix_path_line(line: str, prefixes: set[str]) -> str | None:
     kept: list[str] = []
     removed_any = False
     for seg in segments:
-        if _entry_matches_source_prefix(seg, prefixes):
+        if matches(seg):
             removed_any = True
         else:
             kept.append(seg)
@@ -137,7 +136,7 @@ def _rewrite_posix_path_line(line: str, prefixes: set[str]) -> str | None:
     return f"{prefix_decl}{quote}{':'.join(kept)}{quote}{trailing}"
 
 
-def _rewrite_fish_path_line(line: str, prefixes: set[str]) -> str | None:
+def _rewrite_fish_path_line(line: str, matches: Callable[[str], bool]) -> str | None:
     """Remove only source-owned entries from ``fish_add_path`` or ``set -gx PATH`` lines."""
     import shlex
 
@@ -156,7 +155,7 @@ def _rewrite_fish_path_line(line: str, prefixes: set[str]) -> str | None:
     kept: list[str] = []
     removed_any = False
     for tok in rest:
-        if not tok.startswith("-") and _entry_matches_source_prefix(tok, prefixes):
+        if not tok.startswith("-") and matches(tok):
             removed_any = True
         else:
             kept.append(tok)
@@ -168,15 +167,14 @@ def _rewrite_fish_path_line(line: str, prefixes: set[str]) -> str | None:
     return indent + " ".join(shlex.quote(t) if " " in t else t for t in (*header, *kept))
 
 
-def _strip_source_only_shell_path_lines(source_root: Path, hermes_home: Path, warnings: list[str]) -> list[str]:
-    """Strip only *source_root* and legacy ``<home>/node`` entries from shell rc PATH lines.
-
-    Preserves sibling entries on shared PATH lines and NEVER removes ``~/.local/bin``.
-    """
+def _strip_source_only_shell_path_lines(
+    source_root: Path, hermes_home: Path, warnings: list[str], *, deleting: bool,
+) -> list[str]:
+    """Remove source launcher directories, or entire subtrees only during a full uninstall."""
     from hermes_cli.uninstall import find_shell_configs
     from utils import atomic_write_text
 
-    prefixes = _source_path_prefixes(source_root, hermes_home)
+    matches = _source_path_matcher(source_root, hermes_home, deleting)
     updated: list[str] = []
     configs = [*find_shell_configs()]
     fish_cfg = Path.home() / ".config" / "fish" / "config.fish"
@@ -194,7 +192,7 @@ def _strip_source_only_shell_path_lines(source_root: Path, hermes_home: Path, wa
         is_fish = cfg_path.suffix == ".fish"
         for line in original.splitlines():
             rewritten = (
-                _rewrite_fish_path_line(line, prefixes) if is_fish else _rewrite_posix_path_line(line, prefixes)
+                _rewrite_fish_path_line(line, matches) if is_fish else _rewrite_posix_path_line(line, matches)
             )
             if rewritten != line:
                 changed = True
@@ -805,7 +803,9 @@ def _migrate_from_source_locked(
     cleaned_path_entries: list[str] = []
     repointed_wrappers: list[str] = []
     if plat != "win32":
-        cleaned_path_entries.extend(_strip_source_only_shell_path_lines(target_root, home, warnings))
+        cleaned_path_entries.extend(_strip_source_only_shell_path_lines(
+            target_root, home, warnings, deleting=delete_checkout and inspection.can_delete_checkout,
+        ))
         # Generated profile aliases froze the source launcher path; follow the stable CLI instead.
         repointed_wrappers = repoint_source_profile_wrappers(
             source_root=target_root,

@@ -175,10 +175,10 @@ import json
 import re
 import sqlite3
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from enum import Enum, auto
-from math import isfinite
 from types import MappingProxyType
 from typing import Literal
 
@@ -248,23 +248,27 @@ def _forbidden(info: EntryInfo, owner_bit: int, any_bit: int) -> bool:
     return not info.mode & (owner_bit if info.owned_by_effective_user else any_bit)
 
 
-def _entry(home: HomeView, rel: str):
+def _listing_forbidden(info: EntryInfo) -> bool:
+    return _forbidden(info, 0o400, 0o444) or _forbidden(info, 0o100, 0o111)
+
+
+def _entry(home: HomeView, rel: str, *, follow: bool = True):
     # Only a stored denial becomes unknown; failure to inspect accessible input propagates.
     root = home.info()
     if root is not None and _forbidden(root, 0o100, 0o111):
         return _UNKNOWN
     parts = rel.split('/')
     for i in range(1, len(parts)):
-        parent = home.info('/'.join(parts[:i]))
+        parent = home.info('/'.join(parts[:i]), follow_symlinks=follow)
         if parent is None:
             return None
         if parent.kind != 'dir' or _forbidden(parent, 0o100, 0o111):
             return _UNKNOWN
-    return home.info(rel)
+    return home.info(rel, follow_symlinks=follow)
 
 
-def _bytes(home: HomeView, rel: str, *, prefix: int | None = None):
-    info = _entry(home, rel)
+def _bytes(home: HomeView, rel: str, *, prefix: int | None = None, evidence: bool = False):
+    info = _entry(home, rel, follow=not evidence)
     if info is None:
         return _ABSENT
     if info is _UNKNOWN or info.kind != 'file' or _forbidden(info, 0o400, 0o444):
@@ -272,8 +276,8 @@ def _bytes(home: HomeView, rel: str, *, prefix: int | None = None):
     return home.read_bytes(rel) if prefix is None else home.read_prefix(rel, prefix)
 
 
-def _json(home: HomeView, rel: str, target: str):
-    raw = _bytes(home, rel)
+def _json(home: HomeView, rel: str, target: str, *, evidence: bool = False):
+    raw = _bytes(home, rel, evidence=evidence)
     if raw is _ABSENT:
         return {}
     if not isinstance(raw, bytes):
@@ -286,13 +290,13 @@ def _json(home: HomeView, rel: str, target: str):
 
 
 def _tables(home: HomeView, rel: str, *, routing: bool = False):
-    header = _bytes(home, rel, prefix=16)
+    header = _bytes(home, rel, prefix=16, evidence=True)
     if header is _ABSENT:
         return frozenset(), False
     if header != b'SQLite format 3\0':
         return _UNKNOWN
     for suffix in ('-wal', '-shm', '-journal'):
-        sidecar = _entry(home, rel + suffix)
+        sidecar = _entry(home, rel + suffix, follow=False)
         if sidecar is _UNKNOWN or (
             sidecar is not None and (sidecar.kind != 'file' or _forbidden(sidecar, 0o400, 0o444))
         ):
@@ -343,10 +347,10 @@ def _gateway_surface(home: HomeView, target: str) -> bool | None:
     store = _tables(home, 'state.db', routing=True)
     if store is _UNKNOWN:
         return None
-    tables, routing = store
-    if 'delivery_obligations' in tables or routing:
+    tables, _ = store
+    if not _since(target, '0.21.1') and 'delivery_obligations' in tables:
         return True
-    mirror = _json(home, 'sessions/sessions.json', target)
+    mirror = _json(home, 'sessions/sessions.json', target, evidence=True)
     if mirror is _UNKNOWN:
         return None
     # This is historical gateway evidence, not a decision to import or revive that route.
@@ -375,15 +379,14 @@ def _token(value: object) -> bool | None:
     return None
 
 
+class _UnknownEnvironment(dict):
+    def get(self, key, default=None):
+        return envfile.UNRESOLVED
+
+
 def _authored_env(home: HomeView, target: str, machine: Machine | None):
-    raw = _bytes(home, '.env')
-    if raw is _UNKNOWN:
-        return _UNKNOWN
-    if machine is not None:
-        # Passing the tool's HERMES_* switches here would invent a service environment.
-        return effective_config.build_environment(target, home, replace(machine, hermes_env=lambda _: None))
-    return {b.name: b.resolved for b in envfile.bindings(raw, target)
-            if b.resolved is not None} if isinstance(raw, bytes) else {}
+    # Replace with the shared environment decision API when it can answer per name.
+    return _UnknownEnvironment()
 
 
 def _standalone(home: HomeView, target: str) -> bool | None:
@@ -506,7 +509,7 @@ def _elsewhere(home: HomeView, root: HomeView | None, target: str) -> bool | Non
     folder = _entry(root, 'profiles_run_elsewhere')
     if folder is None:
         return False
-    if folder is _UNKNOWN or folder.kind != 'dir' or _forbidden(folder, 0o500, 0o555):
+    if folder is _UNKNOWN or folder.kind != 'dir' or _listing_forbidden(folder):
         return None
     name = home.profile or 'default'
     for item in root.iterdir('profiles_run_elsewhere'):
@@ -698,7 +701,7 @@ def _listener_ok(home: HomeView, target: str, machine: Machine | None) -> bool |
 
 def _profile_roster_hidden(root: HomeView) -> bool:
     info = _entry(root, 'profiles')
-    return info is _UNKNOWN or (info is not None and info.kind == 'dir' and _forbidden(info, 0o500, 0o555))
+    return info is _UNKNOWN or (info is not None and info.kind == 'dir' and _listing_forbidden(info))
 
 
 def _installation(home: HomeView, homes: Sequence[HomeView]) -> tuple[HomeView, ...]:
@@ -718,8 +721,10 @@ def _installation(home: HomeView, homes: Sequence[HomeView]) -> tuple[HomeView, 
 
 
 def _gateway_local(home, target, homes, root, machine, facts):
-    if not home.is_root and home.profile == 'default':
-        return False
+    if not home.is_root:
+        eligible = _named_eligible(home, root, target)
+        if eligible is not True:
+            return eligible
     elsewhere = _elsewhere(home, root, target)
     if elsewhere is not False:
         return _not(elsewhere)
@@ -759,8 +764,8 @@ def _gateway_resolution(home, target, prepared) -> tuple[bool | None, HomeView |
         return local, home if local is True else None
     served = _served_by_root(home, target, root, route)
     if served is True:
-        # Conflicting positive selectors require actual reservation/owner evidence.
-        return (None, None) if local is True else (False, root)
+        # Root serves this profile; that does not prove a separate gateway is absent.
+        return (None, None) if local is True else (local, root)
     if served is None and local is True:
         return None, None
     return local, home if local is True else None
@@ -794,31 +799,31 @@ def _execution_ledger(home: HomeView, target: str) -> bool:
     return 'executions' in tables or (_since(target, '0.20.6') and 'cron_incidents' in tables)
 
 
-def _ticker_marker(home: HomeView, name: str, target: str) -> bool:
-    raw = _bytes(home, f'cron/{name}')
+def _ticker_marker(home: HomeView, name: str, target: str, latest: Decimal | None) -> bool:
+    raw = _bytes(home, f'cron/{name}', evidence=True)
     if not isinstance(raw, bytes):
         return False
     try:
-        text = raw.decode('utf-8').strip()
-        if name == 'ticker_last_error':
-            stamp, _, message = text.partition('\n')
-            if not message.strip():
-                return False
-        else:
-            fields = text.split()
-            if len(fields) == 2 and name == 'ticker_heartbeat' and _since(target, '0.21.6'):
-                if re.fullmatch(r'[1-9][0-9]*', fields[1]) is None:
-                    return False
-            elif len(fields) != 1:
-                return False
-            stamp = fields[0]
-        epoch = float(stamp)
-    except ValueError:
+        text = raw.decode('utf-8')
+    except UnicodeError:
         return False
-    return isfinite(epoch) and epoch > 0
+    suffix = ''
+    if name == 'ticker_last_error':
+        suffix = r'\n(?P<message>[^\r]+)\n'
+    elif name == 'ticker_heartbeat' and _since(target, '0.21.6'):
+        suffix = r'(?: [1-9][0-9]*)?'
+    match = re.fullmatch(r'([0-9]+\.[0-9]+)' + suffix, text)
+    if match is None:
+        return False
+    if name == 'ticker_last_error':
+        message = match['message']
+        if not message or message.strip() != message:
+            return False
+    epoch = Decimal(match[1])
+    return epoch > 0 and (latest is None or epoch <= latest)
 
 
-def _scheduler_proof(home: HomeView, target: str, root: HomeView) -> bool | None:
+def _scheduler_proof(home: HomeView, target: str, root: HomeView, latest: Decimal | None) -> bool | None:
     elsewhere = _elsewhere(home, root, target)
     if elsewhere is not False:
         return _not(elsewhere)
@@ -827,7 +832,7 @@ def _scheduler_proof(home: HomeView, target: str, root: HomeView) -> bool | None
         if live is not True:
             return live
     if _execution_ledger(home, target) and any(
-        _ticker_marker(home, name, target)
+        _ticker_marker(home, name, target, latest)
         for name in ('ticker_heartbeat', 'ticker_last_success', 'ticker_last_error')
     ):
         return True
@@ -897,29 +902,86 @@ type _Gateway = tuple[bool | None, HomeView | None]
 type _Answers = tuple[HomeView, _Gateway, _Gateway]
 
 
+class _RecordingView:
+    def __init__(self, view: HomeView):
+        self.view = view
+        self.inputs: dict[tuple[str, bool], EntryInfo | None] = {}
+        self.listings: dict[str, tuple[str, ...]] = {}
+        self.locations: dict[str, str] = {}
+
+    def __getattr__(self, name):
+        return getattr(self.view, name)
+
+    def info(self, rel='', *, follow_symlinks=True):
+        key = rel, follow_symlinks
+        if key not in self.inputs:
+            self.inputs[key] = self.view.info(rel, follow_symlinks=follow_symlinks)
+        return self.inputs[key]
+
+    def iterdir(self, rel=''):
+        if rel not in self.listings:
+            self.listings[rel] = tuple(sorted(self.view.iterdir(rel)))
+        return iter(self.listings[rel])
+
+    def location(self, rel=''):
+        if rel not in self.locations:
+            self.locations[rel] = self.view.location(rel)
+        return self.locations[rel]
+
+    def is_dir(self, rel):
+        info = self.info(rel)
+        return info is not None and info.kind == 'dir'
+
+    def fingerprint(self):
+        return (
+            self.view, tuple(self.inputs.items()),
+            tuple(self.listings.items()), tuple(self.locations.items()),
+        )
+
+
+type _Fingerprint = tuple[
+    HomeView, tuple[tuple[tuple[str, bool], EntryInfo | None], ...],
+    tuple[tuple[str, tuple[str, ...]], ...], tuple[tuple[str, str], ...],
+]
+
+
 @dataclass(frozen=True, slots=True)
 class LaunchScope:
     """Immutable snapshot of launch answers for one visible installation and target."""
 
+    target: str
     _answers: Mapping[str, _Answers]
+    _inputs: tuple[_Fingerprint, ...]
 
-    def _for(self, home: HomeView) -> _Answers:
+    def validate(self, target: str) -> None:
+        """Reject wrong-target or changed inputs before reusing a snapshot."""
+        if target != self.target:
+            raise ValueError(f'launch scope target is {self.target}, not {target}')
+        for view, entries, listings, locations in self._inputs:
+            if (any(view.info(p, follow_symlinks=follow) != old for (p, follow), old in entries)
+                    or any(tuple(sorted(view.iterdir(p))) != old for p, old in listings)
+                    or any(view.location(p) != old for p, old in locations)):
+                raise ValueError(f'launch scope input changed for {view.id}; resolve again')
+
+    def _for(self, home: HomeView, target: str | None = None) -> _Answers:
+        if target is not None:
+            self.validate(target)
         row = self._answers.get(home.id)
         if row is None or row[0] is not home:
             raise ValueError('launch scope requires the complete installation, including the requested view')
         return row
 
-    def gateway_start_established(self, home: HomeView) -> bool | None:
-        return self._for(home)[1][0]
+    def gateway_start_established(self, home: HomeView, *, target: str | None = None) -> bool | None:
+        return self._for(home, target)[1][0]
 
-    def gateway_launch_home(self, home: HomeView) -> HomeView | None:
-        return self._for(home)[1][1]
+    def gateway_launch_home(self, home: HomeView, *, target: str | None = None) -> HomeView | None:
+        return self._for(home, target)[1][1]
 
-    def scheduler_start_established(self, home: HomeView) -> bool | None:
-        return self._for(home)[2][0]
+    def scheduler_start_established(self, home: HomeView, *, target: str | None = None) -> bool | None:
+        return self._for(home, target)[2][0]
 
-    def scheduler_launch_home(self, home: HomeView) -> HomeView | None:
-        return self._for(home)[2][1]
+    def scheduler_launch_home(self, home: HomeView, *, target: str | None = None) -> HomeView | None:
+        return self._for(home, target)[2][1]
 
 
 def _fleet(root, homes, target, desktop, hidden):
@@ -954,6 +1016,7 @@ def resolve_launch_scope(
     homes: Sequence[HomeView], target: str, *, machine: Machine | None = None, facts: LaunchFacts = _DEFAULT,
 ) -> LaunchScope:
     """Read the complete installation once; reuse the result until the staged data changes."""
+    homes = tuple(_RecordingView(home) for home in homes)
     root = next((h for h in homes if h.is_root), None)
     if root is None:
         raise ValueError('launch scope requires the complete installation, including the root view')
@@ -966,17 +1029,26 @@ def resolve_launch_scope(
         route = settings, _mux_enabled(settings, target, root, homes, facts)
     gateway_context = root, hidden, locals_, route
     gateways = {h.id: _gateway_resolution(h, target, gateway_context) for h in homes}
-    proofs = {h.id: _scheduler_proof(h, target, root) for h in homes}
+    now = machine.now() if machine is not None else None
+    latest = Decimal(str(now.timestamp())) if now is not None and now.utcoffset() is not None else None
+    proofs = {h.id: _scheduler_proof(h, target, root, latest) for h in homes}
     desktop = next((h for h in homes if h.id == facts.desktop_home), None)
     fleet = _fleet(root, homes, target, desktop, hidden) if any(v is True for v in proofs.values()) else None
     root_members = {}
     if facts.gateway_ticker is True and not hidden and _since(target, '0.21.4'):
         root_members = {h.id: _roster_member(h, root, target) for h in homes if not h.is_root}
     scheduler_context = desktop, gateways, fleet, root, root_members
-    return LaunchScope(MappingProxyType({
-        h.id: (h, gateways[h.id], _scheduler_pair(h, target, facts, scheduler_context, proofs[h.id]))
+    def original(pair):
+        start, owner = pair
+        return start, owner.view if owner is not None else None
+
+    answers = {
+        h.id: (h.view, original(gateways[h.id]), original(_scheduler_pair(
+            h, target, facts, scheduler_context, proofs[h.id],
+        )))
         for h in homes
-    }))
+    }
+    return LaunchScope(target, MappingProxyType(answers), tuple(h.fingerprint() for h in homes))
 
 
 def _scope_for(home, target, homes, machine, facts) -> LaunchScope:

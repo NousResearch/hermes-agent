@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
-from tools.connectors.gateway.errors import render_connection_required
+from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, render_connection_required
 from tools.connectors.gateway.names import parse_connector_name
 from tools.connectors.gateway.wire import execute_error_family
 from tools.connectors.turn import connection_surface
@@ -24,6 +24,7 @@ __all__ = [
     "assemble_results",
     "fill_remote_failure",
     "partition_calls",
+    "raised_outcome",
     "render_remote_entry",
     "splice_remote_results",
 ]
@@ -61,6 +62,18 @@ def call_outcome(code: str, family: Optional[str] = None) -> str:
     if known:
         return known
     return NOT_SENT if execute_error_family(code, family) == "product" else UNKNOWN
+
+
+def raised_outcome(exc: Exception) -> str:
+    """Where a call stopped when its request raised. A request the gateway refused (or that never left)
+    changed nothing; one with no answer may have. A refusal that followed an unanswered attempt keeps
+    that attempt's uncertainty."""
+    if outcome := getattr(exc, "outcome", None):
+        return outcome
+    if isinstance(exc, (GatewayAuthError, GatewayUnavailable)):
+        return NOT_SENT
+    status = getattr(exc, "status", None)
+    return NOT_SENT if isinstance(status, int) and 400 <= status < 500 else UNKNOWN
 
 
 def _with_outcome(payload: dict[str, Any], outcome: str) -> dict[str, Any]:

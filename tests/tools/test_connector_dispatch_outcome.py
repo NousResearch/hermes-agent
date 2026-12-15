@@ -18,10 +18,11 @@ from tools.connectors.gateway.merge import partition_calls
 class _Gateway:
     """Applies each idempotency key once, like the real gateway, and can lose every reply."""
 
-    def __init__(self, *, lose_replies=False, refuse=None, refuse_retry=None):
+    def __init__(self, *, lose_replies=False, refuse=None, refuse_retry=None, refuse_after=0):
         self.lose_replies = lose_replies
         self.refuse = refuse
         self.refuse_retry = refuse_retry
+        self.refuse_after = refuse_after
         self.applied = {}
         self.keys = []
 
@@ -32,7 +33,7 @@ class _Gateway:
                                                for s in slugs}})
         key = (headers or {}).get("x-idempotency-key")
         self.keys.append(key)
-        if self.refuse is not None:
+        if self.refuse is not None and len(self.keys) > self.refuse_after:
             status, body = self.refuse
             return _Response(status, body)
         if self.refuse_retry is not None and key in self.applied:
@@ -71,7 +72,12 @@ def _run(gateway, *, available=True):
     None,
     (401, {"error": {"code": "UNAUTHORIZED", "message": "Sign in again."}}),
     (403, {"code": "TOOL_NOT_ALLOWED", "family": "product", "message": "Turned off."}),
-], ids=["retry-reply-lost-too", "retry-sign-in-rejected", "retry-tool-turned-off"])
+    # Answers that would otherwise send the call again under a new key: the literal-slug retry for a
+    # missing tool, and the older gateway's array form.
+    (404, {"code": "TOOL_NOT_FOUND", "family": "product", "message": "No such tool."}),
+    (400, {"error": {"code": "VALIDATION_ERROR", "message": "Invalid body."}, "issues": [{"path": ["tools"]}]}),
+], ids=["retry-reply-lost-too", "retry-sign-in-rejected", "retry-tool-turned-off", "retry-tool-not-found",
+        "retry-rejects-single-call-form"])
 def test_a_lost_reply_after_the_edit_is_unknown_and_never_resent_under_a_new_key(refuse_retry):
     # A refusal of the same-key retry says nothing about the first attempt, which already ran.
     gateway = _Gateway(lose_replies=True, refuse_retry=refuse_retry)
@@ -96,6 +102,20 @@ def test_a_preflight_refusal_is_not_sent_and_never_suggests_a_read_back(gateway,
     assert not gateway.applied
     assert error["outcome"] == "not_sent"
     assert "next_step" not in error
+
+
+def test_a_refusal_later_in_a_batch_keeps_the_calls_that_already_ran():
+    gateway = _Gateway(refuse=(401, {"error": {"code": "UNAUTHORIZED", "message": "Sign in again."}}), refuse_after=1)
+    planned = partition_calls([{"name": "connectors__notion__UPDATE_PAGE", "arguments": {"page": p}}
+                               for p in ("p1", "p2", "p3")]).remote
+    client = ConnectorClient(transport=gateway, endpoint_resolver=lambda: "https://tool-gateway.test",
+                             header_provider=lambda url: {"Authorization": "Bearer t"}, sleep=lambda s: None)
+
+    first, second, third = run_remote(planned, "call_1", availability=lambda: True, client_factory=lambda: client)
+
+    assert len(gateway.applied) == 1
+    assert "error" not in first, "the first edit ran and must not be reported as not sent"
+    assert second["error"]["outcome"] == third["error"]["outcome"] == "not_sent"
 
 
 @pytest.mark.parametrize("refusal", ["connectors-off-in-session", "hook-blocks-a-batch-entry"])

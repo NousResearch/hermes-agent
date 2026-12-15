@@ -29,7 +29,7 @@ from tools.connectors.gateway.errors import (
     parse_gateway_error,
 )
 
-from tools.connectors.gateway.merge import UNKNOWN, PlannedCall
+from tools.connectors.gateway.merge import NOT_SENT, UNKNOWN, PlannedCall, raised_outcome
 from tools.managed_gateway_identity import CallRef, connector_headers, log_connector_outcome, response_request_id
 
 logger = logging.getLogger(__name__)
@@ -309,7 +309,17 @@ class ConnectorClient:
             return self._execute_legacy(planned, return_to=return_to, op=op)
         results: list[dict[str, Any]] = []
         for index, plan in enumerate(planned):
-            result = self._execute_one(plan, return_to=return_to, op=op)
+            try:
+                result = self._execute_one(plan, return_to=return_to, op=op)
+            except ToolGatewayError as exc:
+                if not results:
+                    raise
+                # The calls before this one ran; the ones after it were never sent.
+                failed = {"code": exc.code, "message": str(exc), "outcome": raised_outcome(exc)}
+                unsent = {"code": exc.code, "message": "Not sent: an earlier call in this batch failed.",
+                          "outcome": NOT_SENT}
+                return results + [{"data": None, "error": failed}] + [
+                    {"data": None, "error": dict(unsent)} for _ in planned[index + 1:]]
             if result is None:
                 if origin:
                     _LEGACY_EXECUTE_ORIGINS.add(origin)
@@ -349,7 +359,8 @@ class ConnectorClient:
             code = failure.code if failure else parse_gateway_error(status, payload, headers).code
             log_connector_outcome(_EXECUTE_ROUTE, status, code=code,
                                   request_id=(failure.request_id if failure else None) or request_id, call=self._call)
-            if status == 400 and _rejects_single_call_form(payload):
+            # After an unanswered attempt the array form would send the call again under a new key.
+            if status == 400 and _rejects_single_call_form(payload) and not may_have_run:
                 return None
             wait = _retry_wait(status, headers) if attempt < _MAX_RETRIES else None
             if wait is not None:

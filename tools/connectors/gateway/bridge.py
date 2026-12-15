@@ -7,7 +7,9 @@ from typing import Any, Callable, Optional, Sequence
 from tools.connectors.gateway.config import connectors_available, guest_identity_pending
 from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
 from tools.connectors.gateway.files import execute_with_files, model_parameters
-from tools.connectors.gateway.merge import NOT_SENT, UNKNOWN, fill_remote_failure, splice_remote_results
+from tools.connectors.gateway.merge import (
+    NOT_SENT, UNKNOWN, fill_remote_failure, raised_outcome, splice_remote_results,
+)
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.managed_gateway_identity import CallRef
 
@@ -50,17 +52,6 @@ def _leg_failure(exc: Exception) -> Optional[str]:
             return SIGN_IN_EXPIRED
         return None
     return UNREACHABLE
-
-
-def _route_outcome(exc: Exception) -> str:
-    """A request the gateway refused (or that never left) changed nothing; one with no answer may have.
-    A refusal that followed an unanswered attempt keeps that attempt's uncertainty."""
-    if outcome := getattr(exc, "outcome", None):
-        return outcome
-    if isinstance(exc, (GatewayAuthError, GatewayUnavailable)):
-        return NOT_SENT
-    status = getattr(exc, "status", None)
-    return NOT_SENT if isinstance(status, int) and 400 <= status < 500 else UNKNOWN
 
 
 def _default_client_factory(call: Optional[CallRef] = None):
@@ -186,7 +177,7 @@ def run_remote(
             exc,
         )
         return fill_remote_failure(
-            planned, f"The connector gateway request failed: {exc}", outcome=_route_outcome(exc)
+            planned, f"The connector gateway request failed: {exc}", outcome=raised_outcome(exc)
         )
     except Exception as exc:
         logger.warning(
@@ -203,10 +194,13 @@ def run_remote(
     for slot, (plan, entry) in enumerate(zip(planned, entries)):
         primary, literal = vendor_slug_candidates(plan.connector, plan.tool)
         error = entry.get("error") if isinstance(entry, dict) else None
+        # A miss that followed an unanswered attempt may have run under the prefixed name: the literal
+        # name would send it again under a new key, so only a miss that is surely not sent is retried.
         if (
             primary != literal
             and isinstance(error, dict)
             and error.get("code") == "TOOL_NOT_FOUND"
+            and error.get("outcome") == NOT_SENT
         ):
             fallback_slots.append(slot)
             fallback_planned.append(dataclass_replace(plan, tool=literal))
@@ -225,7 +219,7 @@ def run_remote(
             exc,
         )
         fallback_entries = fill_remote_failure(
-            fallback_planned, f"The connector gateway request failed: {exc}", outcome=_route_outcome(exc)
+            fallback_planned, f"The connector gateway request failed: {exc}", outcome=raised_outcome(exc)
         )
     except Exception as exc:
         logger.warning(

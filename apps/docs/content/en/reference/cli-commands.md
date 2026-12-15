@@ -102,6 +102,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes computer-use` | Install or check the Computer Use (cua-driver) backend (macOS/Windows/Linux). |
 | `hermes pets` | Browse, install, and select [petdex](../user-guide/features/pets.md) animated pets shown across the CLI, TUI, and desktop app. Subcommands: `list`, `install`, `select`, `show`, `off`, `scale`, `remove`, `doctor`. |
 | `hermes clipboard image` | Write this machine's clipboard image to a file (`--json` for scripts). Device-local: no gateway, no session store. |
+| `hermes trash` | Move files to this machine's Trash instead of deleting them, list what is there, and put items back (`put`, `list`, `restore`). Linux and other freedesktop.org desktops. |
 | `hermes sessions` | Browse, export, prune, rename, and delete sessions. |
 | `hermes insights` | Show token/cost/activity analytics. |
 | `hermes claw` | OpenClaw migration (`migrate`, `cleanup`), from the [`agent-importers`](../user-guide/import-from-other-agents.md) plugin; `hermes claw migrate` is the same as `hermes import-agent openclaw`. |
@@ -1849,6 +1850,44 @@ names label cursor and session state; they do not own or share the runtime.
 of the update if cua-driver is on PATH, so most users will not need to
 call `--upgrade` manually. Use it when upstream ships a fix you want
 right now without waiting for the next Hermes update.
+
+## `hermes trash`
+
+```bash
+hermes trash put PATH... [--json]
+hermes trash list [--near PATH]... [--json]
+hermes trash restore PATH [--json]
+```
+
+Recoverable removal on the machine the command runs on, for you and for an agent cleaning up
+through its terminal: an item moved with `put` lands in the desktop Trash, where the file manager
+(or `hermes trash restore`) can put it back. Each item moves with one rename inside its own volume,
+so nothing is copied and then deleted. A symbolic link moves as the link; the file it points to
+stays where it is. Every output names the host the items moved on, because an agent's terminal can
+run on another machine than the one you are looking at.
+
+- `put` checks every path before moving any: a path that does not exist, the top of a volume, the
+  home folder, an item already in the Trash, or a volume without a usable Trash refuses the whole
+  call and nothing is moved or deleted.
+- Items on the home volume go to the home Trash (`$XDG_DATA_HOME/Trash`, by default
+  `~/.local/share/Trash`); items on another volume go to that volume's `.Trash/<uid>` or
+  `.Trash-<uid>` folder. When neither can be used, the item stays where it is.
+- `list` shows the home Trash and the Trash of each volume holding a `--near` path (default: the
+  current folder), oldest first.
+- `restore PATH` puts back the most recently trashed item that came from `PATH`. It never
+  overwrites: it refuses while `PATH` exists again or while its folder is missing.
+
+The Trash follows the freedesktop.org Trash specification, shared with GNOME Files, KDE Dolphin
+and `gio trash`. On macOS and Windows the command refuses (exit `3`) and moves nothing.
+
+| Exit code | `reason` | Meaning |
+|-----------|----------|---------|
+| `0` | (none, `ok: true`) | Done; `items` lists each item's `original` path, `trashed` location and `deleted_at`. |
+| `1` | `failed` | The path is missing, protected or already in the Trash, or (for `restore`) nothing from it is in the Trash, it exists again, or its folder is gone. Nothing changed. |
+| `3` | `unavailable` | No usable Trash for the item's volume, or this OS's Trash is not supported yet. Nothing was moved or deleted. |
+| `2` | (no JSON) | Usage error from the argument parser. |
+
+The JSON object also carries `host`, the name of the machine the command ran on.
 
 ## `hermes clipboard`
 

@@ -34,7 +34,9 @@ GUEST = "[...document.querySelectorAll('webview')].find(w => w.getBoundingClient
 
 def _pin_guest(url: str) -> None:
     global GUEST
-    GUEST = f"[...document.querySelectorAll('webview')].find(w => w.src.startsWith({json.dumps(url)}))"
+    ours = f"[...document.querySelectorAll('webview')].filter(w => w.src.startsWith({json.dumps(url)}))"
+    # The shown tab first: after the RTL step this run has two tabs mounted.
+    GUEST = f"({ours}.find(w => w.getBoundingClientRect().width > 0) || {ours}[0])"
 
 PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Acme Console</title>
@@ -277,8 +279,61 @@ def _popout_cancel(leg) -> None:
         path = leg.out_dir / f"{leg.name}-7-popout-after-stop.png"
         path.write_bytes(base64.b64decode(win.cdp("Page.captureScreenshot", format="png")["data"]))
         leg.shots["7-popout-after-stop"] = str(path)
+        _popout_late_ack(leg, win)
     finally:
         win.close()
+
+
+# Held in the pop-out: its next viewport measurement answers this many seconds late.
+_LATE_ACK_S = 8
+
+
+def _popout_late_ack(leg, win) -> None:
+    """Stop lands before the pop-out acknowledges, and the chat starts its next turn at once.
+
+    The pop-out's page measurement is held ``_LATE_ACK_S`` seconds (a wrapped script runner,
+    one call), so its "applied" reply reaches the chat window after Stop AND after the same
+    chat's new turn began. The phone size belongs to the stopped turn: it must not survive
+    into the new one.
+    """
+    import base64
+
+    staged = win.eval(
+        "(async () => { const t = await import('/src/app/chat/right-rail/preview-active-tab.ts'); "
+        "const r = await import('/src/app/chat/right-rail/preview-script-runner.ts'); "
+        "const tab = t.activePreviewTabFor(); const run = r.activePreviewScriptRunner(); if (!tab || !run) return false; "
+        "let held = false; const late = Object.assign(async (code, signal) => { "
+        "if (!held && code.includes('mediaSize')) { held = true; window.__lateAckHeldAt = Date.now(); "
+        f"await new Promise(ok => setTimeout(ok, {_LATE_ACK_S * 1000})); return run(code) }} "
+        "return run(code, signal) }, { withActivity: run.withActivity }); "
+        "r.registerPreviewScriptRunner(tab.id, late); window.__lateAckRestore = () => r.registerPreviewScriptRunner(tab.id, run); "
+        "return true })()")
+    leg.record("late_ack_staged", bool(staged))
+    if not staged:
+        return
+    _send(leg, "Phone width in the pop-out once more. "
+          + _bridged("drive_preview", {"action": "viewport", "size": "mobile"}) + " rig-hold: 40")
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and not win.eval("!!window.__lateAckHeldAt"):
+        time.sleep(0.2)
+    leg.record("late_ack_held", bool(win.eval("!!window.__lateAckHeldAt")))
+    leg.record("late_ack_during_guest", _guest(win).split("@")[0])
+    leg.click(selector="button.portal-composer-stop", timeout=10)
+    _wait_idle(leg, 30)
+    # The same chat's next turn starts before the pop-out answers the stopped one.
+    _send(leg, "Next question in this chat, no resize. rig-hold: 25")
+    leg.wait_for("(async () => { const s = await import('/src/store/session-states.ts'); "
+                 "return Object.values(s.$sessionStates.get()).some(x => x.busy) })()", 15, "the next turn")
+    while win.eval(f"Date.now() - window.__lateAckHeldAt < {_LATE_ACK_S * 1000 + 2500}"):
+        time.sleep(0.3)
+    leg.record("late_ack_next_turn_busy", _busy(leg))
+    leg.record("late_ack_next_turn_guest", _guest(win).split("@")[0])
+    path = leg.out_dir / f"{leg.name}-8-popout-late-ack-next-turn.png"
+    path.write_bytes(base64.b64decode(win.cdp("Page.captureScreenshot", format="png")["data"]))
+    leg.shots["8-popout-late-ack-next-turn"] = str(path)
+    leg.click(selector="button.portal-composer-stop", timeout=10)
+    _wait_idle(leg, 30)
+    win.eval("window.__lateAckRestore && window.__lateAckRestore()")
 
 
 def run(leg):
@@ -362,17 +417,23 @@ def run(leg):
             leg.record("cancel_after_guest", _guest(leg).split("@")[0])
             leg.record("cancel_after_pill", _pill(leg))
             leg.shot("5-after-stop")
-            _popout_cancel(leg)
 
-            # Wherever the Browser now lives (pane or pop-out), the tool answers the same way.
+            # A right-to-left page in the docked pane: the overflow note names the left edge.
+            # (Before the pop-out: a popped-out Browser keeps showing its own tab.)
             _send(leg, "Open the RTL page and check it at phone width. "
                   + "rig-tools: " + json.dumps([
                       ["tool_call", {"calls": [{"name": "desktop_preview",
                                                 "arguments": {"action": "open", "url": url + "rtl.html"}}]}],
                       ["tool_call", {"calls": [{"name": "drive_preview",
-                                                "arguments": {"action": "viewport", "size": "mobile"}}]}]]))
+                                                "arguments": {"action": "viewport", "size": "mobile"}}]}]]) + " rig-hold: 6")
+            _await_measured(leg, "390x844")
+            leg.shot("5b-rtl-mobile")
             _wait_idle(leg, 60)
             leg.record("rtl_tool_result", _last_tool_result(leg)[:600])
+            _send(leg, "Back to the Acme console. " + _bridged("desktop_preview", {"action": "open", "url": url}))
+            _wait_idle(leg, 60)
+            time.sleep(1.5)
+            _popout_cancel(leg)
     finally:
         server.terminate()
         server.wait(5)

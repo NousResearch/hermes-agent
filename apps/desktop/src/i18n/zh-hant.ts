@@ -26,7 +26,14 @@ export const zhHantOverrides = {
     evidence: '此處引用的來源',
     noEvidence: '此部分未引用清單中的來源。',
     citedIn: '引用於',
-    goToParagraph: '前往段落'
+    goToParagraph: '前往段落',
+    fetched: '本對話中讀取:',
+    notFetched: '本對話未讀取此地址。',
+    read: '已讀取',
+    failed: '失敗',
+    pending: '載入中',
+    unknown: '結果未顯示',
+    quoteFound: '已在頁面中找到引文'
   },
   githubPrLink: {
     stateMerged: '已合併',

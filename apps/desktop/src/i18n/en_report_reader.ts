@@ -5,5 +5,12 @@ export const enReportReader: ReportReaderCopy = {
   evidence: 'Sources cited here',
   noEvidence: 'This section cites no listed source.',
   citedIn: 'Cited in',
-  goToParagraph: 'Go to paragraph'
+  goToParagraph: 'Go to paragraph',
+  fetched: 'Read in this chat:',
+  notFetched: 'This chat has no read of this address.',
+  read: 'Read',
+  failed: 'failed',
+  pending: 'loading',
+  unknown: 'outcome not shown',
+  quoteFound: 'quote found in page'
 }

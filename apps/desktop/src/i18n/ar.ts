@@ -25,7 +25,14 @@ export const arOverrides = {
     evidence: 'المصادر المذكورة هنا',
     noEvidence: 'لا يستشهد هذا القسم بأي مصدر من القائمة.',
     citedIn: 'مذكور في',
-    goToParagraph: 'انتقل إلى الفقرة'
+    goToParagraph: 'انتقل إلى الفقرة',
+    fetched: 'قُرئ في هذه المحادثة:',
+    notFetched: 'لا توجد في هذه المحادثة قراءة لهذا العنوان.',
+    read: 'تمت القراءة',
+    failed: 'فشل',
+    pending: 'جارٍ التحميل',
+    unknown: 'النتيجة غير معروضة',
+    quoteFound: 'الاقتباس موجود في الصفحة'
   },
   githubPrLink: {
     stateMerged: 'مدموج',

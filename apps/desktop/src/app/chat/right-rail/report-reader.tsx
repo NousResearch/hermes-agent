@@ -1,17 +1,22 @@
+import { useStore } from '@nanostores/react'
 import { ChevronRight } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { type CitationSource, collectCitationSources } from '@/lib/citation-sources'
 import { ExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 
+import { type Retrieval, retrievalsBySource } from './report-retrievals'
+
 // A cited report is a Markdown file that ends with a grounded `Sources` list
 // (the bundled grounded-citations skill's shape). Beside its rendered preview
 // the reader lists the headings and, for the section picked, the sources its
-// paragraphs cite: the listed title, host and quote, nothing the agent did not
-// write into the file. A plain note has no such list and renders as before.
+// paragraphs cite: the listed title, host and quote, plus which of this chat's
+// own page loads reached that address (kind, time, outcome; never the
+// payload). A plain note has no such list and renders as before.
 
 const HEADING_SELECTOR = 'h1, h2, h3, h4'
 const BLOCK_SELECTOR = `${HEADING_SELECTOR}, p, li`
@@ -94,10 +99,49 @@ function revealBlock(el: HTMLElement) {
   el.focus({ preventScroll: true })
 }
 
+function formatTime(at: number): string {
+  return new Date(at * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+}
+
+/** Which of this chat's page loads reached a source, or an honest "none". */
+function SourceRetrievals({ retrievals }: { retrievals: Retrieval[] }) {
+  const { t } = useI18n()
+  const copy = t.reportReader
+
+  if (retrievals.length === 0) {
+    return (
+      <span className="text-[0.7rem] text-muted-foreground" data-slot="report-retrievals" data-state="none">
+        {copy.notFetched}
+      </span>
+    )
+  }
+
+  return (
+    <span className="flex flex-wrap items-center gap-1 text-[0.7rem] text-muted-foreground" data-slot="report-retrievals">
+      {copy.fetched}
+      {retrievals.map((retrieval, index) => (
+        <span
+          className={cn('rounded bg-muted px-1 text-foreground', retrieval.status === 'failed' && 'text-destructive')}
+          data-quote-found={retrieval.quoteFound ? 'true' : undefined}
+          data-retrieval-status={retrieval.status}
+          key={index}
+        >
+          {copy.read}
+          {retrieval.at ? ` · ${formatTime(retrieval.at)}` : ''}
+          {retrieval.status === 'ok' ? '' : ` · ${copy[retrieval.status]}`}
+          {retrieval.quoteFound ? ` · ${copy.quoteFound}` : ''}
+        </span>
+      ))}
+    </span>
+  )
+}
+
 function SectionEvidence({
+  retrievals,
   section,
   sources
 }: {
+  retrievals: Map<string, Retrieval[]>
   section: ReportSection
   sources: Map<string, CitationSource | null>
 }) {
@@ -122,6 +166,7 @@ function SectionEvidence({
             {source.excerpt && (
               <span className="border-l-2 border-border/70 ps-2 leading-snug italic">“{source.excerpt}”</span>
             )}
+            <SourceRetrievals retrievals={retrievals.get(id) ?? []} />
             <span className="flex flex-wrap items-center gap-1 text-[0.7rem] text-muted-foreground">
               {t.reportReader.citedIn}
               {section.citing
@@ -151,6 +196,8 @@ export function ReportReader({ children, text }: { children: ReactNode; text: st
   const { t } = useI18n()
   const sources = useMemo(() => collectCitationSources(text), [text])
   const isReport = useMemo(() => [...sources.values()].some(Boolean), [sources])
+  const messages = useStore(useSessionView().$messages)
+  const retrievals = useMemo(() => retrievalsBySource(messages, sources), [messages, sources])
   const docRef = useRef<HTMLDivElement | null>(null)
   const [sections, setSections] = useState<ReportSection[]>([])
   const [selectedId, setSelectedId] = useState<null | string>(null)
@@ -248,7 +295,7 @@ export function ReportReader({ children, text }: { children: ReactNode; text: st
                 <h3 className="px-3 pt-2 text-[0.68rem] font-semibold uppercase tracking-wide text-muted-foreground">
                   {t.reportReader.evidence}
                 </h3>
-                <SectionEvidence section={selected} sources={sources} />
+                <SectionEvidence retrievals={retrievals} section={selected} sources={sources} />
               </section>
             )}
           </div>

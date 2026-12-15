@@ -10,4 +10,18 @@ export interface ReportReaderCopy {
   citedIn: string
   /** Accessible name of a paragraph button, followed by its number. */
   goToParagraph: string
+  /** Leads the chips naming this chat's page reads of a source. */
+  fetched: string
+  /** Shown when this chat has no page read of a source's address. */
+  notFetched: string
+  /** Chip for a page read with the page-reading tool. */
+  read: string
+  /** Appended to a chip whose page load failed. */
+  failed: string
+  /** Appended to a chip whose page load has not finished. */
+  pending: string
+  /** Appended to a chip whose stored result can't be read here, so no outcome is claimed. */
+  unknown: string
+  /** Appended to a chip whose returned text contains the source's listed quote. */
+  quoteFound: string
 }

@@ -25,11 +25,14 @@ _SOURCE_LINE = re.compile(
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _INLINE = re.compile(
     r"(?P<ticks>`+)(?P<code>.+?)(?P=ticks)"
-    r"|!\[(?P<ialt>[^\]]*)\]\((?P<iurl>[^()\s]+)(?:\s+\"[^\"]*\")?\)"
+    r"|(?P<image>!)?\[(?P<label>[^\[\]]*)\]\(\s*"
+    r"(?:<(?P<angle>[^<>]+)>|(?P<target>(?:[^()<>\s]|\([^()\s]*\))+))"
+    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?\s*\)"
+    r"|(?P<unsupported>!\[|<(?i:img|a)\s|\[[^\[\]]+\](?=\(|\[(?!\^?\d+\])|:\s*https?://))"
     r"|\*\*(?P<bold>.+?)\*\*"
     r"|(?<![\w*])\*(?P<ital>[^*\s][^*]*?)\*(?![\w*])"
     r"|(?<![\w_])_(?P<ital2>[^_\s][^_]*?)_(?![\w_])"
-    r"|\[(?P<ltext>[^\]]+)\]\((?P<lurl>(?:[^()\s]|\([^()\s]*\))+)\)"
+    r"|<(?P<auto>https?://[^<>\s]+)>|(?P<bare>https?://[^\s<>\[\]*\"]+)"
     r"|\[\^?(?P<cite>\d+)\](?!\()")
 
 
@@ -40,6 +43,7 @@ class Run:
     italic: bool = False
     link: str | None = None
     cite: int | None = None
+    problem: str | None = None
     image: str | None = None  # ![alt](target): text is the alt text
 
 
@@ -69,16 +73,18 @@ class Report:
     def citation_count(self) -> int:
         return sum(1 for b in self.blocks for r in _block_runs(b) if r.cite is not None)
 
+    def all_runs(self):
+        for block in self.blocks:
+            yield from _block_runs(block)
+        for src in self.sources.values():
+            for quote in src["quotes"]:
+                yield from parse_inline(quote, citations=False)
+
     def images(self) -> list:
-        """Image targets in reading order, repeats included (supporting quotes too)."""
-        quoted = [r for src in self.sources.values() for q in src.get("quotes", []) for r in parse_inline(q)]
-        return [r.image for r in (*(r for b in self.blocks for r in _block_runs(b)), *quoted) if r.image]
+        return [r.image for r in self.all_runs() if r.image]
 
     def link_urls(self) -> list:
-        urls = []
-        for block in self.blocks:
-            urls += [r.link for r in _block_runs(block) if r.link and r.link not in urls]
-        return urls
+        return list(dict.fromkeys(r.link for r in self.all_runs() if r.link))
 
 
 def _block_runs(block):
@@ -95,14 +101,28 @@ def parse_inline(text: str, *, citations=True) -> list:
             runs.append(Run(text[pos:m.start()]))
         if m.group("code") is not None:
             runs.append(Run(m.group("code")))
-        elif m.group("iurl") is not None:
-            runs.append(Run(m.group("ialt"), image=m.group("iurl")))
+        elif m.group("label") is not None:
+            target = m.group("angle") or m.group("target")
+            if m.group("image"):
+                runs.append(Run(m.group("label"), image=target))
+            else:
+                runs.append(Run(m.group("label"), link=target))
+        elif m.group("unsupported"):
+            runs.append(Run(m.group(), problem="unsupported Markdown image or link; use an inline image or web link"))
+        elif m.group("auto") or m.group("bare"):
+            url = m.group("auto") or m.group("bare").rstrip(".,;:!?'”")
+            if m.group("bare"):
+                if url.endswith(")") and url.count(")") > url.count("("):
+                    url = url[:-1]
+                runs.append(Run(url, link=url))
+                if len(url) < len(m.group()):
+                    runs.append(Run(m.group()[len(url):]))
+            else:
+                runs.append(Run(url, link=url))
         elif m.group("bold") is not None:
             runs += [replace(r, bold=True) for r in parse_inline(m.group("bold"), citations=citations)]
         elif m.group("ital") is not None or m.group("ital2") is not None:
             runs += [replace(r, italic=True) for r in parse_inline(m.group("ital") or m.group("ital2"), citations=citations)]
-        elif m.group("lurl") is not None:
-            runs.append(Run(m.group("ltext"), link=m.group("lurl")))
         elif not citations:
             runs.append(Run(m.group(0)))
         else:
@@ -140,7 +160,7 @@ def _flush(blocks, para):
 def _take_table(lines, i, blocks):
     rows = [_split_row(lines[i])]
     i += 2  # header + rule
-    while i < len(lines) and lines[i].strip().startswith("|"):
+    while i < len(lines) and "|" in lines[i]:
         rows.append(_split_row(lines[i]))
         i += 1
     blocks.append(Block("table", rows=rows))
@@ -167,6 +187,20 @@ def _take_code(lines, i, marker, blocks):
         blocks.append(Block("paragraph", [Run(lines[i])]))
         i += 1
     return i + 1
+
+
+def raw_link_targets(text):
+    """Inspect destinations independently of inline rendering, excluding literal examples."""
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        fence = _FENCE.match(lines[i])
+        if fence:
+            i = _take_code(lines, i, fence.group(1), [])
+            continue
+        line = re.sub(r"(`+).+?\1", "", lines[i])
+        yield from re.findall(r"\]\(\s*<?(https?://(?:[^()<>\s]|\([^()\s]*\))+)(?=>|\s|\))", line)
+        i += 1
 
 
 def _take_quote(lines, i, source):
@@ -217,7 +251,7 @@ def parse_report(text: str) -> Report:
             in_sources = True
         elif not line.strip():
             _flush(blocks, para)
-        elif line.strip().startswith("|") and i + 1 < len(lines) and _TABLE_RULE.match(lines[i + 1]):
+        elif "|" in line and i + 1 < len(lines) and _TABLE_RULE.match(lines[i + 1]):
             _flush(blocks, para)
             i = _take_table(lines, i, blocks)
             continue
@@ -232,7 +266,13 @@ def parse_report(text: str) -> Report:
                 blocks.append(block)
         i += 1
     _flush(blocks, para)
-    return Report(blocks, sources, problems)
+    report = Report(blocks, sources, problems)
+    for run in report.all_runs():
+        if run.problem:
+            problems.append(run.problem)
+        if run.link and (not run.text or not re.match(r"(?i)https?://[^/\s]+", run.link)):
+            problems.append("only labelled HTTP(S) links can be exported; use an absolute web address")
+    return report
 
 
 def missing_sources(report: Report) -> list:

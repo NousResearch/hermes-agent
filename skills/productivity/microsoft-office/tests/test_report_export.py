@@ -185,3 +185,33 @@ def test_conflicting_source_ids_refuse_before_writing(tmp_path):
     code, result = run(tmp_path, REPORT + '[1] https://example.org/other — Different\n')
     assert code == 2 and 'duplicate' in result['error']
     assert not (tmp_path / 'out').exists()
+
+
+@pytest.mark.skipif(not shutil.which('soffice'), reason='LibreOffice not installed')
+def test_checked_links_and_charts_survive_word_and_pdf(tmp_path):
+    from report_export import read_docx_links, read_pdf_links
+    for name in ('chart_(1).png', 'copy.png'):
+        _png(tmp_path / name)
+    text = ('[Home](https://example.com "Main") and [Study](<https://example.org/study>)\n\n'
+            '![Chart](chart_(1).png) ![Copy](copy.png)\n\n'
+            'Metric | Result\n--- | ---\nTime | [report](https://example.org/q_(1))\n\n'
+            'See <https://example.org/more> and https://example.org/extra.\n\n'
+            '```\n[not a link](https://example.org/code)\n```')
+    code, result = run(tmp_path, text)
+    assert code == 0, result
+    word = read_docx_links(result['outputs']['docx']['path'])
+    pdf, _, _ = read_pdf_links(result['outputs']['pdf']['path'])
+    assert word['tables'] == 1 and word['images'] == 2
+    assert {s.rstrip('/') for s in pdf} == word['external'] == {
+        'https://example.com', 'https://example.org/study', 'https://example.org/q_(1)',
+        'https://example.org/more', 'https://example.org/extra'}
+    assert (tmp_path / 'out' / 'chart_(1).png').read_bytes() == (tmp_path / 'chart_(1).png').read_bytes()
+
+
+def test_unrepresentable_links_and_images_never_report_success(tmp_path):
+    for body in ('![Remote](https://example.org/chart_(1).png)', '![Plot][img]\n\n[img]: plot.png',
+                 '[Appendix](appendix.md)', '[Section](#details)', '![Chart](bad image.png)',
+                 '<img src="plot.png">', '[Reference][source]\n\n[source]: https://example.org/report'):
+        code, result = run(tmp_path, body, '--formats', 'md,docx')
+        assert code == 2 and result.get('error'), (body, result)
+        assert not (tmp_path / 'out').exists()

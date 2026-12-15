@@ -42,9 +42,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from report_md import missing_sources, parse_inline, parse_report
+from report_md import missing_sources, parse_inline, parse_report, raw_link_targets
 
 FORMATS = ("md", "docx", "pdf")
 #: Images Word embeds as they are; anything else is refused before writing.
@@ -224,32 +225,36 @@ def read_pdf_links(path):
     from pypdf import PdfReader
     uris, internal, images = set(), 0, 0
     for page in PdfReader(path).pages:
-        images += len(page.images)
+        # Count placements, not resources: the same image may be drawn more
+        # than once, including byte-identical charts with different filenames.
+        resources = page["/Resources"].get("/XObject", {})
+        objects = resources.get_object() if resources else {}
+        content = page.get_contents()
+        if content is not None:
+            images += sum(1 for operands, op in content.operations if op == b"Do" and
+                          objects[operands[0]].get("/Subtype") == "/Image")
         for annot in page.get("/Annots") or []:
             obj = annot.get_object()
             action = obj.get("/A")
             if action is not None and action.get_object().get("/URI"):
                 uris.add(str(action.get_object()["/URI"]))
-            elif obj.get("/Dest") is not None or action is not None:
+            elif obj.get("/Dest") is not None or (action is not None and action.get_object().get("/S") == "/GoTo"):
                 internal += 1
     return uris, internal, images
 
 
 # ── verification ─────────────────────────────────────────────────────────────
 
-_RAW_LINK = re.compile(r"\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)")
-
-
 def _expected(report, raw_text):
-    """Citations and link targets the export must keep.
+    urls = {s["url"] for s in report.sources.values()} | set(report.link_urls())
+    urls.update(raw_link_targets(raw_text))
+    return report.cited_ids(), urls
 
-    Inline link targets are read from the raw Markdown, not from the parsed
-    runs, so a construct the parser mishandles shows up as a missing target
-    instead of being silently left out of both sides of the comparison.
-    """
-    cited = report.cited_ids()
-    urls = {s["url"] for s in report.sources.values()} | set(_RAW_LINK.findall(raw_text))
-    return cited, urls
+
+def _url_key(url):
+    # LibreOffice adds the HTTP root slash. Preserve path case, query and fragment.
+    parts = urlsplit(url)
+    return parts._replace(path=parts.path or "/") if parts.scheme in ("http", "https") else parts
 
 
 def _displayed(markdown):
@@ -280,12 +285,12 @@ def verify_pdf(report, path, raw_text):
         return {"verified": False, "note": "pypdf is not importable; PDF links not checked"}
     uris, internal, images = links
     _, urls = _expected(report, raw_text)
-    missing = sorted(urls - uris)
+    found = {_url_key(u) for u in uris}
+    missing = sorted(u for u in urls if _url_key(u) not in found)
     expected_internal = report.citation_count()
-    # LibreOffice stores a repeated picture once per page, so count distinct images.
-    want_images = len(set(report.images()))
+    want_images = len(report.images())
     return {"verified": not missing and internal >= expected_internal and images >= want_images,
-            "images": images, "distinct_images_in_report": want_images,
+            "images": images, "images_in_report": want_images,
             "link_targets": sorted(uris), "missing_link_targets": missing,
             "citation_links": internal, "citations_in_text": expected_internal}
 

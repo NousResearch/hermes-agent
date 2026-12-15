@@ -231,6 +231,10 @@ class SQLiteAdmissionRepository:
         with refused():
             return store.read_session_wait(self._store.holder(), admission_id=admission_id)
 
+    def steer_evidence(self, *, admission_id: str) -> str | None:
+        with refused():
+            return store.steer_evidence(self._store.holder(), admission_id=admission_id)
+
     def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
         with refused():
             return _record(store.latest_session_admission(self._store.holder(), session_id=session_id,

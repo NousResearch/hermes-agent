@@ -235,6 +235,14 @@ def settle_transfers(authority: dict[str, Any], *, epoch: int, generation: Any, 
         row = authority["admissions"].get(_bound_id(admission_id))
         if row is not None and row["status"] == "terminal" and row["outcome"] == STEERING and row["owner_epoch"] == epoch and row["generation"] == generation:
             row["outcome"] = "steered" if outcome == "completed" else "interrupted"
+            if outcome != "completed":
+                authority["meta"][_evidence_key(row["admission_id"])] = (
+                    delivered if delivered in ("consumed", "needs_confirmation", "unknown") else "unknown")
+
+
+def _evidence_key(admission_id: str) -> tuple[str, str]:
+    """Meta key of an interrupted transfer's delivery evidence."""
+    return ("steer_evidence", admission_id)
 
 
 def now() -> float:

@@ -131,10 +131,16 @@ def steer_transfers(authority, session_id, generation):
         return None
     adopted_generation, agent = authority.adopted.get(session_id, (None, None))
     withdraw = getattr(agent, 'withdraw_steer', None) if adopted_generation == generation else None
+    evidence = getattr(agent, 'steer_evidence', None) if callable(withdraw) else None
+    transfers = {}
     for admission_id, delivered in entry[1].items():
+        # Read before the withdrawal settles the ticket: a delivered transfer carries what it reached
+        # (truthy, so the outcome is unchanged); the store keeps it for ``prompt.receipt``.
+        reached = evidence(admission_id) if delivered and callable(evidence) else None
         if delivered and callable(withdraw) and withdraw(admission_id):
             entry[1][admission_id] = False
-    return dict(entry[1])
+        transfers[admission_id] = (reached or True) if entry[1][admission_id] else False
+    return transfers
 
 
 def _register(authority, session_id, generation, admission_id):

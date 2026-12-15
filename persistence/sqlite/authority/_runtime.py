@@ -198,14 +198,34 @@ def _requeue_transfer(conn, *, admission_id: str, epoch: int, generation: int) -
 def settle_steer_transfers(conn, *, epoch: int, generation: int, transfers, outcome: str) -> None:
     """In the receiving claim's terminal write: each admission bound to it settles ``steered`` only if
     its text reached the claim's agent (``transfers[id]``) and the claim completed; a delivered text
-    under any other ending is ``interrupted`` (never replayed); an undelivered one is queued again."""
+    under any other ending is ``interrupted`` (never replayed) and keeps its delivery evidence
+    (``transfers[id]`` when it is a state, else ``unknown``) by admission id; an undelivered one is
+    queued again."""
     for admission_id, delivered in (transfers or {}).items():
         if not delivered:
             _requeue_transfer(conn, admission_id=admission_id, epoch=epoch, generation=generation)
             continue
-        conn.execute("UPDATE session_admissions SET outcome=? WHERE admission_id=? AND status='terminal' "
-                     "AND outcome=? AND owner_epoch=? AND generation=?",
-                     ('steered' if outcome == 'completed' else 'interrupted', admission_id, STEERING, epoch, generation))
+        settled = conn.execute("UPDATE session_admissions SET outcome=? WHERE admission_id=? AND status='terminal' "
+                               "AND outcome=? AND owner_epoch=? AND generation=?",
+                               ('steered' if outcome == 'completed' else 'interrupted', admission_id, STEERING, epoch,
+                                generation)).rowcount
+        if settled and outcome != 'completed':
+            conn.execute('INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)',
+                         (steer_evidence_key(admission_id), json.dumps(steer_evidence_state(delivered))))
+
+
+STEER_EVIDENCE_PREFIX = 'gateway.steer_evidence.v1.'
+STEER_EVIDENCE_STATES = frozenset({'consumed', 'needs_confirmation', 'unknown'})
+
+
+def steer_evidence_key(admission_id: str) -> str:
+    """The durable key of an interrupted transfer's delivery evidence (its admission id)."""
+    return STEER_EVIDENCE_PREFIX + str(admission_id)
+
+
+def steer_evidence_state(delivered) -> str:
+    """A delivered transfer's evidence: the agent's per-ticket state, else ``unknown`` (a bare True)."""
+    return delivered if delivered in STEER_EVIDENCE_STATES else 'unknown'
 
 
 REPLACEMENT_PREFIX = 'gateway.queued_replacement.v1.'

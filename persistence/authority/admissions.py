@@ -464,6 +464,10 @@ class AdmissionRepository(Protocol):
         """The request ids of the session's queue hold (:meth:`hold_queue`); empty when nothing is held."""
         ...
 
+    def steer_evidence(self, *, admission_id: str) -> Literal['consumed', 'needs_confirmation', 'unknown'] | None:
+        """The delivery evidence a transfer that reached the claim's agent and then ended ``interrupted`` settled with (``settle``/``mark_unknown`` take it as the truthy ``transfers`` value; a bare ``True`` is ``unknown``): ``consumed`` when a model response came back from a request carrying it, ``needs_confirmation`` when it was sent and none came back. ``None`` for any other admission. It never changes the outcome."""
+        ...
+
     def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
         """The session's newest row by ``seq``, of any status, whose decoded payload holds the top-level key ``payload_marker``; ``None`` when no row does."""
         ...

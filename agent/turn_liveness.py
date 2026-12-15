@@ -90,49 +90,52 @@ def resolve_turn_liveness_settings(
 STEER_PENDING = "pending"
 STEER_CONSUMED = "consumed"
 STEER_NEEDS_CONFIRMATION = "needs_confirmation"
+STEER_UNKNOWN = "unknown"
 
 
 def reconcile_steer_tickets(agent: Any) -> dict:
     """``{ticket: state}`` for each ticketed steer (a gateway transfer; the ticket is its admission id)
     the turn still owns: ``pending`` while buffered (settlement returns it to its queue place, so it
-    runs once), ``consumed`` once a model call that read it returned, ``needs_confirmation`` when the
-    model was sent it but no answer came back (it never re-runs; the user decides). A drain at
-    ``api_call_count == n`` reaches the model in call ``n + 1``: that call answered once call ``n + 2``
-    started or its tool batch is executing."""
-    from agent.interrupt_control import _ic_lock, _steer_fates, _steer_parts, steer_drain_calls
+    runs once), ``consumed`` when a model response came back after it was sent (the response
+    boundary's evidence, ``note_model_response``; not a claim the model acted on it),
+    ``needs_confirmation`` when it was sent and no response came back, ``unknown`` when a drain took it
+    with no evidence recorded. Only ``pending`` is ever re-run."""
+    from agent.interrupt_control import _ic_lock, _steer_fates, _steer_parts
 
-    calls = getattr(agent, "_api_call_count", 0) or 0
-    answered_through = calls - 1 + (1 if getattr(agent, "_executing_tools", False) else 0)
     states = {}
     with _ic_lock(agent, "_pending_steer_lock"):
         for part in _steer_parts(agent):
             if part.ticket is not None:
                 states[part.ticket] = STEER_PENDING
-        drained_at = steer_drain_calls(agent)
-        for ticket, delivered in _steer_fates(agent).items():
-            if delivered and ticket not in states:
-                states[ticket] = (STEER_CONSUMED if drained_at.get(ticket, -1) + 1 <= answered_through
-                                  else STEER_NEEDS_CONFIRMATION)
+        fates = dict(_steer_fates(agent))
+    evidence = getattr(agent, "steer_evidence", None)
+    for ticket, delivered in fates.items():
+        if delivered and ticket not in states:
+            states[ticket] = (evidence(ticket) if callable(evidence) else None) or STEER_UNKNOWN
     return states
 
 
-def _resend_guidance(states: dict) -> str:
-    """The abort notice's last sentence: a resend is offered only once every correction the turn held
-    is reconciled, and never for one the model already read."""
+_RECONCILE_FAILED = None
+
+
+def _resend_guidance(states) -> str:
+    """The abort notice's last sentence: a resend is offered only when the turn held no correction,
+    never for one that reached the model and never when reconciliation itself failed."""
+    if states is _RECONCILE_FAILED:
+        return ("Queued corrections could not be confirmed; check the conversation before sending "
+                "anything again.")
     if not states:
         return "You can retry your message."
     by_state = {}
     for ticket, state in states.items():
         by_state.setdefault(state, []).append(str(ticket))
-    lines = []
-    if by_state.get(STEER_CONSUMED):
-        lines.append(f"Applied before the stall (do not resend): {', '.join(by_state[STEER_CONSUMED])}.")
-    if by_state.get(STEER_NEEDS_CONFIRMATION):
-        lines.append("Sent to the model but unanswered; check the result before resending: "
-                     f"{', '.join(by_state[STEER_NEEDS_CONFIRMATION])}.")
-    if by_state.get(STEER_PENDING):
-        lines.append(f"Not yet read; kept queued and will run once: {', '.join(by_state[STEER_PENDING])}.")
-    return " ".join(lines)
+    copy = (
+        (STEER_CONSUMED, "Read by the model before the stall (do not resend): {}."),
+        (STEER_NEEDS_CONFIRMATION, "Sent to the model but unanswered; check the result before resending: {}."),
+        (STEER_UNKNOWN, "Delivery could not be confirmed; check the result before resending: {}."),
+        (STEER_PENDING, "Not yet read; kept queued and will run once: {}."),
+    )
+    return " ".join(text.format(", ".join(by_state[state])) for state, text in copy if by_state.get(state))
 
 
 class TurnLivenessWatchdog:
@@ -274,14 +277,15 @@ class TurnLivenessWatchdog:
             "Failed to emit turn liveness warning",
         )
 
-    def _reconciled_steers(self) -> dict:
+    def _reconciled_steers(self) -> dict | None:
         """Per-admission state of each correction the aborted turn held; logged by ingress id so a
-        lost acknowledgement can be matched to its outcome. Never raises into the tick."""
+        lost acknowledgement can be matched to its outcome. Never raises into the tick: a failure
+        answers ``_RECONCILE_FAILED`` (no resend offered)."""
         try:
             states = reconcile_steer_tickets(self._agent)
         except Exception:
-            logger.debug("steer reconciliation failed", exc_info=True)
-            return {}
+            logger.warning("Turn liveness abort: queued correction reconciliation failed", exc_info=True)
+            return _RECONCILE_FAILED
         if states:
             logger.warning("Turn liveness abort for session %s: queued corrections %s",
                            getattr(self._agent, "session_id", None) or self._session_id, states)

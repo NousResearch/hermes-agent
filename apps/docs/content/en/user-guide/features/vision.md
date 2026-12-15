@@ -221,6 +221,10 @@ Which auxiliary model handles the text-description path is configurable under `a
 
 Models that take audio natively (for example GPT-6.3 Astra on the OpenAI API, a Codex subscription, Nous Portal or OpenRouter) receive attached audio files as real audio. They can hear tone, music and background sound, not only the words. A video reaches any vision-capable model as up to 32 evenly spaced, timestamped frames. Its soundtrack rides along as audio when the model also takes audio. Voice notes keep going through speech-to-text.
 
+On a Codex subscription with GPT-6.3 Astra and tools enabled, you can ask for a closer look: “Read the error that flashes between 4 and 5 seconds at 24 fps.” Hermes keeps the overview and offers `video_read` as a regular function. It returns timestamped images from the local attachment, not a second audio track. It does not switch to a paid API key. Each read is limited to 32 frames at 1–60 fps, with four attempts per turn. The timestamps follow the sampling grid, not necessarily the original frame timestamps.
+
+Segment reads work only in the session where you attached the clip. Copying its label into another chat does not grant access. If the file changes, the session changes or Hermes restarts, attach the clip again. On systems where FFmpeg cannot read the open file directly, Hermes uses a private temporary copy for clips up to 64 MiB. Larger clips still get the overview.
+
 Two `config.yaml` keys choose the path, with the same values as `agent.image_input_mode`:
 
 | Key | `auto` (default) | `native` | `text` |

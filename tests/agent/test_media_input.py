@@ -40,6 +40,7 @@ def test_turn_carries_audio_and_a_labelled_video_group(clips):
     assert clip["type"] == "input_audio" and clip["input_audio"]["format"] in {"mp3", "wav"}
     # The video is a labelled group: label, frames in order, then its soundtrack.
     assert label["text"].startswith(f"{mi.VIDEO_GROUP_LABEL_PREFIX}{video} | 8 frames")
+    assert "video_id=" not in label["text"]  # No session: overview only.
     assert [p["type"] for p in rest] == ["image_url"] * 8 + ["input_audio"]
 
 

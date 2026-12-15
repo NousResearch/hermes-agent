@@ -101,7 +101,8 @@ def native_media_run_content(turn, message: Any, image_paths: list[str], media: 
     audio, video = list(media.get("audio") or ()), list(media.get("video") or ())
     try:
         parts, skipped = build_native_media_parts(
-            message, image_paths, audio_paths=audio, video_paths=video, video_audio=bool(media.get("video_audio", True)))
+            message, image_paths, audio_paths=audio, video_paths=video, video_audio=bool(media.get("video_audio", True)),
+            session_id=getattr(turn._ctx, "session_id", None))
     except Exception as exc:  # never drop the attachments: fall back to the path notes
         # Exception text can carry the user's file paths: only the type at WARNING (gateway logs are shared).
         logger.warning("Native media attachment failed (%s), falling back to path notes", type(exc).__name__)

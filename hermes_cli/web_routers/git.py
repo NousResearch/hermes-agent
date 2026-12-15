@@ -18,6 +18,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli import github_pr_preview as _github_pr_preview
+from hermes_cli import pr_automation as _pr_automation
 from hermes_cli import web_git as _web_git
 from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -245,18 +246,18 @@ async def git_pr_list_route(body: GitPrListBody):
 
 @router.get("/api/git/review/merge-policy")
 async def git_merge_policy_route(path: str, number: int):
-    return await _git_op(_web_git.review_merge_policy, _git_path(path), number)
+    return await _git_op(_pr_automation.review_merge_policy, _git_path(path), number)
 
 
 @router.post("/api/git/review/auto-merge")
 async def git_auto_merge_route(body: GitAutoMergeBody):
-    return await _git_op(_web_git.review_set_auto_merge, _git_path(body.path), body.number, body.enable,
-                         body.headSha, body.method)
+    return await _git_op(_pr_automation.review_set_auto_merge, _git_path(body.path), body.number, body.enable,
+                         body.headSha, body.method, body.repo)
 
 
 @router.get("/api/git/review/feedback")
 async def git_review_feedback_route(path: str, number: int):
-    return await _git_op(_web_git.review_feedback, _git_path(path), number)
+    return await _git_op(_pr_automation.review_feedback, _git_path(path), number)
 
 
 @router.post("/api/git/review/stage")

@@ -516,6 +516,20 @@ async def _build_update_check_payload(*, force: bool, profile: Optional[str]) ->
             "update_command": "", "message": _MANAGED_EXTERNALLY_MESSAGE,
         }
 
+    # The apply route refuses it (update_contract.evaluate_update_admission); offer no Update button.
+    from hermes_cli.update_contract import evaluate_update_admission
+
+    refusal = evaluate_update_admission(root)
+    if refusal is not None and refusal.code == "launcher-environment":
+        return {
+            "install_method": "launcher-environment",
+            "current_version": get_version_info().derived_version,
+            "behind": None,
+            "update_available": False, "can_apply": False,
+            "channel_selectable": False,
+            "update_command": "", "message": refusal.message,
+        }
+
     install_method = detect_install_method(root)
     payload: dict[str, Any] = {
         "install_method": install_method,

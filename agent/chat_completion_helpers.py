@@ -55,6 +55,7 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -2382,10 +2383,10 @@ def _relay_stream_identity(agent, name_default: str) -> dict:
 
 
 def _relay_stream_metadata(agent, api_mode: str) -> dict:
-    call_role = ("delegated" if getattr(agent, "is_subagent", False)
-                 else "fallback" if int(getattr(agent, "_fallback_index", 0) or 0) > 0 else "primary")
+    from agent import relay_llm
+
     return {"api_mode": api_mode, "api_request_id": getattr(agent, "_current_api_request_id", None),
-        "call_role": call_role}
+        "call_role": relay_llm.model_call_role(agent)}
 
 
 def _stream_final_text(response) -> str:
@@ -2485,7 +2486,7 @@ class _BedrockStream:
         return _on
 
     def _open_stream(self, next_api_kwargs: dict[str, Any]):
-        return _bedrock_converse_call(dict(next_api_kwargs), stream=True, on_stream_denied=self._fall_back_to_converse)
+        return api_timed_open(self.agent, _bedrock_converse_call, dict(next_api_kwargs), stream=True, on_stream_denied=self._fall_back_to_converse)
 
     def _fall_back_to_converse(self, client, final_kwargs: dict, exc: Exception):
         # InvokeModel-only IAM policies cannot stream; fall back inside the same Relay
@@ -2517,6 +2518,7 @@ class _BedrockStream:
 
             def _stamp_event() -> None:
                 self.last_event = time.time()
+                api_timing_mark(agent, "first_chunk")
 
             try:
                 from agent.plugin_stream_hooks import has_reasoning_stream_observer_hooks
@@ -2545,6 +2547,7 @@ class _BedrockStream:
                     raise
                 streamed_response = None
             self.result["response"] = stream.final_response or streamed_response
+            note_refusal(agent, response=self.result["response"])  # Converse guardrail / content filter
         except Exception as e:
             self.result["error"] = e
         finally:
@@ -2743,9 +2746,7 @@ class _StreamingCall(StreamingWaitMonitor):
         self.deltas_were_sent["yes"] = True
 
     def _visible_text_delivered(self) -> bool:
-        """True when visible assistant text actually reached a stream consumer this attempt
-        (``_fire_stream_delta`` records only scrubbed, delivered text; ``deltas_were_sent``
-        flips on any content delta, including whitespace/think-only ones nobody saw)."""
+        """Visible (scrubbed, delivered) assistant text reached a consumer; ``deltas_were_sent`` counts any delta."""
         return bool((getattr(self.agent, "_current_streamed_assistant_text", "") or "").strip())
 
     def _emit_reasoning(self, text: str) -> None:
@@ -2765,8 +2766,7 @@ class _StreamingCall(StreamingWaitMonitor):
             self._quiet(lambda: (self.agent.stream_delta_callback(text), self.agent._record_streamed_assistant_text(text)))
 
     def _new_diag(self) -> dict:
-        diag = self.agent._stream_diag_init()
-        self.clients.diag = diag
+        diag = self.clients.diag = self.agent._stream_diag_init()
         return diag
 
     def _count_chunk(self, diag, chunk) -> None:
@@ -2777,6 +2777,7 @@ class _StreamingCall(StreamingWaitMonitor):
             diag["chunks"] = int(diag.get("chunks", 0)) + 1
             if diag.get("first_chunk_at") is None:
                 diag["first_chunk_at"] = self.last_chunk_time["t"]
+                api_timing_mark(self.agent, "first_chunk")
             # Delta-length estimate: ~3x cheaper than repr() per chunk.
             diag["bytes"] = int(diag.get("bytes", 0)) + _estimate_chunk_bytes(chunk)
 
@@ -2803,9 +2804,9 @@ class _StreamingCall(StreamingWaitMonitor):
             diag["serving_provider"] = upstream_provider.strip()[:64]  # attribute a mid-stream drop (#90216)
         return model_name, response_id, upstream_provider
 
-    @staticmethod
-    def _mark_finish_seen(diag, finish_reason) -> None:
-        """Record that this attempt saw a terminal finish/stop reason (#102766)."""
+    def _mark_finish_seen(self, diag, finish_reason) -> None:
+        """Record that this attempt saw a terminal finish/stop reason (#102766); a refusal stop counts as output."""
+        note_refusal(self.agent, stop_reason=finish_reason)
         if finish_reason and isinstance(diag, dict) and not diag.get("finish_reason_seen"):
             diag["finish_reason_seen"] = True
 
@@ -2864,10 +2865,9 @@ class _StreamingCall(StreamingWaitMonitor):
             self.agent._create_request_openai_client(reason="chat_completion_stream_request", api_kwargs=stream_kwargs))
         self.last_chunk_time["t"] = time.time()
         self.agent._touch_activity("waiting for provider response (streaming)")
-        # #93650: as above — the streaming path carries the same bulk
-        # messages/tools payload and pays the same client-side walk.
+        # #93650: as above — the streaming path carries the same bulk messages/tools payload.
         stream_kwargs = bypass_chat_sdk_request_transform(stream_kwargs, request_client)
-        return request_client.chat.completions.create(**stream_kwargs)
+        return api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs)
 
     def _chat_stream_created(self, raw_stream: Any) -> None:
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
@@ -3072,13 +3072,13 @@ class _StreamingCall(StreamingWaitMonitor):
                 if reasoning_watch.feed(reasoning_text) or detail_watch.feed(detail_text):
                     runaway = "reasoning"
                     break
-            # Not routed to the live display: the transport promotes a sole-payload
-            # refusal to content + ``content_filter`` and the loop surfaces it terminally.
+            # Not live-displayed: the transport promotes a sole-payload refusal to content + content_filter.
             delta_refusal = getattr(delta, "refusal", None)
             if delta_refusal is None and isinstance(getattr(delta, "model_extra", None), dict):
                 delta_refusal = delta.model_extra.get("refusal")
             if isinstance(delta_refusal, str) and delta_refusal:
                 refusal_parts.append(delta_refusal)
+                note_first_output(self.agent, "refusal")
 
             # Text (list-of-blocks deltas flattened once); possible echoed SSE is
             # buffered until it can be judged.
@@ -3314,9 +3314,8 @@ class _StreamingCall(StreamingWaitMonitor):
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
             final_kwargs = dict(next_api_kwargs)
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
-            manager = request_client.messages.stream(**final_kwargs)
-            _stream_context["manager"] = manager
-            return normalize_stream_usage(manager.__enter__())
+            manager = _stream_context["manager"] = request_client.messages.stream(**final_kwargs)
+            return normalize_stream_usage(api_timed_open(self.agent, manager.__enter__))  # sends on __enter__
 
         def _anthropic_stream_created(raw_stream: Any) -> None:
             _stream_context["stream"] = raw_stream

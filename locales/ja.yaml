@@ -312,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp をキャンセルしました。MCP ツールは変更されていません。"
     always_followup: "ℹ️ 今後の `/reload mcp` は確認なしで実行されます。`config.yaml` で `approvals.mcp_reload_confirm: true` を設定すると再有効化できます。"
+    always_save_failed: "⚠️ この設定を保存できませんでした。次回も `/reload mcp` は確認を求めます。恒久的に止めるには、config.yaml で `approvals.mcp_reload_confirm: false` を設定してください。"
     confirm_prompt: "⚠️ **/reload mcp の確認**\n\nMCP サーバーを再読み込みすると、このセッションのツールセットが再構築され、**プロバイダーのプロンプトキャッシュが無効化されます** — 次のメッセージで完全な入力トークンが再送信されます。長コンテキストや高推論モデルではコストが高くなる可能性があります。\n\n選択してください:\n• **一度だけ承認** — 今すぐ再読み込み\n• **常に承認** — 今すぐ再読み込みし、このプロンプトを永続的に非表示\n• **キャンセル** — MCP ツールを変更しない\n\n_テキスト代替: `/approve`、`/always`、または `/cancel` と返信してください。_"
     header: "🔄 **MCP サーバーを再読み込みしました**\n"
     reconnected: "♻️ 再接続: {names}"
@@ -320,6 +321,7 @@ gateway:
     none_connected: "接続中の MCP サーバーはありません。"
     tools_available: "\n🔧 {servers} 台のサーバーから {tools} 個のツールが利用可能"
     failed: "❌ MCP の再読み込みに失敗しました: {error}"
+    not_connected: "⚠️ 接続できなかったサーバー: {names}"
   reload_skills:
     header: "🔄 **スキルを再読み込みしました**\n"
     no_new: "新しいスキルは検出されませんでした。"
@@ -1501,6 +1503,8 @@ slash:
     model-runtime: "OpenAI/Codex モデル向けの codex app-server ランタイムを切り替え"
     status-egress: "Docker egress プロキシの状態を表示"
     help-pages: "すべてのコマンドとスキルを閲覧（ページ送り）"
+    reload-mcp: "設定から MCP サーバーを再読み込み"
+    reload-skills: "{home}/skills/ を再スキャンしてスキルの追加・削除を反映します"
   rewind:
     description: "以前のプロンプトまで巻き戻して編集・再送信、またはそこから分岐 (Esc Esc)"
   approve:

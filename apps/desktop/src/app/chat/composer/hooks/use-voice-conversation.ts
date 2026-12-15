@@ -225,7 +225,7 @@ function whenCallCannotSpeak(call: { current: Conversation | null }): void {
     .then(config => {
       if (call.current === conversation && config?.tts.available === false) {
         conversation.speaks = false
-        reportVoiceSpeechUnavailable()
+        reportVoiceSpeechUnavailable(conversation.owner)
       }
     })
     .catch(() => undefined)

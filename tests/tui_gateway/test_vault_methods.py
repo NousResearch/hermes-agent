@@ -216,11 +216,38 @@ def test_update_edits_metadata_and_keeps_a_blank_password(home):
     item = after[0]
     assert item["id"] == item_id
     assert item["created_at"] == before["created_at"]
+    assert item["revision"] > before["revision"]
     assert item["label"] == "Renamed login"
     assert item["origin"] == "https://login.example.com"
     assert item["identifier"] == "renamed"
     assert item["identifier_type"] == "username"
     assert _secret_of(item_id) == {"password": "s3cret-pw-9000"}
+
+
+def test_stale_rename_preserves_newer_login_binding(home):
+    item_id = _result(srv._methods["vault.add"](1, dict(_LOGIN_PARAMS)))["id"]
+    draft = _result(srv._methods["vault.list"](2, {}))["items"][0]
+    identifier = {key: draft[key] for key in ("identifier_type", "identifier")}
+    common = {"id": item_id, "expected_revision": draft["revision"]}
+    new_origin = "https://other.example.com"
+    first = {**common, "origin": new_origin, "secret": {**identifier, "password": "replacement"}}
+    _result(srv._methods["vault.update"](3, first))
+    saved = _result(srv._methods["vault.list"](4, {}))["items"][0]
+    assert saved["revision"] > draft["revision"]
+    assert saved["origin"] == new_origin
+
+    # The other Edit dialog submits its prefilled metadata but leaves password blank.
+    rename = {**common, "origin": draft["origin"], "label": "Renamed", "secret": identifier}
+    err = _error(srv._methods["vault.update"](5, rename))
+    assert err["code"] == 5195
+    assert _result(srv._methods["vault.list"](6, {}))["items"] == [saved]
+    assert _secret_of(item_id)["password"] == "replacement"
+
+    fresh = {"id": item_id, "expected_revision": saved["revision"], "label": "Renamed"}
+    _result(srv._methods["vault.update"](7, fresh))
+    renamed = _result(srv._methods["vault.list"](8, {}))["items"][0]
+    assert renamed["label"] == "Renamed"
+    assert renamed["revision"] > saved["revision"]
 
 
 def test_update_replaces_password_and_otp_without_echoing_them(home):

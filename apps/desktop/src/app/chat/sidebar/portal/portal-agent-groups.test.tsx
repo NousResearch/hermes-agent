@@ -14,6 +14,7 @@ import { TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { botsText } from '@/plugins/hermes-bots/i18n'
 import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sections'
+import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $hiddenSidebarAgents, $hiddenSidebarAgentsExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -30,6 +31,7 @@ import {
   $sessionProfilesTruncated,
   $sessionProfilesUsage
 } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type * as BotChatRow from '../simplified-bot-chat-row'
@@ -212,6 +214,7 @@ afterEach(() => {
   $hiddenSidebarAgentsExpanded.set(false)
   $sessionProfilesUsage.set({})
   $sessionProfilesTruncated.set({})
+  $sessionTiles.set([])
 })
 
 it('gives every machine its own New agent, each for its own machine', () => {
@@ -1260,6 +1263,41 @@ it('HADESK-436: reopening a machine keeps each agent open or closed and its sele
     'true'
   )
   expect(screen.getByRole('button', { name: `${en.common.expand}: ops` }).getAttribute('aria-expanded')).toBe('false')
+})
+
+it('HADESK-861: marks the agent row aria-current="page" only while its canonical Bot Chat is the focused tab', () => {
+  const bot = agent('studio', 'default', 'Studio')
+  const view = mount([bot])
+  const heading = () => view.container.querySelector<HTMLElement>("[data-slot='agent-heading']")!
+  const row = () => heading().querySelector<HTMLElement>(':scope > .portal-agent-chat')!
+  const ownerKey = botWorkspaceOwnerKey({ name: 'default', connectionId: 'studio', sourceScoped: true } as never)
+
+  expect(row().getAttribute('aria-current')).toBeNull()
+
+  act(() => {
+    $sessionTiles.set([
+      {
+        storedSessionId: 'bot-chat',
+        workspaceMode: 'bots',
+        workspaceOwnerKey: ownerKey,
+        workspaceTabTitle: 'Bot Chat'
+      } as never
+    ])
+    $selectedStoredSessionId.set('bot-chat')
+  })
+
+  expect(heading().hasAttribute('data-active-agent')).toBe(true)
+  expect(row().getAttribute('aria-current')).toBe('page')
+
+  // A regular child chat of the same agent is not its Bot Chat: the heading stays active for the
+  // parent agent while the Bot Chat row clears aria-current="page".
+  act(() => {
+    $sessionTiles.set([{ storedSessionId: 'child-chat', workspaceMode: 'chat' } as never])
+    $selectedStoredSessionId.set('child-chat')
+  })
+
+  expect(heading().hasAttribute('data-active-agent')).toBe(true)
+  expect(row().getAttribute('aria-current')).toBeNull()
 })
 
 it('HADESK-439: merges null and local into one device heading and keeps DOM nodes mounted across null -> local', () => {

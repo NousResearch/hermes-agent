@@ -382,7 +382,8 @@ and `hermes.session.count`) says who dispatched the run, from a closed set:
 | `interactive` | A person in a chat UI: the `hermes` REPL, a `hermes chat -q` that seeds the REPL on a TTY, `--tui`, Desktop, ACP editors. |
 | `one_shot` | A finite CLI run that answers one prompt and exits: `hermes -z` / `--oneshot`, `hermes chat -q` off a TTY or with `--oneshot`, `-Q` / `--quiet`. A person's shell line and a script looping it look the same, so both read `one_shot`. Bot Chat delivery turns (`hermes -p <profile> chat -c "Bot Chat" -Q`) are one-shot runs too: their author may be a person on another connection. Surface stays `cli`. |
 | `background` | An unattended run a Hermes dispatcher spawned: a kanban worker (`HERMES_SESSION_SOURCE=kanban`) or an A2A forward (`--source a2a`). |
-| `delegated` | A subagent run under a parent task or session (wins over the values above). |
+| `delegated` | A subagent run under a parent task or session (wins over the values above). A spawned `delegate_task` child reports its parent turn's `execution_surface` (and gateway `platform`) when the same agent runtime holds that parent; before this, children read surface `other`. |
+| `background_review` | A detached background review fork (memory/skill review after a turn). It shares the user's session id and platform, so it used to read `delegated`; it is never a user turn, session or engaged turn. |
 | `gateway_message` | A messaging-platform message. |
 | `scheduled_task`, `batch`, `api`, `python` | Cron, batch runner, API server, Python embedding. |
 | `other`, `unknown` | Unattributable. |

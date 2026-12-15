@@ -204,6 +204,8 @@ class _MetricsSession:
     api_calls: int = 0
     tool_call_total: int = 0
     replies: int = 0
+    # Finished tasks whose scope sat under a sibling's: popped (with their terminal fields) once on top.
+    deferred_pops: list[tuple[_TaskRun, dict[str, str]]] = field(default_factory=list)
 
 
 @dataclass
@@ -362,7 +364,7 @@ class _Runtime:
                     return None
                 self._emit_client_active(session)
                 task_context = session.relay_session.context.copy()
-                start_fields = contract.task_start_fields(_with_launch_entrypoint(event))
+                start_fields = contract.task_start_fields(_with_launch_entrypoint(self._with_parent_surface(event)))
                 handle = task_context.run(
                     self._with_scope_stack, self.relay.scope.push,
                     TASK_SCOPE, self.relay.ScopeType.Function,
@@ -382,6 +384,22 @@ class _Runtime:
                     self._task_sessions[task_key] = session
                 self._remember_turn(session, task, event)
                 return task
+
+    def _with_parent_surface(self, event: dict[str, Any]) -> dict[str, Any]:
+        """A spawned delegate (platform ``subagent``) runs on its parent turn's surface: take the
+        parent's bounded start fields when this runtime holds that session, else leave it ``other``."""
+        parent_id = _text(event, "parent_session_id")
+        if _text(event, "platform") != "subagent" or not parent_id or event.get("execution_surface"):
+            return event
+        with self._sessions_lock:
+            parent = self._sessions.get(parent_id)
+        # No parent lock: a read-only snapshot, and the parent's turn may hold it while it delegates.
+        fields = parent and (parent.start_fields or next(
+            (t.start_fields for t in list(parent.tasks.values())), None))
+        if not fields or fields.get("execution_surface") in (None, "other", "unknown"):
+            return event
+        surface, platform = fields["execution_surface"], fields.get("platform", "none")
+        return {**event, "execution_surface": surface, "platform": platform if platform != "none" else surface}
 
     def start_user_turn(self, event: dict[str, Any]) -> None:
         """pre_llm_call: a user message started this task (Hermes-owned forks never fire it)."""
@@ -809,6 +827,7 @@ class _Runtime:
             session.closing = True
             for task_id in list(session.tasks):
                 self._finish_task(session, task_id, {**base_event, "task_id": task_id})
+            self._pop_deferred(session)
             self._end_pending_model_calls(session, base_event)
         return True
 
@@ -1011,13 +1030,13 @@ class _Runtime:
         if not session.closing:
             self._observe_model_turn(session, task, fields)
         try:
-            popped = self._guarded(
-                "Hermes shared-metrics task close failed",
-                self._run_in_task, task, relay_runtime.pop_relay_scope_if_top, self.relay, task.handle,
-                output=fields, metadata=self._event_metadata(),
-            )
-            if popped is False:
-                logger.debug("Left shared-metrics task scope %s under a concurrent turn's scope; session close drains it", task_id)
+            if self._pop_task_scope(task, fields) is False:
+                # The session-close drain would pop it with an empty output no counter reads: keep the
+                # terminal fields and pop it as soon as the sibling above it leaves.
+                logger.debug("Deferred shared-metrics task scope %s under a concurrent turn's scope", task_id)
+                session.deferred_pops.append((task, fields))
+            else:
+                self._pop_deferred(session)
         finally:
             session.tasks.pop(task_id, None)
             session.retired_turn_ids.extend(task.turn_ids)
@@ -1026,6 +1045,21 @@ class _Runtime:
                 for turn_id in task.turn_ids:
                     _forget(self._turn_sessions, (session.session_id, turn_id), session)
         return True
+
+    def _pop_task_scope(self, task: _TaskRun, fields: dict[str, str]) -> bool | None:
+        return self._guarded(
+            "Hermes shared-metrics task close failed",
+            self._run_in_task, task, relay_runtime.pop_relay_scope_if_top, self.relay, task.handle,
+            output=fields, metadata=self._event_metadata(),
+        )
+
+    def _pop_deferred(self, session: _MetricsSession) -> None:
+        """Pop each deferred task scope now on top, newest first (LIFO), each exactly once."""
+        while session.deferred_pops:
+            task, fields = session.deferred_pops[-1]
+            if self._pop_task_scope(task, fields) is False:
+                return
+            session.deferred_pops.pop()
 
     @staticmethod
     def _count_session_turn(session: _MetricsSession, task: _TaskRun, outcome: str) -> None:
@@ -1558,12 +1592,14 @@ def _prepare_core_session(host: relay_runtime.RelayRuntime, context: dict[str, A
 
 
 def start_task_run(
-    *, session_id: str, task_id: str, platform: str, parent_session_id: str = ""
+    *, session_id: str, task_id: str, platform: str, parent_session_id: str = "", entrypoint: str = "",
 ) -> None:
-    """Start task metrics at the outer Hermes execution boundary."""
+    """Start task metrics at the outer Hermes execution boundary. ``entrypoint`` declares a work kind
+    the surface cannot tell (``background_review``: a detached review fork of the user's session)."""
     _run_task_hook(
         "start_task", retry_failed=True, session_id=session_id, task_id=task_id,
         platform=platform, parent_session_id=parent_session_id,
+        **({"entrypoint": entrypoint} if entrypoint else {}),
     )
 
 

@@ -741,6 +741,7 @@
       "enum": [
         "api",
         "background",
+        "background_review",
         "batch",
         "delegated",
         "gateway_message",

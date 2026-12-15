@@ -336,7 +336,7 @@ def plan_worktree_includes(repo_root: str, wt_path: Path, approve_sensitive=None
     approved = None if approve_sensitive is None else {str(p) for p in approve_sensitive}
     repo_root_resolved = Path(repo_root).resolve()
     wt_path_resolved = Path(wt_path).resolve()
-    plan, seen = [], set()
+    plan, seen, real = [], set(), {}
     for raw in _worktreeinclude_lines(repo_root):
         optional = raw.startswith("?")
         entry = raw.lstrip("?").strip()
@@ -359,7 +359,12 @@ def plan_worktree_includes(repo_root: str, wt_path: Path, approve_sensitive=None
         # Traversal/symlink-escape guard: both resolved endpoints must stay inside their roots.
         if not _path_is_within_root(src_resolved, repo_root_resolved):
             item["reason"] = "outside-repo"
-        elif not _path_is_within_root(dst_resolved, wt_path_resolved):
+            continue
+        # An innocent-looking alias (``local.cfg -> .env``) is judged by what it resolves to.
+        item["sensitive"] = item["sensitive"] or worktree_include_is_sensitive(
+            src_resolved.relative_to(repo_root_resolved).as_posix())
+        real[id(item)] = src_resolved
+        if not _path_is_within_root(dst_resolved, wt_path_resolved):
             item["reason"] = "escapes-worktree"
         elif dst.exists() or dst.is_symlink():
             item["reason"] = "exists"  # tracked by the checkout (or already placed): never overwrite
@@ -373,7 +378,24 @@ def plan_worktree_includes(repo_root: str, wt_path: Path, approve_sensitive=None
             item["reason"] = "optional-absent"
         else:
             item["action"], item["reason"] = "missing", "absent-in-main-checkout"
+    _hold_back_exposing_entries(plan, real)
     return plan
+
+
+def _hold_back_exposing_entries(plan: list, real: dict) -> None:
+    """A placed folder or alias must not reach a credential-like entry the user left unapproved.
+
+    Linking ``config`` exposes ``config/.env``; ``cfg -> config`` and ``local.cfg -> config/.env``
+    do too. Such an entry waits (``review`` / ``exposes-unapproved``) and names the paths it
+    would expose in ``exposes``; approving those paths releases it. Desktop's planner mirrors this.
+    """
+    held = [(real[id(i)], i["path"]) for i in plan if i["reason"] == "needs-approval"]
+    for item in plan:
+        if item["action"] not in ("copy", "link") or not held:
+            continue
+        exposes = [p for target, p in held if _path_is_within_root(target, real[id(item)])]
+        if exposes:
+            item["action"], item["reason"], item["exposes"] = "review", "exposes-unapproved", exposes
 
 
 def _copy_worktree_includes(repo_root: str, wt_path: Path, approve_sensitive=None) -> list:

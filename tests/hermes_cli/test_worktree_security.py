@@ -194,6 +194,34 @@ class TestWorktreeIncludePlan:
         assert [c for c in cases["not_sensitive"] if worktree_include_is_sensitive(c)] == []
 
 
+    def test_folders_and_aliases_never_expose_unapproved_secrets(self, git_repo, tmp_path):
+        """A linked folder or an in-repo alias must not reach a credential-like file left unchecked."""
+        from hermes_cli.worktree_ops import plan_worktree_includes
+
+        (git_repo / "config").mkdir()
+        (git_repo / "config" / ".env").write_text("TOKEN=synthetic\n")
+        (git_repo / "config" / "app.json").write_text("{}\n")
+        (git_repo / "cfg").symlink_to("config")
+        (git_repo / "local.cfg").symlink_to("config/.env")
+        (git_repo / "cache").mkdir()
+        (git_repo / "notes.txt").write_text("n\n")
+        (git_repo / ".worktreeinclude").write_text("config\ncfg\nconfig/.env\nlocal.cfg\ncache\nnotes.txt\n")
+        wt = tmp_path / "wt"
+        wt.mkdir()
+
+        def actions(approve):
+            return {i["path"]: i["action"] for i in plan_worktree_includes(str(git_repo), wt, approve)}
+
+        held = actions([])
+        assert held["config/.env"] == "review"
+        assert held["config"] not in ("copy", "link") and held["cfg"] not in ("copy", "link")
+        assert held["local.cfg"] not in ("copy", "link")
+        assert (held["cache"], held["notes.txt"]) == ("link", "copy")  # safe inputs keep flowing
+        ok = actions(["config/.env", "local.cfg"])
+        assert (ok["config"], ok["cfg"], ok["local.cfg"]) == ("link", "link", "copy")
+        cli = {i["path"]: i for i in plan_worktree_includes(str(git_repo), wt)}  # CLI: listing is consent
+        assert cli["local.cfg"]["action"] == "copy" and cli["local.cfg"]["sensitive"]
+
     def test_desktop_remote_route_holds_back_unapproved_secrets(self, git_repo):
         from hermes_cli import web_git
 
@@ -209,6 +237,13 @@ class TestWorktreeIncludePlan:
 
         approved = web_git.worktree_add(str(git_repo), {"name": "ok", "approveSensitive": [".env"]})
         assert (Path(approved["path"]) / ".env").read_text() == "TOKEN=synthetic\n"
+
+        # Converting an existing branch gets the same inputs and notices as a new branch.
+        subprocess.run(["git", "branch", "feature-x"], cwd=git_repo, check=True, capture_output=True)
+        converted = web_git.worktree_add(str(git_repo), {"existingBranch": "feature-x"})
+        assert {i["path"]: i["action"] for i in converted["includes"]} == actions
+        assert (Path(converted["path"]) / "local.cfg").read_text() == "x=1\n"
+        assert not (Path(converted["path"]) / ".env").exists()
 
 
 class TestWorktreeIncludeEncoding:

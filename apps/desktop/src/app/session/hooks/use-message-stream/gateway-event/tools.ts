@@ -124,6 +124,10 @@ export function retireTurnToolProgress(eventType: string, sessionId: string): vo
   if (eventType === 'message.complete' || eventType === 'error') {
     clearSessionToolProgress(sessionId)
     releaseAgentLease(sessionId)
+  } else if (eventType === 'message.start') {
+    // A new turn never inherits the last one's tab, even when that turn's end
+    // was missed (reconnect, crash): its first look follows the user.
+    releaseAgentLease(sessionId)
   }
 }
 

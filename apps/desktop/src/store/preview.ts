@@ -1451,9 +1451,11 @@ export function openPreview(
   /** Explicit gateway connection owning `runtimeId` (e.g. a pooled background tile
    *  whose stored session id has not bound yet). */
   ownerConnectionId?: null | string,
-  /** The Browser an agent's turn is already working in: its URL opens land
-   *  there rather than in whichever Browser the user is looking at. */
-  preferredBrowserTabId?: string
+  /** Set only for an agent's open (null = its turn works in no Browser yet):
+   *  its URL opens land in the Browser that turn works in, and never in one
+   *  the user took control of. A person's open (undefined) reuses Browsers as
+   *  always, held ones included. */
+  agentBrowserTabId?: null | string
 ): RightRailTabId {
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
@@ -1470,12 +1472,13 @@ export function openPreview(
     viewKey
   )
 
-  // A tab the user took control of is theirs: no open navigates it.
-  const reusableBrowsers = visible.filter(tab => !isPreviewTabHeld(tab.id))
+  // A tab the user took control of is theirs: no agent open navigates it.
+  const agentOpen = agentBrowserTabId !== undefined
+  const reusableBrowsers = agentOpen ? visible.filter(tab => !isPreviewTabHeld(tab.id)) : visible
 
   const existing =
     target.kind === 'url'
-      ? (reusableBrowsers.find(tab => tab.id === preferredBrowserTabId && isBrowserTab(tab)) ??
+      ? (reusableBrowsers.find(tab => tab.id === agentBrowserTabId && isBrowserTab(tab)) ??
         browserTabFor(reusableBrowsers, $rightRailActiveTabId.get()))
       : target.kind === 'file'
         ? fileTabFor(visible, target)

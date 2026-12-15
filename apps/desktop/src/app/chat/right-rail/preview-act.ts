@@ -30,7 +30,7 @@
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
 import { $browserPages } from '@/store/preview'
-import { handBackCheck, pageOrigin, trackAgentAction } from '@/store/preview-lease'
+import { acknowledgeLook, handBackCheck, pageOrigin, trackAgentAction } from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
 import { resolveAgentPreviewTab } from './preview-active-tab'
@@ -44,7 +44,7 @@ import {
   typeText,
   wheelBy
 } from './preview-drive'
-import { activePreviewInput, type PreviewInputHandle } from './preview-input'
+import { abortableInput, activePreviewInput, type PreviewInputHandle } from './preview-input'
 import { activePreviewNav, type PreviewNavHandle } from './preview-nav'
 import { activePreviewScriptRunner, type PreviewScriptRunner } from './preview-script-runner'
 
@@ -548,6 +548,12 @@ function isPageRoot(tag: string | undefined): boolean {
   return !normalized || normalized === 'BODY' || normalized === 'HTML'
 }
 
+function stoppedReason(signal: AbortSignal): string {
+  const reason = typeof signal.reason === 'string' ? signal.reason : 'interrupted'
+
+  return reason === 'timeout' ? 'The action timed out.' : `The action stopped: ${reason}`
+}
+
 /** The loop stopped because the tool timed out or the turn was interrupted.
  *  Say how much landed so the agent does not assume the whole string did. */
 function stoppedType(signal: AbortSignal, typed: number, total: number): PreviewActResult {
@@ -801,11 +807,8 @@ export async function actOnActivePreview(
   }
 
   const { tab } = resolved
-  const recheck = handBackCheck(
-    tab.id,
-    pageOrigin($browserPages.get()[tab.id]?.url ?? tab.target.url),
-    action.kind === 'elements'
-  )
+  const looks = action.kind === 'elements'
+  const recheck = handBackCheck(tab.id, pageOrigin($browserPages.get()[tab.id]?.url ?? tab.target.url), looks)
 
   if (recheck) {
     return { error: recheck, success: false }
@@ -815,7 +818,14 @@ export async function actOnActivePreview(
   const tracked = trackAgentAction(tab.id, signal)
 
   try {
-    return await actOnResolvedPreview(action, tracked.signal, owner)
+    const result = await actOnResolvedPreview(action, tracked.signal, owner)
+
+    // Only an inventory the agent actually received satisfies a hand-back.
+    if (looks && result.success) {
+      acknowledgeLook(tab.id)
+    }
+
+    return result
   } finally {
     tracked.done()
   }
@@ -851,8 +861,22 @@ async function actOnResolvedPreview(
   const run: PreviewScriptRunner = (code, tripSignal) =>
     runner(code, signal && tripSignal ? AbortSignal.any([signal, tripSignal]) : (signal ?? tripSignal))
 
-  const input = activePreviewInput(owner)
-  const perform = () => actWithChannels(action as PreviewActAction, run, input, signal)
+  // Every real input event checks the signal, so a takeover or Stop lands
+  // between two events (mid-glide, mid-backspace), not after the action.
+  const rawInput = activePreviewInput(owner)
+  const input = rawInput && abortableInput(rawInput, signal)
+
+  const perform = async (): Promise<PreviewActResult> => {
+    try {
+      return await actWithChannels(action as PreviewActAction, run, input, signal)
+    } catch (error) {
+      if (signal.aborted) {
+        return { error: stoppedReason(signal), success: false }
+      }
+
+      throw error
+    }
+  }
 
   if (!runner.withActivity) {
     return perform()

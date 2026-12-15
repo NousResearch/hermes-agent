@@ -17,7 +17,7 @@
 
 import { hostHas } from '@/lib/host-capabilities'
 import { $browserPages, type PreviewTab, previewTabsFor } from '@/store/preview'
-import { handBackCheck, pageOrigin } from '@/store/preview-lease'
+import { acknowledgeLook, handBackCheck, pageOrigin } from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
 import { resolveAgentPreviewTab } from './preview-active-tab'
@@ -148,7 +148,8 @@ export async function readActivePreview(
 
   const { tab } = resolved
 
-  // A read is a look at the page: it satisfies a hand-back's destination check.
+  // A read is a look at the page: it may run after a hand-back, and clears
+  // the destination check only once the page text actually came back.
   handBackCheck(tab.id, pageOrigin($browserPages.get()[tab.id]?.url ?? tab.target.url), true)
 
   const { target } = tab
@@ -159,6 +160,8 @@ export async function readActivePreview(
   if (reader) {
     try {
       const page = await reader()
+
+      acknowledgeLook(tab.id)
 
       // Say it on the page. Reading is by far the cheapest thing the agent
       // does — a few hundredths of a second against a model round trip either

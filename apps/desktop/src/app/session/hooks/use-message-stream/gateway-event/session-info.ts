@@ -9,6 +9,7 @@ import { reconcileSessionCompacting } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
+import { releaseAgentLease } from '@/store/preview-lease'
 import { followActiveSessionCwd } from '@/store/projects'
 import { clearAllPrompts } from '@/store/prompts'
 import {
@@ -781,6 +782,8 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
       )
 
       if (endedLiveTurn) {
+        // The recovered turn's Browser tab is no longer its to act in.
+        releaseAgentLease(sessionId)
         // Stays unscoped, like the settle above: a background session's
         // sidebar row has to drop its working dot without the user opening
         // it. This fires on the recovery edge only — once turnLive is false

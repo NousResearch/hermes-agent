@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { retireTurnToolProgress } from '@/app/session/hooks/use-message-stream/gateway-event/tools'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup, noteHoveredTreeGroup } from '@/components/pane-shell/tree/store'
-import { $previewTabs, closeRightRail, closeRightRailTab, type PreviewTab } from '@/store/preview'
+import { selectRightRailTab } from '@/store/layout'
+import { $previewTabs, closeRightRail, closeRightRailTab, openPreview, type PreviewTab } from '@/store/preview'
 import {
+  agentLeasedTabId,
+  agentLeaseTurn,
+  bindAgentLease,
   handBackPreviewTab,
   releaseAgentLease,
   takeControlOfPreviewTab,
@@ -12,6 +17,7 @@ import {
 } from '@/store/preview-lease'
 
 import { actOnActivePreview } from './preview-act'
+import { type PreviewInputEvent, registerPreviewInput } from './preview-input'
 import { registerPreviewScriptRunner } from './preview-script-runner'
 
 // The agent of session s-1, as server-requests.ts addresses it.
@@ -125,5 +131,84 @@ describe('an agent stays in the tab it is working in', () => {
     const look = await actOnActivePreview({ kind: 'elements' }, undefined, AGENT)
 
     expect(look.success).toBe(true)
+  })
+
+  it('a takeover mid-glide stops the click before any button goes down', async () => {
+    const sent: PreviewInputEvent['type'][] = []
+
+    cleanups.push(
+      registerPreviewScriptRunner('url:browser-agent', () =>
+        Promise.resolve(
+          JSON.stringify({
+            acted: 'the button',
+            point: { x: 40, y: 40 },
+            success: true
+          })
+        )
+      ),
+      registerPreviewInput('url:browser-agent', {
+        focus: () => {},
+        send: event => {
+          sent.push(event.type)
+
+          // The user grabs the tab as soon as the pointer starts moving.
+          if (sent.length === 1) {
+            takeControlOfPreviewTab('url:browser-agent', 'https://a.test')
+          }
+        }
+      })
+    )
+
+    const result = await actOnActivePreview({ kind: 'click', selector: '#go' }, undefined, AGENT)
+
+    expect(result.success).toBe(false)
+    expect(sent).toEqual(['mouseMove'])
+  })
+
+  it('a failed look after a hand-back keeps refusing blind actions', async () => {
+    await actOnActivePreview({ kind: 'elements' }, undefined, AGENT)
+    takeControlOfPreviewTab('url:browser-agent', 'https://elsewhere.test')
+    handBackPreviewTab('url:browser-agent')
+    cleanups.push(registerPreviewScriptRunner('url:browser-agent', () => Promise.reject(new Error('page gone'))))
+
+    const look = await actOnActivePreview({ kind: 'elements' }, undefined, AGENT)
+    const blind = await actOnActivePreview({ kind: 'click', ref: 'e1' }, undefined, AGENT)
+
+    expect(look.success).toBe(false)
+    expect(blind.success).toBe(false)
+    expect(blind.error).toContain('handed this tab back')
+  })
+
+  it('a turn boundary, even a missed end, drops the lease and stale binds', () => {
+    bindAgentLease('rt-1', 'url:browser-agent')
+    const turn = agentLeaseTurn('rt-1')
+
+    retireTurnToolProgress('message.start', 'rt-1')
+    expect(agentLeasedTabId('rt-1')).toBeUndefined()
+
+    // An open the finished turn started lands late: it binds nothing.
+    bindAgentLease('rt-1', 'url:browser-agent', turn)
+    expect(agentLeasedTabId('rt-1')).toBeUndefined()
+  })
+
+  it('a person’s link lands in the tab they hold, never the agent’s', () => {
+    bindAgentLease('rt-1', 'url:browser-agent')
+    takeControlOfPreviewTab('url:browser-user', 'https://b.test')
+    selectRightRailTab('url:browser-user')
+
+    openPreview(
+      {
+        kind: 'url',
+        label: 'c',
+        source: 'https://c.test',
+        url: 'https://c.test'
+      },
+      's-1'
+    )
+
+    const byId = new Map($previewTabs.get().map(tab => [tab.id, tab.target.url]))
+
+    expect(byId.get('url:browser-agent')).toBe('https://a.test')
+    expect([...byId.values()]).toContain('https://c.test')
   })
 })

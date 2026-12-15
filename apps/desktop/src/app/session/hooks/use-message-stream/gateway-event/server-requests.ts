@@ -1,6 +1,7 @@
 import type { SetupBeat } from '@hermes/shared'
 
 import { $apiRequestScope } from '@/api/client'
+import { resolveAgentPreviewTab } from '@/app/chat/right-rail/preview-active-tab'
 import {
   hasLivePreviewSurface,
   requestPopoutPreviewAct,
@@ -25,6 +26,7 @@ import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/app
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
+import { trackAgentAction } from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { normalizeProfileKey } from '@/store/profile'
 import {
@@ -459,6 +461,16 @@ const previewRead: Handler = ({ request, sessionId }) => {
   // A browser host has no pop-out and no readable surface to forward to, so
   // asking would only wait out the pop-out timeout before the same answer.
   void (async () => {
+    // A closed or taken-back tab refuses here, before any window is asked: a
+    // pop-out showing a sibling tab must not answer in its place.
+    const refusal = resolveAgentPreviewTab(owner)?.refusal
+
+    if (refusal) {
+      answerValue(request, { error: refusal })
+
+      return
+    }
+
     const result =
       hasLivePreviewSurface(owner) || !hostHas('webviewPreview')
         ? await readActivePreview(opts, owner)
@@ -510,10 +522,10 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
     // non-vault act path below) and answer with the pop-out's result. No pop-out
     // answering (null) falls through to the local binding map, which keeps the
     // legacy behaviour for a pane docked in this window (#150283 pop-out vault).
-    const forwardVault = (operation: string) =>
+    const forwardVault = (operation: string, opSignal: AbortSignal = signal) =>
       hasLivePreviewSurface(owner)
         ? null
-        : requestPopoutPreviewVault({ expression, operation, owner, scope, target }, owner, signal)
+        : requestPopoutPreviewVault({ expression, operation, owner, scope, target }, owner, opSignal)
 
     void loadPreviewVault()
       .then(async mod => {
@@ -538,27 +550,42 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
         }
 
         if (operation === 'evaluate') {
-          // The local binding re-checks isSessionActive itself; the forwarded
-          // path cannot, so gate here before reaching across to the pop-out.
-          if (!hasLivePreviewSurface(owner)) {
-            if (!isSessionActive()) {
-              return { error: 'The session changed before the preview vault action.', success: false as const }
-            }
+          const resolved = resolveAgentPreviewTab(owner)
 
-            const forwarded = await forwardVault('evaluate')
-
-            if (forwarded) {
-              return forwarded
-            }
+          if (resolved && !resolved.tab) {
+            return { error: resolved.refusal, success: false as const }
           }
 
-          return mod.evaluatePreviewVaultBinding({
-            ...scope,
-            expression,
-            isSessionActive,
-            signal,
-            target
-          })
+          // Taking control of the tab stops a fill still waiting for the page,
+          // before it writes anything.
+          const tracked = resolved?.tab ? trackAgentAction(resolved.tab.id, signal) : null
+          const fillSignal = tracked?.signal ?? signal
+
+          try {
+            // The local binding re-checks isSessionActive itself; the forwarded
+            // path cannot, so gate here before reaching across to the pop-out.
+            if (!hasLivePreviewSurface(owner)) {
+              if (!isSessionActive()) {
+                return { error: 'The session changed before the preview vault action.', success: false as const }
+              }
+
+              const forwarded = await forwardVault('evaluate', fillSignal)
+
+              if (forwarded) {
+                return forwarded
+              }
+            }
+
+            return await mod.evaluatePreviewVaultBinding({
+              ...scope,
+              expression,
+              isSessionActive,
+              signal: fillSignal,
+              target
+            })
+          } finally {
+            tracked?.done()
+          }
         }
 
         return { error: 'The preview vault operation is invalid.', success: false as const }
@@ -627,6 +654,15 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
 
   void (async () => {
     try {
+      // A closed or taken-back tab refuses before any window is asked.
+      const refusal = resolveAgentPreviewTab(owner)?.refusal
+
+      if (refusal) {
+        answerValue(request, { error: refusal, success: false })
+
+        return
+      }
+
       // After pop-out the live webview lives in the Browser window; this
       // window still owns the session gate, so forward the action there and
       // answer with the pop-out's result. No pop-out answering (null) falls

@@ -17,10 +17,19 @@
 
 import type { PreviewActAction, PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { previewTabIdsVisibleTo } from '@/store/preview'
+import {
+  bindAgentLease,
+  isPreviewTabHeld,
+  previewLeaseKey,
+  releaseAgentLease,
+  TAKEN_OVER_REASON,
+  trackAgentAction
+} from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { isBrowserWindow, windowBrowserTabId } from '@/store/windows'
 
 import { actOnActivePreview } from './preview-act'
+import { resolveAgentPreviewTab } from './preview-active-tab'
 import { activePreviewNav } from './preview-nav'
 import { type PreviewReadAnswer, type PreviewReadOptions, readActivePreview } from './preview-reader'
 import { activePreviewScriptRunner } from './preview-script-runner'
@@ -59,9 +68,11 @@ type VaultBridgeResult =
   | { success: true }
 
 /** `tabIds`: the tabs the requesting session may see, resolved in the chat
- *  window (it alone knows compression rotations and session tiles). A pop-out
- *  answers only when the tab it shows is among them; absent = unscoped. */
-type BridgeRequest = { id: string; tabIds?: string[] } & (
+ *  window (it alone knows compression rotations and session tiles) — for an
+ *  agent request, exactly the tab its turn works in. A pop-out answers only
+ *  when the tab it shows is among them; absent = unscoped. `runtimeId`: the
+ *  agent asking, so the pop-out shows Take control while it acts. */
+type BridgeRequest = { id: string; runtimeId?: string; tabIds?: string[] } & (
   | { kind: 'act'; payload: ActPayload }
   | { kind: 'read'; payload: PreviewReadOptions }
   | { kind: 'vault'; payload: VaultPayload }
@@ -128,9 +139,21 @@ export function hasLivePreviewSurface(owner?: PreviewOwner): boolean {
   return Boolean(activePreviewScriptRunner(owner) || activePreviewNav(owner))
 }
 
-/** Scope a request to `owner`'s tabs (undefined = an unscoped request). */
-const scopeFor = (owner: PreviewOwner | undefined): { tabIds?: string[] } =>
-  owner === undefined ? {} : { tabIds: previewTabIdsVisibleTo(owner) }
+/** Scope a request to `owner`'s tabs (undefined = an unscoped request); an
+ *  agent request to the one tab its turn works in. */
+function scopeFor(owner: PreviewOwner | undefined): {
+  runtimeId?: string
+  tabIds?: string[]
+} {
+  if (owner === undefined) {
+    return {}
+  }
+
+  const runtimeId = previewLeaseKey(owner) ?? undefined
+  const tab = runtimeId ? resolveAgentPreviewTab(owner)?.tab : undefined
+
+  return { runtimeId, tabIds: tab ? [tab.id] : previewTabIdsVisibleTo(owner) }
+}
 
 function nextId(prefix: string): string {
   seq += 1
@@ -279,18 +302,31 @@ async function runPopoutVaultOperation(payload: VaultPayload, signal?: AbortSign
   }
 
   if (operation === 'evaluate') {
-    return evaluatePreviewVaultBinding({
-      ...scope,
-      expression,
-      // The chat window gated the session before forwarding; the binding's own
-      // document-pinned guard decides whether the page is still the right one.
-      isSessionActive: () => true,
-      // Carry the chat window's cancellation (F5): a Stop while this pop-out
-      // waits to acquire guest activity must abort before the fill reaches the
-      // page, not merely bump a revision after the await.
-      signal,
-      target
-    })
+    const tabId = windowBrowserTabId() ?? ''
+
+    if (isPreviewTabHeld(tabId)) {
+      return { error: TAKEN_OVER_REASON, success: false }
+    }
+
+    // Taking control in this window stops a fill still waiting for the page.
+    const tracked = trackAgentAction(tabId, signal)
+
+    try {
+      return await evaluatePreviewVaultBinding({
+        ...scope,
+        expression,
+        // The chat window gated the session before forwarding; the binding's own
+        // document-pinned guard decides whether the page is still the right one.
+        isSessionActive: () => true,
+        // Carry the chat window's cancellation (F5): a Stop while this pop-out
+        // waits to acquire guest activity must abort before the fill reaches the
+        // page, not merely bump a revision after the await.
+        signal: tracked.signal,
+        target
+      })
+    } finally {
+      tracked.done()
+    }
   }
 
   return { error: 'The preview vault operation is invalid.', success: false }
@@ -349,8 +385,22 @@ export function installPopoutPreviewResponder(): () => void {
     void (async () => {
       try {
         if (request.kind === 'act') {
-          const result = await actOnActivePreview(request.payload as ActPayload)
-          bus.post({ id, kind: 'act', result } satisfies BridgeResponse)
+          // The agent acting here shows Take control on this window's tab for
+          // as long as it acts (its turn's end is seen by the chat window).
+          const key = typeof request.runtimeId === 'string' ? request.runtimeId : null
+
+          if (key) {
+            bindAgentLease(key, windowBrowserTabId() ?? '')
+          }
+
+          try {
+            const result = await actOnActivePreview(request.payload as ActPayload)
+            bus.post({ id, kind: 'act', result } satisfies BridgeResponse)
+          } finally {
+            if (key) {
+              releaseAgentLease(key)
+            }
+          }
 
           return
         }

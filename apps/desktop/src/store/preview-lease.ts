@@ -37,6 +37,10 @@ const handedBack = new Map<string, string>()
 // tab id → aborters of the agent actions running on it right now.
 const inFlight = new Map<string, Set<AbortController>>()
 
+// runtime id → how many turns of it have ended. A lease write captured under
+// an older count belongs to a finished turn and is dropped.
+const endedTurns = new Map<string, number>()
+
 export const TAKEN_OVER_REASON = 'The user took control of this tab.'
 
 /** The lease key of an agent request: its runtime id. A bare id or nothing is
@@ -49,8 +53,14 @@ export function agentLeasedTabId(key: null | string): string | undefined {
   return key ? $previewAgentLeases.get().get(key) : undefined
 }
 
-export function bindAgentLease(key: string, tabId: string): void {
-  if ($previewAgentLeases.get().get(key) === tabId) {
+/** The turn `key` is in now; pass it back to `bindAgentLease` from work that
+ *  awaited something, so a result landing after the turn ended binds nothing. */
+export function agentLeaseTurn(key: string): number {
+  return endedTurns.get(key) ?? 0
+}
+
+export function bindAgentLease(key: string, tabId: string, turn = agentLeaseTurn(key)): void {
+  if (turn !== agentLeaseTurn(key) || $previewAgentLeases.get().get(key) === tabId) {
     return
   }
 
@@ -59,6 +69,8 @@ export function bindAgentLease(key: string, tabId: string): void {
 
 /** The turn of `key` ended: its next look follows the user again. */
 export function releaseAgentLease(key: string): void {
+  endedTurns.set(key, agentLeaseTurn(key) + 1)
+
   if (!$previewAgentLeases.get().has(key)) {
     return
   }
@@ -125,8 +137,9 @@ export function pageOrigin(url: string): string {
 }
 
 /** After a hand-back, the agent's first step on `tabId`: null = proceed. A
- *  look at the page (`looks`) clears the check; any other action refuses while
- *  the page sits on a different site than when the user took it. */
+ *  look at the page (`looks`) may proceed and clears the check only once it
+ *  succeeds (`acknowledgeLook`); any other action refuses while the page sits
+ *  on a different site than when the user took it. */
 export function handBackCheck(tabId: string, currentOrigin: string, looks: boolean): null | string {
   const origin = handedBack.get(tabId)
 
@@ -134,9 +147,13 @@ export function handBackCheck(tabId: string, currentOrigin: string, looks: boole
     return null
   }
 
-  if (looks || origin === currentOrigin) {
+  if (origin === currentOrigin) {
     handedBack.delete(tabId)
 
+    return null
+  }
+
+  if (looks) {
     return null
   }
 
@@ -144,6 +161,12 @@ export function handBackCheck(tabId: string, currentOrigin: string, looks: boole
     `The user handed this tab back on a different site (${currentOrigin}; it was on ${origin}). ` +
     "Call action='elements' to check the page before acting on it."
   )
+}
+
+/** The agent saw the page on `tabId` (a read or inventory that succeeded):
+ *  the hand-back check is satisfied. A failed look leaves it armed. */
+export function acknowledgeLook(tabId: string): void {
+  handedBack.delete(tabId)
 }
 
 /** Register an agent action running on `tabId`, so taking control stops it.

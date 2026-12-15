@@ -152,9 +152,11 @@ def test_dispatch_then_prune(backend, scope_a, monkeypatch):
            for i in range(60)]
     task = {k: record[k] for k in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch",
                                    "task_indexes", "task_transcripts", "scope_id", "user_id", "user_name") if k in record}
-    task["owner_cwd"] = os.getcwd()
 
     def verb(c):
+        assert record["_registration_id"]
+        task["registration_id"] = record["_registration_id"]
+        task["owner_cwd"] = os.getcwd()
         c.record_delegation_dispatch(
             delegation_id="d-new", origin_session="agent:main:cli", origin_ui_session_id="ui-9", parent_session_id="p-9",
             dispatched_at=NOW - 1, owner=OwnerStamp(pid=LIVE_PID, started_at=LIVE_STARTED), task=task,

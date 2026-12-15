@@ -241,6 +241,10 @@ function LibraryState({ body, error, loading, noMatches, onRetry, shown }: Libra
   )
 }
 
+function showBriefings(tab: ArtifactFilter, query: string): boolean {
+  return (tab === 'all' || tab === 'file') && !query
+}
+
 /** The redesign's Library (Figma 1163:17584): the page panel with the kinds and their counts, the
  *  stage with the current kind, an image's preview on the stage and its full-window view. It paints
  *  from the shared item index (store/item-index.ts), so a revisit shows the last list at once. */
@@ -469,7 +473,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   // Briefing series sit above All and Files, built from the same facet-filtered rows, so a picked
   // format or origin narrows them too; a search shows plain matches instead.
-  const briefings = (tab === 'all' || tab === 'file') && !query && (
+  const briefings = showBriefings(tab, query) && (
     <BriefingsStrip artifacts={items} className="library-section" onOpen={openItem} />
   )
 

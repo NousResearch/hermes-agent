@@ -1,3 +1,4 @@
+import { deWorktreeHandoff } from './de_worktree_handoff'
 // Die Projekt-Sektion der Sidebar, zusammengesetzt von de.ts.
 import type { TranslationOverrides } from './define-locale'
 export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
@@ -92,5 +93,6 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `${label} neu anordnen`,
   toggle: (label, open) => `${open ? 'Anzeigen' : 'Ausblenden'} ${label} Sessions`,
   showAllCount: (count: number) => `Alle ${count} Sessions anzeigen`,
-  back: 'Alle Projekte'
+  back: 'Alle Projekte',
+  handoff: deWorktreeHandoff
 }

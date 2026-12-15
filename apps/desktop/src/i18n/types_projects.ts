@@ -1,3 +1,5 @@
+import type { WorktreeHandoffCopy } from './types_worktree_handoff'
+
 // The sidebar projects section's copy shape; `Translations.sidebar.projects`.
 export interface SidebarProjectsTranslations {
   showAllSessions: string
@@ -86,4 +88,5 @@ export interface SidebarProjectsTranslations {
   toggle: (label: string, open: boolean) => string
   showAllCount: (count: number) => string
   back: string
+  handoff: WorktreeHandoffCopy
 }

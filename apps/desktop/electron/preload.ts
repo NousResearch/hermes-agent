@@ -567,6 +567,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     worktreeAdd: (repoPath, options) => ipcRenderer.invoke('hermes:git:worktreeAdd', repoPath, options),
     worktreeRemove: (repoPath, worktreePath, options) =>
       ipcRenderer.invoke('hermes:git:worktreeRemove', repoPath, worktreePath, options),
+    handoffTargets: cwd => ipcRenderer.invoke('hermes:git:handoffTargets', cwd),
+    handoffPreview: (fromPath, toPath) => ipcRenderer.invoke('hermes:git:handoffPreview', fromPath, toPath),
+    handoff: (fromPath, toPath) => ipcRenderer.invoke('hermes:git:handoff', fromPath, toPath),
+    seedCandidates: repoPath => ipcRenderer.invoke('hermes:git:seedCandidates', repoPath),
     branchSwitch: (repoPath, branch) => ipcRenderer.invoke('hermes:git:branchSwitch', repoPath, branch),
     branchList: repoPath => ipcRenderer.invoke('hermes:git:branchList', repoPath),
     baseBranchList: repoPath => ipcRenderer.invoke('hermes:git:baseBranchList', repoPath),

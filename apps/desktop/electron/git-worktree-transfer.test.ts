@@ -7,7 +7,8 @@ import path from 'node:path'
 import { afterEach, test } from 'vitest'
 
 import { addWorktree } from './git-worktree-ops'
-import { handoffTargets, handoffWork, previewHandoff, seedCandidates, TransferError } from './git-worktree-transfer'
+import type { TransferError } from './git-worktree-transfer'
+import { handoffTargets, handoffWork, previewHandoff, seedCandidates } from './git-worktree-transfer'
 
 const ID = ['-c', 'user.email=t@example.com', '-c', 'user.name=T']
 const cleanups: string[] = []
@@ -63,10 +64,11 @@ test('a worktree hands its branch and work to the main checkout and back, staged
   const preview = await previewHandoff(wt, main, 'git')
   assert.deepEqual(preview.blockers, [])
   assert.equal(preview.ahead, 1)
-  assert.deepEqual(
-    preview.changes.map(change => `${change.status}:${change.path}:${change.staged}`).sort(),
-    ['modified:a.txt:true', 'modified:b.txt:false', 'untracked:new.txt:false']
-  )
+  assert.deepEqual(preview.changes.map(change => `${change.status}:${change.path}:${change.staged}`).sort(), [
+    'modified:a.txt:true',
+    'modified:b.txt:false',
+    'untracked:new.txt:false'
+  ])
 
   const moved = await handoffWork(wt, main, 'git')
   assert.equal(moved.branch, 'feat')

@@ -1,3 +1,4 @@
+import { enWorktreeHandoff } from './en_worktree_handoff'
 // The sidebar's projects-section copy, composed by en.ts.
 import type { Translations } from './types'
 export const enProjects: Translations['sidebar']['projects'] = {
@@ -91,5 +92,6 @@ export const enProjects: Translations['sidebar']['projects'] = {
   reorder: label => `Reorder ${label}`,
   toggle: (label, open) => `${open ? 'Show' : 'Hide'} ${label} sessions`,
   showAllCount: count => `Show all ${count} sessions`,
-  back: 'All projects'
+  back: 'All projects',
+  handoff: enWorktreeHandoff
 }

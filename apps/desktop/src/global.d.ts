@@ -99,7 +99,11 @@ declare global {
       // re-dialing a dead remote forever. No-op for local backends (they
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
-      revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<{ ok: boolean; rebuilt: boolean }>
+      revalidateConnection: (opts?: {
+        connectionId?: null | string
+        force?: boolean
+        primary?: boolean
+      }) => Promise<{ ok: boolean; rebuilt: boolean }>
       getGatewayWsUrl: (
         profile?: null | string,
         options?: { signal?: AbortSignal; wake?: boolean }
@@ -653,6 +657,13 @@ declare global {
           options?: { force?: boolean }
         ) => Promise<{ removed: string }>
         branchSwitch: (repoPath: string, branch: string) => Promise<{ branch: string }>
+        // Hand a branch + its uncommitted work between a worktree and the main
+        // checkout. Local only: a remote bridge leaves these unset and the UI hides.
+        handoffTargets?: (cwd: string) => Promise<HermesHandoffTargets | null>
+        handoffPreview?: (fromPath: string, toPath: string) => Promise<HermesHandoffPreview>
+        handoff?: (fromPath: string, toPath: string) => Promise<HermesHandoffOutcome>
+        // The changed files a new worktree may be seeded from (empty on a non-repo).
+        seedCandidates?: (repoPath: string) => Promise<HermesCheckoutChange[]>
         // The local branches, plus the remote-tracking refs that have no local
         // branch, for the "convert a branch into a worktree" picker.
         branchList: (repoPath: string) => Promise<HermesGitBranch[]>
@@ -1916,6 +1927,55 @@ export interface HermesWorktreeAddOptions {
   existingBranch?: string
   /** Skip the free-disk-space check: the user chose "Create anyway". */
   ignoreDiskSpace?: boolean
+  /** Copy these changed paths' current content from the source checkout into the new lane. */
+  seedPaths?: string[]
+}
+
+// One changed path of a checkout, as the hand-off preview and the seed picker list it.
+export interface HermesCheckoutChange {
+  path: string
+  staged: boolean
+  status: 'added' | 'deleted' | 'modified' | 'untracked'
+}
+
+export interface HermesCheckoutSide {
+  branch: null | string
+  head: string
+  isMain: boolean
+  root: string
+}
+
+export type HermesHandoffBlocker =
+  | { code: 'different-repo' | 'no-commit' | 'same-checkout' }
+  | { code: 'locked' | 'operation-in-progress'; detail: string; side: 'destination' | 'source' }
+  | { code: 'destination-dirty'; overlapping: string[]; paths: string[] }
+
+export interface HermesHandoffPreview {
+  ahead: number
+  blockers: HermesHandoffBlocker[]
+  changes: HermesCheckoutChange[]
+  from: HermesCheckoutSide
+  to: HermesCheckoutSide
+}
+
+export type HermesHandoffOutcome =
+  | { ok: true; branch: null | string; moved: number; recoveryRef: string; to: string }
+  | {
+      ok: false
+      code: 'blocked' | 'unwind-failed' | 'unwound'
+      message: string
+      preview?: HermesHandoffPreview
+      recoveryRef?: string
+    }
+
+// Which hand-offs a checkout offers: worktree → main checkout, or a branch
+// back from the main checkout to the worktree it last came from.
+export interface HermesHandoffTargets {
+  back: null | { branch: string; path: string }
+  branch: null | string
+  isMain: boolean
+  mainRoot: string
+  root: string
 }
 
 // A real git worktree as reported by `git worktree list` (source of truth for

@@ -17,7 +17,14 @@ import { execGit } from './no-console-git'
 
 const HANDOFF_REF_ROOT = 'refs/hermes/handoff'
 const IDENTITY = ['-c', 'user.email=hermes@localhost', '-c', 'user.name=Hermes']
-const IN_PROGRESS_MARKERS = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'rebase-merge', 'rebase-apply']
+const IN_PROGRESS_MARKERS = [
+  'MERGE_HEAD',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'BISECT_LOG',
+  'rebase-merge',
+  'rebase-apply'
+]
 const PATCH_FLAGS = ['--binary', '--full-index', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color']
 const PREFIXES = ['--src-prefix=a/', '--dst-prefix=b/']
 
@@ -297,7 +304,11 @@ function refSlug(branch: null | string, head: string): string {
 
 async function saveRecord(gitBin: string, facts: Facts, tree: string, indexTree: string, record: HandoffRecord) {
   const indexCommit = (
-    await git(gitBin, [...IDENTITY, 'commit-tree', indexTree, '-p', facts.head, '-m', 'Hermes hand-off index'], facts.root)
+    await git(
+      gitBin,
+      [...IDENTITY, 'commit-tree', indexTree, '-p', facts.head, '-m', 'Hermes hand-off index'],
+      facts.root
+    )
   ).trim()
 
   const message = `Hermes hand-off snapshot\n\n${JSON.stringify(record)}`
@@ -585,8 +596,10 @@ export async function seedWorktree(gitBin: string, sourcePath: string, dir: stri
 
     const result = await execGit(gitBin, ['apply', '--3way', '--binary', patch], { cwd: dir, timeoutMs: 60_000 })
 
+    // The `worktree_seed_conflict:` prefix survives IPC (only the message
+    // crosses), so the renderer can show its own copy above git's detail.
     if (result.code !== 0) {
-      throw new TransferError('seed-conflict', result.stderr.trim() || 'The selected changes do not apply to this base.')
+      throw new TransferError('seed-conflict', `worktree_seed_conflict: ${result.stderr.trim()}`)
     }
 
     await git(gitBin, ['reset', '-q'], dir)

@@ -1,4 +1,4 @@
-import { type MutableRefObject, useCallback } from 'react'
+import { type MutableRefObject, useCallback, useEffect } from 'react'
 
 import { mainDraftOwner } from '@/app/chat/sidebar/provisional-chats'
 import { translateNow, useI18n } from '@/i18n'
@@ -16,6 +16,7 @@ import {
   setNewChatWorkspaceTarget
 } from '@/store/session'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
+import { setSessionRehome } from '@/store/worktree-handoff'
 import type { SessionRuntimeInfo } from '@/types/hermes'
 
 interface CwdActionsOptions {
@@ -83,12 +84,14 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
     [activeSessionIdRef, requestGateway]
   )
 
-  const changeSessionCwd = useCallback(
-    async (cwd: string, targetSessionId?: string) => {
+  // Resolves true once the chat (or the new-chat draft) works in `cwd`; false
+  // when the backend refused or could only stage the change.
+  const rehomeSessionCwd = useCallback(
+    async (cwd: string, targetSessionId?: string): Promise<boolean> => {
       const trimmed = cwd.trim()
 
       if (!trimmed) {
-        return
+        return false
       }
 
       // A focused tile names its own runtime id. Otherwise the ref, not the
@@ -119,7 +122,7 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
           })
 
           if ($newChatWorkspaceTargetGeneration.get() !== workspaceGeneration || activeSessionIdRef.current) {
-            return
+            return true
           }
 
           // Adopt the backend's normalized cwd so the persisted workspace and
@@ -139,7 +142,7 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
           }
         }
 
-        return
+        return true
       }
 
       const previousCwd = sessionFolder(sessionId)
@@ -160,13 +163,15 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
         noteDraftTabFolder(sessionId, nextCwd)
         openMovedChatProject(sessionRowOwner(sessionId), previousCwd, nextCwd)
         onSessionRuntimeInfo?.(sessionId, { branch: info.branch || '', cwd: nextCwd })
+
+        return true
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
 
         if (!message.includes('unknown method')) {
           notifyError(cwdChangeError(err), copy.cwdChangeFailed)
 
-          return
+          return false
         }
 
         if (primary) {
@@ -181,10 +186,23 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
           title: copy.cwdStagedTitle,
           message: copy.cwdStagedMessage
         })
+
+        return false
       }
     },
     [activeSessionIdRef, copy, onSessionRuntimeInfo, requestGateway]
   )
+
+  const changeSessionCwd = useCallback(
+    async (cwd: string, targetSessionId?: string) => {
+      await rehomeSessionCwd(cwd, targetSessionId)
+    },
+    [rehomeSessionCwd]
+  )
+
+  // The worktree hand-off moves the chat only after git moved the work, and
+  // must know whether it followed (`store/worktree-handoff.ts`).
+  useEffect(() => setSessionRehome(rehomeSessionCwd), [rehomeSessionCwd])
 
   return { changeSessionCwd, refreshProjectBranch }
 }

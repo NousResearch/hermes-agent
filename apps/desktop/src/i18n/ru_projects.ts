@@ -1,5 +1,6 @@
 // Тексты секции проектов в боковой панели; подключается из ru.ts.
 import type { TranslationOverrides } from './define-locale'
+import { ruWorktreeHandoff } from './ru_worktree_handoff'
 export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
   showAllSessions: 'Показать все сессии',
   sectionLabel: 'Проекты',
@@ -90,5 +91,6 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `Изменить порядок ${label}`,
   toggle: (label, open) => `${open ? 'Показать' : 'Скрыть'} сеансы ${label}`,
   showAllCount: count => `Показать все сессии (${count})`,
-  back: 'Все проекты'
+  back: 'Все проекты',
+  handoff: ruWorktreeHandoff
 }

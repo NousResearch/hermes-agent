@@ -5,8 +5,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { resolveRequestedPathForIpc } from './hardening'
 import { seedWorktree } from './git-worktree-transfer'
+import { resolveRequestedPathForIpc } from './hardening'
 import { execGit } from './no-console-git'
 import {
   checkWorktreeSpace,

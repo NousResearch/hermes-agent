@@ -350,15 +350,20 @@ def _refresh_legacy(provider: str, key: tuple[str, str, str, str]) -> None:
 
 
 def _refresh_claimed(provider: str, key: tuple[str, str, str, str], **kwargs: Any) -> None:
-    """Record a failure against the claimed login even if it has never returned a snapshot."""
-    from agent.account_usage import fetch_account_usage
+    """A credential may rotate before the first request or on a 401 retry, even on failure."""
+    from agent.account_usage import _UsageAttempt, fetch_account_usage
 
+    attempt = _UsageAttempt()
     started, ok = time.monotonic(), False
     try:
-        snapshot = fetch_account_usage(provider, **kwargs)  # remembers its own result
+        snapshot = fetch_account_usage(provider, _attempt=attempt, **kwargs)  # remembers its own result
         ok = snapshot is not None and snapshot.available and bool(snapshot.windows)
     finally:
         with _lock:
+            if attempt.identity and not kwargs.get("identity_id") and attempt.identity != key[2]:
+                # Preserve the claimed profile, but pace the account we actually polled.
+                key = (key[0], key[1], attempt.identity, key[3])
+                _last_try[key] = max(_last_try.get(key, 0.0), started)
             if not ok and started > _started.get(key, 0.0):
                 _failed[key] = max(_failed.get(key, 0.0), started)
 

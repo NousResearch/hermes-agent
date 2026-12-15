@@ -704,8 +704,21 @@ def _refresh_anthropic_usage_token(stale_token: str) -> Optional[str]:
     return token if token and token != stale_token else None
 
 
+@dataclass
+class _UsageAttempt:
+    """Per-fetch, non-secret identity, including when a retry raises instead of returning a snapshot."""
+
+    identity: Optional[str] = None
+
+    def anthropic_payload(self, token: str) -> dict:
+        from agent.account_usage_cache import _token_identity
+
+        self.identity = _token_identity("anthropic", token)
+        return _get_anthropic_usage_payload(token)
+
+
 def _fetch_anthropic_account_usage(
-    base_url: Optional[str] = None, api_key: Optional[str] = None
+    base_url: Optional[str] = None, api_key: Optional[str] = None, *, attempt: Optional[_UsageAttempt] = None,
 ) -> Optional[AccountUsageSnapshot]:
     # An explicit api_key (live agent / per-credential pool read) must not be shadowed by
     # the ambient OAuth singleton: fetch_account_usage(base_url, api_key) promises to
@@ -718,8 +731,9 @@ def _fetch_anthropic_account_usage(
     if not _is_oauth_token(token):
         return _snapshot("anthropic", "oauth_usage_api", [], [],
                          unavailable_reason="Anthropic account limits are only available for OAuth-backed Claude accounts.")
+    attempt = attempt or _UsageAttempt()
     try:
-        payload = _get_anthropic_usage_payload(token)
+        payload = attempt.anthropic_payload(token)
     except httpx.HTTPStatusError as exc:
         # The resolver is deliberately read-only, so a pool row whose access token expired while no
         # inference ran (e.g. dashboards polling `hermes usage`) answers 401 here forever. Refresh
@@ -732,7 +746,7 @@ def _fetch_anthropic_account_usage(
         if not refreshed:
             raise
         token = refreshed
-        payload = _get_anthropic_usage_payload(token)
+        payload = attempt.anthropic_payload(token)
     windows = _usage_windows(
         payload, (("five_hour", "Current session"), ("seven_day", "Current week"), ("seven_day_opus", "Opus week"),
                   ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at", fraction=True,
@@ -743,9 +757,7 @@ def _fetch_anthropic_account_usage(
     used_credits, monthly_limit = extra.get("used_credits"), extra.get("monthly_limit")
     if extra.get("is_enabled") and _is_num(used_credits) and _is_num(monthly_limit):
         details.append(f"Extra usage: {used_credits:.2f} / {monthly_limit:.2f} {extra.get('currency') or 'USD'}")
-    from agent.account_usage_cache import _token_identity
-
-    return _snapshot("anthropic", "oauth_usage_api", windows, details, identity=_token_identity("anthropic", token))
+    return _snapshot("anthropic", "oauth_usage_api", windows, details, identity=attempt.identity)
 
 
 def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[str]) -> Optional[AccountUsageSnapshot]:
@@ -849,6 +861,7 @@ def fetch_account_usage(
     provider: Optional[str], *, base_url: Optional[str] = None, api_key: Optional[str] = None,
     read_only: bool = False, identity_id: Optional[str] = None,
     on_error: Optional[Callable[[BaseException], None]] = None,
+    _attempt: Optional[_UsageAttempt] = None,
 ) -> Optional[AccountUsageSnapshot]:
     """Snapshot for *provider*, or None: no credential, no usage endpoint, or an exception from
     the fetch (fail-open — ``/usage`` shows nothing rather than breaking a turn). ``on_error``
@@ -871,8 +884,11 @@ def fetch_account_usage(
     login_id = None
     if identity_id is None:
         login_id = _token_identity(slug, api_key.strip()) if api_key else _login_id(slug)
+    attempt = _attempt or _UsageAttempt()
     try:
-        if fetcher:
+        if fetcher is _fetch_anthropic_account_usage:
+            snapshot = _fetch_anthropic_account_usage(base_url, api_key, attempt=attempt)
+        elif fetcher:
             snapshot = fetcher(base_url, api_key)
         else:
             from providers import get_provider_profile
@@ -888,7 +904,7 @@ def fetch_account_usage(
             # good snapshot stays cached — a windowless snapshot is never stored.
             from agent.account_usage_cache import note_rate_limited
 
-            note_rate_limited(slug, limited.retry_after_s, identity_id=identity_id or login_id,
+            note_rate_limited(slug, limited.retry_after_s, identity_id=identity_id or attempt.identity or login_id,
                               started_monotonic=started)
             return _snapshot(slug, slug, [], [],
                              unavailable_reason=f"Rate limited; retry after {_format_reset(limited.reset_at)}")

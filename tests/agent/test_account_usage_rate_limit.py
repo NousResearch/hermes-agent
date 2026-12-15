@@ -183,3 +183,50 @@ def test_broken_worker_does_not_strand_the_remaining_accounts(monkeypatch):
     with pytest.raises(RuntimeError, match="worker failed"):
         cache._refresh_entries(requests)
     assert not cache._inflight
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_rotated_usage_failure_belongs_only_to_the_final_request(monkeypatch, status):
+    from agent import account_usage as usage
+
+    a, b = _FAKE_OAUTH + "A", _FAKE_OAUTH + "B"
+    current = [a]
+    calls = []
+    monkeypatch.setattr(cache, "_login_id", lambda slug: cache._token_identity(slug, current[0]))
+    monkeypatch.setattr(usage, "resolve_anthropic_token", lambda: a)
+    monkeypatch.setattr(usage, "_refresh_anthropic_usage_token", lambda _: b)
+
+    def request(token):
+        calls.append(token[-1])
+        if len(calls) == 1:
+            return {"five_hour": {"utilization": 0.23}}
+        current[0] = b
+        return _429Client("600", 401 if token == a else status).get("https://usage.invalid")
+
+    monkeypatch.setattr(usage, "_get_anthropic_usage_payload", request)
+    good = fetch_account_usage("anthropic", api_key=b)
+    for worker in cache.refresh_account_usage_async(["anthropic"]):
+        worker.join(10)
+    assert calls == ["B", "A", "B"]
+    dated = cache.last_known_account_usage("anthropic", cache.cached_account_usage("anthropic"))
+    assert dated and dated.snapshot is good and dated.snapshot.windows[0].used_percent == 23
+    assert dated.reason == ("throttled" if status == 429 else "failed")
+    assert cache.refresh_account_usage_async(["anthropic"]) == []
+    first = cache._key("anthropic", cache._token_identity("anthropic", a))
+    assert first not in cache._failed and first not in cache._rate_limited_until
+    assert cache._claim_refresh(first, time.monotonic() + 130)
+
+
+def test_pre_request_refresh_direct_read_throttles_new_login_not_an_ambiguous_slot(monkeypatch):
+    from agent import account_usage as usage
+
+    fresh = _FAKE_OAUTH + "B"
+    monkeypatch.setattr(cache, "_login_id", lambda _: cache._AMBIGUOUS)
+    monkeypatch.setattr(usage, "resolve_anthropic_token", lambda: fresh)
+    _fake_429(monkeypatch, "600")
+    result = fetch_account_usage("anthropic")
+    assert result and not result.windows and fresh not in repr(result)
+    key = cache._key("anthropic", cache._token_identity("anthropic", fresh))
+    assert key in cache._failed and not cache._claim_refresh(key, time.monotonic() + 590)
+    assert cache._claim_refresh(cache._key("anthropic", "unrelated"), time.monotonic())
+    assert fresh not in repr(cache._rate_limited_until)

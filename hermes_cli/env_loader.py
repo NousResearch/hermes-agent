@@ -468,11 +468,20 @@ def _capture_launch_environ() -> None:
             _LAUNCH_ENVIRON = dict(os.environ)
 
 
+def _reload_published_names(env: dict[str, str]) -> frozenset[str]:
+    """For launch capture under the publication lock: keep provenance, not previous grants."""
+    return frozenset(name for name, digest in _RELOAD_RECEIPTS.items()
+                     if name in env and hashlib.sha256(os.fsencode(env[name])).digest() == digest)
+
+
 def is_dotenv_publication(name: str, value: str) -> bool:
-    """Is this still a value published by a dotenv load or an explicit /reload?"""
+    """A multiplexed RPC may still see the launch publication after the live one rotated."""
     with _DOTENV_LOCK:
-        return (value in dotenv_published_values(name)
-                or _RELOAD_RECEIPTS.get(name) == hashlib.sha256(os.fsencode(value)).digest())
+        if (value in dotenv_published_values(name)
+                or _RELOAD_RECEIPTS.get(name) == hashlib.sha256(os.fsencode(value)).digest()):
+            return True
+    policy = _launch_policy()
+    return policy is not None and policy._launch_env_dotenv_publication(name, value)
 
 
 def publish_env_changes(before: dict[str, str], staged: dict[str, str], dotenv_names: set[str]) -> int:
@@ -483,9 +492,10 @@ def publish_env_changes(before: dict[str, str], staged: dict[str, str], dotenv_n
     with _DOTENV_LOCK:
         for name in dotenv_names & staged.keys():
             _RELOAD_RECEIPTS[name] = hashlib.sha256(os.fsencode(staged[name])).digest()
-    os.environ.update({name: staged[name] for name in changed if name in staged})
-    for name in changed - staged.keys():
-        os.environ.pop(name, None)
+        # Launch capture takes this lock to freeze the environment and its provenance together.
+        os.environ.update({name: staged[name] for name in changed if name in staged})
+        for name in changed - staged.keys():
+            os.environ.pop(name, None)
     return sum(name in before or name in dotenv_names for name in changed)
 
 

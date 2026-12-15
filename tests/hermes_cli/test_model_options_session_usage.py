@@ -405,13 +405,11 @@ def test_codex_session_requires_one_owner_across_aliases(calls, tmp_path, monkey
     assert not calls
 
 
-@pytest.mark.parametrize("initial_load", [True, False])
-def test_numbered_env_removal_revokes_warm_and_cold_usage(calls, tmp_path, monkeypatch, initial_load):
+@pytest.fixture
+def numbered_grant(calls, tmp_path, monkeypatch):
     import os
 
     from hermes_cli import env_loader
-    from hermes_cli.config import reload_env
-    from hermes_cli.runtime_provider import resolve_runtime_provider
 
     home = tmp_path / "profile"
     home.mkdir(exist_ok=True)
@@ -425,6 +423,18 @@ def test_numbered_env_removal_revokes_warm_and_cold_usage(calls, tmp_path, monke
     monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", A)
     path = home / ".env"
+    return home, name, path
+
+
+@pytest.mark.parametrize("initial_load", [True, False])
+def test_numbered_env_removal_revokes_warm_and_cold_usage(calls, numbered_grant, initial_load):
+    import os
+
+    from hermes_cli import env_loader
+    from hermes_cli.config import reload_env
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    home, name, path = numbered_grant
     path.write_text(f"{name}={B}\n")
     if initial_load:
         env_loader.load_hermes_dotenv(hermes_home=home, project_env=home / "absent", load_external_secrets=False)
@@ -453,3 +463,63 @@ def test_numbered_env_removal_revokes_warm_and_cold_usage(calls, tmp_path, monke
     reload_env()
     assert not row(rotated, NATIVE)
     assert not calls
+
+
+@pytest.mark.parametrize("source", ["cold", "warm", "shell", "initial"])
+def test_frozen_launch_grant_after_rotation_and_removal(calls, numbered_grant, monkeypatch, source, request):
+    import os
+
+    from agent.secret_scope import reset_multiplex_context, set_multiplex_context
+    from hermes_cli import env_loader
+    from hermes_cli.config import reload_env
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from tui_gateway import launch_profile_policy as policy
+
+    home, name, path = numbered_grant
+    monkeypatch.setattr(policy, "_snapshot", None)
+    monkeypatch.setattr(policy, "_snapshot_dotenv_record", {})
+    monkeypatch.setattr(policy, "_source_writes", {})
+    monkeypatch.setattr(policy, "_snapshot_dotenv_names", frozenset())
+    if source == "shell":
+        monkeypatch.setenv(name, B)
+    else:
+        path.write_text(f"{name}={B}\n")
+        if source == "initial":
+            env_loader.load_hermes_dotenv(hermes_home=home, project_env=home / "absent", load_external_secrets=False)
+        else:
+            reload_env()
+    resolve_runtime_provider(requested="openrouter", target_model="openai/gpt-4o")
+    assert policy.capture_launch_env()[name] == B
+    token = set_multiplex_context(True)
+    request.addfinalizer(lambda: reset_multiplex_context(token))
+    if source == "warm":
+        with policy.launch_profile_runtime_scope(home):
+            row(A, NATIVE)
+            join()
+            assert any(acct["label"] == name and acct["windows"] for acct in row(A, NATIVE)["accounts"])
+    rotated = "sk-or-v1-synthetic-C"
+    path.write_text(f"{name}={rotated}\n")
+    if source == "initial":
+        env_loader.load_hermes_dotenv(hermes_home=home, project_env=home / "absent", load_external_secrets=False)
+    else:
+        reload_env()
+    with policy.launch_profile_runtime_scope(home):
+        assert not row(B, NATIVE)
+        if source == "warm":
+            calls.clear()
+            row(A, NATIVE)
+            join()
+            assert [key for _, key, _ in calls] == [rotated, rotated]
+    path.write_text("")
+    reload_env()
+    assert os.environ[name] == rotated
+    calls.clear()
+    with policy.launch_profile_runtime_scope(home):
+        assert policy.launch_secret_scope(home)[name] == B  # generic launch semantics unchanged
+        row(A, NATIVE)
+        join()
+        accounts = row(A, NATIVE)["accounts"]
+        assert any(acct["label"] == name and acct["windows"] for acct in accounts) == (source == "shell")
+        assert any(key == B for _, key, _ in calls) == (source == "shell")
+        assert all(key != rotated for _, key, _ in calls)
+        assert any(acct["label"] == "OPENROUTER_API_KEY" and acct["windows"] for acct in accounts)

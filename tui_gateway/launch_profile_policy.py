@@ -35,6 +35,9 @@ _snapshot: Optional[dict[str, str]] = None
 # resolve against the snapshot with that output peeled back: by this record, as a later reload's no
 # longer matches the frozen values, applied to the snapshot as it is now, as it follows secret sources.
 _snapshot_dotenv_record: dict[str, tuple[Optional[str], str, int]] = {}
+# Explicit /reload writes are not template-expansion passes. Keep their names separate
+# so attribution cannot change interpolation or duplicate any credential values.
+_snapshot_dotenv_names: frozenset[str] = frozenset()
 # Per (profile home key, name): a secret-source write the frozen launch env holds — (source, value the
 # source put in the snapshot, the snapshot's value before the source's first write or None). Kept apart
 # from env_loader's ``os.environ`` write record on purpose: that record is dropped or retargeted whenever
@@ -49,7 +52,7 @@ def capture_launch_env() -> dict[str, str]:
     Called at activation, immediately before the first secondary home is registered as
     served — the last moment ambient env is provably the launch profile's.
     """
-    global _snapshot, _snapshot_dotenv_record, _source_writes
+    global _snapshot, _snapshot_dotenv_record, _snapshot_dotenv_names, _source_writes
     with _lock:
         if _snapshot is not None:
             return dict(_snapshot)
@@ -60,8 +63,18 @@ def capture_launch_env() -> dict[str, str]:
         if _snapshot is None:
             _snapshot = dict(os.environ)
             _snapshot_dotenv_record = loader.dotenv_publication_record() if loader is not None else {}
+            _snapshot_dotenv_names = loader._reload_published_names(_snapshot) if loader is not None else frozenset()
             _source_writes = _source_writes_held_by(_snapshot)
         return dict(_snapshot)
+
+
+def _launch_env_dotenv_publication(name: str, value: str) -> bool:
+    """Read the frozen value's origin without triggering capture on single-profile hosts."""
+    with _lock:
+        if _snapshot is None or _snapshot.get(name) != value:
+            return False
+        record = _snapshot_dotenv_record.get(name)
+        return name in _snapshot_dotenv_names or (record is not None and record[1] == value)
 
 
 def launch_template_env() -> dict[str, str]:

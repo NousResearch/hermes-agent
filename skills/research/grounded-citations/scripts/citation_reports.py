@@ -290,29 +290,6 @@ def rewrite_worker_draft(report: str | Path, worker: str, draft: Path, local_map
 # ---------------------------------------------------------------------------
 
 
-def _appendix_refs(data: dict[str, Any], cited: set[int]) -> set[int]:
-    """Ids the limitations appendix names beyond the prose: origins and open-claim accounts."""
-    by_id = {s["id"]: s for s in data["sources"]}
-    refs = {provenance.origin_root(by_id, i) for i in cited if i in by_id}
-    # Read the authored fields, not formatted output: a trailing [n] becomes
-    # [n]: in a claim heading, and error diagnostics can contain literal [n].
-    annotations = []
-    for sid in cited & by_id.keys():
-        source = by_id[sid]
-        if source.get("origin_reason"):
-            annotations.append(source["origin_reason"])
-        if not provenance.fully_read(source):
-            annotations.extend(e["note"] for e in source.get("reads", []) if e.get("note") and provenance.authored_note(e))
-    for claim in data.get("claims", []):
-        if claim.get("status") != "resolved":
-            refs.update(claim["accounts"])
-            annotations.extend((claim["text"], claim["reason"]))
-    for annotation in annotations:
-        for prose, _ in provenance.annotation_parts(annotation):
-            refs.update(cited_ids(prose))
-    return refs
-
-
 def _reader_safe(source: dict[str, Any]) -> dict[str, Any]:
     safe = {**source, "url": provenance.redact_url(source["url"]), "title": provenance.redact_text(source.get("title") or "")}
     if source.get("alias"):
@@ -326,8 +303,9 @@ def compose_publication(
 ) -> str:
     """The shareable document; ``redact=False`` keeps ledger values for verification."""
     cited = cited_ids(draft_text)
-    appendix = provenance.render_limitations(data, only=cited) if limitations else ""
-    listed = cited | (_appendix_refs(data, cited) if appendix else set())
+    refs = provenance.AppendixRefs(cited_ids)
+    appendix = provenance.render_limitations(data, only=cited, refs=refs) if limitations else ""
+    listed = cited | refs.ids
     sources = sorted(data["sources"], key=lambda s: s["id"])
     body = strip_sources_block(draft_text).rstrip("\n")
     if redact:

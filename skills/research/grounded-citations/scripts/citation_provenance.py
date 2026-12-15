@@ -23,7 +23,7 @@ import hashlib
 import re
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 # Ranked: a later full read outranks an earlier snippet; "unavailable" never
@@ -195,10 +195,6 @@ def read_badge(entry: dict[str, Any]) -> str:
     if entry.get("quotes") and best in ("partial", "retrieved"):
         label += ", excerpt matched"
     return label
-
-
-def read_notes(entry: dict[str, Any]) -> list[str]:
-    return [r["note"] for r in entry.get("reads") or [] if r.get("note")]
 
 
 def fully_read(entry: dict[str, Any]) -> bool:
@@ -394,15 +390,32 @@ def display_name(entry: dict[str, Any]) -> str:
     return f"{url} — {title}" if title else url
 
 
-def _ref(sid: int) -> str:
-    return f"[{sid}]"
+class AppendixRefs:
+    """Record only references emitted by the renderer, before it adds punctuation."""
+
+    def __init__(self, cited_ids: Callable[[str], set[int]] | None = None):
+        self.ids: set[int] = set()
+        self.cited_ids = cited_ids
+
+    def ref(self, sid: int) -> str:
+        self.ids.add(sid)
+        return f"[{sid}]"
+
+    def annotation(self, text: str) -> str:
+        rendered = redact_text(text)
+        if self.cited_ids:
+            for prose, _ in annotation_parts(rendered):
+                self.ids.update(self.cited_ids(prose))
+        return rendered
 
 
 def _class_name(entry: dict[str, Any]) -> str:
     return (entry.get("class") or {}).get("name", "")
 
 
-def _origin_lines(picked: list[dict[str, Any]], by_id: dict[int, dict[str, Any]]) -> list[str]:
+def _origin_lines(
+    picked: list[dict[str, Any]], by_id: dict[int, dict[str, Any]], refs: AppendixRefs
+) -> list[str]:
     groups: dict[int, list[int]] = {}
     for s in picked:
         groups.setdefault(origin_root(by_id, s["id"]), []).append(s["id"])
@@ -413,8 +426,8 @@ def _origin_lines(picked: list[dict[str, Any]], by_id: dict[int, dict[str, Any]]
         copies = [m for m in members if m != root]
         reason = by_id[copies[0]].get("origin_reason", "") if copies else ""
         lines.append(
-            f"- One origin {_ref(root)}: copies {', '.join(_ref(m) for m in copies)}"
-            + (f" ({redact_text(reason)})" if reason else "")
+            f"- One origin {refs.ref(root)}: copies {', '.join(refs.ref(m) for m in copies)}"
+            + (f" ({refs.annotation(reason)})" if reason else "")
         )
     return lines
 
@@ -426,7 +439,9 @@ def _origin_class(root: int, members: list[dict[str, Any]], by_id: dict[int, dic
     return next((n for n in named if n), "")
 
 
-def _class_lines(picked: list[dict[str, Any]], by_id: dict[int, dict[str, Any]]) -> list[str]:
+def _class_lines(
+    picked: list[dict[str, Any]], by_id: dict[int, dict[str, Any]], refs: AppendixRefs
+) -> list[str]:
     groups: dict[int, list[dict[str, Any]]] = {}
     for s in picked:
         groups.setdefault(origin_root(by_id, s["id"]), []).append(s)
@@ -445,34 +460,41 @@ def _class_lines(picked: list[dict[str, Any]], by_id: dict[int, dict[str, Any]])
         if set(origins_by_class) <= {"vendor"}:
             lines.append("- All classified evidence comes from vendors; no independent account.")
     if unclassified:
-        lines.append("Unclassified: " + ", ".join(_ref(i) for i in unclassified) + ".")
+        lines.append("Unclassified: " + ", ".join(refs.ref(i) for i in unclassified) + ".")
     return lines
 
 
-def _read_lines(picked: list[dict[str, Any]]) -> list[str]:
+def _read_lines(
+    picked: list[dict[str, Any]], refs: AppendixRefs
+) -> list[str]:
     lines = []
     for s in picked:
         if fully_read(s):
             continue
-        notes = read_notes(s)
+        notes = [
+            refs.annotation(event["note"]) if authored_note(event) else event["note"]
+            for event in s.get("reads") or [] if event.get("note")
+        ]
         detail = f" ({'; '.join(notes)})" if notes else ""
-        lines.append(f"- {_ref(s['id'])} {read_badge(s)}{detail}")
+        lines.append(f"- {refs.ref(s['id'])} {read_badge(s)}{detail}")
     return (["Not fully read:"] + lines) if lines else []
 
 
-def _claim_lines(claims: list[dict[str, Any]], by_id: dict[int, dict[str, Any]], heading: str) -> list[str]:
+def _claim_lines(
+    claims: list[dict[str, Any]], by_id: dict[int, dict[str, Any]], heading: str, refs: AppendixRefs
+) -> list[str]:
     open_claims = [c for c in claims if c.get("status") != "resolved"]
     if not open_claims:
         return []
     lines = [heading]
     for c in open_claims:
         accounts = " vs ".join(
-            _ref(a) + (f" ({_class_name(by_id[a])})" if a in by_id and _class_name(by_id[a]) else "")
+            refs.ref(a) + (f" ({_class_name(by_id[a])})" if a in by_id and _class_name(by_id[a]) else "")
             for a in c["accounts"]
         )
         shared = len({origin_root(by_id, a) for a in c["accounts"]}) < 2
         note = "; all accounts share one origin" if shared else ""
-        lines.append(f"- {c['id']} {redact_text(c['text'])}: {accounts}. {redact_text(c['reason'])}{note}")
+        lines.append(f"- {c['id']} {refs.annotation(c['text'])}: {accounts}. {refs.annotation(c['reason'])}{note}")
     return lines
 
 
@@ -482,19 +504,23 @@ def _pick(data: dict[str, Any], only: set[int] | None) -> tuple[list[dict[str, A
     return picked, by_id
 
 
-def render_limitations(data: dict[str, Any], only: set[int] | None = None) -> str:
+def render_limitations(
+    data: dict[str, Any], only: set[int] | None = None, *, refs: AppendixRefs | None = None
+) -> str:
     """Compact appendix: independence, classes, partial reads, open claims."""
     picked, by_id = _pick(data, only)
     if not picked:
         return ""
-    body = _origin_lines(picked, by_id) + _class_lines(picked, by_id) + _read_lines(picked)
-    body += _claim_lines(data.get("claims", []), by_id, "Unresolved claims:")
+    refs = refs or AppendixRefs()
+    body = _origin_lines(picked, by_id, refs) + _class_lines(picked, by_id, refs) + _read_lines(picked, refs)
+    body += _claim_lines(data.get("claims", []), by_id, "Unresolved claims:", refs)
     return "\n".join(["## Source limitations", "", *body])
 
 
 def render_receipt(data: dict[str, Any], cited: set[int] | None = None) -> str:
     """Inputs-used page built only from recorded read events and citations."""
     picked, by_id = _pick(data, None)
+    refs = AppendixRefs()
     public, private, listed = [], [], 0
     for s in picked:
         reads = s.get("reads") or []
@@ -506,7 +532,7 @@ def render_receipt(data: dict[str, Any], cited: set[int] | None = None) -> str:
             continue
         if not reads and not was_cited:
             continue
-        line = f"- {_ref(s['id'])} {display_name(s)}: {read_badge(s)}" + (" (cited)" if was_cited else "")
+        line = f"- {refs.ref(s['id'])} {display_name(s)}: {read_badge(s)}" + (" (cited)" if was_cited else "")
         (private if s.get("kind") == "private" else public).append(line)
     out = ["## Inputs used", ""]
     if public:
@@ -515,5 +541,5 @@ def render_receipt(data: dict[str, Any], cited: set[int] | None = None) -> str:
         out += ["Private inputs (named by alias):", *private]
     if listed:
         out.append(f"Listed but not read: {listed} private input(s).")
-    out += _claim_lines(data.get("claims", []), by_id, "Unresolved questions:")
+    out += _claim_lines(data.get("claims", []), by_id, "Unresolved questions:", refs)
     return "\n".join(out) if len(out) > 2 else ""

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -148,9 +149,34 @@ def _tool(
     return _exec
 
 
+# The typed in-app browser (read the page, act on it) a delegated child reaches through its Desktop parent:
+# the child inherits the parent's ``desktop_ui`` tools but no GUI callbacks of its own. Looked up per call,
+# so a background child never keeps a finished turn's bridge and fails closed once the parent has none.
+_PARENT_PREVIEW_CALLBACKS = frozenset({"read_preview_callback", "drive_preview_callback"})
+
+
+def _gui_callback(agent, callback_attr: str):
+    callback = getattr(agent, callback_attr, None)
+    if callback_attr not in _PARENT_PREVIEW_CALLBACKS:
+        return callback
+    root = agent
+    while (ref := getattr(root, "_delegate_parent_ref", None)) and (parent := ref()) is not None:
+        root = parent
+        callback = callback or getattr(root, callback_attr, None)
+    if callback is None:
+        return None
+    # The parent and its workers share the one preview pane: one request at a time across the tree.
+    lock = vars(root).setdefault("_preview_bridge_lock", threading.Lock())
+
+    def serialized(*args, **kwargs):
+        with lock:
+            return callback(*args, **kwargs)
+    return serialized
+
+
 def _callback_tool(module: str, func: str, callback_attr: str, *arg_specs: _ArgSpec) -> InlineToolExecutor:
-    """Executor for a GUI-callback tool: mapped args plus ``callback=getattr(agent, callback_attr, None)``."""
-    return _tool(module, func, *arg_specs, callback=lambda agent, ctx: getattr(agent, callback_attr, None))
+    """Executor for a GUI-callback tool: mapped args plus ``callback=_gui_callback(agent, callback_attr)``."""
+    return _tool(module, func, *arg_specs, callback=lambda agent, ctx: _gui_callback(agent, callback_attr))
 
 
 def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:

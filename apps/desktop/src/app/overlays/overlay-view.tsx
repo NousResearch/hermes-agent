@@ -96,7 +96,7 @@ interface OverlayViewProps {
   titlebarActions?: ReactNode
 }
 
-function ClassicOverlayTitlebar({
+export function ClassicOverlayTitlebar({
   closeLabel,
   headerContent,
   onClose,

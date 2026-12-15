@@ -10,6 +10,7 @@ interface FixtureState {
   macStart?: number
   nativeTop?: number
   shell?: 'classic' | 'portal'
+  surface?: 'browser-popout' | 'classic-overlay' | 'secondary-strip' | null
   showWcoGuide?: boolean
   theme?: 'dark' | 'light'
   customWindowControls?: boolean
@@ -605,6 +606,7 @@ test('zero -webkit-app-region: drag elements or pseudo-elements intersect Window
 
   const scenarios: {
     dir: 'ltr' | 'rtl'
+    expectSurface?: string
     name: string
     state: FixtureState
     viewport: { height: number; width: number }
@@ -740,6 +742,66 @@ test('zero -webkit-app-region: drag elements or pseudo-elements intersect Window
         wcoWidth: 144
       },
       viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'ltr',
+      expectSurface: '[data-fixture-surface="classic-overlay"] [data-window-drag]',
+      name: 'Classic overlay titlebar (far-end drag strip)',
+      state: {
+        customWindowControls: true,
+        mode: 'advanced',
+        panelOpen: false,
+        rootFontSize: 16,
+        shell: 'classic',
+        surface: 'classic-overlay',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'rtl',
+      expectSurface: '[data-fixture-surface="classic-overlay"] [data-window-drag]',
+      name: 'Classic overlay titlebar (RTL far-end drag strip)',
+      state: {
+        customWindowControls: true,
+        mode: 'advanced',
+        panelOpen: false,
+        rootFontSize: 16,
+        shell: 'classic',
+        surface: 'classic-overlay',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'ltr',
+      expectSurface: '[data-fixture-surface="secondary-strip"] [aria-hidden="true"]',
+      name: 'Secondary window titlebar strip',
+      state: {
+        customWindowControls: true,
+        mode: 'advanced',
+        panelOpen: false,
+        rootFontSize: 16,
+        shell: 'portal',
+        surface: 'secondary-strip',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'ltr',
+      expectSurface: '[data-fixture-surface="browser-popout"]',
+      name: 'Browser pop-out shell titlebar',
+      state: {
+        customWindowControls: true,
+        mode: 'advanced',
+        panelOpen: false,
+        rootFontSize: 16,
+        shell: 'classic',
+        surface: 'browser-popout',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 1280 }
     }
   ]
 
@@ -752,6 +814,13 @@ test('zero -webkit-app-region: drag elements or pseudo-elements intersect Window
         document.documentElement.dir = dir
       }, scenario.dir)
       await setState(page, scenario.state)
+
+      if (scenario.expectSurface) {
+        expect(
+          await page.locator(scenario.expectSurface).count(),
+          `${scenario.name}: the real drag surface must be mounted`
+        ).toBe(1)
+      }
 
       const audit = await page.evaluate(() => {
         type BoxLike = { bottom: number; left: number; right: number; top: number }

@@ -6,14 +6,18 @@ import '@/app/redesign/portal-shell.css'
 
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
+import type { CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 
+import { BrowserPopoutShell } from '@/app/chat/browser-popout-shell'
+import { ClassicOverlayTitlebar } from '@/app/overlays/overlay-view'
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { isSidePanelZone } from '@/app/redesign/developer-tool-panel'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { installTitlebarBandProperty } from '@/app/shell/use-touch-titlebar'
 import { WindowControls } from '@/app/shell/window-controls'
+import { SecondaryTitlebarStrip } from '@/components/assistant-ui/thread/list'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
@@ -31,8 +35,11 @@ import { $shellChoice, installShellAttribute } from '@/store/shell-variant'
 import { ThemeProvider } from '@/themes/context'
 import { portalTheme } from '@/themes/portal'
 
+export type FixtureSurface = 'browser-popout' | 'classic-overlay' | 'secondary-strip'
+
 export interface FixtureOptions {
   mode?: InterfaceMode
+  surface?: FixtureSurface | null
   panelOpen?: boolean
   wcoWidth?: number
   macStart?: number
@@ -50,6 +57,7 @@ export interface FixtureOptions {
 
 const SECOND_CHAT_PANE_ID = 'session-tile:second'
 const $fixtureModal = atom<'dialog' | 'sheet' | null>(null)
+const $fixtureSurface = atom<FixtureSurface | null>(null)
 const controlClicks: string[] = []
 const modalDismissals: string[] = []
 
@@ -246,6 +254,7 @@ function FixtureModal() {
 
 function FixtureShell() {
   const widthClass = useStore($widthClass)
+  const surface = useStore($fixtureSurface)
 
   // Keep `$narrowViewport` in sync with `$widthClass` just like the real Portal shell.
   const narrow = widthClass !== 'wide'
@@ -284,6 +293,36 @@ function FixtureShell() {
                 </div>
               </div>
               <WcoOverlayGuide />
+              {/* The three real surfaces this PR carves, mounted only when a scenario asks for
+                  them so the same overlap audit can see their actual drag strips. */}
+              {surface === 'classic-overlay' && (
+                <div
+                  className="pointer-events-none fixed inset-x-0 top-0 z-10"
+                  data-fixture-surface="classic-overlay"
+                  style={
+                    {
+                      '--titlebar-height': '34px',
+                      height: 'calc(var(--titlebar-height) + 0.1875rem)'
+                    } as CSSProperties
+                  }
+                >
+                  <ClassicOverlayTitlebar closeLabel="Close" onClose={() => undefined} />
+                </div>
+              )}
+              {surface === 'secondary-strip' && (
+                <div
+                  className="pointer-events-none fixed inset-x-0 top-0 z-10"
+                  data-fixture-surface="secondary-strip"
+                  style={{ '--titlebar-height': '34px', height: 'var(--titlebar-height)' } as CSSProperties}
+                >
+                  <SecondaryTitlebarStrip />
+                </div>
+              )}
+              {surface === 'browser-popout' && (
+                <div className="fixed inset-0 z-0" data-fixture-surface="browser-popout">
+                  <BrowserPopoutShell />
+                </div>
+              )}
               <FixtureWindowControls />
               <FixtureModal />
             </div>
@@ -308,6 +347,7 @@ function setFixtureState(options: FixtureOptions) {
     shell = 'portal',
     showWcoGuide = false,
     stackedChats = false,
+    surface = null,
     theme = 'dark',
     wcoWidth = 0
   } = options
@@ -316,6 +356,7 @@ function setFixtureState(options: FixtureOptions) {
   controlClicks.length = 0
   modalDismissals.length = 0
   $fixtureModal.set(modal)
+  $fixtureSurface.set(surface)
   document.documentElement.style.fontSize = rootFontSize ? `${rootFontSize}px` : ''
   applyThemeSeeds(theme)
   $shellChoice.set(shell === 'portal')

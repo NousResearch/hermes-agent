@@ -19,6 +19,7 @@ export const ruPromptCache: PromptCacheCopy = {
     `ожидаемых пересборок: ${expected} · неожиданных промахов: ${surprises}`,
   missLastTokens: (read, written) =>
     `Прочитано ${read} · записано ${written} токенов (по данным провайдера)`,
+  missWriteUnknown: "не сообщено",
   missWritten: (tokens) =>
     `${tokens} токенов записано из-за неожиданных промахов (по данным провайдера)`,
   missRecached: (tokens) =>

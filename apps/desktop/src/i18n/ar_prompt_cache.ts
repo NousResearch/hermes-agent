@@ -19,6 +19,7 @@ export const arPromptCache: PromptCacheCopy = {
     `إعادة بناء متوقعة: ${expected} · إخفاقات غير متوقعة: ${surprises}`,
   missLastTokens: (read, written) =>
     `قُرئ ${read} · كُتب ${written} رمزًا (حسب المزوّد)`,
+  missWriteUnknown: "غير مُبلَّغ عنه",
   missWritten: (tokens) =>
     `${tokens} رمزًا كُتبت بسبب إخفاقات غير متوقعة (حسب المزوّد)`,
   missRecached: (tokens) =>

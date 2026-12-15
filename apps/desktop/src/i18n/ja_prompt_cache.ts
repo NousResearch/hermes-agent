@@ -19,6 +19,7 @@ export const jaPromptCache: PromptCacheCopy = {
     `想定内の再構築 ${expected} 回 · 想定外のミス ${surprises} 回`,
   missLastTokens: (read, written) =>
     `読み取り ${read} · 書き込み ${written} トークン（プロバイダー報告）`,
+  missWriteUnknown: "未報告",
   missWritten: (tokens) =>
     `想定外のミスで ${tokens} トークンを書き込み（プロバイダー報告）`,
   missRecached: (tokens) =>

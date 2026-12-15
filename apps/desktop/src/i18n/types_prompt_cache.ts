@@ -32,6 +32,8 @@ export interface PromptCacheCopy {
   missCounts: (expected: number, surprises: number) => string;
   /** The last miss's provider-reported read and write. */
   missLastTokens: (read: string, written: string) => string;
+  /** Stands in for a write count the reply did not name (unknown, never a reported zero). */
+  missWriteUnknown: string;
   /** What the provider reported writing on unexpected misses, kept apart from Hermes' estimate below. */
   missWritten: (tokens: string) => string;
   missRecached: (tokens: string) => string;

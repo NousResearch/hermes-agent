@@ -29,9 +29,14 @@ _MAX_ATTEMPTS_DEFAULT = 2
 
 def auto_continue_settings(profile_dir) -> tuple[bool, float, int]:
     """``(enabled, freshness window in seconds, max attempts)`` from the profile's ``desktop.auto_continue``."""
-    from gateway.run import _load_gateway_config
+    from hermes_cli.config_effective import load_user_config_effective
     from utils import is_truthy_value
-    desktop = (_load_gateway_config(profile_dir / 'config.yaml') or {}).get('desktop')
+    try:
+        loaded = load_user_config_effective(profile_dir / 'config.yaml')
+    except Exception:
+        logger.warning('Unreadable config.yaml in %s: lost turns are not resumed this boot', profile_dir)
+        return False, 0.0, 0
+    desktop = loaded.get('desktop') if isinstance(loaded, dict) else None
     cfg = desktop.get('auto_continue') if isinstance(desktop, dict) else None
     cfg = cfg if isinstance(cfg, dict) else {}
     try:

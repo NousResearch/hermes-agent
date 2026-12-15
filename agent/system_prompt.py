@@ -761,12 +761,9 @@ def _context_files_part(agent: Any, ctx_len: Optional[int], soul_loaded: bool) -
         return []
     launch_artifact = getattr(agent, "_context_cwd_is_launch_artifact", False)
     cwd = resolve_context_cwd(include_session_override=not launch_artifact)
-    part = _pb.build_context_files_prompt(
+    return [_pb.build_context_files_prompt(
         cwd=cwd, skip_soul=soul_loaded, context_length=ctx_len,
-        allow_install_tree_fallback=agent.platform in ("cli", "tui"), home_override=_agent_home(agent))
-    from agent.context_file_sources import record_loaded_context_sources  # /context's load-time record
-    record_loaded_context_sources(agent)
-    return [part]
+        allow_install_tree_fallback=agent.platform in ("cli", "tui"), home_override=_agent_home(agent))]
 
 
 def _join_tier(parts: list[Optional[str]]) -> str:
@@ -846,6 +843,10 @@ def build_system_prompt(agent: Any, system_message: Optional[str] = None) -> str
     volatile so implicit longest-prefix caches keep the unchanged scaffold."""
     parts = build_system_prompt_parts(agent, system_message=system_message)
     agent._cached_system_prompt_static = parts["stable"]
+    # Record what the prompt the agent will send was built from (here, not in the parts builder: /context
+    # and the static-prefix rebuild re-run that for sizing, which must not move the load-time record).
+    from agent.context_file_sources import record_loaded_context_sources
+    record_loaded_context_sources(agent)
     # Surface context-file truncation warnings in chat, not only in logs.
     for warning in drain_truncation_warnings():
         agent._emit_diagnostic_status(warning)

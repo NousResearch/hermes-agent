@@ -1,10 +1,12 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 
+import { userTurnAttachmentRefs } from '@/lib/chat-messages/hydration'
 import { mediaTagValues } from '@/lib/chat-messages/parts'
 import {
   downloadGatewayMediaFile,
   type GatewayFileOrigin,
   isArtifactFilePath,
+  isFileMediaPath,
   isRemoteGateway,
   mediaExternalUrl,
   mediaPathFromMarkdownHref,
@@ -582,31 +584,52 @@ function structuredToolPayload(message: SessionMessage): null | unknown {
   return content
 }
 
-// The composer sends its attachments as a leading block of ref lines (`@file:<path>`, `@image:<path>`,
-// one per line) above the typed text. Only that block is read: a ref the user typed further down in
-// prose, a path mentioned in passing, or one a tool read is not an upload.
+// A turn's uploads are exactly the refs its bubble shows in the attachment row (`userTurnAttachmentRefs`):
+// the composer's leading `@file:` block, `@image:` lines, audio/video clip hints and `MEDIA:` files. A ref
+// typed further down in prose, a path mentioned in passing, or one a tool read is not an upload.
 const ATTACHMENT_REF_RE = /^@(?:file|image):(\S.*)$/
-const LEADING_REF_RE = /^@[a-z]+:\S/
+const ABSOLUTE_WORKSPACE_RE = /^(?:\/|[a-z]:[\\/])/i
 
-function collectUserAttachments(message: SessionMessage, pushValue: PushValue): void {
-  for (const line of messageText(message).split('\n')) {
-    if (!LEADING_REF_RE.test(line)) {
-      return
-    }
+/** `file.attach` refs a staged file by its workspace-relative path (`_attachment_ref_path`). It names a
+ *  file only inside the session's own workspace: never resolved without one, never out of it. */
+function workspaceAttachmentPath(value: string, workspace: null | string | undefined): null | string {
+  const segments = value.split(/[\\/]/)
 
-    const value = unquoteMediaValue(ATTACHMENT_REF_RE.exec(line)?.[1] || '')
+  // No home-relative refs (whose home?) and no `..` hop out of the folder a ref names.
+  if (!value || value.startsWith('~') || segments.includes('..')) {
+    return null
+  }
 
-    if (value && isArtifactFilePath(value)) {
-      pushValue(value, true)
+  if (isFileMediaPath(value)) {
+    return value
+  }
+
+  const relative = segments.filter(segment => segment && segment !== '.')
+
+  return workspace && ABSOLUTE_WORKSPACE_RE.test(workspace) && relative.length
+    ? `${workspace.replace(/[\\/]+$/, '')}/${relative.join('/')}`
+    : null
+}
+
+function collectUserAttachments(message: SessionMessage, pushValue: PushValue, workspace?: null | string): void {
+  for (const ref of userTurnAttachmentRefs(messageText(message)).refs ?? []) {
+    const path = workspaceAttachmentPath(unquoteMediaValue(ATTACHMENT_REF_RE.exec(ref)?.[1] || ''), workspace)
+
+    if (path) {
+      pushValue(path, true)
     }
   }
 }
 
-function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushValue): void {
+function collectArtifactsFromMessage(
+  message: SessionMessage,
+  workspace: null | string | undefined,
+  pushValue: PushValue
+): void {
   const text = messageText(message)
 
   if (message.role === 'user') {
-    collectUserAttachments(message, pushValue)
+    collectUserAttachments(message, pushValue, workspace)
 
     return
   }
@@ -750,7 +773,7 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
 
     const origin: ArtifactOrigin = message.role === 'user' ? 'uploaded' : 'generated'
 
-    collectArtifactsFromMessage(message, (candidate, explicit = false) => {
+    collectArtifactsFromMessage(message, session.cwd, (candidate, explicit = false) => {
       const value = normalizeValue(decodeMediaHrefValue(candidate))
 
       if (!value || !looksLikeArtifact(value, explicit)) {

@@ -86,6 +86,40 @@ describe('artifact origin and format facets', () => {
     expect(restored.map(record => record.id).sort()).toEqual(records.map(record => record.id).sort())
   })
 
+  it('indexes every composer attachment shape, resolving workspace refs only against the owning workspace', () => {
+    const owned = { ...session, cwd: '/home/me/proj' } as SessionInfo
+
+    const turns = [
+      // file.attach's workspace-relative ref (`_attachment_ref_path`) ahead of the typed text.
+      { role: 'user', content: '@file:docs/budget.xlsx\n@file:"notes/q3 plan.pdf"\n\nSummarize', timestamp: 1 },
+      // Projected native image turn and audio/video clip hints.
+      { role: 'user', content: 'Look\n\n@image:/home/me/.hermes/images/shot.png', timestamp: 2 },
+      {
+        role: 'user',
+        content: 'Listen\n\n[Audio attached at: /home/me/clip.mp3 | 0:03]\n[Video attached at: /home/me/v.mp4]',
+        timestamp: 3
+      },
+      // Never: traversal, home-relative, a folder, a ref typed mid-prose, a bare path in prose.
+      { role: 'user', content: '@file:../secrets/key.pdf\n@file:~/x.pdf\n@folder:docs\n\nhi', timestamp: 4 },
+      { role: 'user', content: 'see\n@file:docs/typed.csv and /home/me/proj/mentioned.pdf', timestamp: 5 }
+    ] as unknown as SessionMessage[]
+
+    const values = collectArtifactsForSession(owned, turns).map(record => [record.value, record.origin])
+
+    expect(values).toEqual([
+      ['/home/me/proj/docs/budget.xlsx', 'uploaded'],
+      ['/home/me/proj/notes/q3 plan.pdf', 'uploaded'],
+      ['/home/me/.hermes/images/shot.png', 'uploaded'],
+      ['/home/me/clip.mp3', 'uploaded'],
+      ['/home/me/v.mp4', 'uploaded']
+    ])
+
+    // No owning workspace: a relative ref is never resolved against an ambient directory.
+    const unowned = collectArtifactsForSession(session, turns.slice(0, 1)).map(record => record.value)
+
+    expect(unowned).toEqual([])
+  })
+
   it('reads the format from a data URL media type, not a filename', () => {
     expect(artifactFormat('data:image/png;base64,AAAA')).toBe('image')
     expect(artifactFormat('https://example.com/report')).toBe('web')

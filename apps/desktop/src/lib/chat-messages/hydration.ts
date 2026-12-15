@@ -113,8 +113,9 @@ function persistedMediaRefs(text: string) {
 }
 
 /** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
- *  the leading `@file:` block, voice notes and other `MEDIA:` files, then `@image:` refs. */
-function userTurnAttachmentRefs(text: string) {
+ *  the leading `@file:` block, voice notes and other `MEDIA:` files, then `@image:` refs and
+ *  audio/video clip hints (as `@file:`). The Library reads a turn's uploads from these same refs. */
+export function userTurnAttachmentRefs(text: string) {
   const clips = liftMediaHints(text, formatRefValue)
   const images = persistedImageRefs(clips.text)
   const media = persistedMediaRefs(images.cleanedText)

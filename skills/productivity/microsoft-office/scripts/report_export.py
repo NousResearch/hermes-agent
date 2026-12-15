@@ -183,7 +183,8 @@ def write_docx(report, path, base_dir=""):
         para = doc.add_paragraph(f"[{sid}] ")
         _external_link(para, src["url"], src["url"])
         if src["title"]:
-            para.add_run(f" — {src['title']}")
+            para.add_run(" — ")
+            _write_runs(para, parse_inline(src["title"], citations=False), base_dir)
         _bookmark(para, f"source_{sid}", n)
         for quote in src.get("quotes", []):
             _write_runs(doc.add_paragraph(style="Quote"), parse_inline(quote, citations=False), base_dir)

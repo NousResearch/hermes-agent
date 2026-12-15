@@ -257,3 +257,15 @@ def test_incomplete_export_never_changes_previous_snapshot(tmp_path):
     assert code == 0
     assert Path(result['outputs']['md']['path']).read_text() == 'Updated'
     assert all(p.read_bytes() == data for p, data in before.items())
+
+def test_source_titles_cannot_hide_unchecked_images_or_links(tmp_path):
+    from report_export import read_docx_links
+    _png(tmp_path / 'plot.png')
+    text = 'Study [1].\n## Sources\n[1] https://example.org/a — [Paper](https://example.org/b) ![Plot](plot.png)\n'
+    code, result = run(tmp_path, text, '--formats', 'docx')
+    assert code == 0, result
+    links = read_docx_links(result['outputs']['docx']['path'])
+    assert links['external'] == {'https://example.org/a', 'https://example.org/b'}
+    assert links['images'] == 1
+    code, result = run(tmp_path, text.replace('plot.png', '../plot.png'), '--formats', 'md')
+    assert code == 2 and result.get('error')

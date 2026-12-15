@@ -77,6 +77,7 @@ class Report:
         for block in self.blocks:
             yield from _block_runs(block)
         for src in self.sources.values():
+            yield from parse_inline(src["title"], citations=False)
             for quote in src["quotes"]:
                 yield from parse_inline(quote, citations=False)
 

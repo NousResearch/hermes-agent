@@ -44,7 +44,9 @@ describe('DelimitedTablePreview', () => {
   })
 
   it('says the counts are partial when only the head of the file was read', () => {
-    const { container } = renderTable('a\n1\n', true)
+    const { container } = renderTable('a\n1\n"cut\ninside a field', true)
+
+    expect(columnText(container, 0)).toEqual(['1'])
 
     expect(container.querySelector('[data-table-partial]')?.textContent).toBe(
       'Counts cover the loaded part of the file only.'

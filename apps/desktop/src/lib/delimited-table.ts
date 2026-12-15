@@ -23,7 +23,7 @@ export class UnterminatedQuoteError extends Error {}
  *  quote opens a quoted field only at the field's start; elsewhere it is literal.
  *  An unquoted empty field is `null` (missing); a quoted empty field is `''`.
  *  Throws UnterminatedQuoteError when a quoted field never closes. */
-export function parseDelimited(text: string, delimiter: TableDelimiter = ','): TableCell[][] {
+export function parseDelimited(text: string, delimiter: TableDelimiter = ',', truncated = false): TableCell[][] {
   const source = text.replace(/^\uFEFF/, '')
 
   if (!source) {
@@ -78,6 +78,11 @@ export function parseDelimited(text: string, delimiter: TableDelimiter = ','): T
       field += char
       fieldStart = false
     }
+  }
+
+  // Only a record terminator outside quotes proves a row is complete in a byte-limited preview.
+  if (truncated) {
+    return rows
   }
 
   if (quoted) {

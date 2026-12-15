@@ -16,7 +16,7 @@ Geocode, POIs, routes, timezones via OpenStreetMap/OSRM.
 |---|---|
 | Source | Bundled (installed by default) |
 | Path | `skills/productivity/maps` |
-| Version | `1.3.0` |
+| Version | `1.4.0` |
 | Author | Mibayy |
 | License | MIT |
 | Platforms | linux, macos, windows |
@@ -50,6 +50,7 @@ functionality is covered by the `nearby` command below, with the same
 - User wants timezone information for a location → `timezone`
 - User wants to search for POIs within a geographic area → `area` + `bbox`
 - User has event search results and asks which showings fit an evening → `outing_plan.py`
+- User asks whether a restaurant has a table for a party at a time → `table_availability.py`
 
 ## Prerequisites
 
@@ -207,7 +208,27 @@ current.
 4. Relay the card as-is: unknown runtimes, "availability not stated by source"
    (never "sold out"), DST/after-midnight dates and conflicts stay visible.
    The schedule is a draft: never send it, buy tickets or call an opened
-   ticket link a reservation. Restaurant table availability is out of scope.
+   ticket link a reservation. Restaurant tables: use `table_availability.py`.
+
+**"Can we get a table for 4 around 7:30?" (read-only availability card):**
+1. Use only a location the user gave (pin, address, named place): `search` /
+   `nearby` for venue lat/lon, `timezone LAT LON` for the venue zone. Never infer
+   the user's location.
+2. Venue facts come from OpenStreetMap (documented, public, keyless):
+   `opening_hours`, `reservation`, `wheelchair`, `website`. `--osm-lookup` reads
+   them live (Nominatim `extratags`, bounded to a box around each venue's lat/lon).
+3. Slots: no supported provider has a documented keyless availability API, so
+   record only what you read on a provider's public page as `inventory`
+   (`source_url`, `observed_at` with offset, `party_size`, `slots`). No page read =
+   no `inventory` key. Shape: `templates/availability-example.json` (synthetic).
+4. `python ~/.hermes/skills/maps/scripts/table_availability.py req.json`
+   (`--format json` for data). Relay the card's words: "availability unknown"
+   (nothing checked; open hours are not tables), "unavailable" (provider returned
+   no tables, or closed by hours), STALE (older than `freshness_min`, default 15).
+5. Before sharing a link, re-read the provider page, update `observed_at`, then
+   `--handoff VENUE_ID`. It refuses stale data (exit 3) and strips name, email
+   and phone fields from the link. Never book, sign in or send identity; opening
+   the link is not a reservation.
 
 ## Pitfalls
 

@@ -1,0 +1,64 @@
+{
+  "_comment": "SYNTHETIC EXAMPLE: invented venues, OSM-style tags and example.org links for trying table_availability.py. Run with --now 2026-12-18T18:00:00-05:00 to reproduce the card. Replace with real OSM tags (--osm-lookup) and provider observations you actually read.",
+  "timezone": "America/New_York",
+  "party_size": 4,
+  "requested": {"date": "2026-12-18", "time": "19:30", "flex_min": 60},
+  "freshness_min": 15,
+  "venues": [
+    {
+      "id": "trattoria",
+      "name": "Example Trattoria",
+      "lat": 40.7411, "lon": -73.9897,
+      "osm": {"opening_hours": "Mo-Th 12:00-22:00; Fr,Sa 12:00-23:30; Su off", "reservation": "yes", "wheelchair": "yes"},
+      "accessibility_note": "step-free entrance per venue page; accessible restroom not stated",
+      "inventory": {
+        "provider": "Example Tables",
+        "source_url": "https://tables.example.org/r/trattoria?covers=4&date=2026-12-18",
+        "booking_url": "https://tables.example.org/r/trattoria/book?covers=4&time=19:45&email=someone@example.org",
+        "observed_at": "2026-12-18T17:52:00-05:00",
+        "party_size": 4,
+        "slots": ["18:15", "19:45", "20:30", "22:00"]
+      }
+    },
+    {
+      "id": "noodle-bar",
+      "name": "Example Noodle Bar",
+      "lat": 40.7420, "lon": -73.9880,
+      "osm": {"opening_hours": "Mo-Su 11:00-23:00", "reservation": "recommended", "website": "https://noodles.example.org/"},
+      "inventory": {
+        "provider": "Example Tables",
+        "source_url": "https://tables.example.org/r/noodle-bar?covers=4&date=2026-12-18",
+        "booking_url": "https://tables.example.org/r/noodle-bar",
+        "observed_at": "2026-12-18T17:55:00-05:00",
+        "party_size": 4,
+        "slots": []
+      }
+    },
+    {
+      "id": "bistro",
+      "name": "Example Corner Bistro",
+      "lat": 40.7398, "lon": -73.9902,
+      "osm": {"opening_hours": "Mo-Sa 17:00-01:00", "website": "https://bistro.example.org/"}
+    },
+    {
+      "id": "brasserie",
+      "name": "Example Brasserie",
+      "lat": 40.7430, "lon": -73.9911,
+      "osm": {"opening_hours": "Mo-Fr 07:00-15:00", "reservation": "no"}
+    },
+    {
+      "id": "oyster",
+      "name": "Example Oyster House",
+      "lat": 40.7405, "lon": -73.9870,
+      "osm": {"opening_hours": "Mo-Su 16:00-24:00", "reservation": "required", "wheelchair": "limited"},
+      "inventory": {
+        "provider": "Example Tables",
+        "source_url": "https://tables.example.org/r/oyster?covers=4&date=2026-12-18",
+        "booking_url": "https://tables.example.org/r/oyster",
+        "observed_at": "2026-12-18T16:40:00-05:00",
+        "party_size": 4,
+        "slots": ["19:30"]
+      }
+    }
+  ]
+}

@@ -30,6 +30,9 @@ def test_room_unknown_discard_releases_only_its_followers(tmp_path):
         'platform_toolsets': {'gui': [], 'bot_room': []},
         'auxiliary': {'title_generation': {'enabled': False}},
         'terminal': {'cwd': str(home)},
+        # The unknown-execution discard is under test: what a lost turn gets with boot resume off
+        # (or stale / out of attempts); resume on is covered by test_admission_resume_lost.py.
+        'desktop': {'auto_continue': {'enabled': False}},
     }))
     # The named profile runs its own gateway beside the host: `gateway.standalone: true` is the
     # opt-out (`multiplex_profiles: false` is retired and rewritten to true at boot).

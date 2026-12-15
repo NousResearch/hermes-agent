@@ -445,17 +445,18 @@ def lost_turn_progress(conn, row, payload, targets):
     """``(stored, finished)`` of a lost turn by its own identity, never by text: whether its user row
     reached the transcript, and whether a final reply (an assistant row with no tool call) is the last
     thing stored after it. A finished turn lost only its commit or delivery: regenerating it would
-    answer twice."""
+    answer twice. A typed row (``display_kind``: the shutdown's failed-turn notice, a timeline card)
+    is machinery, never the turn's answer."""
     ids = _turn_ids(row, payload)
     marks = ','.join('?' * len(targets))
     first = conn.execute(f"SELECT MIN(id) FROM messages WHERE session_id IN ({marks}) AND role='user' "
                          f"AND platform_message_id IN ({','.join('?' * len(ids))})", (*targets, *ids)).fetchone()[0]
     if first is None:
         return False, False
-    last = conn.execute(f"SELECT role, tool_calls, content FROM messages WHERE session_id IN ({marks}) AND id > ? "
+    last = conn.execute(f"SELECT role, tool_calls, content, display_kind FROM messages WHERE session_id IN ({marks}) AND id > ? "
                         "AND role IN ('user','assistant','tool') ORDER BY id DESC LIMIT 1", (*targets, first)).fetchone()
     finished = (last is not None and last['role'] == 'assistant' and not last['tool_calls']
-                and bool((last['content'] or '').strip()))
+                and not last['display_kind'] and bool((last['content'] or '').strip()))
     return True, finished
 
 

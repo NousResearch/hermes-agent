@@ -103,7 +103,7 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute(sql, args)]
 
-    replay_params = {}
+    replay_params, admitted = {}, {}
 
     async def exercise(desc, owner):
         async with websocket(home, desc) as ws:
@@ -142,6 +142,7 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                     assert worker['session_id'] == children[0]['id'] != sid
                     assert sum(request.get('model') == 'summary' for request in peer.requests) == 1
                     replay_params.update(params)
+                    admitted['id'] = accepted['admission_id']
                     if ending == 'kill':
                         owner.kill()
                         await asyncio.to_thread(owner.wait, 10)
@@ -175,14 +176,21 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                 async with websocket(home, desc) as ws:
                     resumed = await rpc(ws, 'session.resume', session_id=replay_params['session_id'])
                     assert 'result' in resumed, resumed
+                    # The exact retry still maps to the one admission (identity kept across the rotation);
+                    # boot resumed that turn once, as a recovery turn, and its follower runs after it.
                     retried = await rpc(ws, 'prompt.submit', **replay_params)
-                    assert retried.get('result', {}).get('status') == 'unknown', retried
-                    pending = rows("SELECT request_id,target_session_id,status FROM session_admissions WHERE status!='terminal'")
-                    assert pending == [
-                        {'request_id': replay_params['input_id'], 'target_session_id': replay_params['session_id'], 'status': 'unknown'},
-                        {'request_id': 'follower', 'target_session_id': replay_params['session_id'], 'status': 'queued'}]
-                    assert len(peer.requests) == requests_before
-                    print(json.dumps({'restart_pending': pending, 'inference_requests': requests_before}))
+                    assert retried.get('result', {}).get('admission_id') == admitted['id'], retried
+                    note = '[System note: The previous turn was interrupted'
+                    await async_wait_until(lambda: any(note in json.dumps(r.get('messages') or [])
+                                                       for r in peer.requests[requests_before:]),
+                                           timeout=120, interval=.05, what='the resumed turn to reach the model')
+                    head = rows("SELECT status, json_extract(payload_json, '$.crash_resume_v1.attempt') AS attempt "
+                                "FROM session_admissions WHERE request_id=?", (replay_params['input_id'],))
+                    assert len(head) == 1 and head[0]['attempt'] == 1, head  # one admission, resumed once
+                    if head[0]['status'] != 'terminal':  # FIFO: the follower waits behind the resumed head
+                        assert rows("SELECT status FROM session_admissions WHERE request_id='follower'") == [
+                            {'status': 'queued'}]
+                    print(json.dumps({'inference_requests': len(peer.requests) - requests_before}))
 
             with daemon(root, home, env, barrier=False) as (_, desc):
                 asyncio.run(recovered(desc))

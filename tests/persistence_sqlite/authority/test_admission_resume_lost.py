@@ -57,12 +57,15 @@ def test_a_lost_turn_is_resumed_only_when_unfinished_and_never_after_its_persons
     delivery was lost (regenerating would answer twice); a turn its person stopped stays stopped."""
     def seed(db, epoch):
         ids = {}
-        for sid in ("done", "midway", "stopped"):
+        for sid in ("done", "midway", "noticed", "stopped"):
             db.create_session(sid, source="desktop")
             ids[sid] = admit(db, sid, "r-" + sid)["admission_id"]
             claim(db, sid)
             db.append_message(sid, role="user", content="TASK", platform_message_id=ids[sid])
         db.append_message("done", role="assistant", content="the answer")
+        # A shutdown's typed failed-turn notice is not the turn's answer.
+        db.append_message("noticed", role="assistant", content="Your request was not processed.",
+                          display_kind="failed_turn")
         db.append_message("midway", role="assistant", content="", tool_calls=[
             {"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}])
         return ids
@@ -73,6 +76,6 @@ def test_a_lost_turn_is_resumed_only_when_unfinished_and_never_after_its_persons
     recover(db, epoch)
     resumed = store.admissions.resume_lost(epoch=epoch, cutoff=time.time() - 900, max_attempts=2,
                                            skip_admissions=(ids["stopped"],))
-    assert resumed == [ids["midway"]]
+    assert resumed == [ids["midway"], ids["noticed"]]
     assert get(db, ids["midway"])["payload"]["crash_resume_v1"] == {"attempt": 1, "stored": True}
     assert get(db, ids["done"])["status"] == get(db, ids["stopped"])["status"] == "unknown"

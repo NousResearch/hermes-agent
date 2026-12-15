@@ -806,6 +806,13 @@ and the Inbox shows the newer decision; a slow answer to an earlier tap never pa
 decision another device made meanwhile. A result filed again keeps its review. Results filed before
 review existed start as **Needs review** after an update.
 
+**Clicking a result notification.** In the Desktop app, a notification for one new result opens
+that exact run, even when other results landed after it; a notification for several results at
+once opens the Inbox. If the run was compressed since, the click opens its continuation. If the
+run was removed, belongs to an agent other than the one on screen, or the agent's Inbox can't be
+checked, the click opens the Inbox and a short notice says why. The click only reads the Inbox of
+the agent the result came from.
+
 **Default.** A job created from a Desktop or Web chat that is not the canonical Bot Chat, with
 `deliver` omitted or `origin`, delivers to `inbox`. Before this, such a job wrote its result
 into the creating chat as a note. Jobs created in the Bot Chat keep Bot Chat delivery, and

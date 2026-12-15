@@ -3,7 +3,6 @@
 from openai import AsyncOpenAI, OpenAI
 
 from agent import local_inference
-from agent.auxiliary_client import _RELAY_AUX_CALL_CONTEXT
 from agent.transports.chat_completions import ChatCompletionsTransport
 
 
@@ -26,11 +25,12 @@ def prepare_chat_messages(client, kwargs: dict) -> dict:
     return {**kwargs, "messages": messages}
 
 
-def prepare_attempt(client, kwargs: dict, provider) -> dict:
+def prepare_attempt(client, kwargs: dict, provider, context: dict | None) -> dict:
     """One auxiliary attempt's request for ``client``: refused before anything is sent when
-    ``privacy.local_inference_only`` is on and ``client`` calls off this machine (every retry,
-    recovery rung and fallback passes here with its own client), else :func:`prepare_chat_messages`."""
-    context = _RELAY_AUX_CALL_CONTEXT.get() or {}
+    ``privacy.local_inference_only`` is on, for this process or the session being served, and
+    ``client`` calls off this machine (every retry, recovery rung and fallback passes here with its
+    own client), else :func:`prepare_chat_messages`. ``context`` is the caller's relay call context."""
+    context = context or {}
     local_inference.check_client(client, provider or context.get("provider"), kwargs.get("model"),
                                  task=context.get("task"))
     return prepare_chat_messages(client, kwargs)

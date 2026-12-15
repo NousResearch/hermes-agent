@@ -1,24 +1,44 @@
-"""privacy.local_inference_only: no model route that leaves this machine is bound or launched."""
+"""privacy.local_inference_only: no model route that leaves this machine is bound, launched or called."""
 
+import uuid
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from agent import local_inference
+from agent.local_inference import LocalInferenceRefused
+from hermes_constants import get_hermes_home
 from run_agent import AIAgent
 
 
-def _locked_agent(fallback_model):
+def _set_lock(on):
+    """Flip the setting the way a user does: the profile's config.yaml."""
+    (get_hermes_home() / "config.yaml").write_text(f"privacy:\n  local_inference_only: {str(on).lower()}\n")
+
+
+def _agent(fallback_model=None, *, base_url="http://127.0.0.1:18431/v1", provider="custom", model="local-model",
+           session_id=None):
     with (
         patch("tools.schemas.get_tool_definitions", return_value=[]),
         patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
-            api_key="no-key-required", base_url="http://127.0.0.1:18431/v1", provider="custom",
-            model="local-model", quiet_mode=True, skip_context_files=True, skip_memory=True,
-            fallback_model=fallback_model,
+            api_key="no-key-required", base_url=base_url, provider=provider, model=model, quiet_mode=True,
+            skip_context_files=True, skip_memory=True, fallback_model=fallback_model,
+            session_id=session_id or f"li-{uuid.uuid4().hex}",
         )
     agent.client = MagicMock()
-    agent._local_inference_locked = True  # the session started with privacy.local_inference_only on
+    return agent
+
+
+def _locked_agent(fallback_model):
+    """An agent whose session started with privacy.local_inference_only on (then turned off again)."""
+    _set_lock(True)
+    agent = _agent(fallback_model)
+    local_inference.latch(agent)
+    _set_lock(False)
     return agent
 
 
@@ -47,12 +67,58 @@ def test_locked_session_never_binds_a_remote_fallback():
 
 
 def test_locked_parent_refuses_a_child_with_any_remote_leg():
-    from agent.local_inference import child_route_refusal
-
-    parent = SimpleNamespace(_local_inference_locked=True)
+    parent = _locked_agent(None)
     local = {"provider": "custom", "model": "m", "base_url": "http://localhost:11434/v1"}
-    assert child_route_refusal({**local, "fallback_model": []}, parent) is None
+    assert local_inference.child_route_refusal({**local, "fallback_model": []}, parent) is None
     remote_fb = {**local, "fallback_model": [{"provider": "custom", "model": "gpt", "base_url": "https://api.example.com/v1"}]}
-    assert "api.example.com" in (child_route_refusal(remote_fb, parent) or "")
-    assert child_route_refusal({**local, "base_url": "https://api.example.com/v1"}, parent)
-    assert child_route_refusal(remote_fb, SimpleNamespace()) is None  # lock off: unchanged behaviour
+    assert "api.example.com" in (local_inference.child_route_refusal(remote_fb, parent) or "")
+    assert local_inference.child_route_refusal({**local, "base_url": "https://api.example.com/v1"}, parent)
+    assert local_inference.child_route_refusal(remote_fb, _agent()) is None  # lock off: unchanged behaviour
+
+
+def test_the_lock_is_read_from_config_and_held_by_the_session():
+    """Default off; on via config.yaml; a session that ran under it stays locked after it is turned off
+    (rebuilt agent, compression rotation, helper calls made for it), a new session does not."""
+    from gateway.session_context import set_current_session_id
+
+    cloud = "https://api.example.com/v1"
+    local_inference.check_agent_route(_agent(base_url=cloud, model="gpt"))  # default: off
+
+    _set_lock(True)
+    session = _agent(base_url=cloud, model="gpt")
+    with pytest.raises(LocalInferenceRefused):
+        local_inference.check_agent_route(session)
+    _set_lock(False)
+
+    with pytest.raises(LocalInferenceRefused):  # a gateway rebuild keeps the session id
+        local_inference.check_agent_route(_agent(base_url=cloud, model="gpt", session_id=session.session_id))
+    local_inference.carry(session.session_id, "rotated-" + session.session_id)
+    assert local_inference.session_locked("rotated-" + session.session_id)
+    set_current_session_id(session.session_id)
+    with pytest.raises(LocalInferenceRefused):  # compression / title helpers serving that session
+        local_inference.check_client(_client(cloud), "custom", "gpt", task="compression")
+    set_current_session_id("li-new-session")  # /new: a fresh id takes the setting as it is now
+    local_inference.check_client(_client(cloud), "custom", "gpt", task="compression")
+    local_inference.check_agent_route(_agent(base_url=cloud, model="gpt"))
+
+
+def test_refused_before_codex_app_server_and_native_compaction_send_anything():
+    """The two paths that bypass the generic retry loop are refused before their request: the
+    codex app-server turn and native manual compaction over the Responses client."""
+    from agent.conversation_loop import _turn_without_loop
+    from agent.native_manual_compaction import try_native_manual_compaction
+
+    _set_lock(True)
+    agent = _agent(base_url="https://chatgpt.com/backend-api/codex", provider="openai-codex", model="gpt-5")
+    agent.api_mode = "codex_app_server"
+    agent._run_codex_app_server_turn = MagicMock()
+    agent._persist_session = MagicMock()
+    state = SimpleNamespace(messages=[{"role": "user", "content": "secret"}], conversation_history=[], api_call_count=0)
+    result = _turn_without_loop(agent, state, "")
+    assert result["failed"] is True and "chatgpt.com" in result["error"]
+    agent._run_codex_app_server_turn.assert_not_called()
+
+    with pytest.raises(LocalInferenceRefused):
+        try_native_manual_compaction(agent, [{"role": "user", "content": "secret"}], system_message=None,
+                                     force=True, focus_topic=None)
+    agent.client.responses.create.assert_not_called()

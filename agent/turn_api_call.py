@@ -228,15 +228,14 @@ class LocalInferenceVerdict:
 def local_inference_guard(
     agent: Any, *, messages: Any, conversation_history: Any, api_call_count: Any,
 ) -> LocalInferenceVerdict:
-    """Under ``privacy.local_inference_only``, refuse an attempt whose route leaves this machine:
-    a ``/model`` pick, a resumed session or an edited config whose model is not local. Checked on
-    every attempt, so no retry or later turn reaches it either. Not a provider failure, so no
-    fallback is tried (a local one would not change where the refused model is)."""
-    from agent.local_inference import LocalInferenceRefused, check_route, latch
-    if getattr(agent, "_local_inference_locked", None) is None:
-        latch(agent)  # the lock on at the session's first attempt holds until the session ends
+    """Under ``privacy.local_inference_only``, refuse a model call whose route leaves this machine:
+    a ``/model`` pick, a resumed session or an edited config whose model is not local. Runs before
+    each call is announced (no thinking indicator is left running) and before the codex app-server
+    runtime takes the turn; a fallback swap mid-retry is checked where it binds. Not a provider
+    failure, so no fallback is tried (a local one would not change where the refused model is)."""
+    from agent.local_inference import LocalInferenceRefused, check_agent_route
     try:
-        check_route(agent.provider, agent.model, agent.base_url, agent=agent)
+        check_agent_route(agent)
     except LocalInferenceRefused as refused:
         message = str(refused)
         logger.warning("%sLocal inference only: refused %s via %s", agent.log_prefix, agent.model, agent.provider)

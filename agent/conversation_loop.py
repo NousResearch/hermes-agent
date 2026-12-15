@@ -1571,9 +1571,6 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     Returns a turn result dict when a phase ends the turn, else None once the loop is left
     (success, a restart armed on ``s._retry``, interrupt, or retries exhausted)."""
     while s.retry_count < s.max_retries:
-        _lg = _run_phase(local_inference_guard, agent, s)
-        if _lg.action == "return":
-            return _lg.result
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
         if _ng.action == "return":
             return _ng.result
@@ -1616,7 +1613,12 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
-    return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
+    if agent.api_mode != "codex_app_server":
+        return None
+    # The app-server subprocess sends the turn itself, so the lock is checked before it starts.
+    if (_lg := _run_phase(local_inference_guard, agent, s)).action == "return":
+        return _lg.result
+    return _codex_app_server_turn(agent, s)
 
 
 def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
@@ -1751,6 +1753,9 @@ def _run_conversation_turn(
             break
         if _pg.action == "continue":
             continue
+        _lg = _run_phase(local_inference_guard, agent, s)
+        if _lg.action == "return":
+            return _lg.result
         _run_phase(announce_api_call, agent, s)
 
         s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries

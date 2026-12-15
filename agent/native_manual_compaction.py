@@ -157,6 +157,11 @@ def try_native_manual_compaction(
         _close_quietly,
         _CodexStreamGuard,
     )
+    from agent.local_inference import check_route
+
+    # The request carries the whole conversation to the main route: refused (nothing sent) under
+    # privacy.local_inference_only when that route leaves this machine.
+    check_route(agent.provider, agent.model, agent.base_url, agent=agent)
 
     guard: Optional[_CodexStreamGuard] = None
     done = threading.Event()

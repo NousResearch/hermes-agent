@@ -12,18 +12,23 @@ and Tailscale hosts. A hosted model behind a child process (``process://``) and 
 preset (it fans out to its own reference models) are not local. A local proxy that forwards to a
 cloud model is still a local address: the lock cannot see past it.
 
-A session that started under the lock keeps it until it ends (``latch``), so turning the setting off
-takes a new session; turning it on applies at once.
+The lock belongs to the session id, not to an agent object (``latch``): a session that ran a turn
+under it stays locked in this process when the setting is turned off, through a gateway agent rebuild,
+a compression rotation (``carry``) and in helper calls made for it (auxiliary calls read the current
+session from ``gateway.session_context``). A new session (``/new``) takes the setting as it is now;
+turning the setting on applies at once.
 """
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Optional
 from urllib.parse import urlparse
 
 from agent.auxiliary_task_config import _get_auxiliary_task_config
 from agent.i18n import t
 from agent.process_transport import is_local_server
+from gateway.session_context import get_session_env
 from hermes_cli.config import load_config_readonly
 from hermes_cli.fallback_config import fallback_entry_runtime_kwargs
 from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -40,14 +45,38 @@ def configured() -> bool:
     return isinstance(privacy, dict) and privacy.get("local_inference_only") is True
 
 
+_locked_sessions: set[str] = set()
+_locked_sessions_guard = threading.Lock()
+
+
+def session_locked(session_id: Any) -> bool:
+    with _locked_sessions_guard:
+        return bool(session_id) and str(session_id) in _locked_sessions
+
+
+def _hold(session_id: Any) -> None:
+    if session_id:
+        with _locked_sessions_guard:
+            _locked_sessions.add(str(session_id))
+
+
 def lock_active(agent: Any = None) -> bool:
-    """True while ``agent``'s session holds the lock, or the profile has it on now."""
-    return getattr(agent, "_local_inference_locked", False) is True or configured()
+    """True while the profile has the lock on, or the session (``agent``'s, else the one this
+    context is serving) holds it."""
+    session_id = agent.session_id if agent is not None else get_session_env("HERMES_SESSION_ID")
+    return configured() or session_locked(session_id)
 
 
 def latch(agent: Any, parent: Any = None) -> None:
     """Hold the lock for the rest of ``agent``'s session when it is on now (or ``parent`` holds it)."""
-    agent._local_inference_locked = lock_active(parent) if parent is not None else configured()
+    if lock_active(parent) if parent is not None else configured():
+        _hold(agent.session_id)
+
+
+def carry(old_session_id: Any, new_session_id: Any) -> None:
+    """A session continued under a new id (compression) keeps the old one's lock."""
+    if session_locked(old_session_id):
+        _hold(new_session_id)
 
 
 def route_is_local(provider: Any, base_url: Any) -> bool:
@@ -115,6 +144,13 @@ def child_route_refusal(runtime: dict[str, Any], parent: Any) -> Optional[str]:
             return refusal(provider, model, base_url, "shared.local_inference.refused_child",
                            leg=t(f"shared.local_inference.leg_{leg}"))
     return None
+
+
+def check_agent_route(agent: Any) -> None:
+    """:func:`check_route` for ``agent``'s current main route, latching the lock onto its session
+    first (the lock on at a session's first request holds until the session ends)."""
+    latch(agent)
+    check_route(agent.provider, agent.model, agent.base_url, agent=agent)
 
 
 def check_client(client: Any, provider: Any, model: Any, *, task: Optional[str] = None) -> None:

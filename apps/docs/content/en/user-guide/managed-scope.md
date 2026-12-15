@@ -167,6 +167,17 @@ sudo chmod 0755 /etc/hermes
 sudo chmod 0644 /etc/hermes/config.yaml /etc/hermes/.env
 ```
 
+To allow plugins only from an internal feed (plus reviewed Hermes catalog pins),
+pin [`plugins.allowed_sources`](features/plugins.md#plugin-origin-policy)
+in the same file:
+
+```yaml
+plugins:
+  allowed_sources:
+    - https://git.example.internal/hermes-plugins
+    - catalog
+```
+
 Changes take effect on the next Hermes start (a malformed managed file is logged
 loudly and ignored — it never blocks startup, but the admin should check
 `hermes doctor` to confirm the policy is being applied).

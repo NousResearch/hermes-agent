@@ -153,6 +153,8 @@ def update_plugin(
             if feed.get("min_hermes"):
                 pc._check_manifest_version({"requires_hermes": feed["min_hermes"]}, target.name)
     refuse_if_installed_removed(target.name, target)
+    from hermes_cli.plugins_cmd_catalog import raise_if_origin_refused
+    raise_if_origin_refused(*pc._resolve_git_url(source), catalog_pin=catalog_entry is not None)
     before = tree_digest(target)
     with tempfile.TemporaryDirectory(prefix=".update-", dir=target.parent) as directory:
         staged = Path(directory) / "plugin"

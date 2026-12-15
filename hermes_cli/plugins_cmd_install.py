@@ -515,6 +515,8 @@ def _install_plugin_core(
     except ValueError as e:
         raise _pc().PluginOperationError(str(e), failure_class="invalid_source") from e
 
+    from hermes_cli.plugins_cmd_catalog import raise_if_origin_refused
+    raise_if_origin_refused(git_url, subdir, catalog_pin=bool(catalog))  # before anything is fetched
     plugins_dir = _pc()._plugins_dir()
     source = _pc()._canonical_source(git_url, subdir)
     old_metadata = _pc()._read_install_metadata()
@@ -533,6 +535,8 @@ def _install_plugin_core(
         git_exe = _pc()._resolve_git_executable()
         at_reviewed_pin = bool(reviewed_pin) and installed_revision == (
             _pc()._git_resolve_commit(tmp_clone, git_exe, reviewed_pin) if git_exe and reviewed_pin else reviewed_pin)
+        if catalog and not at_reviewed_pin:  # an off-pin --ref is not the reviewed catalog install
+            raise_if_origin_refused(git_url, subdir)
         tmp_target = _pc()._resolve_subdir_within(tmp_clone, subdir) if subdir else tmp_clone
         _ensure_tree_readable(tmp_target, plugins_dir)
         manifest = _read_manifest_for_install(tmp_target)
@@ -767,6 +771,7 @@ def cmd_install(
         git_url, _subdir = _pc()._resolve_git_url(identifier)
         if not allow_removed:
             catalog.raise_if_removed(identifier, git_url, *((entry.name,) if entry else ()))
+        catalog.raise_if_origin_refused(git_url, _subdir, catalog_pin=entry is not None and ref is None)
     except (ValueError, _pc().PluginOperationError) as e:
         _pc()._fail(console, f"[red]Error:[/red] {e}")
     if git_url.startswith(("http://", "file://")):
@@ -969,10 +974,11 @@ def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple:
     else:
         warnings.append("Custom (unreviewed) source — not from the Hermes catalog.")
     try:
-        git_url = _pc()._resolve_git_url(identifier)[0]
+        git_url, subdir = _pc()._resolve_git_url(identifier)
         if git_url.startswith(("http://", "file://")):
             warnings.append("Insecure URL scheme; prefer https:// or git@ for production installs.")
         catalog.raise_if_removed(identifier, git_url, *((entry.name,) if entry else ()))
+        catalog.raise_if_origin_refused(git_url, subdir, catalog_pin=entry is not None)
     except ValueError:
         pass
     except _pc().PluginOperationError as exc:

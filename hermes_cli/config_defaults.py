@@ -1675,6 +1675,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "launcher": [],
         },
         "mcp_tools": {},  # per-server include/exclude overrides for plugin MCP servers
+        # Approved plugin origins. [] = any source (default). Non-empty: install, inspect and update
+        # refuse a plugin whose resolved clone URL is not under one of these URL prefixes; "catalog"
+        # admits Hermes catalog installs at their reviewed pin. Pin it in the managed
+        # /etc/hermes/config.yaml to enforce it for every user.
+        "allowed_sources": [],
     },
     # Shell-script hooks: event name (pre_tool_call, post_tool_call, pre_llm_call, subagent_stop,
     # ...) -> list of {matcher, command, timeout}. First run of a new command prompts for consent;

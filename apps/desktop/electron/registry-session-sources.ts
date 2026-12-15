@@ -17,6 +17,11 @@
  * in so forced-local backends remain visible when the legacy primary is remote.
  */
 
+import {
+  type ConnectionRegistry,
+  registrySourceOwnsPrimaryBackend,
+  type ResolvedConnectionDescriptor
+} from './connection-registry'
 import type { RegistrySessionSource } from './profile-session-routing'
 
 type SessionBackend = RegistrySessionSource['backends'][number]
@@ -82,4 +87,35 @@ export async function collectRegistrySessionSources(
   }
 
   return sources
+}
+
+/** The running primary descriptor when it IS this registry SSH connection: its
+ *  registry routes reuse it rather than pooling a backend. Never starts one:
+ *  `primary` is the primary's connection promise, if any. */
+export async function reusedPrimarySshDescriptor(
+  registry: ConnectionRegistry,
+  connectionId: string,
+  primary: null | Promise<ResolvedConnectionDescriptor>,
+  pendingMs = 2_000
+): Promise<null | ResolvedConnectionDescriptor> {
+  const pending = connectionId === registry.primary ? primary : null
+
+  if (!pending) {
+    return null
+  }
+
+  try {
+    const descriptor = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('pending')), pendingMs))
+    ])
+
+    return descriptor?.mode === 'remote' &&
+      descriptor.remoteKind === 'ssh' &&
+      registrySourceOwnsPrimaryBackend(registry, connectionId, descriptor)
+      ? descriptor
+      : null
+  } catch {
+    return null
+  }
 }

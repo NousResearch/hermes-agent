@@ -66,3 +66,11 @@ def test_tentative_and_untimed_answers_never_gain_a_recording_reference():
     rendered = module.render_markdown(draft)
     assert "rec.example.test/c3" not in rendered
     assert "no timestamp" in rendered
+    segments = [{"speaker": "A", "text": "Can we export CSV?"},
+                {"speaker": "A", "text": "How long is the trial?"},
+                {"speaker": "B", "text": "14 days."}]
+    assert module._answer_for(segments, 0) is None
+    assert module._answer_for(segments, 1) == segments[2]
+    for negative in ("can't", "can’t"):
+        assert module._conflicts([{"text": "Yes, you can export CSV."},
+                                  {"text": f"You {negative} export CSV."}])

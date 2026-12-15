@@ -56,7 +56,9 @@ def _answer_for(segments: list[dict[str, Any]], index: int) -> dict[str, Any] | 
     asker = segments[index].get("speaker")
     for seg in segments[index + 1:index + 1 + _ANSWER_WINDOW]:
         text = str(seg.get("text") or "").strip()
-        if seg.get("speaker") != asker and text and not text.endswith("?"):
+        if "?" in text:
+            return None
+        if seg.get("speaker") != asker and text:
             return seg
     return None
 
@@ -93,7 +95,7 @@ def _cluster(pairs: list[dict[str, Any]], threshold: float) -> list[list[dict[st
 
 
 def _stance(text: str) -> tuple[frozenset[str], str]:
-    words = set(_WORD.findall(text.lower()))
+    words = set(re.findall(r"[a-z0-9]+(?:'[a-z]+)?", text.lower().replace("’", "'")))
     polarity = "no" if words & _NO else ("yes" if words & _YES else "")
     return frozenset(_NUMBER.findall(text)), polarity
 

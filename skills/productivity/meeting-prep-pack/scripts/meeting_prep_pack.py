@@ -38,6 +38,10 @@ def _identity(person: dict[str, Any]) -> str | None:
     return f"crm:{crm_id}" if crm_id else None
 
 
+def _lookup_keys(person: dict[str, Any]) -> set[str]:
+    return {key for field in ("email", "crm_id") if (key := _identity({field: person.get(field)}))}
+
+
 def _label(attendee: dict[str, Any]) -> str:
     name = attendee.get("name") or attendee.get("email") or "unnamed attendee"
     email = attendee.get("email")
@@ -56,27 +60,34 @@ def _resolve_attendees(event: dict[str, Any]) -> list[dict[str, Any]]:
         ] if names[folded[index]] > 1 else []
         attendees.append({
             "name": str(raw.get("name") or ""), "email": str(raw.get("email") or ""),
-            "key": _identity(raw), "label": _label(raw), "facts": [],
+            "lookup_keys": _lookup_keys(raw), "key": _identity(raw), "label": _label(raw), "facts": [],
             "withheld_private": 0, "same_name_as": twins,
         })
     return attendees
 
 
 def _attach_records(attendees: list[dict[str, Any]], sources: list[dict[str, Any]]) -> list[dict]:
-    by_key = {a["key"]: a for a in attendees if a["key"]}
+    by_key: dict[str, set[int]] = {}
+    for index, attendee in enumerate(attendees):
+        for key in attendee.pop("lookup_keys"):
+            by_key.setdefault(key, set()).add(index)
     unattributed = []
     for source in sources:
         for record in source.get("records") or []:
-            key = _identity(record.get("person") or {})
-            ref = record.get("ref") or f"{source.get('name', 'source')}:?"
-            if key is None:
-                unattributed.append({"ref": ref, "reason": "no email or CRM id"})
-                continue
-            attendee = by_key.get(key)
-            if attendee is None:
-                continue  # about someone not in this meeting
+            keys = _lookup_keys(record.get("person") or {})
+            matches = {i for key in keys for i in by_key.get(key, ())}
+            attendee = attendees[next(iter(matches))] if len(matches) == 1 else None
             if record.get("private"):
-                attendee["withheld_private"] += 1
+                if attendee is not None:
+                    attendee["withheld_private"] += 1
+                else:
+                    unattributed.append({"ref": "private item", "reason": "withheld"})
+                continue
+            ref = record.get("ref") or f"{source.get('name', 'source')}:?"
+            if attendee is None:
+                if not keys or matches:
+                    reason = "conflicting identifiers" if keys else "no email or CRM id"
+                    unattributed.append({"ref": ref, "reason": reason})
                 continue
             attendee["facts"].append({
                 "kind": record.get("kind") if record.get("kind") in _FACT_KINDS else "note",

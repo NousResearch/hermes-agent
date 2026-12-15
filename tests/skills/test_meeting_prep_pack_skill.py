@@ -52,7 +52,13 @@ BUNDLE = {
 
 
 def test_same_name_attendees_stay_separate_and_private_mail_is_withheld():
-    pack = _load().build_pack(json.loads(json.dumps(BUNDLE)))
+    bundle = json.loads(json.dumps(BUNDLE))
+    bundle["event"]["attendees"][0]["crm_id"] = "A7"
+    records = bundle["sources"][0]["records"]
+    records[1]["person"] = {"crm_id": "A7"}
+    records.append({"private": True, "person": {"name": "Alex Kim"}, "ref": "private-filename"})
+    pack = _load().build_pack(bundle)
+    assert "private-filename" not in json.dumps(pack) + _load().render_markdown(pack)
     by_key = {a["key"]: a for a in pack["attendees"]}
     acme, globex = by_key["email:alex.kim@acme.test"], by_key["email:akim@globex.test"]
 
@@ -66,7 +72,8 @@ def test_same_name_attendees_stay_separate_and_private_mail_is_withheld():
     rendered = _load().render_markdown(pack)
     assert "family matter" not in rendered and "job change" not in rendered
     # A name-only record is never attached to either Alex Kim.
-    assert pack["unattributed"] == [{"ref": "crm:act-9", "reason": "no email or CRM id"}]
+    assert pack["unattributed"] == [{"ref": "crm:act-9", "reason": "no email or CRM id"},
+                                    {"ref": "private item", "reason": "withheld"}]
 
 
 def test_missing_history_is_unknown_and_questions_are_not_facts(tmp_path):

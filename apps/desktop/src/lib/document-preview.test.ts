@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   DocumentPreviewError,
+  documentPreviewFailureOf,
   isDocumentPreviewPath,
   renderDocumentPreview
 } from '@/lib/document-preview'
@@ -167,5 +168,19 @@ describe('renderDocumentPreview — odt', () => {
 describe('renderDocumentPreview — failures', () => {
   it('reports a corrupt container instead of a binary warning', () => {
     expect(() => renderDocumentPreview(new Uint8Array([1, 2, 3, 4]), '/tmp/broken.docx')).toThrow(/not a readable ZIP/)
+  })
+})
+
+describe('documentPreviewFailureOf', () => {
+  it('maps a size-refused read, local or remote, to the too-large card and leaves other errors alone', () => {
+    // Local IPC under the user's data-URL cap, and the gateway's 413, as their messages arrive.
+    const localRefusal = new Error('File preview failed: file is too large (20971520 bytes; limit 16777216 bytes).')
+
+    expect(documentPreviewFailureOf(localRefusal)).toBe('too-large')
+    expect(documentPreviewFailureOf(new Error('413: {"detail":"File too large"}'))).toBe('too-large')
+    expect(documentPreviewFailureOf(Object.assign(new Error('x'), { statusCode: 413 }))).toBe('too-large')
+    expect(documentPreviewFailureOf(new DocumentPreviewError('bad zip'))).toBe('corrupt')
+    expect(documentPreviewFailureOf(new DocumentPreviewError('old', 'legacy'))).toBe('legacy')
+    expect(documentPreviewFailureOf(new Error('ENOENT: no such file'))).toBeNull()
   })
 })

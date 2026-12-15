@@ -131,6 +131,30 @@ export class DocumentPreviewError extends Error {
   }
 }
 
+/** The fallback card a failed document read or render maps to, or null for an
+ *  unrelated error. A read the file layer refused for size (local IPC `EFBIG`
+ *  under the user's data-URL cap, a gateway `413 File too large`) is the same
+ *  outcome as the renderer's own cap: the target's `byteSize` is unknown for
+ *  remote files, so the pre-read gate cannot catch it first. */
+export function documentPreviewFailureOf(error: unknown): DocumentPreviewFailure | null {
+  if (error instanceof DocumentPreviewError) {
+    return error.failure
+  }
+
+  if (!error || typeof error !== 'object') {
+    return null
+  }
+
+  const { code, message, statusCode } = error as { code?: unknown; message?: unknown; statusCode?: unknown }
+
+  if (code === 'EFBIG' || statusCode === 413) {
+    return 'too-large'
+  }
+
+  // IPC and the gateway transport keep only the message: `...file is too large (...)`, `413: ...`.
+  return typeof message === 'string' && /\b413\b|\bEFBIG\b|too large/i.test(message) ? 'too-large' : null
+}
+
 function hasOleSignature(bytes: Uint8Array): boolean {
   return bytes.length >= OLE_MAGIC.length && OLE_MAGIC.every((value, index) => bytes[index] === value)
 }
@@ -1053,56 +1077,14 @@ function renderPresentation(zip: Record<string, Uint8Array>, slides: string[]): 
     let title = ''
 
     for (const shape of descendantsNamed(document.documentElement, 'sp')) {
-      const placeholder = descendantsNamed(shape, 'ph')[0]
-      const placeholderType = (placeholder?.getAttribute('type') ?? '').toLowerCase()
-      const isTitle = placeholderType === 'title' || placeholderType === 'ctrtitle'
-      const shapeId = descendantsNamed(shape, 'cNvPr')[0]?.getAttribute('id') ?? ''
-      const shapeAttribute = /^\d+$/.test(shapeId) ? ` data-shape-id="${shapeId}"` : ''
-      const paragraphs = descendantsNamed(shape, 'p', A_NS)
+      // Render every shape; the slide's label stays its FIRST title line.
+      const shapeTitle = renderSlideShape(shape, blocks)
 
-      for (const paragraph of paragraphs) {
-        const text = slideParagraphText(paragraph)
-
-        if (!text) {
-          continue
-        }
-
-        const properties = firstNamed(paragraph, 'pPr', A_NS)
-        const level = Number(attrValue(properties, 'lvl') || '0') || 0
-        const bullet = properties
-          ? descendantsNamed(properties, 'buChar').length + descendantsNamed(properties, 'buAutoNum').length
-          : 0
-
-        if (isTitle) {
-          title ||= text
-          blocks.push(`<h2${shapeAttribute}>${escapeHtml(text)}</h2>`)
-        } else if (bullet > 0 || level > 0) {
-          blocks.push(
-            `<p class="doc-bullet" style="padding-left:${level * 1.25}em"${shapeAttribute}>${escapeHtml(text)}</p>`
-          )
-        } else {
-          blocks.push(`<p${shapeAttribute}>${escapeHtml(text)}</p>`)
-        }
-      }
+      title ||= shapeTitle
     }
 
     for (const frame of descendantsNamed(document.documentElement, 'graphicFrame')) {
-      const shapeId = descendantsNamed(frame, 'cNvPr')[0]?.getAttribute('id') ?? ''
-      const shapeAttribute = /^\d+$/.test(shapeId) ? ` data-shape-id="${shapeId}"` : ''
-
-      for (const table of descendantsNamed(frame, 'tbl', A_NS)) {
-        const rows = descendantsNamed(table, 'tr', A_NS).map(row => {
-          const cells = descendantsNamed(row, 'tc', A_NS).map(
-            cell => `<td>${escapeHtml(descendantsNamed(cell, 'p', A_NS).map(slideParagraphText).join('\n'))}</td>`
-          )
-
-          return `<tr>${cells.join('')}</tr>`
-        })
-
-        if (rows.length > 0) {
-          blocks.push(`<table class="doc-table"${shapeAttribute}><tbody>${rows.join('')}</tbody></table>`)
-        }
-      }
+      renderSlideTables(frame, blocks)
     }
 
     const anchor = pushAnchor(anchors, { id: `slide${index}`, kind: 'slide', label: title || `Slide ${index}` })
@@ -1117,6 +1099,68 @@ function renderPresentation(zip: Record<string, Uint8Array>, slides: string[]): 
   }
 
   return { anchors, html: out.join(''), truncated }
+}
+
+/** `data-shape-id` from the shape's `cNvPr` id: the stable handle a later
+ *  selection anchors to. Empty when the id is missing or not numeric. */
+function slideShapeAttribute(shape: Element): string {
+  const shapeId = descendantsNamed(shape, 'cNvPr')[0]?.getAttribute('id') ?? ''
+
+  return /^\d+$/.test(shapeId) ? ` data-shape-id="${shapeId}"` : ''
+}
+
+/** One text shape's paragraphs into `blocks`; returns the first title line, if a title placeholder. */
+function renderSlideShape(shape: Element, blocks: string[]): string {
+  const placeholderType = (descendantsNamed(shape, 'ph')[0]?.getAttribute('type') ?? '').toLowerCase()
+  const isTitle = placeholderType === 'title' || placeholderType === 'ctrtitle'
+  const shapeAttribute = slideShapeAttribute(shape)
+  let title = ''
+
+  for (const paragraph of descendantsNamed(shape, 'p', A_NS)) {
+    const text = slideParagraphText(paragraph)
+
+    if (!text) {
+      continue
+    }
+
+    const properties = firstNamed(paragraph, 'pPr', A_NS)
+    const level = Number(attrValue(properties, 'lvl') || '0') || 0
+    const bullet = properties
+      ? descendantsNamed(properties, 'buChar').length + descendantsNamed(properties, 'buAutoNum').length
+      : 0
+
+    if (isTitle) {
+      title ||= text
+      blocks.push(`<h2${shapeAttribute}>${escapeHtml(text)}</h2>`)
+    } else if (bullet > 0 || level > 0) {
+      blocks.push(
+        `<p class="doc-bullet" style="padding-left:${level * 1.25}em"${shapeAttribute}>${escapeHtml(text)}</p>`
+      )
+    } else {
+      blocks.push(`<p${shapeAttribute}>${escapeHtml(text)}</p>`)
+    }
+  }
+
+  return title
+}
+
+/** Tables inside a slide's graphic frame, as plain read-only tables. */
+function renderSlideTables(frame: Element, blocks: string[]): void {
+  const shapeAttribute = slideShapeAttribute(frame)
+
+  for (const table of descendantsNamed(frame, 'tbl', A_NS)) {
+    const rows = descendantsNamed(table, 'tr', A_NS).map(row => {
+      const cells = descendantsNamed(row, 'tc', A_NS).map(
+        cell => `<td>${escapeHtml(descendantsNamed(cell, 'p', A_NS).map(slideParagraphText).join('\n'))}</td>`
+      )
+
+      return `<tr>${cells.join('')}</tr>`
+    })
+
+    if (rows.length > 0) {
+      blocks.push(`<table class="doc-table"${shapeAttribute}><tbody>${rows.join('')}</tbody></table>`)
+    }
+  }
 }
 
 /** Runs joined in order; `a:br` is a line break, not glue between two words. */

@@ -5202,6 +5202,25 @@ export const frOverrides = {
     largeTitle: 'Ce fichier est volumineux',
     largeBody: (label, size) => `${label} fait ${size}. Hermes n'affichera que les 512 Ko premiers.`,
     previewAnyway: 'Aperçu quand même',
+    documentApproximate: 'Aperçu local approximatif, lecture seule',
+    documentMacrosBlocked: 'Macros non exécutées',
+    documentExternalBlocked: count =>
+      `${count} ${count === 1 ? 'lien externe non récupéré' : 'liens externes non récupérés'}`,
+    documentEmbedsBlocked: count =>
+      `${count} ${count === 1 ? 'objet incorporé non ouvert' : 'objets incorporés non ouverts'}`,
+    documentTruncated: 'Fichier volumineux : seules les premières feuilles, lignes et diapositives sont affichées',
+    documentEncryptedTitle: 'Document protégé par mot de passe',
+    documentEncryptedBody: label =>
+      `${label} est chiffré. Hermes ne déchiffre pas les fichiers pour l’aperçu ; ouvrez-le dans son propre éditeur.`,
+    documentTooLargeTitle: 'Trop volumineux pour l’aperçu',
+    documentTooLargeBody: (label, limit) =>
+      `${label} dépasse la limite d’aperçu en ligne de ${limit}. Ouvrez-le dans son propre éditeur ou demandez à Hermes de le lire.`,
+    documentLegacyTitle: 'Ancien format Office',
+    documentLegacyBody: label =>
+      `${label} utilise le format binaire Office 97-2003, qui n’a pas d’aperçu local. Ouvrez-le dans son propre éditeur ou enregistrez-le au format récent.`,
+    documentUnreadableTitle: 'Impossible de lire ce document',
+    documentUnreadableBody: label =>
+      `${label} n’a pas pu être décompressé. Il est peut-être endommagé ou n’est pas au format qu’indique son nom. Ouvrez-le dans son propre éditeur.`,
     truncated: 'Affichage des 512 Ko premiers.',
     noInlineTitle: 'Aucun aperçu en ligne',
     noInlineBody: mimeType => `${mimeType || 'Ce type de fichier'} peut tout de même être joint en tant que contexte.`,

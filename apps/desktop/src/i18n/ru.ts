@@ -3858,6 +3858,25 @@ export const ruOverrides = {
     largeTitle: 'Этот файл большой',
     largeBody: (label, size) => `${label} — ${size}. Hermes покажет только первые 512 КБ.`,
     previewAnyway: 'Предпросмотр всё равно',
+    documentApproximate: 'Приблизительный локальный предпросмотр, только чтение',
+    documentMacrosBlocked: 'Макросы не запускались',
+    documentExternalBlocked: count =>
+      `${count} ${RU_PLURAL(count, 'внешняя ссылка не загружена', 'внешние ссылки не загружены', 'внешних ссылок не загружено')}`,
+    documentEmbedsBlocked: count =>
+      `${count} ${RU_PLURAL(count, 'встроенный объект не открыт', 'встроенных объекта не открыты', 'встроенных объектов не открыто')}`,
+    documentTruncated: 'Большой файл: показаны только первые листы, строки и слайды',
+    documentEncryptedTitle: 'Документ защищён паролем',
+    documentEncryptedBody: label =>
+      `${label} зашифрован. Hermes не расшифровывает файлы для предпросмотра; откройте его в собственном редакторе.`,
+    documentTooLargeTitle: 'Слишком большой для предпросмотра',
+    documentTooLargeBody: (label, limit) =>
+      `${label} превышает лимит встроенного предпросмотра в ${limit}. Откройте его в собственном редакторе или попросите Hermes прочитать его.`,
+    documentLegacyTitle: 'Старый формат Office',
+    documentLegacyBody: label =>
+      `${label} использует двоичный формат Office 97-2003, для которого нет локального предпросмотра. Откройте его в собственном редакторе или сохраните в новом формате.`,
+    documentUnreadableTitle: 'Не удаётся прочитать документ',
+    documentUnreadableBody: label =>
+      `Не удалось распаковать ${label}. Возможно, файл повреждён или его формат не соответствует имени. Откройте его в собственном редакторе.`,
     truncated: 'Показаны первые 512 КБ.',
     noInlineTitle: 'Нет inline-предпросмотра',
     noInlineBody: mimeType => `${mimeType || 'Этот тип файла'} всё равно можно прикрепить как контекст.`,

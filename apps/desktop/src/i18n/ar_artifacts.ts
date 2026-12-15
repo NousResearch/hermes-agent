@@ -82,6 +82,22 @@ export const arArtifacts = {
     largeTitle: 'هذا الملف كبير',
     largeBody: (label, size) => `حجم ${label} هو ${size}. سيعرض Hermes أول 512 KB فقط.`,
     previewAnyway: 'معاينة على أي حال',
+    documentApproximate: 'معاينة محلية تقريبية، للقراءة فقط',
+    documentMacrosBlocked: 'لم يتم تشغيل وحدات الماكرو',
+    documentExternalBlocked: count => `لم يتم جلب ${count} ${count === 1 ? 'رابط خارجي' : 'روابط خارجية'}`,
+    documentEmbedsBlocked: count => `لم يتم فتح ${count} ${count === 1 ? 'كائن مضمّن' : 'كائنات مضمّنة'}`,
+    documentTruncated: 'ملف كبير: تُعرض الأوراق والصفوف والشرائح الأولى فقط',
+    documentEncryptedTitle: 'مستند محمي بكلمة مرور',
+    documentEncryptedBody: label => `${label} مشفّر. لا يفك Hermes تشفير الملفات للمعاينة؛ افتحه في محرره الخاص.`,
+    documentTooLargeTitle: 'أكبر من أن تتم معاينته',
+    documentTooLargeBody: (label, limit) =>
+      `يتجاوز ${label} حد المعاينة المضمّنة البالغ ${limit}. افتحه في محرره الخاص، أو اطلب من Hermes قراءته.`,
+    documentLegacyTitle: 'تنسيق Office قديم',
+    documentLegacyBody: label =>
+      `يستخدم ${label} تنسيق Office 97-2003 الثنائي الذي لا تتوفر له معاينة محلية. افتحه في محرره الخاص، أو احفظه بالتنسيق الأحدث.`,
+    documentUnreadableTitle: 'تعذّرت قراءة هذا المستند',
+    documentUnreadableBody: label =>
+      `تعذّر فك حزمة ${label}. قد يكون تالفا أو ليس بالتنسيق الذي يدل عليه اسمه. افتحه في محرره الخاص.`,
     truncated: 'عرض أول 512 KB.',
     noInlineTitle: 'لا توجد معاينة مضمّنة',
     noInlineBody: mimeType => `${mimeType || 'هذا النوع من الملفات'} لا يزال بالإمكان إرفاقه كسياق.`,

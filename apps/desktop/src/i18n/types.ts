@@ -4098,6 +4098,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     documentEncryptedBody: (label: string) => string
     documentTooLargeTitle: string
     documentTooLargeBody: (label: string, limit: string) => string
+    documentLegacyTitle: string
+    documentLegacyBody: (label: string) => string
+    documentUnreadableTitle: string
+    documentUnreadableBody: (label: string) => string
     truncated: string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string

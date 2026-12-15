@@ -458,6 +458,7 @@ import { readPreUpdateBackupEnabled } from './pre-update-backup-config'
 import { registerPreparedSubmissions } from './prepared-submissions'
 import { attachPresenceSource, sendToEveryWindow } from './presence'
 import { capturePreviewContents } from './preview-capture'
+import { classifyPreviewFile } from './preview-file-kind'
 import { installPreviewFileScope } from './preview-file-scope'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
 import { previewGuestInputAction } from './preview-guest-escape'
@@ -1660,39 +1661,6 @@ const MEDIA_MIME_TYPES = {
   '.webp': 'image/webp'
 }
 
-const PREVIEW_HTML_EXTENSIONS = new Set(['.html', '.htm'])
-const PREVIEW_PDF_EXTENSIONS = new Set(['.pdf'])
-// ZIP-based Office/ODF containers the renderer can unpack and render inline.
-// Legacy OLE files (.doc/.xls/.ppt) are listed too: they get a readable
-// "open it in the editor" answer instead of the binary wall.
-const PREVIEW_DOCUMENT_EXTENSIONS = new Set([
-  '.doc',
-  '.docm',
-  '.docx',
-  '.dot',
-  '.dotm',
-  '.dotx',
-  '.odp',
-  '.ods',
-  '.odt',
-  '.otp',
-  '.ots',
-  '.ott',
-  '.pps',
-  '.ppsm',
-  '.ppsx',
-  '.ppt',
-  '.pptm',
-  '.pptx',
-  '.potm',
-  '.potx',
-  '.xls',
-  '.xlsm',
-  '.xlsx',
-  '.xlt',
-  '.xltm',
-  '.xltx'
-])
 const PREVIEW_WATCH_DEBOUNCE_MS = 120
 const TEXT_PREVIEW_MAX_BYTES = 512 * 1024
 
@@ -5590,35 +5558,16 @@ async function previewFileTarget(rawTarget, baseDir) {
 
   const mimeType = mimeTypeForPath(resolved)
   const metadata = previewFileMetadata(resolved, mimeType)
-  const isHtml = PREVIEW_HTML_EXTENSIONS.has(ext)
-  const isImage = mimeType.startsWith('image/')
-  const isPdf = PREVIEW_PDF_EXTENSIONS.has(ext) || mimeType === 'application/pdf'
-  // Office/ODF documents are ZIP containers: the byte sniffer sees binary, but
-  // the renderer unpacks and renders them. Their extension decides the kind, and
-  // the binary/large walls (which exist for unreadable bytes) do not apply.
-  const isDocument = PREVIEW_DOCUMENT_EXTENSIONS.has(ext)
-  const previewKind = isHtml
-    ? 'html'
-    : isImage
-      ? 'image'
-      : isPdf
-        ? 'pdf'
-        : isDocument
-          ? 'document'
-          : metadata.binary
-            ? 'binary'
-            : 'text'
+  const kind = classifyPreviewFile(ext, mimeType, metadata)
 
   return {
-    binary: isDocument ? false : metadata.binary,
+    ...kind,
     byteSize: metadata.byteSize,
     kind: 'file',
-    large: isDocument ? false : metadata.large,
     label: path.basename(resolved),
     language: PREVIEW_LANGUAGE_BY_EXT[ext] || 'text',
     mimeType,
     path: resolved,
-    previewKind,
     source: raw,
     url: pathToFileURL(resolved).toString()
   }

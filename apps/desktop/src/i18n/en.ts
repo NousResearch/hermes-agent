@@ -4729,6 +4729,12 @@ export const en: Translations = {
     documentTooLargeTitle: 'Too large to preview',
     documentTooLargeBody: (label, limit) =>
       `${label} is over the ${limit} inline preview limit. Open it in its own editor, or ask Hermes to read it.`,
+    documentLegacyTitle: 'Older Office format',
+    documentLegacyBody: label =>
+      `${label} uses the Office 97-2003 binary format, which has no local preview. Open it in its own editor, or save it in the newer format.`,
+    documentUnreadableTitle: 'Cannot read this document',
+    documentUnreadableBody: label =>
+      `${label} could not be unpacked. It may be damaged or not the format its name says. Open it in its own editor.`,
     truncated: 'Showing first 512 KB.',
     noInlineTitle: 'No inline preview',
     noInlineBody: mimeType => `${mimeType || 'This file type'} can still be attached as context.`,

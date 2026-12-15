@@ -1,7 +1,18 @@
 import DOMPurify from 'dompurify'
-import { useMemo } from 'react'
+import { type ReactNode, useMemo } from 'react'
 
-import { DOCUMENT_PREVIEW_CLASS, type DocumentActiveContent } from '@/lib/document-preview'
+import type { Translations } from '@/i18n/types'
+import {
+  DOCUMENT_PREVIEW_CLASS,
+  DOCUMENT_PREVIEW_MAX_BYTES,
+  type DocumentActiveContent,
+  DocumentPreviewError,
+  type DocumentPreviewFailure,
+  documentPreviewFailureOf,
+  renderDocumentPreview
+} from '@/lib/document-preview'
+
+import { resolveBinaryPreviewDataUrl } from './preview-file-watch'
 
 /**
  * Renders the HTML fragment produced by `renderDocumentPreview`. The fragment is
@@ -245,5 +256,142 @@ export function DocumentPreviewBody({
         <div className="doc-page" dangerouslySetInnerHTML={{ __html: clean }} />
       </div>
     </div>
+  )
+}
+
+/** The document slice of the pane's load state. */
+export interface DocumentPreviewState {
+  documentActiveContent?: DocumentActiveContent
+  /** Set when the container cannot be shown: drives the explicit fallback card. */
+  documentFailure?: DocumentPreviewFailure
+  /** Rendered Office/ODF fragment. */
+  documentHtml?: string
+  documentTruncated?: boolean
+}
+
+/** Bytes behind a `data:` URL, base64 or percent-encoded: the renderer needs the container, not a decoded string. */
+function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const comma = dataUrl.indexOf(',')
+
+  if (comma < 0 || !dataUrl.startsWith('data:')) {
+    throw new DocumentPreviewError('Invalid document data URL')
+  }
+
+  const metadata = dataUrl
+    .slice(5, comma)
+    .split(';')
+    .map(part => part.trim().toLowerCase())
+  const payload = dataUrl.slice(comma + 1)
+
+  if (!metadata.includes('base64')) {
+    return new TextEncoder().encode(decodeURIComponent(payload))
+  }
+
+  const binary = atob(payload)
+  const bytes = new Uint8Array(binary.length)
+
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+
+  return bytes
+}
+
+/**
+ * Read an Office/ODF container (local IPC or the gateway, per session) and
+ * render it locally, then commit the result while the load is still current.
+ * No macro, embedded object or external relationship is run or fetched. Every
+ * container failure and a size-refused read map to a fallback card; unrelated
+ * errors (missing file, permission) propagate to the pane.
+ */
+export async function loadDocumentPreviewState(
+  filePath: string,
+  sessionId: string | undefined,
+  isCurrent: () => boolean,
+  commit: (next: DocumentPreviewState & { loading: false }) => void
+): Promise<void> {
+  const next = await readDocumentPreviewState(filePath, sessionId)
+
+  if (isCurrent()) {
+    commit({ ...next, loading: false })
+  }
+}
+
+/** The size gate is the read itself: local IPC refuses past the data-URL cap
+ *  (`EFBIG`) and the gateway past its own (413) before reading a byte, and the
+ *  renderer refuses past `DOCUMENT_PREVIEW_MAX_BYTES`. All three are the
+ *  "too large" card, for local and remote files alike. */
+async function readDocumentPreviewState(filePath: string, sessionId?: string): Promise<DocumentPreviewState> {
+  try {
+    const dataUrl = await resolveBinaryPreviewDataUrl(filePath, undefined, true, sessionId)
+    const rendered = renderDocumentPreview(dataUrlToBytes(dataUrl), filePath)
+
+    return {
+      documentActiveContent: rendered.activeContent,
+      documentHtml: rendered.html,
+      documentTruncated: rendered.truncated
+    }
+  } catch (error) {
+    const failure = documentPreviewFailureOf(error)
+
+    if (!failure) {
+      throw error
+    }
+
+    return { documentFailure: failure }
+  }
+}
+
+type PreviewCopy = Translations['preview']
+
+/** Plain-language "why not" card per failure. */
+const FAILURE_CARDS: Record<DocumentPreviewFailure, (copy: PreviewCopy, label: string) => [string, string]> = {
+  corrupt: (copy, label) => [copy.documentUnreadableTitle, copy.documentUnreadableBody(label)],
+  encrypted: (copy, label) => [copy.documentEncryptedTitle, copy.documentEncryptedBody(label)],
+  legacy: (copy, label) => [copy.documentLegacyTitle, copy.documentLegacyBody(label)],
+  'too-large': (copy, label) => [
+    copy.documentTooLargeTitle,
+    copy.documentTooLargeBody(label, `${DOCUMENT_PREVIEW_MAX_BYTES / (1024 * 1024)} MB`)
+  ],
+  unsupported: (copy, label) => [copy.documentUnreadableTitle, copy.documentUnreadableBody(label)]
+}
+
+/** The rendered document, its localized fallback card, or null while there is
+ *  nothing document-specific to show (not a document, or still loading). */
+export function documentPreviewView<Action>(
+  previewKind: string | undefined,
+  state: DocumentPreviewState,
+  label: string,
+  copy: PreviewCopy,
+  Empty: (props: { body: string; primaryAction?: Action; title: string }) => ReactNode,
+  primaryAction?: Action
+): ReactNode {
+  if (previewKind !== 'document') {
+    return null
+  }
+
+  if (state.documentFailure) {
+    const [title, body] = FAILURE_CARDS[state.documentFailure](copy, label)
+
+    return <Empty body={body} primaryAction={primaryAction} title={title} />
+  }
+
+  if (state.documentHtml === undefined) {
+    return null
+  }
+
+  return (
+    <DocumentPreviewBody
+      activeContent={state.documentActiveContent}
+      html={state.documentHtml}
+      labels={{
+        approximate: copy.documentApproximate,
+        embeds: copy.documentEmbedsBlocked,
+        external: copy.documentExternalBlocked,
+        macros: copy.documentMacrosBlocked,
+        truncated: copy.documentTruncated
+      }}
+      truncated={state.documentTruncated}
+    />
   )
 }

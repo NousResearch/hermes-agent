@@ -3657,6 +3657,23 @@ export const jaOverrides = {
     largeTitle: 'このファイルは大きいです',
     largeBody: (label, size) => `${label} は ${size} です。Hermes は最初の 512 KB のみを表示します。`,
     previewAnyway: 'とにかくプレビュー',
+    documentApproximate: 'ローカルの簡易プレビュー（読み取り専用）',
+    documentMacrosBlocked: 'マクロは実行されていません',
+    documentExternalBlocked: count => `${count} 件の外部リンクを取得していません`,
+    documentEmbedsBlocked: count => `${count} 件の埋め込みオブジェクトを開いていません`,
+    documentTruncated: '大きなファイルです：最初のシート、行、スライドのみを表示しています',
+    documentEncryptedTitle: 'パスワードで保護されたドキュメント',
+    documentEncryptedBody: label =>
+      `${label} は暗号化されています。Hermes はプレビューのためにファイルを復号しません。専用のエディターで開いてください。`,
+    documentTooLargeTitle: '大きすぎてプレビューできません',
+    documentTooLargeBody: (label, limit) =>
+      `${label} はインラインプレビューの上限 ${limit} を超えています。専用のエディターで開くか、Hermes に読み取りを依頼してください。`,
+    documentLegacyTitle: '古い Office 形式',
+    documentLegacyBody: label =>
+      `${label} は Office 97-2003 のバイナリ形式で、ローカルプレビューはありません。専用のエディターで開くか、新しい形式で保存してください。`,
+    documentUnreadableTitle: 'このドキュメントを読み取れません',
+    documentUnreadableBody: label =>
+      `${label} を展開できませんでした。破損しているか、名前が示す形式ではない可能性があります。専用のエディターで開いてください。`,
     truncated: '最初の 512 KB を表示しています。',
     noInlineTitle: 'インラインプレビューなし',
     noInlineBody: mimeType => `${mimeType || 'このファイルタイプ'} はコンテキストとして添付できます。`,

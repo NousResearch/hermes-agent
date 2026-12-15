@@ -324,7 +324,7 @@ Three things to check:
 
 1. **Did you start a new session?** Existing chats don't re-read config.
 2. **Is `provider` set to something other than `auto`?** If the field shows `auto`, the task is still using your main model. Click **Change** and pick a real provider.
-3. **Is the provider authenticated?** If you assigned `minimax` to a task but don't have a MiniMax API key, that task falls back to the openrouter default and logs a warning in `agent.log`.
+3. **Is the provider authenticated?** If you assigned `minimax` to a task but don't have a MiniMax API key, Hermes does not switch to another provider on its own. It tries that task's `fallback_chain` if you configured one; otherwise the task fails with an error such as `Provider 'minimax' is set in config.yaml but no API key was found. Set the MINIMAX_API_KEY environment variable, or switch to a different provider with hermes model.` Add the credential, declare a `fallback_chain` (see [Fallback Providers](./features/fallback-providers.md)), or pick a different provider for the task.
 
 ### I picked a model but Hermes switched providers on me
 
@@ -363,7 +363,7 @@ model_aliases:
     model: claude-sonnet-4.6
     provider: anthropic
   grok:
-    model: grok-4
+    model: grok-4.6
     provider: x-ai
 ```
 
@@ -391,7 +391,7 @@ one provider's secret to another provider's host.
 
 ```bash
 hermes config set model.aliases.fav anthropic/claude-opus-4.6
-hermes config set model.aliases.grok x-ai/grok-4
+hermes config set model.aliases.grok x-ai/grok-4.6
 ```
 
 > `hermes config set` also accepts inline **list/mapping literals** (JSON/YAML flow style). Quote them so your shell passes them through intact:

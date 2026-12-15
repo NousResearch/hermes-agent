@@ -88,14 +88,24 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
     config = _worker_config(authority, policy)
-    if text is None and row['payload'].get('crash_resume_v1'):
-        # A boot resume runs the recovery note in the worker too, never the dead request again.
-        from gateway.session_crash_resume import crash_resume_message
+    if row['payload'].get('crash_resume_v1'):
+        # A boot resume runs the recovery note in the worker too, never the dead request again; the
+        # effective request (an @file expansion included) is chosen first, then the note applied.
+        from gateway.session_crash_resume import crash_resume_message, own_turn_suffix, turn_ids
         from gateway.session_local_recovery import local_history
-        text, _ = crash_resume_message(None, row['payload'].get('text'), interactive=True,
-                                       history=local_history(authority, ref))
+        history = local_history(authority, ref)
+        text, stored, kind = crash_resume_message(
+            None, text if text is not None else row['payload'].get('text'), interactive=True, history=history,
+            stored=bool(own_turn_suffix(history, turn_ids(row['admission_id'], row['payload']))))
+        # The stored row is a quiet resume notice, or the person's own request when the dead turn never
+        # stored it; never the note as a user bubble.
+        from gateway.session_display import resumed_display
+        request['turn_v1']['display_v1'] = resumed_display(kind, stored)
+        hydrated_request = json.dumps(request)
+    else:
+        hydrated_request = json.dumps(request)
     hydrated = replace(policy, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
-                       request_json=json.dumps(request), terminal_json=json.dumps(terminal),
+                       request_json=hydrated_request, terminal_json=json.dumps(terminal),
                        credential_ref=None, config_secret_ref=None)
     return {'version': 1, 'home': authority.profile_id, 'scope': scope,
             'policy': asdict(hydrated), 'api_key': route_launch_key(authority, policy, config),

@@ -312,9 +312,11 @@ class AdmissionRepository(Protocol):
         """Boot recovery: stale child workers retire, foreign-epoch live workers go ``unknown``, foreign-epoch in-flight steers settle ``interrupted``, and foreign-epoch started admissions go ``unknown``; returns how many admissions it marked."""
         ...
 
-    def resume_lost(self, *, epoch: int, cutoff: float, max_attempts: int, skip_principals: Sequence[str] = ()) -> builtins.list[str]:
+    def resume_lost(self, *, epoch: int, cutoff: float, max_attempts: int, skip_principals: Sequence[str] = (),
+                    skip_sessions: Sequence[str] = (), skip_admissions: Sequence[str] = ()) -> builtins.list[str]:
         """Requeue, in its FIFO place, each fresh ``unknown`` turn with resume attempts left, marked
-        ``crash_resume_v1`` (process death is not the user's Stop; the turn resumes with a recovery note)."""
+        ``crash_resume_v1`` (process death is not the user's Stop; the turn resumes with a recovery note).
+        Rows of ``skip_principals``, rows targeting ``skip_sessions`` and ``skip_admissions`` keep their fence."""
         ...
 
     def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None) -> AdmissionRecord:

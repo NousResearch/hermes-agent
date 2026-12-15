@@ -41,9 +41,24 @@ def admit_display(params):
     return {'display_v1': committed} if committed else {}
 
 
+def resumed_display(kind, stored):
+    """The owner-authored ``display_v1`` of a boot-resumed turn's worker (never client wire): its stored
+    user row is a resume notice (``kind``) or the person's request (``stored``) in place of the note."""
+    return {'kind': kind} if kind else {'resumed_text': stored}
+
+
+def _resumed(committed):
+    from gateway.session_crash_resume import RESUMED_DISPLAY_KIND
+    return committed in ({'kind': RESUMED_DISPLAY_KIND},) or (
+        set(committed) == {'resumed_text'} and isinstance(committed['resumed_text'], str))
+
+
 def restore_display(committed):
     """A committed ``display_v1`` arriving across a process boundary (managed worker), re-checked by the
-    admission validator: only an object admission itself could have committed is accepted."""
+    admission validator: only an object admission itself could have committed is accepted (or the
+    owner's own boot-resume presentation, which no client can author)."""
+    if isinstance(committed, dict) and _resumed(committed):
+        return committed
     if not isinstance(committed, dict) or not committed or set(committed) - {'kind', 'title_preview'}:
         raise AuthorityRefusal('invalid_params')
     wire = {'display_kind': committed.get('kind'), 'title_preview': committed.get('title_preview')}
@@ -95,6 +110,9 @@ def worker_display_kwargs():
     """``run_conversation`` persistence kwargs of the managed child's single admitted turn."""
     bound = _display_turn.get()
     committed = bound[1] if bound is not None else {}
+    if _resumed(committed):
+        return ({'persist_user_display_kind': committed['kind']} if 'kind' in committed
+                else {'persist_user_message': committed['resumed_text']})
     return {**({'persist_user_display_kind': HIDDEN} if committed.get('kind') == HIDDEN else {}),
             **({'persist_user_display_metadata': {'title_preview': committed['title_preview']}}
                if committed.get('title_preview') else {})}

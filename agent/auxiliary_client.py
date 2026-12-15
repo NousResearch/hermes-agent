@@ -2510,6 +2510,7 @@ def _set_relay_auxiliary_route(provider: str | None, model: str | None, api_mode
     context["model"] = str(model or "unknown")
     context["response_model"] = None
     context["api_mode"] = str(api_mode or "chat_completions")
+    context.pop("route_class", None)  # a new candidate's attempt names its own endpoint class
 
 
 def _record_route_info(
@@ -6578,6 +6579,7 @@ def _complete_relay_auxiliary_call(*, outcome: str = "success", error_class: Opt
         model_name=str(context.get("model") or "unknown"),
         provider_name=str(context.get("provider") or "auxiliary"),
         response_model_name=context.get("response_model"), error_class=error_class or "none",
+        **({"route_class": context["route_class"]} if context.get("route_class") else {}),
     )
 
 

@@ -102,3 +102,36 @@ def test_private_attempt_never_exports_request_or_response_names(tmp_path):
     home = tmp_path / "hermes-home"
     assert "private-" not in str(list(_all_rows(home)))
     assert {d["model"] for d in _rows(home, "hermes.model_attempt.count")} == {"custom", "claude-sonnet-4"}
+
+
+def test_auxiliary_attempt_outcome_uses_the_aux_classifier_once_per_attempt(monkeypatch):
+    """Each aux attempt fires exactly one post: a 429 reads ``rate_limit``, an abort ``cancelled``."""
+    import pytest
+    from agent import auxiliary_hooks
+
+    class _Status(Exception):
+        status_code = 429
+
+    fired = []
+    monkeypatch.setattr(auxiliary_hooks, "_has_hook", lambda name: True)
+    monkeypatch.setattr(auxiliary_hooks, "_fire", lambda name, **kw: fired.append((name, kw)))
+    client = type("C", (), {"base_url": WELCOME})()
+    for exc in (_Status("Rate limit exceeded"), KeyboardInterrupt()):
+        def call(exc=exc):
+            raise exc
+        with pytest.raises(type(exc)):
+            auxiliary_hooks.run_with_aux_hooks(
+                call, aux_task="compression", metadata={}, client=client, kwargs={"messages": []},
+                provider="openrouter", model="m", api_mode="chat_completions")
+    posts = [(kw["outcome"], kw["error_class"]) for name, kw in fired if name == "post_auxiliary_call"]
+    assert posts == [("failed", "rate_limit"), ("cancelled", "none")]
+
+
+def test_install_snapshot_keeps_auto_literal():
+    from hermes_cli.observability.shared_metrics_snapshot import install_snapshot_fields
+
+    common = dict(memory_provider=None, mcp_servers=0, plugins=0, skills=0, cron_jobs=0, profiles=1,
+                  messaging_platforms=0, install_age_bucket="unknown", terminal_backend="local",
+                  display_language=None)
+    assert install_snapshot_fields(main_provider="auto", **common)["main_provider"] == "auto"
+    assert install_snapshot_fields(main_provider="custom:my-box", **common)["main_provider"] == "custom"

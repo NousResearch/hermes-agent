@@ -325,9 +325,12 @@ before this field). It is derived locally from the endpoint the request was
 actually sent to, after credential rotation and provider fallback, never from
 config; the URL and host never leave the machine. Provider stays `nous` on
 both Nous hosts, so `provider=nous` + `route_class` separates guest from Portal
-traffic; `route_class` is not a billing or signup signal. Auxiliary logical
-rows report `route_class` `unknown` (their scope has no endpoint); auxiliary
-attempt rows carry it. `hermes.model_attempt.count` {`provider`, `model`,
+traffic; `route_class` is not a billing or signup signal. An auxiliary logical
+row reports the class of its final attempt's endpoint (after retries and
+fallback); each auxiliary attempt row reports its own, with `error_class` from
+the auxiliary classifier and a Hermes abort read as `cancelled`. The install
+snapshot reports a configured `auto` provider as `auto`, not `custom`.
+`hermes.model_attempt.count` {`provider`, `model`,
 `route_class`, `provider_kind`, `call_role`, `outcome`, `error_class`} has one
 row per physical provider attempt, scored on the route that attempt used: three
 OpenRouter 429s then an Anthropic success give three failed OpenRouter

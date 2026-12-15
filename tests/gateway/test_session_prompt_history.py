@@ -101,6 +101,7 @@ async def test_desktop_adds_no_credential_to_the_shared_file(connect):
     assert list(FileHistory(str(path)).load_history_strings()) == list(reversed(_PLAIN))
     if os.name == 'posix':  # plaintext, so owner-only; an older 0644 file is tightened on the next add
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
-        path.chmod(0o644)
-        await call('prompt.history.add', {'text': 'one more plain prompt'})
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        for repeated in (False, True):  # a repeat of the newest prompt stores nothing but still tightens
+            path.chmod(0o644)
+            await call('prompt.history.add', {'text': 'one more plain prompt'})
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600, repeated

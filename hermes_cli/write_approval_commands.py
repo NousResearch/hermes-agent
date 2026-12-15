@@ -28,8 +28,10 @@ def _fmt_pending_list(subsystem: str) -> str:
             summary = summary.split(":", 1)[0]
         lines.append(f"  {r['id']}{tag}  {summary}")
         if subsystem == wa.MEMORY:
-            lines.extend(f"      {line}" for line in _matched_entries(r["payload"]))
-            lines.extend(_goal_disclosure(r))
+            if _is_goal_record(subsystem, r):  # the numbered list already names each matched goal
+                lines.extend(_goal_disclosure(r))
+            else:
+                lines.extend(f"      {line}" for line in _matched_entries(r["payload"]))
     lines.append("")
     lines.append(f"Apply: /{subsystem} approve <id>   Reject: /{subsystem} reject <id>")
     if subsystem == wa.SKILLS:
@@ -63,7 +65,8 @@ def handle_pending_subcommand(
 
 
 def _usage(subsystem: str) -> str:
-    return f"Usage: /{subsystem} approve|reject <id>  (or 'all')"
+    goal = "; a goal change: approve <id> <code>" if subsystem == wa.MEMORY else ""
+    return f"Usage: /{subsystem} approve|reject <id>  (or 'all'){goal}"
 
 
 def _approve(subsystem: str, rest: list[str], memory_store) -> str:
@@ -148,11 +151,14 @@ def _changed_entries(result: dict, kind: str) -> list[str]:
     return ([single] if single else []) + [batch[k] for k in sorted(batch, key=int)]
 
 
+_VERB_3RD = {"patch": "patches", "remove": "removes", "replace": "replaces"}
+
+
 def _matched_entries(payload) -> list[str]:
     """The full entry each staged memory replace/remove is pinned to: the summary shows only
     the old_text search string, and approval applies to this entry, not to that search."""
     from tools.memory_tool import destructive_ops
-    return [f"{op['action']}s entry: {op['matched_entry']}" if op.get("matched_entry")
+    return [f"{_VERB_3RD.get(op['action'], op['action'])} entry: {op['matched_entry']}" if op.get("matched_entry")
             else f"{op['action']}: unpinned legacy target \u2014 reject and recreate before approving"
             for op in destructive_ops(payload)]
 

@@ -115,13 +115,14 @@ def test_warm_agent_drops_goals_the_turn_memory_is_turned_off(tmp_path, monkeypa
     goals_def = {"type": "function", "function": {"name": "memory", "parameters": {
         "properties": {"target": {"enum": ["memory", "user", "goals"]}}}}}
     prompt = f"Identity\n\n{MEMORY_BLOCK_HEADERS['goals']}\nship it"
-    agent = SimpleNamespace(_memory_store=_session(), _memory_enabled=True, tools=[goals_def],
-                            valid_tool_names={"memory"}, _cached_system_prompt=prompt, _session_db=None)
+    agent = SimpleNamespace(_memory_store=_session(), _memory_enabled=True, tools=[goals_def], session_id="s",
+                            valid_tool_names={"memory"}, _cached_system_prompt=prompt, _session_db=None,
+                            _build_system_prompt=lambda msg: "Identity")
     adopt_memory_opt_out(agent)  # setting unchanged: same prompt bytes, same tools
     assert agent._cached_system_prompt == prompt and agent.tools == [goals_def]
     (tmp_path / "config.yaml").write_text("memory: {memory_enabled: false}\n")
     adopt_memory_opt_out(agent)
-    assert agent._cached_system_prompt is None and agent._memory_enabled is False
+    assert agent._cached_system_prompt == "Identity" and agent._memory_enabled is False
     assert agent.tools[0]["function"]["parameters"]["properties"]["target"]["enum"] == ["user"]
 
 
@@ -130,10 +131,11 @@ def test_warm_agent_drops_memory_block_without_any_goals(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "config.yaml").write_text("memory: {memory_enabled: false}\n")
     prompt = f"Identity\n\n{MEMORY_BLOCK_HEADERS['memory']}\nMEMO_S"
-    agent = SimpleNamespace(_memory_store=_session(), _memory_enabled=True, tools=[],
-                            valid_tool_names=set(), _cached_system_prompt=prompt, _session_db=None)
+    agent = SimpleNamespace(_memory_store=_session(), _memory_enabled=True, tools=[], session_id="s",
+                            valid_tool_names=set(), _cached_system_prompt=prompt, _session_db=None,
+                            _build_system_prompt=lambda msg: "Identity")
     adopt_memory_opt_out(agent)
-    assert agent._cached_system_prompt is None
+    assert agent._cached_system_prompt == "Identity"
     off = SimpleNamespace(_memory_store=None, _memory_enabled=False)
     assert _stored_prompt_shows_opted_out_memory(off, prompt) is True
     minimal = SimpleNamespace(_memory_store=None, _memory_enabled=False, _cached_system_prompt="P")
@@ -215,3 +217,30 @@ def test_turns_hermes_started_itself_cannot_propose_goals(tmp_path, monkeypatch,
         _SESSION_TURN_EVENT.reset(token)
     assert not (tmp_path / "pending").exists() and not (tmp_path / "memories" / "GOALS.md").exists()
     assert _goal(_session(), add).get("staged") is True  # control: a user's own turn still stages
+
+
+def test_opt_out_rebuild_is_a_continuation_not_a_new_session(tmp_path, monkeypatch):
+    from agent import prompt_refresh
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("memory: {memory_enabled: false}\n")
+    starts, built = [], []
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda name, **kw: starts.append(name))
+    prompt = f"Identity\n\n{MEMORY_BLOCK_HEADERS['memory']}\nMEMO_S"
+    agent = SimpleNamespace(_memory_store=_session(), _memory_enabled=True, tools=[], valid_tool_names=set(),
+                            _cached_system_prompt=prompt, _session_db=None, session_id="s",
+                            _build_system_prompt=lambda msg: built.append(msg) or "Identity")
+    prompt_refresh.adopt_memory_opt_out(agent, "sys", [{"role": "user", "content": "hi"}])
+    assert agent._cached_system_prompt == "Identity" and built == ["sys"] and starts == []
+
+
+def test_pending_names_each_matched_goal_once(tmp_path, monkeypatch):
+    from approval import write_approval as wa
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "memories").mkdir()
+    (tmp_path / "memories" / "GOALS.md").write_text("Launch the bakery site by June")
+    terminal_tool.set_approval_callback(None)
+    _goal(_session(), {"action": "patch", "old_text": "June", "content": "July"})
+    listing = handle_pending_subcommand(wa.MEMORY, ["pending"], memory_store=_session())
+    assert listing.count("Launch the bakery site by June") == 1 and "patchs" not in listing
+    assert '"June" -> "July"' in listing  # matched entry, span and replacement all shown

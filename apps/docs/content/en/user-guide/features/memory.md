@@ -165,8 +165,13 @@ same way.
 - Only what you approve: every goal add, edit or removal asks you first (the same inline prompt
   `memory.write_approval` uses, shown even with that setting off). With no prompt available — a
   `hermes chat -q` one-shot, say — the change is staged for `/memory pending` instead of saved.
-  Background memory review (including `/refine`), cron jobs, workers and webhook/API sessions are
-  refused outright: nobody there can approve.
+  The inline prompt shows the exact change; one it couldn't show in full (several operations, or
+  over about 70 characters) is staged too. `/memory pending` lists every operation of a staged
+  goal change in full, with a code: approve it with `/memory approve <id> <code>`. The id alone
+  only shows the change again, and `/memory approve all` leaves goal changes pending.
+  Background memory review (including `/refine`), cron jobs, workers, webhook/API sessions and
+  turns Hermes starts itself (Kanban wakes, process or delegation results) are refused outright:
+  nobody there can approve.
 - Context, not instructions: later sessions see goals under a `USER GOALS` heading that says
   the current request comes first. A goal never authorizes an action by itself.
 - Nothing runs on its own: no schedules, scans, notifications or extra model calls. To have the
@@ -371,7 +376,8 @@ Review staged writes from the CLI or any messaging platform:
 
 ```
 /memory pending             # list staged memory writes (auto ones tagged [auto])
-/memory approve <id>        # apply one (or 'all')
+/memory approve <id>        # apply one (or 'all'; goal changes stay pending)
+/memory approve <id> <code> # apply a goal change: the code /memory pending shows for it
 /memory reject <id>         # drop one (or 'all')
 /memory approval on         # turn the gate on (or 'off') and persist it
 ```

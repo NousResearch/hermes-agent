@@ -129,13 +129,13 @@ def refresh_warm_prompt(agent: Any, system_message: Any, conversation_history: A
         rebuild_for_refresh(agent, system_message, conversation_history, epoch)
 
 
-def adopt_memory_opt_out(agent: Any) -> None:
+def adopt_memory_opt_out(agent: Any, system_message: Any = None, conversation_history: Any = None) -> None:
     """A warm agent (gateway agent cache, TUI/Desktop/classic CLI session) whose user turned
     ``memory.memory_enabled`` off since it was built stops carrying MEMORY.md and GOALS.md from this
     turn: memory writes refuse, the memory tool loses its ``goals`` target (or drops, with the user
-    profile off too), and a cached prompt holding either block is cleared so the restore path
-    rebuilds it (``_stored_prompt_shows_opted_out_memory`` refuses the stored bytes). While the
-    setting is unchanged nothing is touched: same tools, same prompt bytes."""
+    profile off too), and a prompt holding either block is rebuilt as a continuation
+    (``continue_without_memory``: no ``on_session_start``). While the setting is unchanged nothing
+    is touched: same tools, same prompt bytes."""
     store = agent._memory_store
     if store is None or not agent._memory_enabled:
         return
@@ -158,8 +158,38 @@ def adopt_memory_opt_out(agent: Any) -> None:
         with _agent_tools_lock:
             agent.tools, agent.valid_tool_names = tools, {_def_name(t) for t in tools}
         persist_agent_tool_names(agent)
-    if agent._cached_system_prompt and opted_out_memory_in_prompt(agent._cached_system_prompt):
-        agent._cached_system_prompt = None
+    prompt = agent._cached_system_prompt
+    if prompt and opted_out_memory_in_prompt(prompt):
+        continue_without_memory(agent, prompt, system_message, conversation_history)
+
+
+def continue_without_memory(agent: Any, prompt: str, system_message: Any, conversation_history: Any) -> None:
+    """Rebuild a CONTINUING session's prompt without the MEMORY.md/GOALS.md blocks the user opted out
+    of, like ``rebuild_for_refresh``: history, session id and the tools[] pin are kept,
+    ``on_session_start`` does not fire, plugin sections keep the bytes this session froze (parsed
+    from *prompt*, not re-rendered), and no other cache is cleared. Persisted, so a resume restores
+    the new bytes verbatim."""
+    from agent.agent_init_session import agent_interface
+    from agent.surface_switch import stage_surface_switch_note
+    from agent.system_prompt import restore_plugin_prompt_sections
+    from hermes_cli.observability.shared_metrics_efficiency import record_cache_break
+
+    logger.info("Memory turned off for session %s; rebuilding its prompt without MEMORY.md/GOALS.md "
+                "(one-time prefix-cache break).", agent.session_id)
+    restore_plugin_prompt_sections(agent, prompt)
+    agent._cached_system_prompt = agent._build_system_prompt(system_message)
+    record_cache_break(agent, "system_prompt_rebuild")
+    stage_surface_switch_note(agent, agent._cached_system_prompt, conversation_history)
+    db = getattr(agent, "_session_db", None)
+    if not db:
+        return
+    store = agent_interface(agent)
+    try:
+        (store.sessions if store is not None else db).update_system_prompt(agent.session_id,
+                                                                           agent._cached_system_prompt)
+    except Exception:
+        logger.warning("Could not persist the memory opt-out prompt (session=%s); it rebuilds again "
+                       "next turn.", agent.session_id, exc_info=True)
 
 
 def opted_out_memory_in_prompt(prompt: str) -> bool:

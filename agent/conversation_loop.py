@@ -25,7 +25,7 @@ from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_
 from agent.process_bootstrap import _install_safe_stdio
 from agent.prompt_builder import RUNTIME_ENVIRONMENT_END, RUNTIME_ENVIRONMENT_HEADING
 from agent.prompt_refresh import (
-    opted_out_memory_in_prompt, rebuild_for_refresh, requested_epoch, stamp_prompt_epoch, stored_prompt_refresh_epoch)
+    continue_without_memory, opted_out_memory_in_prompt, rebuild_for_refresh, requested_epoch, stamp_prompt_epoch, stored_prompt_refresh_epoch)
 from agent.prompt_caching import (
     build_prompt_cache_plan,
     effective_cache_ttl,
@@ -845,9 +845,15 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
                 agent.session_id, exc,
             )
 
-    if stored_prompt and _stored_prompt_matches_runtime(agent, stored_prompt) \
-            and not _stored_prompt_shows_opted_out_memory(agent, stored_prompt):
+    if stored_prompt and _stored_prompt_matches_runtime(agent, stored_prompt):
         # NULL/empty rows never reach this probe: they already rebuild below.
+        if _stored_prompt_shows_opted_out_memory(agent, stored_prompt):
+            # Resumed after memory was turned off: a continuation rebuild (no on_session_start).
+            _restore_pinned_tools(agent, session_row)
+            continue_without_memory(agent, stored_prompt, system_message, conversation_history)
+            _persist_system_prompt(agent, "Session DB tools pin failed after memory opt-out (session=%s): %s.",
+                                   persist_tools=True)
+            return
         if _bot_chat_prompt_stale(agent, stored_prompt):
             logger.info(
                 "Bot Chat capability epoch changed for session %s; rebuilding system prompt to "

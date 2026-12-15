@@ -1385,7 +1385,7 @@ def build_turn_context(
     # System prompt is cached per session for prefix caching. A warm agent (kept across turns)
     # first adopts any `hermes sessions refresh-prompts` request recorded since it set its prompt.
     refresh_warm_prompt(agent, system_message, conversation_history)
-    adopt_memory_opt_out(agent)  # memory turned off mid-session: goals leave this turn's prompt + tools
+    adopt_memory_opt_out(agent, system_message, conversation_history)  # memory off mid-session: blocks leave
     if agent._cached_system_prompt is None:
         restore_or_build_system_prompt(agent, system_message, conversation_history)
     active_system_prompt = agent._cached_system_prompt

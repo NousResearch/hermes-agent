@@ -198,7 +198,7 @@ Each cron job creates a fresh AIAgent session, which may involve provider authen
 
 ### Too many overlapping jobs
 
-The scheduler executes jobs sequentially within each tick. If multiple jobs are due at the same time, they run one after another. Consider staggering schedules (e.g., `0 9 * * *` and `5 9 * * *` instead of both at `0 9 * * *`) to avoid delays.
+Jobs due together can run concurrently. Stagger their schedules or set `cron.max_parallel_jobs` to a positive limit for the agent. This limits concurrent work, not the number of jobs you can schedule.
 
 ### Large script output
 

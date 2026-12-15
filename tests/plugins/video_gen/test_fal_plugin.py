@@ -1131,3 +1131,17 @@ class TestMediaInputs:
         out = json.loads(vgt._handle_video_generate({"prompt": "talk", "image_url": "https://e/f.png", "audio_url": "https://e/a.mp3"}))
         assert out.get("endpoint") == "fal-ai/infinitalk", out
         assert [ep for ep, _ in calls] == ["fal-ai/infinitalk"]
+
+    @pytest.mark.parametrize(("kwargs", "error_type"), [
+        ({"end_image_url": "https://e/e.png"}, "end_image_unsupported"),
+        ({"image_url": "https://e/f.png", "end_image_url": "https://e/e.png"}, "end_image_unsupported"),
+        ({"camera_motion": "dolly_in"}, "camera_motion_unsupported"),
+        ({"image_url": "https://e/f.png", "camera_motion": "dolly_in"}, "camera_motion_unsupported"),
+    ])
+    def test_avatar_only_family_names_an_unsupported_frame_or_camera_before_asking_for_speech(self, submitted, monkeypatch,
+                                                                                               kwargs, error_type):
+        fal_plugin, calls, uploads, _refused = submitted
+        monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: None)
+        result = fal_plugin.FALVideoGenProvider().generate("x", model="infinitalk", **kwargs)
+        assert result["success"] is False and result["error_type"] == error_type
+        assert calls == [] and uploads == []

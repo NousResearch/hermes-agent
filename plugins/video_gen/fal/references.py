@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 KINDS = ("image", "video", "audio")
 # Tool-surface argument names, which are also the managed gateway's public field names.
@@ -35,6 +36,7 @@ class RefSpec:
     min_images: int = 0  # the endpoint requires at least this many reference images
     max_total: Optional[int] = None  # cap on images + videos + audio together
     audio_needs_visual: bool = False  # audio references need at least one image or video reference
+    managed_owned: tuple[str, ...] = ()  # managed kinds the gateway takes only as the caller's own uploads, with a duration
     overrides: dict[str, Any] = field(default_factory=dict)  # family catalog keys that differ on this endpoint
 
 
@@ -52,9 +54,12 @@ REFERENCE_SPECS: dict[str, RefSpec] = {
     "wan-3.0": RefSpec("alibaba/wan-3.0/reference-to-video", _WAN_KEYS, {"image": 10, "video": 5, "audio": 5}, {"image": 10}),
     "wan-3.0-prime": RefSpec("alibaba/wan-3.0-prime/reference-to-video", _WAN_KEYS, {"image": 10, "video": 5, "audio": 5},
                              {"image": 10}),
-    "happy-wan": RefSpec("alibaba/happy-wan/reference-to-video", _WAN_KEYS, {"image": 50, "video": 10, "audio": 10}, {"image": 50}),
+    # HappyWan on the managed route: audio must be the caller's own gateway uploads and needs an explicit duration
+    # (hermes-portal#2734); reference video stays direct-only (the gateway cannot bound its billed input seconds).
+    "happy-wan": RefSpec("alibaba/happy-wan/reference-to-video", _WAN_KEYS, {"image": 50, "video": 10, "audio": 10},
+                         {"image": 50, "audio": 10}, managed_owned=("audio",)),
     "happy-wan-prime": RefSpec("alibaba/happy-wan/prime/reference-to-video", _WAN_KEYS, {"image": 50, "video": 10, "audio": 10},
-                               {"image": 50}),
+                               {"image": 50, "audio": 10}, managed_owned=("audio",)),
     "minimax-h3": RefSpec("minimax/h3/reference-to-video", _WAN_KEYS, {"image": 9, "video": 3, "audio": 3}, {"image": 9}, max_total=12),
     "minimax-h3-max": _h3_max("minimax/h3-max/reference-to-video"),
     "minimax-h3-max-turbo": _h3_max("minimax/h3-max-turbo/reference-to-video"),
@@ -103,7 +108,7 @@ def families_taking(kind: str, *, managed: bool) -> list[str]:
 
 
 def refusal(family_id: str, refs: dict[str, list[str]], *, managed: bool, image_url: Optional[str], end_image_url: Optional[str],
-            camera_motion: Optional[str]) -> Optional[tuple[str, str]]:
+            camera_motion: Optional[str], duration: Optional[int] = None) -> Optional[tuple[str, str]]:
     """``(error, error_type)`` when these references cannot be honoured exactly as given on this route, else None."""
     if not refs:
         return None
@@ -125,6 +130,13 @@ def refusal(family_id: str, refs: dict[str, list[str]], *, managed: bool, image_
         return f"{family_id}'s reference-to-video needs at least {spec.min_images} reference image(s).", "missing_reference_images"
     if spec.audio_needs_visual and "audio" in refs and not (refs.get("image") or refs.get("video")):
         return f"{family_id} needs at least one reference image or video alongside reference audio.", "audio_reference_without_visual"
+    owned = [kind for kind in spec.managed_owned if managed and kind in refs]
+    if owned and duration is None:
+        return f"{TOOL_KEYS[owned[0]]} on the Nous managed route needs an explicit duration (seconds).", "reference_needs_duration"
+    foreign = [item for kind in owned for item in refs[kind] if item.startswith("http") and not _is_fal_upload(item)]
+    if foreign:
+        return (f"{TOOL_KEYS[owned[0]]} on the Nous managed route must be local files or data: URLs (uploaded through the gateway); "
+                "third-party URLs are refused there.", "reference_not_owned")
     combined = [name for name, value in (("image_url", image_url), ("end_image_url", end_image_url), ("camera_motion", camera_motion)) if value]
     if combined:
         return (f"{', '.join(combined)} cannot be combined with reference inputs: reference-to-video takes only the prompt and the "
@@ -132,12 +144,18 @@ def refusal(family_id: str, refs: dict[str, list[str]], *, managed: bool, image_
     return None
 
 
+def _is_fal_upload(url: str) -> bool:
+    """A fal storage URL (an earlier upload); the gateway itself checks it belongs to this caller."""
+    host = (urlparse(url).hostname or "").lower()
+    return url.startswith("https://") and (host == "fal.media" or host.endswith(".fal.media"))
+
+
 def prepare(refs: dict[str, list[str]], *, managed: bool, task_id: Optional[str] = None) -> dict[str, list[str]]:
     """Turn local paths and ``data:`` URLs into fetchable URLs (managed CDN upload or direct fal storage); remote
     ``http(s)`` URLs pass through. Raises ``ValueError`` / ``RuntimeError`` with a message safe to show the model."""
     if all(item.startswith(("http://", "https://")) for items in refs.values() for item in items):
         return refs
-    from tools.fal_media_inputs import prepare_media_input  # ty: ignore[missing-module-member]  # lands with the media upload helper PR
+    from tools.fal_media_inputs import prepare_media_input
     return {kind: [item if item.startswith(("http://", "https://")) else prepare_media_input(item, kind=kind, managed=managed, task_id=task_id)
                    for item in items] for kind, items in refs.items()}
 

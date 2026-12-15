@@ -199,7 +199,7 @@ Passing any reference list routes the FAL job to the family's reference-to-video
 | Family | Direct FAL: images / videos / audio | Nous managed route |
 |---|---|---|
 | `wan-3.0`, `wan-3.0-prime` | 10 / 5 / 5 | 10 images |
-| `happy-wan`, `happy-wan-prime` | 50 / 10 / 10 | 50 images |
+| `happy-wan`, `happy-wan-prime` | 50 / 10 / 10 | 50 images, 10 audio clips (local files or `data:` URLs, which are uploaded through the gateway; needs an explicit `duration`) |
 | `minimax-h3` | 9 / 3 / 3 (12 files in all) | 9 images |
 | `minimax-h3-max`, `minimax-h3-max-turbo` | 9 / 3 / 3 (12 files in all) | not yet |
 | `gemini-omni-flash` | 10 / 3 / 0 | 10 images |

@@ -8,7 +8,7 @@ maintainer: klingai-developer
 tier: community
 category: tools
 docs_url: https://kling.ai/app/mcp/guide
-requires_hermes: ">=0.23.0"
+requires_hermes: ">=1.0.0"
 readme: true
 platforms: []
 capabilities:

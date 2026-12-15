@@ -18,7 +18,9 @@ type Forwarded = { owner: PreviewOwner | undefined; runtimeId: string }
 let forwarded: Record<string, Forwarded> = {}
 let stopListening: (() => void) | undefined
 
-/** A viewport the pop-out applied for `owner`'s turn: reset it when that turn ends. */
+/** A viewport the pop-out applied for `owner`'s turn: reset it when that turn
+ *  ends — at once when Stop already landed before the pop-out answered. The
+ *  reset carries `owner`, so the pop-out clears only that chat's leases. */
 export function notePopoutViewport(owner: PreviewOwner | undefined): void {
   const runtimeId = ownerIdentity(owner ?? null).runtimeId
 
@@ -28,6 +30,7 @@ export function notePopoutViewport(owner: PreviewOwner | undefined): void {
 
   forwarded = { ...forwarded, [runtimeId]: { owner, runtimeId } }
   stopListening ??= $sessionStates.listen(restoreSettledPopouts)
+  restoreSettledPopouts($sessionStates.get())
 }
 
 /** A reset the agent sent itself leaves nothing for turn end to restore. */

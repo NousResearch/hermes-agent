@@ -13,6 +13,9 @@
  * A lease is temporary by construction: it ends on `size=reset`, on the
  * user's Restore click, or when the turn that set it settles (Stop included),
  * so a check never leaves the user's pane at a phone width.
+ *
+ * A lease belongs to the check that set it (and that check's chat): a slower
+ * check, or another chat's reset, never clears a newer lease on a shared tab.
  */
 
 import { atom } from 'nanostores'
@@ -29,9 +32,9 @@ export interface PreviewViewportLease {
   label: string
   /** What the page measured at this size, once it answered. */
   measured?: { dpr: number; height: number; width: number }
-  /** The runtime whose turn set it; its settling restores the pane. Absent
-   *  when no turn owns it (a pop-out window's copy), which only reset and the
-   *  user's Restore clear. */
+  /** The runtime whose turn set it; its settling restores the pane, and only
+   *  its own reset clears it. A pop-out window keeps it but sees no turn state,
+   *  so the chat window sends the reset (`preview-viewport-popout.ts`). */
   runtimeId?: string
   /** Emulated device pixel ratio; absent = the monitor's. */
   scale?: number
@@ -53,6 +56,14 @@ export function clearPreviewViewport(tabId: string): void {
   }
 }
 
+/** Clear `tabId`'s lease only while it is still `lease`: a check that lost
+ *  the tab to a newer one must not take the newer size away. */
+function releaseViewport(tabId: string, lease: PreviewViewportLease): void {
+  if ($previewViewports.get()[tabId] === lease) {
+    clearPreviewViewport(tabId)
+  }
+}
+
 /** Leases whose owning turn has settled. A runtime the window has no state
  *  for is not judged: it may be another window's session. */
 export function settledViewportTabs<Lease extends { runtimeId?: string }>(
@@ -62,6 +73,24 @@ export function settledViewportTabs<Lease extends { runtimeId?: string }>(
   return Object.entries(leases)
     .filter(([, lease]) => lease.runtimeId && states[lease.runtimeId] && !states[lease.runtimeId].busy)
     .map(([tabId]) => tabId)
+}
+
+/** `size=reset` from `runtimeId`'s chat: every tab its checks sized, plus the
+ *  active tab when no chat holds it. Another chat's lease is left alone.
+ *  Returns whether anything was restored and who still holds the active tab. */
+function resetViewports(activeTabId: string, runtimeId: string | undefined): { heldBy?: string; restored: boolean } {
+  const leases = $previewViewports.get()
+  const active = leases[activeTabId]
+  const ours = (lease: PreviewViewportLease) => !lease.runtimeId || !runtimeId || lease.runtimeId === runtimeId
+  const mine = Object.entries(leases).filter(([tabId, lease]) =>
+    runtimeId ? lease.runtimeId === runtimeId || (tabId === activeTabId && ours(lease)) : tabId === activeTabId
+  )
+
+  for (const [tabId] of mine) {
+    clearPreviewViewport(tabId)
+  }
+
+  return { heldBy: active && !ours(active) ? active.label : undefined, restored: mine.length > 0 }
 }
 
 $sessionStates.listen(states => {
@@ -75,8 +104,9 @@ export interface PreviewViewportMeasure {
   /** devicePixelRatio as the page sees it (the monitor's; not emulated). */
   dpr: number
   height: number
-  /** Outermost elements reaching past the right edge, document order. */
-  offenders: { right: number; what: string }[]
+  /** Outermost elements reaching past the left or right edge, document order
+   *  (document coordinates: a negative left is past a right-to-left page's start). */
+  offenders: { left: number; right: number; what: string }[]
   /** CSS px the document is wider than its viewport; 0 = no horizontal scroll. */
   overflowX: number
   width: number
@@ -86,6 +116,8 @@ export interface PreviewViewportMeasure {
 export function measureViewportInPage(): string {
   const doc = document.documentElement
   const limit = doc.clientWidth + 1
+  // A right-to-left page overflows leftward: its excess starts at negative x.
+  const outside = (box: DOMRect) => box.right + window.scrollX > limit || box.left + window.scrollX < -1
   const clipped = (el: Element) => {
     for (let node = el.parentElement; node && node !== document.body && node !== doc; node = node.parentElement) {
       if (getComputedStyle(node).overflowX !== 'visible') {
@@ -103,13 +135,7 @@ export function measureViewportInPage(): string {
     const el = nodes[i]
     const box = el.getBoundingClientRect()
 
-    if (
-      box.width &&
-      box.height &&
-      box.right + window.scrollX > limit &&
-      !wide.some(o => o.contains(el)) &&
-      !clipped(el)
-    ) {
+    if (box.width && box.height && outside(box) && !wide.some(o => o.contains(el)) && !clipped(el)) {
       wide.push(el)
     }
   }
@@ -145,10 +171,15 @@ export function measureViewportInPage(): string {
   return JSON.stringify({
     dpr: window.devicePixelRatio,
     height: mediaSize('height'),
-    offenders: wide.slice(0, 5).map(el => ({
-      right: Math.round(el.getBoundingClientRect().right + window.scrollX),
-      what: describe(el)
-    })),
+    offenders: wide.slice(0, 5).map(el => {
+      const box = el.getBoundingClientRect()
+
+      return {
+        left: Math.round(box.left + window.scrollX),
+        right: Math.round(box.right + window.scrollX),
+        what: describe(el)
+      }
+    }),
     overflowX: Math.max(0, doc.scrollWidth - doc.clientWidth),
     width: mediaSize('width')
   })
@@ -200,7 +231,9 @@ function overflowNote(seen: PreviewViewportMeasure): string {
     return 'No horizontal overflow.'
   }
 
-  const who = seen.offenders.map(o => `${o.what} (right edge ${o.right}px)`).join('; ')
+  const edge = (o: PreviewViewportMeasure['offenders'][number]) =>
+    o.left < 0 ? `left edge ${o.left}px` : `right edge ${o.right}px`
+  const who = seen.offenders.map(o => `${o.what} (${edge(o)})`).join('; ')
 
   return `Horizontal overflow: the page is ${seen.overflowX}px wider than the viewport${who ? ` — ${who}` : ''}.`
 }
@@ -215,13 +248,15 @@ export async function actOnPreviewViewport(action: PreviewActAction, owner?: Pre
     return { error: NOTHING_OPEN, success: false }
   }
 
+  const runtimeId = ownerIdentity(owner ?? null).runtimeId ?? undefined
+
   if (action.reset) {
-    const had = Boolean($previewViewports.get()[tab.id])
-    clearPreviewViewport(tab.id)
+    const { heldBy, restored } = resetViewports(tab.id, runtimeId)
     const seen = await measureSettled(run, null)
 
     return {
-      acted: had ? 'restored the pane size' : 'the pane was already at its own size',
+      acted: restored ? 'restored the pane size' : 'the pane was already at its own size',
+      note: heldBy ? `This tab is held at ${heldBy} by another chat's check; that size was left alone.` : undefined,
       success: true,
       viewport: seen ?? undefined
     }
@@ -240,17 +275,37 @@ export async function actOnPreviewViewport(action: PreviewActAction, owner?: Pre
   const lease: PreviewViewportLease = {
     height,
     label: action.label || `${width}x${height}`,
-    runtimeId: ownerIdentity(owner ?? null).runtimeId ?? undefined,
+    runtimeId,
     scale,
     width
   }
-  setPreviewViewport(tab.id, lease)
-  const seen = await measureSettled(run, { dpr: scale, height, width })
   const asked = `${width}x${height}${scale ? ` @${scale}x` : ''}`
+  setPreviewViewport(tab.id, lease)
+
+  // Stop can land before this request does: a turn that already ended owns no pane.
+  if (settledViewportTabs({ [tab.id]: lease }, $sessionStates.get()).length) {
+    releaseViewport(tab.id, lease)
+
+    return {
+      error: `The turn ended before the ${asked} viewport applied; the pane keeps its own size.`,
+      success: false
+    }
+  }
+
+  const seen = await measureSettled(run, { dpr: scale, height, width })
+
+  // Stop (or a newer check on this tab) took the lease while the page was measured.
+  if ($previewViewports.get()[tab.id] !== lease) {
+    return {
+      error: `The ${asked} viewport did not hold: the turn ended or another check resized this tab.`,
+      success: false,
+      viewport: seen ?? undefined
+    }
+  }
 
   // Never report a size the page is not at: drop the lease and say what it measured.
   if (!seen || !viewportMatches(seen, { dpr: scale, height, width })) {
-    clearPreviewViewport(tab.id)
+    releaseViewport(tab.id, lease)
 
     return {
       error: seen
@@ -261,9 +316,7 @@ export async function actOnPreviewViewport(action: PreviewActAction, owner?: Pre
     }
   }
 
-  if ($previewViewports.get()[tab.id] === lease) {
-    setPreviewViewport(tab.id, { ...lease, measured: { dpr: seen.dpr, height: seen.height, width: seen.width } })
-  }
+  setPreviewViewport(tab.id, { ...lease, measured: { dpr: seen.dpr, height: seen.height, width: seen.width } })
 
   return {
     acted: `viewport ${asked}`,

@@ -39,6 +39,37 @@ describe('drive_preview viewport answers only with what the page measured', () =
   })
 })
 
+describe('a viewport lease belongs to the check (and chat) that set it', () => {
+  const chatA = { profile: 'default', runtimeId: 'rt-a', sessionId: 's-a' }
+  const chatB = { profile: 'default', runtimeId: 'rt-b', sessionId: 's-b' }
+
+  it('an older check failing on a shared tab leaves the newer check its size', async () => {
+    $sessionStates.set({ 'rt-a': { busy: true }, 'rt-b': { busy: true } } as never)
+    pageSize = { dpr: 1, height: 768, width: 1024 }
+
+    const older = actOnPreviewViewport({ height: 844, kind: 'viewport', width: 390 }, chatA)
+    const newer = await actOnPreviewViewport({ height: 768, kind: 'viewport', width: 1024 }, chatB)
+
+    expect(newer.success).toBe(true)
+    expect((await older).success).toBe(false)
+    expect($previewViewports.get()['tab-1']).toMatchObject({ runtimeId: 'rt-b', width: 1024 })
+
+    // Chat A's reset (or its turn-end cleanup) is not chat B's to undo either.
+    await actOnPreviewViewport({ kind: 'viewport', reset: true }, chatA)
+    expect($previewViewports.get()['tab-1']).toMatchObject({ runtimeId: 'rt-b' })
+  }, 10_000)
+
+  it('a check whose turn already ended (Stop first) never holds the pane', async () => {
+    $sessionStates.set({ 'rt-a': { busy: false } } as never)
+    pageSize = { dpr: 1, height: 844, width: 390 }
+
+    const result = await actOnPreviewViewport({ height: 844, kind: 'viewport', width: 390 }, chatA)
+
+    expect(result.success).toBe(false)
+    expect($previewViewports.get()['tab-1']).toBeUndefined()
+  })
+})
+
 describe('temporary preview viewport', () => {
   it('ends when the turn that set it settles, and only then', () => {
     const lease = {

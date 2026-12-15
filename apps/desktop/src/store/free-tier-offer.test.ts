@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $freeTierStatus, type FreeTierRequester } from '@/store/free-tier'

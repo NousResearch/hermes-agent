@@ -24,7 +24,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger("cli")
 
@@ -55,7 +55,7 @@ class Decision:
 
 def sweep_settings() -> dict:
     """``worktrees.*`` from the active profile's config (defaults on any read failure)."""
-    settings = dict(_DEFAULTS)
+    settings: dict[str, Any] = dict(_DEFAULTS)
     try:
         from hermes_cli.config import load_config_readonly
         section = load_config_readonly().get("worktrees") or {}
@@ -156,17 +156,18 @@ def _last_activity(path: str) -> float:
     nearest surviving parent directory was stamped by the unlink. The index is not a signal:
     the classifier's own ``git status`` may rewrite it. ``GIT_OPTIONAL_LOCKS=0`` keeps this probe from refreshing (and re-stamping) the index.
     """
-    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
+    from hermes_cli._subprocess_compat import workspace_git
     newest = 0.0
     wt = Path(path)
-    env = noninteractive_repo_git_env(path)
-    if env is None:
+    guarded = workspace_git(path)
+    if guarded is None:
         return time.time()  # unverifiable: treat as active
+    git, env = guarded
     env["GIT_OPTIONAL_LOCKS"] = "0"
     try:
-        git_dir = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=path, env=env, capture_output=True,
+        git_dir = subprocess.run([git, "rev-parse", "--absolute-git-dir"], cwd=path, env=env, capture_output=True,
                                  text=True, encoding="utf-8", errors="surrogateescape", timeout=10, stdin=subprocess.DEVNULL, check=False).stdout.strip()
-        status = subprocess.run(["git", "status", "--porcelain", "-z", "-uall", "--no-renames"], cwd=path, env=env,
+        status = subprocess.run([git, "status", "--porcelain", "-z", "-uall", "--no-renames"], cwd=path, env=env,
                                 capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
                                 timeout=60, stdin=subprocess.DEVNULL, check=False)
     except (OSError, subprocess.SubprocessError):
@@ -258,7 +259,9 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
     worktrees_dir = Path(repo_root) / ".worktrees"
     if not worktrees_dir.is_dir():
         return []
-    candidates = ops._prune_candidates(worktrees_dir, max_age_hours, now)
+    from agent.subagents.resumable import pin_reason
+    pins = ops.resumable_pins()
+    candidates = ops._prune_candidates(worktrees_dir, max_age_hours, now, pins=pins)
     doomed_names = {entry.name for entry, _m, _f in candidates}
     decisions: list[Decision] = []
     for entry in sorted(worktrees_dir.iterdir()):
@@ -269,8 +272,10 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
         except OSError:
             continue
         kanban = re.match(r"^t_[0-9a-f]+$", entry.name)
-        decisions.append(Decision(entry.name, str(entry), "skip-kanban" if kanban else "skip-young",
-                                  "owned by kanban gc" if kanban else "younger than its age tier", round(age, 1)))
+        pinned = None if kanban else pin_reason(str(entry), pins)
+        action, reason = (("skip-kanban", "owned by kanban gc") if kanban else ("skip-resumable", pinned) if pinned
+                          else ("skip-young", "younger than its age tier"))
+        decisions.append(Decision(entry.name, str(entry), action, reason, round(age, 1)))
     verdicts = ops._classify_prune_candidates(repo_root, candidates) if candidates else []
     # archive_dirty: false is the classic pruner verbatim (I6), which has no process check.
     live = {} if classic_mode(settings) else live_process_pids([str(v[0]) for v in verdicts])
@@ -349,7 +354,7 @@ def _index_moved(path: str, captured: str) -> Optional[str]:
 
 def archive_then_remove(repo_root: str, path: str, *, reason: str, max_untracked_mb: float,
                         unlock: bool, remote_heads_fn=None, keep_branch: bool = False,
-                        exclude_pids=(),
+                        exclude_pids=(), unattended: bool = False,
                         ) -> tuple[str, Optional[str], bool, Optional[str]]:
     """Snapshot *path*, then remove it -> ``(archive_ref, kept_branch, removed, why_kept)``.
 
@@ -359,17 +364,18 @@ def archive_then_remove(repo_root: str, path: str, *, reason: str, max_untracked
     the archive does not hold (``worktree_retention.removal_blocker``: a file the snapshot skipped
     for size, an embedded repository, a per-worktree ref, a submodule) keep the tree (``removed`` False, *why_kept* says why; the archive stays). The branch
     survives when it is protected or published on a remote (an open PR may still need it);
-    otherwise the archive ref anchors its commits and the local branch is deleted.
+    otherwise the archive ref anchors its commits and the local branch is deleted. *unattended* (the sweep)
+    also keeps a tree a resumable subagent pinned while the snapshot ran (``pinned_now``).
     """
     from hermes_cli.worktree_archive import snapshot_worktree
     from hermes_cli.worktree_ops import _git, _git_quiet, release_lsp_clients
     from hermes_cli.worktree_retention import removal_blocker
-    from hermes_cli._subprocess_compat import noninteractive_git_env
+    from hermes_cli._subprocess_compat import workspace_git
     started = time.time()
     arc = snapshot_worktree(repo_root, path, reason=reason, max_untracked_mb=max_untracked_mb)
     blocked = removal_blocker(path, skipped=arc.meta.get("skipped_untracked"), gitlinks=True)
     busy = (_in_use_since(path, started, exclude=exclude_pids) or _index_moved(path, arc.staged)
-            or (blocked and blocked[1]))
+            or (blocked and blocked[1]) or (unattended and pinned_now(path)))
     if busy:
         logger.warning("Archived %s to %s but keeping it: %s", path, arc.ref, busy)
         return arc.ref, None, False, busy
@@ -388,10 +394,19 @@ def archive_then_remove(repo_root: str, path: str, *, reason: str, max_untracked
         heads = _fetch_remote_branch_heads(repo_root, timeout=10)
     else:
         heads = remote_heads_fn()
-    if _branch_published(repo_root, branch, heads):
+    git, env = workspace_git(repo_root) or (None, None)  # `branch -D` runs the repository's configured hooks
+    if env is None or _branch_published(repo_root, branch, heads):
         return arc.ref, branch, True, None
-    _git(["branch", "-D", branch], repo_root, stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+    _git(["branch", "-D", branch], repo_root, stdin=subprocess.DEVNULL, env=env, executable=git)
     return arc.ref, None, True, None
+
+
+def pinned_now(path: str) -> Optional[str]:
+    """Why a resumable subagent pins *path* at this moment (re-read, never the plan's copy), else None. A continue
+    can claim a record and pin its tree between the sweep's plan and its removal; only the unattended sweep asks."""
+    from hermes_cli import worktree_ops as ops
+    from agent.subagents.resumable import pin_reason
+    return pin_reason(path, ops.resumable_pins())
 
 
 def _recheck(repo_root: str, d: Decision) -> tuple[Optional[str], Optional[str]]:
@@ -401,6 +416,8 @@ def _recheck(repo_root: str, d: Decision) -> tuple[Optional[str], Optional[str]]
     from hermes_cli import worktree_ops as ops
     if not os.path.isdir(d.path):
         return "gone", None
+    if pinned := pinned_now(d.path):
+        return pinned, None
     lock_state = ops._worktree_lock_is_live(repo_root, d.path, timeout=5)
     if lock_state == "live":
         return "lock owner still running", lock_state
@@ -445,7 +462,7 @@ def execute_plan(repo_root: str, plan: list[Decision], settings: dict
         try:
             ref, kept, removed, why = archive_then_remove(
                 repo_root, d.path, reason=f"sweep: {d.reason}", max_untracked_mb=settings["archive_max_file_mb"],
-                unlock=lock_state == "dead", remote_heads_fn=remote_heads)
+                unlock=lock_state == "dead", remote_heads_fn=remote_heads, unattended=True)
         except (ArchiveError, OSError, subprocess.SubprocessError) as exc:
             logger.warning("Keeping worktree %s: archive failed (%s)", d.name, exc)
             preserved.append(f"{d.name} (archive failed)")
@@ -474,4 +491,4 @@ def run_sweep(repo_root: str, max_age_hours: int, settings: dict) -> None:
     expired = prune_expired_archives(repo_root, settings["archive_retention_days"])
     if expired:
         logger.info("Deleted %d worktree archive(s) older than %g days", len(expired), settings["archive_retention_days"])
-    ops._prune_orphaned_branches(repo_root, protect=kept_branches)
+    ops._prune_orphaned_branches(repo_root, protect=kept_branches, max_age_hours=max_age_hours)

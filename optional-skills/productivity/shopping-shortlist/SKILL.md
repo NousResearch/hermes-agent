@@ -44,7 +44,7 @@ python "$S" add --product "Trail Runner 4" --variant "Men's US 10, wide, black" 
   --price 129.99 --shipping 0 --tax 10.40 --currency USD --observed-at 2027-03-01T15:00:00Z \
   --why "Wide toe box for long runs" --pro "free returns" --con "heavier than v3" --url https://shop-a.example/p/123
 python "$S" list                                     # IDs, all-in prices, STALE flags
-python "$S" reprice s1 --price 119.99 --tax 9.60 --currency USD   # newer price; reasons kept
+python "$S" reprice s1 --price 119.99 --shipping 0 --tax 9.60 --currency USD   # newer price; reasons kept
 python "$S" note s2 "Sister says size runs small"
 python "$S" compare s1 s2                            # Markdown draft on stdout
 python "$S" compare s1 s2 --out ~/shortlist.html     # static HTML file, no scripts or remote assets
@@ -56,7 +56,7 @@ python "$S" remove s2 ;  python "$S" forget --yes    # delete one item ; delete 
 | Field | Meaning |
 |---|---|
 | `--product`, `--variant`, `--seller` | One record = one exact variant (size, colour, capacity) at one seller. The same triple again is refused (exit 5): use `reprice` or `note` |
-| `--price`, `--shipping`, `--tax`, `--currency` | Stored separately; the all-in price is their sum |
+| `--price`, `--shipping`, `--tax`, `--currency` | Required for every quote; enter zero only if confirmed. The all-in price adds price, shipping and tax |
 | `--observed-at` | When the price was seen (default now). Older than `--stale-days` (default 3) is marked STALE |
 | `--why` | The person's reason, in their words. Kept verbatim; nothing rewrites it |
 | `--pro`, `--con` | Repeatable; cons are shown as trade-offs |
@@ -73,7 +73,10 @@ Exit codes: 0 ok, 2 bad input, 3 shortlist is off, 4 unknown ID, 5 duplicate exa
    two sellers are two records.
 3. In a later chat, run `list`, let the user pick IDs, and run `compare <ids>`. Report STALE rows first
    and offer to re-check those prices; record a new price with `reprice` (the original reason stays).
-4. Hand over the draft (stdout or `--out` file). It is not sent anywhere.
+4. Choose IDs or `--all`, never both. `--as-of` uses the most recent quote at or before that time;
+   earlier quotes appear in the draft and in `observations` in JSON. A missing eligible quote stops
+   the comparison. Check the date or select different IDs. `--out` creates a new file only, with
+   owner-only permissions on POSIX. Review notes before sharing. Nothing is sent.
 5. If the user wants alerts, offer a price watch as a separate step through the tool that provides it,
    and create it only after they approve that tool's cost and scope.
 

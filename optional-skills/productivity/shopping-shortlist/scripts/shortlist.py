@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import math
 import os
 import sys
 import tempfile
@@ -56,11 +57,13 @@ def _parse_time(value: str) -> datetime:
 
 def _money(value: str | None, label: str) -> str:
     if value in (None, ""):
-        return "0"
+        raise ShortlistError(f"{label} is required; specify 0 only if confirmed")
     try:
         amount = Decimal(str(value))
     except InvalidOperation as exc:
         raise ShortlistError(f"{label} is not a number: {value!r}") from exc
+    if not amount.is_finite() or amount.adjusted() > 20:
+        raise ShortlistError(f"{label} must be a finite monetary amount within range")
     if amount < 0:
         raise ShortlistError(f"{label} cannot be negative")
     return str(amount.quantize(Decimal("0.01")))
@@ -122,8 +125,13 @@ def find(data: dict, item_id: str) -> dict:
     raise ShortlistError(f"no shortlist item {item_id!r}; run `list`", 4)
 
 
-def latest(item: dict) -> dict:
-    return item["observations"][-1]
+def _history(item: dict, as_of: datetime) -> list[dict]:
+    return sorted((o for o in item["observations"] if _parse_time(o["observed_at"]) <= as_of),
+                  key=lambda o: _parse_time(o["observed_at"]))
+
+
+def _earlier(row: dict) -> list[str]:
+    return [f"{o['observed_at']}: {all_in(o)} {o['currency']} all-in" for o in row["observations"][:-1]]
 
 
 def all_in(obs: dict) -> Decimal:
@@ -193,10 +201,11 @@ def cmd_reprice(args: argparse.Namespace) -> str:
     data = load()
     item = find(data, args.id)
     obs = _observation(args)
-    obs["source_url"] = obs["source_url"] or latest(item)["source_url"]
+    prior = _history(item, _parse_time(obs["observed_at"]))
+    if prior and not obs["source_url"]:
+        obs["source_url"] = prior[-1]["source_url"]
     item["observations"].append(obs)
     save(data)
-    obs = latest(item)
     return f"{item['id']} repriced: {all_in(obs)} {obs['currency']} all-in at {obs['observed_at']}"
 
 
@@ -228,7 +237,10 @@ def _rows(data: dict, ids: list[str], as_of: datetime, stale_days: float) -> lis
     chosen = [find(data, i) for i in ids] if ids else list(data["items"])
     rows = []
     for item in chosen:
-        obs = latest(item)
+        history = _history(item, as_of)
+        if not history:
+            raise ShortlistError(f"{item['id']}: no price observed by {as_of.isoformat()}; check the date or select other IDs")
+        obs = history[-1]
         age = (as_of - _parse_time(obs["observed_at"])).total_seconds() / 86400
         rows.append(
             {
@@ -242,7 +254,8 @@ def _rows(data: dict, ids: list[str], as_of: datetime, stale_days: float) -> lis
                 "age_days": round(age, 1),
                 "stale": age > stale_days,
                 "source_url": obs["source_url"],
-                "price_history": len(item["observations"]),
+                "price_history": len(history),
+                "observations": history,
             }
         )
     return rows
@@ -283,6 +296,7 @@ def render_markdown(rows: list[dict], as_of: datetime, stale_days: float) -> str
         out += ["", f"## {r['id']}: {r['product']} / {r['variant']} at {r['seller']}", ""]
         out.append(f"- Why it is on the list (original): {r['rationale']}")
         out.append(f"- Price: {r['price']} + shipping {r['shipping']} + tax {r['tax']} = {r['all_in']} {r['currency']}")
+        out.extend(f"- Earlier price: {line}" for line in _earlier(r))
         if r["pros"]:
             out.append(f"- Pros: {'; '.join(r['pros'])}")
         if r["cons"]:
@@ -304,6 +318,9 @@ def render_html(rows: list[dict], as_of: datetime, stale_days: float) -> str:
             extra = f"<li>Pros: {e('; '.join(r['pros']))}</li>" + extra
         if r["cons"]:
             extra += f"<li>Trade-offs: {e('; '.join(r['cons']))}</li>"
+        if r["source_url"]:
+            extra += f'<li><a href="{e(r["source_url"])}" rel="noreferrer">Listing</a></li>'
+        extra += "".join(f"<li>Earlier price: {e(line)}</li>" for line in _earlier(r))
         badge = ' <strong class="stale">STALE</strong>' if r["stale"] else ""
         body.append(
             f"<tr><td>{e(r['id'])}</td><td>{e(r['product'])}</td><td>{e(r['variant'])}</td><td>{e(r['seller'])}</td>"
@@ -326,6 +343,8 @@ def render_html(rows: list[dict], as_of: datetime, stale_days: float) -> str:
 
 
 def _as_of(args: argparse.Namespace) -> datetime:
+    if not math.isfinite(args.stale_days) or args.stale_days < 0:
+        raise ShortlistError("stale days must be finite and nonnegative")
     return _parse_time(args.as_of) if args.as_of else _now()
 
 
@@ -348,6 +367,8 @@ def cmd_list(args: argparse.Namespace) -> str:
 
 def cmd_compare(args: argparse.Namespace) -> str:
     data = load()
+    if args.ids and args.all:
+        raise ShortlistError("choose item IDs or --all, not both")
     if not args.ids and not args.all:
         raise ShortlistError("name the item IDs to compare (see `list`), or pass --all")
     as_of = _as_of(args)
@@ -359,15 +380,17 @@ def cmd_compare(args: argparse.Namespace) -> str:
     else:
         text = render_markdown(rows, as_of, args.stale_days)
     if args.out:
-        Path(args.out).write_text(text, encoding="utf-8")
+        fd = os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as draft:
+            draft.write(text)
         return f"Comparison draft written to {args.out} (not sent)"
     return text
 
 
 def _price_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--price", required=True, help="item price as listed")
-    parser.add_argument("--shipping", default="0")
-    parser.add_argument("--tax", default="0")
+    parser.add_argument("--shipping", help="required for every observation; use 0 only if confirmed")
+    parser.add_argument("--tax", help="required for every observation; use 0 only if confirmed")
     parser.add_argument("--currency", required=True, help="ISO code, e.g. USD")
     parser.add_argument("--observed-at", help="ISO time the price was seen (default: now)")
     parser.add_argument("--url", help="listing URL; query string and fragment are dropped")
@@ -425,10 +448,34 @@ COMMANDS = {
 }
 
 
+def _run(args: argparse.Namespace) -> str:
+    path = store_path()
+    if args.cmd != "enable" and not path.parent.exists():
+        if args.cmd == "status":
+            return cmd_status(args)
+        if args.cmd == "forget" and args.yes:
+            return "Shortlist already off; nothing stored."
+        raise ShortlistError("The shopping shortlist is off for this profile. Ask the user first, then run `enable`.", 3)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Stable lock file, separate from the replaced/deleted JSON. Closing releases the lock.
+    with (path.parent / ".lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return COMMANDS[args.cmd](args)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        print(COMMANDS[args.cmd](args))
+        print(_run(args))
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     except ShortlistError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return exc.code

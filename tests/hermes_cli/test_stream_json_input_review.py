@@ -30,7 +30,11 @@ class _Gate:
                 return {"admission_id": admission, "status": "terminal", "outcome": "completed"}
             self.publish("approval.request", admission, prompt_id=f"p{self.n}", kind="approval",
                          choices=["once", "deny"], execution_generation=0)
-            await asyncio.sleep(0.05)  # the request reaches the pump before the submit receipt returns
+            for _ in range(1000):  # the pump renders the request before the receipt returns
+                if self.events.empty():
+                    break
+                await asyncio.sleep(0)
+            await asyncio.sleep(0)
             return {"admission_id": admission, "status": "started" if self.n == 1 else "queued"}
         if method == "prompt.receipt":
             return {"status": "terminal", "outcome": "completed", "result": {"final_response": "saved"}}

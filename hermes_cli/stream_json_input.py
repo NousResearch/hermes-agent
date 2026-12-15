@@ -33,6 +33,7 @@ import sys
 import threading
 from typing import Any
 
+from agent.memory_provider import spawn_context_thread
 from hermes_cli.gateway_client import GatewayClientError
 
 MAX_IN_FLIGHT = 8
@@ -51,7 +52,7 @@ class _LineReader:
         self.lines: collections.deque[str | None] = collections.deque()
         self.room = threading.Semaphore(_READ_AHEAD)
         self._loop, self._wake = loop, wake
-        threading.Thread(target=self._read, args=(stdin,), daemon=True, name="duplex-stdin").start()
+        spawn_context_thread(self._read, args=(stdin,), name="duplex-stdin").start()
 
     def _read(self, stdin):
         try:

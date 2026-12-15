@@ -1,13 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $sessionStates } from '@/store/session-states'
+import { $sessionStates, checkLiveTurn, reconcileBusyStatesOnReconnect } from '@/store/session-states'
 
-import { $previewViewports, actOnPreviewViewport, setPreviewViewport, settledViewportTabs } from './preview-viewport'
+import { $previewViewports, actOnPreviewViewport, setPreviewViewport } from './preview-viewport'
 import { viewportFit } from './preview-viewport-frame'
 
 // The page the tool measures: whatever `pageSize` says, as the guest would.
 let pageSize = { dpr: 1, height: 900, width: 1440 }
 
+// No backend: an idle turn reads as not running unless a test says otherwise.
+vi.mock('@/store/session-states', async importActual => ({
+  ...(await importActual<Record<string, unknown>>()),
+  checkLiveTurn: vi.fn(async () => 'unknown')
+}))
 vi.mock('./preview-active-tab', () => ({ activePreviewTabFor: () => ({ id: 'tab-1' }) }))
 vi.mock('./preview-script-runner', () => ({
   activePreviewScriptRunner: () => async () => JSON.stringify({ ...pageSize, offenders: [], overflowX: 0 })
@@ -60,7 +65,7 @@ describe('a viewport lease belongs to the check (and chat) that set it', () => {
   }, 10_000)
 
   it('a check whose turn already ended (Stop first) never holds the pane', async () => {
-    $sessionStates.set({ 'rt-a': { busy: false } } as never)
+    $sessionStates.set({ 'rt-a': { busy: false, interrupted: true } } as never)
     pageSize = { dpr: 1, height: 844, width: 390 }
 
     const result = await actOnPreviewViewport({ height: 844, kind: 'viewport', width: 390 }, chatA)
@@ -71,30 +76,43 @@ describe('a viewport lease belongs to the check (and chat) that set it', () => {
 })
 
 describe('temporary preview viewport', () => {
-  it('ends when the turn that set it settles, and only then', () => {
-    const lease = {
-      height: 844,
-      label: 'mobile',
-      runtimeId: 'rt-1',
-      width: 390
-    }
-    const other = {
-      height: 768,
-      label: '1024x768',
-      runtimeId: 'rt-other-window',
-      width: 1024
-    }
-    const unowned = { height: 900, label: 'desktop', runtimeId: undefined, width: 1440 }
+  const lease = { height: 844, label: 'mobile', runtimeId: 'rt-1', turnId: 't-1', width: 390 }
 
-    expect(settledViewportTabs({ a: lease, b: other, c: unowned }, { 'rt-1': { busy: true } })).toEqual([])
-    expect(settledViewportTabs({ a: lease, b: other, c: unowned }, { 'rt-1': { busy: false } })).toEqual(['a'])
+  it('ends when the turn that set it ends (Stop, a finished reply, or a newer turn), and only then', async () => {
+    const other = { height: 768, label: '1024x768', runtimeId: 'rt-other-window', turnId: 't-9', width: 1024 }
+    setPreviewViewport('tab-2', other)
 
-    // Wired to the live session store: Stop or a finished reply clears it.
     setPreviewViewport('tab-1', lease)
-    $sessionStates.set({ 'rt-1': { busy: true } } as never)
+    $sessionStates.set({ 'rt-1': { busy: true, streamTurnId: 't-1' } } as never)
     expect($previewViewports.get()['tab-1']).toEqual(lease)
-    $sessionStates.set({ 'rt-1': { busy: false } } as never)
+    $sessionStates.set({ 'rt-1': { busy: false, interrupted: true, streamTurnId: 't-1' } } as never)
     expect($previewViewports.get()['tab-1']).toBeUndefined()
+
+    setPreviewViewport('tab-1', lease)
+    $sessionStates.set({ 'rt-1': { busy: true, streamTurnId: 't-2' } } as never)
+    expect($previewViewports.get()['tab-1']).toBeUndefined()
+
+    // A finished reply: idle on the same turn, and no backend reports it running.
+    setPreviewViewport('tab-1', lease)
+    $sessionStates.set({ 'rt-1': { busy: false, streamTurnId: 't-1' } } as never)
+    await vi.waitFor(() => expect($previewViewports.get()['tab-1']).toBeUndefined())
+    expect($previewViewports.get()['tab-2']).toEqual(other)
+  })
+
+  it('survives a reconnect that clears busy while its turn is still running', async () => {
+    vi.mocked(checkLiveTurn).mockResolvedValueOnce('running')
+    $sessionStates.set({ 'rt-1': { busy: true, streamTurnId: 't-1' } } as never)
+    setPreviewViewport('tab-1', lease)
+    reconcileBusyStatesOnReconnect()
+    expect($sessionStates.get()['rt-1']).toMatchObject({ busy: false, streamTurnId: 't-1' })
+    await vi.waitFor(() => expect(checkLiveTurn).toHaveBeenCalledWith('rt-1'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect($previewViewports.get()['tab-1']).toEqual(lease)
+
+    // The turn re-asserts busy, then really ends.
+    $sessionStates.set({ 'rt-1': { busy: true, streamTurnId: 't-1' } } as never)
+    $sessionStates.set({ 'rt-1': { busy: false, streamTurnId: 't-1' } } as never)
+    await vi.waitFor(() => expect($previewViewports.get()['tab-1']).toBeUndefined())
   })
 
   it('fits the page into the pane without enlarging it', () => {

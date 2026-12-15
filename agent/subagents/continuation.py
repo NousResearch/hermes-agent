@@ -161,8 +161,7 @@ def _start(
     sid: str, message: str, spec: dict[str, Any], parent_agent: Any, background: bool,
     record: Optional[dict[str, Any]] = None, run_origin: str = "continue",
 ) -> tuple[Optional[str], Optional[str]]:
-    """Rebuild, hydrate and dispatch the continued child: ``(tool result JSON, None)`` or ``(None, error)`` when
-    it was refused before anything ran."""
+    """Return the tool result and any refusal reason, or (None, error) before the batch takes ownership."""
     from agent.subagents.spawn import (
         _build_children, _oneshot_spawn_budget, _parent_live_home,
     )
@@ -224,7 +223,8 @@ def _start(
         _get_max_concurrent_children(), live_id, writers, paths, *origin, time.monotonic(), live_home=live_home,
         detached_only=run_origin == "auto",
     )
-    return _run_batch(batch, background), None
+    result = _run_batch(batch, background)
+    return result, batch.refused[0]["reason"] if batch.refused else None
 
 
 def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent_agent: Any, *, background: bool,
@@ -254,8 +254,8 @@ def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent
             from agent.subagents.resumable import release
             release(parent_agent, sid, record)
         return tool_error(err)
-    from agent.subagents.batch import admission_refused
-    if (background or auto) and admission_refused(result):  # the batch already handed the durable claim back
+    from agent.subagents.background import ADMISSION_FAILED
+    if err == ADMISSION_FAILED:
         _release_resume(sid, spec)
     return result
 

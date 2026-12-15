@@ -315,8 +315,15 @@ class DelegationLedger:
             return None
         return _pending(row)
 
-    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId) -> None:
-        self._ledger().pop(str(delegation_id), None)
+    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId, registration_id: Optional[str] = None) -> None:
+        ledger = self._ledger()
+        if registration_id is not None:
+            row = ledger.get(str(delegation_id))
+            if (not row or row["state"] != "running" or row["owner_execution_id"] is not None
+                    or row["result"] is not None or not isinstance(row["task"], dict)
+                    or row["task"].get("registration_id") != registration_id):
+                return
+        ledger.pop(str(delegation_id), None)
 
     # ── reads ────────────────────────────────────────────────────────────
 

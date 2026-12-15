@@ -714,9 +714,14 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             return self._ledger_write(_do)
 
     # The cleanup of a dispatch whose submit was never scheduled.
-    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId) -> None:
+    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId, registration_id: Optional[str] = None) -> None:
         def _do(conn):
-            conn.execute("DELETE FROM async_delegations WHERE delegation_id=?", (delegation_id,))
+            if registration_id is None:
+                conn.execute("DELETE FROM async_delegations WHERE delegation_id=?", (delegation_id,))
+                return
+            conn.execute("""DELETE FROM async_delegations WHERE delegation_id=? AND state='running'
+                            AND owner_execution_id IS NULL AND result_json IS NULL
+                            AND json_extract(task_json, '$.registration_id')=?""", (delegation_id, registration_id))
         with translated():
             self._ledger_write(_do)
 

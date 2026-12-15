@@ -167,6 +167,7 @@ def _persist_dispatch(record: dict[str, Any]) -> None:
         key: record.get(key)
         for key in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes", "task_transcripts", *_ROUTING_KEYS)
         if key in record}
+    task_payload["registration_id"] = record["_registration_id"] = uuid.uuid4().hex
     try:  # where the children's terminals started; lets recovery add a git-state hint
         task_payload["owner_cwd"] = os.getcwd()
     except OSError:
@@ -802,17 +803,19 @@ def _batch_status(combined: dict[str, Any]) -> str:
     return "error" if child_results and all(r.get("status") != "completed" for r in child_results) else "completed"
 
 
-def _drop_unsubmitted(delegation_id: str) -> None:
-    """Undo a record inserted BEFORE its worker was submitted: release its capacity slot, then
-    retract the confirmed durable row. Never use this for an unconfirmed registration."""
+def _drop_unsubmitted(record: dict[str, Any], *, confirmed: bool) -> None:
+    delegation_id = record["delegation_id"]
     with _records_lock:
-        _records.pop(delegation_id, None)
+        if _records.get(delegation_id) is not record:
+            return
+        del _records[delegation_id]
     try:
-        if remote := worker_ledger():
-            remote.unscheduled(delegation_id)
-        else:
+        if registration_id := record.get("_registration_id"):
             with _DB_LOCK, _ledger() as store:
-                store.coordination.delete_unscheduled_delegation(delegation_id=delegation_id)
+                store.coordination.delete_unscheduled_delegation(
+                    delegation_id=delegation_id, registration_id=registration_id)
+        elif confirmed and (remote := worker_ledger()):
+            remote.unscheduled(delegation_id)
     except Exception:  # health: allow BLE001 -- best-effort retraction; the slot is already free
         logger.debug("Async delegation %s: could not retract its unsubmitted ledger row", delegation_id, exc_info=True)
 
@@ -832,7 +835,7 @@ def _register_dispatch(
     delegation_id = record["delegation_id"]
     failed = {"status": "rejected", "reason": ADMISSION_FAILED, "error": ADMISSION_ERROR}
     try:
-        worker_ledger()  # refuse unbound workers before publishing a live record
+        worker_ledger()
         with _records_lock:
             if any((field, record[field]) in _refused_by for field in _FENCED_FIELDS):
                 return 0, {"status": "rejected", "error": "This session was closed (exit or /new): no new background work."}
@@ -846,10 +849,7 @@ def _register_dispatch(
             live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
         _persist_dispatch(record)
     except BaseException as exc:
-        # A worker RPC can fail after commit. Unwind only this local slot, never delete an unconfirmed row.
-        with _records_lock:
-            if _records.get(delegation_id) is record:
-                del _records[delegation_id]
+        _drop_unsubmitted(record, confirmed=False)
         if not isinstance(exc, Exception):
             raise
         logger.exception("Could not register background delegation %s", delegation_id)
@@ -906,7 +906,7 @@ def _dispatch_admitted(
         from approval.notify_lease import acquire, run as run_with_notify_lease
         lease = acquire(session_key)
     except Exception as exc:  # health: allow BLE001 -- the slot is released; the caller gets the rejection
-        _drop_unsubmitted(delegation_id)
+        _drop_unsubmitted(record, confirmed=True)
         logger.warning("Async delegation%s %s could not be admitted: %s", label, delegation_id, exc)
         return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
     with _records_lock:
@@ -949,7 +949,7 @@ def _dispatch_admitted(
     except Exception as exc:  # pragma: no cover — pool submit failure is rare
         retirement.release()
         lease.release()
-        _drop_unsubmitted(delegation_id)
+        _drop_unsubmitted(record, confirmed=True)
         return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
     if progress_fn is not None:
         _ensure_stale_monitor()

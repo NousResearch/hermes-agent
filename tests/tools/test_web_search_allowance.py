@@ -2,7 +2,6 @@
 
 import contextvars
 import threading
-import time
 
 import pytest
 
@@ -23,7 +22,6 @@ class _CountingProvider:
     def search(self, query, limit):
         with self._lock:
             self.calls.append(query)
-        time.sleep(0.05)  # widen the race window
         web = [] if "empty" in query else [{"title": query, "url": "https://example.org/a", "description": "d"}]
         return {"success": True, "data": {"web": web}}
 

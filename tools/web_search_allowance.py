@@ -19,6 +19,8 @@ import threading
 from contextvars import ContextVar
 from typing import Optional
 
+from tools.web_result_cache import _web_config
+
 
 class SearchAllowance:
     """Thread-safe counter of paid searches for one root run."""
@@ -55,9 +57,7 @@ _CURRENT: ContextVar[Optional[SearchAllowance]] = ContextVar("hermes_web_search_
 def configured_limit() -> int:
     """``web.search_allowance`` as a non-negative int; anything unparsable counts as off (0)."""
     try:
-        from tools.web_tools import _load_web_config
-
-        return max(int(_load_web_config().get("search_allowance") or 0), 0)
+        return max(int(_web_config().get("search_allowance") or 0), 0)
     except (TypeError, ValueError):
         return 0
 

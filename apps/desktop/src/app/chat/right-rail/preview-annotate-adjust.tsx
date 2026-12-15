@@ -9,6 +9,7 @@ import { useCallback, useRef, useState } from 'react'
 
 import type { useI18n } from '@/i18n'
 import {
+  ANNOTATE_PILL_ATTENTION,
   ANNOTATE_PILL_BG,
   ANNOTATE_PILL_FG,
   type AnnotateAdjustment,
@@ -199,8 +200,9 @@ export function PreviewAnnotateAdjustPanel({ copy, onChange, onReset, state }: P
       </div>
       <div className="flex items-center justify-between gap-2">
         <p
-          className={state.status === 'idle' ? 'text-[0.6875rem] text-white/50' : 'text-[0.6875rem] text-amber-300'}
+          className={state.status === 'idle' ? 'text-[0.6875rem] text-white/50' : 'text-[0.6875rem]'}
           role={state.status === 'idle' ? undefined : 'status'}
+          style={state.status === 'idle' ? undefined : { color: ANNOTATE_PILL_ATTENTION }}
         >
           {statusLine(copy, state.status)}
         </p>

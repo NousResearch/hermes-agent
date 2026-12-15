@@ -18,6 +18,8 @@ export const ANNOTATE_CROP_PAD = 12
 export const ANNOTATE_PILL_BG = '#2A2A2A'
 export const ANNOTATE_PILL_FG = '#F4F4F4'
 export const ANNOTATE_PILL_SEND = '#3D3D3D'
+/** Attention ink on the always-dark pill (stale or refused adjustment); theme roles would follow the app, not the pill. */
+export const ANNOTATE_PILL_ATTENTION = '#FCD34D'
 export const ANNOTATE_CARD_WIDTH = 280
 export const ANNOTATE_CARD_HEIGHT = 44
 

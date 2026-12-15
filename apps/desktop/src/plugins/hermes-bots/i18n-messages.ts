@@ -25,11 +25,9 @@ export type BotsMessages = {
     mcpServers: string
     providerCustom: string
     modelCustom: string
-    backToDropdowns: string
+    backToModelList: string
     inheritLaunch: string
     enterManually: string
-    gatewayDefault: string
-    modelNameExample: string
     modelSwitchFailed: string
     newDescription: string
     name: string
@@ -44,7 +42,6 @@ export type BotsMessages = {
     tools: string
     cloneFrom: string
     freshProfile: string
-    inheritedModel: string
     soul: string
     shareKeys: string
     shareKeysOn: (target: string) => string

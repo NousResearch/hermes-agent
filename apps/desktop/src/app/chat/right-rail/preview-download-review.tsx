@@ -34,7 +34,9 @@ function formatSize(bytes: number): string {
   }).format(value)
 }
 
-function guestIdOf(webview: { getWebContentsId?: () => number } | null): null | number {
+function guestIdOf(content: HTMLElement | null): null | number {
+  const webview = content?.querySelector('webview') as ({ getWebContentsId?: () => number } & Element) | null | undefined
+
   try {
     return webview?.getWebContentsId?.() ?? null
   } catch {
@@ -126,13 +128,14 @@ function DownloadCard({ view }: { view: PreviewDownloadView }) {
   )
 }
 
-/** Review cards for the downloads this pane's in-app browser page started. */
-export function PreviewDownloadReview({ webviewRef }: { webviewRef: RefObject<{ getWebContentsId?: () => number } | null> }) {
+/** Review cards for the downloads this pane's in-app browser page started. `contentRef` is the
+ *  pane body holding that page's `<webview>`. */
+export function PreviewDownloadReview({ contentRef }: { contentRef: RefObject<HTMLElement | null> }) {
   const downloads = useStore($previewDownloads)
 
   useEffect(() => watchPreviewDownloads(), [])
 
-  const guestId = guestIdOf(webviewRef.current)
+  const guestId = guestIdOf(contentRef.current)
   const mine = Object.values(downloads).filter(view => view.guestId === guestId)
 
   if (!mine.length) {

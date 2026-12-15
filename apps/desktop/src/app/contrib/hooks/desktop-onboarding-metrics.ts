@@ -9,7 +9,9 @@
  * the profile's first run is the attempt): first_exposure -> one choice (hosted / local / other)
  * -> auth_start -> one outcome (return / error / cancel) -> agent_ready -> first_reply. Each step
  * counts only after its parent and only the first sibling counts, here and again in the backend
- * (DESKTOP_FIRST_USE_REQUIRES), so every numerator is a subset of its base.
+ * (DESKTOP_FIRST_USE_REQUIRES), so every numerator is a subset of its base. Every funnel step is a
+ * `reached` marker that never opens (no `completed`/`abandoned`), so the metric's generic
+ * completed-vs-abandoned rate is untouched; drop-off is the difference between steps.
  */
 
 import { closeOnboardingStep, type DesktopFirstUseStep, recordDislike, recordOnboarding } from '@/store/desktop-metrics'
@@ -21,8 +23,8 @@ const OAUTH_PENDING = new Set(['awaiting_user', 'error', 'external_pending', 'po
 const OAUTH_RETURNED = new Set(['cli_account_done', 'confirming_model', 'success'])
 const HOSTED_PROVIDER = 'nous'
 
-const CHOICES = ['choice_hosted:completed', 'choice_local:completed', 'choice_other:completed']
-const AUTH_OUTCOMES = ['auth_cancel:completed', 'auth_error:completed', 'auth_return:completed']
+const CHOICES = ['choice_hosted:reached', 'choice_local:reached', 'choice_other:reached']
+const AUTH_OUTCOMES = ['auth_cancel:reached', 'auth_error:reached', 'auth_return:reached']
 
 function firstExposure(): void {
   recordOnboarding('first_exposure', 'reached')
@@ -30,27 +32,25 @@ function firstExposure(): void {
 
 /** The first explicit choice on a first-run surface: Nous (hosted), this machine (local) or another provider. */
 export function noteFirstUseChoice(choice: 'hosted' | 'local' | 'other'): void {
-  recordOnboarding(`choice_${choice}`, 'completed', { after: ['first_exposure:reached'], unless: CHOICES })
+  recordOnboarding(`choice_${choice}`, 'reached', { after: ['first_exposure:reached'], unless: CHOICES })
 }
 
 function authStart(): void {
-  recordOnboarding('auth_start', 'reached', { after: ['choice_hosted:completed', 'choice_other:completed'] })
+  recordOnboarding('auth_start', 'reached', { after: ['choice_hosted:reached', 'choice_other:reached'] })
 }
 
 /** The sign-in's first outcome; a retry's later outcome does not replace it. */
 function authOutcome(step: Extract<DesktopFirstUseStep, 'auth_cancel' | 'auth_error' | 'auth_return'>): void {
-  recordOnboarding(step, 'completed', { after: ['auth_start:reached'], unless: AUTH_OUTCOMES })
-  closeOnboardingStep('auth_start')
+  recordOnboarding(step, 'reached', { after: ['auth_start:reached'], unless: AUTH_OUTCOMES })
 }
 
 function agentReady(): void {
-  recordOnboarding('agent_ready', 'completed', { after: ['first_exposure:reached'] })
-  closeOnboardingStep('first_exposure')
+  recordOnboarding('agent_ready', 'reached', { after: ['first_exposure:reached'] })
 }
 
 /** A turn finished with an answer (not an error or a stop): the first one after the agent was ready. */
 export function noteFirstReply(): void {
-  recordOnboarding('first_reply', 'completed', { after: ['agent_ready:completed'] })
+  recordOnboarding('first_reply', 'reached', { after: ['agent_ready:reached'] })
 }
 
 function oauthFunnel(prev: DesktopOnboardingState, next: DesktopOnboardingState): void {
@@ -153,9 +153,7 @@ export function onboardingTransition(prev: DesktopOnboardingState, next: Desktop
   if (next.firstRunSkipped && !prev.firstRunSkipped) {
     recordOnboarding('choose_later', 'completed')
 
-    // An explicit exit, not an attempt that went quiet: `first_exposure` is never reported abandoned.
     for (const step of [
-      'first_exposure',
       'provider_setup',
       'provider_oauth',
       'provider_api_key',

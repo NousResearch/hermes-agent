@@ -320,6 +320,19 @@ export type DesktopFirstUseStep =
   | 'first_exposure'
   | 'first_reply'
 
+const FIRST_USE_STEPS: ReadonlySet<DesktopOnboardingStep> = new Set<DesktopFirstUseStep>([
+  'agent_ready',
+  'auth_cancel',
+  'auth_error',
+  'auth_return',
+  'auth_start',
+  'choice_hosted',
+  'choice_local',
+  'choice_other',
+  'first_exposure',
+  'first_reply'
+])
+
 export type DesktopOnboardingStep =
   | DesktopFirstUseStep
   | 'choose_later'
@@ -1413,7 +1426,8 @@ function updateOnboarding(
     return false
   }
 
-  if (event === 'reached') {
+  // First-use funnel steps are bare markers: they never open, so they are never reported abandoned.
+  if (event === 'reached' && !FIRST_USE_STEPS.has(step)) {
     current.onboarding.open[step] = LAUNCH_ID
   } else {
     delete current.onboarding.open[step]

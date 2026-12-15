@@ -154,6 +154,8 @@ def _onboarding_fields(*, step: Any, event: Any) -> dict[str, str] | None:
     step_word, event_word = _word(step), _word(event)
     if step_word not in contract.DESKTOP_ONBOARDING_STEPS or event_word not in contract.DESKTOP_ONBOARDING_EVENTS:
         return None
+    if step_word in contract.DESKTOP_FIRST_USE_STEPS and event_word != "reached":
+        return None  # funnel steps are markers: never in the generic completed/abandoned rate
     return {"event": event_word, "step": step_word} if _claim_onboarding(step_word, event_word) else None
 
 

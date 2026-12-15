@@ -116,11 +116,11 @@ describe('first-use funnel', () => {
 
     expect(funnel(sent)).toEqual([
       'first_exposure:reached',
-      'choice_hosted:completed',
+      'choice_hosted:reached',
       'auth_start:reached',
-      'auth_error:completed',
-      'agent_ready:completed',
-      'first_reply:completed'
+      'auth_error:reached',
+      'agent_ready:reached',
+      'first_reply:reached'
     ])
   })
 
@@ -133,7 +133,7 @@ describe('first-use funnel', () => {
       noteFirstUseChoice('hosted')
     })
 
-    expect(funnel(sent)).toEqual(['first_exposure:reached', 'choice_local:completed'])
+    expect(funnel(sent)).toEqual(['first_exposure:reached', 'choice_local:reached'])
   })
 
   it('sends nothing while shared metrics are off', async () => {

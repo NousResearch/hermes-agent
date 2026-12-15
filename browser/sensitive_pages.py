@@ -15,14 +15,20 @@ of its own to the same browser:
   the call wrote are deleted, because a mask that cannot be verified is no mask.
 
 The user hands a page back through the session's approval prompt. A handback approves the exact
-pages listed (origin + path), for this task only; any other sensitive page stays withheld. Output
-captured before the handback is never released.
+pages listed (origin + path), for this task in this browser only: a replacement browser asks again,
+and any teardown of the task's browser session ends it. The browser is checked again after the
+user answers, so a call never runs on a page the answer did not cover. Any other sensitive page
+stays withheld. Output captured before the handback is never released.
+
+A withheld call removes only what it wrote: files new since the call started, and the appended part
+of a file it grew. Earlier files, other tasks' screenshots and the harness's socket and pid stay.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -35,6 +41,7 @@ from urllib.parse import urlsplit
 
 from agent.i18n import t
 from agent.memory_provider import spawn_context_thread
+from agent.proxy_bypass import loopback_connect_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +49,8 @@ SHIELD_MODE = "shield"
 _WORLD = "hermes-sensitive-shield"
 _BINDING = "__hermesSensitivePage"
 _CDP_TIMEOUT_S = 5.0
+_HANDBACK_ROUNDS = 3  # the user moved on to yet another protected page this many times: stop asking
+_SHADOW_POLL_MS = 250  # catches a shadow root attached to an element that was already in the page
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 _IMAGE_PATH_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
 
@@ -76,9 +85,22 @@ WATCH_SOURCE = "(() => {" + _CHECK_FN + f"""
       if (r.kinds.length) {_BINDING}(JSON.stringify(r));
     }} catch (e) {{}}
   }};
+  // A field added inside a shadow root never reaches an observer on the document, so every open shadow
+  // root found is observed too: at start, on each mutation, and on a short poll for roots attached later.
+  const opts = {{subtree: true, childList: true, attributes: true}};
+  const observed = new WeakSet();
+  const observeRoots = (root) => {{
+    for (const el of root.querySelectorAll('*')) {{
+      const sr = el.shadowRoot;
+      if (sr && !observed.has(sr)) {{ observed.add(sr); observer.observe(sr, opts); observeRoots(sr); }}
+    }}
+  }};
+  const observer = new MutationObserver(() => {{ report(); observeRoots(document); }});
   const start = () => {{
+    observer.observe(document, opts);
+    observeRoots(document);
     report();
-    new MutationObserver(report).observe(document, {{subtree: true, childList: true, attributes: true}});
+    setInterval(() => {{ observeRoots(document); report(); }}, {_SHADOW_POLL_MS});
   }};
   if (document.documentElement) start(); else document.addEventListener('readystatechange', start, {{once: true}});
 }})()"""
@@ -115,24 +137,27 @@ class ShieldVerdict:
     unverifiable: Optional[str] = None  # why the browser could not be checked (withholds everything)
 
 
-# Pages the user handed back, per task: only these stay readable while sensitive.
-_handed_back: dict[str, set[str]] = {}
+# Pages the user handed back, per (task, browser endpoint): only these stay readable while sensitive. The
+# endpoint names one browser process (its devtools id), so a replacement browser never inherits a handback.
+_handed_back: dict[tuple[str, str], set[str]] = {}
 _handed_back_lock = threading.Lock()
 
 
-def _approved(task_key: str) -> set[str]:
+def _approved(task_key: str, browser: str) -> set[str]:
     with _handed_back_lock:
-        return set(_handed_back.get(task_key, ()))
+        return set(_handed_back.get((task_key, browser), ()))
 
 
-def hand_back(task_key: str, frames: list[SensitiveFrame]) -> None:
+def hand_back(task_key: str, browser: str, frames: list[SensitiveFrame]) -> None:
     with _handed_back_lock:
-        _handed_back.setdefault(task_key, set()).update(f.key for f in frames)
+        _handed_back.setdefault((task_key, browser), set()).update(f.key for f in frames)
 
 
 def forget_task(task_key: str) -> None:
+    """End every handback of ``task_key`` (called on every teardown of one of its browser sessions)."""
     with _handed_back_lock:
-        _handed_back.pop(task_key, None)
+        for key in [k for k in _handed_back if k[0] == task_key]:
+            del _handed_back[key]
 
 
 class ShieldWatch:
@@ -147,6 +172,7 @@ class ShieldWatch:
         self._pending: dict[int, asyncio.Future] = {}
         self._sessions: dict[str, dict[str, Any]] = {}  # sessionId -> {"targetId", "type"}
         self._setup_tasks: list[asyncio.Task] = []
+        self._unwatched: set[str] = set()  # sessions whose watcher could not be installed: never trusted
         self._seen: dict[str, SensitiveFrame] = {}
         self._reader: Optional[asyncio.Task] = None
 
@@ -164,6 +190,10 @@ class ShieldWatch:
         merged = {f.key: f for f in list(self._seen.values()) + current.sensitive}
         return ShieldVerdict(sensitive=list(merged.values()), unverifiable=current.unverifiable)
 
+    def reset_seen(self) -> None:
+        """Start the watch window over (the user handled the pages the watcher saw while they were asked)."""
+        self._call(self._clear_seen(), timeout=_CDP_TIMEOUT_S)
+
     def stop(self) -> None:
         with contextlib.suppress(Exception):
             self._call(self._close(), timeout=3)
@@ -174,9 +204,13 @@ class ShieldWatch:
         return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout=timeout)
 
     # ── loop side ──
+    async def _clear_seen(self) -> None:
+        self._seen.clear()
+
     async def _connect(self) -> None:
         from websockets.asyncio.client import connect
-        self._ws = await connect(self.ws_url, max_size=None, open_timeout=_CDP_TIMEOUT_S)
+        self._ws = await connect(self.ws_url, max_size=None, open_timeout=_CDP_TIMEOUT_S,
+                                 **loopback_connect_kwargs(self.ws_url))
         self._reader = asyncio.create_task(self._read())
         # Browser-level auto-attach reaches every existing and new page (popups included).
         await self._cdp("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True,
@@ -245,7 +279,9 @@ class ShieldWatch:
                             {"source": WATCH_SOURCE, "worldName": _WORLD, "runImmediately": True}, sid)
             await self._cdp("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False,
                                                      "flatten": True}, sid)
-        except Exception as exc:  # health: allow BLE001 -- check() re-verifies this target and fails closed
+        except Exception as exc:  # health: allow BLE001 -- recorded: check() reports this call unverifiable
+            # Even a target that detached mid-setup counts: it may have shown a form nobody watched.
+            self._unwatched.add(sid)
             logger.debug("sensitive-page watcher setup failed on %s: %s", sid[:12], exc)
         finally:
             # A popup can be created paused for its opener's debugger; never leave one waiting on us.
@@ -267,6 +303,8 @@ class ShieldWatch:
         await self._attach_missing()
         own_targets = {s["targetId"] for s in self._sessions.values()}
         verdict = ShieldVerdict()
+        if self._unwatched:
+            verdict.unverifiable = "a tab or frame could not be watched"
         for sid, info in list(self._sessions.items()):
             tree = (await self._cdp("Page.getFrameTree", session_id=sid)).get("frameTree") or {}
             for frame in _frames(tree):
@@ -304,8 +342,8 @@ def _frames(tree: dict) -> list[dict]:
     return out
 
 
-def _unapproved(verdict: ShieldVerdict, task_key: str) -> list[SensitiveFrame]:
-    approved = _approved(task_key)
+def _unapproved(verdict: ShieldVerdict, task_key: str, browser: str) -> list[SensitiveFrame]:
+    approved = _approved(task_key, browser)
     return [f for f in verdict.sensitive if f.key not in approved]
 
 
@@ -322,16 +360,63 @@ def _walk(root: str) -> list[str]:
     return [os.path.join(d, name) for d, _dirs, files in os.walk(root) for name in files]
 
 
-def _discard_outputs(stdout: str, started: float, roots: list[str], image_roots: list[str]) -> list[str]:
-    """Delete what the withheld call wrote: printed image paths, images under ``image_roots`` (the harness's
-    temp dir also holds its socket and pid, which stay) and every file under ``roots`` (the workspace)
-    touched since ``started``. Returns the deleted names, never their contents."""
-    files = [p for root in filter(None, roots) for p in _walk(root)]
-    images = list(_IMAGE_PATH_RE.findall(stdout or "")) + [p for root in filter(None, image_roots) for p in _walk(root)]
-    removed = []
-    for path in sorted(set(files) | {p for p in images if p.lower().endswith(_IMAGE_SUFFIXES)}):
+def _digest(path: str, size: int) -> str:
+    """sha256 of the first ``size`` bytes of ``path``."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while size > 0 and (chunk := f.read(min(1 << 20, size))):
+            h.update(chunk)
+            size -= len(chunk)
+    return h.hexdigest()
+
+
+# path -> (size, mtime_ns, sha256 or "" for images, which are never appended to)
+Snapshot = dict[str, tuple[int, int, str]]
+
+
+def snapshot_outputs(roots: list[str], image_roots: list[str]) -> Snapshot:
+    """What already exists where a call can write: taken right before the call runs."""
+    out: Snapshot = {}
+    for path, digest in _candidates(roots, image_roots):
         with contextlib.suppress(OSError):
-            if os.path.isfile(path) and os.path.getmtime(path) >= started - 1:
+            st = os.stat(path)
+            out[path] = (st.st_size, st.st_mtime_ns, _digest(path, st.st_size) if digest else "")
+    return out
+
+
+def _candidates(roots: list[str], image_roots: list[str]) -> list[tuple[str, bool]]:
+    files = [(p, True) for root in filter(None, roots) for p in _walk(root)]
+    # The harness's temp dir also holds its socket, pid and logs: only images are ever a call's output there.
+    images = [(p, False) for root in filter(None, image_roots) for p in _walk(root) if p.lower().endswith(_IMAGE_SUFFIXES)]
+    return files + images
+
+
+def _undo_write(path: str, prior: Optional[tuple[int, int, str]]) -> Optional[str]:
+    """Remove what the call wrote to ``path``: a new file goes; a file it appended to is cut back to its
+    earlier content; a file it rewrote goes. Untouched files stay. Returns the name when something went."""
+    st = os.stat(path)
+    if prior is not None and (st.st_size, st.st_mtime_ns) == prior[:2]:
+        return None
+    if prior is not None and prior[2] and st.st_size >= prior[0] and _digest(path, prior[0]) == prior[2]:
+        os.truncate(path, prior[0])
+        os.utime(path, ns=(st.st_atime_ns, prior[1]))
+        return f"{Path(path).name} (appended part)"
+    os.unlink(path)
+    return Path(path).name
+
+
+def _discard_outputs(stdout: str, started: float, before: Snapshot, roots: list[str],
+                     image_roots: list[str]) -> list[str]:
+    """Delete what the withheld call wrote (see the module doc). Returns the names, never their contents."""
+    removed = []
+    for path, _digested in _candidates(roots, image_roots):
+        with contextlib.suppress(OSError):
+            if name := _undo_write(path, before.get(path)):
+                removed.append(name)
+    # A screenshot the call printed outside those dirs: only when written during the call.
+    for path in dict.fromkeys(_IMAGE_PATH_RE.findall(stdout or "")):
+        with contextlib.suppress(OSError):
+            if path not in before and os.path.isfile(path) and os.path.getmtime(path) >= started:
                 os.unlink(path)
                 removed.append(Path(path).name)
     return removed
@@ -359,36 +444,58 @@ def _resolve_ws(cdp_url: str) -> str:
     return resolve_cdp_override(cdp_url)
 
 
+def _clear_to_run(watch: ShieldWatch, task_key: str, browser: str) -> Optional[dict[str, Any]]:
+    """Check the browser before a call; ask for a handback while a protected page is open, and check again
+    after each answer (the user may have moved on to another protected page). None = clear to run."""
+    for round_no in range(_HANDBACK_ROUNDS):
+        verdict = watch.check()
+        blocked = _unapproved(verdict, task_key, browser)
+        if not (verdict.unverifiable or blocked):
+            return None
+        if verdict.unverifiable or round_no == _HANDBACK_ROUNDS - 1 or not _ask_handback(blocked):
+            return _refusal(blocked, verdict.unverifiable, ran=False, handed_back=False, removed=[])
+        hand_back(task_key, browser, blocked)
+        watch.reset_seen()  # what the watcher saw while the user was signing in was theirs to see
+    return None  # pragma: no cover -- the loop always returns
+
+
 def shielded(cdp_url: str, task_key: str, run: Callable[[], Any],
              discard: Callable[[Any], list[str]]) -> tuple[bool, Any]:
     """Run one browser tool call under the shield. Returns ``(True, run())`` when the view may be shown, or
-    ``(False, refusal dict)``; on a withheld call ``discard(outcome)`` deletes what it wrote first."""
+    ``(False, refusal dict)``; on a withheld call ``discard(outcome)`` deletes what it wrote first (also when
+    ``run`` raised, e.g. timed out: ``outcome`` is then None). A call that raised on a page that may be shown
+    re-raises."""
     if not cdp_url:
         return False, _refusal([], "this browser exposes no CDP endpoint to check", ran=False, handed_back=False,
                                removed=[])
-    watch = ShieldWatch(_resolve_ws(cdp_url))
+    browser = _resolve_ws(cdp_url)
+    watch = ShieldWatch(browser)
+    raised: Optional[Exception] = None
     try:
         try:
             watch.start()
         except Exception as exc:  # health: allow BLE001 -- unverifiable browser: withhold, never guess
             return False, _refusal([], type(exc).__name__, ran=False, handed_back=False, removed=[])
-        before = watch.check()
-        blocked = _unapproved(before, task_key)
-        if before.unverifiable or blocked:
-            if before.unverifiable or not _ask_handback(blocked):
-                return False, _refusal(blocked, before.unverifiable, ran=False, handed_back=False, removed=[])
-            hand_back(task_key, blocked)
-        outcome = run()
+        if (refused := _clear_to_run(watch, task_key, browser)) is not None:
+            return False, refused
+        try:
+            outcome = run()
+        except Exception as exc:  # health: allow BLE001 -- judged below; re-raised unless the page is withheld
+            # The call's own process group is already gone (the runner kills it on timeout), so nothing
+            # writes after the check below.
+            outcome, raised = None, exc
         after = watch.check()
     finally:
         watch.stop()
-    blocked = _unapproved(after, task_key)
+    blocked = _unapproved(after, task_key, browser)
     if not (after.unverifiable or blocked):
+        if raised is not None:
+            raise raised
         return True, outcome
     removed = discard(outcome)
     handed_back = not after.unverifiable and _ask_handback(blocked)
     if handed_back:
-        hand_back(task_key, blocked)
+        hand_back(task_key, browser, blocked)
     return False, _refusal(blocked, after.unverifiable, ran=True, handed_back=handed_back, removed=removed)
 
 
@@ -396,9 +503,15 @@ def guard_exec(env: dict, task_key: str, started: float, run: Callable[[], dict[
                *, discard_roots: list[str], image_roots: list[str]) -> dict[str, Any]:
     """browser_exec under the shield: ``run`` returns ``{"proc": CompletedProcess}``; a withheld call returns
     the refusal dict instead, after deleting the screenshots and workspace files it wrote."""
-    def discard(outcome: dict[str, Any]) -> list[str]:
-        stdout = getattr(outcome.get("proc"), "stdout", "") or ""
-        return _discard_outputs(stdout, started, discard_roots, image_roots)
+    before: Snapshot = {}
 
-    _shown, result = shielded(env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "", task_key, run, discard)
+    def run_owned() -> dict[str, Any]:
+        before.update(snapshot_outputs(discard_roots, image_roots))
+        return run()
+
+    def discard(outcome: Optional[dict[str, Any]]) -> list[str]:
+        stdout = getattr((outcome or {}).get("proc"), "stdout", "") or ""
+        return _discard_outputs(stdout, started, before, discard_roots, image_roots)
+
+    _shown, result = shielded(env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "", task_key, run_owned, discard)
     return result

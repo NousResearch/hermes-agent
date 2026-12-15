@@ -3,16 +3,25 @@ to one, and a handback makes only the approved page readable."""
 
 from __future__ import annotations
 
+import glob
+import json
+import os
+import shutil
+import socket
 import subprocess
 import time
+import urllib.request
 
 import pytest
 
 from browser import sensitive_pages as sp
-from browser.session_lifecycle import cleanup_browser
+from browser.session_lifecycle import cleanup_browser, cleanup_single_session
+from tests.waiting import wait_until
 
 LOGIN = sp.SensitiveFrame(url="http://shop.test/login", kinds=("sign-in",))
 CARD = sp.SensitiveFrame(url="http://pay.test/card", kinds=("payment",))
+OTP = sp.SensitiveFrame(url="http://shop.test/otp", kinds=("one-time-code",))
+WS = "ws://127.0.0.1:1"
 
 
 class _Watch:
@@ -27,6 +36,9 @@ class _Watch:
 
     def check(self) -> sp.ShieldVerdict:
         return _Watch.verdicts.pop(0)
+
+    def reset_seen(self) -> None:
+        pass
 
     def stop(self) -> None:
         pass
@@ -43,7 +55,7 @@ def shield(monkeypatch):
     sp.forget_task("t")
 
 
-def _exec(tmp_path, verdicts, stdout="SECRET-ON-PAGE"):
+def _exec(tmp_path, verdicts, stdout="SECRET-ON-PAGE", *, ws=WS, raises=None):
     """One guarded browser_exec dispatch whose run writes a screenshot and a workspace file."""
     _Watch.verdicts = list(verdicts)
     ran = []
@@ -55,9 +67,11 @@ def _exec(tmp_path, verdicts, stdout="SECRET-ON-PAGE"):
         ran.append(True)
         (shots / "shot.png").write_bytes(b"png")
         (workspace / "page.txt").write_text(stdout)
+        if raises is not None:
+            raise raises
         return {"proc": subprocess.CompletedProcess([], 0, f"{stdout}\n{shots / 'shot.png'}\n", "")}
 
-    result = sp.guard_exec({"BU_CDP_URL": "ws://127.0.0.1:1"}, "t", time.time(), run,
+    result = sp.guard_exec({"BU_CDP_URL": ws}, "t", time.time(), run,
                            discard_roots=[str(workspace)], image_roots=[str(shots)])
     return result, ran, shots, workspace
 
@@ -72,13 +86,13 @@ def test_withheld_view_leaves_nothing_and_handback_unlocks_only_that_page(tmp_pa
 
     # Next call: the user hands the sign-in page back, so the call runs and its output is returned.
     shield.append("accept")
-    result, ran, _, _ = _exec(tmp_path, [sp.ShieldVerdict(sensitive=[LOGIN]), sp.ShieldVerdict(sensitive=[LOGIN])])
+    result, ran, _, _ = _exec(tmp_path, [sp.ShieldVerdict(sensitive=[LOGIN])] * 3)
     assert ran and "SECRET-ON-PAGE" in result["proc"].stdout
 
     # Closing the task's browser ends the handback: the same sign-in page is withheld again.
     cleanup_browser("t")
-    assert sp._approved("t") == set()
-    sp.hand_back("t", [LOGIN])
+    assert sp._approved("t", WS) == set()
+    sp.hand_back("t", WS, [LOGIN])
 
     # A different protected page (a payment frame) is still withheld: the handback named only the login.
     shield.append("decline")
@@ -94,3 +108,139 @@ def test_unapproved_or_unverifiable_page_is_never_driven(tmp_path, shield, befor
     result, ran, _, _ = _exec(tmp_path, [before])
     assert not ran, "the call ran against a protected (or unchecked) page"
     assert result["code"] == "sensitive_page_withheld"
+
+
+def test_withheld_call_spares_files_it_did_not_write(tmp_path, shield):
+    """Only what this call wrote goes: earlier files stay byte-identical, an appended batch file keeps its
+    earlier content, even when those files were written a moment before the call."""
+    shots, workspace = tmp_path / "shots", tmp_path / "ws"
+    shots.mkdir()
+    workspace.mkdir()
+    (workspace / "notes.txt").write_text("earlier notes")
+    (workspace / "batches.json").write_text('[{"batch": 1}]')
+    (shots / "other-task.png").write_bytes(b"earlier screenshot")
+    (shots / "daemon.pid").write_text("123")
+    _Watch.verdicts = [sp.ShieldVerdict(), sp.ShieldVerdict(sensitive=[LOGIN])]
+    shield.append("decline")
+
+    def run():
+        (shots / "shot.png").write_bytes(b"png")
+        with open(workspace / "batches.json", "a") as f:
+            f.write("SECRET-ON-PAGE")
+        return {"proc": subprocess.CompletedProcess([], 0, "SECRET-ON-PAGE", "")}
+
+    result = sp.guard_exec({"BU_CDP_URL": WS}, "t", time.time(), run,
+                           discard_roots=[str(workspace)], image_roots=[str(shots)])
+    assert result["code"] == "sensitive_page_withheld"
+    assert (workspace / "notes.txt").read_text() == "earlier notes"
+    assert (workspace / "batches.json").read_text() == '[{"batch": 1}]'
+    assert (shots / "other-task.png").read_bytes() == b"earlier screenshot"
+    assert (shots / "daemon.pid").read_text() == "123"
+    assert not (shots / "shot.png").exists()
+
+
+def test_timed_out_call_on_protected_page_leaves_nothing(tmp_path, shield):
+    shield.append("decline")
+    result, ran, shots, workspace = _exec(tmp_path, [sp.ShieldVerdict(), sp.ShieldVerdict(sensitive=[LOGIN])],
+                                          raises=subprocess.TimeoutExpired("cli", 1))
+    assert ran and result["code"] == "sensitive_page_withheld"
+    assert not (shots / "shot.png").exists() and not (workspace / "page.txt").exists()
+    # An ordinary page keeps the timeout behaviour: the error surfaces and the files written so far stay.
+    with pytest.raises(subprocess.TimeoutExpired):
+        _exec(tmp_path, [sp.ShieldVerdict(), sp.ShieldVerdict()], raises=subprocess.TimeoutExpired("cli", 1))
+    assert (workspace / "page.txt").exists()
+
+
+def test_handback_rechecks_before_running(tmp_path, shield):
+    # The user handed back the login page but has since moved to a one-time-code page: ask again, never run.
+    shield.extend(["accept", "decline"])
+    result, ran, _, _ = _exec(tmp_path, [sp.ShieldVerdict(sensitive=[LOGIN]), sp.ShieldVerdict(sensitive=[OTP])])
+    assert not ran and result["code"] == "sensitive_page_withheld" and "shop.test/otp" in result["error"]
+
+
+def test_handback_belongs_to_the_browser_it_was_given_in(tmp_path, shield):
+    sp.hand_back("t", WS, [LOGIN])
+    # A replacement browser (new endpoint) asks again for the same page.
+    shield.append("decline")
+    result, ran, _, _ = _exec(tmp_path, [sp.ShieldVerdict(sensitive=[LOGIN])], ws="ws://127.0.0.1:2")
+    assert not ran and result["code"] == "sensitive_page_withheld"
+    # Any session teardown (idle cleaner, replacement, /browser connect) ends the task's handbacks.
+    cleanup_single_session("t")
+    assert sp._approved("t", WS) == set()
+
+
+def test_failed_watcher_setup_is_unverifiable():
+    import asyncio
+
+    watch = sp.ShieldWatch.__new__(sp.ShieldWatch)
+    watch._sessions, watch._setup_tasks, watch._unwatched = {}, [], set()
+
+    async def cdp(method, params=None, session_id=None):
+        if method == "Target.getTargets":
+            return {"targetInfos": [{"type": "page", "targetId": "T1"}]}
+        if method == "Target.attachToTarget":
+            return {"sessionId": "S1"}
+        if method == "Runtime.addBinding":
+            raise RuntimeError("binding refused")
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "T1", "url": "http://shop.test/"}}}
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 1}
+        return {"result": {"value": {"kinds": [], "url": "http://shop.test/"}}}
+
+    watch._cdp = cdp
+    verdict = asyncio.run(watch._check_all())
+    assert verdict.unverifiable, "a frame Hermes could not watch was trusted"
+
+
+def _chrome() -> str:
+    found = sorted(glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome")))
+    return found[-1] if found else (shutil.which("chromium") or shutil.which("google-chrome") or "")
+
+
+@pytest.mark.skipif(not _chrome(), reason="needs a local Chromium")
+def test_watcher_sees_a_form_that_flashes_inside_a_shadow_root(tmp_path):
+    """Real Chromium: a password field added to an existing shadow root and removed before the final check
+    is still reported."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    page = ("data:text/html,<body><div id=host></div><script>"
+            "document.getElementById('host').attachShadow({mode:'open'}).innerHTML='<p>hi</p>'</script></body>")
+    proc = subprocess.Popen([_chrome(), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
+                             f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run", page],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
+                    browser_ws = json.load(r)["webSocketDebuggerUrl"]
+                break
+            except OSError:
+                time.sleep(0.1)
+        def page_ws() -> str:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as r:
+                return next((t["webSocketDebuggerUrl"] for t in json.load(r)
+                             if t["type"] == "page" and t["url"].startswith("data:")), "")
+
+        wait_until(page_ws, timeout=10)
+        watch = sp.ShieldWatch(browser_ws)
+        watch.start()
+        try:
+            from websockets.sync.client import connect
+            with connect(page_ws(), proxy=None) as ws:
+                # Resolves once the field is gone again, so the final check sees an ordinary page.
+                ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"awaitPromise": True,
+                    "expression": (
+                        "new Promise((done) => { const r = document.getElementById('host').shadowRoot;"
+                        " const i = document.createElement('input'); i.type = 'password'; r.appendChild(i);"
+                        " requestAnimationFrame(() => setTimeout(() => { i.remove(); done(1); }, 30)); })")}}))
+                ws.recv(timeout=5)
+            verdict = watch.check()
+        finally:
+            watch.stop()
+        assert not verdict.unverifiable, verdict.unverifiable
+        assert any("sign-in" in f.kinds for f in verdict.sensitive), verdict
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)

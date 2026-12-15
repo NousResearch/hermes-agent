@@ -8,7 +8,7 @@
 
 import { contrastRatio, mix, parseColor, relativeLuminance, toHex } from '@hermes/shared/color'
 
-import { ensureContrastOklch, readableInk } from './color'
+import { ensureContrastOklch, normalizeHex, readableInk } from './color'
 import type { DesktopTheme, DesktopThemeColors } from './types'
 
 export const WCAG_AA_TEXT = 4.5
@@ -33,22 +33,87 @@ export interface ThemeContrastReport {
     light: ContrastIssue[]
   }
   passing: boolean
+  /** Palette keys whose declared value is not a color this audit can measure. */
+  unverifiable: {
+    dark: string[]
+    light: string[]
+  }
 }
 
 const COLOR_MIX_SRGB_RE =
   /^color-mix\(\s*in\s+srgb\s*,\s*([^,\s]+)\s+([\d.]+)%\s*,\s*([^)\s]+)\s*\)$/i
 
-/** Resolve a literal hex/rgb color or simple `color-mix(in srgb, a pct%, b)` over a backdrop. */
-export function resolveColorHex(value: string | undefined, backdrop = '#ffffff'): string | null {
-  if (!value) {
+/** `rgb()` / `rgba()` with optional alpha, comma- or space-separated (CSS Color 4). */
+const RGB_FN_RE = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*(?:[,/]\s*([\d.]+%?)\s*)?\)$/i
+
+/** Compose a foreground's alpha over an opaque backdrop. */
+function flattenAlpha(rgb: readonly number[], alpha: number, backdrop: string): null | string {
+  const base = parseColor(backdrop)
+
+  if (!base || !Number.isFinite(alpha)) {
+    return null
+  }
+
+  const a = Math.min(1, Math.max(0, alpha))
+
+  return toHex([
+    base[0]! + (rgb[0]! - base[0]!) * a,
+    base[1]! + (rgb[1]! - base[1]!) * a,
+    base[2]! + (rgb[2]! - base[2]!) * a
+  ])
+}
+
+/**
+ * Resolve a literal hex/rgb color or simple `color-mix(in srgb, a pct%, b)` over a backdrop.
+ *
+ * Alpha survives the trip: `#rgba`, `#rrggbbaa`, `rgba()` and `color-mix()` results are
+ * flattened over `backdrop`, because a theme that paints 10% ink is measured as what the
+ * eye sees, not as its opaque hue. `null` means "not a color this audit can measure" and
+ * the caller reports it as unverifiable instead of passing it.
+ */
+export function resolveColorHex(value: unknown, backdrop = '#ffffff'): string | null {
+  if (typeof value !== 'string') {
     return null
   }
 
   const trimmed = value.trim()
-  const direct = parseColor(trimmed)
+
+  if (!trimmed) {
+    return null
+  }
+
+  const opaqueBackdrop = normalizeHex(backdrop, '#000000') ?? '#ffffff'
+  const lower = trimmed.toLowerCase()
+
+  if (lower === 'transparent') {
+    return opaqueBackdrop
+  }
+
+  // normalizeHex also flattens #rgba / #rrggbbaa and expands #rgb shorthand.
+  const direct = normalizeHex(trimmed, opaqueBackdrop)
 
   if (direct) {
-    return toHex(direct)
+    return direct
+  }
+
+  const rgbMatch = RGB_FN_RE.exec(trimmed)
+
+  if (rgbMatch) {
+    const channels = [rgbMatch[1], rgbMatch[2], rgbMatch[3]].map(Number)
+
+    if (channels.some(channel => !Number.isFinite(channel) || channel < 0 || channel > 255)) {
+      return null
+    }
+
+    const rawAlpha = rgbMatch[4]
+    const alpha =
+      rawAlpha === undefined
+        ? 1
+        : rawAlpha.endsWith('%')
+          ? Number(rawAlpha.slice(0, -1)) / 100
+          : Number(rawAlpha)
+
+    return flattenAlpha(channels, alpha, opaqueBackdrop)
   }
 
   const mixMatch = COLOR_MIX_SRGB_RE.exec(trimmed)
@@ -77,15 +142,31 @@ export function resolveColorHex(value: string | undefined, backdrop = '#ffffff')
 
 function checkPair(
   issues: ContrastIssue[],
+  unverifiable: string[],
   foregroundKey: string,
-  foregroundValue: string | undefined,
+  foregroundValue: unknown,
   backgroundKey: string,
-  backgroundValue: string | undefined,
+  backgroundValue: unknown,
   role: ContrastRole,
   fallbackBackdrop: string
 ): void {
   const bg = resolveColorHex(backgroundValue, fallbackBackdrop)
   const fg = resolveColorHex(foregroundValue, bg ?? fallbackBackdrop)
+
+  // A declared value the audit cannot measure must not pass silently: the
+  // theme is reported as unverifiable instead of "AA compliant". That includes
+  // non-strings — a stored or contributed palette can carry one, and painting
+  // it would be junk, but dropping it from the audit silently would let the
+  // picker call the theme compliant.
+  const declares = (value: unknown) => value !== undefined && !(typeof value === 'string' && !value.trim())
+
+  if (declares(foregroundValue) && !fg) {
+    unverifiable.push(foregroundKey)
+  }
+
+  if (declares(backgroundValue) && !bg) {
+    unverifiable.push(backgroundKey)
+  }
 
   if (!fg || !bg) {
     return
@@ -108,37 +189,48 @@ function checkPair(
 }
 
 /** Audit one palette (`colors` or `darkColors`) against WCAG AA text (4.5:1) and UI (3.0:1) baselines. */
-export function auditThemeColors(colors: DesktopThemeColors): ContrastIssue[] {
+export function auditThemeColors(colors: DesktopThemeColors, unverifiable: string[] = []): ContrastIssue[] {
   const issues: ContrastIssue[] = []
   const bg = resolveColorHex(colors.background, '#000000') ?? '#000000'
   const sidebar = colors.sidebarBackground ?? colors.background
   const midground = colors.midground ?? colors.ring
-  const midgroundFg = colors.midgroundForeground ?? (resolveColorHex(midground, bg) ? readableInk(resolveColorHex(midground, bg)!) : undefined)
+  const midgroundFg =
+    colors.midgroundForeground ??
+    (resolveColorHex(midground, bg) ? readableInk(resolveColorHex(midground, bg)!) : undefined)
+
+  const pair = (
+    foregroundKey: string,
+    foregroundValue: unknown,
+    backgroundKey: string,
+    backgroundValue: unknown,
+    role: ContrastRole
+  ) =>
+    checkPair(issues, unverifiable, foregroundKey, foregroundValue, backgroundKey, backgroundValue, role, bg)
 
   // Normal text pairs (>= 4.5:1)
-  checkPair(issues, 'foreground', colors.foreground, 'background', colors.background, 'text', bg)
-  checkPair(issues, 'foreground', colors.foreground, 'sidebarBackground', sidebar, 'text', bg)
-  checkPair(issues, 'cardForeground', colors.cardForeground, 'card', colors.card, 'text', bg)
-  checkPair(issues, 'popoverForeground', colors.popoverForeground, 'popover', colors.popover, 'text', bg)
-  checkPair(issues, 'mutedForeground', colors.mutedForeground, 'background', colors.background, 'text', bg)
-  checkPair(issues, 'mutedForeground', colors.mutedForeground, 'card', colors.card, 'text', bg)
-  checkPair(issues, 'mutedForeground', colors.mutedForeground, 'muted', colors.muted, 'text', bg)
-  checkPair(issues, 'secondaryForeground', colors.secondaryForeground, 'secondary', colors.secondary, 'text', bg)
-  checkPair(issues, 'accentForeground', colors.accentForeground, 'accent', colors.accent, 'text', bg)
-  checkPair(issues, 'primaryForeground', colors.primaryForeground, 'primary', colors.primary, 'text', bg)
-  checkPair(issues, 'midgroundForeground', midgroundFg, 'midground', midground, 'text', bg)
-  checkPair(issues, 'destructiveForeground', colors.destructiveForeground, 'destructive', colors.destructive, 'text', bg)
+  pair('foreground', colors.foreground, 'background', colors.background, 'text')
+  pair('foreground', colors.foreground, 'sidebarBackground', sidebar, 'text')
+  pair('cardForeground', colors.cardForeground, 'card', colors.card, 'text')
+  pair('popoverForeground', colors.popoverForeground, 'popover', colors.popover, 'text')
+  pair('mutedForeground', colors.mutedForeground, 'background', colors.background, 'text')
+  pair('mutedForeground', colors.mutedForeground, 'card', colors.card, 'text')
+  pair('mutedForeground', colors.mutedForeground, 'muted', colors.muted, 'text')
+  pair('secondaryForeground', colors.secondaryForeground, 'secondary', colors.secondary, 'text')
+  pair('accentForeground', colors.accentForeground, 'accent', colors.accent, 'text')
+  pair('primaryForeground', colors.primaryForeground, 'primary', colors.primary, 'text')
+  pair('midgroundForeground', midgroundFg, 'midground', midground, 'text')
+  pair('destructiveForeground', colors.destructiveForeground, 'destructive', colors.destructive, 'text')
 
   // Non-text UI, icons, focus rings (>= 3.0:1)
-  checkPair(issues, 'primary', colors.primary, 'background', colors.background, 'ui', bg)
-  checkPair(issues, 'primary', colors.primary, 'card', colors.card, 'ui', bg)
-  checkPair(issues, 'primary', colors.primary, 'sidebarBackground', sidebar, 'ui', bg)
-  checkPair(issues, 'ring', colors.ring, 'background', colors.background, 'ui', bg)
-  checkPair(issues, 'ring', colors.ring, 'card', colors.card, 'ui', bg)
-  checkPair(issues, 'midground', midground, 'background', colors.background, 'ui', bg)
-  checkPair(issues, 'midground', midground, 'sidebarBackground', sidebar, 'ui', bg)
-  checkPair(issues, 'destructive', colors.destructive, 'background', colors.background, 'ui', bg)
-  checkPair(issues, 'destructive', colors.destructive, 'card', colors.card, 'ui', bg)
+  pair('primary', colors.primary, 'background', colors.background, 'ui')
+  pair('primary', colors.primary, 'card', colors.card, 'ui')
+  pair('primary', colors.primary, 'sidebarBackground', sidebar, 'ui')
+  pair('ring', colors.ring, 'background', colors.background, 'ui')
+  pair('ring', colors.ring, 'card', colors.card, 'ui')
+  pair('midground', midground, 'background', colors.background, 'ui')
+  pair('midground', midground, 'sidebarBackground', sidebar, 'ui')
+  pair('destructive', colors.destructive, 'background', colors.background, 'ui')
+  pair('destructive', colors.destructive, 'card', colors.card, 'ui')
 
   return issues
 }
@@ -313,15 +405,21 @@ export function enforceThemeColors(colors: DesktopThemeColors): DesktopThemeColo
   return next
 }
 
-/** Audit a whole DesktopTheme (light + dark palettes + unverifiable customCSS flag). */
+/** Audit a whole DesktopTheme (both palettes, plus any declared value it cannot measure). */
 export function auditDesktopTheme(theme: DesktopTheme): ThemeContrastReport {
-  const light = auditThemeColors(theme.colors)
-  const dark = theme.darkColors ? auditThemeColors(theme.darkColors) : []
-  const hasUnverifiableCustomCss = Boolean(theme.customCSS?.trim())
+  const lightUnverifiable: string[] = []
+  const darkUnverifiable: string[] = []
+  const light = auditThemeColors(theme.colors, lightUnverifiable)
+  const dark = theme.darkColors ? auditThemeColors(theme.darkColors, darkUnverifiable) : []
+  const hasUnverifiableCustomCss = typeof theme.customCSS === 'string' && Boolean(theme.customCSS.trim())
 
   return {
     hasUnverifiableCustomCss,
     issues: { dark, light },
-    passing: light.length === 0 && dark.length === 0
+    passing: light.length === 0 && dark.length === 0,
+    unverifiable: {
+      dark: [...new Set(darkUnverifiable)],
+      light: [...new Set(lightUnverifiable)]
+    }
   }
 }

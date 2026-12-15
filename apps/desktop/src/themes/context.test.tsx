@@ -5,7 +5,7 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import { $backendThemes, __resetBackendSkinSync, ingestBackendSkin } from './backend-sync'
 import { readableInk } from './color'
-import { skinPref, ThemeProvider, useTheme } from './context'
+import { skinPref, type ThemeContextValue, ThemeProvider, useTheme } from './context'
 import { everforestTheme, midnightTheme } from './presets'
 import type { DesktopTheme } from './types'
 import { installUserTheme } from './user-themes'
@@ -453,6 +453,65 @@ describe('ThemeProvider theme typography (#41766)', () => {
     expect(cssVar('--dt-base-size')).toBe('')
     expect(cssVar('--dt-line-height')).toBe('')
     expect(cssVar('--dt-letter-spacing')).toBe('')
+  })
+})
+
+describe('ThemeProvider ← audited ink tokens (HADESK-309)', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    __resetBackendSkinSync()
+  })
+
+  afterEach(cleanup)
+
+  // styles.css used to derive muted text as a fixed 54% of the foreground, so a
+  // palette's mutedForeground could pass `contrast.ts` without ever rendering.
+  // The renderer now consumes the audited model; these pin the painted values.
+  it('paints the model ink the contrast audit measures', () => {
+    const colors = {
+      ...midnightTheme.colors,
+      foreground: '#f5f5f5',
+      cardForeground: '#dedede',
+      mutedForeground: '#9a9a9a',
+      popoverForeground: '#e8e8e8'
+    }
+
+    installUserTheme({ ...midnightTheme, name: 'ink-model', colors, darkColors: colors })
+
+    let ctx: ThemeContextValue
+    render(
+      <ThemeProvider>
+        <ThemeProbe onReady={value => (ctx = value)} />
+      </ThemeProvider>
+    )
+
+    act(() => ctx!.setTheme('ink-model'))
+
+    expect(cssVar('--dt-foreground')).toBe('#f5f5f5')
+    expect(cssVar('--dt-card-foreground')).toBe('#dedede')
+    expect(cssVar('--dt-muted-foreground')).toBe('#9a9a9a')
+    expect(cssVar('--dt-popover-foreground')).toBe('#e8e8e8')
+  })
+
+  it('leaves a non-string ink value to the CSS ladder instead of painting it', () => {
+    const colors = {
+      ...midnightTheme.colors,
+      mutedForeground: 123 as unknown as string
+    }
+
+    installUserTheme({ ...midnightTheme, name: 'ink-junk', colors, darkColors: colors })
+
+    let ctx: ThemeContextValue
+    render(
+      <ThemeProvider>
+        <ThemeProbe onReady={value => (ctx = value)} />
+      </ThemeProvider>
+    )
+
+    act(() => ctx!.setTheme('ink-junk'))
+
+    expect(cssVar('--dt-muted-foreground')).toBe('')
+    expect(cssVar('--dt-foreground')).toBe(midnightTheme.colors.foreground)
   })
 })
 

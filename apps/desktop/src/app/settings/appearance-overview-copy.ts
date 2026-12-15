@@ -17,8 +17,8 @@ interface AppearanceOverviewCopy {
   advancedDescription: string
   contrastLowBadge: string
   contrastLowTooltip: string
-  contrastCustomCssBadge: string
-  contrastCustomCssTooltip: string
+  contrastUnverifiableBadge: string
+  contrastUnverifiableTooltip: string
 }
 
 const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
@@ -38,8 +38,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     advancedDescription: 'Themes, scale, fonts, chat details and window layout',
     contrastLowBadge: 'Low contrast',
     contrastLowTooltip: 'Some colors in this custom theme fall below WCAG AA contrast (4.5:1 text / 3:1 UI).',
-    contrastCustomCssBadge: 'Custom CSS',
-    contrastCustomCssTooltip: 'Includes custom CSS whose contrast cannot be verified automatically.'
+    contrastUnverifiableBadge: 'Unverified',
+    contrastUnverifiableTooltip: 'Includes custom CSS or colors whose contrast cannot be verified automatically.'
   },
   zh: {
     intro: '选择 Hermes 的外观。下方是基本选项，其他设置都在「高级」中。',
@@ -55,8 +55,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     advancedDescription: '主题、缩放、字体、对话细节和窗口布局',
     contrastLowBadge: '低对比度',
     contrastLowTooltip: '此自定义主题中的部分颜色低于 WCAG AA 对比度标准（文本 4.5:1 / 界面 3:1）。',
-    contrastCustomCssBadge: '自定义 CSS',
-    contrastCustomCssTooltip: '包含自定义 CSS，无法自动验证其对比度。'
+    contrastUnverifiableBadge: '未验证',
+    contrastUnverifiableTooltip: '包含自定义 CSS 或无法自动验证对比度的颜色。'
   },
   'zh-hant': {
     intro: '選擇 Hermes 的外觀。下方是基本選項，其他設定都在「進階」中。',
@@ -72,8 +72,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     advancedDescription: '主題、縮放、字型、對話細節和視窗版面配置',
     contrastLowBadge: '低對比度',
     contrastLowTooltip: '此自訂主題中的部分顏色低於 WCAG AA 對比度標準（文字 4.5:1 / 介面 3:1）。',
-    contrastCustomCssBadge: '自訂 CSS',
-    contrastCustomCssTooltip: '包含自訂 CSS，無法自動驗證其對比度。'
+    contrastUnverifiableBadge: '未驗證',
+    contrastUnverifiableTooltip: '包含自訂 CSS 或無法自動驗證對比度的顏色。'
   },
   ja: {
     intro: 'Hermes の外観を選びます。基本設定は以下に、その他の設定は「詳細」にあります。',
@@ -89,8 +89,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     advancedDescription: 'テーマ、拡大率、フォント、チャットの詳細、ウィンドウの配置',
     contrastLowBadge: '低コントラスト',
     contrastLowTooltip: 'このカスタムテーマの一部の色は WCAG AA コントラスト基準（テキスト 4.5:1 / UI 3:1）を下回っています。',
-    contrastCustomCssBadge: 'カスタム CSS',
-    contrastCustomCssTooltip: 'カスタム CSS が含まれているため、コントラストを自動検証できません。'
+    contrastUnverifiableBadge: '未検証',
+    contrastUnverifiableTooltip: 'カスタム CSS またはコントラストを自動検証できない色が含まれています。'
   },
   ar: {
     intro: 'اختر مظهر Hermes. الإعدادات الأساسية أدناه، والباقي ضمن الخيارات المتقدمة.',
@@ -106,8 +106,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     advancedDescription: 'السمات والتكبير والخطوط وتفاصيل المحادثة وتخطيط النافذة',
     contrastLowBadge: 'تباين منخفض',
     contrastLowTooltip: 'بعض ألوان هذه السمة المخصصة أقل من معيار تباين WCAG AA ‏(4.5:1 للنص / 3:1 للواجهة).',
-    contrastCustomCssBadge: 'CSS مخصص',
-    contrastCustomCssTooltip: 'تتضمن CSS مخصصًا لا يمكن التحقق من تباينه تلقائيًا.'
+    contrastUnverifiableBadge: 'غير مُتحقَّق',
+    contrastUnverifiableTooltip: 'تتضمن CSS مخصصًا أو ألوانًا لا يمكن التحقق من تباينها تلقائيًا.'
   },
   ru: {
     intro: 'Выберите внешний вид Hermes. Основные настройки ниже, остальные — в разделе «Дополнительно».',
@@ -123,8 +123,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     advancedDescription: 'Темы, масштаб, шрифты, детали чата и расположение окон',
     contrastLowBadge: 'Низкий контраст',
     contrastLowTooltip: 'Некоторые цвета этой темы ниже порога контрастности WCAG AA (4.5:1 для текста / 3:1 для интерфейса).',
-    contrastCustomCssBadge: 'Свой CSS',
-    contrastCustomCssTooltip: 'Содержит пользовательский CSS — контрастность нельзя проверить автоматически.'
+    contrastUnverifiableBadge: 'Не проверено',
+    contrastUnverifiableTooltip: 'Содержит пользовательский CSS или цвета, контрастность которых нельзя проверить автоматически.'
   },
   fr: {
     intro: 'Choisissez l’apparence de Hermes. Les réglages essentiels sont ci-dessous, les autres dans Avancé.',
@@ -140,8 +140,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     advancedDescription: 'Thèmes, échelle, polices, détails des discussions et disposition des fenêtres',
     contrastLowBadge: 'Faible contraste',
     contrastLowTooltip: 'Certaines couleurs de ce thème personnalisé sont sous le seuil WCAG AA (4,5:1 texte / 3:1 interface).',
-    contrastCustomCssBadge: 'CSS personnalisé',
-    contrastCustomCssTooltip: 'Contient du CSS personnalisé dont le contraste ne peut pas être vérifié automatiquement.'
+    contrastUnverifiableBadge: 'Non vérifié',
+    contrastUnverifiableTooltip: 'Contient du CSS personnalisé ou des couleurs dont le contraste ne peut pas être vérifié automatiquement.'
   },
   de: {
     intro: 'Wähle das Aussehen von Hermes. Die Grundlagen stehen unten, alles Weitere unter Erweitert.',
@@ -157,8 +157,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     advancedDescription: 'Themes, Skalierung, Schriften, Chatdetails und Fensterlayout',
     contrastLowBadge: 'Geringer Kontrast',
     contrastLowTooltip: 'Einige Farben dieses benutzerdefinierten Themes liegen unter WCAG AA (4,5:1 Text / 3:1 UI).',
-    contrastCustomCssBadge: 'Eigenes CSS',
-    contrastCustomCssTooltip: 'Enthält eigenes CSS, dessen Kontrast nicht automatisch geprüft werden kann.'
+    contrastUnverifiableBadge: 'Ungeprüft',
+    contrastUnverifiableTooltip: 'Enthält eigenes CSS oder Farben, deren Kontrast nicht automatisch geprüft werden kann.'
   },
   es: {
     intro: 'Elige el aspecto de Hermes. Los ajustes básicos están abajo; el resto, en Avanzado.',
@@ -174,8 +174,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     advancedDescription: 'Temas, escala, fuentes, detalles del chat y disposición de ventanas',
     contrastLowBadge: 'Bajo contraste',
     contrastLowTooltip: 'Algunos colores de este tema personalizado están por debajo del contraste WCAG AA (4.5:1 texto / 3:1 interfaz).',
-    contrastCustomCssBadge: 'CSS personalizado',
-    contrastCustomCssTooltip: 'Incluye CSS personalizado cuyo contraste no se puede verificar automáticamente.'
+    contrastUnverifiableBadge: 'Sin verificar',
+    contrastUnverifiableTooltip: 'Incluye CSS personalizado o colores cuyo contraste no se puede verificar automáticamente.'
   }
 }
 

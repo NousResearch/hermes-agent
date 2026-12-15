@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
 import { getBaseColors } from './context'
-import { auditDesktopTheme, auditThemeColors, enforceThemeColors, WCAG_AA_TEXT, WCAG_AA_UI } from './contrast'
+import {
+  auditDesktopTheme,
+  auditThemeColors,
+  enforceThemeColors,
+  resolveColorHex,
+  WCAG_AA_TEXT,
+  WCAG_AA_UI
+} from './contrast'
+import { portalTheme } from './portal'
 import { BUILTIN_THEME_LIST } from './presets'
 import { retintTheme } from './retint'
 import { skinToDesktopTheme } from './skin'
@@ -110,5 +118,38 @@ describe('WCAG AA contrast baseline across all themes (HADESK-309)', () => {
     })!
 
     expect(auditDesktopTheme(deadZone).passing).toBe(true)
+  })
+
+  it('tries the other lightness direction when a gray backdrop caps the first', () => {
+    const result = convertVscodeColorTheme({
+      name: 'Gray Capped',
+      type: 'dark',
+      colors: { 'editor.background': '#888888', 'editor.foreground': '#ffffff' }
+    })
+
+    expect(auditDesktopTheme(result.theme).passing).toBe(true)
+  })
+
+  it('flattens translucent ink over the backdrop before measuring it', () => {
+    expect(resolveColorHex('rgba(0, 0, 0, 0.1)', '#ffffff')).toBe('#e6e6e6')
+    expect(resolveColorHex('#0000001a', '#ffffff')).toBe('#e5e5e5')
+
+    const report = auditDesktopTheme({
+      ...portalTheme,
+      colors: { ...portalTheme.colors, foreground: 'rgba(0, 0, 0, 0.1)' }
+    })
+
+    expect(report.passing).toBe(false)
+    expect(report.issues.light.some(issue => issue.foregroundKey === 'foreground')).toBe(true)
+  })
+
+  it('reports a color it cannot measure as unverifiable rather than passing it', () => {
+    const report = auditDesktopTheme({
+      ...portalTheme,
+      colors: { ...portalTheme.colors, mutedForeground: 'var(--no-such-ink)' }
+    })
+
+    expect(report.passing).toBe(true)
+    expect(report.unverifiable.light).toContain('mutedForeground')
   })
 })

@@ -557,11 +557,20 @@ function AppearanceThemeSettings({
                     ? auditDesktopTheme(userCssOverride ? { ...resolved, customCSS: userCssOverride } : resolved)
                     : null
 
+                  const unverifiable = Boolean(
+                    contrastReport?.hasUnverifiableCustomCss ||
+                      contrastReport?.unverifiable.light.length ||
+                      contrastReport?.unverifiable.dark.length
+                  )
+
                   const contrastWarning =
                     contrastReport && !contrastReport.passing
                       ? { label: overviewCopy.contrastLowBadge, tooltip: overviewCopy.contrastLowTooltip }
-                      : contrastReport?.hasUnverifiableCustomCss
-                        ? { label: overviewCopy.contrastCustomCssBadge, tooltip: overviewCopy.contrastCustomCssTooltip }
+                      : unverifiable
+                        ? {
+                            label: overviewCopy.contrastUnverifiableBadge,
+                            tooltip: overviewCopy.contrastUnverifiableTooltip
+                          }
                         : null
 
                   return (

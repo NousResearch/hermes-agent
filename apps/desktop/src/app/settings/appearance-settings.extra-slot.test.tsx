@@ -306,10 +306,29 @@ describe('Theme contrast warnings (HADESK-309)', () => {
     expect(within(lowCard).getByText('Low contrast')).toBeTruthy()
 
     const cssCard = screen.getByText('Custom CSS Skin').closest('button')!
-    expect(within(cssCard).getByText('Custom CSS')).toBeTruthy()
+    expect(within(cssCard).getByText('Unverified')).toBeTruthy()
 
     const portalCard = screen.getByText('Hermes Portal').closest('button')!
-    expect(within(portalCard).queryByText('Custom CSS')).toBeNull()
+    expect(within(portalCard).queryByText('Unverified')).toBeNull()
     expect(within(portalCard).queryByText('Low contrast')).toBeNull()
+  })
+
+  it('keeps the picker usable and warns when a contribution has a non-string color', () => {
+    const slug = 'legacy-palette'
+
+    installUserTheme({
+      ...portalTheme,
+      name: slug,
+      label: 'Legacy Palette',
+      customCSS: undefined,
+      colors: { ...portalTheme.colors, mutedForeground: 123 as unknown as string }
+    })
+    disposers.push(() => removeUserTheme(slug))
+
+    renderPage('theme')
+
+    const card = screen.getByText('Legacy Palette').closest('button')!
+    expect(within(card).getByText('Unverified')).toBeTruthy()
+    expect(screen.getByText('Hermes Portal')).toBeTruthy()
   })
 })

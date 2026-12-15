@@ -309,23 +309,45 @@ export function ensureContrastOklch(hex: string, bg: string, min: number): strin
     return hex
   }
 
-  // Lighten on a dark backdrop, darken on a light one.
-  const up = (relativeLuminance(bg) ?? 0) < 0.5
-  let best = hex
+  // Lighten on a dark surface, darken on a light one first — that is the nudge
+  // that keeps the palette's intent. A mid-luminance surface caps that direction
+  // (on #808080, `#fff` only reaches 3.9:1), so the opposite direction is tried
+  // before giving up: dark ink on a gray theme is the AA answer, not a failure.
+  const walk = (up: boolean): { color: string; ratio: number } => {
+    let best = { color: hex, ratio: ratio ?? 0 }
 
-  for (let step = 1; step <= 40; step += 1) {
-    const l = lch.l + (up ? step : -step) * 0.02
+    for (let step = 1; step <= 40; step += 1) {
+      const l = lch.l + (up ? step : -step) * 0.02
 
-    if (l <= 0 || l >= 1) {
-      break
+      if (l <= 0 || l >= 1) {
+        break
+      }
+
+      const color = oklchToHex({ ...lch, l })
+      const candidate = contrastRatio(color, bg) ?? 0
+
+      if (candidate >= min) {
+        return { color, ratio: candidate }
+      }
+
+      if (candidate > best.ratio) {
+        best = { color, ratio: candidate }
+      }
     }
 
-    best = oklchToHex({ ...lch, l })
-
-    if ((contrastRatio(best, bg) ?? 0) >= min) {
-      return best
-    }
+    return best
   }
 
-  return best
+  const darkBackdrop = (relativeLuminance(bg) ?? 0) < 0.5
+  const preferred = walk(darkBackdrop)
+
+  if (preferred.ratio >= min) {
+    return preferred.color
+  }
+
+  const opposite = walk(!darkBackdrop)
+
+  // Both directions checked: hand back the more readable ink, so the palette
+  // this returns is the best the surface allows rather than an unmeasured guess.
+  return opposite.ratio > preferred.ratio ? opposite.color : preferred.color
 }

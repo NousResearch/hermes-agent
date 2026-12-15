@@ -735,6 +735,22 @@ def test_publication_keeps_public_links_whole_and_masks_their_secrets(sources_mo
     assert "https://example.com/search?q=file:report.pdf or https://app.example/cb#access_token=REDACTED.[1]" in shared
 
 
+def test_publish_masks_internal_apostrophes_in_body_source_and_receipt(sources_mod, tmp_path, capsys):
+    report = str(tmp_path / "r")
+    url = "https://api.example/O'Reilly?token=CANARY"
+    _cli(sources_mod, capsys, "--report", report, "add", "https://example.com/report",
+         "--title", f"Catalog {url}", "--state", "retrieved")
+    draft, out = tmp_path / "draft.md", tmp_path / "out.md"
+    draft.write_text(f"From '{url}'[1] and {url}[1] and [book]({url}).[1]\n", encoding="utf-8")
+    code, _ = _cli(sources_mod, capsys, "--report", report, "publish", str(draft), "--out", str(out), "--receipt")
+    assert code == 0
+    shared = out.read_text(encoding="utf-8")
+    safe = url.replace("CANARY", "REDACTED")
+    assert "CANARY" not in shared
+    assert f"From '{safe}'[1] and {safe}[1] and [book]({safe}).[1]" in shared
+    assert shared.count(f"Catalog {safe}") == 2
+
+
 def test_markdown_redacts_destinations_and_titles(sources_mod) -> None:
     redact = sources_mod.provenance.redact_text
     assert redact('[a](https://user:private@localhost:8000/x?token=secret "/home/alice/doc.pdf")[1]') == (
@@ -752,6 +768,7 @@ def test_markdown_redacts_destinations_and_titles(sources_mod) -> None:
 _PATHS = st.sampled_from([
     "/workspace/c/a.md", "~/n/x", "C:\\U\\b.txt", "C:/U/b.csv", "\\\\srv\\s\\f", "/home/a/b",
     "file:///home/a/b.md", "FILE:/srv/x", "https://h.example/?token=sec", "HTTP://h.example/p?key=k",
+    "https://h.example/O'Reilly?token=sec",
     "Path:/home/a/b", "https://h.example/a(b)?token=sec", "//cdn.example.com/f?sig=sec", "//srv/share/f.txt",
 ])
 _PUBLIC = st.sampled_from([

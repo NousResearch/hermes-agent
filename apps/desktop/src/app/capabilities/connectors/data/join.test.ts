@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { AccountRow } from '../types'
 
-import { EMPTY_POLICY, joinHostedConnectors } from './join'
+import { distinctAccountNames, EMPTY_POLICY, joinHostedConnectors } from './join'
 
 const GMAIL: ConnectorCatalogRow = { category: 'mail', description: 'Mail', name: 'Gmail', slug: 'gmail' }
 
@@ -61,5 +61,32 @@ describe('joinHostedConnectors with several accounts', () => {
     expect(row.accounts?.map(entry => entry.connection_id)).toEqual(['ca_new'])
     expect(row.retiredAccounts?.map(entry => entry.connection_id)).toEqual(['ca_replaced'])
     expect(row.connectionStatus).toBe('active')
+  })
+})
+
+describe('distinctAccountNames', () => {
+  it('ends with distinct names even when a language pack ignores the number', () => {
+    let calls = 0
+    // A translation that drops the number entirely, and even repeats the shared name itself.
+    const constant = () => {
+      calls += 1
+
+      if (calls > 50) {
+        throw new Error('numbering never settles')
+      }
+
+      return 'Gmail'
+    }
+
+    const accounts = [
+      account({ connection_id: 'ca_a', label: 'Gmail' }),
+      account({ connection_id: 'ca_b', label: 'Gmail' }),
+      account({ connection_id: 'ca_c', label: 'Gmail' })
+    ]
+
+    const shown = distinctAccountNames(accounts, constant)
+
+    expect(shown).toHaveLength(3)
+    expect(new Set(shown).size).toBe(3)
   })
 })

@@ -723,6 +723,31 @@ describe('ConnectionSheet', () => {
     expect(confirm.textContent).toContain('Accounts that stop working: “Gmail (1)” and “Gmail (2)”.')
   })
 
+  it('keeps the numbered name of the account picked for removal through its confirmation and result', async () => {
+    const first: AccountRow = { ...WORK, alias: null, connection_id: 'ca_a', label: 'Gmail' }
+    const second: AccountRow = { ...first, active: false, connection_id: 'ca_b' }
+    const onRemoveAccount = vi.fn(fail)
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [first, second], connected: true }),
+      hosted: hostedView({ accounts: [first, second], listSlugs: new Set(['gmail']) }),
+      onRemoveAccount
+    })
+
+    const accountCard = screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement
+    fireEvent.pointerDown(within(accountCard).getAllByRole('button', { name: 'More options' })[1], {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+
+    const confirm = screen.getByRole('alertdialog', { name: 'Remove “Gmail (2)”?' })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }))
+
+    expect(onRemoveAccount).toHaveBeenCalledWith(second)
+    expect((await screen.findByRole('alert')).textContent).toContain('Couldn’t remove “Gmail (2)”.')
+  })
+
   it('asks the parent to clear its disconnect state when the confirmation is canceled', () => {
     const onDisconnectDismiss = vi.fn()
     renderSheet({ initialDisconnect: true, onDisconnectDismiss })

@@ -165,9 +165,22 @@ export function distinctAccountNames(
     let n = next.get(name) ?? 1
     let shown = numbered(name, n)
 
-    while (taken.has(shown)) {
+    // A translation that carries the number finds a free name within taken.size more tries.
+    for (let tries = 0; taken.has(shown) && tries < taken.size; tries += 1) {
       n += 1
       shown = numbered(name, n)
+    }
+
+    // One that ignores the number (or repeats a taken name) never would: fall back to a form that always
+    // carries it, so the walk ends and the result still differs from every other shown name.
+    if (taken.has(shown)) {
+      n = next.get(name) ?? 1
+      shown = `${name} (${n})`
+
+      while (taken.has(shown)) {
+        n += 1
+        shown = `${name} (${n})`
+      }
     }
 
     next.set(name, n + 1)

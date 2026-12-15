@@ -30,7 +30,6 @@ import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { type AccountOperation, retryable, syncAccountOperation } from '../data/account-operations'
 import { aliasProblem, type AliasProblem } from '../data/alias'
 import {
-  accountName,
   type ConnectorPolicyView,
   connectorToolRows,
   distinctAccountNames,
@@ -621,7 +620,8 @@ export interface HostedAccountsCardProps {
   appName: string
   busy: boolean
   onAdd: (alias?: string) => Promise<WriteOutcome | void>
-  onRemove: (account: AccountRow) => void
+  /** The account picked, with the name it was shown under (numbered when another account shares it). */
+  onRemove: (account: AccountRow, shownName: string) => void
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenamed: (alias: string) => void
   renameAccountId: null | string
@@ -639,7 +639,8 @@ export function HostedAccountsCard({
 }: HostedAccountsCardProps) {
   const copy = useConnectionsCopy()
   const { locale, t } = useI18n()
-  const [removing, setRemoving] = useState<AccountRow | null>(null)
+  // The picked account keeps the name it was picked under, whatever the list does meanwhile.
+  const [removing, setRemoving] = useState<{ account: AccountRow; name: string } | null>(null)
   const [edit, setEdit] = useState<{ connectionId: string; draft: string; error: null | string } | null>(null)
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<null | string>(null)
@@ -710,7 +711,7 @@ export function HostedAccountsCard({
   if (removing) {
     return (
       <RemoveAccountCard
-        alias={accountName(removing)}
+        alias={removing.name}
         appName={appName}
         busy={busy}
         onCancel={() => {
@@ -719,7 +720,7 @@ export function HostedAccountsCard({
         }}
         onConfirm={() => {
           setRemoving(null)
-          onRemove(removing)
+          onRemove(removing.account, removing.name)
         }}
       />
     )
@@ -758,7 +759,7 @@ export function HostedAccountsCard({
               name={shownNames[index]}
               onRemove={() => {
                 setEdit(null)
-                setRemoving(account)
+                setRemoving({ account, name: shownNames[index] })
               }}
               onRename={() => setEdit({ connectionId: account.connection_id, draft: account.alias ?? '', error: null })}
             />
@@ -999,7 +1000,8 @@ export interface AccountSectionProps {
   onAuthenticate: () => void
   onGiveUp: (opId: string) => void
   onOpenPlugins?: (plugin: string) => void
-  onRemove: (account: AccountRow) => void
+  /** The account picked, with the name it was shown under (numbered when another account shares it). */
+  onRemove: (account: AccountRow, shownName: string) => void
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenamed: (alias: string) => void
   /** Sends a failed sign-in's own request again; absent hides Try again. */

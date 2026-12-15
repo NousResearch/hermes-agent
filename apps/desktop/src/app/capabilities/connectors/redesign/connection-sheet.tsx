@@ -11,7 +11,7 @@ import { notify, readableError } from '@/store/notifications'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { $accountOperations, type AccountOperation, accountOperationFor, retryable } from '../data/account-operations'
-import { accountName, distinctAccountNames, memberRevision } from '../data/join'
+import { distinctAccountNames, memberRevision } from '../data/join'
 import type { WriteOutcome } from '../data/mutations'
 import { type HostedConnectorsView, useConnectorTools } from '../data/queries'
 import { localServerName } from '../derive'
@@ -228,12 +228,11 @@ export function ConnectionSheet({
     }
   }
 
-  const removeAccount = async (account: AccountRow) => {
+  const removeAccount = async (account: AccountRow, name: string) => {
     if (busy) {
       return
     }
 
-    const name = accountName(account)
     setBanner(null)
     setBusy(true)
 
@@ -243,7 +242,7 @@ export function ConnectionSheet({
       if (!outcome.ok) {
         setBanner({
           kind: 'error',
-          retry: () => void removeAccount(account),
+          retry: () => void removeAccount(account, name),
           text: copy.sheet.removeFailed(name)
         })
 
@@ -387,7 +386,7 @@ export function ConnectionSheet({
                 onAuthenticate={() => void controller.authenticate(serverName)}
                 onGiveUp={onGiveUp}
                 onOpenPlugins={onOpenPlugins}
-                onRemove={account => void removeAccount(account)}
+                onRemove={(account, name) => void removeAccount(account, name)}
                 onRename={onRenameAccount}
                 onRenamed={alias => setBanner({ kind: 'success', text: copy.toast.renamed(alias) })}
                 onRetry={onRetry}

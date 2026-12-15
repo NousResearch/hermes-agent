@@ -24,8 +24,13 @@ function niceTicks(min: number, max: number): number[] {
   const last = Math.ceil(hi / step)
 
   // toPrecision drops float noise (0.30000000000000004) at any magnitude,
-  // where toFixed throws on steps below 1e-100.
-  return Array.from({ length: last - first + 1 }, (_, i) => Number(((first + i) * step).toPrecision(12)))
+  // where toFixed throws on steps below 1e-100. The precision follows how
+  // many steps the largest tick is from zero, so ticks one step apart stay
+  // distinct even far from zero (1700000000000 and 1700000000001).
+  const span = Math.max(Math.abs(first), Math.abs(last), 1)
+  const digits = Math.min(100, Math.ceil(Math.log10(span)) + 3)
+
+  return Array.from({ length: last - first + 1 }, (_, i) => Number(((first + i) * step).toPrecision(digits)))
 }
 
 /** Maps [min, max] (widened to nice ticks) onto [from, to]. */

@@ -214,6 +214,17 @@ describe('ChartRenderer', () => {
       expect(screen.getByRole('img')).toBeTruthy()
     })
 
+    it('shows a tiny value in full in the table and the tooltip, not rounded to 0', () => {
+      const code = '{"type":"line","x":["a","b"],"series":[{"name":"Rate","values":[0.00004,0.5]}]}'
+      const { container } = render(<ChartRenderer code={code} />)
+
+      fireEvent.pointerEnter(hits(container)[0]!)
+      expect(screen.getByRole('tooltip').textContent).toContain('0.00004')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show data' }))
+      expect(rows()[1]).toEqual(['a', '0.00004'])
+    })
+
     it('lists scatter points as series, x and y', () => {
       render(<ChartRenderer code={'{"type":"scatter","series":[{"name":"Runs","points":[[1,2],[30,40]]}]}'} />)
 
@@ -268,6 +279,15 @@ describe('ChartRenderer', () => {
 
     expect(Math.min(...xs)).toBeGreaterThan(left)
     expect(Math.max(...xs)).toBeLessThan(right)
+  })
+  it('places scatter points whose values differ far below their magnitude', () => {
+    const code = '{"type":"scatter","series":[{"points":[[1700000000000,1],[1700000000001,2]]}]}'
+    const { container } = render(<ChartRenderer code={code} />)
+
+    const xs = marks(container).map(dot => Number(dot.getAttribute('cx')))
+
+    expect(xs.every(Number.isFinite)).toBe(true)
+    expect(xs[1]).toBeGreaterThan(xs[0]!)
   })
   it('labels tiny values with distinct ticks instead of rounding them all to 0', () => {
     const { container } = render(
@@ -338,6 +358,29 @@ describe('ChartRenderer', () => {
       expect(downloadTextFile).toHaveBeenCalledWith(
         'Q1-sales.csv',
         "x,Revenue (USD),Orders\r\n'=SUM(A1),1200,12\r\nFeb,,15\r\n",
+        'text/csv'
+      )
+    })
+
+    it('keeps each scatter series unit on its own rows when the units differ', () => {
+      render(
+        <ChartRenderer
+          code={JSON.stringify({
+            series: [
+              { name: 'US', points: [[1, 2]], unit: 'USD' },
+              { name: 'EU', points: [[3, 4]], unit: 'EUR' },
+              { name: 'Count', points: [[5, 6]] }
+            ],
+            title: 'Prices',
+            type: 'scatter'
+          })}
+        />
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }))
+      expect(downloadTextFile).toHaveBeenCalledWith(
+        'Prices.csv',
+        'series,x,y\r\nUS (USD),1,2\r\nEU (EUR),3,4\r\nCount,5,6\r\n',
         'text/csv'
       )
     })

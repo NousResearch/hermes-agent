@@ -13,7 +13,10 @@ export const SERIES_COLORS = [
   'var(--ui-yellow)'
 ] as const
 
-const valueFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 })
+// Formatting the shortest round-trip text (String(value)) instead of the
+// number keeps every written digit: 0.00004 stays 0.00004, not 0, and 0.1
+// does not grow binary noise.
+const valueFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 100 })
 
 // Significant digits, not fraction digits: an axis of 0.001…0.005 must not
 // print every tick as 0.
@@ -21,6 +24,6 @@ const tickFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 
 
 /** A data value in full; a gap says so instead of pretending to be zero. */
 export const formatValue = (value: number | null | undefined) =>
-  value === null || value === undefined ? '—' : valueFormat.format(value)
+  value === null || value === undefined ? '—' : valueFormat.format(`${value}` as Intl.StringNumericLiteral)
 
 export const formatTick = (tick: number) => tickFormat.format(tick)

@@ -27,11 +27,16 @@ const withUnit = (label: string, unit: string) => (unit ? `${label} (${unit})` :
 /** Header and raw cells for the visible series; a gap stays null. */
 export function chartRows(spec: ChartSpec): ChartRows {
   if (spec.kind === 'points') {
-    const units = [...new Set(spec.series.map(entry => entry.unit).filter(Boolean))]
+    // One unit for every series (a blank one counts) goes in the y header;
+    // otherwise each row's series label carries its own.
+    const units = new Set(spec.series.map(entry => entry.unit))
+    const shared = units.size === 1 ? spec.series[0]!.unit : null
 
     return {
-      head: ['', 'x', withUnit('y', units.length === 1 ? units[0]! : '')],
-      rows: spec.series.flatMap(entry => entry.points.map(([x, y]) => [entry.name, x, y]))
+      head: ['', 'x', withUnit('y', shared ?? '')],
+      rows: spec.series.flatMap(entry =>
+        entry.points.map(([x, y]) => [shared === null ? withUnit(entry.name, entry.unit) : entry.name, x, y])
+      )
     }
   }
 

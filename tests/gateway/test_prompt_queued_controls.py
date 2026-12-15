@@ -246,3 +246,48 @@ async def test_pending_rows_name_the_controls_the_owner_serves(tmp_path, monkeyp
                                                      for r in authority._pending_rows(REF))}
     assert pending['follower'].get('controls') == ['steer', 'replace']
     assert not pending['head'].get('controls'), 'a started row has no queued-row controls'
+
+
+def _submit_cli(authority, request_id, text=None, **cli):
+    from gateway.session_authority import Submission
+    from tests.gateway.test_session_authority_cancel_settlement import ACTOR
+    return authority.submit(ACTOR, Submission(request_id=request_id, ref=REF, intent='queue',
+                                              payload={'text': text or request_id, **cli}))
+
+
+@pytest.mark.asyncio
+async def test_a_desktop_plain_row_with_only_its_clarify_batch_flag_is_steerable(tmp_path, monkeypatch):
+    """Desktop commits ``cli_turn_v1: {clarify_batch: true}`` on every prompt: that flag says how the
+    viewer answers a clarify set, so its plain text steers losslessly. Edit stays unoffered (Desktop's
+    replace does not resend the flag), and every other per-turn field keeps the row a whole turn."""
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn = Turn(monkeypatch)
+    with db:
+        await _submit(authority, 'running')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        plain = await _submit_cli(authority, 'plain', clarify_batch=True)
+        whole = {name: await _submit_cli(authority, name, text=text, clarify_batch=True, **cli) for name, text, cli in (
+            ('authored', None, {'turn_author': {'kind': 'user', 'name': 'ada'}}),
+            ('api-text', None, {'api_text': 'hidden voice prefix + plain'}),
+            ('once', None, {'model_override': {'model': 'other/model'}}),
+            ('command', '/moa compare these', {}),
+        )}
+        pending = {row['input_id']: row for row in (asdict(authority._pending_receipt(r))
+                                                     for r in authority._pending_rows(REF))}
+        assert pending['plain'].get('controls') == ['steer'], pending['plain']
+        for name in whole:
+            assert not pending[name].get('controls'), (name, pending[name])
+        conn = _connection(authority)
+        for name, receipt in whole.items():
+            refused = await _call(conn, 'prompt.steer_queued', admission_id=receipt.admission_id)
+            assert refused['error']['data']['reason'] == 'unsupported_control', (name, refused)
+        edit = await _call(conn, 'prompt.replace_queued', admission_id=plain.admission_id, text='x', submission_id='e')
+        assert edit['error']['data']['reason'] == 'unsupported_control', edit
+
+        reply = await _call(conn, 'prompt.steer_queued', admission_id=plain.admission_id)
+        assert 'error' not in reply, reply
+        assert turn.agent.steers == ['plain']
+        turn.release.set()
+        await asyncio.wait_for(asyncio.shield(authority.sessions['s'].task), 30)
+    assert ('plain', 'terminal', 'steered') in _ledger(authority.persistence)

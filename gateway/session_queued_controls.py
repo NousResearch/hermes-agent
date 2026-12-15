@@ -58,10 +58,19 @@ def queued_controls(authority, row):
     lists none, so its clients show none)."""
     payload = row.get('payload') or {}
     text = payload.get('text')
-    if (row.get('status') != 'queued' or set(payload) - _TEXT_ONLY or not isinstance(text, str) or not text.strip()
+    # Desktop commits ``cli_turn_v1: {clarify_batch: true}`` on every prompt: it names how that viewer
+    # answers a clarify set, not what the turn runs, so the plain text still steers losslessly (the running
+    # turn keeps its own clarify mode). Any other per-turn field (author, API-only text, a one-turn model)
+    # makes it a whole turn. Edit is not offered: Desktop's replace does not resend the flag.
+    batch_only = payload.get('cli_turn_v1') == {'clarify_batch': True}
+    if (row.get('status') != 'queued' or set(payload) - _TEXT_ONLY - ({'cli_turn_v1'} if batch_only else set())
+            or not isinstance(text, str) or not text.strip()
             or (payload.get('display_v1') or {}).get('kind') == 'hidden'
             or not _interactive(authority, row['target_session_id'])):
         return []
+    if batch_only:
+        # A slash command runs as a command when it drains; a steer would hand it to the model as text.
+        return [] if text.lstrip().startswith('/') else ['steer']
     return ['steer', 'replace']
 
 

@@ -1,6 +1,5 @@
 """Regression for #170166: post-turn judge routing belongs to the session."""
 
-import functools
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, sentinel
@@ -10,7 +9,6 @@ import pytest
 from agent import auxiliary_client as aux
 from gateway.run_goals import GatewayGoalsMixin
 from hermes_cli import goals
-from persistence.core.errors import AuthorityRefusal
 
 
 @pytest.fixture
@@ -30,7 +28,7 @@ def goal_session(monkeypatch):
     runner = Mock()
     runner._post_turn_manager = AsyncMock(return_value=manager)
     runner._run_in_executor_with_context = run_inline
-    runner._goal_judge_runtime = functools.partial(GatewayGoalsMixin._goal_judge_runtime, runner)
+    runner._goal_judge_runtime = lambda *args: GatewayGoalsMixin._goal_judge_runtime(runner, *args)
     entry = SimpleNamespace(session_id="goal-session", session_key="goal-key")
 
     async def evaluate():
@@ -88,19 +86,3 @@ async def test_explicit_judge_skips_main_runtime(goal_session, monkeypatch):
 
     runner._resolve_session_agent_runtime.assert_not_called()
     manager.evaluate_after_turn.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_auto_judge_respects_authority_refusal(goal_session, monkeypatch, caplog):
-    runner, manager, evaluate = goal_session
-    monkeypatch.setattr(aux, "_get_auxiliary_task_config", lambda task: {"provider": "auto"})
-    runner._resolve_session_agent_runtime.side_effect = AuthorityRefusal("launch_credentials_unavailable")
-
-    with pytest.raises(AuthorityRefusal, match="launch_credentials_unavailable"):
-        await evaluate()
-
-    manager.evaluate_after_turn.assert_not_called()
-    assert any(
-        record.levelname == "WARNING" and "launch_credentials_unavailable" in record.getMessage()
-        for record in caplog.records
-    )

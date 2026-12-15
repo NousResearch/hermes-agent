@@ -199,7 +199,9 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwarg
         call_kwargs = middleware_payload(**kwargs)
         call_kwargs[payload_key] = payload
         call_kwargs["next_call"] = next_call
-        manager._note_middleware_activity(kind, callback)
+        # A middleware host need not implement plugin activity tracking.
+        if callable(note_activity := getattr(manager, "_note_middleware_activity", None)):
+            note_activity(kind, callback)
         try:
             return callback(**PluginDispatchMixin._hook_callback_kwargs(callback, call_kwargs))  # narrow signatures, as hooks
         except _DownstreamExecutionError as exc:

@@ -155,7 +155,7 @@ Every agent (profile) signed in to your Nous account shares its connected apps. 
       disabled_connectors: [gmail]
   ```
 
-An agent with an app turned off does not find its tools in search, and a call to one is refused before it reaches the gateway. This is a setting for your own agents, not a security boundary: an agent that can run code could still call the gateway with your sign-in token directly, as it could any Portal route.
+An agent with an app turned off does not find its tools in search, and a call to one is refused before it reaches the gateway. This is a setting for your own agents, not a security boundary. An agent can undo it without running any code: it can edit its own `config.yaml` with the file tools, run `hermes connectors enable` from a terminal, or act through another agent (`hermes -p <other> chat`, or a cron job or board task in another profile). An agent that can run code can also call the gateway with your sign-in token directly, as it could any Portal route. Do not rely on it to keep, say, work mail away from an agent you do not trust.
 
 ---
 

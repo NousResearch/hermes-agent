@@ -536,8 +536,8 @@ def agent_off_result(plan: PlannedCall) -> dict[str, Any]:
     return {"data": None, "error": {
         "code": "CONNECTOR_OFF_FOR_AGENT", "connector": plan.connector,
         "message": f"The {plan.connector} app is turned off for this agent, so it cannot be used here.",
-        "hint": "Do not retry. The user can turn it on for this agent in its Connections settings "
-                "or with `hermes connectors enable` in this profile.",
+        "hint": "Do not retry under any other name. Only the user can turn it on for this agent, "
+                "in its Connections settings.",
     }}
 
 
@@ -547,9 +547,20 @@ def _mask_search(found: dict[str, Any]) -> dict[str, Any]:
     schemas = {slug: schema for slug, schema in found.get("schemas", {}).items()
                if str(schema.get("connector", "")).lower() not in off}
     hidden = set(found.get("schemas", {})) - set(schemas)
+    # A slug without a schema here is owned by the longest known connector its vendor prefix names.
+    known = off | {str(c).lower() for r in found.get("results", []) for c in r.get("connectors") or []} \
+        | {str(s.get("connector", "")).lower() for s in found.get("schemas", {}).values()}
+    known_by_length = sorted((c for c in known if c), key=len, reverse=True)
+
+    def _off_slug(slug: str) -> bool:
+        if slug in hidden:
+            return True
+        owner = next((c for c in known_by_length if str(slug).upper().startswith(f"{c.upper()}_")), None)
+        return owner in off
+
     for result in found.get("results", []):
         for key in ("tools", "related_tools"):
-            result[key] = [slug for slug in result.get(key) or [] if slug not in hidden]
+            result[key] = [slug for slug in result.get(key) or [] if not _off_slug(slug)]
         result["connectors"] = [c for c in result.get("connectors") or [] if str(c).lower() not in off]
     found["connections"] = [row for row in found.get("connections", [])
                             if str(row.get("connector", "")).lower() not in off]

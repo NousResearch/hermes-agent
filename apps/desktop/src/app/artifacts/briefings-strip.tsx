@@ -1,34 +1,107 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useCallback, useMemo, useState } from 'react'
 
+import { sessionFileOwnerScope } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { desktopFsGatewayApi, isDesktopFsRemoteMode, isReadFileErrorResult } from '@/lib/desktop-fs'
+import { hostHas } from '@/lib/host-capabilities'
 import { FileText } from '@/lib/icons'
-import { isArtifactFilePath, isRemoteGateway } from '@/lib/media'
+import { downloadGatewayMediaFile, isArtifactFilePath } from '@/lib/media'
 import { fmtDayTime } from '@/lib/time'
+import { notifyError } from '@/store/notifications'
 
-import type { ArtifactRecord } from './artifact-utils'
+import type { ArtifactRecord as BaseArtifactRecord } from './artifact-utils'
 import { briefingLastOpened, type BriefingSeries, recordBriefingOpened, resolveBriefingSeries } from './briefings'
 import { useBriefingsCopy } from './briefings-copy'
 
-/** Whether a local edition is still on disk. Remote files are left to the open itself. */
-export async function briefingEditionAvailable(record: ArtifactRecord): Promise<boolean> {
-  const read = window.hermesDesktop?.readFileText
+// TODO(w17): drop once ArtifactRecord carries `connectionId` itself.
+type ArtifactRecord = BaseArtifactRecord & { connectionId?: string }
 
-  if (!read || isRemoteGateway() || !isArtifactFilePath(record.value)) {
+// Takes the owning connection as its third argument once briefings.ts does; extra args are harmless until then.
+const lastOpened: (profile: string, series: string, connectionId?: string) => ReturnType<typeof briefingLastOpened> =
+  briefingLastOpened
+
+const seriesConnection = (entry: BriefingSeries) => (entry.current as ArtifactRecord).connectionId
+
+/** The machine and profile that own an edition: the chat it came from, never the window in front.
+ *  An untagged record falls back to the session's known owner, then to the window's own route. */
+export function briefingOwner(record: ArtifactRecord): { connectionId?: string; profile: string } {
+  const profile = record.profile || 'default'
+  const connectionId = record.connectionId?.trim() || sessionFileOwnerScope(record.sessionId)?.connectionId
+
+  return connectionId ? { connectionId, profile } : { profile }
+}
+
+/** Whether the owner's files are on this computer's own disk (Electron only; a Webapp's `local` is its server). */
+function onThisMachine(owner: { connectionId?: string }): boolean {
+  if (owner.connectionId === LOCAL_CONNECTION_ID) {
+    return hostHas('nativeHostFiles') && Boolean(window.hermesDesktop?.readFileText)
+  }
+
+  return !owner.connectionId && !isDesktopFsRemoteMode()
+}
+
+/** Whether an edition is still there, asked of the machine that owns it. A gateway that cannot
+ *  confirm the file (missing, unreachable, no stat route) counts as gone, never as present. */
+export async function briefingEditionAvailable(record: ArtifactRecord): Promise<boolean> {
+  if (!isArtifactFilePath(record.value)) {
     return true
   }
 
-  try {
-    const result = await read(record.value)
+  const owner = briefingOwner(record)
 
-    return !(result && typeof result === 'object' && 'error' in result && result.error)
+  try {
+    if (onThisMachine(owner)) {
+      const result = await window.hermesDesktop!.readFileText(record.value)
+
+      return !(
+        isReadFileErrorResult(result) ||
+        (result && typeof result === 'object' && 'error' in result && result.error)
+      )
+    }
+
+    await desktopFsGatewayApi('stat', record.value, { owner, sessionId: record.sessionId })
+
+    return true
   } catch {
+    return false
+  }
+}
+
+/** Open an edition through the machine that owns it. Resolves true only when it actually opened
+ *  (a gateway file saved, a local file or link handed to the system); failures are reported here. */
+export async function openBriefingEdition(record: ArtifactRecord, failedLabel: string): Promise<boolean> {
+  const owner = briefingOwner(record)
+
+  try {
+    if (isArtifactFilePath(record.value) && !onThisMachine(owner)) {
+      const result = await downloadGatewayMediaFile(record.value, {
+        owner,
+        profile: owner.profile,
+        sessionId: record.sessionId
+      })
+
+      return result.saved
+    }
+
+    if (window.hermesDesktop?.openExternal) {
+      await window.hermesDesktop.openExternal(record.href)
+    } else {
+      window.open(record.href, '_blank', 'noopener,noreferrer')
+    }
+
+    return true
+  } catch (error) {
+    notifyError(error, failedLabel)
+
     return false
   }
 }
 
 interface BriefingsStripProps {
   artifacts: readonly ArtifactRecord[]
-  onOpen: (record: ArtifactRecord) => Promise<void> | void
+  /** Resolves false (or throws) when the edition did not open; only a real open marks it read. */
+  onOpen: (record: ArtifactRecord) => Promise<boolean> | boolean
   available?: (record: ArtifactRecord) => Promise<boolean>
   className?: string
 }
@@ -70,10 +143,10 @@ function BriefingCard({
 }: {
   available: (record: ArtifactRecord) => Promise<boolean>
   entry: BriefingSeries
-  onOpen: (record: ArtifactRecord) => Promise<void> | void
+  onOpen: (record: ArtifactRecord) => Promise<boolean> | boolean
 }) {
   const copy = useBriefingsCopy()
-  const [opened, setOpened] = useState(() => briefingLastOpened(entry.profile, entry.series))
+  const [opened, setOpened] = useState(() => lastOpened(entry.profile, entry.series, seriesConnection(entry)))
   const [gone, setGone] = useState<null | string>(null)
   const [fallback, setFallback] = useState<ArtifactRecord | null>(null)
 
@@ -100,9 +173,19 @@ function BriefingCard({
 
       setGone(null)
       setFallback(null)
-      recordBriefingOpened(entry.profile, entry.series, record)
-      setOpened(briefingLastOpened(entry.profile, entry.series))
-      await onOpen(record)
+
+      // Read only once it really opened: a failed or cancelled open leaves the edition unread.
+      const didOpen = await Promise.resolve()
+        .then(() => onOpen(record))
+        .then(
+          result => result !== false,
+          () => false
+        )
+
+      if (didOpen) {
+        recordBriefingOpened(entry.profile, entry.series, record)
+        setOpened(lastOpened(entry.profile, entry.series, seriesConnection(entry)))
+      }
     },
     [available, entry, onOpen]
   )

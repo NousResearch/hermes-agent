@@ -21,7 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
-import { useI18n } from '@/i18n'
+import { translateNow, useI18n } from '@/i18n'
 import { isMarkdownDocumentPath } from '@/lib/media'
 import { normalize } from '@/lib/text'
 import { $indexUploads, setIndexUploads } from '@/store/item-index'
@@ -36,7 +36,7 @@ import {
   type ArtifactRecord,
   matchesArtifactFacets
 } from '../artifacts/artifact-utils'
-import { BriefingsStrip } from '../artifacts/briefings-strip'
+import { BriefingsStrip, openBriefingEdition } from '../artifacts/briefings-strip'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
@@ -393,6 +393,35 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [chats, openPreview]
   )
 
+  // A briefing opens through the machine and profile that own its chat; a Markdown edition previews here.
+  const briefingItems = useMemo(
+    () =>
+      items.map(item => {
+        if (!item.report) {
+          return item
+        }
+
+        const connectionId = (item as ArtifactRecord & { connectionId?: string }).connectionId
+        const owner = connectionId ? undefined : chatOfItem(chats, item)?.connectionId
+
+        return owner ? { ...item, connectionId: owner } : item
+      }),
+    [chats, items]
+  )
+
+  const openBriefing = useCallback(
+    async (item: ArtifactRecord) => {
+      if (isMarkdownItem(item)) {
+        openPreview(item)
+
+        return true
+      }
+
+      return openBriefingEdition(item, translateNow('artifacts.openFailed'))
+    },
+    [openPreview]
+  )
+
   const loading = index.items.length === 0 && (index.checkedAt === null || index.refreshing) && !index.error
   const refresh = (
     <Tip label={index.refreshing ? copy.refreshing : copy.refresh}>
@@ -474,7 +503,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // Briefing series sit above All and Files, built from the same facet-filtered rows, so a picked
   // format or origin narrows them too; a search shows plain matches instead.
   const briefings = showBriefings(tab, query) && (
-    <BriefingsStrip artifacts={items} className="library-section" onOpen={openItem} />
+    <BriefingsStrip artifacts={briefingItems} className="library-section" onOpen={openBriefing} />
   )
 
   const body = (

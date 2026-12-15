@@ -81,6 +81,7 @@ from citation_reports import (
     publish,
     report_ledger_path,
     report_lock,
+    reset_report,
     rewrite_worker_draft,
 )
 
@@ -365,8 +366,11 @@ def _sorted_sources(path: Path) -> list[dict[str, Any]]:
 
 
 def _cmd_reset(args: argparse.Namespace, path: Path) -> int:
-    with LedgerLock(path):
-        save_ledger(path, {"version": SCHEMA_VERSION, "sources": []})
+    if args.report and not args.ledger:
+        reset_report(args.report, args.worker)
+    else:
+        with LedgerLock(path):
+            save_ledger(path, {"version": SCHEMA_VERSION, "sources": []})
     print(f"ledger reset: {path}")
     return 0
 

@@ -18,6 +18,7 @@ from typing import Any, Callable
 import citation_provenance as provenance
 from citation_ledger import (
     CITE_RE,
+    SCHEMA_VERSION,
     LedgerLock,
     add_sources,
     cited_ids,
@@ -71,10 +72,48 @@ def ensure_report(report: str | Path) -> dict[str, Any]:
     (store / "fragments").mkdir(parents=True, exist_ok=True)
     path = _manifest_path(report)
     if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        if "pending_reset" in manifest:
+            _finish_reset(report, manifest)
+        return manifest
     manifest = {"version": 1, "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "merges": {}, "rewritten": {}}
     save_ledger(path, manifest)
     return manifest
+
+
+def reset_report(report: str | Path, worker: str | None) -> None:
+    """Start a new generation under the report lock. Never touch a draft."""
+    manifest = ensure_report(report)
+    # Persist intent first: after an interruption, the next command completes
+    # the reset before it can reuse ids or merge a previous generation.
+    fragments = []
+    if worker is None:
+        for frag in (report_store(report) / "fragments").glob("*.json"):
+            # Do not treat an unrelated JSON document as a disposable ledger.
+            report_ledger_path(report, frag.stem)
+            load_ledger(frag)
+            fragments.append(frag.stem)
+    manifest["pending_reset"] = {"worker": worker, "fragments": fragments}
+    save_ledger(_manifest_path(report), manifest)
+    _finish_reset(report, manifest)
+
+
+def _finish_reset(report: str | Path, manifest: dict[str, Any]) -> None:
+    pending = manifest.pop("pending_reset")
+    worker = pending["worker"]
+    paths = [report_ledger_path(report, worker)]
+    if worker is None:
+        paths.extend(report_ledger_path(report, name) for name in pending["fragments"])
+        manifest.update(generation=manifest.get("generation", 0) + 1, merges={}, rewritten={})
+    else:
+        manifest["merges"].pop(worker, None)
+        manifest["rewritten"] = {
+            k: v for k, v in manifest["rewritten"].items() if v["worker"] != worker
+        }
+    for path in paths:
+        with LedgerLock(path):
+            save_ledger(path, {"version": SCHEMA_VERSION, "sources": []})
+    save_ledger(_manifest_path(report), manifest)
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +190,8 @@ def merge_fragments(report: str | Path) -> dict[str, dict[int, int]]:
     mapping: dict[str, dict[int, int]] = {}
     for frag in sorted((report_store(report) / "fragments").glob("*.json")):
         fdata = load_ledger(frag)
+        if not fdata["sources"]:
+            continue
         frag_sources = sorted(fdata["sources"], key=lambda s: s["id"])
         local_map: dict[int, int] = {}
         for s in frag_sources:

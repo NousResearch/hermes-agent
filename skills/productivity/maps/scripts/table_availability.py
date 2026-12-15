@@ -126,7 +126,7 @@ def hours_status(osm: dict, when: datetime) -> str:
     return "closed"
 
 
-def safe_link(url, party: int, day: date) -> tuple[str | None, list[str]]:
+def safe_link(url, party: int, day: date, slots=()) -> tuple[str | None, list[str]]:
     """Return (clean http(s) link or None, notes). Keeps only party/date/time params that match."""
     if not url:
         return None, []
@@ -143,7 +143,7 @@ def safe_link(url, party: int, day: date) -> tuple[str | None, list[str]]:
     for key, value in parse_qsl(parts.query, keep_blank_values=True):
         k = key.lower()
         ok = ((k in PARTY_KEYS and value == str(party)) or (k in DATE_KEYS and value == day.isoformat())
-              or (k in TIME_KEYS and SLOT_RE.fullmatch(value) is not None))
+              or (k in TIME_KEYS and value in {slot.strftime("%H:%M") for slot in slots}))
         (kept if ok else dropped).append((key, value))
     if dropped:
         notes.append("removed link parameters: " + ", ".join(sorted({k for k, _ in dropped})))
@@ -176,8 +176,8 @@ def _unknown(base: dict, why: str) -> dict:
 
 def _evidence_gap(inv: dict, req: dict, age: float) -> str | None:
     """Why an observation cannot speak for this request, or None when it can."""
-    if age < -1:
-        return f"observed_at is {-age:.0f} min in the future; re-read the provider page"
+    if age < 0:
+        return "observed_at is in the future; re-read the provider page"
     if inv.get("party_size") != req["party_size"] or isinstance(inv.get("party_size"), bool):
         return f"provider was checked for party of {inv.get('party_size', 'unstated')}, not {req['party_size']}"
     if str(inv.get("date")) != req["day"].isoformat():
@@ -204,7 +204,7 @@ def _inventory(inv: dict | None, req: dict, now: datetime) -> dict:
     age = _minutes(now, observed)
     source, source_notes = safe_link(inv["source_url"], req["party_size"], req["day"])
     base = {"provider": inv.get("provider") or "provider not named", "source_url": source,
-            "observed_at": observed.isoformat(), "age_min": round(age, 1), "link_notes": source_notes}
+            "observed_at": observed.isoformat(), "age_min": round(age, 1) if age >= 0 else None, "link_notes": source_notes}
     if source is None:
         return _unknown(base, "source_url is not a plain http(s) link")
     gap = _evidence_gap(inv, req, age)
@@ -232,16 +232,15 @@ def _venue(raw: dict, req: dict, now: datetime) -> dict:
     hours = hours_status(osm, req["target"])
     inv = _inventory(raw.get("inventory"), {**req, "vid": vid}, now)
     notes = []
-    if hours == "closed" and not inv["slots"]:
-        inv = {**inv, "state": "closed", "text": f"unavailable: closed at {req['target']:%H:%M} per OSM opening_hours"}
-    if hours == "closed" and inv["slots"]:
-        notes.append("CONFLICT: OSM hours say closed but the provider lists slots; trust the provider page, confirm there")
+    conflicts = [f"{s:%H:%M}" for s in inv["slots"] if hours_status(osm, s) == "closed"]
+    if conflicts:
+        notes.append(f"CONFLICT: OSM hours say closed at {', '.join(conflicts)}; confirm with the venue")
     if hours == "open" and inv["state"] == "unknown":
         notes.append("open per OSM hours, but opening hours are not table availability")
     if hours == "unknown":
         notes.append("opening hours " + ("not understood: " + osm["opening_hours"] if osm.get("opening_hours") else "not in OSM"))
     booking, link_notes = safe_link((raw.get("inventory") or {}).get("booking_url") or osm.get("website"),
-                                    req["party_size"], req["day"])
+                                    req["party_size"], req["day"], inv["slots"])
     notes += [f"confirmation {n}" for n in link_notes] + [f"source {n}" for n in inv.pop("link_notes", [])]
     access = raw.get("accessibility_note") or (f"wheelchair={osm['wheelchair']} (OSM)" if osm.get("wheelchair") else "not stated")
     return {"id": vid, "name": str(raw.get("name") or vid), "lat": raw["lat"], "lon": raw["lon"],

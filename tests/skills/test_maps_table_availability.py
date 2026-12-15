@@ -46,7 +46,7 @@ def test_open_without_tables_is_never_a_fabricated_slot(tmp_path):
     assert v["bistro"]["hours"] == "open" and v["bistro"]["inventory"]["state"] == "unknown"
     assert any("not table availability" in n for n in v["bistro"]["notes"])
     # Closed by hours and walk-in only.
-    assert v["brasserie"]["hours"] == "closed" and v["brasserie"]["inventory"]["state"] == "closed"
+    assert v["brasserie"]["hours"] == "closed" and v["brasserie"]["inventory"]["state"] == "unknown"
     assert v["brasserie"]["reservation_policy"].startswith("does NOT take reservations")
     # Stale observation keeps its last-seen slot but needs a refresh.
     assert v["oyster"]["inventory"]["state"] == "stale"
@@ -73,7 +73,7 @@ def test_only_matching_fresh_evidence_counts_and_hands_off(tmp_path):
         "party unstated": lambda inv: inv.pop("party_size"),
         "other date": lambda inv: inv.update(date="2026-12-19"),
         "date unstated": lambda inv: inv.pop("date"),
-        "future observation": lambda inv: inv.update(observed_at="2026-12-18T18:30:00-05:00"),
+        "future observation": lambda inv: inv.update(observed_at="2026-12-18T18:00:30-05:00"),
         "unsafe source": lambda inv: inv.update(source_url="javascript:alert(1)"),
     }
     for label, edit in gaps.items():
@@ -86,6 +86,22 @@ def test_only_matching_fresh_evidence_counts_and_hands_off(tmp_path):
     request["venues"][0]["inventory"]["observed_at"] = "2026-12-18T19:48:00-05:00"
     late = _venues(tmp_path, request, now="2026-12-18T19:50:00-05:00")["trattoria"]["inventory"]
     assert late["slots"] == ["2026-12-18T20:30:00-05:00"]
+    link = _run(tmp_path, request, "--handoff", "trattoria", now="2026-12-18T19:50:00-05:00")
+    assert link.returncode == 0 and "time=19:45" not in link.stdout
+
+
+def test_hours_are_checked_at_each_slot_not_the_requested_time(tmp_path):
+    request = _example()
+    venue = request["venues"][0]
+    venue["inventory"]["slots"] = ["20:30"]
+    venue["osm"]["opening_hours"] = "Fr 17:00-20:00"
+    assert any("CONFLICT" in note and "20:30" in note for note in _venues(tmp_path, request)["trattoria"]["notes"])
+    venue["osm"]["opening_hours"] = "Fr 20:00-23:00"
+    assert not any("CONFLICT" in note for note in _venues(tmp_path, request)["trattoria"]["notes"])
+    venue["inventory"].update(slots=[], observed_at="2026-12-18T17:00:00-05:00")
+    assert _venues(tmp_path, request)["trattoria"]["inventory"]["state"] == "stale"
+    del venue["inventory"]
+    assert _venues(tmp_path, request)["trattoria"]["inventory"]["state"] == "unknown"
 
 
 def test_links_keep_only_party_date_time_over_plain_http(tmp_path):

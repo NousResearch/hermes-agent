@@ -228,7 +228,7 @@ current.
    (`--format json` for data). Relay the card's words: "availability unknown"
    (nothing checked, no slot list, another party size or date, an observation
    time in the future, or an unsafe source link; open hours are not tables),
-   "unavailable" (provider listed no upcoming tables, or closed by hours),
+   "unavailable" (provider listed no matching upcoming tables),
    STALE (older than `freshness_min`, default 15). A requested time already
    past, or one a DST change skips or repeats, is refused: ask for another.
 5. Before sharing a link, re-read the provider page, update `observed_at`, then

@@ -8,6 +8,8 @@ import { mapPool } from '@/lib/pool'
 import { $sidebarWorkspaceNodeOpen, toggleWorkspaceNodeCollapsed } from '@/store/layout'
 import { $worktreeRefreshToken } from '@/store/projects'
 
+import { rankSessions } from '../order'
+
 import { projectOwnerRoute } from './gateway-project-rows'
 import { sessionRecency, type SidebarProjectTree } from './workspace-groups'
 
@@ -67,12 +69,20 @@ export const latestProjectSessions = (project: SidebarProjectTree, limit: number
 
 // The overview payload carries only the most-recent preview rows per project.
 // Once the user asks for the rest, the project's full lanes are fetched on
-// demand; fold them under the (live-overlaid) preview so a just-created
-// session keeps its place and nothing renders twice.
-export const expandedProjectSessions = (preview: SessionInfo[], hydrated: SidebarProjectTree): SessionInfo[] => {
+// demand. The live overlay wins on duplicates, but can include rows older
+// than some hydrated rows, so order the combined result, not just each half.
+export const expandedProjectSessions = (
+  preview: SessionInfo[],
+  hydrated: SidebarProjectTree,
+  rankIds: string[]
+): SessionInfo[] => {
   const seen = new Set(preview.map(session => session.id))
+  const rows = [...preview, ...projectSessions(hydrated).filter(session => !seen.has(session.id))]
 
-  return [...preview, ...latestProjectSessions(hydrated, Infinity).filter(session => !seen.has(session.id))]
+  return rankSessions(
+    rows.sort((a, b) => sessionRecency(b) - sessionRecency(a)),
+    rankIds
+  )
 }
 
 // Home is a fixture, not a project: it always leads the overview, above the

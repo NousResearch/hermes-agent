@@ -157,13 +157,14 @@ plugins/platforms/                  # 插件打包的适配器（每个一个目
 ├── mattermost/adapter.py   # Mattermost WebSocket API
 ├── email/adapter.py        # 电子邮件（通过 IMAP/SMTP）
 ├── sms/adapter.py          # 短信（通过 Twilio）
-├── feishu/adapter.py       # 飞书/Lark WebSocket 或 webhook
 ├── line/adapter.py         # LINE Messaging API
 ├── teams/adapter.py        # Microsoft Teams
 ├── signal/adapter.py       # Signal（通过 signal-cli HTTP 守护进程，SSE + JSON-RPC）
 ├── irc/adapter.py          # IRC（作用域锁的标准示例）
 ├── bluebubbles/adapter.py  # Apple iMessage（通过 BlueBubbles macOS 服务端）
-└── …                       # google_chat、ntfy、photon、raft、simplex 等
+└── …                       # google_chat、ntfy、photon、raft、simplex、a2a 等
+                            # （feishu、weixin、qqbot、homeassistant、dingtalk、
+                            #  wecom、yuanbao 以目录插件形式提供）
 
 gateway/platforms/                  # 核心 base 与 HTTP 入站适配器
 ├── base.py              # BasePlatformAdapter — 所有平台的共享逻辑
@@ -217,7 +218,7 @@ Hook 从 `~/.hermes/hooks/`（用户安装）中发现。每个 hook 是一个�
 
 1. Gateway 为每条消息创建一个带会话 ID 的 `AIAgent`
 2. `MemoryManager` 使用会话上下文初始化提供者
-3. 提供者工具（如 `honcho_profile`、`viking_search`）通过以下路径路由：
+3. 当前记忆提供者注册的工具通过以下路径路由：
 
 ```text
 AIAgent._invoke_tool()

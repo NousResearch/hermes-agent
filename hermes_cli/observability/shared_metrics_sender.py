@@ -259,6 +259,7 @@ class SharedMetricsSender:
             stamp = _isoformat(now)
             lease_until = now + timedelta(seconds=_CLAIM_LEASE_SECONDS)
 
+            self._rescue_legacy_exhausted(connection)
             self._expire_exhausted(connection)
             placeholders = ",".join("?" for _ in seen)
             exclusion = f" AND package_id NOT IN ({placeholders})" if seen else ""
@@ -305,6 +306,29 @@ class SharedMetricsSender:
                 "claim_token": token, "skip": False, "transient_failures": int(row[3] or 0),
             }
 
+    @staticmethod
+    def _rescue_legacy_exhausted(connection: sqlite3.Connection) -> None:
+        """Give rows an older client stranded back ONE budget, once.
+
+        Older clients spent ``send_attempts`` on transient failures, so a row they left ``pending``
+        at the cap is usually an outage casualty, not poison. The tell: it recorded a failure
+        (``last_error``) but no ``transient_failures`` (a column those clients never wrote). The
+        rescue sets ``transient_failures = 1``, so it never matches again (no retry loop) and the row
+        starts on the slow, one-request-per-pass path; a genuinely poisoned row then expires after
+        one fresh budget of unsettled claims.
+        """
+        connection.execute(
+            """
+                UPDATE package_outbox
+                SET send_attempts = 0, transient_failures = 1
+                WHERE exported_at IS NOT NULL
+                  AND (send_state IS NULL OR send_state = 'pending')
+                  AND send_attempts >= ? AND transient_failures = 0
+                  AND last_error IS NOT NULL
+                """,
+            (MAX_SEND_ATTEMPTS,),
+        )
+
     def _expire_exhausted(self, connection: sqlite3.Connection) -> None:
         """Settle consented rows whose unsettled-claim budget is spent as ``expired`` (counted and
         logged) instead of leaving them ``pending`` and invisible until retention deletes them."""
@@ -329,9 +353,8 @@ class SharedMetricsSender:
             )
             self._record(connection, "expired")
 
-    @staticmethod
     def _freeze_identity(
-        connection: sqlite3.Connection, package_id: str, payload_json
+        self, connection: sqlite3.Connection, package_id: str, payload_json
     ) -> str | None:
         """Record the transmitted install_id on the row, or reject an unusable one.
 
@@ -363,6 +386,8 @@ class SharedMetricsSender:
                 """,
                 (reason, package_id),
             )
+            # A permanent local refusal is a delivery outcome too (same transaction as the mark).
+            self._record(connection, "rejected")
             return None
 
         connection.execute(

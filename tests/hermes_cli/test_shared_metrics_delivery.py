@@ -166,3 +166,36 @@ def test_no_send_consent_records_no_delivery_health(store, clock):
     store.record_client_active(RESOURCE)
     store.create_and_export_package_if_due()
     assert _delivery(store) == {}
+
+
+def test_a_row_an_older_client_stranded_is_rescued_exactly_once(store, clock):
+    """Pending at the old 25-claim cap after transient errors -> one fresh budget, then never again."""
+    _queue_one_package(store, clock)
+    with store._write() as connection:
+        connection.execute(
+            "UPDATE package_outbox SET send_attempts = ?, last_error = 'URLError: offline'", (MAX_SEND_ATTEMPTS,)
+        )
+    clock[0] += timedelta(minutes=1)
+    _consent(store, clock[0])
+    assert _pass(store, clock, lambda *a, **k: _Response(202, None, "")).sent == 1
+    # A row rescued once (transient_failures > 0) that exhausts again expires instead of looping.
+    with store._write() as connection:
+        connection.execute(
+            "INSERT INTO package_outbox(package_id, period_start, period_end, payload_json, created_at,"
+            " exported_at, send_attempts, transient_failures, last_error) SELECT 'p2', period_start,"
+            " period_end, payload_json, created_at, exported_at, ?, 1, 'URLError: offline' FROM package_outbox",
+            (MAX_SEND_ATTEMPTS,),
+        )
+    _pass(store, clock, lambda *a, **k: _Response(202, None, ""))
+    with store._connection() as connection:
+        assert connection.execute("SELECT send_state FROM package_outbox WHERE package_id='p2'").fetchone()[0] == "expired"
+
+
+def test_an_unusable_payload_is_counted_as_rejected(store, clock):
+    _queue_one_package(store, clock)
+    with store._write() as connection:
+        connection.execute("UPDATE package_outbox SET payload_json = '[1]'")
+    clock[0] += timedelta(minutes=1)
+    _consent(store, clock[0])
+    assert _pass(store, clock, lambda *a, **k: _Response(202, None, "")).rejected == 1
+    assert [e for (_d, e) in _delivery(store)] == ["rejected"]

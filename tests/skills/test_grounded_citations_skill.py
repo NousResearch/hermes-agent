@@ -717,6 +717,7 @@ def test_publication_keeps_public_links_whole_and_masks_their_secrets(sources_mo
     draft.write_text(
         "Path:/home/alice/private.md and (see /home/alice/notes.md) and `/home/alice/x.md` hold it.[1]\n"
         "Rows at https://api.example/a(b)?token=TEST and //cdn.example.com/f?sig=abc match.[1]\n"
+        "See https://api.example/r?filter[]=a&token=TEST[1] and [file](files/item?token=TEST).[1]\n"
         "The [report](//example.com/report) and [wiki](https://en.wikipedia.org/wiki/Foo_(bar)) agree.[1]\n"
         "Search https://example.com/search?q=file:report.pdf or https://app.example/cb#access_token=abc.[1]\n",
         encoding="utf-8",
@@ -729,6 +730,7 @@ def test_publication_keeps_public_links_whole_and_masks_their_secrets(sources_mo
         assert leak not in shared, leak
     assert "Path:[local path] and (see [local path]) and `[local path]` hold it.[1]" in shared
     assert "https://api.example/a(b)?token=REDACTED and //cdn.example.com/f?sig=REDACTED match.[1]" in shared
+    assert "&token=REDACTED[1] and [file](files/item?token=REDACTED).[1]" in shared
     assert "[report](//example.com/report) and [wiki](https://en.wikipedia.org/wiki/Foo_(bar)) agree.[1]" in shared
     assert "https://example.com/search?q=file:report.pdf or https://app.example/cb#access_token=REDACTED.[1]" in shared
 

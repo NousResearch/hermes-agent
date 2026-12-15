@@ -73,25 +73,30 @@ _LOCAL_RE = re.compile(r"(?<![\w.])file:" + _PATH_TAIL + r"|" + _ABS_PATH_RE.pat
 _HOST = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?::\d+)?(?=[/?#\s)\]]|$)"
 _URL_START_RE = re.compile(r"(?<![\w.+-])https?://|(?<![\w:/\\])//(?=" + _HOST + r")", re.IGNORECASE)
 _PUBLIC_TARGET_RE = re.compile(r"https?://|//(?=" + _HOST + r")", re.IGNORECASE)
-_IPV6_AUTHORITY_RE = re.compile(r"https?://(?:[^/\s?#@]+@)?\[[0-9a-f:._%]+\]", re.IGNORECASE)
 _LINK_OPEN_RE = re.compile(r"!?\[([^\[\]\n]*)\]\(")
 _LINK_CLOSE_RE = re.compile(r">?(?:[ \t]+\"[^\"\n]*\")?[ \t]*\)")
 _CITATION_AT_RE = re.compile(r"\[\d{1,4}\]")
-_URL_STOP = frozenset("\"'`<>{}]|")
+_URL_STOP = frozenset("\"'`<>{}|")
 
 
 def _span_end(text: str, start: int) -> int:
     """End of the URL or link target at ``start``: parentheses must balance,
     and a citation marker, an unmatched ``)`` or trailing punctuation ends it."""
-    i, depth = start, 0
-    # A closing bracket in an IPv6 authority is part of the URL, not the end of a citation.
-    authority = _IPV6_AUTHORITY_RE.match(text, start)
-    if authority:
-        i = authority.end()
+    i, depth, brackets = start, 0, 0
     while i < len(text):
         ch = text[i]
-        if ch.isspace() or ch in _URL_STOP or (ch == "[" and _CITATION_AT_RE.match(text, i)):
+        if ch.isspace() or ch in _URL_STOP:
             break
+        if ch == "[":
+            # Keep IPv6 literals and array query keys intact, but stop before a glued citation.
+            citation = _CITATION_AT_RE.match(text, i)
+            if citation and text[citation.end():citation.end() + 1] not in ("=", "&"):
+                break
+            brackets += 1
+        elif ch == "]":
+            if not brackets:
+                break
+            brackets -= 1
         if ch == ")":
             if depth == 0:
                 break
@@ -289,10 +294,9 @@ def _link_at(text: str, m: re.Match[str]) -> tuple[int, str] | None:
     if not target or close is None:
         return None
     label = redact_text(m.group(1))
-    if _PUBLIC_TARGET_RE.match(target):
-        target = redact_url(target)
-    elif _LOCAL_RE.match(target) or target[:1] in "~/\\":
+    if not _PUBLIC_TARGET_RE.match(target) and (_LOCAL_RE.match(target) or target[:1] in "~/\\"):
         return close.end(), label
+    target = redact_url(target)
     bang = m.group(0)[:-len(m.group(1)) - 3]
     suffix = redact_text(text[j:close.end()])  # Optional Markdown titles can contain private paths and URLs.
     return close.end(), f"{bang}[{label}]({text[m.end():i]}{target}{suffix}"
@@ -339,7 +343,7 @@ def redact_url(url: str) -> str:
     parts = urlsplit(url)
     if parts.scheme == "file":
         return "[local path]"
-    if not (parts.scheme.startswith("http") or (not parts.scheme and parts.netloc)):
+    if (parts.scheme and parts.scheme not in ("http", "https")) or _LOCAL_RE.match(url) and not _PUBLIC_TARGET_RE.match(url):
         return _ABS_PATH_RE.sub("[local path]", url)
     query, fragment = _mask_pairs(parts.query), _mask_pairs(parts.fragment)
     if "@" not in parts.netloc and query is None and fragment is None:

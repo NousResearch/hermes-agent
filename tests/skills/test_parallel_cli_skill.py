@@ -29,7 +29,7 @@ def _run(tmp_path, *results, retry=True, extra=(), cohort=COHORT):
     args = [sys.executable, str(SCRIPT), "--cohort", str(path)]
     for i, batch in enumerate(results):
         path = tmp_path / f"results-{i}.jsonl"
-        path.write_text("\n".join(json.dumps(r) for r in batch), encoding="utf-8")
+        path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in batch), encoding="utf-8")
         args += ["--results", str(path)]
     if retry:
         args += ["--retry-out", str(tmp_path / "retry.json")]
@@ -164,6 +164,34 @@ def test_malformed_second_source_cannot_meet_evidence_floor(tmp_path):
         assert out.returncode == 2 and "is not an http(s) URL" in out.stderr, (invalid, out.stdout, out.stderr)
     valid = _run(tmp_path, [{**row, "sources": ["https://[::1]:443/x", "https://bücher.example./"]}], cohort=COHORT)
     assert valid.returncode == 0, valid.stderr
+
+
+def test_unicode_worker_records_only_credit_the_matching_entity(tmp_path):
+    cohort = {**COHORT, "entities": [{"id": "sony", "name": "Sony", "aliases": ["सोनी"]},
+                                    {"id": "coffee", "name": "Café"}]}
+    row = {"status": "ok", "fields": {"pricing": "free\u2028tier"}, "maturity": "GA",
+           "sources": ["https://a.example", "https://b.example"]}
+    out = _run(tmp_path, [{**row, "entity": name} for name in ("सैनी", "Cafe\u0301")],
+               cohort=cohort, extra=["--json"])
+    assert out.returncode == 0, out.stderr
+    data = json.loads(out.stdout)
+    assert data["off_cohort"] == ["सैनी"]
+    assert [r["status"] for r in data["rows"]] == ["not-run", "complete"]
+    for invalid in ({"entities": [{**cohort["entities"][0], "aliases": "Sony"}]},
+                    {"maturity_levels": ["GA", "—"]}, {"required_fields": "pricing"}):
+        assert _run(tmp_path, [], cohort={**cohort, **invalid}).returncode == 2
+
+
+def test_equivalent_resource_spellings_cannot_finish_a_retry(tmp_path):
+    first = {"entity": "Acme Corp", "maturity": "GA", "fields": {"pricing": 1},
+             "sources": ["https://[::1]/x"]}
+    retry = {"entity": "ACME Inc", "sources": ["https://[0:0:0:0:0:0:0:1]/x", "https://[::1]/./x",
+                                              "https://[::1]/a/../x"]}
+    out = _run(tmp_path, [first], [retry], extra=["--json"])
+    assert json.loads(out.stdout)["rows"][0]["status"] == "below-evidence-floor"
+    retry["sources"].append("https://[::1]//x")
+    out = _run(tmp_path, [first], [retry], extra=["--json"])
+    assert json.loads(out.stdout)["rows"][0]["sources"] == ["https://[::1]/x", "https://[::1]//x"]
 
 
 def test_a_label_naming_two_entities_is_refused(tmp_path):

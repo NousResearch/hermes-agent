@@ -123,15 +123,34 @@ export function measureViewportInPage(): string {
     return `${el.tagName.toLowerCase()}${id}${cls}${text ? ` "${text}"` : ''}`
   }
 
+  // The size media queries see (scrollbars included; a mobile page zoomed out
+  // to show overflow keeps its layout width), found by bisecting min-width.
+  const mediaSize = (axis: 'height' | 'width') => {
+    let low = 0
+    let high = 20_000
+
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2)
+
+      if (window.matchMedia(`(min-${axis}: ${mid}px)`).matches) {
+        low = mid
+      } else {
+        high = mid
+      }
+    }
+
+    return low
+  }
+
   return JSON.stringify({
     dpr: window.devicePixelRatio,
-    height: window.innerHeight,
+    height: mediaSize('height'),
     offenders: wide.slice(0, 5).map(el => ({
       right: Math.round(el.getBoundingClientRect().right + window.scrollX),
       what: describe(el)
     })),
     overflowX: Math.max(0, doc.scrollWidth - doc.clientWidth),
-    width: window.innerWidth
+    width: mediaSize('width')
   })
 }
 

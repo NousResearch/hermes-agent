@@ -93,10 +93,15 @@ def _send(leg, text):
     _key(leg, "Enter", "Enter", 13)
 
 
+# What the page's media queries see (min-width/min-height bisected), plus its pixel ratio.
+_MEDIA = ("(() => { const m = a => { let l = 0, h = 20000; while (h - l > 1) { const x = (l + h) >> 1; "
+          "matchMedia('(min-' + a + ': ' + x + 'px)').matches ? l = x : h = x } return l }; "
+          "return m('width') + 'x' + m('height') + '@' + devicePixelRatio })()")
+
+
 def _guest(leg) -> str:
     size = leg.eval(f"(async () => {{ const w = {GUEST}; if (!w) return 'none'; try {{ return await "
-                    "w.executeJavaScript('innerWidth + \"x\" + innerHeight + \"@\" + devicePixelRatio') } "
-                    "catch (e) { return 'err' } })()")
+                    f"w.executeJavaScript({json.dumps(_MEDIA)}) }} catch (e) {{ return 'err' }} }})()")
     return size or "none"
 
 

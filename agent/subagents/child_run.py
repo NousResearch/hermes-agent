@@ -44,15 +44,16 @@ _HEARTBEAT_STALE_CYCLES_IN_TOOL = 40  # 1200s stuck on same tool → stale
 _STALE_RESULT_GRACE_SECONDS = 2.0
 
 
-def _delegation_id(child: Any) -> str:
+def _kernel_owner_session_id(child: Any) -> str:
     """The child's session id when this delegation first entered it: its execute_code kernels are keyed
     by it. Compression rotates ``child.session_id`` mid-run, so reading it again at a retry turn or at
     teardown would miss the live kernels (the child loses its state; the old kernel stays pinned)."""
-    recorded = getattr(child, "_delegation_id", None)
+    # _delegation_id identifies the entire batch, not this child.
+    recorded = getattr(child, "_kernel_owner_session_id", None)
     if not isinstance(recorded, str):
         recorded = str(getattr(child, "session_id", "") or "")
         with contextlib.suppress(Exception):
-            child._delegation_id = recorded
+            child._kernel_owner_session_id = recorded
     return recorded
 
 
@@ -659,7 +660,7 @@ def _validate_child_output_schema(
         from agent.delegation_context import delegated_child_context
         from agent.subagents.routes import child_profile_scope
         with child_profile_scope(child), delegated_child_context(
-            str(getattr(child, "session_id", "") or ""), delegation_id=_delegation_id(child),
+            str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
         ):
             _retry_result = child.run_conversation(
                 user_message=append_output_contract(build_retry_message(_schema_errors), _output_schema),
@@ -1094,7 +1095,7 @@ class _ChildRun:
             from agent.subagents.routes import child_profile_scope
             # A profile-routed child converses as that profile (config, secrets, skills, terminal policy).
             with child_profile_scope(child), delegated_child_context(
-                str(getattr(child, "session_id", "") or ""), delegation_id=_delegation_id(child),
+                str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
             ):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
@@ -1337,7 +1338,7 @@ class _ChildRun:
         # cap while it runs); dispose them here so they never squat the cap after the child is gone.
         with _quiet("Failed to dispose child execute_code kernels: %s"):
             from tools.code_kernel import shutdown_kernels_for_delegated_child
-            shutdown_kernels_for_delegated_child(_delegation_id(child))
+            shutdown_kernels_for_delegated_child(_kernel_owner_session_id(child))
 
         # The AIAgent turn boundary normally closes the child scope itself. This fallback covers failures before that
         # boundary starts, but must not pop a scope while a timed-out child worker is still unwinding.

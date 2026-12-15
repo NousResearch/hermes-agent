@@ -1,10 +1,20 @@
 import { describe, expect, it } from 'vitest'
 
-import { createEvidenceRecorder, type EvidenceGuest } from './preview-evidence'
+import {
+  createEvidenceRecorder,
+  type EvidenceGuest,
+  type EvidencePresence,
+  withEvidencePresence
+} from './preview-evidence'
 
 const PAGE = 'http://localhost:5173/checkout'
 
-function fakeGuest(state: { capture?: () => Promise<string>; probe: () => unknown; url?: string }) {
+function fakeGuest(state: {
+  capture?: () => Promise<string>
+  presence?: () => EvidencePresence
+  probe: () => unknown
+  url?: string
+}) {
   let captures = 0
 
   const guest: EvidenceGuest = {
@@ -14,6 +24,7 @@ function fakeGuest(state: { capture?: () => Promise<string>; probe: () => unknow
       return state.capture ? state.capture() : `data:image/png;base64,frame${captures}`
     },
     inspect: async () => state.probe(),
+    presence: () => state.presence?.() ?? 'shown',
     url: () => state.url ?? PAGE
   }
 
@@ -112,5 +123,99 @@ describe('preview evidence recorder', () => {
     await pending
 
     expect(recorder.snapshot()).toMatchObject({ bytes: 0, frames: [], revision: null, status: 'discarded', steps: [] })
+  })
+
+  it('holds frames off screen, settles a tick before resuming, drops a bitmap taken as the tab left, and ends on a replaced page', async () => {
+    const state: { presence: EvidencePresence; sensitive: boolean; url: string } = {
+      presence: 'shown',
+      sensitive: false,
+      url: PAGE
+    }
+
+    let onCapture = () => {}
+
+    const fake = fakeGuest({
+      capture: async () => {
+        onCapture()
+
+        return 'data:image/png;base64,frame'
+      },
+      presence: () => state.presence,
+      probe: () => ({ opaqueFrames: 0, sensitive: state.sensitive, url: state.url }),
+      get url() {
+        return state.url
+      }
+    })
+
+    const recorder = createEvidenceRecorder({ guest: fake.guest })
+    const frames = () => recorder.snapshot().frames.length
+    recorder.start(null)
+    await recorder.tick()
+    expect(frames()).toBe(1)
+
+    // Window minimised / another tab selected: no capture at all.
+    state.presence = 'hidden'
+    await recorder.tick()
+    expect(fake.captures()).toBe(1)
+    expect(recorder.snapshot()).toMatchObject({ heldBack: 1, status: 'paused' })
+
+    // Back on screen: one clean tick passes before the next bitmap.
+    state.presence = 'shown'
+    await recorder.tick()
+    expect(fake.captures()).toBe(1)
+    await recorder.tick()
+    expect(frames()).toBe(2)
+
+    // A card form that just closed: same settle, so its last paint is never kept.
+    state.sensitive = true
+    await recorder.tick()
+    state.sensitive = false
+    await recorder.tick()
+    expect(fake.captures()).toBe(2)
+    await recorder.tick()
+    expect(frames()).toBe(3)
+
+    // Same-tab navigation settles too, and the replay keeps origin + path only.
+    state.url = 'http://localhost:5173/done?code=SECRET#access_token=SECRET'
+    await recorder.tick()
+    expect(frames()).toBe(3)
+    await recorder.tick()
+    expect(recorder.snapshot().frames.map(frame => frame.url)).toContain('http://localhost:5173/done')
+    expect(JSON.stringify(recorder.snapshot().frames.map(frame => frame.url))).not.toContain('SECRET')
+
+    // The tab is switched away while the bitmap is being taken: dropped.
+    onCapture = () => (state.presence = 'hidden')
+    await recorder.tick()
+    expect(frames()).toBe(4)
+    expect(recorder.snapshot().status).toBe('paused')
+
+    // The page element was replaced: the recording ends instead of pausing forever.
+    onCapture = () => {}
+    state.presence = 'gone'
+    await recorder.tick()
+    expect(recorder.snapshot()).toMatchObject({ endReason: 'guest-gone', frames: { length: 4 }, status: 'stopped' })
+  })
+
+  it('pins presence to the webview mounted at start', () => {
+    const element = (connected: boolean, width = 400) =>
+      ({ getBoundingClientRect: () => ({ height: 300, width }), isConnected: connected }) as unknown as Element
+
+    const first = element(true)
+    let current: Element | null = first
+    const doc = { visibilityState: 'visible' as DocumentVisibilityState }
+    let layerHidden = false
+    const base = fakeGuest({ probe: clean }).guest
+    const guest = withEvidencePresence(base, () => current, () => layerHidden, doc)!
+
+    expect(guest.presence?.()).toBe('shown')
+    doc.visibilityState = 'hidden'
+    expect(guest.presence?.()).toBe('hidden')
+    doc.visibilityState = 'visible'
+    layerHidden = true
+    expect(guest.presence?.()).toBe('hidden')
+    layerHidden = false
+    current = element(true)
+    expect(guest.presence?.()).toBe('gone')
+    expect(withEvidencePresence(base, () => null, () => false, doc)).toBeNull()
   })
 })

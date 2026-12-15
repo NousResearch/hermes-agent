@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { requestComposerAttachImages, requestComposerFocus, requestComposerInsert } from '@/app/chat/composer/focus'
 import { openGuestContextMenu } from '@/app/context-menu/store'
 import { PanelEmpty } from '@/app/overlays/panel'
+import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
@@ -81,6 +82,7 @@ import {
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
+import { withEvidencePresence } from './preview-evidence'
 import { createPreviewEvidenceGuest, PreviewEvidencePanel } from './preview-evidence-panel'
 import { LocalFilePreview, PreviewEmptyState, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
@@ -1657,7 +1659,16 @@ function PreviewAnnotateAndConsoleOverlays({
         />
       ) : null}
       {usesWebview && isWebPreview && !loadError && !annotate.mode ? (
-        <PreviewEvidencePanel guest={() => createPreviewEvidenceGuest(evidenceWebview.current)} tabId={evidenceTabId} />
+        <PreviewEvidencePanel
+          guest={() =>
+            withEvidencePresence(
+              createPreviewEvidenceGuest(evidenceWebview.current),
+              () => evidenceWebview.current,
+              isElementInHiddenPane
+            )
+          }
+          tabId={evidenceTabId}
+        />
       ) : null}
       {portal && annotate.mode && isWebPreview && !loadError ? (
         <PortalAnnotatePill

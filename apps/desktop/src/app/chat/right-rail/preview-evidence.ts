@@ -8,8 +8,14 @@
  *   recording stops itself at a frame, duration or byte cap.
  * - Account entry pauses capture and fails closed. Before AND after every
  *   frame the guest page is inspected; a visible password / one-time-code /
- *   card field, a frame the page cannot see into, a changed page address, or
- *   an inspection that does not answer cleanly all drop the frame.
+ *   card field, a frame the page cannot see into, a changed page address, a
+ *   tab or window that is not on screen, or an inspection that does not
+ *   answer cleanly all drop the frame.
+ * - Settle before resuming. After any withheld frame or a page change, one
+ *   clean tick passes without a capture, so a bitmap painted before the form
+ *   went away (a card number, a code) never reaches the replay.
+ * - Addresses keep origin and path only: query strings and fragments carry
+ *   sign-in codes and tokens.
  * - Local only. Frames live in this window's memory; nothing here uploads,
  *   attaches or writes them anywhere.
  * - Cancel discards everything, including a capture still in flight.
@@ -70,6 +76,59 @@ export interface EvidenceGuest {
   inspect: (code: string) => Promise<unknown>
   /** The page address right now ('' when unknown). */
   url: () => string
+  /** Whether the guest is on screen right now: 'hidden' holds the frame
+   *  (inactive tab, minimised window), 'gone' ends the recording (the tab's
+   *  page was replaced or closed). Omitted = always shown. */
+  presence?: () => EvidencePresence
+}
+
+export type EvidencePresence = 'gone' | 'hidden' | 'shown'
+
+/**
+ * Pins the guest to the `<webview>` element mounted when recording starts.
+ * The pane swaps the element when it rebuilds the page, so a different (or
+ * detached) element is a different guest: 'gone'. A minimised or occluded
+ * window, an inactive tab layer, or a zero-size host is 'hidden'.
+ */
+export function withEvidencePresence(
+  guest: EvidenceGuest | null,
+  current: () => Element | null,
+  hiddenLayer: (element: Element) => boolean,
+  doc: Pick<Document, 'visibilityState'> = document
+): EvidenceGuest | null {
+  const pinned = current()
+
+  if (!guest || !pinned) {
+    return null
+  }
+
+  return {
+    ...guest,
+    presence: () => {
+      if (current() !== pinned || !pinned.isConnected) {
+        return 'gone'
+      }
+
+      const rect = pinned.getBoundingClientRect()
+
+      if (doc.visibilityState !== 'visible' || rect.width <= 0 || rect.height <= 0 || hiddenLayer(pinned)) {
+        return 'hidden'
+      }
+
+      return 'shown'
+    }
+  }
+}
+
+/** Origin + path of a page address; '' for anything unparsable. */
+export function evidenceUrl(url: string): string {
+  try {
+    const parsed = new URL(url)
+
+    return parsed.origin === 'null' ? `${parsed.protocol}${parsed.pathname}` : `${parsed.origin}${parsed.pathname}`
+  } catch {
+    return ''
+  }
 }
 
 /**
@@ -141,6 +200,9 @@ export function createEvidenceRecorder(options: {
   // Bumped by start/stop/cancel so a capture that resolves later is dropped.
   let generation = 0
   let inFlight = false
+  // Set after a withheld frame or a page change: the next clean tick only re-arms.
+  let settle = false
+  let lastUrl = ''
 
   const snapshot = (): EvidenceSnapshot => ({
     bytes,
@@ -177,6 +239,24 @@ export function createEvidenceRecorder(options: {
     }
   }
 
+  const presence = (): EvidencePresence => {
+    try {
+      return options.guest.presence?.() ?? 'shown'
+    } catch {
+      return 'gone'
+    }
+  }
+
+  const hold = (counted: boolean) => {
+    if (counted) {
+      heldBack++
+    }
+
+    settle = true
+    status = 'paused'
+    changed()
+  }
+
   const tick = async () => {
     if (!live() || inFlight) {
       return
@@ -188,12 +268,31 @@ export function createEvidenceRecorder(options: {
 
     const ticket = generation
     const url = options.guest.url()
+    const seen = presence()
+
+    if (seen === 'gone') {
+      return stop('guest-gone')
+    }
+
+    if (seen === 'hidden') {
+      return hold(true)
+    }
+
     inFlight = true
 
     try {
+      const pageChanged = Boolean(lastUrl) && url !== lastUrl
+      lastUrl = url
       let dataUrl: null | string = null
 
       if (url && (await clearForAccountEntry(url)) && ticket === generation) {
+        if (settle || pageChanged) {
+          // Clean now, but the last paint may predate it: capture next tick.
+          settle = false
+
+          return
+        }
+
         try {
           dataUrl = await options.guest.capture()
         } catch {
@@ -202,8 +301,15 @@ export function createEvidenceRecorder(options: {
           }
         }
 
-        // The page could have shown a sign-in form while the bitmap was taken.
-        if (dataUrl && (ticket !== generation || options.guest.url() !== url || !(await clearForAccountEntry(url)))) {
+        // The page could have shown a sign-in form, navigated, or gone off
+        // screen while the bitmap was taken.
+        if (
+          dataUrl &&
+          (ticket !== generation ||
+            options.guest.url() !== url ||
+            presence() !== 'shown' ||
+            !(await clearForAccountEntry(url)))
+        ) {
           dataUrl = null
         }
       }
@@ -213,17 +319,14 @@ export function createEvidenceRecorder(options: {
       }
 
       if (!dataUrl) {
-        heldBack++
-        status = 'paused'
-
-        return changed()
+        return hold(true)
       }
 
       if (bytes + dataUrl.length > limits.maxBytes) {
         return stop('limit-bytes')
       }
 
-      frames = [...frames, { at: now(), dataUrl, url }]
+      frames = [...frames, { at: now(), dataUrl, url: evidenceUrl(url) }]
       bytes += dataUrl.length
       status = 'recording'
 
@@ -243,6 +346,8 @@ export function createEvidenceRecorder(options: {
     cancel: () => {
       generation++
       inFlight = false
+      settle = false
+      lastUrl = ''
       frames = []
       steps = []
       bytes = 0
@@ -270,6 +375,8 @@ export function createEvidenceRecorder(options: {
     start: nextRevision => {
       generation++
       inFlight = false
+      settle = false
+      lastUrl = ''
       frames = []
       steps = []
       bytes = 0

@@ -5,7 +5,9 @@ import type {
   CronDeliveryTarget,
   CronJob,
   CronJobCreatePayload,
-  CronJobUpdates
+  CronJobUpdates,
+  CronSuggestionAccept,
+  CronSuggestionList
 } from '@/types/cron'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -242,5 +244,30 @@ export function instantiateAutomationBlueprint(
     path: `/api/cron/blueprints/instantiate?profile=${encodeURIComponent(profile)}`,
     method: 'POST',
     body
+  })
+}
+
+// Suggestions (cron/suggestions.py), read and decided in ONE profile: its pending offers with the
+// store revision, accepting one (a step returns its draft, `opened` true only once; a job is
+// created), and dismissing one (never offered again in that profile).
+function suggestionRoute(owner: CronOwnerScope, tail = '') {
+  return { ...cronScoped(owner), path: `/api/cron/suggestions${tail}${ownerQuery(owner)}` }
+}
+
+export function getCronSuggestions(owner: CronOwnerScope): Promise<CronSuggestionList> {
+  return hermesApi<CronSuggestionList>(suggestionRoute(owner))
+}
+
+export function acceptCronSuggestion(owner: CronOwnerScope, id: string): Promise<CronSuggestionAccept> {
+  return hermesApi<CronSuggestionAccept>({
+    ...suggestionRoute(owner, `/${encodeURIComponent(id)}/accept`),
+    method: 'POST'
+  })
+}
+
+export function dismissCronSuggestion(owner: CronOwnerScope, id: string): Promise<{ ok: boolean }> {
+  return hermesApi<{ ok: boolean }>({
+    ...suggestionRoute(owner, `/${encodeURIComponent(id)}/dismiss`),
+    method: 'POST'
   })
 }

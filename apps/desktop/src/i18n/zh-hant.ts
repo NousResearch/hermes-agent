@@ -15,6 +15,7 @@ import { zhHantDiagnostics } from './zh-hant_diagnostics'
 import { zhHantFirstRun } from './zh-hant_first_run'
 import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
+import { zhHantSuggestionOffers } from './zh-hant_suggestion_offers'
 
 export const zhHantOverrides = {
   githubPrLink: {
@@ -186,6 +187,7 @@ export const zhHantOverrides = {
   },
   firstRun: zhHantFirstRun,
   inbox: zhHantInbox,
+  suggestionOffers: zhHantSuggestionOffers,
   intro: introZhHant,
   sessionImport: zhHantConnectors.sessionImport,
   common: zhHantCommon.common,

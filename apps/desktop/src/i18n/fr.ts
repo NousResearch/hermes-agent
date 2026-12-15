@@ -30,6 +30,7 @@ import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
 import { frReportExport } from './fr_report_export'
 import { frSharedMetrics } from './fr_shared_metrics'
+import { frSuggestionOffers } from './fr_suggestion_offers'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
 import { frUpdateWait } from './fr_update_wait'
@@ -76,6 +77,7 @@ export const frOverrides = {
   },
   sharedMetrics: frSharedMetrics,
   inbox: frInbox,
+  suggestionOffers: frSuggestionOffers,
   firstRun: frFirstRun,
   intro: introFr,
   connectors: frConnectorCard,

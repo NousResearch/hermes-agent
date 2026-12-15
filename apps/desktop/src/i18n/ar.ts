@@ -11,6 +11,7 @@ import { arDiagnostics } from './ar_diagnostics'
 import { arFirstRun } from './ar_first_run'
 import { arInbox } from './ar_inbox'
 import { arSettings } from './ar_settings'
+import { arSuggestionOffers } from './ar_suggestion_offers'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -132,6 +133,7 @@ export const arOverrides = {
   },
   sharedMetrics: arCommon.sharedMetrics,
   inbox: arInbox,
+  suggestionOffers: arSuggestionOffers,
   firstRun: arFirstRun,
   externalOpenFailed: arChrome.externalOpenFailed,
   sessionImport: arConnectors.sessionImport,

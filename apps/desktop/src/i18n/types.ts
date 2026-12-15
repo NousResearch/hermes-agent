@@ -47,6 +47,7 @@ import type { SidebarProjectsTranslations } from './types_projects'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
+import type { SuggestionOffersCopy } from './types_suggestion_offers'
 import type { ThemePickerCopy } from './types_theme_picker'
 import type { UninstallSectionTranslations } from './types_uninstall_section'
 import type { UpdateChannelCopy } from './types_update_channel'
@@ -117,6 +118,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   gatewayAutostart: GatewayAutostartCopy
   appTour: AppTourTranslations
   inbox: InboxCopy
+  suggestionOffers: SuggestionOffersCopy
   firstRun: FirstRunCopy
   externalOpenFailed: ExternalOpenFailedCopy
   githubPrLink: GithubPrLinkCopy

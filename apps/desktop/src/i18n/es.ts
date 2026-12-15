@@ -30,6 +30,7 @@ import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
 import { esReportExport } from './es_report_export'
 import { esSharedMetrics } from './es_shared_metrics'
+import { esSuggestionOffers } from './es_suggestion_offers'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
 import { esUpdateWait } from './es_update_wait'
@@ -76,6 +77,7 @@ export const esOverrides = {
   },
   sharedMetrics: esSharedMetrics,
   inbox: esInbox,
+  suggestionOffers: esSuggestionOffers,
   firstRun: esFirstRun,
   intro: introEs,
   connectors: esConnectorCard,

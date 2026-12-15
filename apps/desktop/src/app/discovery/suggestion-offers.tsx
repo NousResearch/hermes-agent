@@ -1,0 +1,135 @@
+import { useStore } from '@nanostores/react'
+import { useEffect, useState } from 'react'
+
+import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
+import { useI18n } from '@/i18n'
+import { VISIBLE_OFFER_LIMIT, visibleOffers } from '@/lib/suggestion-offers'
+import { $focusedAgentOwner } from '@/store/focused-agent'
+import {
+  $offerTombstones,
+  $suggestionOffers,
+  acceptSuggestionOffer,
+  dismissSuggestionOffer,
+  offerOwnerKey,
+  refreshSuggestionOffers
+} from '@/store/suggestion-offers'
+import type { CronSuggestion } from '@/types/cron'
+
+import { type ComposerTarget, requestComposerFocus, requestComposerInsert } from '../chat/composer/focus'
+
+interface SuggestionOffersProps {
+  /** The composer an opened step's draft lands in, unsent. */
+  target: ComposerTarget
+}
+
+/**
+ * The empty chat's suggestions for the agent it belongs to: at most three pending offers from its
+ * suggestion store, the rest behind "Show all". A step's Open draft puts its draft in the message
+ * box, unsent (clearing it cancels; nothing runs); an automation's Schedule creates the job.
+ * Dismiss hides it in this agent only. Shows nothing until the agent's list is known, and nothing
+ * when it cannot be read.
+ */
+export function SuggestionOffers({ target }: SuggestionOffersProps) {
+  const copy = useI18n().t.suggestionOffers
+  const owner = useStore($focusedAgentOwner)
+  const state = useStore($suggestionOffers)
+  const hidden = useStore($offerTombstones)
+  const [all, setAll] = useState(false)
+  const [busy, setBusy] = useState<null | string>(null)
+  const [notice, setNotice] = useState('')
+  const connectionId = owner?.connectionId
+  const profile = owner?.profile
+
+  useEffect(() => {
+    setNotice('')
+
+    if (profile !== undefined) {
+      void refreshSuggestionOffers({ connectionId, profile })
+    }
+  }, [connectionId, profile])
+
+  if (!owner || state.owner !== offerOwnerKey(owner) || state.status !== 'ready') {
+    return null
+  }
+
+  const { shown, total } = visibleOffers(state.items, hidden, state.owner, all ? Infinity : VISIBLE_OFFER_LIMIT)
+
+  if (!total && !notice) {
+    return null
+  }
+
+  const accept = async (offer: CronSuggestion) => {
+    setBusy(offer.id)
+
+    try {
+      const result = await acceptSuggestionOffer(owner, offer.id)
+
+      if (result?.kind === 'step') {
+        requestComposerInsert(result.draft, { target })
+        requestComposerFocus(target)
+        setNotice(copy.draftReady)
+      } else if (result?.kind === 'job') {
+        setNotice(copy.scheduled(offer.title))
+      }
+    } catch {
+      setNotice(copy.acceptFailed)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const dismiss = async (offer: CronSuggestion) => {
+    setNotice((await dismissSuggestionOffer(owner, offer.id)) ? '' : copy.dismissFailed)
+  }
+
+  return (
+    <section aria-label={copy.title} className="discovery-suggestion-offers" data-slot="suggestion-offers">
+      {total > 0 && (
+        <>
+          <p className="discovery-welcome-eyebrow">{copy.title}</p>
+          <ul aria-label={copy.title} className="discovery-welcome-card discovery-check-in-rows">
+            {shown.map(offer => {
+              const step = offer.kind === 'step'
+
+              return (
+                <li data-kind={step ? 'step' : 'job'} data-offer-id={offer.id} key={offer.id}>
+                  <div className="discovery-suggestion-row">
+                    <Codicon aria-hidden className="discovery-welcome-glyph" name={step ? 'edit' : 'zap'} />
+                    <span className="discovery-welcome-place-text">
+                      <span className="discovery-welcome-place-name">{offer.title}</span>
+                      <span className="discovery-welcome-place-line">
+                        {step ? copy.stepLine : copy.jobLine(offer.job_spec?.schedule ?? '')}
+                      </span>
+                      {offer.goal?.title && (
+                        <span className="discovery-welcome-place-line">{copy.forGoal(offer.goal.title)}</span>
+                      )}
+                    </span>
+                    <span className="discovery-suggestion-actions">
+                      <Button disabled={busy === offer.id} onClick={() => void accept(offer)} size="sm">
+                        {step ? copy.openDraft : copy.schedule}
+                      </Button>
+                      <Button onClick={() => void dismiss(offer)} size="sm" variant="secondary">
+                        {copy.dismiss}
+                      </Button>
+                    </span>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+          {total > VISIBLE_OFFER_LIMIT && (
+            <Button className="discovery-ideas-toggle" onClick={() => setAll(!all)} size="inline" variant="text">
+              {all ? copy.showFewer : copy.showAll(total)}
+            </Button>
+          )}
+        </>
+      )}
+      {notice && (
+        <p className="discovery-landing-subtitle" role="status">
+          {notice}
+        </p>
+      )}
+    </section>
+  )
+}

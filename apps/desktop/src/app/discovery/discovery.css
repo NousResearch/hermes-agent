@@ -1207,6 +1207,44 @@
   transform: scaleX(-1);
 }
 
+/* The empty chat's suggestions: the check-in's card and rows, two actions at each row's end, 24 to
+   the composer. */
+:root[data-shell='portal'] .discovery-suggestion-offers {
+  --discovery-welcome-inset: 2rem;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.75rem;
+  margin-block-end: 1.5rem;
+  text-align: start;
+}
+
+:root[data-shell='portal']
+  .discovery-suggestion-offers
+  > :is(.discovery-welcome-eyebrow, .discovery-ideas-toggle, .discovery-landing-subtitle) {
+  padding-inline: var(--discovery-welcome-inset);
+}
+
+:root[data-shell='portal'] .discovery-suggestion-offers > .discovery-ideas-toggle {
+  align-self: flex-start;
+}
+
+:root[data-shell='portal'] .discovery-suggestion-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  min-block-size: 4rem;
+  padding: 0.75rem 0;
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .discovery-suggestion-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+
 /* C6: floated over the conversation just above the composer, in the column, on the stage's own
    flattened fill so the transcript under it never shows through. */
 :root[data-shell='portal'] :is(.discovery-developer-offer, .discovery-update-notice) {

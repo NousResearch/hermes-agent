@@ -39,14 +39,14 @@ import { useMediaImage } from '@/hooks/use-media-image'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { firstStrongDirection, markBidiIsolated } from '@/lib/bidi'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
-import { citationIdFromMarkdownHref, collectCitationSources } from '@/lib/citation-sources'
+import { citationIdFromMarkdownHref } from '@/lib/citation-sources'
 import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { parseGithubPrUrl } from '@/lib/github-pr-links'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
-import { preprocessMarkdown } from '@/lib/markdown-preprocess'
+import { preprocessMarkdown, replyCitationSources } from '@/lib/markdown-preprocess'
 import {
   isBlockedRemoteFileMediaPath,
   isFileMediaPath,
@@ -836,7 +836,7 @@ function MarkdownTextSurface({
   )
 
   const isStreaming = status.type === 'running'
-  const citationSources = useMemo(() => collectCitationSources(text), [text])
+  const citationSources = useMemo(() => replyCitationSources(text), [text])
 
   const components = useMemo(
     () =>

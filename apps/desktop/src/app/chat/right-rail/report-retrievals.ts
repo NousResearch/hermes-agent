@@ -68,6 +68,19 @@ function requestedUrls(args: unknown): unknown[] {
   return Array.isArray(fields.urls) ? fields.urls : [fields.url]
 }
 
+/** The address one requested entry names: `web_extract` takes plain URLs and
+ *  search-result objects carrying a string `url` (or `href`). */
+function requestedAddress(entry: unknown): null | string {
+  if (typeof entry === 'string') {
+    return entry
+  }
+
+  const fields = record(entry)
+  const address = fields?.url ?? fields?.href
+
+  return typeof address === 'string' ? address : null
+}
+
 const squash = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase()
 
 interface PageOutcome {
@@ -152,10 +165,11 @@ export function retrievalsBySource(
 
       const urls = requestedUrls(part.args)
 
-      urls.forEach((url, index) => {
-        const listed = byPage.get(pageKey(url) ?? '')
+      urls.forEach((entry, index) => {
+        const url = requestedAddress(entry)
+        const listed = url && byPage.get(pageKey(url) ?? '')
 
-        if (!listed || typeof url !== 'string') {
+        if (!listed) {
           return
         }
 

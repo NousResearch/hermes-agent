@@ -1,14 +1,18 @@
-import { useStore } from '@nanostores/react'
 import { ChevronRight } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { useSessionView } from '@/app/chat/session-view'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { type CitationSource, collectCitationSources } from '@/lib/citation-sources'
+import {
+  CITATION_MARKER_RE,
+  citationMarkerIds,
+  type CitationSource,
+  collectCitationSources
+} from '@/lib/citation-sources'
 import { ExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 
+import { useOwnerMessages } from './report-owner-messages'
 import { type Retrieval, retrievalsBySource } from './report-retrievals'
 
 // A cited report is a Markdown file that ends with a grounded `Sources` list
@@ -20,7 +24,8 @@ import { type Retrieval, retrievalsBySource } from './report-retrievals'
 
 const HEADING_SELECTOR = 'h1, h2, h3, h4'
 const BLOCK_SELECTOR = `${HEADING_SELECTOR}, p, li`
-const MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(\d+(?:\s*,\s*\d+)*)\]/gu
+// Rendered code and math are never citation prose (`items[1]`, `$x[2]$`).
+const NOT_PROSE_SELECTOR = 'code, pre, .katex, math'
 const SOURCES_HEADING_RE = /^\s*sources:?\s*$/i
 // Matches `@2xl/report` (42rem): narrower panes stack the outline above the document, folded.
 const SIDE_BY_SIDE_PX = 672
@@ -42,11 +47,25 @@ interface ReportSection {
   title: string
 }
 
+/** A block's prose: its text minus every code and math span inside it. */
+function proseText(el: HTMLElement): string {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  let text = ''
+
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.parentElement?.closest(NOT_PROSE_SELECTOR)) {
+      text += node.nodeValue ?? ''
+    }
+  }
+
+  return text
+}
+
 function citedIds(text: string, sources: Map<string, CitationSource | null>): string[] {
   const ids = new Set<string>()
 
-  for (const match of text.matchAll(MARKER_RE)) {
-    const listed = match[1].split(',').map(id => id.trim())
+  for (const match of text.matchAll(CITATION_MARKER_RE)) {
+    const listed = citationMarkerIds(match[0])
 
     if (listed.every(id => sources.get(id))) {
       listed.forEach(id => ids.add(id))
@@ -75,13 +94,18 @@ function readSections(root: HTMLElement, sources: Map<string, CitationSource | n
       continue
     }
 
-    const text = el.textContent ?? ''
+    const text = proseText(el)
     const ids = citedIds(text, sources)
 
     section.blocks += 1
 
     if (ids.length > 0) {
-      section.citing.push({ el, ids, position: section.blocks, snippet: text.replace(MARKER_RE, '').replace(/\s+/g, ' ').trim() })
+      section.citing.push({
+        el,
+        ids,
+        position: section.blocks,
+        snippet: text.replace(CITATION_MARKER_RE, '').replace(/\s+/g, ' ').trim()
+      })
     }
   }
 
@@ -117,7 +141,10 @@ function SourceRetrievals({ retrievals }: { retrievals: Retrieval[] }) {
   }
 
   return (
-    <span className="flex flex-wrap items-center gap-1 text-[0.7rem] text-muted-foreground" data-slot="report-retrievals">
+    <span
+      className="flex flex-wrap items-center gap-1 text-[0.7rem] text-muted-foreground"
+      data-slot="report-retrievals"
+    >
       {copy.fetched}
       {retrievals.map((retrieval, index) => (
         <span
@@ -192,11 +219,35 @@ function SectionEvidence({
   )
 }
 
-export function ReportReader({ children, text }: { children: ReactNode; text: string }) {
-  const { t } = useI18n()
+/** A rendered Markdown file. Only a cited report (one whose Sources list
+ *  names a linkable source) mounts the reader and reads its owning chat; a
+ *  plain note renders as before and never subscribes to any transcript. */
+export function ReportReader({ children, sessionId, text }: { children: ReactNode; sessionId?: string; text: string }) {
   const sources = useMemo(() => collectCitationSources(text), [text])
   const isReport = useMemo(() => [...sources.values()].some(Boolean), [sources])
-  const messages = useStore(useSessionView().$messages)
+
+  if (!isReport) {
+    return <>{children}</>
+  }
+
+  return (
+    <CitedReport sessionId={sessionId} sources={sources}>
+      {children}
+    </CitedReport>
+  )
+}
+
+function CitedReport({
+  children,
+  sessionId,
+  sources
+}: {
+  children: ReactNode
+  sessionId?: string
+  sources: Map<string, CitationSource | null>
+}) {
+  const { t } = useI18n()
+  const messages = useOwnerMessages(sessionId)
   const retrievals = useMemo(() => retrievalsBySource(messages, sources), [messages, sources])
   const docRef = useRef<HTMLDivElement | null>(null)
   const [sections, setSections] = useState<ReportSection[]>([])
@@ -215,7 +266,7 @@ export function ReportReader({ children, text }: { children: ReactNode; text: st
   useEffect(() => {
     const root = docRef.current
 
-    if (!isReport || !root) {
+    if (!root) {
       return
     }
 
@@ -225,83 +276,79 @@ export function ReportReader({ children, text }: { children: ReactNode; text: st
     observer.observe(root, { childList: true, subtree: true })
 
     return () => observer.disconnect()
-  }, [isReport, refresh])
+  }, [refresh])
 
   // Open beside a wide preview; folded above a narrow one, where it would squeeze the text.
   useLayoutEffect(() => {
-    if (isReport && (rootRef.current?.offsetWidth ?? 0) >= SIDE_BY_SIDE_PX) {
+    if ((rootRef.current?.offsetWidth ?? 0) >= SIDE_BY_SIDE_PX) {
       setOpen(true)
     }
-  }, [isReport])
-
-  if (!isReport) {
-    return <>{children}</>
-  }
+  }, [])
 
   const outline = sections.filter(section => section.id)
   const selected = outline.find(section => section.id === selectedId) ?? null
 
   return (
     <div className="@container/report h-full min-h-0" data-slot="report-reader" ref={rootRef}>
-    <div className="flex h-full min-h-0 flex-col @2xl/report:flex-row">
-      <div
-        className="min-h-0 min-w-0 flex-1 overflow-auto [&_[data-report-focus]]:rounded-sm [&_[data-report-focus]]:bg-primary/10 [&_[data-report-focus]]:outline-2 [&_[data-report-focus]]:outline-offset-2 [&_[data-report-focus]]:outline-primary/40"
-        ref={docRef}
-      >
-        {children}
-      </div>
-      <aside
-        aria-label={t.reportReader.outline}
-        className={cn(
-          'order-first flex max-h-[45%] shrink-0 flex-col overflow-hidden border-b border-border/60',
-          '@2xl/report:order-last @2xl/report:max-h-none @2xl/report:w-56 @2xl/report:border-b-0 @2xl/report:border-l'
-        )}
-      >
-        <button
-          aria-expanded={open}
-          className="flex items-center gap-1 px-3 py-1.5 text-left text-[0.68rem] font-semibold uppercase tracking-wide text-muted-foreground hover:text-foreground"
-          data-slot="report-outline-toggle"
-          onClick={() => setOpen(value => !value)}
-          type="button"
+      <div className="flex h-full min-h-0 flex-col @2xl/report:flex-row">
+        <div
+          className="min-h-0 min-w-0 flex-1 overflow-auto [&_[data-report-focus]]:rounded-sm [&_[data-report-focus]]:bg-primary/10 [&_[data-report-focus]]:outline-2 [&_[data-report-focus]]:outline-offset-2 [&_[data-report-focus]]:outline-primary/40"
+          ref={docRef}
         >
-          <ChevronRight className={cn('size-3 transition-transform', open && 'rotate-90')} />
-          {t.reportReader.outline}
-        </button>
-        {open && (
-          <div className="min-h-0 flex-1 overflow-auto">
-            <nav className="flex flex-col px-1.5 pb-2" data-slot="report-outline">
-              {outline.map(section => (
-                <button
-                  aria-current={section.id === selectedId ? 'location' : undefined}
-                  className={cn(
-                    'truncate rounded px-1.5 py-0.5 text-left text-xs hover:bg-muted',
-                    section.id === selectedId && 'bg-muted font-medium'
-                  )}
-                  data-heading-id={section.id}
-                  key={section.id}
-                  onClick={() => {
-                    setSelectedId(section.id)
-                    revealBlock(section.heading)
-                  }}
-                  style={{ paddingInlineStart: `${0.375 + (section.level - 1) * 0.625}rem` }}
-                  type="button"
-                >
-                  {section.title}
-                </button>
-              ))}
-            </nav>
-            {selected && (
-              <section className="border-t border-border/60" data-slot="report-section-evidence">
-                <h3 className="px-3 pt-2 text-[0.68rem] font-semibold uppercase tracking-wide text-muted-foreground">
-                  {t.reportReader.evidence}
-                </h3>
-                <SectionEvidence retrievals={retrievals} section={selected} sources={sources} />
-              </section>
-            )}
-          </div>
-        )}
-      </aside>
-    </div>
+          {children}
+        </div>
+        <aside
+          aria-label={t.reportReader.outline}
+          className={cn(
+            'order-first flex max-h-[45%] shrink-0 flex-col overflow-hidden border-b border-border/60',
+            '@2xl/report:order-last @2xl/report:max-h-none @2xl/report:w-56 @2xl/report:border-b-0 @2xl/report:border-l'
+          )}
+        >
+          <button
+            aria-expanded={open}
+            className="flex items-center gap-1 px-3 py-1.5 text-left text-[0.68rem] font-semibold uppercase tracking-wide text-muted-foreground hover:text-foreground"
+            data-slot="report-outline-toggle"
+            onClick={() => setOpen(value => !value)}
+            type="button"
+          >
+            <ChevronRight className={cn('size-3 transition-transform', open && 'rotate-90')} />
+            {t.reportReader.outline}
+          </button>
+          {open && (
+            <div className="min-h-0 flex-1 overflow-auto">
+              <nav className="flex flex-col px-1.5 pb-2" data-slot="report-outline">
+                {outline.map(section => (
+                  <button
+                    aria-current={section.id === selectedId ? 'location' : undefined}
+                    className={cn(
+                      'truncate rounded px-1.5 py-0.5 text-left text-xs hover:bg-muted',
+                      section.id === selectedId && 'bg-muted font-medium'
+                    )}
+                    data-heading-id={section.id}
+                    key={section.id}
+                    onClick={() => {
+                      setSelectedId(section.id)
+                      revealBlock(section.heading)
+                    }}
+                    style={{ paddingInlineStart: `${0.375 + (section.level - 1) * 0.625}rem` }}
+                    type="button"
+                  >
+                    {section.title}
+                  </button>
+                ))}
+              </nav>
+              {selected && (
+                <section className="border-t border-border/60" data-slot="report-section-evidence">
+                  <h3 className="px-3 pt-2 text-[0.68rem] font-semibold uppercase tracking-wide text-muted-foreground">
+                    {t.reportReader.evidence}
+                  </h3>
+                  <SectionEvidence retrievals={retrievals} section={selected} sources={sources} />
+                </section>
+              )}
+            </div>
+          )}
+        </aside>
+      </div>
     </div>
   )
 }

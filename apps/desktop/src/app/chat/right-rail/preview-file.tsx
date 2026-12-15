@@ -1115,7 +1115,7 @@ async function loadOptionalFileDiff(filePath: string, sessionId?: string): Promi
 /** A rendered Markdown file; a cited report also gets its outline and evidence. */
 function RenderedMarkdown({ filePath, sessionId, text }: { filePath: string; sessionId?: string; text: string }) {
   return (
-    <ReportReader text={text}>
+    <ReportReader sessionId={sessionId} text={text}>
       <MarkdownPreview filePath={filePath} sessionId={sessionId} text={text} />
     </ReportReader>
   )

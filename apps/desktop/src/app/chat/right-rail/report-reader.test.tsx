@@ -1,8 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import type { ChatMessage } from '@/lib/chat-messages/types'
 import { $messages } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
 
 import { MarkdownPreview } from './preview-file'
 import { ReportReader } from './report-reader'
@@ -31,9 +33,9 @@ const REPORT = [
   '    > "liquid water is densest near four degrees"'
 ].join('\n')
 
-function renderReader(text: string) {
+function renderReader(text: string, sessionId?: string) {
   return render(
-    <ReportReader text={text}>
+    <ReportReader sessionId={sessionId} text={text}>
       <MarkdownPreview text={text} />
     </ReportReader>
   )
@@ -51,6 +53,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $messages.set([])
+  $sessionStates.set({})
 })
 
 describe('ReportReader', () => {
@@ -79,9 +82,9 @@ describe('ReportReader', () => {
 
     const evidence = container.querySelector<HTMLElement>('[data-slot="report-evidence"]')!
 
-    expect([...evidence.querySelectorAll('[data-citation-id]')].map(el => el.getAttribute('data-citation-id'))).toEqual([
-      '2'
-    ])
+    expect([...evidence.querySelectorAll('[data-citation-id]')].map(el => el.getAttribute('data-citation-id'))).toEqual(
+      ['2']
+    )
     expect(evidence.textContent).toContain('example.org')
     expect(evidence.textContent).toContain('liquid water is densest near four degrees')
 
@@ -94,11 +97,73 @@ describe('ReportReader', () => {
     expect(paragraph.ownerDocument.activeElement).toBe(paragraph)
   })
 
-  it('leaves a plain note without a Sources list exactly as the preview renders it', () => {
-    const { container } = renderReader('# Notes\n\n## Findings\n\nNothing cited here [1].')
+  it('leaves a plain note without a Sources list exactly as the preview renders it, reading no transcript', () => {
+    const listeners = [$sessionStates.lc, PRIMARY_SESSION_VIEW.$messages.lc]
+    const { container } = renderReader('# Notes\n\n## Findings\n\nNothing cited here [1].', 'owner-1')
 
     expect(container.querySelector('[data-slot="report-reader"]')).toBeNull()
     expect(screen.getByRole('heading', { name: 'Findings' })).toBeTruthy()
+    // A plain note never subscribes to any chat, so streaming turns never re-scan it.
+    expect([$sessionStates.lc, PRIMARY_SESSION_VIEW.$messages.lc]).toEqual(listeners)
+  })
+
+  it("reads the report's owning chat, not the primary one, and skips code samples", async () => {
+    const read = (url: unknown, result: unknown) => ({
+      args: { urls: [url] },
+      result: JSON.stringify({ results: [result] }),
+      timestamp: 1_700_000_000,
+      toolCallId: 'x',
+      toolName: 'web_extract',
+      type: 'tool-call'
+    })
+
+    // The primary chat failed to read the page; the report's own chat read it
+    // through a search-result object.
+    $messages.set([
+      {
+        id: 'p',
+        parts: [
+          read('https://example.org/density', { content: '', error: 'HTTP 500', url: 'https://example.org/density' })
+        ],
+        role: 'assistant'
+      } as unknown as ChatMessage
+    ])
+    $sessionStates.set({
+      'runtime-2': {
+        messages: [
+          {
+            id: 'o',
+            parts: [
+              read(
+                { title: 'Density', url: 'https://example.org/density' },
+                { content: 'tables', error: null, url: 'https://example.org/density' }
+              )
+            ],
+            role: 'assistant'
+          }
+        ],
+        storedSessionId: 'owner-2'
+      }
+    } as never)
+
+    const text = REPORT.replace('Opening paragraph without a citation.', 'Use `items[1]` to read the second item.')
+    const { container } = renderReader(text, 'owner-2')
+
+    fireEvent.click(container.querySelector<HTMLElement>('[data-slot="report-outline-toggle"]')!)
+    const nav = await waitFor(() => container.querySelector<HTMLElement>('[data-slot="report-outline"]')!)
+
+    fireEvent.click(within(nav).getAllByRole('button', { name: 'Findings' })[1])
+
+    const evidence = container.querySelector<HTMLElement>('[data-slot="report-evidence"]')!
+
+    // The code sample cites nothing: only [2] and its paragraph, still ¶ 2 by position.
+    expect([...evidence.querySelectorAll('[data-citation-id]')].map(el => el.getAttribute('data-citation-id'))).toEqual(
+      ['2']
+    )
+    expect(within(evidence).queryByRole('button', { name: 'Go to paragraph 1' })).toBeNull()
+    expect(
+      [...evidence.querySelectorAll<HTMLElement>('[data-retrieval-status]')].map(chip => chip.dataset.retrievalStatus)
+    ).toEqual(['ok'])
   })
 
   it('credits each cited source only with its own page entry in this chat, never the page text', async () => {
@@ -123,17 +188,33 @@ describe('ReportReader', () => {
             't1',
             ['https://www.example.org/density/#table', 'https://example.com/ice'],
             [
-              { content: `${PRIVATE} Liquid  water is densest\nnear four degrees.`, error: null, url: 'https://example.org/density' },
+              {
+                content: `${PRIVATE} Liquid  water is densest\nnear four degrees.`,
+                error: null,
+                url: 'https://example.org/density'
+              },
               { content: '', error: 'HTTP 404', url: 'https://example.com/ice' }
             ]
           ),
           // Another port is another page, even when its path matches.
-          read('t2', ['https://example.org:8443/density'], [{ content: PRIVATE, error: null, url: 'https://example.org:8443/density' }]),
+          read(
+            't2',
+            ['https://example.org:8443/density'],
+            [{ content: PRIVATE, error: null, url: 'https://example.org:8443/density' }]
+          ),
           // A lone entry naming another page is not this read's outcome, even by position.
-          read('t4', ['https://example.org/density'], [
-            { content: 'liquid water is densest near four degrees', error: null, url: 'https://example.com/other' }
-          ]),
-          { args: { command: 'curl https://example.com/ice' }, result: PRIVATE, toolCallId: 't3', toolName: 'terminal', type: 'tool-call' }
+          read(
+            't4',
+            ['https://example.org/density'],
+            [{ content: 'liquid water is densest near four degrees', error: null, url: 'https://example.com/other' }]
+          ),
+          {
+            args: { command: 'curl https://example.com/ice' },
+            result: PRIVATE,
+            toolCallId: 't3',
+            toolName: 'terminal',
+            type: 'tool-call'
+          }
         ],
         role: 'assistant'
       } as unknown as ChatMessage

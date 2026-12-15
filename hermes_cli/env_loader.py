@@ -847,12 +847,15 @@ def _dotenv_rewrite(raw: bytes) -> str | None:
     return "".join(sanitized) if utf16 or sanitized != original else None
 
 
+def dotenv_bytes_for_load(raw: bytes) -> bytes:
+    """Exact file bytes after the gateway's optional text-mode rewrite."""
+    replacement = _dotenv_rewrite(raw)
+    return raw if replacement is None else replacement.replace("\n", os.linesep).encode("utf-8")
+
+
 def dotenv_text_for_load(raw: bytes) -> str:
     """Read-only equivalent of sanitizing the file before the gateway's dotenv parser reads it."""
-    replacement = _dotenv_rewrite(raw)
-    if replacement is not None:
-        raw = replacement.replace("\n", os.linesep).encode("utf-8")
-    return decode_dotenv_bytes(raw)
+    return decode_dotenv_bytes(dotenv_bytes_for_load(raw))
 
 
 def _sanitize_env_file_if_needed(path: Path) -> None:

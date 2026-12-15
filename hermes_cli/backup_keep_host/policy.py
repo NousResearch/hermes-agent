@@ -81,8 +81,8 @@ from hermes_cli.backup_keep_host.undo import (
     KeepHostRefused,
     _directory_receipt,
     _extend_undo_point,
-    _identity_receipt,
     _partial_profiles,
+    _pending_receipt,
     _profile_names,
     _undo_profiles,
     create_undo_point,
@@ -562,7 +562,7 @@ class KeepHostImport:
         name = target.parent.name
         if (target.parent.parent == self.root / "profiles" and target.name in _PROFILE_IDENTITY_MARKERS
                 and name not in self.before and name not in self.published_identities and self.undo is not None):
-            _extend_undo_point(self.undo, {}, set(), {name: _identity_receipt(staged, target.name)})
+            _extend_undo_point(self.undo, {}, set(), {name: _pending_receipt(staged, target.name)})
 
     def record_published(self, parts: tuple[str, ...]) -> None:
         if len(parts) == 3 and parts[0] == "profiles" and parts[2] in _PROFILE_IDENTITY_MARKERS:

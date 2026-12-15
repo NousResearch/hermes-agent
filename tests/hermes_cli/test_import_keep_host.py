@@ -1787,3 +1787,46 @@ def test_legacy_publication_waits_for_config_and_ownership(homes, monkeypatch, f
         assert _fresh_telegram(profile, tmp) == (False, "legacy-token")
     _import(monkeypatch, dst, undo, keep_host=True)
     assert (states[0][0], published, profile.exists()) == (False, failure in ("interrupt", "archived"), False)
+
+
+@pytest.mark.parametrize("next_step", ["undo", "retry", "independent"])
+@pytest.mark.parametrize("raw", [
+    b"TELEGRAM_BOT_TOKEN=dummy-\x00token\n",
+    "TELEGRAM_BOT_TOKEN=dummy-token\n".encode("utf-16"),
+    b"\xef\xbb\xbfTELEGRAM_BOT_TOKEN=dummy-token\n",
+    b"# \xff\nTELEGRAM_BOT_TOKEN\xc2\xa0=dummy-token",
+], ids=["nul", "utf16", "bom", "invalid"])
+def test_undo_after_startup_sanitizes_pending_dotenv(homes, monkeypatch, capsys, next_step, raw):
+    from hermes_cli import backup_restore
+
+    src, dst, tmp = homes
+    profile = dst / "profiles/new"
+    archive = _ordered_config_backup(monkeypatch, src, tmp, "profiles/new/.env", raw, "{}", True)
+    replace = backup_restore.atomic_replace
+
+    def after_env(source, target, *args, **kwargs):
+        result = replace(source, target, *args, **kwargs)
+        if target == profile / ".env":
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as m:
+        states = _restart_probe(m, profile, tmp)
+        m.setattr(backup_restore, "atomic_replace", after_env)
+        with pytest.raises(KeyboardInterrupt):
+            _run(m, dst, archive, keep_host=True, messaging_off=True)
+    assert states[0][1] == "dummy-token"
+    undo = _undo_point(dst)
+    if next_step == "retry":
+        _import(monkeypatch, dst, archive, keep_host=True, messaging_off=True)
+    elif next_step == "independent":
+        import shutil
+        shutil.rmtree(profile)
+        _write(profile, ".env", "OTHER=independent\n")
+    capsys.readouterr()
+    _import(monkeypatch, dst, undo, keep_host=True)
+    if next_step == "independent":
+        assert (profile / ".env").read_text() == "OTHER=independent\n"
+        assert "profile(s) new" in capsys.readouterr().out
+    else:
+        assert not profile.exists()

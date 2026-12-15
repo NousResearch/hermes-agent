@@ -36,7 +36,10 @@ def test_lists_contract_templates_and_refuses_escapes(tmp_path):
     (tmp_path / "secret.docx").write_bytes(b"outside")
     good = {"version": 1, "title": "Weekly\u202e report", "format": "docx", "template": "weekly.docx",
             "fields": ["Week", "Owner"], "instructions": "One page.", "preview": "weekly.png"}
-    _template(home, "weekly-report", good, {"weekly.docx": b"d", "weekly.png": PNG})
+    weekly = _template(home, "weekly-report", good, {"weekly.docx": b"d", "weekly.png": PNG})
+    # Windows editors can prepend a UTF-8 BOM to the approved manifest.
+    manifest = weekly / "manifest.json"
+    manifest.write_bytes(b"\xef\xbb\xbf" + manifest.read_bytes())
     _template(home, "deck", {**good, "format": "pptx", "template": "deck.pptx", "preview": None}, {})
     _template(home, "escape", {**good, "template": "../../secret.docx", "preview": "../x.png"}, {})
     _template(home, "abs", {**good, "template": str(tmp_path / "secret.docx")}, {})

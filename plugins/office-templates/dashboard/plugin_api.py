@@ -80,7 +80,7 @@ def _read_manifest(folder: Path) -> Optional[dict[str, Any]]:
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > MANIFEST_MAX_BYTES:
             return None
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None

@@ -177,7 +177,7 @@ def write_docx(report, path, base_dir=""):
             para.add_run(f" — {src['title']}")
         _bookmark(para, f"source_{sid}", n)
         for quote in src.get("quotes", []):
-            _write_runs(doc.add_paragraph(style="Quote"), parse_inline(quote), base_dir)
+            _write_runs(doc.add_paragraph(style="Quote"), parse_inline(quote, citations=False), base_dir)
     doc.save(path)
 
 
@@ -254,7 +254,7 @@ def _expected(report, raw_text):
 
 def _displayed(markdown):
     """Text a reader sees once the Markdown is rendered (links show their label)."""
-    return "".join(run.text for run in parse_inline(markdown) if not run.image)  # a picture shows no text
+    return "".join(run.text for run in parse_inline(markdown, citations=False) if not run.image)  # a picture shows no text
 
 
 def verify_docx(report, path, raw_text):
@@ -371,6 +371,8 @@ def _build(report, raw, source, out_dir, stem, ready, soffice, base_dir):
 
 
 def _refusal(report, base_dir):
+    if report.problems:
+        return "; ".join(report.problems)
     missing = missing_sources(report)
     if missing:
         return f"citations without a Sources entry: {missing}"

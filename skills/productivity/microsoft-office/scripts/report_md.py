@@ -22,8 +22,10 @@ _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 _SOURCES_HEAD = re.compile(r"^(?:#{1,6}\s+)?(sources|references)\s*:?\s*$", re.IGNORECASE)
 _SOURCE_LINE = re.compile(
     r"^\s*(?:\[\^?(\d+)\]:?|(\d+)[.)])\s+<?(https?://[^\s>]+)>?\s*(?:[—–-]\s*(.*))?$")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _INLINE = re.compile(
-    r"!\[(?P<ialt>[^\]]*)\]\((?P<iurl>[^()\s]+)(?:\s+\"[^\"]*\")?\)"
+    r"(?P<ticks>`+)(?P<code>.+?)(?P=ticks)"
+    r"|!\[(?P<ialt>[^\]]*)\]\((?P<iurl>[^()\s]+)(?:\s+\"[^\"]*\")?\)"
     r"|\*\*(?P<bold>.+?)\*\*"
     r"|(?<![\w*])\*(?P<ital>[^*\s][^*]*?)\*(?![\w*])"
     r"|(?<![\w_])_(?P<ital2>[^_\s][^_]*?)_(?![\w_])"
@@ -53,6 +55,8 @@ class Block:
 class Report:
     blocks: list
     sources: dict  # id -> {"url": str, "title": str}
+
+    problems: list = field(default_factory=list)
 
     def cited_ids(self) -> list:
         seen = []
@@ -84,19 +88,23 @@ def _block_runs(block):
             yield from cell
 
 
-def parse_inline(text: str) -> list:
+def parse_inline(text: str, *, citations=True) -> list:
     runs, pos = [], 0
     for m in _INLINE.finditer(text):
         if m.start() > pos:
             runs.append(Run(text[pos:m.start()]))
-        if m.group("iurl") is not None:
+        if m.group("code") is not None:
+            runs.append(Run(m.group("code")))
+        elif m.group("iurl") is not None:
             runs.append(Run(m.group("ialt"), image=m.group("iurl")))
         elif m.group("bold") is not None:
-            runs += [replace(r, bold=True) for r in parse_inline(m.group("bold"))]
+            runs += [replace(r, bold=True) for r in parse_inline(m.group("bold"), citations=citations)]
         elif m.group("ital") is not None or m.group("ital2") is not None:
-            runs += [replace(r, italic=True) for r in parse_inline(m.group("ital") or m.group("ital2"))]
+            runs += [replace(r, italic=True) for r in parse_inline(m.group("ital") or m.group("ital2"), citations=citations)]
         elif m.group("lurl") is not None:
             runs.append(Run(m.group("ltext"), link=m.group("lurl")))
+        elif not citations:
+            runs.append(Run(m.group(0)))
         else:
             cid = int(m.group("cite"))
             runs.append(Run(f"[{cid}]", cite=cid))
@@ -152,23 +160,62 @@ def _list_or_heading(line):
     return None
 
 
+def _take_code(lines, i, marker, blocks):
+    closing = re.compile(r"^ {0,3}" + marker[0] + "{" + str(len(marker)) + r",}\s*$")
+    i += 1
+    while i < len(lines) and not closing.match(lines[i]):
+        blocks.append(Block("paragraph", [Run(lines[i])]))
+        i += 1
+    return i + 1
+
+
+def _take_quote(lines, i, source):
+    # The evidence renderer prefixes only the first line of a verbatim quote.
+    quote = lines[i].strip()[1:].strip()
+    if quote.startswith('"'):
+        while not quote.endswith('"', 1) and i + 1 < len(lines):
+            following = lines[i + 1]
+            if _source_entry(following) or following.lstrip().startswith((">", "#")):
+                break
+            i += 1
+            quote += " " + following.strip()
+    source["quotes"].append(quote)
+    return i
+
+
+def _starts_sources(lines, i):
+    if not _SOURCES_HEAD.match(lines[i].strip()):
+        return False
+    i += 1
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    return i < len(lines) and _source_entry(lines[i]) is not None
+
+
 def parse_report(text: str) -> Report:
     """Split a Markdown report into blocks plus its Sources mapping."""
     lines = text.splitlines()
-    blocks, sources, para = [], {}, []
+    blocks, sources, para, problems = [], {}, [], []
     in_sources, last, i = False, None, 0
     while i < len(lines):
         line = lines[i]
         entry = _source_entry(line)
+        fence = _FENCE.match(line)
+        if fence:
+            _flush(blocks, para)
+            i = _take_code(lines, i, fence.group(1), blocks)
+            continue
         if entry and (in_sources or line.lstrip().startswith("[^")):
             _flush(blocks, para)
+            if entry[0] in sources:
+                problems.append(f"duplicate source ID [{entry[0]}]")
             last, sources[entry[0]] = entry[0], entry[1]
         elif in_sources and last is not None and line.strip().startswith(">"):
-            sources[last]["quotes"].append(line.strip()[1:].strip())
-        elif _SOURCES_HEAD.match(line.strip()):
+            i = _take_quote(lines, i, sources[last])
+        elif _starts_sources(lines, i):
             _flush(blocks, para)
             in_sources = True
-        elif not line.strip() or (in_sources and not line.startswith("#")):
+        elif not line.strip():
             _flush(blocks, para)
         elif line.strip().startswith("|") and i + 1 < len(lines) and _TABLE_RULE.match(lines[i + 1]):
             _flush(blocks, para)
@@ -180,11 +227,12 @@ def parse_report(text: str) -> Report:
                 para.append(line.strip())
             else:
                 _flush(blocks, para)
-                in_sources = False
+                if block.kind == "heading":
+                    in_sources = False
                 blocks.append(block)
         i += 1
     _flush(blocks, para)
-    return Report(blocks, sources)
+    return Report(blocks, sources, problems)
 
 
 def missing_sources(report: Report) -> list:

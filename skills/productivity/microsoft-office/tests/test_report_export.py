@@ -165,3 +165,23 @@ def test_image_sources_must_be_plain_image_files_and_quote_images_count(tmp_path
     code, result = run(tmp_path, quoted.replace("charts/renamed.png", "charts/uptime.png"), "--formats", "md,docx")
     assert code == 0 and result["ok"], result  # good charts still export, the quote's one included
     assert read_docx_links(result["outputs"]["docx"]["path"])["images"] == 2
+
+
+def test_ledger_keeps_multiline_evidence_caveats_and_literal_code(tmp_path):
+    from report_export import read_docx_links
+    text = ('# Results\n\nSee [1] and `data[0]`.\n\n```python\nrows[9] = "![literal](not.png)"\n```\n\n'
+            '## Sources\n[1] https://example.org/a — Study\n    > "Costs fell 40%.\nThis excludes start-up costs. [7]"\n'
+            'Pilot only.\n\n## References\n- https://example.org/more\nDo not extrapolate.\n')
+    code, result = run(tmp_path, text, '--formats', 'docx')
+    assert code == 0, result
+    links = read_docx_links(result['outputs']['docx']['path'])
+    assert links['anchors'] == {'source_1'}
+    for piece in ('data[0]', 'rows[9]', 'Costs fell 40%.', 'This excludes start-up costs. [7]',
+                  'Pilot only.', 'https://example.org/more', 'Do not extrapolate.'):
+        assert piece in links['text']
+
+
+def test_conflicting_source_ids_refuse_before_writing(tmp_path):
+    code, result = run(tmp_path, REPORT + '[1] https://example.org/other — Different\n')
+    assert code == 2 and 'duplicate' in result['error']
+    assert not (tmp_path / 'out').exists()

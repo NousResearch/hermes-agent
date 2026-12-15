@@ -128,20 +128,33 @@ def fallback_tool_action(name: str, args: str, content: Any, text: str) -> str:
     return cc._summarize_tool_result(name, args, text or "")
 
 
+def _fallback_outcomes(item: str) -> list[str]:
+    """Read only the generated status fields, never code, error previews or archive paths."""
+    if item.startswith(("[execute_code output demoted ", "[tool output demoted ")):
+        item = item.partition("] ")[2]
+    refusal = re.match(
+        r"^\[[\w.-]+\](?: `.{0,60}`)? (BLOCKED, not run|awaiting the user's approval, not run)"
+        r"(; the user did NOT consent, do not retry)?", item,
+    )
+    if refusal:
+        return ["denied" if refusal[2] else refusal[1]]
+    if item.startswith("[execute_code] `"):
+        item = item.rpartition(" lines output) ")[2]
+    labels = item.partition(":")[0].partition(" — ")[0].split("; ")
+    return [label for label in labels if label in ("kernel state lost", "kernel state reset", "kernel ended")]
+
+
 def fallback_actions(assistant: list[str], tools: list[str]) -> list[str]:
-    """Keep refusals and cell lifecycle changes ahead of generic call descriptions."""
-    refusals, lifecycle, ordinary = [], [], []
+    """Reserve one slot per distinct outcome before repeated events consume the cap."""
+    representatives: dict[str, str] = {}
+    priority, ordinary = [], []
     for item in tools:
-        # Ignore text inside the code preview when ranking the outcome.
-        outcome = item.rpartition(" lines output)")[2] if item.startswith("[execute_code] `") else item
-        if "BLOCKED, not run" in outcome or "awaiting the user's approval, not run" in outcome:
-            refusals.append(item)
-        elif any(note in outcome for note in ("kernel state lost", "kernel state reset", "kernel ended")):
-            lifecycle.append(item)
-        else:
-            ordinary.append(item)
-    priority = list(dict.fromkeys(refusals + lifecycle))
-    return [f"{i}. {item}" for i, item in enumerate((priority + assistant + ordinary)[:12], 1)]
+        outcomes = _fallback_outcomes(item)
+        for outcome in outcomes:
+            representatives.setdefault(outcome, item)
+        (priority if outcomes else ordinary).append(item)
+    ranked = list(dict.fromkeys([*representatives.values(), *priority]))
+    return [f"{i}. {item}" for i, item in enumerate((ranked + assistant + ordinary)[:12], 1)]
 
 
 def execute_code_stub(args: dict, content: str, line_count: int) -> str:

@@ -83,6 +83,34 @@ def test_fallback_preserves_cell_refusal_before_and_after_lean_demotion(tmp_path
         assert "kernel state reset" in summary
 
 
+@pytest.mark.parametrize("noise", ["pending_approval", "error"])
+def test_fallback_reserves_distinct_cell_outcomes_under_pressure(noise, tmp_path, monkeypatch):
+    from agent.context_compressor_tail import demote_stale_tail_tools
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    cc = ContextCompressor(model="test", config_context_length=100000, quiet_mode=True)
+    payloads = [{"status": noise, "error": f"ValueError {i}: BLOCKED, not run; kernel state lost"}
+                for i in range(15)]
+    payloads += [{"status": "pending_approval"}, {"status": "blocked", "error": "BLOCKED: NOT consented"}]
+    payloads.extend({"status": "success", "kernel": {key: True}} for key in ("state_reset", "ended", "state_lost"))
+    raw, pruned = [], []
+    for i, payload in enumerate(payloads):
+        content = json.dumps(dict(payload, output="x" * (2000 + i)))
+        call = {"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function",
+                "function": {"name": "execute_code", "arguments": "{}"}}]}
+        result = {"role": "tool", "tool_call_id": str(i), "content": content}
+        raw.extend([call, result])
+        pruned.extend([call, dict(result, content=_summarize_tool_result("execute_code", "{}", content))])
+    lean, _ = demote_stale_tail_tools(raw, 0, "test")
+    for rows in (raw, lean, pruned):
+        actions = cc._fallback_anchors(rows)["completed"]
+        assert len(actions) <= 12
+        summary = "\n".join(actions)
+        for marker in ("do not retry", "awaiting the user's approval", "kernel state reset", "kernel ended"):
+            assert marker in summary
+        assert any("kernel state lost" in line and "ValueError" not in line for line in actions)
+
+
 def test_error_preview_redacts_before_truncation():
     from agent.context_compressor_prune import execute_code_outcome
 

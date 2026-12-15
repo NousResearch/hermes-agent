@@ -198,15 +198,21 @@ function pinnedRequest(request: Parameters<TransferRequestFn>[1], url?: string, 
   return source && !source.url ? { ...request, expectedTransferSource: source.identity } : request
 }
 
+// An ambient local owner is not an explicit request for this computer.
+function sourceConnection({ owner, source }: Flow) {
+  return owner.connectionId === 'local' ? source.connectionId : owner.connectionId
+}
+
 // Editing a saved address keeps its ID. Recheck even between upload, restore and polling.
 function boundRequest(operation: Operation, target: TransferEndpoint): TransferRequestFn {
   const destination = reservationUrl(operation.agent.dashboardUrl)
+  const id = sourceConnection(operation)
   return async (owner, request) => {
     const expected = owner === target ? destination : operation.sourceDial?.url
     if (owner === target) {
       await validateDestination(target, destination)
-    } else if (operation.sourceDial && operation.owner.connectionId) {
-      await validateSource(operation.owner.connectionId, operation.owner.profile, operation.sourceDial)
+    } else if (operation.sourceDial && id) {
+      await validateSource(id, operation.owner.profile, operation.sourceDial)
     }
     operation.controller.signal.throwIfAborted()
     const source = currentAttempt(operation.controller)![1].source
@@ -214,7 +220,7 @@ function boundRequest(operation: Operation, target: TransferEndpoint): TransferR
       owner === target
         ? target
         : operation.sourceDial
-          ? { ...source, connectionId: operation.owner.connectionId }
+          ? { ...source, connectionId: id }
           : source
     try {
       return await transferRequest(endpoint, pinnedRequest(request, expected, owner === target ? undefined : operation.sourceDial))
@@ -243,7 +249,7 @@ async function run(flow: Flow, previous?: TransferStatus) {
   $agentTransfers.setKey(transferKey(flow.owner), operation)
 
   try {
-    const id = flow.owner.connectionId
+    const id = sourceConnection(flow)
     if (id !== 'local') {
       const current = await validateSource(id, flow.owner.profile, flow.sourceDial)
       controller.signal.throwIfAborted()

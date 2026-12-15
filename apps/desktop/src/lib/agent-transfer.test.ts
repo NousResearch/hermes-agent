@@ -1,8 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { ambientOwnerConnectionId } from '@/api/client'
 import type { DesktopCloudAgent, HermesApiRequest } from '@/global'
 import { transferRequest } from '@/lib/hermes-cloud-agents'
-import { $agentTransfers, $busyTransferTargets, checkRestore, pauseRestore, retryTransfer, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
+import {
+  $agentTransfers,
+  $busyTransferTargets,
+  checkRestore,
+  pauseRestore,
+  retryTransfer,
+  startTransfer,
+  transferKey,
+  transferOwner,
+  undoAgentTransfer
+} from '@/store/agent-transfer'
 
 import { unwrapCloudSignInIpc } from '../../../shared/src/cloud-signin-ipc'
 import { withCloudSignInSentinel } from '../../electron/cloud-auth-errors'
@@ -172,6 +183,10 @@ function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
 const targetCalls = (calls: Call[]) => calls.filter(c => c.owner === TARGET)
 
 vi.mock('@/lib/hermes-cloud-agents', () => ({ connectCloudAgent: async () => 'saved', transferRequest: vi.fn() }))
+vi.mock('@/api/client', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ambientOwnerConnectionId: vi.fn(() => undefined)
+}))
 
 const agent: DesktopCloudAgent = {
   dashboardGatewayState: 'active',
@@ -347,8 +362,14 @@ it.each(['unchanged', 'host edited at chunk dispatch'])('pins a confirmed SSH so
   }
 })
 
-// A profile-specific remote with no saved connection: main resolves its route, so the pin is that route.
-it.each(['unchanged', 'remote edited at chunk dispatch'])('pins a source without a saved connection at dispatch: %s', async mode => {
+// A profile-specific remote with no saved connection: main resolves its route, so the pin is that route. An
+// ambient `local` owner (a timed-out reconnect) is not a request bound to this computer: it is pinned too.
+it.each([
+  ['unchanged', undefined],
+  ['remote edited at chunk dispatch', undefined],
+  ['remote edited at chunk dispatch', 'local']
+] as const)('pins a source without a saved connection at dispatch: %s (ambient owner %s)', async (mode, ambient) => {
+  vi.mocked(ambientOwnerConnectionId).mockReturnValue(ambient)
   const route = { kind: 'remote', url: 'https://one.example' }
   const destination = savedGateway()
   vi.stubGlobal('window', {
@@ -357,7 +378,7 @@ it.each(['unchanged', 'remote edited at chunk dispatch'])('pins a source without
       transferSource: async () => routeTransferSource(route)
     }
   })
-  const current = () => $agentTransfers.get()[transferKey(SOURCE)]
+  const current = () => $agentTransfers.get()[transferKey(transferOwner(SOURCE))]
   const backend = fakeBackends(new Uint8Array(2))
   const read: string[] = []
   const dispatch = withCloudSignInSentinel(async (owner: TransferEndpoint, req: HermesApiRequest) => {
@@ -384,6 +405,7 @@ it.each(['unchanged', 'remote edited at chunk dispatch'])('pins a source without
     vi.useRealTimers()
     $agentTransfers.set({})
     vi.mocked(transferRequest).mockReset()
+    vi.mocked(ambientOwnerConnectionId).mockReturnValue(undefined)
   }
 })
 

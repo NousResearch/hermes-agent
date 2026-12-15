@@ -15,6 +15,20 @@ function stage(existing: Set<string>) {
 const noImage = async () => null
 
 describe('Quick Entry file staging', () => {
+  it('never restores a cleared window from an outstanding file check', async () => {
+    const files = stage(new Set(['/home/u/report.pdf']))
+    const pending = files.stage(1, '/home/u/report.pdf')
+    files.clear(1)
+    const next = files.stage(1, '/home/u/report.pdf')
+
+    expect(await pending).toBeNull()
+    expect(await next).toEqual({ id: 'f1', label: 'report.pdf' })
+    expect(files.heldCount(1)).toBe(1)
+    const claim = files.claim(1, ['f1'])
+    files.clear(1)
+    expect(await claim).toEqual({ expired: true })
+  })
+
   it('holds a dropped file locally and resolves it only at send, still on disk', async () => {
     const disk = new Set(['/home/u/report.pdf'])
     const files = stage(disk)

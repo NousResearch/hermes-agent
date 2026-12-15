@@ -384,6 +384,11 @@ export function quickTargetAvailable(target: string, sessions: QuickEntrySession
   return target === QUICK_TARGET_CURRENT || target === QUICK_TARGET_NEW || sessions.some(session => session.id === target)
 }
 
+function canSubmitQuickDraft(state: QuickComposerState, text: string) {
+  return Boolean(text) && state.connected && quickTargetAvailable(state.target, state.sessions) &&
+    state.unknownSubmitId === null && state.staging === 0 && (!state.submitting || text !== state.lastSubmitText)
+}
+
 export function quickComposerReducer(state: QuickComposerState, event: QuickComposerEvent): QuickComposerTransition {
   switch (event.type) {
     case 'blur':
@@ -465,14 +470,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
       // keep the draft so a stray Enter can't make the text vanish. Re-entering
       // changed text supersedes the pending generation; an unknown outcome never
       // invites a second delivery attempt.
-      if (
-        !text ||
-        !state.connected ||
-        !quickTargetAvailable(state.target, state.sessions) ||
-        state.unknownSubmitId !== null ||
-        state.staging > 0 ||
-        (state.submitting && text === state.lastSubmitText)
-      ) {
+      if (!canSubmitQuickDraft(state, text)) {
         return { send: null, state }
       }
 

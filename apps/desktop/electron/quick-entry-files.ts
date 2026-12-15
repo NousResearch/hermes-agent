@@ -46,15 +46,15 @@ export function createQuickEntryFileStage(options: {
         return null
       }
 
-      if (heldCount(owner) >= QUICK_ENTRY_MAX_FILES || !(await readable(raw))) {
+      // Share a map across concurrent drops. Clearing the window detaches this
+      // exact map, so a late stat cannot publish into a replacement renderer.
+      const files = owners.get(owner) ?? new Map<string, QuickEntryStagedPath>()
+      owners.set(owner, files)
+      if (files.size >= QUICK_ENTRY_MAX_FILES || !(await readable(raw))) {
         return null
       }
 
-      // Read the owner's map only after the pause: two overlapping drops must
-      // land in ONE map, or the later publish replaces the earlier handle.
-      const files = owners.get(owner) ?? new Map<string, QuickEntryStagedPath>()
-
-      if (files.size >= QUICK_ENTRY_MAX_FILES) {
+      if (owners.get(owner) !== files || files.size >= QUICK_ENTRY_MAX_FILES) {
         return null
       }
 
@@ -67,7 +67,6 @@ export function createQuickEntryFileStage(options: {
       const id = newId()
       const label = path.basename(raw)
       files.set(id, { label, path: raw })
-      owners.set(owner, files)
 
       return { id, label }
     },
@@ -110,6 +109,10 @@ export function createQuickEntryFileStage(options: {
         if (!(await readable(entry.path))) {
           missing.push(entry.label)
         }
+      }
+
+      if (owners.get(owner) !== files) {
+        return { expired: true }
       }
 
       return missing.length ? { missing } : { files: resolved }

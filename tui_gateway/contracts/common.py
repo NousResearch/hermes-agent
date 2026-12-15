@@ -25,6 +25,49 @@ class PlanGauge(Result):
     resets_at_ms: int | None = None
 
 
+class PromptCacheMissReport(Result):
+    """``agent/prompt_cache_lifecycle/miss.py::MissReport``: the latest prompt-cache miss, content-free.
+    ``kind`` is ``expected`` (Hermes rewrote the prefix) or ``surprise``; ``confidence`` is ``expected`` |
+    ``likely`` | ``possible`` | ``unknown``; ``diverged_at`` names the first request piece that changed."""
+
+    at: float
+    kind: str
+    cause: str
+    confidence: str
+    read_tokens: int
+    write_tokens: int | None = None  # None: the reply named no write counter
+    prompt_tokens: int
+    diverged_at: str
+
+
+class PromptCacheMissChildren(Result):
+    """``agent/prompt_cache_lifecycle/miss.py::ChildTally``: subagents' misses folded into their root chat."""
+
+    expected: int
+    surprises: int
+    written_tokens: int
+    last: PromptCacheMissReport | None = None
+
+
+class PromptCacheMiss(Result):
+    """``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger.
+    ``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is
+    ``main`` or ``child`` (a subagent's own agent). ``written_tokens`` is what the provider reported
+    writing on unexpected misses (``writes_unknown`` of them named no write counter), ``recached_tokens``
+    Hermes' estimate of what they did not read."""
+
+    scope: str
+    observed: str
+    requests: int
+    expected: int
+    surprises: int
+    recached_tokens: int
+    written_tokens: int = 0
+    writes_unknown: int = 0
+    last: PromptCacheMissReport | None = None
+    children: PromptCacheMissChildren | None = None
+
+
 class Usage(OpenModel):
     """``tui_gateway/server.py::_get_usage`` + ``agent/context_breakdown.py::context_usage_fields``."""
 
@@ -54,6 +97,8 @@ class Usage(OpenModel):
     plan_gauge: PlanGauge | None = None
     # When the prompt cache goes cold, epoch seconds (a past value, 0 included: cold now); absent = unknown.
     cache_warm_until: float | None = None
+    # Why the latest prompt-cache miss happened; absent until a reply was observed.
+    cache_miss: PromptCacheMiss | None = None
 
 
 class ProjectRef(Result):

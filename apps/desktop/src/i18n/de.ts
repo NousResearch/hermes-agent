@@ -27,6 +27,7 @@ import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
+import { dePromptCache } from './de_prompt_cache'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
@@ -4983,12 +4984,7 @@ export const deOverrides = {
       closeCommandCenter: 'Command Center schließen',
       openCommandCenter: 'Command Center öffnen',
       showTerminal: 'Terminal anzeigen',
-      promptCacheLive: 'Cache aktiv',
-      promptCacheCold: 'Cache kalt',
-      promptCacheLiveTitle: until =>
-        `Der Prompt-Cache ist bis ${until} aktiv — deine nächste Nachricht nutzt ihn, kostet weniger und startet schneller`,
-      promptCacheColdTitle: 'Der Prompt-Cache ist kalt — deine nächste Nachricht verarbeitet den ganzen Prompt zum vollen Preis neu',
-      togglePromptCache: 'Prompt-Cache',
+      promptCache: dePromptCache,
       hideTerminal: 'Terminal ausblenden',
       gateway: 'Gateway',
       gatewayReady: 'bereit',

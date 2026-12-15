@@ -1,0 +1,423 @@
+"""Why the last prompt-cache miss happened, kept locally per agent and never sent anywhere.
+
+Each primary request is reduced to content-free facts when it goes out (:func:`observe_request`): the
+piece digests of :mod:`agent.prompt_cache_lifecycle.divergence`, the reasoning effort and thinking mode
+it asked for, its cache scope (main chat or subagent, plus a digest of the cache key and the tier it
+asks for) and what the shared clock said about the entry it is about to reach. When its reply comes
+back (:func:`observe_response`) the upstream that served it is noted, the cache read is compared with
+the previous answered request and the result is folded into a :class:`MissLedger` on the agent:
+
+- ``observed``: what the provider reported for the latest reply. ``hit``, ``miss`` (it read less than
+  half of what the previous request had cached, or of its own prompt when the provider proved that prompt
+  is smaller, e.g. after compaction), ``first`` (nothing to compare with yet) or
+  ``unreported`` (the reply named no cache counter at all, so a hit cannot be told from a miss; an
+  explicit zero is a reported cold read).
+- For a miss, the cause and how sure Hermes is, in this order: ``expected`` when Hermes rewrote the
+  prefix itself (compaction, a model or route switch, a new session: the clock already says so);
+  ``likely`` when this request differs from the previous one (another upstream served it, a changed
+  cache scope, tool list, system prompt, earlier message, reasoning effort or thinking mode);
+  ``possible`` when nothing changed but the clock had already passed the entry's end; ``unknown``
+  otherwise: nothing on Hermes' side changed, which says nothing about why the provider missed.
+
+Expiry is never blamed without the clock's own proof, and an unreported cache is never counted as a
+miss. A subagent keeps its own ledger and also folds its misses into its root chat's ``children``
+tally. An agent rebuilt for the same session id (compaction, model switch) picks up its predecessor's
+ledger; a detached fork sharing that id (background review, ``/btw``) keeps a private one, so its requests
+never replace the chat's in-flight facts or move the chat's baseline. Keep-alive replies do not come through here: they move the clock's deadline, not this ledger.
+Nothing here reads or stores prompt text, and it runs whether or not telemetry is enabled.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import asdict, dataclass, field, replace
+from typing import Any, Optional
+
+from hermes_constants import get_hermes_home
+
+logger = logging.getLogger(__name__)
+
+#: A reply that reads less than this share of what the previous request had cached is a miss.
+MISS_READ_SHARE = 0.5
+#: The clock reasons that mean Hermes itself made the next request write the prefix afresh.
+_EXPECTED_REASONS = {"compacted": "compaction", "route_changed": "route_change", "session_rotated": "new_session"}
+#: The first piece of the previous request the new one lost -> the cause it names.
+_DIVERGED_CAUSES = {
+    "tools": "tools_changed", "system": "system_changed", "user": "history_changed",
+    "assistant": "history_changed", "tool": "history_changed", "other": "history_changed",
+    "truncated": "history_changed",
+}
+#: The cause a surprise miss gets once nothing on Hermes' side changed.
+UNEXPLAINED = "unexplained"
+
+
+@dataclass(frozen=True)
+class RequestFacts:
+    """What one request asked of the cache, without its content."""
+
+    pieces: tuple
+    effort: Optional[str]
+    thinking: Optional[str]
+    sent_at: float
+    clock_reason: Optional[str]  # an invalidated clock's reason when the request went out
+    clock_expired: bool  # the clock (proven or declared) said the entry had ended before the send
+    session_id: str = ""
+    rewrites: int = 0  # the clock's witness of context rewrites (compactions, in-place archives)
+    scope: str = "main"  # main | child: whose cache this request reads
+    cache_key: str = ""  # digest of the cache key and the tier/retention the request asks for
+    upstream: Optional[str] = None  # who served the reply, when the wire names it (set on the reply)
+
+
+@dataclass(frozen=True)
+class MissReport:
+    at: float
+    kind: str  # expected | surprise
+    cause: str
+    confidence: str  # expected | likely | possible | unknown
+    read_tokens: int
+    write_tokens: Optional[int]  # None: the reply named no write counter
+    prompt_tokens: int
+    diverged_at: str
+
+
+@dataclass
+class ChildTally:
+    """Subagents' misses as their root chat sees them; each child's own ledger keeps the detail."""
+
+    expected: int = 0
+    surprises: int = 0
+    written_tokens: int = 0
+    last: Optional[MissReport] = None
+
+    def payload(self) -> dict[str, Any]:
+        return {"expected": self.expected, "surprises": self.surprises, "written_tokens": self.written_tokens,
+                "last": asdict(self.last) if self.last is not None else None}
+
+
+@dataclass
+class MissLedger:
+    scope: str = "main"
+    observed: Optional[str] = None
+    requests: int = 0
+    expected: int = 0
+    surprises: int = 0
+    recached_tokens: int = 0  # estimate: prompt tokens surprise misses did not read
+    written_tokens: int = 0  # what the provider reported writing on surprise misses
+    writes_unknown: int = 0  # surprise misses whose reply named no write counter
+    last: Optional[MissReport] = None
+    children: Optional[ChildTally] = None
+    answered: Optional[RequestFacts] = field(default=None, repr=False)
+    answered_cached: int = 0  # read + write of the previous answered request: what the next one can read
+    in_flight: Optional[RequestFacts] = field(default=None, repr=False)
+
+    def payload(self) -> Optional[dict[str, Any]]:
+        if self.observed is None:
+            return None
+        return {"scope": self.scope, "observed": self.observed, "requests": self.requests,
+                "expected": self.expected, "surprises": self.surprises, "recached_tokens": self.recached_tokens,
+                "written_tokens": self.written_tokens, "writes_unknown": self.writes_unknown,
+                "last": asdict(self.last) if self.last is not None else None,
+                "children": self.children.payload() if self.children is not None else None}
+
+
+_ATTR = "_prompt_cache_miss_ledger"
+#: Ledgers by (profile home, session id), so an agent rebuilt for the same conversation (a compaction or
+#: model switch evicts the old one) keeps the history and can still see the miss its rewrite causes, while
+#: another profile's chat with the same session id never reads it.
+_BY_SESSION: OrderedDict[tuple[str, str], MissLedger] = OrderedDict()
+_BY_SESSION_CAP = 512
+_BY_SESSION_LOCK = threading.Lock()
+
+
+def _session_key(agent: Any) -> Optional[tuple[str, str]]:
+    session_id = str(getattr(agent, "session_id", "") or "")
+    return (str(get_hermes_home()), session_id) if session_id else None
+
+
+def _detached_fork(agent: Any) -> bool:
+    """A Hermes-owned fork that borrows the chat's session id but persists nothing (background review,
+    ``/btw``, plugin side runs): its requests are not the chat's."""
+    return bool(getattr(agent, "_persist_disabled", False))
+
+
+def _ledger(agent: Any) -> MissLedger:
+    ledger = getattr(agent, _ATTR, None)
+    if isinstance(ledger, MissLedger):
+        return ledger
+    key = None if _detached_fork(agent) else _session_key(agent)
+    with _BY_SESSION_LOCK:
+        ledger = _BY_SESSION.get(key) if key else None
+        if ledger is None:
+            ledger = MissLedger(scope=_scope(agent))
+            if key:
+                _BY_SESSION[key] = ledger
+                while len(_BY_SESSION) > _BY_SESSION_CAP:
+                    _BY_SESSION.popitem(last=False)
+        elif key:
+            _BY_SESSION.move_to_end(key)
+    setattr(agent, _ATTR, ledger)
+    return ledger
+
+
+def _scope(agent: Any) -> str:
+    return "child" if int(getattr(agent, "_delegate_depth", 0) or 0) > 0 else "main"
+
+
+def _root_parent(agent: Any) -> Any:
+    """The chat a subagent ultimately works for (``_delegate_parent_ref`` up the chain), or None."""
+    parent, seen = None, 0
+    while seen < 16 and callable(ref := getattr(agent, "_delegate_parent_ref", None)) and (up := ref()) is not None:
+        parent, agent, seen = up, up, seen + 1
+    return parent
+
+
+def request_cache_key(api_kwargs: dict[str, Any]) -> str:
+    """A digest of what selects the cache entry beyond the prompt: the cache key and the tier or retention
+    the request asks for. Content-free; empty when the request names none of them."""
+    from agent.prompt_cache_clock import _marker_ttl, _wire_field
+
+    options = _wire_field(api_kwargs, "prompt_cache_options")
+    parts = (_wire_field(api_kwargs, "prompt_cache_key"), _marker_ttl(api_kwargs),
+             options.get("ttl") if isinstance(options, dict) else None, _wire_field(api_kwargs, "prompt_cache_retention"))
+    if not any(parts):
+        return ""
+    return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def _text(value: Any) -> Optional[str]:
+    return value.strip().lower() or None if isinstance(value, str) else None
+
+
+def _extra_body(api_kwargs: dict[str, Any]) -> dict[str, Any]:
+    extra = api_kwargs.get("extra_body")
+    return extra if isinstance(extra, dict) else {}
+
+
+def request_effort(api_kwargs: dict[str, Any]) -> Optional[str]:
+    """The reasoning effort a request asks for, in any shape the transports emit."""
+    extra = _extra_body(api_kwargs)
+    candidates = (api_kwargs.get("reasoning_effort"), extra.get("reasoning_effort"))
+    for holder in (api_kwargs.get("reasoning"), extra.get("reasoning"), api_kwargs.get("output_config")):
+        if isinstance(holder, dict):
+            candidates += (holder.get("effort"),)
+    return next((effort for effort in map(_text, candidates) if effort), None)
+
+
+def request_thinking(api_kwargs: dict[str, Any]) -> Optional[str]:
+    """The thinking mode a request asks for: its type, plus the budget a budget-based one is keyed on."""
+    thinking = api_kwargs.get("thinking")
+    if isinstance(thinking, dict):
+        kind = _text(thinking.get("type")) or "set"
+        budget = thinking.get("budget_tokens")
+        return f"{kind}:{budget}" if isinstance(budget, int) else kind
+    reasoning = _extra_body(api_kwargs).get("reasoning")
+    if isinstance(reasoning, dict) and "enabled" in reasoning:
+        return "enabled" if reasoning.get("enabled") else "disabled"
+    return None
+
+
+def _clock_facts(agent: Any, now: float) -> tuple[Optional[str], bool]:
+    from agent.prompt_cache_clock import DECLARED, PROVEN, UNKNOWN, cache_certainly_cold, cache_window
+
+    window = cache_window(agent)
+    if window is None:
+        return None, False
+    if window.confidence == UNKNOWN:
+        return window.reason, False
+    return None, window.confidence in (PROVEN, DECLARED) and cache_certainly_cold(window, now=now)
+
+
+def observe_request(agent: Any, api_kwargs: Any) -> Optional[tuple]:
+    """Remember one primary request's cache facts until its reply comes back; returns the request's
+    content-free piece digests so another observer can reuse them instead of hashing the prompt again.
+    Never raises (None when the request could not be observed)."""
+    try:
+        if not isinstance(api_kwargs, dict):
+            return None
+        from agent.prompt_cache_clock import _compression_count
+        from agent.prompt_cache_lifecycle.divergence import request_pieces
+
+        now = time.time()
+        clock_reason, expired = _clock_facts(agent, now)
+        pieces = request_pieces(api_kwargs)
+        _ledger(agent).in_flight = RequestFacts(
+            pieces=pieces, effort=request_effort(api_kwargs),
+            thinking=request_thinking(api_kwargs), sent_at=now, clock_reason=clock_reason, clock_expired=expired,
+            session_id=str(getattr(agent, "session_id", "") or ""), rewrites=_compression_count(agent),
+            scope=_scope(agent), cache_key=request_cache_key(api_kwargs))
+        return pieces
+    except Exception:
+        logger.debug("prompt-cache miss: request not observed", exc_info=True)
+        return None
+
+
+def _cause(previous: RequestFacts, current: RequestFacts) -> tuple[str, str, str]:
+    """(kind, cause, confidence) of a miss, and the first piece that changed."""
+    from agent.prompt_cache_clock import upstream_switched
+    from agent.prompt_cache_lifecycle.divergence import diverged_at
+
+    point = diverged_at(previous.pieces, current.pieces)
+    if current.clock_reason in _EXPECTED_REASONS:
+        return "expected", _EXPECTED_REASONS[current.clock_reason], point
+    # The clock may hold no proof on this route; Hermes' own witnesses of a rewrite still count.
+    if current.session_id != previous.session_id:
+        return "expected", "new_session", point
+    if current.rewrites != previous.rewrites:
+        return "expected", "compaction", point
+    if point == "model":
+        return "expected", "route_change", point
+    if upstream_switched(previous.upstream, current.upstream):
+        return "surprise", "upstream_changed", point
+    if (current.scope, current.cache_key) != (previous.scope, previous.cache_key):
+        return "surprise", "scope_changed", point
+    if point in _DIVERGED_CAUSES:
+        return "surprise", _DIVERGED_CAUSES[point], point
+    # Thinking first: switching it off also drops the effort it was asked with (Anthropic's output_config).
+    if current.thinking != previous.thinking:
+        return "surprise", "thinking_changed", point
+    if current.effort != previous.effort:
+        return "surprise", "effort_changed", point
+    if current.clock_expired:
+        return "surprise", "expired", point
+    return "surprise", UNEXPLAINED, point
+
+
+_CONFIDENCE = {"expected": "expected", "expired": "possible", UNEXPLAINED: "unknown"}
+
+
+def classify(ledger: MissLedger, current: RequestFacts, *, read: int, write: Optional[int], prompt: int,
+             reported: bool = True, prompt_reported: bool = False) -> Optional[MissReport]:
+    """Fold one answered request into ``ledger`` (pure: no agent, no clock); the new miss, if any.
+    ``reported`` is False when the reply named no cache READ counter (a zero read then means nothing, even
+    beside a write); ``write`` is None when it named no write counter (unknown, never a reported zero).
+    ``prompt_reported`` is True only when ``prompt`` is the provider's whole prompt size (never an absent
+    total read as zero): a request cannot read more than its own prompt, so a shrunken one is judged on it."""
+    previous, cached = ledger.answered, ledger.answered_cached
+    ledger.in_flight, ledger.requests, ledger.scope = None, ledger.requests + 1, current.scope
+    if not reported:
+        ledger.observed = "unreported"
+        return None  # the baseline stays the last reply that reported its cache
+    if prompt_reported and prompt > 0:
+        cached = min(cached, prompt)
+    # What the next request can read: with no write counter only the read is known, so an earlier, larger
+    # baseline stands (a cold reply after a warm one must not reset it, or the next cold one reads "first"),
+    # bounded by this request's own prompt when the provider proved its size.
+    ledger.answered, ledger.answered_cached = current, read + write if write is not None else max(read, cached)
+    if previous is None or cached <= 0:
+        ledger.observed = "first"
+        return None
+    if read >= cached * MISS_READ_SHARE:
+        ledger.observed = "hit"
+        return None
+    ledger.observed = "miss"
+    kind, cause, point = _cause(previous, current)
+    if kind == "expected":
+        ledger.expected += 1
+    else:
+        ledger.surprises += 1
+        ledger.recached_tokens += max(0, prompt - read)
+        ledger.written_tokens += write or 0
+        ledger.writes_unknown += write is None
+    confidence = "expected" if kind == "expected" else _CONFIDENCE.get(cause, "likely")
+    ledger.last = MissReport(at=current.sent_at, kind=kind, cause=cause, confidence=confidence, read_tokens=read,
+                             write_tokens=write, prompt_tokens=prompt, diverged_at=point)
+    return ledger.last
+
+
+def _fold_child(agent: Any, report: MissReport) -> None:
+    root = _root_parent(agent)
+    if root is None:
+        return
+    parent = _ledger(root)
+    tally = parent.children = parent.children or ChildTally()
+    if report.kind == "expected":
+        tally.expected += 1
+    else:
+        tally.surprises += 1
+        tally.written_tokens += report.write_tokens or 0
+    tally.last = report
+
+
+def observe_response(agent: Any, usage: Any, *, upstream: Optional[str] = None) -> None:
+    """Fold the reply of the request :func:`observe_request` saw; ``upstream`` is who served it. Never raises."""
+    try:
+        ledger = _ledger(agent)
+        current = ledger.in_flight
+        if current is None:
+            return
+        read = int(getattr(usage, "cache_read_tokens", 0) or 0)
+        write: Optional[int] = int(getattr(usage, "cache_write_tokens", 0) or 0)
+        prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
+        reported = bool(getattr(usage, "cache_reported", read > 0))
+        if not getattr(usage, "cache_write_reported", bool(write)):
+            write = None
+        report = classify(ledger, replace(current, upstream=upstream), read=read, write=write, prompt=prompt,
+                          reported=reported, prompt_reported=bool(getattr(usage, "prompt_reported", False)))
+        if report is not None and current.scope == "child":
+            _fold_child(agent, report)
+    except Exception:
+        logger.debug("prompt-cache miss: response not observed", exc_info=True)
+
+
+def miss_payload(agent: Any) -> Optional[dict[str, Any]]:
+    """The ``prompt_cache_miss`` shape surfaces carry; None before any reply was observed."""
+    if agent is None:
+        return None
+    ledger = getattr(agent, _ATTR, None)
+    if not isinstance(ledger, MissLedger):
+        key = None if _detached_fork(agent) else _session_key(agent)
+        with _BY_SESSION_LOCK:
+            ledger = _BY_SESSION.get(key) if key else None
+    return ledger.payload() if isinstance(ledger, MissLedger) else None
+
+
+def render_miss_line(payload: Any) -> Optional[str]:
+    """``/context``'s line about the last miss, or None while nothing was observed."""
+    from agent.i18n import t
+
+    if not isinstance(payload, dict):
+        return None
+    lines = [_render_own(payload, t)]
+    children = payload.get("children")
+    if isinstance(children, dict):
+        lines.append(t("gateway.context.cache_miss_children", expected=int(children.get("expected") or 0),
+                       surprises=int(children.get("surprises") or 0)))
+    return " ".join(lines)
+
+
+def _render_own(payload: dict, t: Any) -> str:
+    if payload.get("observed") == "unreported":
+        return t("gateway.context.cache_miss_unreported")
+    unknown = int(payload.get("writes_unknown") or 0)
+    counts = t("gateway.context.cache_miss_counts_writes_unknown" if unknown else "gateway.context.cache_miss_counts",
+               expected=int(payload.get("expected") or 0), surprises=int(payload.get("surprises") or 0),
+               written=f"{int(payload.get('written_tokens') or 0):,}", unknown=unknown,
+               recached=f"{int(payload.get('recached_tokens') or 0):,}")
+    last = payload.get("last")
+    if not isinstance(last, dict):
+        return f"{t('gateway.context.cache_miss_none')} {counts}"
+    cause = t(f"gateway.context.cache_miss_cause.{last.get('cause')}")
+    confidence = t(f"gateway.context.cache_miss_confidence.{last.get('confidence')}")
+    return t("gateway.context.cache_miss_last", cause=cause, confidence=confidence,
+             at=time.strftime("%H:%M", time.localtime(float(last.get("at") or 0)))) + f" {counts}"
+
+
+__all__ = [
+    "UNEXPLAINED",
+    "ChildTally",
+    "MissLedger",
+    "MissReport",
+    "RequestFacts",
+    "classify",
+    "miss_payload",
+    "observe_request",
+    "observe_response",
+    "render_miss_line",
+    "request_cache_key",
+    "request_effort",
+    "request_thinking",
+]

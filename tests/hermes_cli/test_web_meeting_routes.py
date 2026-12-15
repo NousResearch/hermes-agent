@@ -62,6 +62,25 @@ def test_catalog_meeting_plugins_are_classified_from_the_install_record_without_
     assert (config.read_bytes(), metadata.read_bytes()) == before, "the inventory wrote config or records"
 
 
+def test_inventory_creates_no_plugins_dir_and_reads_the_canonical_host_os(_isolate_hermes_home, monkeypatch):
+    from hermes_platform.host import facts
+    from speech.meetings import inventory
+
+    plugins = get_hermes_home() / "plugins"
+    assert not plugins.exists()
+
+    resp = _client("127.0.0.1").get("/api/meetings/routes")
+
+    assert resp.status_code == 200, resp.text
+    assert [r["source"] for r in resp.json()["routes"]] == ["builtin"]
+    assert not plugins.exists(), "a read-only inventory created the profile's plugins directory"
+    # One host-fact source: the OS comes from hermes_platform, mapped to catalog names here only.
+    monkeypatch.setattr(facts, "os_family", lambda: "darwin")
+    assert inventory.current_platform() == "macos"
+    monkeypatch.setattr(facts, "os_family", lambda: "win32")
+    assert inventory.current_platform() == "windows"
+
+
 @pytest.mark.parametrize("stt_yaml,fw_installed,host,classification,private", [
     ("stt:\n  provider: local\n", True, "127.0.0.1", "local_verified", True),
     ("stt:\n  provider: local\n", True, "203.0.113.7", "local_verified", False),  # another device

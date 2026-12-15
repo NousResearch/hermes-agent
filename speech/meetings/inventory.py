@@ -16,7 +16,7 @@ whatever their own descriptions say.
 from __future__ import annotations
 
 import ipaddress
-import sys
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -131,7 +131,10 @@ _FORWARDING_HEADERS = ("forwarded", "x-forwarded-for", "x-real-ip", "tailscale-u
 
 
 def current_platform() -> str:
-    return _PLATFORM_NAMES.get(sys.platform, sys.platform)
+    """The host OS in catalog ``platforms`` names; the fact itself comes from ``hermes_platform``."""
+    from hermes_platform.host import facts
+    family = facts.os_family()
+    return _PLATFORM_NAMES.get(family, family)
 
 
 def request_is_same_device(client_host: Optional[str], headers: Any, surface_name: str) -> bool:
@@ -231,12 +234,26 @@ def _destination(row: tuple[str, str, str]) -> dict[str, str]:
     return {"id": row[0], "label": row[1], "kind": row[2]}
 
 
-def _catalog_record(plugin_dir: Path) -> Optional[dict[str, Any]]:
-    """The catalog block of the installer-owned record, read without migrating it (the catalog
-    module's own reader may rewrite a legacy record; this inventory writes nothing)."""
-    from hermes_cli.plugins_cmd_catalog import _install_record
-    record = _install_record(Path(plugin_dir))
-    if not record:
+def _plugins_root() -> Path:
+    """The profile's plugins directory, spelled without creating or repairing it."""
+    from hermes_constants import get_hermes_home
+    return get_hermes_home() / "plugins"
+
+
+def _catalog_record(plugin_dir: Path, root: Path) -> Optional[dict[str, Any]]:
+    """The catalog block of the installer-owned record for a top-level dir under *root*, read without
+    migrating it (the catalog module's own reader may rewrite a legacy record; this inventory writes
+    nothing). Parents compare canonically: discovery records a linked profile under its resolved path."""
+    from hermes_cli.plugins_cmd import PluginOperationError, _read_install_metadata
+    plugin_dir = Path(plugin_dir)
+    if plugin_dir.parent != root and (os.path.normcase(os.path.realpath(plugin_dir.parent))
+                                      != os.path.normcase(os.path.realpath(root))):
+        return None
+    try:
+        record = _read_install_metadata().get(plugin_dir.name)
+    except PluginOperationError:
+        return None
+    if not isinstance(record, dict):
         return None
     block = record.get("catalog")
     if isinstance(block, dict) and block.get("name"):
@@ -248,14 +265,30 @@ def _catalog_record(plugin_dir: Path) -> Optional[dict[str, Any]]:
     return None
 
 
+def _discovered_plugins(root: Path) -> list[tuple]:
+    """``(name, version, description, source, dir_path, key)`` rows in ``_discover_all_plugins`` order
+    (bundled, user, entry points), through its own ``_scan_level``. Not that function itself: its
+    ``_plugins_dir()`` creates or repairs the profile's plugins directory, and this read writes nothing
+    (a missing *root* contributes no rows). Bundled category dirs are not skipped: only reviewed
+    catalog names below are matched, so the extra rows never reach a route."""
+    from hermes_cli.plugins import discover_entrypoint_manifests, get_bundled_plugins_dir
+    from hermes_cli.plugins_cmd import _scan_level
+    seen: dict = {}
+    for base, source in ((get_bundled_plugins_dir(), "bundled"), (root, "user")):
+        _scan_level(base, source, set(), "", 0, seen)
+    for m in discover_entrypoint_manifests():
+        seen.setdefault(m.name, (m.name, m.version, m.description, "entrypoint", m.path, m.name))
+    return list(seen.values())
+
+
 def _installed_meeting_plugins() -> list[tuple[str, str, Optional[dict[str, Any]], set[str]]]:
     """(catalog name, provenance, record, aliases) for each installed reviewed meeting plugin.
     Manifests and install records only; no plugin is imported."""
-    from hermes_cli.plugins_cmd import _discover_all_plugins
+    root = _plugins_root()
     found: dict[str, tuple[str, str, Optional[dict[str, Any]], set[str]]] = {}
-    for name, _version, _desc, source, dir_path, key in _discover_all_plugins():
+    for name, _version, _desc, source, dir_path, key in _discovered_plugins(root):
         aliases = {name, key} - {""}
-        record = _catalog_record(dir_path) if source in ("user", "git") else None
+        record = _catalog_record(dir_path, root) if source in ("user", "git") else None
         if record and record["name"] in REVIEWED_ROUTES:
             found[record["name"]] = (record["name"], "installer_record", record, aliases)
             continue

@@ -419,7 +419,10 @@ function sheetAnchor(
   let length = 0
 
   // Walk rendered cells in row order, not every coordinate in a sparse sheet.
-  for (const cell of sheet.querySelectorAll('[data-cell]')) {
+  const cells =
+    first === last ? sheet.querySelectorAll(`[data-cell="${first}"]`) : sheet.querySelectorAll('[data-cell]')
+
+  for (const cell of cells) {
     const pos = cellPosition(cell.getAttribute('data-cell') ?? '')
 
     if (!pos || pos.row < a.row || pos.row > b.row || pos.column < a.column || pos.column > b.column) {
@@ -484,24 +487,9 @@ export function anchorFromDocumentElement(
   const sheet = cell?.closest('[data-anchor^="sheet"]')
 
   if (cell && sheet) {
-    const text = (cell.textContent ?? '').replace(/\s+/g, ' ').trim()
+    const location = sheetRangeLocation(cell, cell, sheet)
 
-    if (!text) {
-      return null
-    }
-
-    return finish(
-      source,
-      {
-        anchorId: sheet.getAttribute('data-anchor') ?? '',
-        kind: 'range',
-        range: cell.getAttribute('data-cell') ?? '',
-        sheetName: sheet.getAttribute('data-sheet-name') ?? ''
-      },
-      text,
-      { index: 1, total: 1 },
-      options
-    )
+    return location?.kind === 'range' ? sheetAnchor(source, location, sheet, options) : null
   }
 
   const block = element.closest(BLOCK_SELECTOR)

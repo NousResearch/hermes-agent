@@ -17,11 +17,13 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 RUN = Path(os.environ.get("RIG_RUN_DIR", ""))
@@ -38,11 +40,12 @@ STORE = "(async () => {{ const r = await import('/src/store/review.ts'); const g
 
 
 def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *GIT_ID, *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", *GIT_ID, *args], cwd=repo, check=True, capture_output=True, text=True,
+                          timeout=60).stdout.strip()
 
 
 def make_repo(repo: Path) -> None:
-    subprocess.run(["rm", "-rf", str(repo)], check=True)
+    shutil.rmtree(repo, ignore_errors=True)
     repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
     (repo / "app.py").write_text("print('v0')\n")
@@ -134,7 +137,7 @@ class Screencast:
                 msg = json.loads(self._ws.recv(timeout=0.5))
             except TimeoutError:
                 continue
-            except Exception:
+            except ConnectionClosed:
                 return
             if msg.get("method") == "Page.screencastFrame":
                 params = msg["params"]

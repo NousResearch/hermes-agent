@@ -31,15 +31,22 @@ def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) 
     except Exception as exc:
         logger.warning("Failed to enumerate resume-pending sessions: %s", exc, exc_info=True)
         return None
-    # Only boots with interrupted sessions count; a tripped boot still serves inbound.
+    # Only boots with interrupted sessions count; a tripped boot still serves inbound. One process
+    # is one boot: adapter reconnects and later platforms reuse its verdict instead of each
+    # recording another boot and tripping the breaker on themselves.
     if candidates:
-        try:
-            from gateway import restart_loop_guard as guard
-            max_restarts, window, max_gap = runner._restart_loop_guard_config()
-            if guard.check_and_record(max_restarts, window, max_gap_seconds=max_gap):
-                return None
-        except Exception as exc:
-            logger.debug("Restart-loop guard check skipped: %s", exc, exc_info=True)
+        tripped = runner.__dict__.get("_restart_loop_tripped")
+        if tripped is None:
+            try:
+                from gateway import restart_loop_guard as guard
+                max_restarts, window, max_gap = runner._restart_loop_guard_config()
+                tripped = guard.check_and_record(max_restarts, window, max_gap_seconds=max_gap)
+            except Exception as exc:
+                logger.debug("Restart-loop guard check skipped: %s", exc, exc_info=True)
+                tripped = False
+            runner._restart_loop_tripped = tripped
+        if tripped:
+            return None
     return candidates
 
 

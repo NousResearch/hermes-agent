@@ -1154,7 +1154,10 @@ class AuthorityConnection:
 
     async def interrupt(self, ref, params):
         from gateway.session_managed_worker import interrupt_managed
+        from gateway.session_crash_resume import record_user_stop
         from gateway.session_queue_hold import hold
+        # Committed before the acknowledgement: a crash right after it never resumes this turn.
+        await record_user_stop(self.authority, ref, params.get('execution_generation'))
         if interrupt_managed(self.authority, self.actor, ref, params.get('execution_generation')):
             handle = self.authority._handle(ref)
         else:

@@ -1313,6 +1313,8 @@ class SessionAuthority:
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
+        from gateway.session_crash_resume import record_user_stop
+        await record_user_stop(self, ref, generation)  # durable before the Stop is acknowledged
         live, agent = self.sessions[ref.session_id], None
         if handle.execution_state == 'running':
             # Latches are written under the lock adopt_agent takes on the executor thread, BEFORE the

@@ -434,19 +434,50 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
     return holder._execute_write(write)
 
 
-def resume_lost_session_inputs(holder, *, epoch: int, cutoff: float, max_attempts: int, skip_principals=()) -> list[str]:
+def _turn_ids(row, payload):
+    """The ids a turn's own user row is stored under (``platform_message_id``): the admission id an
+    authority turn persists, or the platform's inbound message id a native turn persists."""
+    event = (payload.get('native_text_v1') or {}).get('event') or {}
+    return [str(i) for i in (row['admission_id'], event.get('message_id')) if i]
+
+
+def lost_turn_progress(conn, row, payload, targets):
+    """``(stored, finished)`` of a lost turn by its own identity, never by text: whether its user row
+    reached the transcript, and whether a final reply (an assistant row with no tool call) is the last
+    thing stored after it. A finished turn lost only its commit or delivery: regenerating it would
+    answer twice."""
+    ids = _turn_ids(row, payload)
+    marks = ','.join('?' * len(targets))
+    first = conn.execute(f"SELECT MIN(id) FROM messages WHERE session_id IN ({marks}) AND role='user' "
+                         f"AND platform_message_id IN ({','.join('?' * len(ids))})", (*targets, *ids)).fetchone()[0]
+    if first is None:
+        return False, False
+    last = conn.execute(f"SELECT role, tool_calls, content FROM messages WHERE session_id IN ({marks}) AND id > ? "
+                        "AND role IN ('user','assistant','tool') ORDER BY id DESC LIMIT 1", (*targets, first)).fetchone()
+    finished = (last is not None and last['role'] == 'assistant' and not last['tool_calls']
+                and bool((last['content'] or '').strip()))
+    return True, finished
+
+
+def resume_lost_session_inputs(holder, *, epoch: int, cutoff: float, max_attempts: int, skip_principals=(),
+                               skip_sessions=(), skip_admissions=()) -> list[str]:
     """Queue each turn a dead process left ``unknown`` again, in its own FIFO place (its ``seq``),
     marked ``crash_resume_v1`` so its execution runs a recovery turn instead of the request again.
 
     Only a fresh turn (its conversation was active at or after ``cutoff``) with resume attempts
     left; a resumed turn that dies again counts one more attempt. A Kanban card attempt (its
-    dispatcher owns retries) and ``skip_principals`` (cron) keep the fence. Returns the ids requeued."""
+    dispatcher owns retries), ``skip_principals`` (cron), rows on ``skip_sessions`` (closed by
+    their person) and ``skip_admissions`` (stopped by their person) keep the fence, and so does a
+    turn whose final reply is already stored (``lost_turn_progress``). The marker records whether the
+    turn's own request row was stored, so the recovery turn never guesses it from text. Returns the
+    ids requeued."""
     def write(conn):
         _epoch(conn, epoch)
         resumed = []
         for row in conn.execute("SELECT * FROM session_admissions WHERE status='unknown' ORDER BY seq").fetchall():
             payload = json.loads(row['payload_json'])
-            if row['principal_id'] in skip_principals or 'kanban_card_v1' in payload:
+            if (row['principal_id'] in skip_principals or row['target_session_id'] in skip_sessions
+                    or row['admission_id'] in skip_admissions or 'kanban_card_v1' in payload):
                 continue
             attempt = int((payload.get('crash_resume_v1') or {}).get('attempt') or 0)
             targets = list({row['target_session_id'], *json.loads(row['lineage_json'])})
@@ -454,7 +485,10 @@ def resume_lost_session_inputs(holder, *, epoch: int, cutoff: float, max_attempt
                                 targets).fetchone()[0]
             if attempt >= max_attempts or last is None or last < cutoff:
                 continue
-            payload['crash_resume_v1'] = {'attempt': attempt + 1}
+            stored, finished = lost_turn_progress(conn, row, payload, targets)
+            if finished:
+                continue
+            payload['crash_resume_v1'] = {'attempt': attempt + 1, 'stored': stored}
             _retire_admission_workers(conn, row, row['owner_epoch'])
             # The digest stays: an exact retry of the original request still maps to this row.
             conn.execute("UPDATE session_admissions SET status='queued',outcome=NULL,owner_epoch=?,generation=NULL,"

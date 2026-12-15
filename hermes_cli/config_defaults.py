@@ -2598,13 +2598,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # missing or broken. Empty = System32 OpenSSH, then Git for Windows' ssh.exe, then PATH.
         # Read by the app before its first window; restart to apply. Ignored off-Windows.
         "ssh_path": "",
-        # Auto-continue a turn killed by a crash: resuming re-submits the interrupted prompt if
-        # fresh; a stale one just shows the recovered partial transcript.
+        # Resume a turn a crash, reboot or forced shutdown cut short, on every surface (Desktop/TUI/
+        # CLI, messaging, API server, webhook/hosted and automation turns; not cron or Kanban cards):
+        # the next gateway start runs it again as a recovery turn (tools may already have run).
+        # A person's Stop or close and an already-saved final reply are never resumed. Off: the lost
+        # turn waits for /discard (unattended turns settle interrupted).
         "auto_continue": {
             "enabled": True,
             # How recent the interruption must be to auto-continue (minutes).
             "freshness_minutes": 15,
-            "max_attempts": 2,  # Crash-loop breaker: max automatic re-runs of one interrupted turn.
+            "max_attempts": 2,  # Crash-loop breaker: max extra executions of one interrupted turn.
         },
     },
 

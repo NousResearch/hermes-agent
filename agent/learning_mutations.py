@@ -16,6 +16,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+from agent.memory_provenance import WriteSource, attributed_to, describe_source
+
 _MEMORY_FILES = {"memory": "MEMORY.md", "profile": "USER.md"}
 _STORE_TARGETS = {"memory": "memory", "profile": "user"}  # journey source -> MemoryStore target
 
@@ -113,7 +115,10 @@ def _mutate_memory(node_id: str, replacement: str | None) -> dict[str, Any]:
                           "over_budget")
         return new_entries, message
 
-    result = load_on_disk_store()._mutate(_STORE_TARGETS[source], _apply)
+    # A Journey edit is the user's own change: the edited version is attributed to it, and the
+    # version it replaced keeps its sources as history.
+    with attributed_to(WriteSource(origin="journey_edit") if replacement is not None else None):
+        result = load_on_disk_store()._mutate(_STORE_TARGETS[source], _apply)
     if not result.get("success"):
         return {"ok": False, "message": result.get("error", f"{name} write failed")}
     return {"ok": True, "message": message}
@@ -143,9 +148,11 @@ def node_detail(node_id: str) -> dict[str, Any]:
 
 
 def _memory_detail(node_id: str) -> dict[str, Any]:
-    _, chunks, local = _locate_memory(node_id)
+    path, chunks, local = _locate_memory(node_id)
     body = chunks[local].strip()
-    return {"ok": True, "kind": "memory", "id": node_id, "label": body.splitlines()[0][:80], "content": body}
+    return {"ok": True, "kind": "memory", "id": node_id, "label": body.splitlines()[0][:80], "content": body,
+            # Where it came from, with each chat/file checked for access now (never its contents).
+            "source": describe_source(path, body)}
 
 
 def _skill_detail(node_id: str) -> dict[str, Any]:

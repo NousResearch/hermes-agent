@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.memory_provenance import record_committed_write
 from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message
 
@@ -400,6 +401,10 @@ class MemoryStore:
 
             mkdir_under_hermes_home(path.parent)
             self._write_file(path, result[0])
+            try:
+                record_committed_write(path, before, result[0], extra_fields)
+            except Exception as exc:  # the write landed; a lost source note must not undo it
+                logger.warning("Could not record the source of a %s write: %s", path.name, exc)
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:

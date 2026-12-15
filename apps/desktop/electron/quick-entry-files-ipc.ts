@@ -13,9 +13,19 @@ export function installQuickEntryFiles(isQuickEntrySender: (sender: WebContents)
     stat: file => fs.promises.stat(file).then(stat => ({ isFile: stat.isFile() }))
   })
 
-  const handle = (name: string, callback: (owner: number, value: unknown) => unknown) =>
+  // The bound Quick Entry renderer, visible or not. A successful send hides the
+  // window BEFORE its renderer hears the result and releases what it sent, so
+  // a visibility-gated release was dropped and every send leaked its handles
+  // until the per-window cap refused later drops.
+  let bound: null | WebContents = null
+
+  const handle = (
+    name: string,
+    allowed: (sender: WebContents) => boolean,
+    callback: (owner: number, value: unknown) => unknown
+  ) =>
     ipcMain.handle(`hermes:quick-entry:${name}`, (event: IpcMainInvokeEvent, value: unknown) => {
-      if (!isQuickEntrySender(event.sender) || event.senderFrame !== event.sender.mainFrame) {
+      if (!allowed(event.sender) || event.senderFrame !== event.sender.mainFrame) {
         if (name === 'release-file') {
           return
         }
@@ -25,12 +35,19 @@ export function installQuickEntryFiles(isQuickEntrySender: (sender: WebContents)
       return callback(event.sender.id, value)
     })
 
-  handle('stage-file', (owner, file) => files.stage(owner, file))
-  handle('release-file', (owner, id) => files.release(owner, id))
+  handle('stage-file', isQuickEntrySender, (owner, file) => files.stage(owner, file))
+  // Releasing only ever shrinks the sender's own handles, so it needs the
+  // Quick Entry renderer, not a visible window.
+  handle(
+    'release-file',
+    sender => sender === bound || isQuickEntrySender(sender),
+    (owner, id) => files.release(owner, id)
+  )
 
   return {
     claim: files.claim,
     bind(win: BrowserWindow) {
+      bound = win.webContents
       const owner = win.webContents.id
       const clear = () => files.clear(owner)
       // Not on hide: a draft retained across a hide (a send still pending

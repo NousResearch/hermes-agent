@@ -201,6 +201,29 @@ describe('QuickEntryApp', () => {
     expect(releaseFile).toHaveBeenCalledExactlyOnceWith('held')
   })
 
+  it('releases the sent file handles only once the send is accepted, even after a blur', async () => {
+    let accept!: (value: unknown) => void
+    const releaseFile = vi.fn()
+    Object.assign(window.hermesDesktop!, { getPathForFile: () => '/docs/report.pdf' })
+    Object.assign(window.hermesDesktop!.quickEntry!, {
+      releaseFile,
+      stageFile: async () => ({ id: 'held', label: 'report.pdf' }),
+      submit: vi.fn(() => new Promise(resolve => (accept = resolve)))
+    })
+    render(<QuickEntryApp />)
+    act(() => pushState?.({ connected: true, current: { agent: 'work', chat: 'alpha', machine: 'local' }, sessions: [] }))
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'summarize' } })
+    await act(async () => void fireEvent.drop(input, { dataTransfer: { files: [new File([], 'report.pdf')] } }))
+    await act(async () => void fireEvent.keyDown(input, { key: 'Enter' }))
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+    expect(releaseFile).not.toHaveBeenCalled()
+    await act(async () => accept({ ok: true }))
+    expect(releaseFile).toHaveBeenCalledExactlyOnceWith('held')
+  })
+
   it.each(['reopen', 'switch chat'])('releases an unfinished file drop on %s', async action => {
     let shown!: () => void
     let finish!: (value: unknown) => void

@@ -82,7 +82,60 @@ async def finish():
     return statistics.median(samples)
 
 
+def trim():
+    module = importlib.import_module("agent.moa_loop")
+    slot = {"provider": "openrouter", "model": "small-window"}
+    rows = [
+        {"role": "system", "content": "advisory system prompt"},
+        *[{"role": role, "content": f"{role[0]}{i} " + "x" * 400}
+          for i in range(250) for role in ("user", "assistant")],
+        {"role": "user", "content": "judge the state above"},
+    ]
+    lengths = {("openrouter", "small-window"): 12000}
+    samples = []
+    for i in range(23):
+        start = time.perf_counter_ns()
+        result = module._trim_messages_for_reference(
+            rows, slot, slot, reserve_output_tokens=50, context_length_cache=lengths,
+        )
+        if i >= 3:
+            samples.append(time.perf_counter_ns() - start)
+        assert result == [rows[0], *rows[-97:]]
+    return statistics.median(samples)
+
+
+def cache_plan():
+    plan = importlib.import_module("agent.conversation_loop")._redecorate_prompt_cache_for_provider
+    tools = [
+        {"type": "function", "function": {
+            "name": f"lookup_{i}", "description": "Read a value",
+            "parameters": {"type": "object", "properties": {
+                f"arg_{n}": {"type": "string", "description": "sample " * 16} for n in range(9)}},
+        }} for i in range(60)
+    ]
+    tools[-1]["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
+    messages = [{"role": "system", "content": "stable\ndynamic"}, {"role": "user", "content": "look up a value"}]
+    original = json.dumps([tools, messages])
+    agent = SimpleNamespace(
+        _cached_system_prompt=messages[0]["content"], _cached_system_prompt_static="stable\n",
+        _use_prompt_caching=True, _use_native_cache_layout=True, _cache_ttl="5m", provider="anthropic",
+        model="claude-sonnet-4-5", tools=tools, _direct_native_anthropic_tool_cache_capability=lambda: True,
+    )
+    samples = []
+    for i in range(105):
+        start = time.perf_counter_ns()
+        _, _, planned = plan(agent, messages, tools_for_api=tools)
+        if i >= 5:
+            samples.append(time.perf_counter_ns() - start)
+        assert "cache_control" in planned[-1]
+        planned[0]["function"]["parameters"]["properties"].clear()
+    assert json.dumps([tools, messages]) == original
+    return statistics.median(samples)
+
+
 PROBES = {
+    "trim": trim,
+    "cache": cache_plan,
     "discovery": discovery,
     "unique": lambda: history(False),
     "rebuilt": lambda: history(True),

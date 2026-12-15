@@ -32,6 +32,8 @@ interface EntryProps {
 function Entry({ createOwner, render, reserve, state }: EntryProps) {
   const owner = useMemo(createOwner, [createOwner])
   useLayoutEffect(() => owner.mount(), [owner])
+  // A pane split or drawer transition moves the floor without a window resize.
+  useLayoutEffect(() => owner.cancelScatter, [owner, state.width, state.height, state.composer.top])
   const value = useMemo(() => ({ chat: { ...state, ...owner.actions }, reserve }), [state, owner, reserve])
   return (
     <ChatOverlayContext value={value}>

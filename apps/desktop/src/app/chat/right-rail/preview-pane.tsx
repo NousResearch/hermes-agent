@@ -326,6 +326,24 @@ export function PreviewLoadError({
   )
 }
 
+function RemoteHtmlBody({ html, title }: { html: ReturnType<typeof useRemoteHtmlPreviewData>; title: string }) {
+  const { t } = useI18n()
+
+  if (!html.document) {
+    return <PreviewEmptyState body={title} title={html.fullRead ? t.preview.unavailable : t.preview.loading} />
+  }
+
+  return (
+    <PreviewDocumentFrame
+      className="absolute inset-0 size-full border-0 bg-white"
+      referrerPolicy="no-referrer"
+      sandbox=""
+      srcDoc={html.document}
+      title={title}
+    />
+  )
+}
+
 /** The body of a tab that is not a web page: a generated artifact or a file. */
 function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
   return props.target.kind === 'artifact' ? (
@@ -461,14 +479,9 @@ export function PreviewPane({
   const isRemoteHtmlTarget =
     target.kind === 'file' && target.previewKind === 'html' && Boolean(target.dataUrl || target.transient)
 
-  // The mode lives on the store tab, so only a tab-backed pane can flip it. A
-  // remote HTML file whose data URL failed validation arrives as a source-only
-  // transient target; it has no rendered path to offer.
-  const canRenderHtmlFile =
-    Boolean(tabId) &&
-    target.kind === 'file' &&
-    target.previewKind === 'html' &&
-    (!target.transient || Boolean(target.dataUrl))
+  // Transient remote files have no inline data URL. The warning offers
+  // Preview explicitly; selecting it must never navigate a native webview.
+  const canRenderHtmlFile = Boolean(tabId) && target.kind === 'file' && target.previewKind === 'html'
 
   const selectRenderMode = (next: PreviewRenderMode) => {
     if (tabId) {
@@ -497,7 +510,7 @@ export function PreviewPane({
     }
   }, [tabId, target.kind])
 
-  const isRemoteHtml = isRemoteHtmlTarget && renderMode !== 'source' && Boolean(target.dataUrl)
+  const isRemoteHtml = isRemoteHtmlTarget && renderMode !== 'source'
 
   const webSurface = webPreviewSurface(isWebPreview, isRemoteHtml)
   const usesBrowserIframe = webSurface === 'iframe'
@@ -1517,18 +1530,11 @@ export function PreviewPane({
             )}
             ref={hostRef}
           />
-          {isRemoteHtml && (
-            <PreviewDocumentFrame
-              className="absolute inset-0 size-full border-0 bg-white"
-              referrerPolicy="no-referrer"
-              sandbox=""
-              srcDoc={remoteHtml.document || ''}
-              title={target.label || copy.fallbackTitle}
-            />
-          )}
+          {isRemoteHtml && <RemoteHtmlBody html={remoteHtml} title={target.label || copy.fallbackTitle} />}
           {!isWebPreview && (
             <PreviewDocumentBody
               autoReloadKey={reloads.localAutoReloadKey}
+              initialSource={remoteHtml.fullRead}
               onClose={onClose}
               onSelectRendered={canRenderHtmlFile ? () => selectRenderMode('preview') : undefined}
               reloadKey={reloads.localReloadKey}

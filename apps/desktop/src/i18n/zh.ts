@@ -29,6 +29,7 @@ import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
+import { zhReportExport } from './zh_report_export'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
@@ -303,6 +304,7 @@ export const zhOverrides = {
       autoFallback: (engine, vendor, next) => `${engine} 无法使用你的 ${vendor} 账户启动，因此本次通话自动改用${next}。`,
       authFallbackQuota: (engine, account, vendor) => `你的 ${account} 语音额度已用完，因此本次 ${engine} 通话使用你的 ${vendor} API 密钥（按分钟计费）。`,
       authFallbackRefused: (engine, account, vendor) => `你的 ${account} 套餐拒绝了 ${engine}，因此本次通话使用你的 ${vendor} API 密钥（按分钟计费）。`,
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `你的 ${vendor} API 密钥无法接通这次 ${engine} 通话，因此改用你的 Nous 额度（按秒计费）。` : `你的 ${account} 套餐无法接通这次 ${engine} 通话，因此改用你的 Nous 额度（按秒计费）。`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} 无法使用你的 ${account} 套餐启动：语音额度已用完或套餐不含语音。将 ${engine} 切换到你的 ${vendor} API 密钥即可继续。` : `${engine} 无法使用你的 ${account} 套餐启动：语音额度已用完或套餐不含语音。添加 ${vendor} API 密钥即可继续。`,
       useApiKey: vendor => `使用 ${vendor} API 密钥`,
       microphoneAccessDenied: '麦克风访问被拒绝。',
@@ -693,6 +695,7 @@ export const zhOverrides = {
       saving: '正在保存…',
       updated: '已更新保存项',
       keepSecretPlaceholder: '留空则保持不变',
+      editOutdated: '此项已更改。请关闭后重新打开以编辑最新版本。',
       editUnsupported: '此版本的 Hermes 尚不能编辑已保存项。请更新 Hermes，或删除此项后重新添加。',
       otpField: '验证器密钥',
       otpPlaceholder: 'Base32 密钥或 otpauth:// 链接',
@@ -1254,7 +1257,7 @@ export const zhOverrides = {
         conciseResponses: '回复会被朗读时，要求用几句简短、适合口语的话作答（不用表格或代码块）。关闭后口述按键入处理。',
         autoTts: '自动朗读助手回复。',
         voiceChatMode:
-          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1.1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。',
+          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1.1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。 Auto 下 gpt-live 先使用登录，再使用密钥，最后使用 Nous 额度（有付费权限的 Nous 账户，按秒计费），其他方式无法接通时也会改用它。',
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填写自定义音色 ID。',
           instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
@@ -1473,7 +1476,29 @@ export const zhOverrides = {
       shortcutDesc: '至少需要一个修饰键，例如 CommandOrControl+Shift+Space。',
       active: '快捷键已生效。',
       takenBy: '此快捷键已被其他应用占用，请换一个。',
-      invalidShortcut: '不是有效的快捷键。请至少包含一个修饰键。'
+      invalidShortcut: '不是有效的快捷键。请至少包含一个修饰键。',
+      ask: '询问 Hermes…',
+      disconnected: '未连接，请打开 Hermes 重新连接',
+      sendTo: '发送至',
+      targetSession: '目标会话',
+      currentChat: '当前聊天',
+      newSession: '新建会话',
+      captureExpired: '窗口截图已过期。',
+      unconfirmed: '发送状态未确认。请先检查聊天再重发。按 Esc 关闭。',
+      sendFailed: '无法发送提示。',
+      wrongChat: '提示可能已发送到其他聊天。重发前请先确认。',
+      attachWindow: '窗口…',
+      windowSearch: '按名称查找窗口',
+      windowNone: '没有匹配的已打开窗口。',
+      windowRemove: '移除窗口',
+      windowCaptureFailed: '该窗口已关闭或无法截取。未附加任何内容。',
+      windowExpired: '窗口列表已过期。请重新搜索。',
+      windowPermission: '请允许 Hermes 录制屏幕，以截取其他应用的窗口。',
+      windowOwnerUnavailable: '无法确认这些窗口属于哪个应用。请尝试其他应用的窗口。',
+      windowX11FrameUnavailable: '无法验证 X11 窗口边框。请使用为每个窗口提供独立边框的窗口管理器，或仅发送文本。',
+      windowX11Unavailable: '无法列出窗口。请确认 X11 或 XWayland 正在运行，且已安装 xprop 和 xwininfo。',
+      windowListFailed: '无法列出已打开的窗口。',
+      windowReattach: '窗口图像未发送。请重新附加该窗口以包含它。'
     },
     credentials: {
       pasteKey: '粘贴密钥',
@@ -3553,23 +3578,33 @@ export const zhOverrides = {
     voiceEngine: '语音聊天引擎',
     voiceEngineChained: '语音转文字 + Hermes 语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给 Hermes）',
-    voiceEngineLiveNeedsKey: 'GPT-Live：登录或添加 OpenAI API 密钥',
+    voiceEngineLiveNeedsKey: 'GPT-Live：登录 Nous 或 ChatGPT，或添加 OpenAI API 密钥',
     voiceEngineGeminiLive: 'Gemini Live（全双工，委托给 Hermes）',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live：添加 Gemini API 密钥',
-    voiceEngineNotInNous: '实时语音使用你自己的 OpenAI、xAI、Google 或 ElevenLabs 账户，而不是你的 Nous 订阅。语音转文字 + Hermes 语音可通过 Nous 使用。',
-    voiceAccessDescription: '实时语音使用你的订阅登录或你自己的 API 密钥。两者都有时，先用订阅；当套餐的语音额度用完时由 API 密钥接替。',
+    voiceEngineNotInNous: 'GPT-Live 可使用你的 Nous 账户（付费权限）、ChatGPT 登录或 OpenAI 密钥；其他实时语音使用你自己的 xAI、Google 或 ElevenLabs 账户。语音转文字 + Hermes 语音可用 Nous。',
+    voiceAccessDescription: '实时语音使用你的订阅登录、你自己的 API 密钥或（GPT-Live）你的 Nous 账户。自动模式下先用你自己的订阅，再用 API 密钥，最后用 Nous 额度，前一项无法接通时才用下一项。',
     voiceAccessUse: engine => `${engine} 使用`,
     voiceAccessAuto: '先订阅，再 API 密钥',
+    voiceAccessAutoNous: '先订阅，再 API 密钥，最后 Nous',
     voiceAccessSubscriptionOnly: '仅订阅',
     voiceAccessApiKeyOnly: vendor => `仅 ${vendor} API 密钥`,
+    voiceAccessNousOnly: '仅 Nous 额度',
     voiceAccessSignedIn: account => `${account} 登录：已连接`,
     voiceAccessNotSignedIn: account => `${account} 登录：未连接`,
     voiceAccessNoSubscription: (engine, vendor) => `${engine} 没有登录选项：它使用你的 ${vendor} API 密钥。`,
     voiceAccessKeyAdded: vendor => `${vendor} API 密钥：已添加`,
     voiceAccessKeyMissing: vendor => `${vendor} API 密钥：未添加`,
+    voiceAccessNous: held => (held ? 'Nous 额度：可用（付费 Nous 账户）' : 'Nous 额度：不可用（需要付费 Nous 账户）'),
+    voiceAccessNousRefresh: 'Nous 额度：通话开始时会刷新你的 Nous 登录',
     voiceAccessAddKey: '添加 API 密钥',
-    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `下次通话：你的 ${account} 套餐，用完后改用 API 密钥` : `下次通话：你的 ${account} 套餐`),
+    voiceAccessNextSubscription: account => `下次通话：你的 ${account} 套餐`,
+    voiceAccessNextChain: steps => `下次通话：${steps}（前一项无法接通时才用下一项）`,
+    voiceAccessThen: (before, after) => `${before}，然后${after}`,
+    voiceAccessStepPlan: account => `你的 ${account} 套餐`,
+    voiceAccessStepApiKey: vendor => `你的 ${vendor} API 密钥`,
+    voiceAccessStepNous: '你的 Nous 额度',
     voiceAccessNextApiKey: vendor => `下次通话：你的 ${vendor} API 密钥（按分钟计费）`,
+    voiceAccessNextNous: '下次通话：你的 Nous 额度（按秒计费）',
     voiceAccessNextNone: '下次通话：暂不可用。',
     voiceAccessNextPinned: '下次通话：此选项下不可用。请登录，或在上方选择其他选项。',
     voiceEngineChangeFailed: '无法更改语音聊天引擎',
@@ -4582,7 +4617,8 @@ export const zhOverrides = {
       sentTitle: '已发送到对话',
       sentMessage: count => `已将 ${count} 条日志添加到输入框`
     },
-    web: zhPreviewWeb
+    web: zhPreviewWeb,
+    reportExport: zhReportExport
   },
 
   interfaceMode: {

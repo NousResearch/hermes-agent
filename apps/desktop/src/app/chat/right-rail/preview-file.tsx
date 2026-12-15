@@ -62,6 +62,7 @@ import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { ReportExportMenu } from './report-export-menu'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
 const TEXT_PREVIEW_MAX_BYTES = 512 * 1024
@@ -865,8 +866,78 @@ function useInPlaceRenameReset(
   }, [filePath, reloadKey])
 }
 
-export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered, reloadKey, sessionId, target }: {
+function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, sessionId, text, truncated }: {
+  canEdit: boolean
+  filePath: string
+  isMarkdown: boolean
+  mode: PreviewViewMode
+  onEdit: () => void
+  sessionId?: string
+  text: string
+  truncated?: boolean
+}) {
+  const { t } = useI18n()
+  // Export works on the whole rendered report, never a truncated read.
+  const exportable = isMarkdown && mode === 'rendered' && !truncated
+
+  if (!canEdit && !exportable) {
+    return null
+  }
+
+  return (
+    <>
+      {exportable && <ReportExportMenu filePath={filePath} sessionId={sessionId} text={text} />}
+      {canEdit && (
+        <Tip label={`${t.preview.edit} (e)`}>
+          <button
+            className="flex items-center gap-1 text-[0.625rem] font-bold text-muted-foreground underline-offset-4 transition-colors hover:text-foreground"
+            onClick={onEdit}
+            type="button"
+          >
+            <Pencil className="size-3" />
+            {t.preview.edit}
+          </button>
+        </Tip>
+      )}
+    </>
+  )
+}
+
+function FilePreviewWarning({ target, state, onSelectRendered, showSource }: {
+  target: PreviewTarget
+  state: LocalPreviewState
+  onSelectRendered?: () => void
+  showSource: () => void
+}) {
+  const { t } = useI18n()
+  const binary = target.binary || state.binary
+  const size = target.byteSize || state.byteSize
+
+  if (!binary && target.transient && !target.dataUrl && onSelectRendered) {
+    return (
+      <PreviewEmptyState
+        body={`${target.label} · ${formatBytes(size)}`}
+        primaryAction={{ label: t.preview.previewAnyway, onClick: onSelectRendered }}
+        secondaryAction={{ label: t.preview.source, onClick: showSource }}
+        title={t.preview.largeTitle}
+        tone="warning"
+      />
+    )
+  }
+
+  return (
+    <PreviewEmptyState
+      body={binary ? t.preview.binaryBody(target.label) : t.preview.largeBody(target.label, formatBytes(size))}
+      primaryAction={{ label: t.preview.previewAnyway, onClick: showSource }}
+      title={binary ? t.preview.binaryTitle : t.preview.largeTitle}
+      tone="warning"
+    />
+  )
+}
+
+export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, target }: {
   autoReloadKey?: number
+  initialSource?: boolean
   onClose?: () => void
   onSelectRendered?: () => void
   reloadKey: number
@@ -875,7 +946,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
 }) {
   const { t } = useI18n()
   const [state, setState] = useState<LocalPreviewState>({ loading: true })
-  const [forcePreview, setForcePreview] = useState(false)
+  const [forcePreview, setForcePreview] = useState(initialSource)
   const [pdfError, setPdfError] = useState<string>()
   const [pdfUrl, setPdfUrl] = useState<string>()
   // User-picked view; null = auto (diff when changed, else rendered markdown,
@@ -1306,15 +1377,12 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     !forcePreview &&
     (target.binary || target.large || state.binary || (state.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES)
   ) {
-    const binary = target.binary || state.binary
-    const size = target.byteSize || state.byteSize
-
     return (
-      <PreviewEmptyState
-        body={binary ? t.preview.binaryBody(target.label) : t.preview.largeBody(target.label, formatBytes(size))}
-        primaryAction={{ label: t.preview.previewAnyway, onClick: () => setForcePreview(true) }}
-        title={binary ? t.preview.binaryTitle : t.preview.largeTitle}
-        tone="warning"
+      <FilePreviewWarning
+        onSelectRendered={onSelectRendered}
+        showSource={() => setForcePreview(true)}
+        state={state}
+        target={target}
       />
     )
   }
@@ -1399,18 +1467,16 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
           modes={modes}
           onSelect={selectMode}
           trailing={
-            canEdit ? (
-              <Tip label={`${t.preview.edit} (e)`}>
-                <button
-                  className="flex items-center gap-1 text-[0.625rem] font-bold text-muted-foreground underline-offset-4 transition-colors hover:text-foreground"
-                  onClick={beginEdit}
-                  type="button"
-                >
-                  <Pencil className="size-3" />
-                  {t.preview.edit}
-                </button>
-              </Tip>
-            ) : null
+            <PreviewTrailingActions
+              canEdit={canEdit}
+              filePath={filePath}
+              isMarkdown={isMarkdown}
+              mode={mode}
+              onEdit={beginEdit}
+              sessionId={sessionId}
+              text={state.text}
+              truncated={state.truncated}
+            />
           }
         />
         <div className="min-h-0 flex-1 overflow-auto">

@@ -20,6 +20,9 @@ _registry = HandlerRegistry()
 _ATTACHMENT_MAX_BYTES = 256 * 1024 * 1024
 _ATTACH_BYTES_MAX_BYTES = 25 * 1024 * 1024
 _PDF_ATTACH_MAX_BYTES = 50 * 1024 * 1024
+# Decoded audio/video bytes per media.attach_bytes: OpenAI's per-request decoded-audio cap. Its base64
+# (~86 MiB) fits the Desktop/web WebSocket frame cap (384 MiB, web_server_boundary.py).
+_MEDIA_ATTACH_BYTES_MAX_BYTES = 64 * 1024 * 1024
 _PDF_ATTACH_MAX_PAGES = 25
 
 

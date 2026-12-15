@@ -37,6 +37,7 @@ import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
+import { enReportExport } from './en_report_export'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
@@ -475,6 +476,7 @@ export const en: Translations = {
       autoFallback: (engine, vendor, next) => `${engine} didn't start with your ${vendor} account, so Auto is using ${next} for this call.`,
       authFallbackQuota: (engine, account, vendor) => `Your ${account} voice allowance is used up, so this ${engine} call runs on your ${vendor} API key (billed per minute).`,
       authFallbackRefused: (engine, account, vendor) => `Your ${account} plan refused ${engine}, so this call runs on your ${vendor} API key (billed per minute).`,
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `Your ${vendor} API key couldn't take this ${engine} call, so it runs on your Nous credits (billed per second).` : `Your ${account} plan couldn't take this ${engine} call, so it runs on your Nous credits (billed per second).`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Switch ${engine} to your ${vendor} API key to keep talking.` : `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Add an ${vendor} API key to keep talking.`,
       useApiKey: vendor => `Use ${vendor} API key`,
       microphoneAccessDenied: 'Microphone access denied.',
@@ -965,6 +967,7 @@ export const en: Translations = {
       saving: 'Saving…',
       updated: 'Saved item updated',
       keepSecretPlaceholder: 'Leave blank to keep',
+      editOutdated: 'This item changed. Close and reopen it to edit the latest version.',
       editUnsupported:
         'This Hermes version can’t edit saved items yet. Update Hermes, or delete this item and add it again.',
       otpField: 'Authenticator key',
@@ -1343,7 +1346,29 @@ export const en: Translations = {
       shortcutDesc: 'Needs at least one modifier, e.g. CommandOrControl+Shift+Space.',
       active: 'Shortcut is active.',
       takenBy: 'Another app already uses this shortcut — pick a different one.',
-      invalidShortcut: 'Not a valid shortcut. Include at least one modifier key.'
+      invalidShortcut: 'Not a valid shortcut. Include at least one modifier key.',
+      ask: 'Ask Hermes…',
+      disconnected: 'Not connected — open Hermes to reconnect',
+      sendTo: 'Send to',
+      targetSession: 'Target chat',
+      currentChat: 'Current chat',
+      newSession: 'New chat',
+      captureExpired: 'This window capture has expired.',
+      unconfirmed: 'Delivery unconfirmed. Check the chat before sending again. Press Esc to dismiss.',
+      sendFailed: 'The prompt could not be sent.',
+      wrongChat: 'The prompt may have reached another chat. Check before sending again.',
+      attachWindow: 'Window…',
+      windowSearch: 'Find a window by name',
+      windowNone: 'No open window matches.',
+      windowRemove: 'Remove window',
+      windowCaptureFailed: 'That window is closed or could not be captured. Nothing was attached.',
+      windowExpired: 'That window list is out of date. Search again.',
+      windowPermission: 'Allow Screen Recording for Hermes to capture another app’s window.',
+      windowOwnerUnavailable: 'Hermes can’t verify which app owns these windows. Try a window from another app.',
+      windowX11FrameUnavailable: 'Cannot verify X11 window frames. Use a window manager that gives each window its own frame, or send text only.',
+      windowX11Unavailable: 'Cannot list windows. Check that X11 or XWayland is running and xprop and xwininfo are installed.',
+      windowListFailed: 'Could not list open windows.',
+      windowReattach: 'The window image was not sent. Attach the window again to include it.'
     },
     credentials: {
       pasteKey: 'Paste key',
@@ -3588,24 +3613,34 @@ export const en: Translations = {
     voiceEngine: 'Voice chat engine',
     voiceEngineChained: 'Speech-to-text + Hermes voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to Hermes)',
-    voiceEngineLiveNeedsKey: 'GPT-Live: sign in or add an OpenAI API key',
+    voiceEngineLiveNeedsKey: 'GPT-Live: sign in to Nous or ChatGPT, or add an OpenAI API key',
     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delegates to Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: add a Gemini API key',
-    voiceEngineNotInNous: 'Live voices run on your own OpenAI, xAI, Google or ElevenLabs account, not on your Nous subscription. Speech-to-text + Hermes voice works with Nous.',
-    voiceAccessDescription: 'Live voices run on your subscription sign-in or your own API key. With both, the subscription goes first and the API key takes over when the plan\'s voice allowance runs out.',
+    voiceEngineNotInNous: 'GPT-Live runs on your Nous account (paid access), your ChatGPT sign-in or an OpenAI key; the other live voices run on your own xAI, Google or ElevenLabs account. Speech-to-text + Hermes voice works with Nous.',
+    voiceAccessDescription: 'Live voices run on your subscription sign-in, your own API key or (GPT-Live) your Nous account. Under Auto your own sign-in goes first, then your API key, then Nous credits, each used when the one before can\'t take the call.',
     voiceAccessUse: engine => `${engine} runs on`,
     voiceAccessAuto: 'Subscription first, then API key',
+    voiceAccessAutoNous: 'Subscription first, then API key, then Nous',
     voiceAccessSubscriptionOnly: 'Subscription only',
     voiceAccessApiKeyOnly: vendor => `${vendor} API key only`,
+    voiceAccessNousOnly: 'Nous credits only',
     voiceAccessSignedIn: account => `${account} sign-in: connected`,
     voiceAccessNotSignedIn: account => `${account} sign-in: not connected`,
     voiceAccessNoSubscription: (engine, vendor) =>
       `${engine} has no sign-in option: it runs on your ${vendor} API key.`,
     voiceAccessKeyAdded: vendor => `${vendor} API key: added`,
     voiceAccessKeyMissing: vendor => `${vendor} API key: not added`,
+    voiceAccessNous: held => (held ? 'Nous credits: available (paid Nous account)' : 'Nous credits: not available (needs a paid Nous account)'),
+    voiceAccessNousRefresh: 'Nous credits: your Nous login refreshes when a call starts',
     voiceAccessAddKey: 'Add API key',
-    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Next call: your ${account} plan, then your API key if it runs out` : `Next call: your ${account} plan`),
+    voiceAccessNextSubscription: account => `Next call: your ${account} plan`,
+    voiceAccessNextChain: steps => `Next call: ${steps}, each used when the one before can't take the call`,
+    voiceAccessThen: (before, after) => `${before}, then ${after}`,
+    voiceAccessStepPlan: account => `your ${account} plan`,
+    voiceAccessStepApiKey: vendor => `your ${vendor} API key`,
+    voiceAccessStepNous: 'your Nous credits',
     voiceAccessNextApiKey: vendor => `Next call: your ${vendor} API key (billed per minute)`,
+    voiceAccessNextNous: 'Next call: your Nous credits (billed per second)',
     voiceAccessNextNone: 'Next call: not available yet.',
     voiceAccessNextPinned: 'Next call: not available with this choice. Sign in, or pick another option above.',
     voiceEngineChangeFailed: 'Could not change the voice chat engine',
@@ -4706,7 +4741,8 @@ export const en: Translations = {
       sentTitle: 'Sent to chat',
       sentMessage: count => `${count} log entr${count === 1 ? 'y' : 'ies'} added to composer`
     },
-    web: enPreviewWeb
+    web: enPreviewWeb,
+    reportExport: enReportExport
   },
 
   interfaceMode: {

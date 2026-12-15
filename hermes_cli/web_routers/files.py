@@ -43,7 +43,7 @@ from hermes_cli.staged_uploads import (
 )
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_remote_media import remote_media_response
-from hermes_cli.web_upload_limit import CHAT_IMAGE_MAX_BYTES
+from hermes_cli.web_upload_limit import CHAT_IMAGE_MAX_BYTES, CHAT_MEDIA_MAX_BYTES
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
@@ -835,6 +835,66 @@ async def upload_chat_image(payload: ChatImageUpload, profile: Optional[str] = N
     return await asyncio.to_thread(_run)
 
 
+# MIME a staged clip is admitted under (a server-owned queue's ``attachments``); others fall back to
+# ``audio/<ext>`` / ``video/<ext>``.
+_CHAT_MEDIA_MIMES = {
+    ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg",
+    ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac", ".weba": "audio/webm",
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+    ".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".mpeg": "video/mpeg", ".mpg": "video/mpeg",
+}
+
+
+@router.post("/api/chat/media-upload")
+async def upload_chat_media(payload: ChatImageUpload, profile: Optional[str] = None):
+    """Persist a browser-picked audio file or video where the gateway can read it.
+
+    The Webapp's twin of ``image-upload`` for clips: the renderer then queues the returned
+    gateway-visible path with ``media.attach``, which decides per model whether it goes in
+    natively. Stored beside pasted images under ``HERMES_HOME/images/``.
+    """
+    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, media_kind
+
+    def _run():
+        data, _mime = _decode_data_url(payload.data_url)
+        if len(data) > CHAT_MEDIA_MAX_BYTES:
+            mb = CHAT_MEDIA_MAX_BYTES // (1024 * 1024)
+            raise HTTPException(status_code=413, detail=f"Clip is too large; cap is {mb} MB")
+        name = _sanitize_chat_image_filename(payload.filename)
+        ext = Path(name).suffix.lower()
+        if ext not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
+            raise HTTPException(status_code=400, detail="Unsupported audio or video type")
+        home = resolve_upload_home(profile)
+        from hermes_constants import apply_secure_dir_policy, assert_named_profile_home_live
+
+        media_dir = ensure_profile_subdir(
+            home,
+            str(_chat_image_dir(home).relative_to(home)),
+            denied="Image directory is not writable",
+            failed="Could not create image directory",
+        )
+        apply_secure_dir_policy(media_dir, home=home)
+        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(name).stem).strip("._-") or "clip"
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        target = media_dir / f"dashboard_{ts}_{secrets.token_hex(4)}_{stem}{ext}"
+
+        with removed_on_failure(target):
+            with _io_errors("Image directory is not writable", "Could not write clip"):
+                target.write_bytes(data)
+            try:
+                assert_named_profile_home_live(home)
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail="Profile was deleted during upload") from exc
+
+        # The streams decide (an audio-only .mp4/.webm/.mkv is audio), as the gateway's own staging does.
+        kind = media_kind(target) or ("audio" if ext in AUDIO_EXTENSIONS else "video")
+        subtype = _CHAT_MEDIA_MIMES.get(ext, f"/{ext.lstrip('.')}").split("/", 1)[1]
+        mime_type = f"{kind}/{subtype}"
+        return {"ok": True, "path": str(target), "name": target.name, "bytes": len(data), "mime_type": mime_type}
+
+    return await asyncio.to_thread(_run)
+
+
 @router.get("/api/files")
 def list_managed_files(request: Request, path: Optional[str] = None):
     policy, target, display_path = _resolve_managed_path(path, request)
@@ -1266,7 +1326,10 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
 @router.get("/api/fs/read-text")
 async def fs_read_text(
     path: str, request: Request = None, profile: Optional[str] = None, session_id: Optional[str] = None,
+    full_html: bool = False,
 ):
+    # Only an explicitly requested HTML document needs its closing markup and embedded assets.
+    limit = _FS_TEXT_SOURCE_MAX_BYTES if full_html and path.lower().endswith((".html", ".htm")) else _FS_TEXT_PREVIEW_MAX_BYTES
     session = await _fs_owned_session(session_id, profile)
     # A staged paste or pick previews from this host, as read-data-url reads it back to send.
     backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
@@ -1277,7 +1340,7 @@ async def fs_read_text(
                 backend,
                 path,
                 max_bytes=_FS_TEXT_SOURCE_MAX_BYTES,
-                read_limit=_FS_TEXT_PREVIEW_MAX_BYTES,
+                read_limit=limit,
             )
         except Exception as exc:
             _raise_fs_backend_error(exc)
@@ -1289,7 +1352,7 @@ async def fs_read_text(
             "mimeType": _fs_mime_type(type_path),
             "path": target,
             "text": data.decode("utf-8", errors="replace"),
-            "truncated": size > _FS_TEXT_PREVIEW_MAX_BYTES,
+            "truncated": size > limit,
         }
     profile_home = _fs_profile_home(profile)
     # A session's /workspace is its own sandbox, resolved as download resolves it.
@@ -1302,7 +1365,7 @@ async def fs_read_text(
     if st.st_size > _FS_TEXT_SOURCE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
     data = await asyncio.to_thread(
-        _fs_read_bytes, target, min(st.st_size, _FS_TEXT_PREVIEW_MAX_BYTES),
+        _fs_read_bytes, target, min(st.st_size, limit),
     )
     type_path = _fs_preview_type_path(path, target)
     return {
@@ -1312,8 +1375,29 @@ async def fs_read_text(
         "mimeType": _fs_mime_type(type_path),
         "path": str(target),
         "text": data.decode("utf-8", errors="replace"),
-        "truncated": st.st_size > _FS_TEXT_PREVIEW_MAX_BYTES,
+        "truncated": st.st_size > limit,
     }
+
+
+async def _guard_host_write(
+    target: Path, requested: str, session: Optional[dict], session_id: Optional[str], profile: Optional[str],
+) -> None:
+    """Refuse (403) a host write the spot editor would refuse: sensitive files, the agent's write
+    denylist, and a locked managed-files root. *target* is already resolved; *requested* is the path
+    as the client named it. Keep it in step with fs_write_text's inline checks: that body is pinned in
+    .github/codeql/trusted-functions.json, so it is not routed through this helper."""
+    # A relative path resolved against the session's cwd (else the process's), so walk its chain from there.
+    cwd = (session or {}).get("cwd") or "" if session_id is not None else os.getcwd()
+    await asyncio.to_thread(_refuse_sensitive_write, target, requested, Path(cwd))
+    # The agent's own write denylist (SSH keys, cloud credential dirs, the runtime's venv) applies here too,
+    # under the requested profile's scope so its own state.db / sessions/ count as protected. A save has
+    # no approval channel, so a path the file tools gate on approval (~/.ssh/config) fails closed.
+    with _config_profile_scope(profile):
+        denied = get_write_denied_error(str(target)) or is_write_approval_required(str(target))
+    if denied:
+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    if not await asyncio.to_thread(_is_host_file, str(target), profile):
+        await asyncio.to_thread(_hosted_fs_read_guard, target)
 
 
 @router.post("/api/fs/write-text")

@@ -1159,8 +1159,7 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
 
     stamp_missing_config()  # a missing config.yaml reads as current below: stamp its legacy browser settings
     # Validate before any side effect: sanitize_env_file() rewrites .env, never for refused (malformed) YAML.
-    stamp, latest_ver = read_config_version_stamp(raise_on_parse_error=True)
-    current_ver = 0 if stamp is None else stamp
+    read_config_version_stamp(raise_on_parse_error=True)
 
     try:
         fixes = sanitize_env_file()
@@ -1169,44 +1168,34 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
     except Exception:
         pass  # best-effort; never block migration on sanitize failure
 
-    # Auto-migration support floor (v12): an EXPLICIT on-disk ``_config_version`` below the floor is
-    # left untouched (deep-merge supplies defaults). Unversioned configs get legacy-key steps + stamp.
     from hermes_cli.config_migrations import (
-        MIGRATIONS, SUPPORT_FLOOR_VERSION, commit_migration, disable_suspicious_mcp_servers,
-        finish_migration_effects, run_migrations, support_floor_message)
+        _execute_migration_pass, commit_migration, finish_migration_effects,
+        prepare_readonly_home_for_migration_lock)
 
-    has_explicit_version = stamp is not None
-    floor_refused = has_explicit_version and current_ver < SUPPORT_FLOOR_VERSION and current_ver < latest_ver
-    newer = has_explicit_version and current_ver > latest_ver  # newer build's stamp: leave untouched
     effects = []
-    # Serialize the non-interactive read -> ladder -> effects -> write pass under _CONFIG_LOCK so
-    # in-process saves cannot land in the gap (_CONFIG_LOCK -> _env_write_lock is one-directional).
+    # Lock order: _CONFIG_LOCK -> _path_write_lock(config.yaml) -> _path_write_lock(.env).
+    cfg_path = get_config_path()
     with _CONFIG_LOCK:
-        original = read_raw_config()
-        unreadable = isinstance(original, FailedConfigRead)  # fallback doc: migrating it would wipe the file
-        config = copy.deepcopy(original)
-        if floor_refused or newer or unreadable:
-            msg = (f"config.yaml could not be read, so it was not migrated: {original.read_error}" if unreadable
-                   else newer_stamp_message(current_ver) if newer else support_floor_message())
-            results["warnings"].append(msg)
-            if unreadable:
-                results["failed_step"] = next((ver for ver, _ in MIGRATIONS if ver > current_ver), latest_ver)
-                results["failed_warning"] = msg
-            sys.stderr.write(f"⚠ hermes config: {msg}\n")
-            if not quiet:
-                print(f"  ⚠ {msg}")
-        else:
-            config = run_migrations(current_ver, results, quiet, config=config, effects=effects,
-                                    unversioned=not has_explicit_version)
-        failed = results.get("failed_step")
-        stamp_to = latest_ver if failed is None else (max(current_ver, failed - 1) if has_explicit_version else None)
-        if not (newer or unreadable):
-            disable_suspicious_mcp_servers(config, results, quiet, effects=effects)
-        finish_migration_effects(effects, results)
-        refused = floor_refused or unreadable  # below the floor: no stamp, but the MCP check's disables land
-        written = commit_migration(config, original, None if floor_refused else stamp_to, current_ver, unreadable)
+        take_file_lock = prepare_readonly_home_for_migration_lock(cfg_path)
+        with (_path_write_lock(cfg_path, "config") if take_file_lock else nullcontext()):
+            stamp, latest_ver = read_config_version_stamp(raise_on_parse_error=True)
+            current_ver = 0 if stamp is None else stamp
+            newer = stamp is not None and current_ver > latest_ver
+            original = read_raw_config()
+            unreadable = isinstance(original, FailedConfigRead)
+            config, stamp_to, refused_reason = _execute_migration_pass(
+                original, current_ver, latest_ver,
+                has_explicit_version=stamp is not None,
+                read_error=str(original.read_error) if unreadable else None,
+                results=results, effects=effects, quiet=quiet)
+            if refused_reason is not None:
+                sys.stderr.write(f"⚠ hermes config: {refused_reason}\n")
+                if not quiet:
+                    print(f"  ⚠ {refused_reason}")
+            finish_migration_effects(effects, results)
+            written = commit_migration(config, original, stamp_to, current_ver, unreadable)
     _warn_invalid_platform_toolsets(config, results, quiet)
-    if written and stamp_to is not None and current_ver < stamp_to and not quiet and not refused:
+    if written and stamp_to is not None and current_ver < stamp_to and not quiet:
         print(f"Config version: {current_ver} → {stamp_to}")
 
     missing_env = get_missing_env_vars(required_only=True)

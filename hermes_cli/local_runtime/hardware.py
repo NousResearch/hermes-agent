@@ -516,6 +516,9 @@ def probe_budget(*, planning: bool = False) -> HardwareBudget:
     # memory is invisible to GlobalMemoryStatusEx, so a RAM clamp would throw away exactly that
     # capacity. On Windows, commit narrows the launch window instead (``launch_budget``).
     unified = _unified_pool_bytes(vram[0] if vram else 0, ram_total)
+    # The driver lists the card whichever engine runs; the CPU engine keeps the model in system RAM.
+    if (vram is not None or unified is not None) and _model_engine_backend() == "cpu":
+        vram = unified = None
     if unified is not None:
         logger.info(
             "unified-memory NVIDIA device: allocator pool %.1f GiB "

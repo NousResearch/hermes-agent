@@ -41,7 +41,7 @@ import {
   sessionOwnerRouteFromRow,
   sessionPinId
 } from '@/store/session'
-import { $sessionDotStateById } from '@/store/session-dot-state'
+import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
@@ -51,7 +51,7 @@ import { $sidebarEffectiveHideMessaging, $sidebarMessagingEligible } from '@/sto
 
 import { fullWindowConnections, messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
-import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
+import { filterPortalSessions, hasPortalSessionFilter, narrowingStatusFilter } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
@@ -72,6 +72,8 @@ function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<st
 }
 
 /** Session ownership and writes for the normal agent sidebar. */
+const NO_DOT_STATES: Readonly<Record<string, SessionDotState>> = Object.freeze({})
+
 export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const { t } = useI18n()
   const owner = useSimplifiedOwner()
@@ -104,7 +106,11 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const archivedSessions = useStore($archivedSessions)
-  const dotStates = useStore($sessionDotStateById)
+  // Each row paints its own dot. Up here live status is read by the status sort and a narrowing
+  // status filter alone, so only they subscribe: otherwise every turn starting or ending anywhere
+  // would re-render the whole sidebar.
+  const readsStatus = ordering === 'status' || narrowingStatusFilter(statusFilter).length > 0
+  const dotStates = useStoreSelector($sessionDotStateById, states => (readsStatus ? states : NO_DOT_STATES))
   const statusOrArchivedFiltering = hasPortalSessionFilter(statusFilter, showArchived)
   const filtering = hasPortalSessionFilter(statusFilter, showArchived, hideMessaging)
   // Unsent new chats are never in `$sessions`; they ride one provisional row each

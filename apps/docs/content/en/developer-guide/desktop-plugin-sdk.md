@@ -567,16 +567,31 @@ opt individual controls into hit testing with `pointerEvents: 'auto'`.
 - `width`, `height` and `composer: { left, top, width }` use CSS pixels from
   the layer's top left. The composer edge follows the visible status drawer
   and strips as they open or close.
-- `sessionId` is the runtime ID or `null` for a fresh draft. `busy`, `focused`,
+- `sessionId` is the runtime ID, or `null` for a fresh draft and while a chat
+  is still resuming; it can change without a remount. `busy`, `focused`,
   `landing` and `scrolledUp` describe this chat, not the whole window.
 - `onActivity(listener)` returns an unsubscribe function. The listener receives
   `{ type: 'pointer', x, y }`, `{ type: 'leave' }` or `{ type: 'input' }`,
   never a draft or a DOM event. `focusComposer()` returns focus to this input.
-- `playTextEffect({ x, y, radius, durationMs })` briefly accents nearby prose
-  or the landing title. The optional radius defaults to 160 (maximum 480) and
-  duration to 900 ms (maximum 2000). It returns a cancel function, not text or
-  DOM ranges. A new call replaces this contribution's effect. Reduced motion
-  gets a static accent. Without CSS Custom Highlights this is a no-op.
+- `playTextEffect({ x, y, mode, radius, durationMs })` targets nearby prose or
+  the landing title. Only `x` and `y` are required, in the same local CSS pixels
+  as pointer activity. The radius defaults to 160 (maximum 480).
+  - `mode: 'ripple'` (default) accents words for 900 ms (maximum 2000).
+  - `mode: 'scatter'` sends up to 360 visible characters bouncing down to the
+    composer edge, then rewinds them into place. It lasts 5500 ms by default
+    (maximum 6000). Scrolling the pane or typing cancels the animation.
+
+The host draws the effect. You get a cancel function, never text, ranges or a
+count of matches. A new call replaces this contribution's effect. Reduced
+motion gets a static accent. Without CSS Custom Highlights the call is a no-op.
+Earlier hosts with `playTextEffect` ignore `mode` and play the word ripple.
+Keep gameplay independent of whether the effect paints anything:
+
+```js
+const cancel = chat.playTextEffect({ mode: 'scatter', x, y, radius: 260 })
+// On replay or early dismissal:
+cancel()
+```
 
 ### Composer extensions
 

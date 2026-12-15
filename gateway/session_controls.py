@@ -269,6 +269,17 @@ class AuthorityConnection:
             raise AuthorityRefusal('runtime_draining', field='profile', detail='the profile is still starting')
         raise AuthorityRefusal('profile_mismatch')
 
+    def serving_connection(self, params):
+        """The connection ``dispatch`` hands a request with *params* to: this one, or the sibling a
+        served ``profile`` names (``_sibling_for``); None when dispatch would refuse the profile."""
+        profile = params.get('profile') if isinstance(params, dict) else None
+        if not (isinstance(profile, str) and profile):
+            return self
+        try:
+            return self._sibling_for(profile) or self
+        except AuthorityRefusal:
+            return None
+
     def awaits_profile_start(self, request, held=()):
         """Whether a shared socket holds *request* off its serial lane: ``(key, started)`` when a
         host-scoped frame names a profile hot-serve is still building (``started`` is set once the
@@ -332,6 +343,7 @@ class AuthorityConnection:
         from gateway.session_images import attach_bytes
         from functools import partial
         handlers['image.attach_bytes'] = partial(attach_bytes, self)
+        handlers['media.attach_bytes'] = partial(attach_bytes, self, media=True)
         from gateway.session_complete_path import complete_path
         handlers['complete.path'] = partial(complete_path, self)
         from gateway.session_prune import prune

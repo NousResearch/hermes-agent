@@ -32,6 +32,7 @@ from tools.builtin.files.models import (
     _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
+from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
 from tools.builtin.files import native as _native_io
 
 logger = logging.getLogger(__name__)
@@ -1828,10 +1829,15 @@ class ShellFileOperations(FileOperations):
     def patch_v4a(self, patch_content: str) -> PatchResult:
         """Apply a V4A format patch (``*** Begin Patch`` / ``*** Update File:`` /
         ``@@ hint @@`` hunks / ``*** End Patch``)."""
-        from tools.builtin.files.v4a import parse_v4a_patch, apply_v4a_operations
         operations, parse_error = parse_v4a_patch(patch_content)
         if parse_error:
             return PatchResult(error=f"Failed to parse patch: {parse_error}")
+        # Refuse a denied Add/Update target before anything is applied, on the backend's spelling:
+        # the apply loop writes in order, so a later refusal would leave earlier edits on disk.
+        for op in operations:
+            if op.operation in (OperationType.ADD, OperationType.UPDATE):
+                if denied := get_write_denied_error(self._expand_path(op.file_path)):
+                    return PatchResult(error=denied)
         return apply_v4a_operations(operations, self)
 
     # --- SEARCH -------------------------------------------------------------

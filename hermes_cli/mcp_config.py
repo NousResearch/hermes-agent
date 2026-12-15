@@ -416,6 +416,16 @@ def _resolve_mcp_server_config(config: dict) -> dict:
     return _interpolate_env_vars(config)
 
 
+PROBE_GRACE_SECONDS = 10
+
+
+def probe_connect_timeout(config: dict) -> float:
+    try:
+        return max(1.0, float(config.get("connect_timeout", 30)))
+    except (TypeError, ValueError):
+        return 30.0
+
+
 def _probe_single_server(
     name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None
 ) -> list[tuple[str, str]]:
@@ -439,10 +449,7 @@ def _probe_single_server(
 
     config = _resolve_mcp_server_config(config)
     if connect_timeout is None:
-        try:
-            connect_timeout = max(1.0, float(config.get("connect_timeout", 30)))
-        except (TypeError, ValueError):
-            connect_timeout = 30.0
+        connect_timeout = probe_connect_timeout(config)
     config["connect_timeout"] = connect_timeout
 
     _ensure_mcp_loop()
@@ -512,7 +519,7 @@ def _probe_single_server(
             await server.shutdown()
 
     try:
-        _run_on_mcp_loop(_probe(), timeout=connect_timeout + 10)
+        _run_on_mcp_loop(_probe(), timeout=connect_timeout + PROBE_GRACE_SECONDS)
     except BaseException as exc:
         redacted = _redact_probe_exception(exc)
         with contextlib.suppress(Exception):

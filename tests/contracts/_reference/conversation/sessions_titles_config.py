@@ -315,17 +315,23 @@ class SessionTitlesConfigMixin:
         rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         return tuple(SessionId(row["session_id"]) for row in rows)
 
-    def recent_model_config_key_rows(self, key: str, limit: int) -> tuple[KeyedSessionRow, ...]:
+    def recent_model_config_key_rows(self, key: str, limit: int, order_field: str) -> tuple[KeyedSessionRow, ...]:
         scope = self._backend.scope
         if limit <= 0:
             return ()
+
+        def order_at(row) -> float:
+            keyed = row["model_config"].get(key)
+            value = keyed.get(order_field) if isinstance(keyed, dict) else None
+            return float(row["started_at"] or 0 if value is None else value)
+
         rows = [row for row in self._table(scope).values()
                 if row["model_config"].get(key) is not None
                 and (row.get("end_reason") or "") != "compression"]
-        rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
+        rows.sort(key=lambda row: (order_at(row), row["session_id"]), reverse=True)
         return tuple(KeyedSessionRow(
             session_id=SessionId(row["session_id"]), started_at=float(row["started_at"] or 0),
-            ended_at=row.get("ended_at"), last_active=float(self._last_active(scope, row) or row["started_at"] or 0),
+            order_at=order_at(row), ended_at=row.get("ended_at"), last_active=float(self._last_active(scope, row) or row["started_at"] or 0),
             last_read_at=row.get("last_read_at"), archived=bool(row.get("archived")),
             model_config=copy.deepcopy(row["model_config"])) for row in rows[:limit])
 

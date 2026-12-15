@@ -632,6 +632,8 @@ class KeyedSessionRow:
 
     session_id: SessionId
     started_at: float
+    # The listing's order: the keyed object's ``order_field`` (``started_at`` when it has none).
+    order_at: float
     ended_at: Optional[float]
     last_active: float
     last_read_at: Optional[float]
@@ -1196,9 +1198,10 @@ class SessionRepository(Protocol):
         """Ids whose ``model_config`` carries ``key``, newest ``started_at`` first."""
         ...
 
-    def recent_model_config_key_rows(self, key: str, limit: int) -> tuple[KeyedSessionRow, ...]:
-        """The newest *limit* LIVE sessions whose ``model_config`` carries ``key``, newest ``started_at``
-        first, ties by id descending (a total order a cursor can walk).
+    def recent_model_config_key_rows(self, key: str, limit: int, order_field: str) -> tuple[KeyedSessionRow, ...]:
+        """The newest *limit* LIVE sessions whose ``model_config`` carries ``key``, newest first by the
+        keyed object's own *order_field* (``started_at`` when it has none), ties by id descending (a
+        total order a cursor can walk).
 
         Live excludes a compressed root: its continuation child holds the conversation (and carries the
         key forward), so a listing built on this cannot return the same item twice. Each row carries what

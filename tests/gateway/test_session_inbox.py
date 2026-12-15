@@ -20,7 +20,7 @@ def _connection(owner, *, desktop_local=True, capabilities=('session:read', 'ses
 _FIRES = itertools.count()
 
 
-def _filed_run(owner, tmp_path, *, ended=True, fire='fire-1'):
+def _filed_run(owner, tmp_path, *, ended=True, fire='fire-1', delivered_at=1.0):
     """A cron run session committed exactly as ``session_cron._create`` freezes it, then filed; each run
     starts a second after the previous one, as successive fires do."""
     from cron.inbox import INBOX_MARKER
@@ -43,7 +43,7 @@ def _filed_run(owner, tmp_path, *, ended=True, fire='fire-1'):
         'session_id': sid, 'route': route, 'entry': entry, 'policy': asdict(policy)})
     owner.persistence.sessions.update_system_prompt(sid, 'You are a cron job.\n\nPlatform: cron')
     owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
-        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': 'Remember standup'}})
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': delivered_at, 'preview': 'Remember standup'}})
     owner.persistence.sessions.set_read(sid, False)
     if ended:
         owner.persistence.sessions.end(sid, 'cron_complete')
@@ -109,7 +109,7 @@ async def test_inbox_list_reads_every_kept_result_in_one_query(owner, tmp_path, 
         _filed_run(owner, tmp_path, fire=f'fire-{n}')
     sessions, reads = owner.persistence.sessions, []
     real_rows = sessions.recent_model_config_key_rows
-    monkeypatch.setattr(sessions, 'recent_model_config_key_rows', lambda key, limit: reads.append(limit) or real_rows(key, limit))
+    monkeypatch.setattr(sessions, 'recent_model_config_key_rows', lambda key, limit, field: reads.append(limit) or real_rows(key, limit, field))
     for per_item in ('get', 'summary'):
         monkeypatch.setattr(sessions, per_item, lambda *a, **k: pytest.fail('per-item read'))
     listed = await session_inbox.list_items(_connection(owner), None, {'limit': 1})
@@ -318,9 +318,9 @@ async def test_an_unread_result_older_than_a_page_stays_counted_and_reachable(ow
     cursor walk is stable while a new result lands mid-walk (no duplicate, nothing skipped)."""
     from gateway.session_inbox import list_items, mark_read
     connection = _connection(owner)
-    old = _filed_run(owner, tmp_path, fire='fire-0')
+    old = _filed_run(owner, tmp_path, fire='fire-0', delivered_at=0.0)
     for n in range(1, 4):
-        await mark_read(connection, None, {'session_id': _filed_run(owner, tmp_path, fire=f'fire-{n}')})
+        await mark_read(connection, None, {'session_id': _filed_run(owner, tmp_path, fire=f'fire-{n}', delivered_at=n)})
     everything = _ids(await list_items(connection, None, {'limit': 200}))
     assert len(everything) == 4 and old in everything
 
@@ -329,12 +329,35 @@ async def test_an_unread_result_older_than_a_page_stays_counted_and_reachable(ow
     assert _ids(await list_items(connection, None, {'limit': 1, 'filter': 'unread'})) == [old]
 
     walked, cursor = _ids(first), first['next_cursor']
-    newest = _filed_run(owner, tmp_path, fire='fire-9')
+    newest = _filed_run(owner, tmp_path, fire='fire-9', delivered_at=9.0)
     while cursor:
         page = await list_items(connection, None, {'limit': 1, 'before': cursor})
         walked += _ids(page)
         cursor = page['next_cursor']
     assert walked == everything and newest not in walked
+
+
+@pytest.mark.asyncio
+async def test_results_are_listed_and_walked_newest_delivery_first(owner, tmp_path):
+    """A long run that started first but finished last is the newest result; pages walk delivery time
+    (ties by run id), so a result filed mid-walk lands above the cursor and a removed one leaves no gap."""
+    from gateway.session_inbox import list_items
+    connection = _connection(owner)
+    slow = _filed_run(owner, tmp_path, fire='slow', delivered_at=50.0)
+    early = _filed_run(owner, tmp_path, fire='early', delivered_at=10.0)
+    middle = _filed_run(owner, tmp_path, fire='middle', delivered_at=30.0)
+    gone = _filed_run(owner, tmp_path, fire='gone', delivered_at=20.0)
+    assert _ids(await list_items(connection, None, {})) == [slow, middle, gone, early]
+
+    first = await list_items(connection, None, {'limit': 1})
+    walked, cursor = _ids(first), first['next_cursor']
+    filed_mid_walk = _filed_run(owner, tmp_path, fire='late', delivered_at=60.0)
+    assert owner.persistence.sessions.delete(gone, media_root=str(tmp_path / 'media'))
+    while cursor:
+        page = await list_items(connection, None, {'limit': 1, 'before': cursor})
+        walked += _ids(page)
+        cursor = page['next_cursor']
+    assert walked == [slow, middle, early] and filed_mid_walk not in walked
 
 
 @pytest.mark.asyncio

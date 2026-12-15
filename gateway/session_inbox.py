@@ -12,8 +12,8 @@ review key is not).
 
 The listing reads every kept result (``RETAINED_MAX``) in ONE indexed query, so the unread and
 needs-review counts cover all of them, not a newest window, and an old unread result is reached by the
-``unread`` filter or by walking ``before`` cursors (``started_at`` + run id, a total order: a result
-filed mid-walk lands above the cursor and never repeats a row).
+``unread`` filter or by walking ``before`` cursors (delivery time + run id, a total order: a result
+filed mid-walk lands above the cursor and never repeats a row, and a removed one leaves no gap).
 
 Continuing: a message typed into a FINISHED inbox run is no longer refused ``cron_session_read_only``.
 On that first continuation the run's frozen cron policy is re-resolved ONCE as a fresh interactive
@@ -104,7 +104,7 @@ def _row_item(row):
 
 
 def _cursor(row):
-    return f'{row.started_at!r}:{row.session_id}'
+    return f'{row.order_at!r}:{row.session_id}'
 
 
 def _parse_cursor(cursor):
@@ -118,7 +118,7 @@ def _parse_cursor(cursor):
 
 
 def _kept(store):
-    rows = store.sessions.recent_model_config_key_rows(INBOX_MARKER, RETAINED_MAX)
+    rows = store.sessions.recent_model_config_key_rows(INBOX_MARKER, RETAINED_MAX, 'delivered_at')
     return [(row, item) for row in rows if (item := _row_item(row)) is not None]
 
 
@@ -131,7 +131,7 @@ def _list(store, limit, before=None, wanted='all'):
     kept = _kept(store)
     after = _parse_cursor(before) if before is not None else None
     matching = [(row, item) for row, item in kept if FILTERS[wanted](item)
-                and (after is None or (row.started_at, str(row.session_id)) < after)]
+                and (after is None or (row.order_at, str(row.session_id)) < after)]
     page = matching[:limit]
     return {'items': [item for _row, item in page],
             'unread_count': sum(item['unread'] for _row, item in kept),

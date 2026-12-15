@@ -16,7 +16,7 @@ from persistence.authority.vocabulary import OwnerRule
 from persistence.core.conventions import UNTRUSTED_INSTANT, stored_instant
 from persistence.conversation.sessions import (
     END_REASON_SESSION_RESET, ArchiveChange, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
-    KeyedSessionRow,    ONBOARDING_RUN_KEY, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
+    KeyedSessionRow, ONBOARDING_RUN_KEY, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
     PickerRoot, PickerSegment, RecentBrowseQuery, RecentBrowseTimeout,
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
     SessionCountQuery, SessionCwdUsage, SessionEdge, SessionExists, SessionFacetEntry, SessionLifecycleStatus,
@@ -795,13 +795,14 @@ class SQLiteSessionRepository:
         with refusals(holder):
             return _ids(session_ids_with_model_config_key(holder, key))
 
-    def recent_model_config_key_rows(self, key: str, limit: int) -> tuple[KeyedSessionRow, ...]:
+    def recent_model_config_key_rows(self, key: str, limit: int, order_field: str) -> tuple[KeyedSessionRow, ...]:
         holder = self._store.holder()
         with refusals(holder):
             return tuple(KeyedSessionRow(
-                session_id=SessionId(row['session_id']), started_at=row['started_at'], ended_at=row['ended_at'],
-                last_active=row['last_active'], last_read_at=row['last_read_at'], archived=row['archived'],
-                model_config=row['model_config']) for row in recent_model_config_key_rows(holder, key, limit))
+                session_id=SessionId(row['session_id']), started_at=row['started_at'], order_at=row['order_at'],
+                ended_at=row['ended_at'], last_active=row['last_active'], last_read_at=row['last_read_at'],
+                archived=row['archived'], model_config=row['model_config'])
+                for row in recent_model_config_key_rows(holder, key, limit, order_field))
 
     def prompt_refresh_epoch(self, session_id: SessionId) -> int:
         holder = self._store.holder()

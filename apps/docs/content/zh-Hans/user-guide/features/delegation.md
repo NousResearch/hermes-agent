@@ -213,6 +213,12 @@ auxiliary:
 - `code_execution` — 子智能体应逐步推理
 - `send_message` — 无跨平台副作用（例如发送 Telegram 消息）
 
+### 子智能体权限与结果
+
+- 集成限制子智能体工具集时，`delegation.inherit_mcp_toolsets` 默认仍保留父智能体的 MCP 工具集；设为 `false` 则不额外加入。
+- `delegation.subagent_auto_approve` 默认关闭。非交互式工作线程的审批回调默认拒绝需要审批的命令，开启后会自动允许，不是转发审批给用户。对于不可信任务请保持关闭。
+- `delegation.max_summary_chars` 默认最多返回 24,000 个字符，父智能体的上下文预算可能进一步缩短摘要。设为 0 仅移除固定上限。长结果应保存到文件并返回路径。
+
 ## 最大迭代次数
 
 子智能体**默认没有迭代次数限制**，与主 agent 的 `agent.max_turns` 相同：子智能体会一直运行到任务完成。卡住的子智能体由不活动保护（心跳停滞监视器，以及可选的 `child_timeout_seconds`）终止。
@@ -320,7 +326,7 @@ delegate_task(
 | **推理** | 完整 LLM 推理循环 | 仅 Python 代码执行 |
 | **上下文** | 全新隔离对话 | 无对话，仅脚本 |
 | **工具访问** | 所有非屏蔽工具，具备推理能力 | 通过 RPC 访问 7 个工具，无推理 |
-| **并行性** | 默认 3 个并发子智能体（可配置） | 单脚本 |
+| **并行性** | 默认 10 个并发子智能体（可配置） | 单脚本 |
 | **最适合** | 需要判断力的复杂任务 | 机械式多步骤流水线 |
 | **Token 费用** | 较高（完整 LLM 循环） | 较低（仅返回 stdout） |
 | **用户交互** | 无（子智能体无法澄清） | 无 |
@@ -333,7 +339,7 @@ delegate_task(
 # In ~/.hermes/config.yaml
 delegation:
   # max_iterations: null                    # Max turns per child (default: null = unlimited; a positive int caps)
-  # max_concurrent_children: 3              # Parallel children per batch (default: 3)
+  # max_concurrent_children: 10             # 每批并发子智能体数（默认 10）
   # max_spawn_depth: 1                      # Tree depth (1-3, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3 for three levels.
   # orchestrator_enabled: true              # Disable to force all children to leaf role.
   model: "google/gemini-3-flash-preview"             # Optional provider/model override

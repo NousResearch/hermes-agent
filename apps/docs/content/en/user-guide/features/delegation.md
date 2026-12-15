@@ -394,6 +394,12 @@ Certain tools are blocked for subagents even when the parent has them:
 
 Both roles retain `execute_code` (programmatic tool calling) so children can batch mechanical work.
 
+### What a worker can inherit and return
+
+- When an integration narrows a child's toolsets, `delegation.inherit_mcp_toolsets` defaults to `true`: the parent's MCP toolsets stay available. Set it to `false` to respect the narrower list without adding MCP back.
+- `delegation.subagent_auto_approve` defaults to `false`. The noninteractive worker approval callback normally denies commands needing approval. Enabling it grants those requests without asking. It is not a way to forward requests to chat; leave it off for untrusted tasks.
+- `delegation.max_summary_chars` caps the summary returned to the parent at 24,000 characters by default. A smaller context budget can shorten it further. Zero removes only the static cap. Save large results to a file and return its path.
+
 ## Max Iterations
 
 Subagents have **no iteration limit by default**, exactly like the main agent's `agent.max_turns`: a child runs until its task is done. A finite default (250, 50 before that) cut long delegated work off mid-task. A child that stops making progress is still caught by the [inactivity guards](#child-timeout) (the heartbeat staleness monitor, and `child_timeout_seconds` when you opt in), so an unlimited budget never means a child can hang forever.

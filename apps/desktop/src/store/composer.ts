@@ -758,6 +758,17 @@ export function setComposerDraft(value: string) {
   $composerDraft.set(value)
 }
 
+/** Starts a just-opened new chat's composer on a suggested sentence, once the fresh draft has
+ *  replaced the previous one, and never over words the user already typed there. The words stay an
+ *  editable draft: nothing is sent. */
+export function seedFreshChatDraft(text: string) {
+  window.setTimeout(() => {
+    if (!$composerDraft.get().trim()) {
+      setComposerDraft(text)
+    }
+  }, 300)
+}
+
 export function appendComposerDraft(value: string) {
   const text = value.trim()
 

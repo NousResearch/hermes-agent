@@ -71,6 +71,10 @@ export interface CatalogTranslations {
   pinned: string
   snapshotHint: string
   installHint: string
+  starterTitle: string
+  starterReady: string
+  starterUninstalled: (name: string) => string
+  starterOff: (name: string) => string
   results: (count: number) => string
   back: string
   tier: string

@@ -6,7 +6,7 @@ import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { firstRunText, nextFirstRun } from '@/lib/routine-first-run'
 import { useToastFloor } from '@/lib/toast-floor'
-import { $composerDraft, setComposerDraft } from '@/store/composer'
+import { seedFreshChatDraft } from '@/store/composer'
 
 import { startSimplifiedAgentSession } from '../chat/sidebar/simplified-new-session-model'
 
@@ -76,7 +76,7 @@ function CreateFooter({ draft, ready, saving, source }: RoutineSheetFooterProps)
             onClick={() => {
               closeRoutineSheet()
               startSimplifiedAgentSession({ connectionId: source.connectionId, profile: draft.profile })
-              seedChatDraft(copy.askInChatPrompt)
+              seedFreshChatDraft(copy.askInChatPrompt)
             }}
             type="button"
             variant="secondary"
@@ -144,14 +144,4 @@ function DeleteConfirmation({ onCancel, onDelete }: { onCancel: () => void; onDe
       </div>
     </footer>
   )
-}
-
-/** "Create in chat" starts the new chat's composer on a starter sentence, once the fresh draft has
- *  replaced the previous one, and never over words the user already typed there. */
-function seedChatDraft(text: string) {
-  window.setTimeout(() => {
-    if (!$composerDraft.get().trim()) {
-      setComposerDraft(text)
-    }
-  }, 300)
 }

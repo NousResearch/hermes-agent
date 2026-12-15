@@ -126,6 +126,10 @@ export const zhHantOverrides = {
     pinned: '已審核的提交',
     snapshotHint: '內容來自 Hermes 目錄。瀏覽時不會連線至來源程式碼儲存庫。',
     installHint: '安裝前請檢查原始碼。變更將於新的工作階段生效。',
+    starterTitle: '試著問問',
+    starterReady: '選擇一個，即可開啟以它為草稿的新聊天。傳送前可以編輯；傳送之前不會執行任何內容。',
+    starterUninstalled: (name: string) => `${name} 尚未安裝。提示只會以草稿開啟；請先安裝，代理程式才能使用它。`,
+    starterOff: (name: string) => `${name} 已對此代理程式關閉。傳送前請先開啟，否則代理程式無法使用它。`,
     results: (count: number) => `${count.toLocaleString('zh-Hant')} 個結果`,
     back: '返回結果'
   },

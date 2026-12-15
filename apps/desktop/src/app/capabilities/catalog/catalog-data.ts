@@ -37,6 +37,8 @@ export interface CatalogEntry {
   /** Catalog-provided media, restricted to the same GitHub hosts as the website. */
   imageUrl: string | null
   screenshots?: string[]
+  /** Reviewed example asks from the catalog entry (`starter_prompts`), staged as an editable draft. */
+  starterPrompts?: string[]
   addedAt?: string
   /** Installed skill the user locked against agent edits. */
   locked?: boolean
@@ -93,6 +95,19 @@ export const catalogLabel = (value: string) =>
 /** The author line beside the source badge: empty when there is no author or it would only repeat the badge. */
 export const catalogAuthor = ({ author, source }: Pick<CatalogEntry, 'author' | 'source'>) =>
   author.toLowerCase() === catalogLabel(source).toLowerCase() ? '' : author
+
+/** Mirrors scripts/validate_plugin_catalog.py::is_starter_prompt. The feed is already filtered;
+ *  this keeps an older or hand-edited feed from staging a long or multi-line prompt. */
+const MAX_STARTER_PROMPTS = 3
+const MAX_STARTER_PROMPT_CHARS = 240
+
+export function parseStarterPrompts(value: unknown): string[] {
+  return strings(value)
+    .filter(prompt => !/[\r\n]/.test(prompt))
+    .map(prompt => prompt.trim())
+    .filter(prompt => prompt.length > 0 && prompt.length <= MAX_STARTER_PROMPT_CHARS)
+    .slice(0, MAX_STARTER_PROMPTS)
+}
 
 const isoDate = (value: unknown) => (Number.isFinite(Date.parse(text(value))) ? text(value) : undefined)
 
@@ -189,6 +204,7 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
     commands,
     license: text(row.license) || undefined,
     platforms,
+    starterPrompts: kind === 'plugins' ? parseStarterPrompts(row.starterPrompts) : [],
     requirements,
     ...catalogLinks(kind, row, rawName, source),
     ...catalogSignals(kind, row),

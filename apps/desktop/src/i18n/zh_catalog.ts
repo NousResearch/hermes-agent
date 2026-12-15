@@ -65,6 +65,10 @@ export const zhCatalog = {
   pinned: '已审核的提交',
   snapshotHint: '内容来自 Hermes 目录。浏览时不会连接来源代码仓库。',
   installHint: '安装前请检查源代码。更改将在新会话中生效。',
+  starterTitle: '试着问问',
+  starterReady: '选择一个，即可打开以它为草稿的新聊天。发送前可以编辑；发送之前不会运行任何内容。',
+  starterUninstalled: (name: string) => `${name} 尚未安装。提示只会作为草稿打开；请先安装，代理才能使用它。`,
+  starterOff: (name: string) => `${name} 已对此代理关闭。发送前请先开启，否则代理无法使用它。`,
   results: (count: number) => `${count.toLocaleString('zh')} 个结果`,
   back: '返回结果'
 } satisfies TranslationOverrides['catalog']

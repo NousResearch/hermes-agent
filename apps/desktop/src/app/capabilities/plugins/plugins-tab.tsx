@@ -73,6 +73,7 @@ import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
+import { pluginStarterReadiness, stagePluginStarter } from './plugin-starters'
 import {
   removableAgentPlugin,
   rescanAll,
@@ -1052,6 +1053,16 @@ export const PluginsTab = memo(function PluginsTab({
   // re-filtering and re-sorting the entire catalog on every keystroke, click, or busy-state tick.
   const isInstalled = useCallback((entry: CatalogEntry) => packageById.has(entry.id), [packageById])
 
+  // A starter opens a new chat with this page's agent, drafted, whatever the plugin's state; the
+  // detail says first when the agent could not use it yet.
+  const starters = useCallback(
+    (entry: CatalogEntry) => ({
+      readiness: pluginStarterReadiness(packageById.get(entry.id)),
+      onChoose: (prompt: string) => stagePluginStarter(owner, scope, prompt)
+    }),
+    [owner, packageById, scope]
+  )
+
   const handleAgentRemove = useCallback(
     (row: AgentPluginRow, desktop: null | PluginRecord) =>
       void runAgentPluginUninstall(requestGateway, row, desktop, { owner, scope, scopeLabel: label }, p),
@@ -1431,6 +1442,7 @@ export const PluginsTab = memo(function PluginsTab({
       renderInstalledAction={renderInstalledAction}
       renderInstalledDetail={renderInstalledDetail}
       selectedEntryId={selectedEntryId}
+      starters={starters}
       updateAllRunning={updateAllRunning}
     />
   )

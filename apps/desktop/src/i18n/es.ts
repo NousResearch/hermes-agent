@@ -38,6 +38,10 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const esOverrides = {
   catalog: {
+    starterTitle: 'Prueba a preguntar',
+    starterReady: 'Elige uno para abrir un chat nuevo con él como borrador. Edítalo antes de enviarlo; nada se ejecuta hasta entonces.',
+    starterUninstalled: (name: string) => `${name} no está instalado. Una sugerencia solo se abre como borrador; instálalo primero para que el agente pueda usarlo.`,
+    starterOff: (name: string) => `${name} está desactivado para este agente. Actívalo antes de enviar o el agente no podrá usarlo.`,
     searchCategories: 'Buscar categorías',
     noCategoryMatches: (query: string) => `Ninguna categoría coincide con «${query}».`,
     clearSearch: 'Borrar búsqueda',

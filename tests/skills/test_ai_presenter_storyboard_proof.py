@@ -39,6 +39,21 @@ def _trip(tmp_path: Path) -> Path:
     return board
 
 
+def test_approval_is_bound_to_scene_content_order_and_media(tmp_path):
+    board = _trip(tmp_path)
+    assert _run("approve", str(board)).returncode == 0
+    original = board.read_text(encoding="utf-8")
+    for edit in (lambda scenes: scenes.reverse(), lambda scenes: scenes.pop(),
+                 lambda scenes: scenes[0].update(caption="Edited")):
+        data = json.loads(original)
+        edit(data["scenes"])
+        board.write_text(json.dumps(data), encoding="utf-8")
+        assert _run("gate", str(board)).returncode == 3
+    board.write_text(original, encoding="utf-8")
+    (tmp_path / "media/beach.jpg").write_bytes(b"different")
+    assert _run("gate", str(board)).returncode == 3
+
+
 def test_hotel_change_stales_only_dependent_scene_and_missing_photo_is_placeholder(tmp_path):
     board = _trip(tmp_path)
     assert _run("approve", str(board)).returncode == 0

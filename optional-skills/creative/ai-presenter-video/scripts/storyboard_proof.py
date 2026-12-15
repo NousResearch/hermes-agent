@@ -77,12 +77,16 @@ def visual_status(visual: dict[str, Any], base: Path) -> dict[str, Any]:
     """A visual is real only when the file exists AND its rights are cleared."""
     raw = str(visual.get("path") or "")
     exists = bool(raw) and (base / raw).is_file()
-    cleared = bool(visual.get("rights_confirmed"))
+    cleared = visual.get("rights_confirmed") is True
     depicts = str(visual.get("depicts") or "the subject")
     placeholder = not (exists and cleared)
     reason = "" if not placeholder else ("missing file" if not exists else "rights not confirmed")
     label = f"PLACEHOLDER - not a real image of {depicts} ({reason})" if placeholder else ""
-    return {"path": raw, "placeholder": placeholder, "reason": reason,
+    digest = None
+    if not placeholder:
+        with (base / raw).open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"path": raw, "placeholder": placeholder, "reason": reason, "sha256": digest,
             "depicts": depicts, "label": label}
 
 
@@ -129,9 +133,17 @@ def build_report(board_path: Path) -> dict[str, Any]:
     errors = [f"{s['id']}: {e}" for s in scenes for e in s["errors"]]
     if not scenes:
         errors.append("storyboard has no scenes")
+    ids = [s["id"] for s in scenes]
+    if "?" in ids or len(set(ids)) != len(ids):
+        errors.append("each scene requires a unique id")
+    inputs = {k: v for k, v in board.items() if k != "review"}
+    snapshot = [inputs, [s["visual"] for s in scenes]]
+    digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
     stale = [s["id"] for s in scenes if s["stale"]]
+    if review.get("status") == "approved" and review.get("board_sha256") != digest:
+        stale.append("storyboard or media")
     status = review.get("status") or "pending"
-    return {"storyboard": board_path.name, "source": board.get("source"),
+    return {"storyboard": board_path.name, "source": board.get("source"), "board_sha256": digest,
             "review_status": "stale" if status == "approved" and stale else status,
             "ok": not errors, "errors": errors, "stale_scenes": stale,
             "placeholders": [s["id"] for s in scenes if s["visual"]["placeholder"]],
@@ -186,6 +198,7 @@ def cmd_approve(board_path: Path, note: str) -> int:
         return 1
     pins = {s["id"]: s["fact_hashes"] for s in report["scenes"]}
     set_review(board_path, {"status": "approved", "note": note, "fact_hashes": pins,
+                            "board_sha256": report["board_sha256"],
                             "placeholders_acknowledged": report["placeholders"]})
     return cmd_check(board_path)
 

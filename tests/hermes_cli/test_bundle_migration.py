@@ -315,6 +315,59 @@ def test_downgrade_and_schema_guard_warns_when_source_or_db_is_newer(
 
 
 
+@pytest.mark.platforms("any")
+def test_desktop_switch_preserves_separate_source_app_and_shared_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_home, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    _init_source_repo(root)
+    app = fake_home / "Applications" / "Hermes.app"
+    stamp = app / "Contents" / "Resources" / "install-stamp.json"
+    stamp.parent.mkdir(parents=True)
+    record = home / "desktop-installed-apps.json"
+    build = home / "desktop-build-stamp.json"
+    files = {
+        stamp: {"payload": "bootstrap", "updateMechanism": "self", "commit": "b" * 40},
+        record: {"apps": [str(app)]},
+        build: {"root": str(tmp_path / "my-fork")},
+    }
+    for path, data in files.items():
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    result = migrate_from_source(
+        hermes_home=home, source_root=root, platform="darwin", delete_checkout=False, require_compatible=True,
+    )
+    assert result.status == "switched_only"
+    assert not result.removed_gui_leftovers
+    for path, data in files.items():
+        assert json.loads(path.read_text(encoding="utf-8")) == data
+
+
+@pytest.mark.platforms("linux")
+def test_desktop_switch_only_removes_generated_menu_entry_for_this_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_cli import linux_desktop_entry as menu
+
+    fake_home, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    _init_source_repo(root)
+    monkeypatch.setenv("XDG_DATA_HOME", str(fake_home / ".local" / "share"))
+    entry = menu.desktop_entry_path()
+    entry.parent.mkdir(parents=True)
+    command = menu._quote_exec_arg(str(root / ".hermes" / "bin" / "hermes"))
+    entry.write_text(menu.render_desktop_entry(f"{command} desktop", "hermes"), encoding="utf-8")
+    other = entry.with_name(menu.LEGACY_DESKTOP_ENTRY_NAME)
+    custom = menu.render_desktop_entry("/opt/fork/hermes desktop", str(menu.icon_path(root)))
+    other.write_text(custom, encoding="utf-8")
+
+    result = migrate_from_source(hermes_home=home, source_root=root, delete_checkout=False, require_compatible=True)
+    assert result.status == "switched_only"
+    assert not entry.exists()
+    assert other.read_text(encoding="utf-8") == custom
+
+
 def test_macos_gui_leftover_removes_source_app_but_never_bundled_or_running_app(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

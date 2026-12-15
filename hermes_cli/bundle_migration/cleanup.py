@@ -347,9 +347,32 @@ def _remove_source_runtime_trees(
     return removed
 
 
+def _generated_source_entry(entry: Path, source_root: Path) -> bool:
+    """A checkout icon or comment alone doesn't make a menu entry ours."""
+    from hermes_cli import linux_desktop_entry as menu
+
+    if entry.suffix != ".desktop" or entry.is_symlink() or not entry.is_file():
+        return False
+    try:
+        text = entry.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return False
+    render = (
+        menu._render_legacy_alias_entry if entry.name == menu.LEGACY_DESKTOP_ENTRY_NAME else menu.render_desktop_entry
+    )
+    commands = (source_root / folder / "bin" / "hermes" for folder in (".hermes", "venv", ".venv"))
+    return any(
+        text == render(f"{menu._quote_exec_arg(str(command))} {tail}", icon)
+        for command in commands
+        for tail in ("desktop", "desktop --skip-build")
+        for icon in ("hermes", str(menu.icon_path(source_root)))
+    )
+
+
 def _remove_gui_leftovers(
     gui_leftovers: tuple[str, ...],
     *,
+    desktop_root: Path | None,
     running_app_path: Path | None,
     warnings: list[str],
 ) -> list[str]:
@@ -360,8 +383,13 @@ def _remove_gui_leftovers(
         if running_key is not None and _norm_path_key(gui_path) == running_key:
             continue
         try:
-            if _remove_path_safe(gui_path):
-                removed_gui.append(str(gui_path))
+            if desktop_root is not None:
+                if not _generated_source_entry(gui_path, desktop_root):
+                    continue
+                gui_path.unlink()
+            elif not _remove_path_safe(gui_path):
+                continue
+            removed_gui.append(str(gui_path))
         except OSError as exc:
             warnings.append(f"Could not remove source GUI artifact {gui_path}: {exc}")
     return removed_gui
@@ -827,9 +855,11 @@ def _migrate_from_source_locked(
             warnings=warnings,
         )
 
-    # 4. Remove source-built GUI leftovers (never Electron userData or running bundled app).
+    # 4. An app's bundle ID, source build stamp and machine-wide records don't
+    # identify its checkout. Only explicit CLI cleanup may remove those.
     removed_gui = _remove_gui_leftovers(
-        inspection.gui_leftovers, running_app_path=running_app_path, warnings=warnings
+        inspection.gui_leftovers, desktop_root=target_root if desktop_switch else None,
+        running_app_path=running_app_path, warnings=warnings,
     )
 
     # 5. Delete checkout + source-only runtimes (only when clean, confirmed, and handoff succeeded).

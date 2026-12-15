@@ -8,10 +8,14 @@
  * new language) via `mergeTranslations`; a pack string sitting where English
  * has a function is wrapped into a positional `{0}`/`{1}` formatter.
  *
- * Resolution order for one id: bundled <id> (or en) → registrations in the
- * order they arrived (last wins per key). `$appLocaleVersion` bumps on every
- * change so React translators re-resolve. Picker metadata (endonym, English
- * name, direction) is composed with the bundled table in `./languages`.
+ * Resolution order for one id: bundled <id> (or en) → the redesigned shell's
+ * wording overlay when this window renders that shell (`./redesign`) →
+ * registrations in the order they arrived (last wins per key), so packs win
+ * over both shells' wording. `$appLocaleVersion` bumps on every change so
+ * React translators re-resolve; the shell is read per call from the
+ * presentation leaf, so a toggle flip re-resolves without a reload. Picker
+ * metadata (endonym, English name, direction) is composed with the bundled
+ * table in `./languages`.
  */
 
 import {
@@ -24,7 +28,10 @@ import {
 } from '@hermes/shared/i18n'
 import { atom } from 'nanostores'
 
+import { portalPresentation } from '@/store/shell-presentation'
+
 import { isBundledLocale, TRANSLATIONS } from './catalog'
+import { redesignCatalog } from './redesign'
 import type { Locale, Translations } from './types'
 
 /** Who registered a language: the backend's pack layer, a plugin, or app code. */
@@ -58,8 +65,11 @@ interface Entry extends RegisteredLocaleMeta {
   translations?: Record<string, unknown>
 }
 
+/** Which shell's wording a catalog is in. Classic is the base catalog verbatim. */
+export type ShellWording = 'classic' | 'redesign'
+
 const entries = new Map<Locale, Entry[]>()
-const resolved = new Map<Locale, { version: number; value: Translations }>()
+const resolved = new Map<string, { version: number; value: Translations }>()
 
 /** Bumps whenever a language is registered or dropped. Translators key on it. */
 export const $appLocaleVersion = atom(0)
@@ -163,24 +173,49 @@ export function unregisterAppLocaleSource(source: AppLocaleSource): void {
 }
 
 /** Atomically swap one source's whole set of languages — one version bump,
- *  so a refresh never paints an intermediate "no languages" state. */
+ *  so a refresh never paints an intermediate "no languages" state, and none
+ *  when the set is what the source already holds: every agent switch re-syncs
+ *  the backend layer, and a bump re-renders every translated component. */
 export function replaceAppLocaleSource(
   source: AppLocaleSource,
   registrations: ReadonlyArray<{ id: string } & AppLocaleRegistration>
 ): void {
-  dropSource(source)
-
-  for (const { id: rawId, ...registration } of registrations) {
+  const next = registrations.flatMap(({ id: rawId, ...registration }) => {
     const id = normalizeLocaleId(rawId)
 
-    if (id) {
-      const list = entries.get(id) ?? []
-      list.push(makeEntry(id, registration, source))
-      entries.set(id, list)
-    }
+    return id ? [makeEntry(id, registration, source)] : []
+  })
+
+  if (holdsExactly(source, next)) {
+    return
+  }
+
+  dropSource(source)
+
+  for (const entry of next) {
+    entries.set(entry.id, [...(entries.get(entry.id) ?? []), entry])
   }
 
   bump()
+}
+
+// Packs are flat strings, so their JSON is their identity.
+const entryIdentity = ({ endonym, englishName, id, rtl, translations }: Entry) =>
+  JSON.stringify([id, endonym, englishName, rtl, translations])
+
+/** `source` holds exactly `next`, each entry still last (winning) for its id. */
+function holdsExactly(source: AppLocaleSource, next: Entry[]): boolean {
+  const held = [...entries.values()].flat().filter(entry => entry.source === source)
+
+  return (
+    held.length === next.length &&
+    next.every(entry => {
+      const list = entries.get(entry.id)
+      const winner = list?.[list.length - 1]
+
+      return winner?.source === source && entryIdentity(winner) === entryIdentity(entry)
+    })
+  )
 }
 
 function dropSource(source: AppLocaleSource): boolean {
@@ -222,17 +257,30 @@ export function registeredLocaleMeta(locale: Locale): RegisteredLocaleMeta[] {
   }))
 }
 
-/** The merged catalog for `locale`: bundled (or English) with every
- *  registration layered on. Memoized per registry version. */
-export function resolveTranslations(locale: Locale): Translations {
+/** The wording a window renders: the redesign's when it shows the portal shell (never a popped-out
+ *  Browser, which always renders classic). */
+export function shellWordingFor(portalShell: boolean): ShellWording {
+  return portalShell ? 'redesign' : 'classic'
+}
+
+/** THIS window's wording right now, for translators outside React. */
+export function currentShellWording(): ShellWording {
+  return shellWordingFor(portalPresentation())
+}
+
+/** The merged catalog for `locale` in `shell`'s wording: bundled (or English),
+ *  the redesign overlay when asked, then every registration layered on.
+ *  Memoized per (locale, shell) and registry version. */
+export function resolveTranslations(locale: Locale, shell: ShellWording = currentShellWording()): Translations {
   const version = $appLocaleVersion.get()
-  const cached = resolved.get(locale)
+  const cacheKey = `${shell}:${locale}`
+  const cached = resolved.get(cacheKey)
 
   if (cached && cached.version === version) {
     return cached.value
   }
 
-  let value = baseCatalog(locale)
+  let value = shell === 'redesign' ? redesignCatalog(locale, baseCatalog(locale)) : baseCatalog(locale)
 
   for (const entry of entries.get(locale) ?? []) {
     if (entry.translations) {
@@ -243,7 +291,7 @@ export function resolveTranslations(locale: Locale): Translations {
     }
   }
 
-  resolved.set(locale, { version, value })
+  resolved.set(cacheKey, { version, value })
 
   return value
 }
@@ -252,4 +300,10 @@ export function resolveTranslations(locale: Locale): Translations {
 export function resetAppLocaleRegistry(): void {
   entries.clear()
   bump()
+}
+
+/** The string trees every source registered for `locale`, in arrival order (last wins). For layers
+ *  that resolve their own slice of a pack, such as the redesigned shell's copy modules. */
+export function registeredTranslations(locale: string): Record<string, unknown>[] {
+  return (entries.get(normalizeLocaleId(locale)) ?? []).flatMap(entry => (entry.translations ? [entry.translations] : []))
 }

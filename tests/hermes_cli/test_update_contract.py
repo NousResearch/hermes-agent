@@ -87,6 +87,26 @@ def test_reader_rejects_symlink_marker(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def test_image_markers_are_not_read_on_windows():
+    """No Docker image runs on Windows, and ``/etc/hermes`` there is ``<drive>:\\etc\\hermes``."""
+    from hermes_cli.image_provenance import reads_image_markers
+
+    assert reads_image_markers("win32") is False
+    assert reads_image_markers("linux") is True
+    assert reads_image_markers("darwin") is True
+
+
+@pytest.mark.platforms("windows")
+def test_windows_admission_ignores_a_marker_file(tmp_path, monkeypatch):
+    import hermes_cli.image_provenance as ip
+
+    monkeypatch.setattr(ip, "IMAGE_PROVENANCE_PATH", _valid_marker(tmp_path))
+    monkeypatch.setattr("hermes_cli.config.detect_install_method", lambda *a, **k: "git")
+    assert ip.read_image_provenance() is None
+    assert evaluate_update_admission(tmp_path) is None
+
+
+@pytest.mark.platforms("posix")
 def test_admission_marker_refuses_even_on_git_checkout(tmp_path, monkeypatch):
     """The bind-mounted-checkout case: heuristics say git, marker says image
     — the marker wins."""
@@ -102,6 +122,7 @@ def test_admission_marker_refuses_even_on_git_checkout(tmp_path, monkeypatch):
     assert "docker pull" in refusal.update_command
 
 
+@pytest.mark.platforms("posix")
 def test_admission_invalid_marker_fails_closed(tmp_path, monkeypatch):
     import hermes_cli.image_provenance as ip
 

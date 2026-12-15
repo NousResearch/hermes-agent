@@ -13,7 +13,11 @@ import {
   releasePreviewTyping,
   trackPreviewTyping
 } from '@/app/chat/right-rail/preview-typing-abort'
-import { forgetPopoutViewport, notePopoutViewport } from '@/app/chat/right-rail/preview-viewport-popout'
+import {
+  forgetPopoutViewport,
+  notePopoutViewport,
+  popoutTurnMark
+} from '@/app/chat/right-rail/preview-viewport-popout'
 import { readActiveTerminal } from '@/app/right-sidebar/terminal/buffer'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
 import { abortPluginRequest, runPluginRequest } from '@/contrib/plugin-requests'
@@ -639,12 +643,13 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
       // through to the local engine, which keeps the legacy NOTHING_OPEN
       // error for a genuinely closed pane.
       if (!hasLivePreviewSurface(owner)) {
+        const turn = popoutTurnMark(owner)
         const remote = await requestPopoutPreviewAct(action, owner)
 
         if (remote) {
           if (p.action === 'viewport') {
             if (remote.success && p.reset !== true) {
-              notePopoutViewport(owner)
+              notePopoutViewport(owner, turn)
             } else if (p.reset === true) {
               forgetPopoutViewport(owner)
             }

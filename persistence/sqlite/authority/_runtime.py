@@ -24,6 +24,7 @@ from .._holder import StoreHolder
 from ..conversation._errors import refusals
 from ..conversation._store.terminal import (
     ADMISSION_PREFIX, IDENTITY_PREFIX, RESULT_PREFIX, WORKER_PREFIX, encode_result, identity_key, load_result,
+    steer_evidence_key,
 )
 
 __all__ = [
@@ -214,13 +215,7 @@ def settle_steer_transfers(conn, *, epoch: int, generation: int, transfers, outc
                          (steer_evidence_key(admission_id), json.dumps(steer_evidence_state(delivered))))
 
 
-STEER_EVIDENCE_PREFIX = 'gateway.steer_evidence.v1.'
 STEER_EVIDENCE_STATES = frozenset({'consumed', 'needs_confirmation', 'unknown'})
-
-
-def steer_evidence_key(admission_id: str) -> str:
-    """The durable key of an interrupted transfer's delivery evidence (its admission id)."""
-    return STEER_EVIDENCE_PREFIX + str(admission_id)
 
 
 def steer_evidence_state(delivered) -> str:

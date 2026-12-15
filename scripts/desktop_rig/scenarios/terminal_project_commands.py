@@ -37,7 +37,7 @@ MENU = "[...document.querySelectorAll('[role=menu]')].map(e => e.innerText).join
 def _git(cwd: Path, *args: str) -> str:
     env = {**os.environ, "GIT_AUTHOR_NAME": "Rig", "GIT_AUTHOR_EMAIL": "rig@example.invalid",
            "GIT_COMMITTER_NAME": "Rig", "GIT_COMMITTER_EMAIL": "rig@example.invalid"}
-    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
 
 
 def make_fixture(base: Path) -> tuple[Path, Path]:
@@ -45,15 +45,15 @@ def make_fixture(base: Path) -> tuple[Path, Path]:
     (repo / ".hermes").mkdir(parents=True)
     (repo / "scripts").mkdir()
     (repo / "docs").mkdir()
-    (repo / ".hermes" / "commands.json").write_text(json.dumps(COMMANDS, indent=2))
-    (repo / "scripts" / "test.sh").write_text(TEST_SH)
-    (repo / "docs" / "README.md").write_text("# Shop app\n")
+    (repo / ".hermes" / "commands.json").write_text(json.dumps(COMMANDS, indent=2), encoding="utf-8")
+    (repo / "scripts" / "test.sh").write_text(TEST_SH, encoding="utf-8")
+    (repo / "docs" / "README.md").write_text("# Shop app\n", encoding="utf-8")
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "init")
     lane = repo / ".worktrees" / "fix-login"
     _git(repo, "worktree", "add", "-q", "-b", "fix-login", str(lane))
-    (lane / "broken.txt").write_text("not fixed yet\n")
+    (lane / "broken.txt").write_text("not fixed yet\n", encoding="utf-8")
     return repo.resolve(), lane.resolve()
 
 
@@ -93,7 +93,7 @@ def quiet_shell_prompt(home: Path) -> None:
     for rc in (".profile", ".bashrc"):
         path = home / rc
         if not path.exists():
-            path.write_text("PS1='\\W \\$ '\n")
+            path.write_text("PS1='\\W \\$ '\n", encoding="utf-8")
     (home / ".sudo_as_admin_successful").touch()
 
 
@@ -149,7 +149,7 @@ def run(leg) -> None:
 
     changed = {"commands": [{**COMMANDS["commands"][0], "command": "sh scripts/test.sh && sh scripts/deploy.sh"},
                             COMMANDS["commands"][1]]}
-    (main_root / ".hermes" / "commands.json").write_text(json.dumps(changed, indent=2))
+    (main_root / ".hermes" / "commands.json").write_text(json.dumps(changed, indent=2), encoding="utf-8")
     tabs_before = leg.eval(RUN_TABS)
     open_menu(leg)
     leg.wait_text("Commands changed", 20)

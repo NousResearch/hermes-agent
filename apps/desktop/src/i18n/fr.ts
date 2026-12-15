@@ -26,6 +26,7 @@ import { frPersonalities } from './fr_personalities'
 import { frPluginPreviewAccess } from './fr_plugin_preview_access'
 import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
+import { frPreviewTable } from './fr_preview_table'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
 import { frReportExport } from './fr_report_export'
@@ -5226,7 +5227,8 @@ export const frOverrides = {
       sentMessage: count => `Ajout au compositeur : ${count} message${count === 1 ? '' : 's'} de console`
     },
     web: frPreviewWeb,
-    reportExport: frReportExport
+    reportExport: frReportExport,
+    table: frPreviewTable
   },
   interfaceMode: {
     title: 'Mode d’interface',

@@ -23,6 +23,7 @@ import { LazyShiki as ShikiHighlighter } from '@/components/chat/shiki-highlight
 import { PageLoader } from '@/components/page-loader'
 import { Tip } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
+import { tableDelimiterForPath } from '@/lib/delimited-table'
 import {
   desktopFileDiff,
   DesktopFileMissingError,
@@ -62,6 +63,7 @@ import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { DelimitedTablePreview } from './preview-table'
 import { ReportExportMenu } from './report-export-menu'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
@@ -384,6 +386,37 @@ function MarkdownCode({ className, children, ...props }: ComponentProps<'code'>)
   // ```mermaid / ```svg fences route to the shared lazy renderers (same
   // registry the chat transcript uses); everything else stays on the highlighter.
   return <RichCodeBlock code={code} fallback={highlighted} language={language} />
+}
+
+/** The view switcher's modes (left→right) and the active one. `rendersInline`:
+ *  the file pane draws `rendered` itself (Markdown, CSV/TSV table);
+ *  `htmlRendered`: the pane owns `rendered` (live HTML). */
+function planPreviewModes({
+  hasDiff,
+  htmlRendered,
+  rendersInline,
+  userMode
+}: {
+  hasDiff: boolean
+  htmlRendered: boolean
+  rendersInline: boolean
+  userMode: null | PreviewViewMode | undefined
+}): { mode: PreviewViewMode; modes: PreviewViewMode[] } {
+  const modes: PreviewViewMode[] = [
+    ...(rendersInline || htmlRendered ? (['rendered'] as const) : []),
+    'source',
+    ...(hasDiff ? (['diff'] as const) : [])
+  ]
+
+  const autoMode: PreviewViewMode = hasDiff ? 'diff' : rendersInline ? 'rendered' : 'source'
+
+  // The pane hands an HTML file over only once Source was picked; that pick
+  // outranks the diff-first default.
+  if (userMode && modes.includes(userMode)) {
+    return { mode: userMode, modes }
+  }
+
+  return { mode: htmlRendered ? 'source' : autoMode, modes }
 }
 
 function MarkdownTable({ className, ...rest }: ComponentProps<'table'>) {
@@ -1419,24 +1452,14 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   if (isText && state.text !== undefined) {
     const isMarkdown = (state.language || target.language) === 'markdown'
-    const hasDiff = Boolean(state.diff && state.diff.trim())
-    // Order the toggle reads left→right; default lands on the most useful view.
-    const modes: PreviewViewMode[] = []
+    const tableDelimiter = tableDelimiterForPath(filePath)
 
-    if (isMarkdown || onSelectRendered) {
-      modes.push('rendered')
-    }
-
-    modes.push('source')
-
-    if (hasDiff) {
-      modes.push('diff')
-    }
-
-    const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
-    // The pane hands an HTML file over only once Source was picked; that pick
-    // outranks the diff-first default.
-    const mode = userMode && modes.includes(userMode) ? userMode : onSelectRendered ? 'source' : autoMode
+    const { mode, modes } = planPreviewModes({
+      hasDiff: Boolean(state.diff && state.diff.trim()),
+      htmlRendered: Boolean(onSelectRendered),
+      rendersInline: isMarkdown || Boolean(tableDelimiter),
+      userMode
+    })
 
     const selectMode = (next: PreviewViewMode) => {
       if (next === 'rendered' && onSelectRendered) {
@@ -1480,7 +1503,14 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
           }
         />
         <div className="min-h-0 flex-1 overflow-auto">
-          {mode === 'rendered' ? (
+          {mode === 'rendered' && tableDelimiter ? (
+            <DelimitedTablePreview
+              delimiter={tableDelimiter}
+              label={target.label}
+              text={state.text}
+              truncated={Boolean(state.truncated)}
+            />
+          ) : mode === 'rendered' ? (
             <MarkdownPreview filePath={filePath} text={state.text} />
           ) : mode === 'diff' ? (
             <FileDiffPanel

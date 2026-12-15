@@ -35,6 +35,7 @@ import { enPersonalities } from './en_personalities'
 import { enPluginPreviewAccess } from './en_plugin_preview_access'
 import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
+import { enPreviewTable } from './en_preview_table'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enReportExport } from './en_report_export'
@@ -4742,7 +4743,8 @@ export const en: Translations = {
       sentMessage: count => `${count} log entr${count === 1 ? 'y' : 'ies'} added to composer`
     },
     web: enPreviewWeb,
-    reportExport: enReportExport
+    reportExport: enReportExport,
+    table: enPreviewTable
   },
 
   interfaceMode: {

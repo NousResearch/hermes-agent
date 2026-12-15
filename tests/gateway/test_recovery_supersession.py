@@ -12,13 +12,6 @@ from tests.gateway.restart_test_helpers import make_restart_runner, make_restart
 
 def setup_pending():
     runner, adapter = make_restart_runner()
-    # Disable the restart-loop breaker: it is unrelated to supersession, but
-    # _resume_pending_candidates records a boot on EVERY call that has candidates, and these
-    # tests schedule more than once. Left on, the breaker trips on the tests' own bookkeeping
-    # (default threshold 3) and starves the scheduler of candidates, so a genuinely new
-    # interruption looks like a suppressed duplicate. ``max_restarts <= 0`` is the documented
-    # disable — see GatewayRunner._restart_loop_guard_config.
-    runner._restart_loop_guard_config = lambda: (0, 3600, 300)
     source = make_restart_source()
     key = runner._session_key_for_source(source)
     entry = SessionEntry(session_key=key, session_id="sid", created_at=datetime.now(),
@@ -63,3 +56,14 @@ async def test_scheduled_recovery_revalidates_before_dispatch(change):
     if change == "human":
         assert await runner._drain_startup_restore_queue() == 1
         assert adapter.handle_message.await_args.args[0] is human
+
+
+def test_one_process_records_one_restart_loop_boot():
+    """Every enumeration (each adapter reconnect, each platform) recorded another boot, so one
+    process tripped the global restart-loop breaker on its own third look."""
+    from gateway import restart_loop_guard
+    runner, _adapter, entry = setup_pending()
+    max_restarts, window, max_gap = runner._restart_loop_guard_config()
+    assert max_restarts == 3
+    assert [runner._resume_pending_candidates() for _ in range(max_restarts)] == [[entry]] * max_restarts
+    assert len(restart_loop_guard.record_restart_interrupted_boot(window, max_gap_seconds=max_gap)) == 2

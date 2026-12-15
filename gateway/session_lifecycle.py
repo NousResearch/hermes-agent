@@ -7,6 +7,7 @@ import os
 import time
 import uuid
 from datetime import datetime, timedelta, timezone, UTC
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Optional
 
 from gateway.session_persistence import _apply_to_held_row, _held_row_entry
@@ -297,13 +298,19 @@ class SessionLifecycleMixin(SessionStoreHost):
         newer turn owns it."""
         return self._persist_turn_marker(session_key, None, None, expected_token=token)
 
-    def live_turn_marker_keys(self, max_age_seconds: int) -> set[str]:
-        """Keys whose crash-left turn marker :meth:`recover_interrupted_turns` would re-arm."""
+    def turn_strikes(self, max_age_seconds: int, keys: Optional[Iterable[str]] = None) -> dict[str, tuple]:
+        """``{key: (session_id, turn_token)}`` naming one interrupted turn each for the stuck-loop
+        counter: every crash-left marker :meth:`recover_interrupted_turns` would re-arm, or the
+        sessions under *keys* (token None when recovery would not re-arm theirs)."""
         self._ensure_loaded()
         epoch_now = time.time()
         with self._lock:
-            return {key for key, entry in self._entries.items()
+            live = {key: (entry.session_id, entry.active_turn_token) for key, entry in self._entries.items()
                     if _is_live_turn_marker(entry, epoch_now, max_age_seconds)}
+            if keys is None:
+                return live
+            return {key: live.get(key, (entry.session_id, None)) for key in keys
+                    if (entry := self._entries.get(key)) is not None}
 
     def recover_interrupted_turns(self, max_age_seconds: int = 60 * 60) -> int:
         """Promote crash-left turn markers into ``resume_pending`` (unclean startup only).

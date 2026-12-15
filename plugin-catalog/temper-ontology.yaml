@@ -1,0 +1,16 @@
+name: temper-ontology
+repo: https://github.com/DjarinDin/temper-ontology
+sha: b6f47c30e3de25652238706d88df2591f71e084f
+version: "1.0.0"
+description: Structured ontology layer for Hermes agent stacks — inject a YAML definitions file verbatim into every session system prompt so agents stop improvising what terms mean. MIT. Maintained by Temper AI.
+maintainer: DjarinDin
+tier: community
+category: memory
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/DjarinDin/temper-ontology#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - TEMPER_ONTOLOGY_PATH

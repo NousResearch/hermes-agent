@@ -14,7 +14,7 @@
       "kind": "gmail",
       "run": ["python3", "~/.hermes/skills/productivity/google-workspace/scripts/google_api.py", "gmail", "search",
               "is:unread newer_than:1d", "--max", "50"],
-      "check": ["python3", "~/.hermes/skills/productivity/google-workspace/scripts/google_api.py", "gmail", "labels"]
+      "check": ["python3", "~/.hermes/skills/productivity/google-workspace/scripts/google_api.py", "gmail", "access"]
     },
     {
       "name": "tasks",

@@ -72,7 +72,9 @@ list, never a shell line; an argument starting with `~/` is expanded to the home
 Relative paths in `file`, `run` and `check` resolve from the edition file's directory (commands
 run there), whatever the shell's directory; moving or copying the edition needs a new approval.
 `check` is an access probe that must ask the same service without fetching the brief: Gmail
-and Calendar sources need one before a snapshot. Gmail: `google_api.py gmail labels`;
+and Calendar sources need one before a snapshot. Gmail: `google_api.py gmail access` (prints the
+signed-in account and fails unless the grant can still list mail; it fetches none, and
+`gmail labels` is no proof because a labels-only grant answers it);
 Calendar: `setup.py --check-live` (it calls Calendar only, so it is no proof of Gmail access;
 plain `--check` only reads the local token and misses a revoked grant). A rule value has a fixed type: lists of
 strings for `sources`/`roles`/`kinds`/`labels`/`keywords`/`from_contains`, a number for
@@ -96,7 +98,7 @@ source by name instead of reading as an empty, quiet day.
    has no adapter for them and refuses unknown kinds. Gmail example source:
    `{"name": "mail", "kind": "gmail", "run": ["python3", "$GW/scripts/google_api.py", "gmail",
    "search", "is:unread newer_than:1d", "--max", "50"], "check": ["python3",
-   "$GW/scripts/google_api.py", "gmail", "labels"]}` (expand `$GW` to the real path in the
+   "$GW/scripts/google_api.py", "gmail", "access"]}` (expand `$GW` to the real path in the
    file).
    Run `approve`, read its list back to the user, and fix the file if they object.
 2. **Preview and read it back to the user as-is.** The first line names every source with

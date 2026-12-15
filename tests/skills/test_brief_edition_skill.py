@@ -22,7 +22,9 @@ sys.stdout.write(pathlib.Path(payload).read_text(encoding="utf-8"))
 """
 FAKE_CHECK = """
 import sys, pathlib
-sys.exit(1 if pathlib.Path(sys.argv[1]).exists() else 0)
+if pathlib.Path(sys.argv[1]).exists():
+    sys.exit(1)
+print("account: ana@example.com")
 """
 
 
@@ -280,12 +282,13 @@ def test_rehearsal_keys_items_by_source_and_snapshots_fail_closed(tmp_path):
     assert rc == 2 and "check" in err                                # protected data needs a probe
 
     src = fx.source("mail", "gmail", [], check=True)
+    mail = fx.edition(src, name="mail")
+    msnap = fx.home / "briefs" / "mail" / "snapshot.json"
+    assert _run(fx.home, "snapshot", "--edition", mail)[0] == 0
+    data = json.loads(msnap.read_text())
     src["check"] = [str(tmp_path / "no-such-check")]
     mail = fx.edition(src, name="mail")
-    assert _run(fx.home, "snapshot", "--edition", mail)[0] == 0
-    msnap = fx.home / "briefs" / "mail" / "snapshot.json"
-    data = json.loads(msnap.read_text())
-    rc, _, err = _run(fx.home, "preview", "--edition", mail, "--from-snapshot")
+    rc, _, err = _run(fx.home, "snapshot", "--edition", mail)
     assert rc == 2 and "Traceback" not in err and not msnap.exists()  # unrunnable check = lapsed
 
     msnap.write_text(json.dumps(data), encoding="utf-8")
@@ -340,13 +343,16 @@ if service not in granted:
     sys.stderr.write("HttpError 403: Request had insufficient authentication scopes.\\n")
     sys.exit(1)
 out = {("gmail", "labels"): [{"id": "INBOX", "name": "INBOX", "type": "system"}],
+       ("gmail", "access"): {"account": "ana@example.com", "can_read_mail": True},
        ("gmail", "search"): [{"id": "m1", "threadId": "t1", "from": "Ana <ana@example.com>",
                               "subject": "Approve the venue deposit", "labels": ["IMPORTANT"]}]}
 print(json.dumps(out.get((service, action), [])))
 """
 FAKE_SETUP = """
 import sys, pathlib
-sys.exit(0 if "calendar" in pathlib.Path.home().joinpath("grant").read_text().split() else 1)
+if "calendar" not in pathlib.Path.home().joinpath("grant").read_text().split():
+    sys.exit(1)
+print("LIVE_CHECK_OK: Real API call succeeded.")
 """
 
 
@@ -374,3 +380,67 @@ def test_shipped_gmail_source_checks_gmail_access_not_calendar(tmp_path):
     rc, _, err = _run(fx.home, "preview", "--edition", edition, "--from-snapshot")
     assert rc == 2 and "'mail'" in err
     assert not (fx.home / "briefs" / "mail" / "snapshot.json").exists()
+
+
+# Scope-level stand-in: Gmail answers per OAuth scope the way Google does. labels.list
+# accepts gmail.labels, while getProfile and messages.list need a scope that reads mail.
+# ~/account names the signed-in Google account.
+FAKE_GOOGLE_SCOPES = """
+import json, sys, pathlib
+service, action = sys.argv[1:3]
+home = pathlib.Path.home()
+scopes = set(home.joinpath("scopes").read_text().split())
+account = home.joinpath("account").read_text().strip()
+with home.joinpath("google-calls.log").open("a") as fh:
+    fh.write(action + "\\n")
+needs = {"labels": {"gmail.labels", "gmail.readonly"}, "search": {"gmail.readonly"},
+         "access": {"gmail.readonly"}}[action]
+if not scopes & needs:
+    sys.stderr.write("HttpError 403: Request had insufficient authentication scopes.\\n")
+    sys.exit(1)
+out = {"labels": [{"id": "INBOX", "name": "INBOX", "type": "system"}],
+       "search": [{"id": "m1", "threadId": "t1", "from": "Ana <ana@example.com>",
+                   "subject": "Approve the venue deposit", "labels": ["IMPORTANT"]}],
+       "access": {"account": account, "can_read_mail": True}}
+print(json.dumps(out[action]))
+"""
+
+
+def test_mail_replay_needs_the_same_account_and_a_mail_read_grant(tmp_path):
+    fx = Fixture(tmp_path)
+    gw = tmp_path / ".hermes/skills/productivity/google-workspace/scripts"
+    gw.mkdir(parents=True)
+    (gw / "google_api.py").write_text(FAKE_GOOGLE_SCOPES, encoding="utf-8")
+    example = json.loads((SCRIPT.parents[1] / "templates/edition.example.json").read_text())
+    mail = next(s for s in example["sources"] if s["kind"] == "gmail")
+    for argv in (mail["run"], mail["check"]):
+        argv[0] = sys.executable                                     # the test env has no PATH
+    edition = fx.edition(mail, name="mail")
+    snap = fx.home / "briefs" / "mail" / "snapshot.json"
+    tpl = fx.template("t", {"decide": [{"labels": ["IMPORTANT"]}]})
+    replays = (("preview", "--edition", edition, "--from-snapshot"),
+               ("rehearse", "--edition", edition, "--template", tpl, "--template", tpl))
+
+    def take(scopes="gmail.readonly", account="ana@example.com"):
+        (tmp_path / "scopes").write_text(scopes, encoding="utf-8")
+        (tmp_path / "account").write_text(account, encoding="utf-8")
+        assert _run(fx.home, "snapshot", "--edition", edition)[0] == 0
+        assert snap.is_file()
+
+    for replay in replays:
+        take()
+        rc, out, err = _run(fx.home, *replay)
+        assert rc == 0 and "Approve the venue deposit" in out, err   # same account, same grant
+        # The grant shrinks to labels only: labels.list still answers, mail must not replay.
+        (tmp_path / "scopes").write_text("gmail.labels", encoding="utf-8")
+        rc, out, err = _run(fx.home, *replay)
+        assert rc == 2 and "'mail'" in err and "venue" not in out, (replay[0], out)
+        assert not snap.exists()
+        # Another account signs in with full mail access: the snapshot is not theirs.
+        take()
+        (tmp_path / "account").write_text("bo@example.org", encoding="utf-8")
+        rc, out, err = _run(fx.home, *replay)
+        assert rc == 2 and "'mail'" in err and "venue" not in out, (replay[0], out)
+        assert not snap.exists()
+    calls = (tmp_path / "google-calls.log").read_text().split()
+    assert calls.count("search") == 4                                 # one fetch per snapshot only

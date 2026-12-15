@@ -496,6 +496,28 @@ def gmail_labels(args):
     print(json.dumps(labels, indent=2))
 
 
+def gmail_access(args):
+    """Prove the signed-in account can still read mail, without fetching any.
+
+    users.getProfile names the account; users.messages.list asked for only its
+    size estimate needs the same read grant the brief's search needs (a
+    labels-only grant is refused) and returns no message ids or content.
+    """
+    probe = {"userId": "me", "maxResults": 1, "fields": "resultSizeEstimate"}
+    if _gws_binary():
+        profile = _run_gws(["gmail", "users", "getProfile"], params={"userId": "me"})
+        _run_gws(["gmail", "users", "messages", "list"], params=probe)
+    else:
+        users = build_service("gmail", "v1").users()
+        profile = users.getProfile(userId="me").execute()
+        users.messages().list(**probe).execute()
+    account = profile.get("emailAddress")
+    if not account:
+        print("ERROR: Gmail did not name the signed-in account", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({"account": account, "can_read_mail": True}))
+
+
 
 def gmail_modify(args):
     body = {}
@@ -1180,6 +1202,9 @@ def main():
 
     p = gmail_sub.add_parser("labels")
     p.set_defaults(func=gmail_labels)
+
+    p = gmail_sub.add_parser("access", help="Name the account and prove it can read mail (fetches none)")
+    p.set_defaults(func=gmail_access)
 
     p = gmail_sub.add_parser("modify")
     p.add_argument("message_id")

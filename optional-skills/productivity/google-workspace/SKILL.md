@@ -202,6 +202,7 @@ $GAPI gmail reply MESSAGE_ID --from '"Support Bot" <user@example.com>' --body "T
 
 # Labels
 $GAPI gmail labels
+$GAPI gmail access   # account + proof the grant still reads mail; fetches none
 $GAPI gmail modify MESSAGE_ID --add-labels LABEL_ID
 $GAPI gmail modify MESSAGE_ID --remove-labels UNREAD
 ```

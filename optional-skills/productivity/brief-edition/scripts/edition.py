@@ -27,9 +27,12 @@ output contract live in code, not in the model's judgement:
 * ``snapshot`` (opt-in) stores one fetch with an expiry (wall clock, never
   ``--now``) so ``rehearse`` can compare two templates on identical input
   without fetching again. Gmail and Calendar sources need a ``check`` command
-  that calls the remote service. A snapshot is deleted before use when it
-  expired, a source changed or left the edition, a file source is gone, or a
-  ``check`` fails, is missing or times out.
+  that calls the remote service without fetching the brief; it runs before the
+  fetch and the digest of what it prints (for Gmail: the signed-in account and
+  proof that the grant still reads mail) is stored with the snapshot. A
+  snapshot is deleted before use when it expired, a source changed or left the
+  edition, a file source is gone, or a ``check`` fails, is missing, times out
+  or prints something else (another account, a narrower grant).
 * ``adopt`` saves only the chosen template. Nothing here schedules a job.
 
 Exit codes: 0 ok, 2 refused or bad input, 1 other failure.
@@ -55,8 +58,9 @@ SOURCE_TIMEOUT = 60
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 ROLES = ("inbox", "schedule", "commitments", "interests")
 # Kinds whose snapshot holds account data -> a check that asks that same service
-# (google-workspace scripts) without fetching the brief again.
-PROTECTED_KINDS = {"gmail": "google_api.py gmail labels",
+# (google-workspace scripts) without fetching the brief again. Its output must
+# name the account so a replay can tell the same grant from a replaced one.
+PROTECTED_KINDS = {"gmail": "google_api.py gmail access",
                    "calendar": "setup.py --check-live (it calls Calendar)"}
 DEFAULT_TEMPLATE = {
     "max_items": 5,
@@ -557,10 +561,19 @@ def take_snapshot(edition: dict, ttl_hours: float) -> dict:
         raise Refused(f"source {src['name']!r} needs a 'check' command that asks the {src['kind']} "
                       f"service (google-workspace: {PROTECTED_KINDS[src['kind']]}) before its "
                       "data can be snapshotted")
+    access = {s["name"]: None for s in edition["sources"]}
+    for src in (s for s in edition["sources"] if "check" in s):
+        problem, access[src["name"]] = _check_access(src, edition["base"])
+        if problem:
+            raise Refused(f"{problem}; nothing was snapshotted")
+        if src["kind"] in PROTECTED_KINDS and not access[src["name"]]:
+            raise Refused(f"source {src['name']!r} check printed nothing; it must name the "
+                          f"account it reads (google-workspace: {PROTECTED_KINDS[src['kind']]})")
     now = _wall_clock()
     snap = {"edition": edition["name"], "created_at": now.isoformat(),
             "expires_at": (now + dt.timedelta(hours=ttl_hours)).isoformat(),
-            "sources": {s["name"]: dict(fetch(s, edition["base"]), digest=_digest([edition["base"], s]))
+            "sources": {s["name"]: dict(fetch(s, edition["base"]), digest=_digest([edition["base"], s]),
+                                        access=access[s["name"]])
                         for s in edition["sources"]}}
     _write_private(_snapshot_path(edition), json.dumps(snap))
     return snap
@@ -571,18 +584,27 @@ def _discard(path: Path, why: str):
     raise Refused(f"{why}; the snapshot was deleted. Run `snapshot` again to rehearse.")
 
 
-def _access_problem(src: dict, base: str) -> str | None:
+def _check_access(src: dict, base: str) -> tuple[str | None, str | None]:
+    """Run the source's check -> (problem, digest of what it printed or None)."""
     if "file" in src and not os.access(_source_file(src["file"], base), os.R_OK):
-        return f"source {src['name']!r} file is gone or unreadable"
+        return f"source {src['name']!r} file is gone or unreadable", None
     if "check" not in src:
-        return None
+        return None, None
     try:
-        returncode, _, _ = _run_argv(src["check"], base)
+        returncode, out, _ = _run_argv(src["check"], base)
     except (OSError, subprocess.TimeoutExpired, TooLarge) as exc:
-        return f"access to source {src['name']!r} could not be checked ({type(exc).__name__})"
+        return f"access to source {src['name']!r} could not be checked ({type(exc).__name__})", None
     if returncode != 0:
-        return f"access to source {src['name']!r} lapsed (check exit {returncode})"
-    return None
+        return f"access to source {src['name']!r} lapsed (check exit {returncode})", None
+    return None, (_digest(out.strip()) if out.strip() else None)
+
+
+def _access_problem(src: dict, base: str, stored: dict) -> str | None:
+    problem, access = _check_access(src, base)
+    if problem is None and access != stored.get("access"):
+        problem = (f"access to source {src['name']!r} changed since the snapshot "
+                   "(another account or a different grant)")
+    return problem
 
 
 def _snapshot_problem(edition: dict, snap: dict) -> str | None:
@@ -598,7 +620,7 @@ def _snapshot_problem(edition: dict, snap: dict) -> str | None:
         if name not in stored or stored[name].get("digest") != _digest([edition["base"], src]):
             return f"source {name!r} changed since the snapshot"
     for src in edition["sources"]:
-        problem = _access_problem(src, edition["base"])
+        problem = _access_problem(src, edition["base"], stored[src["name"]])
         if problem:
             return problem
     return None

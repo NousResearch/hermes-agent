@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import logging
 from unittest.mock import patch, MagicMock
 
 import gateway.mirror as mirror_mod
@@ -9,6 +10,7 @@ from gateway.mirror import (
     mirror_to_session,
     _find_session_id,
 )
+from tests.fixtures.storage_seed import seed_session
 
 
 def _fake_open_persistence(store, released):
@@ -211,3 +213,52 @@ class TestSessionsIndexProfileScoping:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "elsewhere"))
 
         assert mirror_mod._find_session_id("telegram", "12345") == "sess_patched"
+
+    def test_ignores_newer_sibling_profile_entry_in_fallback_index(self, tmp_path, monkeypatch):
+        """#170246: the default profile's index also holds sibling keys; only its own namespace wins."""
+        home = tmp_path / "home"
+        sessions_dir, index_file = _setup_sessions(home, {
+            "agent:main:telegram:dm:12345": {
+                "session_id": "sess_main",
+                "origin": {"platform": "telegram", "chat_id": "12345"},
+                "updated_at": "2026-01-01T00:00:00",
+            },
+            "agent:b:telegram:dm:12345": {
+                "session_id": "sess_b",
+                "origin": {"platform": "telegram", "chat_id": "12345"},
+                "updated_at": "2026-02-01T00:00:00",
+            },
+        })
+        monkeypatch.setenv("HERMES_HOME", str(home))
+
+        with patch.object(mirror_mod, "_SESSIONS_DIR", sessions_dir), \
+             patch.object(mirror_mod, "_SESSIONS_INDEX", index_file):
+            assert mirror_mod._find_session_id("telegram", "12345") == "sess_main"
+
+    def test_foreign_profile_only_entry_is_not_mirrored_into_active_store(self, tmp_path, monkeypatch, caplog):
+        """#170246: a sibling's session_id must not reach the active profile's store (no FK failure)."""
+        from persistence_assembly import open_persistence, profile_scope
+
+        home = tmp_path / "home"
+        profile_b = home / "profiles" / "b"
+        with open_persistence(profile_scope(home=profile_b)) as store_b:
+            seed_session(store_b, "sess_b", "telegram", user_id="u1",
+                         session_key="agent:b:telegram:dm:12345", chat_id="12345", chat_type="dm")
+        sessions_dir, index_file = _setup_sessions(home, {
+            "agent:b:telegram:dm:12345": {
+                "session_id": "sess_b",
+                "origin": {"platform": "telegram", "chat_id": "12345"},
+                "updated_at": "2026-02-01T00:00:00",
+            },
+        })
+        monkeypatch.setenv("HERMES_HOME", str(home))
+
+        with patch.object(mirror_mod, "_SESSIONS_DIR", sessions_dir), \
+             patch.object(mirror_mod, "_SESSIONS_INDEX", index_file), \
+             caplog.at_level(logging.WARNING):
+            assert mirror_mod._find_session_id("telegram", "12345") is None
+            assert mirror_to_session("telegram", "12345", "Hello sibling!") is False
+
+        assert "FOREIGN KEY" not in caplog.text
+        with open_persistence(profile_scope(home=home)) as default_store:
+            assert default_store.sessions.get("sess_b") is None

@@ -390,16 +390,28 @@ def _memoized_search(provider, query: str, limit: int) -> dict:
             return fallback
         return _rescue_search(provider.name, error, query, fetch_limit) if _rescue_eligible(provider) else None
 
+    from tools.web_search_allowance import current as current_allowance, exhausted_response
+
+    allowance = current_allowance()
+    paid = False
     response_data = search_memo.lookup(provider.name, query, limit)
     if response_data is None:
         with search_memo.flight_lock(provider.name, query, limit):
             # Re-check inside the lock: a concurrent identical call may have stored.
             response_data = search_memo.lookup(provider.name, query, limit)
             if response_data is None:
+                # The run's shared allowance is spent only here, on a real vendor request.
+                if allowance is not None and not allowance.try_reserve():
+                    return exhausted_response(allowance)
+                paid = True
                 response_data, was_rescued = _paid_search()
                 if not was_rescued:
                     search_memo.store(provider.name, query, limit, response_data)
-    return slice_search_response(response_data, limit)
+    if allowance is None:
+        return slice_search_response(response_data, limit)
+    if not paid:
+        allowance.note_cache_hit()
+    return {**slice_search_response(response_data, limit), "search_allowance": allowance.snapshot()}
 
 
 async def web_extract_tool(urls: list[Any], format: str | None = None, char_limit: Optional[int] = None) -> str:

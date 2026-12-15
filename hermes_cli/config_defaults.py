@@ -397,6 +397,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # identical searches coalesce into one vendor request. Only successes cached.
         "cache_enabled": True,
         "cache_ttl_minutes": 20,
+        # Paid web_search requests one user turn may send, shared by the agent and every subagent it
+        # spawns (cache hits and coalesced duplicates are free). 0 = no allowance (unlimited).
+        "search_allowance": 0,
         # Hosts always fetched live, never from the extract cache (staging deploys, tunnel URLs,
         # preview builds). Entries match exactly, as "*.wildcard", or as a domain suffix
         # ("mysite.dev" also covers "preview.mysite.dev"). localhost/private IPs always exempt.

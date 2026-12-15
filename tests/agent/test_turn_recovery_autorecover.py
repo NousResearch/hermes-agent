@@ -468,8 +468,11 @@ def _closed_port():
 def test_offline_turn_waits_for_the_network_then_resumes_the_same_call(monkeypatch):
     """Retries AND every ladder cycle are spent (5 min into an outage); the route's first hop refuses
     TCP. The turn must park — no cycle spent — and resume the same call once the hop answers again,
-    instead of ending in "Your request was not processed"."""
+    instead of ending in "Your request was not processed". Stop during a probe stuck in DNS wins at
+    once, with no "Waiting for network" notice after it."""
     import socket
+    import threading
+    import time
     for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(var, raising=False)
     port = _closed_port()
@@ -501,6 +504,22 @@ def test_offline_turn_waits_for_the_network_then_resumes_the_same_call(monkeypat
     assert len(waiting) == 1 and f"127.0.0.1:{port}" in waiting[0] and "press Esc to stop" in waiting[0]
     assert any("Network back" in s for s in agent.statuses)
 
+    dns_down = threading.Event()  # resolver hangs until released (a DNS outage)
+    real_getaddrinfo = socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: (dns_down.wait(3), real_getaddrinfo(*a, **k))[1])
+    stopped = _Agent()
+    stopped.base_url = "https://dns-down.invalid/v1"
+    stopped.sleep_outcome = {"interrupted": True}
+    threading.Timer(0.15, lambda: setattr(stopped, "_interrupt_requested", True)).start()
+    began = time.monotonic()
+    try:
+        verdict, _ = _settle(stopped, _connect_error(443), retry=TurnRetryState(
+            primary_recovery_attempted=True, auto_recovery_cycles_used=5))
+    finally:
+        dns_down.set()
+    assert time.monotonic() - began < 1.0 and verdict.result == {"interrupted": True}
+    assert not any("Waiting for network" in s for s in stopped.statuses)
+
 
 def test_provider_side_errors_and_a_reachable_host_keep_the_ladder(monkeypatch):
     """Only "can't reach the first hop" waits: an HTTP status, or a hop that accepts TCP, ends the
@@ -522,7 +541,11 @@ def test_provider_side_errors_and_a_reachable_host_keep_the_ladder(monkeypatch):
         verdict, _ = _settle(up, _connect_error(srv.getsockname()[1]), retry=spent())
     assert verdict.result == {"failed": True} and not any("network" in s.lower() for s in up.statuses)
 
-    monkeypatch.setattr("agent.turn_recovery_autorecover.offline_wait_seconds", lambda: 0.0)
+    from agent.turn_recovery_autorecover import offline_wait_seconds
+    from hermes_constants import get_hermes_home
+    for minutes, seconds in [(2, 120.0), (0, 0.0)]:  # the real config loader, last one stays: wait off
+        (get_hermes_home() / "config.yaml").write_text(f"agent:\n  offline_wait_minutes: {minutes}\n")
+        assert offline_wait_seconds() == seconds
     off = _Agent()
     off.base_url = f"http://127.0.0.1:{_closed_port()}/v1"
     verdict, _ = _settle(off, _connect_error(1), retry=spent())

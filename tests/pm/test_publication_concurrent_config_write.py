@@ -232,6 +232,74 @@ def test_eviction_rollback_keeps_an_edit_started_after_replacing_a_link(prepared
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("recover", [False, True], ids=["publish", "recover"])
+@pytest.mark.parametrize("target_in_batch", [False, True])
+def test_eviction_refuses_a_profile_redirected_while_waiting(prepared, monkeypatch, recover, target_in_batch):
+    import fcntl
+    from threading import Event
+
+    from hermes_cli import runtime_state
+    from hermes_cli.config_backend import path_write_lock
+    from hermes_yaml import safe_load
+    from pm.environments import install_state_dir
+    from pm.plugin_eviction import PluginEviction
+    from pm.workspace import enabled_plugin_entries
+
+    home, repo = prepared
+    profile = home / "profiles" / "work"
+    profile.parent.mkdir()
+    first = home / "first"
+    second = (profile.parent if target_in_batch else home) / "second"
+    for root in (first, second):
+        (root / "plugins" / "feishu").mkdir(parents=True)
+        (root / "config.yaml").write_bytes((home / "config.yaml").read_bytes())
+    profile.symlink_to(first, target_is_directory=True)
+    config = profile / "config.yaml"
+    journal = install_state_dir(repo) / "publication.json"
+    waiting = Event()
+    flock = fcntl.flock
+
+    def observe_wait(fd, flags):
+        try:
+            return flock(fd, flags)
+        except BlockingIOError:
+            waiting.set()
+            raise
+
+    with ThreadPoolExecutor(max_workers=1) as pool, runtime_state.runtime_lock(repo):
+        entries = enabled_plugin_entries(skip_invalid_secondary=True)
+        change = PluginEviction(entries, {tree.resolve(): "cannot build" for _, _, tree in entries})
+        if recover:
+            change.publish(repo)
+        # Identical bytes defeat both the selection check and the recovery digest.
+        before = config.read_bytes()
+        other = second / "config.yaml"
+        if not target_in_batch:
+            other.write_bytes(before)
+        assert other.read_bytes() == before
+        operation = runtime_state.recover_publication if recover else change.publish
+        monkeypatch.setattr(fcntl, "flock", observe_wait)
+        with path_write_lock(config, "config"):
+            future = pool.submit(operation, repo)
+            assert waiting.wait(5)
+            incoming = home / "incoming"
+            incoming.symlink_to(second, target_is_directory=True)
+            incoming.replace(profile)
+        with pytest.raises(RuntimeError if recover else OSError, match="config lock path changed"):
+            future.result(timeout=10)
+        assert (first / "config.yaml").read_bytes() == other.read_bytes() == before
+        assert journal.exists() is recover
+
+        profile.unlink()
+        profile.symlink_to(first, target_is_directory=True)
+        operation(repo)
+        if not recover:
+            runtime_state.finish_publication(repo)
+        assert not journal.exists()
+        assert safe_load(config.read_bytes())["plugins"]["enabled"] == (["feishu"] if recover else [])
+
+
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("link_first", [False, True])
 def test_eviction_keeps_linked_homes_independent(prepared, link_first):
     from hermes_cli.config_backend import write_config_key

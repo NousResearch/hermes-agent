@@ -259,3 +259,57 @@ test('links a payload the move prompt flags or a root-owned one, keeps Linux as 
   assert.equal(shouldProvisionBundledCliLinks('C:\\Hermes\\resources\\agent-payload', log, 'win32', writable), false)
   assert.deepEqual(logs, [])
 })
+
+test(
+  'upgrade-only sibling CLI links: replaces an older bundle build, refuses to point backward at an older build',
+  { skip: process.platform === 'win32' },
+  (): void => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-cli-downgrade-'))
+    const binDir = path.join(root, 'bin')
+    const bundles = path.join(root, 'bundles')
+
+    const makeBuild = (key: string, tag: string): string => {
+      const cmd = path.join(bundles, key, 'agent-payload', 'bin', 'hermes')
+      const repoDir = path.join(bundles, key, 'agent-payload', 'hermes-agent')
+
+      fs.mkdirSync(path.dirname(cmd), { recursive: true })
+      fs.mkdirSync(repoDir, { recursive: true })
+      fs.writeFileSync(cmd, `#!/bin/sh\necho ${tag}\n`, { mode: 0o755 })
+      fs.writeFileSync(
+        path.join(repoDir, 'install-stamp.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          distribution: 'desktop-app',
+          payload: 'bundled',
+          source: 'build',
+          tag,
+          commit: 'abc1234',
+          updateMechanism: 'electron-updater'
+        })
+      )
+
+      return cmd
+    }
+
+    try {
+      const older = makeBuild('0.22.0-old', 'v0.22.0')
+      const current = makeBuild('0.24.0-cur', 'v0.24.0')
+      const newer = makeBuild('0.25.0-new', 'v0.25.0')
+      const logs: string[] = []
+
+      fs.mkdirSync(binDir, { recursive: true })
+      fs.symlinkSync(current, path.join(binDir, 'hermes'))
+
+      // Downgrade attempt (0.22.0 < 0.24.0) MUST be refused.
+      provisionCliLinks({ hermes: older }, binDir, line => logs.push(line))
+      assert.equal(fs.readlinkSync(path.join(binDir, 'hermes')), current)
+      assert.ok(logs.some(line => line.includes('refusing to downgrade CLI link')))
+
+      // Upgrade (0.25.0 > 0.24.0) MUST succeed.
+      provisionCliLinks({ hermes: newer }, binDir, line => logs.push(line))
+      assert.equal(fs.readlinkSync(path.join(binDir, 'hermes')), newer)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }
+)

@@ -726,6 +726,17 @@ def test_fs_read_text_decodes_double_encoded_non_ascii_path(client, tmp_path):
     assert body["text"] == "hello"
 
 
+def test_full_html_preview_requires_opt_in(client, tmp_path):
+    target = tmp_path / "gallery.html"
+    html = "<html><!--" + "x" * (512 * 1024) + "--><p>last image</p></html>"
+    target.write_text(html)
+    params = {"path": str(target)}
+    sample = client.get("/api/fs/read-text", params=params).json()
+    assert sample["truncated"] and "last image" not in sample["text"]
+    full = client.get("/api/fs/read-text", params={**params, "full_html": "true"}).json()
+    assert not full["truncated"] and full["text"] == html
+
+
 def test_fs_read_text_keeps_literal_percent_filename_verbatim(client, tmp_path):
     target = tmp_path / "50%25off.md"
     target.write_text("literal percent name")
@@ -912,6 +923,41 @@ def test_fs_read_data_url_reads_a_browser_paste_from_the_host_for_an_ssh_profile
     assert base64.b64decode(read_back.json()["dataUrl"].split(",", 1)[1]) == pasted
     assert (saved.status_code, saved.content) == (200, pasted)
     assert not_host_owned.status_code == 404
+
+    # Gateway media caches beside the image cache are host-owned too (#166883).
+    for name in ("audio", "videos", "documents", "screenshots"):
+        cache = host_path.parent.parent / name
+        cache.mkdir(exist_ok=True)
+        (cache / "clip.bin").write_bytes(pasted)
+        saved = client.get("/api/fs/download", params={"path": str(cache / "clip.bin")})
+        assert (saved.status_code, saved.content) == (200, pasted), name
+
+
+@pytest.mark.require_symlinks
+def test_ssh_profile_host_media_cache_symlink_escape_is_not_host_owned(client, monkeypatch):
+    class FakeSshFs:
+        def normalize(self, path):
+            return path
+
+        def read_bytes(self, path, *, max_bytes, read_limit=None):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+        def inspect_file(self, path):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    upload = client.post(
+        "/api/chat/image-upload",
+        json={"data_url": "data:image/png;base64,iVBORw0KGgo=", "filename": "paste.png"},
+    )
+    host_path = Path(upload.json()["path"])
+    elsewhere = host_path.parent.parent / "elsewhere.png"
+    elsewhere.write_bytes(b"secret")
+    for name in ("audio", "videos", "documents", "screenshots"):
+        cache = host_path.parent.parent / name
+        cache.mkdir(exist_ok=True)
+        (cache / "link.bin").symlink_to(elsewhere)
+        assert client.get("/api/fs/download", params={"path": str(cache / "link.bin")}).status_code == 404
 
 
 def test_a_browser_paste_reads_back_while_the_ssh_machine_is_unreachable(client, monkeypatch):

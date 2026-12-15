@@ -56,8 +56,11 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 import secrets
+import shutil
 import zipfile
+from collections.abc import Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from functools import partial
@@ -311,24 +314,24 @@ def kept_summary(root: Path) -> list[str]:
             f"  auth.json: {'its Nous Portal sign-in' if signed_in else '(not signed in to Nous Portal)'}"]
 
 
-def create_undo_point(root: Path, external_members: tuple[str, ...] = ()) -> Optional[Path]:
+def create_undo_point(root: Path, external_targets: Mapping[str, Path]) -> Optional[Path]:
     """A full backup of ``root`` as ``hermes backup`` collects it (the memory provider's files outside
-    the home included), plus the existing files the archive's ``_external/`` members will overwrite.
+    the home included), plus the existing files at ``external_targets``, the paths the archive's
+    ``_external/`` members are written to, each under the name it maps from (one that restores to it).
     None when it could not be written whole."""
     from hermes_cli.backup import _collect_external_entries, _write_full_zip_backup
-    entries = {arcname: path for path, arcname in _collect_external_entries()[0]}
-    home = Path.home().resolve()
-    for member in external_members:
-        target = home / member.removeprefix(_EXTERNAL)
-        try:
-            inside = target.resolve().is_relative_to(home)
-        except (OSError, ValueError):
-            continue  # the import refuses the member too
-        if inside and target.is_symlink():
-            logger.warning("Undo point cannot include linked external state: %s", member)
+    entries: dict[str, Path] = {}
+    for name, target in external_targets.items():
+        if target.is_symlink():
+            logger.warning("Undo point cannot include linked external state: %s", target)
             return None
-        if inside and target.is_file():
-            entries.setdefault(member, target)
+        if target.is_file():
+            entries[name] = target
+    # A planned file is held once, under its planned name: the collector names it by its real path,
+    # which need not restore to it (a declared link to a folder named ``a\b``).
+    planned = {path.resolve() for path in entries.values()}
+    entries.update({arcname: path for path, arcname in _collect_external_entries()[0]
+                    if arcname not in entries and path.resolve() not in planned})
     from utils import atomic_write_text
     backups = root / "backups"
     backups.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -337,6 +340,36 @@ def create_undo_point(root: Path, external_members: tuple[str, ...] = ()) -> Opt
     entries[_PROFILES_MANIFEST] = manifest
     out = backups / f"{_UNDO_PREFIX}{datetime.now():%Y-%m-%d-%H%M%S}-{secrets.token_hex(3)}.zip"
     return _write_full_zip_backup(out, root, [(path, Path(arc)) for arc, path in entries.items()])
+
+
+def _hold_external_originals(undo: Path, external_targets: Mapping[str, Path]) -> Optional[Path]:
+    """``undo``, an unfinished import's undo point, holding as well the existing files at
+    ``external_targets`` it lacks: running that import again can replace files its first run left
+    out. The archive is extended in a copy beside it, flushed, and renamed over it: never written in
+    place, so a failure (``OSError``) leaves the undo point as it was. None when one is a link."""
+    with zipfile.ZipFile(undo) as zf:
+        held = set(zf.namelist())
+    missing = {name: target for name, target in external_targets.items()
+               if name not in held and (target.is_symlink() or target.is_file())}
+    if any(target.is_symlink() for target in missing.values()):
+        logger.warning("Undo point cannot include linked external state: %s", undo)
+        return None
+    if missing:
+        from utils import fsync_directory, mkstemp_beside
+        fd, staged = mkstemp_beside(undo, suffix=".partial")
+        try:
+            with open(fd, "wb") as out, undo.open("rb") as src:
+                shutil.copyfileobj(src, out)
+            with zipfile.ZipFile(staged, "a", zipfile.ZIP_DEFLATED) as zf:
+                for name, target in missing.items():
+                    zf.write(target, name)
+            with open(staged, "rb+") as flushed:
+                os.fsync(flushed.fileno())
+            os.replace(staged, undo)  # the copy fallbacks of atomic_replace() write over the undo point
+            fsync_directory(undo.parent)
+        finally:
+            Path(staged).unlink(missing_ok=True)  # gone once swapped in
+    return undo
 
 
 def _profile_names(root: Path) -> set[str]:
@@ -367,7 +400,7 @@ class KeepHostImport:
     plus :meth:`begin` (before the first write) and :meth:`finish` (after the last), all under the
     import's reservation."""
 
-    def __init__(self, root: Path, members: list[str], prefix: str, source: Path,
+    def __init__(self, root: Path, members: list[str], prefix: str, source: Path, external: Mapping[str, Path],
                  had_profiles: Optional[set[str]] = None, messaging_off: bool = False,
                  routines_paused: bool = False):
         self.root, self.source = root, source.resolve()
@@ -379,13 +412,13 @@ class KeepHostImport:
         self.paused: dict[str, list[str]] = {}
         self.rels: set[str] = set()
         self.profiles: set[str] = set()
-        self.external = tuple(m for m in members if m.startswith(_EXTERNAL))
+        self.external = dict(external)  # undo name -> where an ``_external/`` member is written
         self.undo: Optional[Path] = None
         # The restore's error list (shared with ``run_import``) and the profiles to remove after it.
         self.errors: list[str] = []
         self.tombstoned: list[str] = []
         for member in members:
-            if member in self.external:
+            if member.startswith(_EXTERNAL):
                 continue
             try:
                 parts = normalize_archive_parts(member[len(prefix):] if prefix and member.startswith(prefix) else member)
@@ -397,9 +430,8 @@ class KeepHostImport:
         # Restoring an undo point: a profile the agent did not have then came with the transfer.
         self.created = (_profile_names(root) - had_profiles - self.profiles) if had_profiles is not None else set()
         # Where HOME is the Hermes home (the Cloud image), external files land inside it.
-        home, base = Path.home().resolve(), root.resolve()
-        for member in self.external:
-            target = home / member.removeprefix(_EXTERNAL)
+        base = root.resolve()
+        for target in self.external.values():
             if target.is_relative_to(base):
                 self.rels.add(target.relative_to(base).as_posix())
 
@@ -441,11 +473,13 @@ class KeepHostImport:
         return undo
 
     def begin(self) -> None:
-        """Take the undo point (or reuse an unfinished import's) and mark the import unfinished."""
+        """Take the undo point (or reuse an unfinished import's, adding the files outside the home this
+        run replaces that it lacks) and mark the import unfinished."""
         from utils import atomic_write_text
         reused = self._unfinished_undo()
         try:
-            self.undo = reused or create_undo_point(self.root, self.external)
+            self.undo = (_hold_external_originals(reused, self.external) if reused
+                         else create_undo_point(self.root, self.external))
             if self.undo is not None:
                 atomic_write_text(self._marker(), str(self.undo), mode=0o600)
         except OSError as exc:
@@ -870,7 +904,8 @@ def _had_profiles(zf: zipfile.ZipFile, prefix: str) -> Optional[set[str]]:
 
 
 @contextmanager
-def keep_host_import(args, zf: zipfile.ZipFile, members: list[str], prefix: str, root: Path):
+def keep_host_import(args, zf: zipfile.ZipFile, members: list[str], prefix: str, root: Path,
+                     external: Mapping[str, Path]):
     """The :class:`KeepHostImport` ``run_import`` restores with (None without ``--keep-host``), the
     profile's gateway drained around it. :class:`KeepHostRefused` means nothing was written."""
     if not getattr(args, "keep_host", False):
@@ -880,7 +915,7 @@ def keep_host_import(args, zf: zipfile.ZipFile, members: list[str], prefix: str,
             raise KeepHostRefused("--routines-paused needs --keep-host")
         yield None
         return
-    policy = KeepHostImport(root, members, prefix, Path(args.zipfile).expanduser(), _had_profiles(zf, prefix),
+    policy = KeepHostImport(root, members, prefix, Path(args.zipfile).expanduser(), external, _had_profiles(zf, prefix),
                             messaging_off=getattr(args, "messaging_off", False),
                             routines_paused=getattr(args, "routines_paused", False))
     policy.refuse_linked_folders()

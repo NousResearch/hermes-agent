@@ -1,6 +1,6 @@
 import { translateNow } from '@/i18n'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
-import { modelOptionsQueryKey } from '@/lib/model-options'
+import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
 import { releaseQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
@@ -62,7 +62,11 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
   // Another profile's session can share this id (imports): its outcome is not this composer's.
   const ownSource = fromActiveSource()
   const profile = event.profile ?? deps.activeGatewayProfile
-  const invalidate = () => void deps.queryClient.invalidateQueries({ queryKey: modelOptionsQueryKey(profile, sessionId) })
+  const invalidate = () => {
+    const filters = { queryKey: modelOptionsQueryKey(profile, sessionId, event.connectionId), exact: true }
+    releaseCatalogPick(deps.queryClient.getQueryCache?.().find(filters), update.target_model)
+    void deps.queryClient.invalidateQueries(filters)
+  }
 
   const scope = queuedPickScope(ownSource, event)
 

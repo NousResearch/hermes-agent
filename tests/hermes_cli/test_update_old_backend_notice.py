@@ -9,7 +9,6 @@ the update. (An update that saw no such backend: ``test_update_verify_without_ol
 import json
 import os
 import shlex
-import socket
 import subprocess
 import sys
 import threading
@@ -20,6 +19,7 @@ import pytest
 
 from hermes_cli.update_inventory import RuntimeRecord, UpdatePlan
 from tests.gateway.fixtures.local_recovery_probe import child_env
+from tests.loopback_ports import listen_port as _free_port
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLAN = "gateway migrate --backends --apply --dry-run"  # after the profile-qualified `hermes`
@@ -42,12 +42,6 @@ print_old_backend_notice(UpdatePlan(runtimes=[RuntimeRecord("serve", "default", 
 """
 # The only systemctl verbs the report may use: it asks systemd, never tells it anything.
 _SYSTEMCTL_READS = {"show", "show-environment", "list-unit-files"}
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def _home(tmp_path):

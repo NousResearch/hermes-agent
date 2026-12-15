@@ -11,7 +11,7 @@ import { host, LruCache } from '@hermes/plugin-sdk'
 
 import { botHandle, clearBotAttention, noteBotAttention } from './data'
 import { RELAY_DELIVER_TIMEOUT_MS } from './relay-budget'
-import { ID } from './shared'
+import { ID, isRelayedBrowserSecondaryWindow } from './shared'
 import type { ProfileRoute, RosterRow } from './types'
 
 // ── cross-connection bot relay ────────────────────────────────────────────
@@ -28,6 +28,11 @@ import type { ProfileRoute, RosterRow } from './types'
 //    sender gateway (bot_relay.reply) where a waiter wakes the sender.
 // Older backends without the RPCs fail per-call and are skipped — the
 // relay degrades to whatever subset of connections supports it.
+// bots/relay.py ROSTER_FRESH_SECONDS (600 s) counts a roster this loop has not
+// refreshed for that long as "no Desktop relays here" and refuses DMs to its
+// targets, so this cadence must stay well inside it. relay.test.ts ('never
+// conflates a transient fetch failure with an empty connection') runs this loop
+// on fake timers and expects the next roster.sync 60 s after the first.
 const RELAY_ROSTER_INTERVAL_MS = 60_000
 // Backstop cadence only (#93594): the push path below carries envelope latency,
 // so the interval poll exists for older backends that cannot signal
@@ -797,31 +802,6 @@ function scheduleRelayPushDrain() {
     relay.pushDebounceTimer = null
     void drainRelayOutboxes()
   }, RELAY_PUSH_DEBOUNCE_MS)
-}
-
-function isRelayedBrowserSecondaryWindow(): boolean {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return false
-  }
-
-  const globals = window as Window & {
-    __HERMES_AUTH_REQUIRED__?: boolean
-    __HERMES_UI_SURFACE__?: string
-    hermesDesktop?: unknown
-  }
-
-  const isBrowserHost =
-    document.documentElement?.dataset?.hermesDesktopHost === 'browser' ||
-    (!globals.hermesDesktop && (globals.__HERMES_AUTH_REQUIRED__ === true || globals.__HERMES_UI_SURFACE__ === 'webapp'))
-
-  if (!isBrowserHost) {
-    return false
-  }
-
-  const params = new URLSearchParams(window.location.search)
-  const connectionId = params.get('connectionId')?.trim()
-
-  return params.get('win') === 'secondary' && Boolean(connectionId && connectionId !== 'local')
 }
 
 export function startBotRelay() {

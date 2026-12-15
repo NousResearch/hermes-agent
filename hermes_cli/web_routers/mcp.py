@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
+from hermes_cli.oauth_callback_page import CALLBACK_SECURITY_HEADERS, render_oauth_callback_page
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_mcp import _mcp_oauth_flows, _mcp_server_summary, normalize_mcp_server_create
 from hermes_cli.web_models import MCPEnabledToggle, MCPServerCreate, MCPServersReplace, MCPServerToolsUpdate
@@ -340,17 +341,50 @@ async def mcp_oauth_callback(
         None,
     )
     if flow is None:
-        return HTMLResponse("<h1>OAuth flow expired</h1><p>Return to Hermes and try again.</p>", status_code=404)
+        return HTMLResponse(
+            render_oauth_callback_page(
+                heading="Sign-in link expired.",
+                subtitle="Return to Hermes Agent and start sign-in again.",
+                status="error",
+                pill=server_name,
+            ),
+            status_code=404,
+            headers=CALLBACK_SECURITY_HEADERS,
+        )
     try:
         flow.deliver_callback(code=code, state=state, error=error, iss=iss)
     except ValueError as exc:
         return HTMLResponse(
-            "<h1>OAuth callback rejected</h1><p>The callback was invalid or already used.</p>",
+            render_oauth_callback_page(
+                heading="Sign-in link rejected.",
+                subtitle="This callback was invalid or already used.",
+                status="error",
+                pill=server_name,
+            ),
             status_code=409 if "already received" in str(exc) else 400,
+            headers=CALLBACK_SECURITY_HEADERS,
         )
     if error:
-        return HTMLResponse("<h1>Authorization failed</h1><p>Return to Hermes for details.</p>", status_code=400)
-    return HTMLResponse("<h1>Authorization received</h1><p>You can close this tab and return to Hermes.</p>")
+        canceled = error == "access_denied"
+        return HTMLResponse(
+            render_oauth_callback_page(
+                heading="Sign-in canceled." if canceled else "Authorization failed.",
+                subtitle="Return to Hermes Agent for details.",
+                status="canceled" if canceled else "error",
+                pill=server_name,
+            ),
+            status_code=400,
+            headers=CALLBACK_SECURITY_HEADERS,
+        )
+    return HTMLResponse(
+        render_oauth_callback_page(
+            heading="Authorization received.",
+            subtitle="You can close this tab and return to Hermes Agent.",
+            status="success",
+            pill=server_name,
+        ),
+        headers=CALLBACK_SECURITY_HEADERS,
+    )
 
 
 @router.put("/api/mcp/servers/{name}/enabled")

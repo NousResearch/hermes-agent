@@ -90,6 +90,8 @@ def parse_socket_ticket_batch(raw: bytes, default_socket: str = "") -> list[str]
         raise BatchTicketParseError(400, "Batch ticket body is not JSON") from exc
     if not isinstance(body, dict):
         raise BatchTicketParseError(400, "Batch ticket body must be an object")
+    if not body:  # Pre-batch clients post ``{}``; it still means the single-ticket request.
+        return None
     count, names = body.get("count"), body.get("sockets")
     if count is not None:
         if names is not None:

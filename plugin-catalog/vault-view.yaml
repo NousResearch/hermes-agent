@@ -1,18 +1,15 @@
 name: vault-view
 repo: https://github.com/ergocogn/hermes-desktop-plugin-vault-view
-sha: dc60df1fa5803e3c2cf1a70dff8ee84dbee28133
-version: "0.5.5"
+sha: 0aa2b0a9cc21bbef0d6b23f6fd7eba9b37ad1fe7
+version: "0.6.0"
 title: Vault View
-description: "Local Markdown vault workspace for Hermes Desktop: visual editing, progressive reading, cached image previews, optional per-conversation workspaces, pinned tabs, explicit selection quoting, tag search, typed note and external links, isolated preview of local HTML, backlinks, a note graph and creation of Obsidian-compatible Canvas mind maps. Compatible with Obsidian vaults. File transport requires a Linux/macOS gateway; Windows Desktop requires a WSL-hosted Unix backend, not a native Windows gateway; ffmpeg thumbnails are optional. Remote images and agent guidance are independent opt-ins and disabled by default; automatic note-content sharing is disabled; direct Obsidian opening is temporarily hidden. Disclosure — reads and writes notes in the vault folder you choose through Desktop shell commands on the gateway host and records that folder in ~/.hermes/vault-view-root.json; remote Markdown images and agent navigation guidance stay off until you opt in; the optional vault_view_present_note agent tool is on by default for anyone who can use the agent on any platform and copies any requested Markdown note from that vault into the Hermes document cache (copies are not cleaned up) to deliver it as a file card; opening notes from Hermes Bots group rooms needs an optional patch to Desktop's bundled Hermes Bots plugin (integrations/hermes-bots/room-attachments.patch) that you apply and build yourself, and the plugin never applies it."
+description: "Obsidian-compatible Markdown and Canvas workspace for Hermes Desktop. Reads and writes the selected vault using the Hermes gateway shell or a Desktop folder grant. The full filesystem transport requires a Linux or macOS gateway, including Unix backends under WSL for Windows Desktop. Remote images and agent navigation guidance are independent opt-ins. Agent note delivery is disabled by default and, when enabled with VAULT_VIEW_ENABLE_NOTE_DELIVERY=1, stages requested Markdown copies in the Hermes document cache. Disclosure — reads and writes notes in the vault folder you choose, through Desktop shell commands on the gateway host or a Desktop folder grant, and records that folder in ~/.hermes/vault-view-root.json; remote Markdown images and agent navigation guidance stay off until you opt in; the optional vault_view_present_note agent tool is off unless VAULT_VIEW_ENABLE_NOTE_DELIVERY=1 is set for the gateway, and once on it lets anyone who can use the agent on any platform copy any Markdown note from that vault into the Hermes document cache (copies are not cleaned up) to deliver it as a file card."
 maintainer: ergocogn
 tier: community
 category: desktop
 docs_url: https://github.com/ergocogn/hermes-desktop-plugin-vault-view#readme
 readme: true
-image: https://raw.githubusercontent.com/ergocogn/hermes-desktop-plugin-vault-view/dc60df1fa5803e3c2cf1a70dff8ee84dbee28133/assets/banner.png
-screenshots:
-  - https://raw.githubusercontent.com/ergocogn/hermes-desktop-plugin-vault-view/dc60df1fa5803e3c2cf1a70dff8ee84dbee28133/screenshots/vault-view-light.png
-  - https://raw.githubusercontent.com/ergocogn/hermes-desktop-plugin-vault-view/dc60df1fa5803e3c2cf1a70dff8ee84dbee28133/screenshots/vault-view-settings.png
+image: https://raw.githubusercontent.com/ergocogn/hermes-desktop-plugin-vault-view/0aa2b0a9cc21bbef0d6b23f6fd7eba9b37ad1fe7/assets/banner.png
 platforms: [linux, macos]
 capabilities:
   provides_tools: [vault_view_present_note]

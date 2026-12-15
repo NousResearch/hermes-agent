@@ -47,15 +47,29 @@ def _make_cli(env_overrides=None, config_overrides=None, **kwargs):
         "prompt_toolkit.formatted_text": MagicMock(),
         "prompt_toolkit.auto_suggest": MagicMock(),
     }
+    before = set(sys.modules)
+    imported: dict = {}
     try:
         with patch.dict(sys.modules, prompt_toolkit_stubs), \
              patch.dict("os.environ", clean_env, clear=False):
-            import cli as _cli_mod
-            _cli_mod = importlib.reload(_cli_mod)
-            with patch.object(_cli_mod, "get_tool_definitions", return_value=[]), \
-                 patch.dict(_cli_mod.__dict__, {"CLI_CONFIG": _clean_config}):
-                return _cli_mod.HermesCLI(**kwargs)
+            try:
+                import cli as _cli_mod
+                _cli_mod = importlib.reload(_cli_mod)
+                with patch.object(_cli_mod, "get_tool_definitions", return_value=[]), \
+                     patch.dict(_cli_mod.__dict__, {"CLI_CONFIG": _clean_config}):
+                    return _cli_mod.HermesCLI(**kwargs)
+            finally:
+                imported = {name: mod for name, mod in sys.modules.items() if name not in before}
     finally:
+        # patch.dict drops every module first imported under the stubs (e.g. hermes_cli.model_switch),
+        # but the import also bound it on its parent package. Left there, a later test's
+        # ``from hermes_cli import model_switch`` patches that orphan while the code under test
+        # re-imports a fresh copy by name and never sees the patch. Unbind them too.
+        for name, mod in imported.items():
+            parent, _, child = name.rpartition(".")
+            package = sys.modules.get(parent)
+            if package is not None and name not in sys.modules and vars(package).get(child) is mod:
+                delattr(package, child)
         # The reload above re-executed cli.py while prompt_toolkit was stubbed
         # with MagicMocks, permanently rebinding cli's module globals
         # (``_pt_print``, ``_PT_ANSI``, …) to those mocks. ``patch.dict``

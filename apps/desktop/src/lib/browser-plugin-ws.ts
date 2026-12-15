@@ -1,4 +1,4 @@
-import { isGatewayReauthRequired, LOCAL_CONNECTION_ID, pluginWsPath } from '@hermes/shared'
+import { isGatewayReauthRequired, LOCAL_CONNECTION_ID, pluginSocketPathFor, pluginWsPath } from '@hermes/shared'
 
 import type { HermesApiRequest } from '@/global'
 import { BrowserApiError, browserBootstrap, endpointUrl } from '@/lib/browser-transport'
@@ -21,20 +21,13 @@ interface BrowserPluginWsRequest {
 }
 
 function buildCredentialFreePluginWsUrl(basePath: string, targetPath: string, profile?: null | string): string {
-  const url = endpointUrl(targetPath, basePath)
+  // The WS profile selector must match the profile bound into the minted ticket.
+  const url = endpointUrl(pluginSocketPathFor(targetPath, profile), basePath)
 
-  // Credentials travel exclusively in Sec-WebSocket-Protocol, never in the URL,
-  // and the WS profile selector must match the profile bound into the minted ticket.
+  // Credentials travel exclusively in Sec-WebSocket-Protocol, never in the URL.
   url.searchParams.delete('token')
   url.searchParams.delete('ticket')
   url.searchParams.delete('relay_ticket')
-  url.searchParams.delete('profile')
-
-  const trimmedProfile = profile?.trim()
-
-  if (trimmedProfile) {
-    url.searchParams.set('profile', trimmedProfile)
-  }
 
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
 

@@ -53,6 +53,10 @@ from tools.vision_tools_image_prep import (
     _image_exceeds_dimension,
     _normalize_to_supported_image,
     _validate_raster_image_decodable)
+from tools.vision_tools_video_prep import (
+    analyze_video_via_sampled_media,
+    is_codex_video_unsupported_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1154,7 +1158,14 @@ async def video_analyze_tool(
         debug_call_data["video_size_bytes"] = video_size_bytes
         messages = _media_messages(prompt, "video_url", video_data_url)
         call_kwargs = _aux_call_kwargs(messages, model, 180.0, min_timeout=180.0)
-        analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
+        try:
+            analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
+        except Exception as exc:
+            if not is_codex_video_unsupported_error(exc):
+                raise
+            return await analyze_video_via_sampled_media(
+                temp_video_path, prompt, model, _call_vision_llm, _aux_call_kwargs,
+            )
         return analysis, None
     return await _run_analysis("video", video_url, user_prompt, model, stage)
 

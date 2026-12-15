@@ -455,4 +455,149 @@ describe('narrow-viewport horizontal clamping (#166427)', () => {
     expect(refCleanup).toHaveBeenCalledTimes(1)
     expect(contentRef.current).toBeNull()
   })
+
+  it.each([
+    // Settled box [1068, 1358] sits inside [8, 1358]: no stale +8px shift from the x=0 start box.
+    { expectedLeft: '', settle: 'transitionend', settledLeft: 1068 },
+    // Settled box [1100, 1390] overflows maxRight 1366 - 8 = 1358: the shift resumes -> -32px.
+    { expectedLeft: '-32px', settle: 'transitionend', settledLeft: 1100 },
+    { expectedLeft: '-32px', settle: 'transitioncancel', settledLeft: 1100 },
+    // No transition event: the follow-up frame queued by the wrapper's style change re-clamps.
+    { expectedLeft: '-32px', settle: 'frame', settledLeft: 1100 }
+  ])(
+    'waits for a running wrapper transform transition, then clamps on $settle (settled left $settledLeft)',
+    async ({ expectedLeft, settle, settledLeft }) => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1366 })
+
+      render(
+        <DropdownMenu open>
+          <DropdownMenuContent align="end" side="top">
+            <DropdownMenuItem>Compact conversation</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )
+
+      const content = screen
+        .getByRole('menuitem', { name: 'Compact conversation' })
+        .closest('[data-slot="dropdown-menu-content"]') as HTMLElement
+      const wrapper = content.parentElement!
+
+      // Simulate Radix flipping `transform` from parked `translate(0px, -200%)` to the real right-edge
+      // coordinates while a `transition-duration: 0.01ms` transition keeps getBoundingClientRect() at x=0.
+      let transitioning = true
+      const rectSpy = vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({
+        bottom: -369,
+        height: 369,
+        left: 0,
+        right: 290,
+        toJSON: () => ({}),
+        top: -738,
+        width: 290,
+        x: 0,
+        y: -738
+      })
+      Object.defineProperty(wrapper, 'getAnimations', {
+        configurable: true,
+        value: () =>
+          transitioning ? [{ playState: 'running', transitionProperty: 'transform' } as unknown as CSSTransition] : []
+      })
+      vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+
+      act(() => {
+        wrapper.style.transform = `translate(${settledLeft}px, 371px)`
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      // Must not latch a stale +8px shift from the parked x=0 transition-start box.
+      expect(content.style.left).toBe('')
+
+      transitioning = false
+      rectSpy.mockReturnValue({
+        bottom: 740,
+        height: 369,
+        left: settledLeft,
+        right: settledLeft + 290,
+        toJSON: () => ({}),
+        top: 371,
+        width: 290,
+        x: settledLeft,
+        y: 371
+      })
+
+      act(() => {
+        if (settle === 'frame') {
+          vi.advanceTimersToNextFrame()
+        } else {
+          wrapper.dispatchEvent(new Event(settle))
+        }
+      })
+
+      expect(content.style.left).toBe(expectedLeft)
+    }
+  )
+
+  it('re-clamps an open menu when Webapp zoom changes and stops listening on unmount', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1366 })
+    const bridge = window.hermesDesktop
+    let zoomChanged: (() => void) | undefined
+    const unsubscribe = vi.fn()
+    Object.assign(window, {
+      hermesDesktop: {
+        zoom: {
+          onChanged: (callback: () => void) => {
+            zoomChanged = callback
+
+            return unsubscribe
+          }
+        }
+      }
+    })
+
+    try {
+      const { unmount } = render(
+        <DropdownMenu open>
+          <DropdownMenuContent align="end" side="top">
+            <DropdownMenuItem>Compact conversation</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )
+
+      const content = screen
+        .getByRole('menuitem', { name: 'Compact conversation' })
+        .closest('[data-slot="dropdown-menu-content"]') as HTMLElement
+
+      // 100%: box [1000, 1300] sits inside [8, 1358].
+      const wrapper = stubWrapperRect(content, { left: 1000, width: 300 })
+      act(() => {
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(content.style.left).toBe('')
+
+      // 200% with no resize event: 1366 / 2 = 683px layout width -> maxRight 675px. The unmoved
+      // 1000px layout offset measures [2000, 2600] on screen => layout [1000, 1300] => shift -625px.
+      window.document.documentElement.style.setProperty('--browser-ui-scale', '2')
+      vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({
+        bottom: 720,
+        height: 320,
+        left: 2000,
+        right: 2600,
+        toJSON: () => ({}),
+        top: 400,
+        width: 600,
+        x: 2000,
+        y: 400
+      })
+      act(() => {
+        zoomChanged?.()
+      })
+      expect(content.style.left).toBe('-625px')
+
+      unmount()
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.assign(window, { hermesDesktop: bridge })
+    }
+  })
 })

@@ -15,6 +15,7 @@ import socket
 import subprocess
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,8 +32,10 @@ class _DesktopDevice:
     def __init__(self, loop, *, deny=False, scope="once", env=None):
         self.loop = loop
         self.env = env  # the environment the "app" runs commands with (None: this process's)
-        self.output_cap = None  # chars of output kept (the app keeps the last ~1 MiB)
+        self.output_cap: int | None = None  # chars of output kept (the app keeps the last ~1 MiB)
         self.forget_on = None  # an exec whose command contains this finds its grant forgotten (an app restart), once
+        self.before_exec: Callable[[str], str | None] | None = None  # sees each command first; may swap it
+        # (a user's edit meanwhile, or a device whose tool fails whatever its login shell's PATH)
         self.hold_card = None  # an Event: a card asked after the grant was forgotten waits for it (a slow person)
         self.late_answered = threading.Event()  # set once such a held card's answer was delivered
         self.deny = deny
@@ -90,7 +93,10 @@ class _DesktopDevice:
             self.grants.clear()
         if params["grant"] not in self.grants:
             return {"error": {"code": 4403, "message": "no such grant"}}
-        argv = ["bash", "-lc" if params.get("login") else "-c", params["command"]]
+        command = params["command"]
+        if self.before_exec is not None:
+            command = self.before_exec(command) or command
+        argv = ["bash", "-lc" if params.get("login") else "-c", command]
         proc = subprocess.Popen(argv, cwd=params.get("cwd") or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, start_new_session=True, text=True, env=self.env)
         self._procs[params["exec_id"]] = proc
@@ -99,8 +105,10 @@ class _DesktopDevice:
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             out, _ = proc.communicate()
-        cut = self.output_cap is not None and len(out) > self.output_cap
-        out = out[-self.output_cap:] if cut else out  # like the app: the tail is kept past its cap
+        cap = self.output_cap
+        cut = cap is not None and len(out) > cap
+        if cap is not None:
+            out = out[-cap:]  # like the app: the tail is kept past its cap
         return {"result": {"output": out, "exit_code": proc.returncode, "truncated": cut}}
 
     def _cancel(self, params):
@@ -167,8 +175,8 @@ def _turn(chat):
                            _ctx=SimpleNamespace(session_id=chat.session_id))
 
 
-def _call(chat, name, args):
-    import tools.file_tools  # registers the file tools
+def _call(chat, name, args, *, task_id=None):
+    import tools.builtin.files.tool  # registers the file tools
     import tools.terminal_tool
     from approval.context import reset_current_session_key, set_current_session_key
     from gateway.session_authorities import owner_scope
@@ -177,7 +185,7 @@ def _call(chat, name, args):
     token = set_current_session_key(f"agent:main:local:{chat.session_id}")
     try:
         with owner_scope(chat.authority):
-            return json.loads(handle_function_call(name, args, task_id=chat.session_id))
+            return json.loads(handle_function_call(name, args, task_id=task_id or chat.session_id))
     finally:
         reset_current_session_key(token)
 
@@ -297,6 +305,88 @@ async def test_device_file_paths_use_the_users_home_not_this_hosts(device_chat, 
 
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
+async def test_device_patch_preserves_bytes_beyond_exec_cap(device_chat):
+    from gateway import user_device_bridge
+
+    client = _DesktopDevice(asyncio.get_running_loop())
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target = chat.work / "large.txt"
+        body = b"start\n" + b"abcdefghij\n" * 80000 + b"before\nend\n"
+        target.write_bytes(body)
+        args = {"device": "user", "path": str(target), "old_string": "before", "new_string": "after"}
+        # If even a chunk loses its opening fence, no part of the edit may land.
+        client.output_cap = 256 * 1024
+        refused = await asyncio.to_thread(_call, chat, "patch", args.copy())
+        assert refused.get("error"), refused
+        assert target.read_bytes() == body
+
+        client.output_cap = 1024 * 1024
+        result = await asyncio.to_thread(_call, chat, "patch", args)
+        assert not result.get("error"), result
+        assert target.read_bytes() == body.replace(b"before", b"after")
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+def _large_device_file(chat):
+    target = chat.work / "large.txt"
+    body = b"start\n" + b"abcdefghij\n" * 80000 + b"before\nend\n"
+    target.write_bytes(body)
+    return target, body, {"device": "user", "path": str(target), "old_string": "before", "new_string": "after"}
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_device_patch_refuses_a_file_edited_between_chunks(device_chat):
+    """A same-size edit between the chunks of a read passes every length check; the digest refuses
+    the splice and the user's edit survives."""
+    from gateway import user_device_bridge
+
+    client = _DesktopDevice(asyncio.get_running_loop())
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target, body, args = _large_device_file(chat)
+        edited = body.replace(b"start\n", b"START\n")
+
+        def edit_once(command):
+            if "tail -c +" in command and target.read_bytes() == body:
+                target.write_bytes(edited)
+
+        client.before_exec = edit_once
+        refused = await asyncio.to_thread(_call, chat, "patch", args)
+        assert refused.get("error"), refused
+        assert target.read_bytes() == edited
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_device_patch_refuses_a_file_it_cannot_hash(device_chat):
+    from gateway import user_device_bridge
+
+    client = _DesktopDevice(asyncio.get_running_loop())
+    # A shimmed PATH would not hold: macOS's login shell rebuilds PATH (path_helper).
+    client.before_exec = lambda command: "exit 1" if "sha256sum" in command else None
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target, body, args = _large_device_file(chat)
+        refused = await asyncio.to_thread(_call, chat, "patch", args)
+        assert refused.get("error"), refused
+        assert target.read_bytes() == body
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.asyncio
 async def test_the_consent_card_gets_a_large_write_in_full(device_chat, tmp_path):
     """The card shows what will be written: a 200k write reaches device.authorize's detail unclipped."""
     from gateway import user_device_bridge
@@ -365,6 +455,48 @@ async def test_device_user_fails_clearly_when_declined_or_disconnected(device_ch
     finally:
         user_device_bridge.release_turn(token)
         chat.client.closed = False
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_device_job_follows_its_owner_through_turn_cleanup(device_chat, delegated):
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
+    from gateway import user_device_bridge
+    from terminal_backends.process_registry import process_registry
+    from tools.terminal_tool import clear_task_env_overrides, register_container_alias
+
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    child = f"sa-{uuid.uuid4().hex}"
+    owner = child if delegated else chat.session_id
+    process_id = None
+    try:
+        if delegated:
+            register_container_alias(child, chat.session_id)
+            _register_subagent({"subagent_id": child, "agent": SimpleNamespace(_delegate_parent_ref=lambda: chat)})
+        baseline = process_registry.snapshot_running_ids(chat.session_id)
+        started = await asyncio.to_thread(_call, chat, "terminal", {
+            "command": "sleep 60", "background": True, "device": "user"}, task_id=owner)
+        process_id = started["session_id"]
+        assert chat.client.grants, "the process needs the once-grant for polling and cleanup"
+        if delegated:
+            assert process_id not in process_registry.snapshot_running_ids(chat.session_id)
+            result = await asyncio.to_thread(_call, chat, "process_manage", {
+                "action": "handoff", "session_id": process_id, "data": "Wait for the job."}, task_id=child)
+            assert result.get("status") == "handed_off", result
+        killed = await asyncio.to_thread(process_registry.kill_started_since, chat.session_id, baseline,
+                                         source="turn_timeout")
+        assert killed == 1
+        process_id = None
+    finally:
+        if process_id:
+            await asyncio.to_thread(process_registry.kill_process, process_id)
+        if delegated:
+            _unregister_subagent(child)
+            clear_task_env_overrides(child)
+        user_device_bridge.release_turn(token)
         await _close(chat)
 
 
@@ -518,6 +650,138 @@ async def test_reconnecting_with_the_setting_off_withdraws_the_chats_device(devi
         assert not reborn.requests()
         user_device_bridge.note_connection(chat.authority, "never-had-it", reborn)
         assert user_device_bridge.session_route(chat.authority, "never-had-it") is None
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_the_setting_is_per_agent_off_profiles_withdraws_only_that_agent(device_chat, tmp_path):
+    """A declaration naming this session's agent in ``off_profiles`` is Off for it (withdrawn, same agent, no
+    request reaches the app) while another agent stays listed On; dropping the name restores it. Another
+    agent's change keeps this chat's grants, and every request names this session's agent."""
+    from gateway import user_device_bridge
+    from tools.user_device.dispatch import WITHDRAWN_ERROR
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    try:
+        turn = _turn(chat)
+        fingerprint = user_device_bridge.turn_device_fingerprint(turn)
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        route.grants.keep_session("chat-grant", 3600)
+        on_for_other = {**_descriptor(tmp_path, chat.work), "off_profiles": ["code-review"]}
+        apply_client_capabilities(chat.client, {"device": on_for_other})
+        assert not route.withdrawn
+        assert route.grants.session_grant() == "chat-grant"  # another agent went Off: this chat keeps its Allow
+
+        apply_client_capabilities(chat.client, {"device": {**on_for_other, "off_profiles": ["code-review", "default"]}})
+        assert user_device_bridge.turn_device_fingerprint(turn) == fingerprint  # schema + prompt stay
+        sent = len(chat.client.frames)
+        token = user_device_bridge.bind_turn(turn)
+        try:
+            off = await asyncio.to_thread(_call, chat, "terminal", {"command": "hostname", "device": "user"})
+        finally:
+            user_device_bridge.release_turn(token)
+        assert off == {"success": False, "error": WITHDRAWN_ERROR}
+        assert len(chat.client.frames) == sent
+        user_device_bridge.note_connection(chat.authority, "never-had-it", chat.client)
+        assert user_device_bridge.session_route(chat.authority, "never-had-it") is None
+
+        apply_client_capabilities(chat.client, {"device": on_for_other})
+        assert not user_device_bridge.session_route(chat.authority, chat.session_id).withdrawn
+        token = user_device_bridge.bind_turn(turn)
+        try:
+            await asyncio.to_thread(_call, chat, "terminal", {"command": "hostname", "device": "user"})
+        finally:
+            user_device_bridge.release_turn(token)
+        asked = [f["params"] for f in chat.client.frames if str(f.get("method", "")).startswith("device.")]
+        assert asked and all(params["profile"] == "default" for params in asked)
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_an_agents_setting_follows_its_saved_connection_across_sockets(device_chat, tmp_path):
+    """Two saved connections to this backend share the computer's device id but keep their own per-agent
+    settings. The agent Off on connection tower withdraws tower's chat; tower reconnecting on a new socket
+    with it back on restores it, and nothing connection spark declares turns it off or on. The whole
+    computer Off still reaches it from either."""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        spark = {**tower, "connection_id": "spark"}
+        apply_client_capabilities(chat.client, {"device": tower})
+        session_socket = _DesktopDevice(loop)
+        session_socket.has_session_authority = True  # what reads connection_id says so
+        assert apply_client_capabilities(session_socket, {"device": tower})["device_bridge_connections"] is True
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        other = _DesktopDevice(loop)
+        apply_client_capabilities(other, {"device": {**spark, "off_profiles": ["default"]}})
+        assert not route.withdrawn and route.transport is chat.client
+
+        apply_client_capabilities(chat.client, {"device": {**tower, "off_profiles": ["default"]}})
+        assert route.withdrawn
+        apply_client_capabilities(other, {"device": spark})
+        assert route.withdrawn
+
+        reconnected = _DesktopDevice(loop)
+        apply_client_capabilities(reconnected, {"device": tower})
+        assert not route.withdrawn and route.transport is reconnected
+        apply_client_capabilities(other, {"device": {**spark, "off_profiles": ["default"]}})
+        assert not route.withdrawn and route.transport is reconnected
+
+        apply_client_capabilities(other, {"device": {"device_id": "testdevice01", "mode": "off"}})
+        assert route.withdrawn
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_a_chat_attached_with_its_agent_off_is_judged_by_that_connection(device_chat, tmp_path):
+    """Spark attaches to tower's chat with this agent Off: the chat is spark's now, so tower declaring again
+    does not turn it back on, and spark's Off keeps reaching it."""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        spark_off = {**tower, "connection_id": "spark", "off_profiles": ["default"]}
+        apply_client_capabilities(chat.client, {"device": tower})
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        spark = _DesktopDevice(loop)
+        apply_client_capabilities(spark, {"device": spark_off})
+        user_device_bridge.note_connection(chat.authority, chat.session_id, spark)
+        assert route.withdrawn and route.transport is spark
+
+        apply_client_capabilities(chat.client, {"device": tower})
+        assert route.withdrawn
+        apply_client_capabilities(spark, {"device": spark_off})
+        assert route.withdrawn and route.descriptor["connection_id"] == "spark"
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_a_second_window_on_the_same_connection_leaves_a_live_chat_on_its_socket(device_chat, tmp_path):
+    """Two windows on one saved connection: the second declaring never moves a live chat off the first's
+    socket (its requests would follow, and fail once that window closes)."""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        apply_client_capabilities(chat.client, {"device": tower})
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        apply_client_capabilities(_DesktopDevice(loop), {"device": tower})
+        assert not route.withdrawn and route.transport is chat.client
     finally:
         await _close(chat)
 

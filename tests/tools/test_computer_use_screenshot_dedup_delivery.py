@@ -10,7 +10,9 @@ from unittest.mock import Mock
 import pytest
 
 import tools.computer_use.tool as cu_tool
-from tools.bot_desktop import lease, runtime
+from bots.desktop import lease, runtime
+from tests.bot_desktop_lease import reset_lease
+from tests.computer_use_fakes import NoopBackend
 from tools.computer_use.backend import CaptureResult
 
 
@@ -54,20 +56,24 @@ def _make_agent():
 @pytest.fixture
 def capture(monkeypatch):
     cu_tool._reset_screenshot_dedup()
-    lease._reset_for_tests()
+    reset_lease()
     frame = CaptureResult(
         mode="som", width=64, height=64, png_b64=_png_b64(),
         elements=[], app="kate", window_title="notes",
     )
-    backend = cu_tool._NoopBackend()
+    backend = NoopBackend()
     backend.capture = lambda **kw: frame
-    monkeypatch.setattr(cu_tool, "_backend_for_call", lambda session_id="": contextlib.nullcontext(backend))
+    monkeypatch.setattr(
+        cu_tool,
+        "_backend_for_call",
+        lambda session_id="", device_task=None: contextlib.nullcontext(backend),
+    )
     monkeypatch.setattr(runtime, "ensure_started_for_tool", lambda: None)
     monkeypatch.setattr(cu_tool, "_should_route_through_aux_vision", lambda: False)
     monkeypatch.setattr(cu_tool, "_persist_capture_image", lambda cap: None)
     yield lambda: cu_tool.handle_computer_use({"action": "capture", "mode": "som"}, session_id="s1")
     cu_tool._reset_screenshot_dedup()
-    lease._reset_for_tests()
+    reset_lease()
 
 
 def test_aux_failure_retries_identical_capture(capture, monkeypatch):

@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from contextlib import contextmanager
-from typing import Iterator, Optional
+from typing import Any, Generator, Optional
 
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_json
@@ -66,7 +67,7 @@ def _typed(exc: AuthorityRefusal) -> AuthorityRefusal:
 
 
 @contextmanager
-def refused(holder: Optional[StoreHolder] = None, session_id: Optional[str] = None) -> Iterator[None]:
+def refused(holder: Optional[StoreHolder] = None, session_id: Optional[str] = None) -> Generator[None, None, None]:
     """Raise these steps' refusals as the contract's typed refusals, and the conversation bodies' refusals and SQLite
     failures as the contract's errors (``holder`` and ``session_id`` as the conversation family's ``refusals``)."""
     try:
@@ -107,7 +108,7 @@ def _sqlite_text(text: str) -> str:
     return text
 
 
-def _sqlite_payload_json(value: dict) -> str:
+def _sqlite_payload_json(value: Mapping[str, Any]) -> str:
     """``canonical_json(value)``, bindable by SQLite: when the canonical text holds a surrogate, the same
     value is stored with every non-ASCII character escaped. ``json.loads`` of the stored row keeps a lone
     surrogate and returns a split pair as its character; admission digests are derived from that decoded

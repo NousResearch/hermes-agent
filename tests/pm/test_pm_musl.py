@@ -10,7 +10,8 @@ import pytest
 from pm.lock import Lockfile
 from pm.registry import all_packages, source_install_packages, walk
 
-pytestmark = pytest.mark.platforms("linux")
+pytestmark = [pytest.mark.platforms("linux"),
+              pytest.mark.usefixtures("isolated_store")]  # package selection reads the store layout
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

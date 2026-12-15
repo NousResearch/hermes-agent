@@ -15,6 +15,7 @@ Chromium spawns merge in so the agent acts on this profile's screen and nowhere 
 from __future__ import annotations
 
 import contextlib
+import importlib
 import logging
 import math
 import os
@@ -31,6 +32,18 @@ from typing import Callable, Dict, Optional
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from bots.desktop import placement
+
+
+def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
+    """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
+
+
+# v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+reap_in_background = getattr(
+    importlib.import_module("hermes_cli._subprocess_compat"),
+    "reap_in_background",
+    _noop_reap_in_background,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -838,6 +851,9 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
             if env_file.exists() and (sd / "rfb.sock").exists():
                 logger.info("Bot Desktop for profile %s up on :%s", _profile_name(), num)
                 touch_activity()
+                # The screen outlives this call but often not its starter (a gateway): once the launcher
+                # ends, a stop from any other process would keep finding it as a zombie of this one.
+                reap_in_background(proc)
                 return status()
             time.sleep(0.1)
         # Giving up must take the launch down: left alone, the launcher publishes DISPLAY and rfb.sock a moment

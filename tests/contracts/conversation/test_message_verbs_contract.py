@@ -341,7 +341,8 @@ def test_terminal_tool_call_payloads_streams_terminal_calls_since_a_time(backend
     repo.append(S, msg("out", 7, "tool", tool_call_id="call-1", tool_name="terminal"))
     repo.append(S, msg("plain", 8, "assistant"))
     payloads = list(repo.terminal_tool_call_payloads(since_ts=ts(5)))
-    assert [[call["id"] for call in json.loads(p)] for p in payloads] == [["call-1"], ["other"]]
+    # CONTRACT: each payload comes with its row's session, so a caller can pair a call with its own session's result.
+    assert [(sid, [call["id"] for call in json.loads(p)]) for sid, p in payloads] == [(S, ["call-1"]), (OTHER, ["other"])]
     assert list(store_b.messages.terminal_tool_call_payloads(since_ts=0.0)) == []
 
 
@@ -352,16 +353,17 @@ def test_blocked_tool_result_payloads_stream_marked_tool_rows_since_a_time(backe
     store_a.sessions.create(NewSession(session_id=OTHER, source="cli"))
     repo = store_a.messages
     repo.append(S, msg("BLOCKED: User denied", 0, "tool", tool_call_id="old"))
-    repo.append(S, msg("BLOCKED: User denied", 5, "tool", tool_call_id="denied"))
+    repo.append(S, msg("BLOCKED: User denied", 5, "tool", tool_call_id="denied", tool_name="terminal"))
     repo.append(OTHER, msg("approval_required", 6, "tool", tool_call_id="pending"))
     repo.append(S, msg("blocked, in lower case", 7, "tool", tool_call_id="lower"))
     repo.append(S, msg("ok: done", 8, "tool", tool_call_id="ran"))
     repo.append(S, msg("BLOCKED without a call id", 9, "tool"))
     repo.append(S, msg("BLOCKED in an assistant reply", 10, "assistant"))
     repo.append(S, msg([{"type": "text", "text": "BLOCKED: structured"}], 11, "tool", tool_call_id="structured"))
-    # CONTRACT: the rows come in no defined order, so they compare as a set.
+    # CONTRACT: the rows come in no defined order, so they compare as a set; each names its session and tool.
     assert set(repo.blocked_tool_result_payloads(since_ts=ts(5))) == {
-        ("denied", "BLOCKED: User denied"), ("pending", "approval_required"), ("lower", "blocked, in lower case")}
+        (S, "denied", "terminal", "BLOCKED: User denied"), (OTHER, "pending", None, "approval_required"),
+        (S, "lower", None, "blocked, in lower case")}
     assert list(store_b.messages.blocked_tool_result_payloads(since_ts=0.0)) == []
 
 

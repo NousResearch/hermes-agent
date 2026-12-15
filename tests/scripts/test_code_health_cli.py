@@ -44,8 +44,8 @@ def _load_guard_scripts() -> tuple[str, ...]:
 
 
 _GUARD_SCRIPTS = _load_guard_scripts()
-_SUPPORT = ("scripts/ci/profile_scope_patterns.json", "scripts/install_root_lint_baseline.json", "agent/subdirectory_hints.py",
-            *_GUARD_SCRIPTS)
+_SUPPORT = ("scripts/ci/profile_scope_patterns.json", "scripts/install_root_lint_baseline.json",
+            "scripts/lint_diff.py", "scripts/ci/lint_diff_context.py", "agent/subdirectory_hints.py", *_GUARD_SCRIPTS)
 # The config guards fail when a tree they scan is missing, so the fixture carries an empty stand-in.
 # The fixture's MOVES is empty, so its stand-ins and support files sit at their old paths.
 _SCANNED_TREES = sorted({*check_config_yaml_readers.DEFAULT_TREES, *check_config_yaml_writers.DEFAULT_TREES})

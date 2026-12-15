@@ -213,7 +213,7 @@ class ComputeHost:
                 self._reply("respond.error", sid, request_id, message=error)
                 return
             from tui_gateway import server_requests
-            if isinstance(params.get("lock"), dict):
+            if isinstance(params, dict) and isinstance(params.get("lock"), dict):
                 response = server._methods["clarify.lock"](request_id, params["lock"])
             elif isinstance(cancel := params.get("cancel"), dict):
                 withdrawn = server_requests.cancel(sid, str(cancel.get("reason") or "resolved"), method=str(cancel["method"]))
@@ -330,8 +330,9 @@ class ComputeHost:
                 session["explicit_cwd"] = bool(frame["explicit_cwd"])
         else:
             session = self._build_server_session(server, frame, sid)
-        if isinstance(frame.get("attached_images"), list):
-            session["attached_images"] = list(frame.get("attached_images") or [])
+        for key in ("attached_images", "attached_media"):
+            if isinstance(frame.get(key), list):
+                session[key] = list(frame.get(key) or [])
         # A model switch queued on the host side while this session was busy rides
         # the turn frame; adopt it here so the child's turn thread applies it via
         # _apply_pending_model_switch — in the child the live agent exists.

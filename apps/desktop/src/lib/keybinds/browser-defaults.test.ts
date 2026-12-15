@@ -1,9 +1,12 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const TAB_SLOTS = Array.from({ length: 9 }, (_, i) => i + 1)
 
 // Chords Chrome, Edge and Firefox act on before the page's keydown handler can
 // cancel them (new window/tab/private window, close tab/window, reopen tab,
-// tab cycling, quit), in the canonical form `comboFromEvent` emits per OS.
-// Alt+Tab is the OS window switcher off macOS.
+// tab cycling, quit), plus numbered browser-tab jumps (Ctrl/Cmd+1..9; Alt+1..9
+// on Linux Firefox/Chromium) which browsers let page JS cancel if bound.
 const BROWSER_RESERVED = {
   mac: [
     'mod+n',
@@ -15,7 +18,8 @@ const BROWSER_RESERVED = {
     'mod+shift+w',
     'mod+shift+p',
     'ctrl+tab',
-    'ctrl+shift+tab'
+    'ctrl+shift+tab',
+    ...TAB_SLOTS.map(slot => `mod+${slot}`)
   ],
   other: [
     'mod+n',
@@ -31,7 +35,9 @@ const BROWSER_RESERVED = {
     'mod+pagedown',
     'mod+pageup',
     'alt+tab',
-    'alt+shift+tab'
+    'alt+shift+tab',
+    ...TAB_SLOTS.map(slot => `mod+${slot}`),
+    ...TAB_SLOTS.map(slot => `alt+${slot}`)
   ]
 }
 
@@ -48,9 +54,16 @@ const shortcuts = [
   { id: 'view.closeTerminal', native: ['ctrl+shift+w'], mac: 'ctrl+shift+w', other: 'alt+shift+w' }
 ]
 
-// Back/Forward: the browser's own Back/Forward chords and mouse buttons walk the same (hash) history,
-// so a browser tab binds none of its own and only an app window does.
-const BROWSER_OWNED = ['nav.back', 'nav.forward']
+// Back/Forward and numbered tab/profile/session slot jumps yield to the browser's own chords in a
+// regular tab and keep their native defaults in an installed Chromium app window. On macOS literal
+// Control+1..9 (`session.slot.*`) does not collide with Cmd+1..9 browser tabs, so it stays bound.
+const browserOwned = (mac: boolean) => [
+  'nav.back',
+  'nav.forward',
+  ...TAB_SLOTS.map(slot => `view.tabSlot.${slot}`),
+  ...TAB_SLOTS.map(slot => `profile.switch.${slot}`),
+  ...(mac ? [] : TAB_SLOTS.map(slot => `session.slot.${slot}`))
+]
 
 // The keydown a real keyboard sends for a combo: macOS reports Cmd (`mod`)
 // and Control separately; Windows and Linux report the key with Alt held.
@@ -116,15 +129,22 @@ describe('browser-hosted shortcut defaults', () => {
         action => JSON.stringify(action.defaults) !== JSON.stringify(browser.keybindAction(action.id)?.defaults)
       ).map(action => action.id)
 
+      const owned = browserOwned(mac)
+
       expect(changed.sort()).toEqual(
         [
           ...shortcuts.filter(shortcut => !(mac && shortcut.mac === shortcut.native[0])).map(shortcut => shortcut.id),
-          ...BROWSER_OWNED
+          ...owned
         ].sort()
       )
 
-      for (const id of BROWSER_OWNED) {
+      for (const id of owned) {
         expect(browser.keybindAction(id)?.defaults).toEqual([])
+      }
+
+      for (const slot of TAB_SLOTS) {
+        expect(browser.keybindAction(`profile.switch.${slot + 9}`)?.defaults).toEqual([`mod+alt+${slot}`])
+        expect(browser.keybindAction(`session.slot.${slot}`)?.defaults).toEqual(mac ? [`ctrl+${slot}`] : [])
       }
     })
 

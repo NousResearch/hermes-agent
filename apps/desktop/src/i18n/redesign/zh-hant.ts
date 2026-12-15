@@ -3,10 +3,12 @@ import type { RedesignOverlay } from './types'
 // Traditional Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhHantRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '例行任務完成後，結果會出現在這裡。',
+    emptyDesc: '此收件匣顯示此智慧體的例行任務傳送到這裡的結果。可在「例行任務」中查看例行任務的傳送設定與最近執行。',
     newResultsTitle: (count: number) => `${count} 則新的例行任務結果`
   },
   sharedMetrics: {
+    collectedReliability:
+      '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的機器數量、它們的登入與啟動方式以及連線是否成功',
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和例行任務的數量',
     collectedUsage: '智慧體品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
     sending:
@@ -46,8 +48,6 @@ export const zhHantRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      '另一個 Hermes 安裝實例正在使用此智慧體。兩個實例共用此智慧體的設定和資料，因此變更可能發生衝突。你可以繼續使用，也可以在變更前關閉另一個實例。',
     errors: {
       gatewayAuthFailed:
         '此 Hermes 不再接受你儲存的登入資訊。請開啟「機器」並重新登入（或貼上新的存取權杖），然後重試。'
@@ -102,7 +102,6 @@ export const zhHantRedesign: RedesignOverlay = {
     },
     nav: {
       gateway: '機器',
-      archivedChats: '已封存對話',
       sessions: '對話'
     },
     plugins: {
@@ -186,8 +185,9 @@ export const zhHantRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: '機器更新頻道',
         heldBody: (v: string) =>
-          `此版本比穩定版 ${v} 更新，且你的對話已在使用 ${v} 無法開啟的 Hermes 執行環境。在更新的穩定版發布前，Hermes 會維持目前版本。`
+          `此版本比版本 ${v} 更新，且你的對話已在使用 ${v} 無法開啟的 Hermes 執行環境。在更新的版本發布前，Hermes 會維持目前版本。`
       }
     },
     gateway: {
@@ -358,7 +358,7 @@ export const zhHantRedesign: RedesignOverlay = {
       'delegation.maxConcurrentChildren': '平行子智慧體',
       'delegation.childTimeoutSeconds': '子智慧體逾時',
       'delegation.reasoningEffort': '子智慧體推理強度',
-      'voice.voiceChatMode': '語音對話模式'
+      'voice.voiceChatMode': '通話類型'
     },
     fieldDescriptions: {
       'browser.useRealProfile':
@@ -598,6 +598,8 @@ export const zhHantRedesign: RedesignOverlay = {
       grouping: '機器與智慧體',
       aliasHint: '僅變更顯示名稱；機器和智慧體名稱維持不變。'
     },
+    hidePinnedDetails: '隱藏智慧體與機器',
+    showPinnedDetails: '顯示智慧體與機器',
     profileRail: '智慧體列',
     nav: {
       cron: '例行任務',
@@ -675,7 +677,8 @@ export const zhHantRedesign: RedesignOverlay = {
     attachUrlDesc: '智慧體將擷取該頁面並作為此回合的脈絡。',
     queueDroppedBody: '該背景佇列項目因其對話多次嘗試後仍無法恢復而遭捨棄。佇列中的其他內容不受影響。',
     dropSession: '拖曳以連結此對話',
-    browseAllSessions: '瀏覽所有對話…'
+    browseAllSessions: '瀏覽所有對話…',
+    sessionControls: '對話控制'
   },
   statusStack: {
     agents: '智慧體',
@@ -746,6 +749,9 @@ export const zhHantRedesign: RedesignOverlay = {
     terminalGatewayRemoved: '已移除的機器',
     terminalGatewayRemovedBody: '此終端機所在的機器已被移除，無法重新開啟。請關閉此分頁。',
     terminalGatewayNoShellBody: '此機器不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
+    terminalGatewayTooOldBody:
+      '此機器上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
+    terminalGatewayUnresolvedBody: 'Desktop 無法載入已儲存的機器，此終端機暫時無法開啟。載入完成後會自動開啟。',
     addToChat: '新增至對話'
   },
   preview: {

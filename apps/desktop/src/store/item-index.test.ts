@@ -1,5 +1,7 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { chatKey, decodeSnapshot, encodeSnapshot, ITEM_INDEX_VERSION } from '@/app/artifacts/item-index-snapshot'
 import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -111,6 +113,42 @@ describe('item index', () => {
     expect(getSessionMessages).not.toHaveBeenCalled()
   })
 
+  it('lists a file the agent made once, however many chats and spellings name it (#164214)', async () => {
+    getSessionMessages.mockImplementation(async (id: string) => ({
+      session_id: id,
+      messages: [
+        {
+          role: 'tool',
+          tool_name: 'write_file',
+          timestamp: id === 'made' ? 500 : 600,
+          content: JSON.stringify({ files_modified: [id === 'made' ? '/work/poem.md' : '/work/drafts/../poem.md'] })
+        },
+        { role: 'assistant', timestamp: 700, content: 'Saved it to /work//poem.md' }
+      ]
+    }))
+    serveList([row('made'), row('again')])
+    await refreshItemIndex()
+
+    expect(values()).toEqual([expect.stringMatching(/^\/work\/.*poem\.md$/)])
+
+    // A reopened window decodes the stored spelling to the same record a live mention makes.
+    reopen()
+    recordChatMessages({ connectionId: 'local', profile: 'default', sessionId: 'again' }, [
+      {
+        role: 'tool',
+        tool_name: 'write_file',
+        timestamp: 800,
+        content: JSON.stringify({ files_modified: ['/work/poem.md'] })
+      }
+    ])
+
+    const again = Object.values(ownerIndex(activeItemIndexOwner()).snapshot.chats).find(
+      chat => chat.sessionId === 'again'
+    )
+
+    expect(again?.items).toHaveLength(1)
+  })
+
   it('drops a deleted chat, and another window cannot write it back', async () => {
     serveList([row('keep'), row('gone')])
     await refreshItemIndex()
@@ -172,7 +210,7 @@ describe('item index', () => {
     window.localStorage.setItem(
       key,
       JSON.stringify({
-        v: 1,
+        v: ITEM_INDEX_VERSION,
         checkedAt: 1,
         removed: {},
         chats: [
@@ -194,6 +232,37 @@ describe('item index', () => {
 
     expect(values()).toEqual(['/a.md'])
     expect(Object.keys($itemIndex.get().local!.snapshot.chats)).toHaveLength(2)
+  })
+
+  it('discards a v1 snapshot, which may list read paths, and rebuilds from the transcripts', async () => {
+    window.localStorage.setItem(
+      'hermes:item-index:v1:local',
+      JSON.stringify({
+        v: 1,
+        checkedAt: 1,
+        removed: {},
+        chats: [
+          {
+            s: 'a',
+            p: 'default',
+            c: 'local',
+            ti: 'Chat a',
+            a: 100,
+            u: 1,
+            m: '100:2',
+            i: [{ k: 'file', v: '/etc/read-only.md', h: 'file:///etc/read-only.md', l: 'read-only.md', t: 1 }]
+          }
+        ]
+      })
+    )
+
+    expect(values()).toEqual([])
+
+    serveList([row('a')])
+    await refreshItemIndex()
+
+    expect(getSessionMessages.mock.calls.map(call => call[0])).toEqual(['a'])
+    expect(values()).toEqual(['/work/a.md'])
   })
 
   it('keeps a chat that left the list window out of the index across writes', async () => {
@@ -230,5 +299,58 @@ describe('item index', () => {
     await refreshItemIndex()
 
     expect(values()).toEqual(['/work/a.md'])
+  })
+})
+
+describe('item index writes while a chat streams', () => {
+  const KEY = 'hermes:item-index:v1:local'
+  const live = { connectionId: 'local', profile: 'default', sessionId: 'live' }
+
+  const streamFile = (name: string) =>
+    recordChatMessages(live, [
+      { role: 'tool', tool_name: 'write_file', content: `MEDIA:/work/${name}`, timestamp: Date.now() }
+    ])
+
+  const stored = () => decodeSnapshot(window.localStorage.getItem(KEY))
+  const storedValues = () => ownerItems(stored()).map(item => item.value)
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('writes a burst of streamed items a few times, not once per item', () => {
+    const setItem = vi.spyOn(window.localStorage, 'setItem')
+
+    // 30 s of a tool result every 50 ms.
+    for (let tick = 0; tick < 600; tick += 1) {
+      streamFile(`file-${tick}.md`)
+      vi.advanceTimersByTime(50)
+    }
+
+    vi.advanceTimersByTime(10_000)
+
+    expect(setItem.mock.calls.filter(([key]) => key === KEY).length).toBeLessThanOrEqual(7)
+    expect(storedValues()).toContain('/work/file-599.md')
+  })
+
+  it('merges what another window wrote between two writes, and writes at once when the window hides', () => {
+    streamFile('mine-1.md')
+    vi.advanceTimersByTime(10_000)
+
+    // Another window adds a chat; no storage event has reached this one yet.
+    const theirs = stored()
+    const chat = { ...Object.values(theirs.chats)[0]!, key: chatKey('local', 'default', 'other'), sessionId: 'other' }
+
+    chat.items = chat.items.map(item => ({ ...item, value: '/work/theirs.md', id: 'other:/work/theirs.md' }))
+    window.localStorage.setItem(KEY, encodeSnapshot({ ...theirs, chats: { ...theirs.chats, [chat.key]: chat } }))
+
+    streamFile('mine-2.md')
+    window.dispatchEvent(new Event('pagehide'))
+
+    expect(storedValues()).toEqual(expect.arrayContaining(['/work/mine-1.md', '/work/mine-2.md', '/work/theirs.md']))
   })
 })

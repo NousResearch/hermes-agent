@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from typing import NamedTuple
 
 from gateway.session_route_identity import ROUTE_BOUND_KEYS
+from hermes_cli.runtime_provider_missing_key import switch_probe_key
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -368,7 +369,7 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
     # Off-loop: pricing lookups may hit models.dev on a cache miss.
     warnings = await asyncio.to_thread(
         selection_warnings, result.new_model, provider=result.target_provider,
-        base_url=result.base_url or current.base_url, api_key=result.api_key or current.api_key,
+        base_url=result.base_url or current.base_url, api_key=switch_probe_key(result, current.api_key, current.base_url),
         model_info=result.model_info, selection_context=context)
     if not warnings:
         return None

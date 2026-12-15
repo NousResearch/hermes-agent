@@ -1,9 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { Select as SelectPrimitive } from 'radix-ui'
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { type ReactElement, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { KbdCombo } from '@/components/ui/kbd'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator } from '@/components/ui/select'
 import { Tip } from '@/components/ui/tooltip'
@@ -11,6 +13,7 @@ import type { SessionInfo } from '@/hermes'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Message as IconMessage } from '@/lib/icons'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
@@ -23,30 +26,66 @@ import { $sessionTiles } from '@/store/session-states'
 import { claimSimplifiedNewSession } from '@/store/simplified-new-session'
 
 import { agentMachine } from '../../agent-settings/landing'
+import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session-drag'
 import { tileOwnerRoute } from '../session-tile-owner'
 
 import { useNewSessionCopy } from './simplified-new-session-copy'
-import { rankNewSessionAgents, startSimplifiedAgentSession } from './simplified-new-session-model'
+import {
+  newSessionSplitTarget,
+  rankNewSessionAgents,
+  startSimplifiedAgentSession
+} from './simplified-new-session-model'
+import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { agentKey, useSimplifiedAgents } from './use-simplified-agents'
 
-/** Figma's three-letter agent chip ("DEF", "OPS"): identity without a saturated avatar. */
-function AgentTag({ label }: { label: string }) {
-  const tag = label
-    .replace(/[^\p{L}\p{N}]/gu, '')
-    .slice(0, 3)
-    .toLocaleUpperCase()
+/** Classic's New session split affordances on the row: right-click "Open in split ▸", and a drag onto
+ *  a chat zone's strip or edge that creates the chat there. A sub-threshold release stays the row's
+ *  click, and an engaged drag suppresses it. */
+function NewSessionSplitSource({
+  children,
+  label,
+  onSplit,
+  target
+}: {
+  children: ReactElement
+  label: string
+  onSplit?: NewSessionSplitHandler
+  /** The owner the split chat gets: the agent the row's click would start. */
+  target: ReturnType<typeof newSessionSplitTarget>
+}) {
+  const { t } = useI18n()
+
+  if (!onSplit) {
+    return children
+  }
+
+  const split: NewSessionSplitHandler = (dir, placement) => onSplit(dir, { ...placement, ...target })
 
   return (
-    <span aria-hidden className="new-session-tag">
-      {tag || '·'}
-    </span>
+    <ContextMenu>
+      <ContextMenuTrigger
+        asChild
+        onPointerDown={event =>
+          startNewSessionDrag(
+            placement => split(placement.dir, { anchor: placement.anchor, before: placement.before }),
+            event
+          )
+        }
+      >
+        {children}
+      </ContextMenuTrigger>
+      <ContextMenuContent aria-label={label}>
+        <SplitSubmenu kit={CONTEXT_SPLIT_KIT} label={t.sidebar.row.openInSplit} onSplit={dir => split(dir)} />
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }
 
 export function SimplifiedNewSession({
   hidden = false,
   sessions,
-  onFallback
+  onFallback,
+  onSplit
 }: {
   /** Render nothing while keeping the shortcut claim mounted (e.g. while sidebar search owns the slot). */
   hidden?: boolean
@@ -55,6 +94,8 @@ export function SimplifiedNewSession({
    *  the row purely as a picker omits it — the row then declines the shortcut rather than swallowing
    *  it (see `request`). */
   onFallback?: () => void
+  /** Create the new chat as a tile instead (the classic row's "Open in split" and drag-to-edge). */
+  onSplit?: NewSessionSplitHandler
 }) {
   const { t } = useI18n()
   const c = useNewSessionCopy()
@@ -62,21 +103,25 @@ export function SimplifiedNewSession({
   const profile = useStore($activeGatewayProfile)
   const profiles = useStore($profiles)
   const defaultRoute = useStore($defaultProfileRoute)
-  const focusedSessionId = useStore($focusedStoredSessionId)
-  const tiles = useStore($sessionTiles)
 
-  // A draft on screen is owned by the agent pinned for it, not by the ambient profile.
-  const draft = useStore($newChatRoute)
+  // The viewed agent, not the viewed chat: switching between two chats of one agent leaves the
+  // button (and its picker's every agent item) alone.
+  const viewedAgent = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $newChatRoute], () => {
+    const focusedSessionId = $focusedStoredSessionId.get()
+    // A draft on screen is owned by the agent pinned for it, not by the ambient profile.
+    const viewedOwner = focusedSessionId
+      ? (tileOwnerRoute($sessionTiles.get(), sessions, focusedSessionId) ??
+        knownSessionOwner(sessions, focusedSessionId))
+      : ($newChatRoute.get() ?? undefined)
 
-  const viewedOwner = focusedSessionId
-    ? (tileOwnerRoute(tiles, sessions, focusedSessionId) ?? knownSessionOwner(sessions, focusedSessionId))
-    : (draft ?? undefined)
+    const viewedRoute: null | undefined | { connectionId: null | string; profile: string; targetProfile?: string } =
+      typeof viewedOwner === 'string' ? { connectionId: owner, profile: viewedOwner } : viewedOwner
 
-  const viewedRoute: null | undefined | { connectionId: null | string; profile: string; targetProfile?: string } =
-    typeof viewedOwner === 'string' ? { connectionId: owner, profile: viewedOwner } : viewedOwner
-
-  const viewedProfile = viewedRoute?.profile ?? profile
-  const viewedConnection = viewedRoute?.connectionId ?? owner
+    return agentSidebarKey({
+      connectionId: viewedRoute?.connectionId ?? owner,
+      profile: viewedRoute?.targetProfile || (viewedRoute?.profile ?? profile)
+    })
+  })
   const bindings = useStore($bindings)
   const shortcut = bindingsFor('session.new', bindings)[0]
   const [open, setOpen] = useState(false)
@@ -91,11 +136,6 @@ export function SimplifiedNewSession({
 
   useResizeObserver(measure, splitButton)
   const picked = useRef(false)
-
-  const viewedAgent = agentSidebarKey({
-    connectionId: viewedConnection,
-    profile: viewedRoute?.targetProfile || viewedProfile
-  })
 
   const ranked = rankNewSessionAgents(agents, sessions, owner, viewedAgent)
 
@@ -184,22 +224,32 @@ export function SimplifiedNewSession({
     return null
   }
 
+  const button = (
+    <Button
+      aria-label={t.sidebar.nav['new-session']}
+      className="portal-new-session-main"
+      onClick={() => {
+        recordAction('session.new', 'click')
+        recordIaAction('ia.new_session.sidebar')
+        request()
+      }}
+      variant="ghost"
+    >
+      <IconMessage aria-hidden className="portal-new-session-icon" />
+      <span className="portal-new-session-label">{t.sidebar.nav['new-session']}</span>
+      {shortcut && <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="new-session-shortcut" />}
+    </Button>
+  )
+
   return (
     <div className="portal-new-session" data-slot="new-session-split" ref={splitButton}>
-      <Button
-        aria-label={t.sidebar.nav['new-session']}
-        className="portal-new-session-main"
-        onClick={() => {
-          recordAction('session.new', 'click')
-          recordIaAction('ia.new_session.sidebar')
-          request()
-        }}
-        variant="ghost"
+      <NewSessionSplitSource
+        label={t.sidebar.nav['new-session']}
+        onSplit={onSplit}
+        target={newSessionSplitTarget(selected)}
       >
-        <IconMessage aria-hidden className="portal-new-session-icon" />
-        <span className="portal-new-session-label">{t.sidebar.nav['new-session']}</span>
-        {shortcut && <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="new-session-shortcut" />}
-      </Button>
+        {button}
+      </NewSessionSplitSource>
       {agents.length > 1 && (
         <Select
           onOpenChange={changeOpen}
@@ -215,7 +265,7 @@ export function SimplifiedNewSession({
                 className="portal-new-session-picker"
                 variant="ghost"
               >
-                {selected && <AgentTag label={selected.label} />}
+                {selected && <AgentOrb connectionId={selected.connectionId} profile={selected.profile} size={20} />}
                 <ChevronDown aria-hidden className="portal-section-chevron" />
               </Button>
             </SelectPrimitive.Trigger>
@@ -232,7 +282,7 @@ export function SimplifiedNewSession({
                   textValue={agent.label}
                   value={agent.id}
                 >
-                  <AgentTag label={agent.label} />
+                  <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={22} />
                   <span className="new-session-option-name">{agent.label}</span>
                   <span className="new-session-option-meta">{agent.gateway}</span>
                 </SelectItem>

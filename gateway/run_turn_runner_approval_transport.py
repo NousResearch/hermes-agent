@@ -7,6 +7,8 @@ rendered through the adapter that answers that chat when the prompt is raised (t
 resolver), never through the finished turn's stream or typing state, and never projected onto its
 canonical execution generation, which has settled by then and would refuse it.
 """
+from typing import Any
+
 from gateway.turn_context import TurnContext
 
 
@@ -27,7 +29,7 @@ def approval_transport(turn):
     # No ``TurnRunner.__init__``: it binds the turn's canonical owner (authority + generation), which a
     # background prompt must never use. ``_render_approval_sync`` reads only ``_ctx`` and ``_schedule``,
     # and its timeout notice follows this context, so it fires even after a newer turn has started.
-    presenter = TurnRunner.__new__(TurnRunner)
+    presenter: Any = TurnRunner.__new__(TurnRunner)
     presenter._runner, presenter._ctx = runner, origin
 
     def notify(data):

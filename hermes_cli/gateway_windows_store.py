@@ -15,6 +15,7 @@ re-render the launcher afterwards, so the launcher repair that runs on the next 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import importlib
 import logging
 import ntpath
 import os
@@ -59,9 +60,15 @@ def is_packaged_program(path: str) -> bool:
 def _alias_name() -> str:
     """This install's CLI launcher name: the package declares one alias per payload launcher, and a
     desktop channel build names its CLI ``hermes-<channel>`` so it never shadows a stable ``hermes``."""
-    from pm.environments import own_cli_command_name
-
-    return own_cli_command_name()
+    pm_env = importlib.import_module("pm.environments")
+    if (own_name := getattr(pm_env, "own_cli_command_name", None)) is not None:
+        return own_name()
+    # v0.23.6 processes cache pm.environments at boot before own_cli_command_name existed.
+    from hermes_cli._startup_fast import project_root_str
+    try:
+        return pm_env.cli_command_name(Path(project_root_str()))
+    except (AttributeError, RuntimeError, ValueError, OSError):
+        return "hermes"
 
 
 def own_alias(python_exe: str) -> str | None:
@@ -232,9 +239,10 @@ def task_launcher_script() -> Path:
     w = _w()
     if is_packaged_program(_python()):
         found = _launcher_identity(w._hermes_home(), w.get_task_name())
-        program = found[2] if found else None
-        if program and not _cannot_start(program) and not is_own_alias(program) and _exists(program):
-            return found[0].with_suffix(".cmd")
+        if found:
+            program = found[2]
+            if program and not _cannot_start(program) and not is_own_alias(program) and _exists(program):
+                return found[0].with_suffix(".cmd")
     return w._write_task_script()
 
 

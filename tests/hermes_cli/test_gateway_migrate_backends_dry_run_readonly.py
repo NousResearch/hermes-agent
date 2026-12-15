@@ -105,7 +105,10 @@ def scratch(tmp_path, request):
     # counts as a backend of the default home, and this test must see only its own scratch backend.
     home = user / "hermes-home"
     home.mkdir(parents=True, mode=0o700)
-    write_config(home)
+    # The old backend the migration is for runs its chats in its own process. Under the default
+    # (``dashboard.sessions: gateway``) this serve would start the home's gateway, which keeps writing its
+    # own state, log and cron files while the snapshots are compared: none of that is the dry run's doing.
+    write_config(home, {"dashboard": {"sessions": "legacy"}})
     (home / ".env").write_text("HERMES_DASHBOARD_BASIC_AUTH_USERNAME=scratch-user\n", encoding="utf-8")
     os.chmod(home / ".env", 0o600)
     if request.param:  # a unit file copied from the docs; systemctl may list it from the scratch config dir

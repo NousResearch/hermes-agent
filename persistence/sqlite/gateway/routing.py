@@ -293,7 +293,11 @@ class SQLiteRoutingRepository:
             artifacts.remove_for(outcome.removed_ids)
         kept = {str(sid) for sid in outcome.skipped_guarded}
         routing_deleted = sum(1 for _, _, sid in routed_before if sid not in kept)
-        return NeverActivePrune(outcome.deleted, routing_deleted, len(kept), tuple(sorted(ids - kept)), tuple(sorted(outcome.removed_ids)))
+        return NeverActivePrune(
+            outcome.deleted, routing_deleted, len(kept),
+            tuple(SessionId(sid) for sid in sorted(ids - kept)),
+            tuple(sorted(outcome.removed_ids)),
+        )
 
     def sweep_routing_entries_for_sessions(self, session_ids: Iterable[str]) -> int:
         with translated():
@@ -436,7 +440,7 @@ class SQLiteRoutingRepository:
                 # The binding's session_id references sessions(id): a missing row fails the foreign key.
                 if "FOREIGN KEY" not in str(exc):
                     raise
-                raise SessionRowMissing(session_id) from exc
+                raise SessionRowMissing(SessionId(session_id)) from exc
 
     # ── reads ───────────────────────────────────────────────────────────────
 

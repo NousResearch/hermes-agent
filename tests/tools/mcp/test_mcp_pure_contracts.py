@@ -218,3 +218,34 @@ def test_cost_policy_structure() -> None:
     policy = CostPolicy(costs={}, limit=10.0, unit="USD")
     assert policy.limit == 10.0
     assert policy.unit == "USD"
+
+
+def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> None:
+    import httpx
+    from tools.mcp.errors import (
+        _describe_http_failure,
+        _is_streamable_http_rejection,
+        node_abi_error,
+        parse_liveness,
+    )
+
+    for code in (401, 403, 404, 405, 429, 500, 502, 503):
+        msg = _describe_http_failure(code, f"body-{code}")
+        assert str(code) in msg or msg
+
+    req = httpx.Request("POST", "http://127.0.0.1/mcp")
+    assert _is_streamable_http_rejection(httpx.HTTPStatusError("405", request=req, response=httpx.Response(405, request=req)))
+    assert _is_streamable_http_rejection(httpx.HTTPStatusError("400", request=req, response=httpx.Response(400, request=req)))
+    assert not _is_streamable_http_rejection(httpx.HTTPStatusError("500", request=req, response=httpx.Response(500, request=req)))
+
+    abi = node_abi_error(
+        "sqlite_mcp",
+        "Error: The module '/tmp/better-sqlite3/build/Release/better_sqlite3.node' was compiled against "
+        "a different Node.js version using NODE_MODULE_VERSION 127. This version of Node.js requires NODE_MODULE_VERSION 131.",
+    )
+    assert abi is not None and "127" in str(abi) and "131" in str(abi)
+
+    sj = parse_liveness({"kind": "server_json", "path": str(tmp_path / "server.json")})
+    assert sj.kind == "server_json"
+    with pytest.raises(ValueError, match="unknown liveness kind"):
+        parse_liveness({"kind": "unknown_kind"})

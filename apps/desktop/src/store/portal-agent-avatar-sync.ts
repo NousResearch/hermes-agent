@@ -417,7 +417,8 @@ async function syncServerAvatarAsset(
  */
 export async function persistPortalAgentAppearance(
   owner: PortalAgentOwner,
-  patch: PortalAgentAppearancePatch
+  patch: PortalAgentAppearancePatch,
+  options: { throwOnFailure?: boolean } = {}
 ): Promise<void> {
   const profile = ownerProfile(owner)
   const connectionId = ownerConnection(owner)
@@ -432,38 +433,63 @@ export async function persistPortalAgentAppearance(
     connectionId
   )
 
+  const avatarsBefore = $portalAgentAvatars.get()
+  const colorsBefore = $profileColors.get()
+
   const flags = applyLocalAppearance(profile, connectionId, patch)
 
-  let row: null | ProfilesListRow
-
   try {
-    row = await readServerRow(owner)
-  } catch {
-    return
+    let row: null | ProfilesListRow
+
+    try {
+      row = await readServerRow(owner)
+    } catch (error) {
+      if (options.throwOnFailure) {
+        throw error
+      }
+
+      return
+    }
+
+    if (!row) {
+      if (options.throwOnFailure) {
+        throw new Error('The agent appearance could not be saved.')
+      }
+
+      return
+    }
+
+    const fields = buildServerAppearanceFields(patch, before, flags)
+    const reconciledRow = await configureServerUiMeta(owner, profile, fields, row)
+
+    if (!reconciledRow) {
+      if (options.throwOnFailure) {
+        throw new Error('The agent appearance could not be saved.')
+      }
+
+      return
+    }
+
+    const shouldClearStaleAvatar =
+      !flags.imageChanged && fields.imageKind === 'shape' && Boolean(reconciledRow.has_avatar)
+
+    if (!flags.imageChanged && !shouldClearStaleAvatar) {
+      return
+    }
+
+    await syncServerAvatarAsset(
+      owner,
+      profile,
+      shouldClearStaleAvatar ? null : patch.image,
+      before.image,
+      Boolean(reconciledRow.has_avatar) || Boolean(before.image)
+    )
+  } catch (error) {
+    if (options.throwOnFailure) {
+      $portalAgentAvatars.set(avatarsBefore)
+      $profileColors.set(colorsBefore)
+      throw error
+    }
   }
 
-  if (!row) {
-    return
-  }
-
-  const fields = buildServerAppearanceFields(patch, before, flags)
-  const reconciledRow = await configureServerUiMeta(owner, profile, fields, row)
-
-  if (!reconciledRow) {
-    return
-  }
-
-  const shouldClearStaleAvatar = !flags.imageChanged && fields.imageKind === 'shape' && Boolean(reconciledRow.has_avatar)
-
-  if (!flags.imageChanged && !shouldClearStaleAvatar) {
-    return
-  }
-
-  await syncServerAvatarAsset(
-    owner,
-    profile,
-    shouldClearStaleAvatar ? null : patch.image,
-    before.image,
-    Boolean(reconciledRow.has_avatar) || Boolean(before.image)
-  )
 }

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
@@ -8,7 +9,9 @@ import {
   BrowserApiError,
   type BrowserBootstrap,
   browserFetch,
+  browserFetchBlob,
   BrowserNetworkError,
+  BrowserReauthRequiredError,
   BrowserTimeoutError,
   GATEWAY_TICKET_MINT_TIMEOUT_MS
 } from './browser-transport'
@@ -192,5 +195,48 @@ describe('browser ticket-mint deadlines', () => {
     expect(signals[1]?.aborted).toBe(true)
     expect(await audioErr).toBeInstanceOf(BrowserTimeoutError)
     expect(await termErr).toBeInstanceOf(BrowserTimeoutError)
+  })
+})
+
+describe('browserFetchBlob shared sign-in policy', () => {
+  it('applies gated 401 reauth redirect and loopback 401 sign-in policy identically to browserFetch', async () => {
+    const reauthListener = vi.fn((event: Event) => event.preventDefault())
+    window.addEventListener('hermes:browser-reauth-required', reauthListener)
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ detail: 'Session expired', error: 'session_expired', login_url: '/auth/login' }),
+            {
+              headers: { 'content-type': 'application/json' },
+              status: 401
+            }
+          )
+      )
+    )
+
+    try {
+      const gatedErr = await browserFetchBlob(gatedBootstrap, { path: '/api/ops/backup/download?archive=a.zip' }).catch(
+        err => err
+      )
+      expect(gatedErr).toBeInstanceOf(BrowserReauthRequiredError)
+      expect(reauthListener).toHaveBeenCalledTimes(1)
+
+      const loopbackBootstrap: BrowserBootstrap = {
+        authRequired: false,
+        basePath: '',
+        privateSession: true,
+        token: 'loopback-token'
+      }
+      const loopbackErr = await browserFetchBlob(loopbackBootstrap, {
+        path: '/api/ops/backup/download?archive=a.zip'
+      }).catch(err => err)
+      expect(loopbackErr).toBeInstanceOf(Error)
+      expect((loopbackErr as Error).message).toMatch(/hermes webapp/i)
+    } finally {
+      window.removeEventListener('hermes:browser-reauth-required', reauthListener)
+    }
   })
 })

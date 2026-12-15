@@ -597,6 +597,9 @@ class GatewaySecondaryReconnectMixin:
                         superseded = bool(current_task and current_task.cancelling()) or slot not in (None, current_task)
                         if platform not in profile_map and not superseded:
                             profile_map[platform] = adapter
+                            # Free the slot now, as the launch profile's install does: a fatal on this adapter
+                            # during the awaits below must queue a new reconnect, not find this one (#166987).
+                            self._release_secondary_reconnect_slot(profile_name, platform, current_task)
                             hand_over_held_inbound(predecessor, adapter)
                             self._sync_voice_mode_state_to_adapter(adapter)
                             logger.info("✓ %s reconnected (profile: %s)", platform.value, profile_name)
@@ -655,15 +658,18 @@ class GatewaySecondaryReconnectMixin:
                 await asyncio.sleep(backoff)
                 discount_suspended_wait((queue_info,), slept_from, backoff)
         finally:
-            # Release our slot unless a newer task already owns it.
-            pending = self._profile_failed_platforms
-            profile_pending = pending.get(profile_name) if isinstance(pending, dict) else None
-            if isinstance(profile_pending, dict):
-                task = profile_pending.get(platform)
-                if not isinstance(task, asyncio.Task) or task is current_task:
-                    profile_pending.pop(platform, None)
-                    if not profile_pending:
-                        pending.pop(profile_name, None)
+            self._release_secondary_reconnect_slot(profile_name, platform, current_task)
+
+    def _release_secondary_reconnect_slot(self, profile_name: str, platform: Platform, current_task) -> None:
+        """Release our reconnect slot unless a newer task already owns it."""
+        pending = self._profile_failed_platforms
+        profile_pending = pending.get(profile_name) if isinstance(pending, dict) else None
+        if isinstance(profile_pending, dict):
+            task = profile_pending.get(platform)
+            if not isinstance(task, asyncio.Task) or task is current_task:
+                profile_pending.pop(platform, None)
+                if not profile_pending:
+                    pending.pop(profile_name, None)
 
     def _schedule_secondary_profile_startup_reconnect(
         self, profile_name: str, platform: Platform, adapter: Optional[BasePlatformAdapter] = None

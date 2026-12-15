@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -91,7 +92,7 @@ describe('newSessionInProfile', () => {
 
     newSessionInProfile('designer')
 
-    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('mini', 'designer'))
+    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('mini', 'designer', expect.anything()))
     expect(ensureGatewayForProfile).not.toHaveBeenCalled()
   })
 
@@ -109,7 +110,7 @@ describe('newSessionInProfile', () => {
 
     newSessionInProfile('default')
 
-    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('local', 'default'))
+    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('local', 'default', expect.anything()))
     expect(ensureGatewayForProfile).not.toHaveBeenCalled()
   })
 })

@@ -10,6 +10,7 @@ Verifies that the agent cache correctly:
 """
 
 import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -26,6 +27,49 @@ def _make_runner():
     runner._agent_cache = {}
     runner._agent_cache_lock = threading.Lock()
     return runner
+
+
+def test_cached_desktop_agent_adopts_native_settings_without_rebuilding(tmp_path, monkeypatch):
+    from agent.native_compaction import native_compaction_context_management
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.session_policy import build_policy, policy_scope
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    frozen = {"compression": {"codex_responses_native": False}}
+    policy = build_policy({"source": "gui", "cwd": str(tmp_path)}, frozen)
+    runner = _make_runner()
+    runner._refresh_fallback_model = lambda: None
+    runner._idle_compact_after_for_source = lambda *_: 0
+    ctx = SimpleNamespace(session_key="desktop", session_id="chat", source=None, _interrupt_depth=0,
+                          user_config=frozen, enabled_toolsets=[])
+    turn = TurnRunner(runner, ctx)
+    runtime = {"api_mode": "codex_responses", "provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex"}
+    route = {"model": "gpt-6.3-astra-900k", "runtime": runtime}
+    agent = SimpleNamespace(model=route["model"], **runtime, codex_responses_native_compaction=False,
+                            context_compressor=SimpleNamespace(threshold_tokens=436_000))
+    sig = runner._agent_config_signature(agent.model, runtime, [], "", cache_keys=runner._extract_cache_busting_config(frozen))
+    runner._agent_cache[ctx.session_key] = (agent, sig, None, ctx.session_id)
+
+    def after_edit(text):
+        path.write_text(text, encoding="utf-8")
+        with policy_scope(policy, home=tmp_path):
+            resolved, reused = turn._resolve_turn_agent(route, "desktop", "", 10, None, {})
+        assert reused and resolved is agent
+        payload = native_compaction_context_management(agent, is_codex_backend=True)
+        return payload[0]["compact_threshold"] if payload else None
+
+    assert after_edit("compression:\n  codex_responses_native: auto\n") == 427_808
+    assert after_edit("compression:\n  codex_responses_compact_threshold: 2048\n") == 2048
+    assert after_edit("compression:\n  enabled: false\n") is None
+    assert after_edit("compression:\n  checkpoint_required: true\n") is None
+    assert after_edit("compression: {}\n") == 427_808
+    # A fallback can still be active at cache lookup. The primary is restored later in the turn.
+    agent.api_mode, agent._fallback_activated = "chat_completions", True
+    assert after_edit("compression:\n  codex_responses_native: false\n") is None
+    agent.api_mode, agent._fallback_activated = "codex_responses", False
+    assert after_edit("compression: [") is None  # A torn write must not undo the opt-out.
+
 
 class TestAgentConfigSignature:
     """Config signature produces stable, distinct keys."""

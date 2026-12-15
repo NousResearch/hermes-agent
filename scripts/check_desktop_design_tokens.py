@@ -38,6 +38,11 @@ to refresh the baseline (``--write-baseline``). Four findings always fail, basel
                    edge (the routine detail's breadcrumb did this)
   stale-docs       the generated token tables in ``apps/desktop/DESIGN.md`` differ from tokens/
 
+Two performance rules judge every desktop stylesheet, portal-gated or not, and always fail:
+``shell-ancestor-has`` (a descendant ``:has()`` on a root/shell/thread container) and
+``editor-ancestor-has`` (a ``:has()`` relation anchored on an ancestor of the composer editor, or a
+Tailwind ``group-has-*``/``peer-has-*`` utility, which restyles the thread per keystroke).
+
 Tokens defined in tokens/ that nothing reads are listed as an advisory.
 
 Opt out of one declaration with ``/* token-exempt: <why> */`` directly before it or after it on
@@ -56,6 +61,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -70,12 +76,17 @@ BASELINE = REPO / "scripts" / "desktop_design_tokens_baseline.json"
 # The rail pages' one column and the only file outside tokens/ that may lay it out.
 PAGE_COLUMN = "--portal-column-page"
 PAGE_STAGE_CONTRACT = "app/redesign/portal-pages.css"
-# Global Settings' one 640px column and surface bleed: only portal-layout.css lays the column, and
-# only portal-layout.css + global-overviews.css may bleed surfaces over --portal-settings-inset.
+# Global Settings' one 640px column and shared card bleed (HADESK-379): only portal-layout.css lays
+# the settings column, and only the shared surface contracts (portal-layout.css, global-overviews.css,
+# and page-section.css) may bleed surfaces over --portal-settings-inset.
 SETTINGS_COLUMN = "--portal-settings-column"
 SETTINGS_INSET = "--portal-settings-inset"
 SETTINGS_LAYOUT_CONTRACT = "app/redesign/portal-layout.css"
-SETTINGS_SURFACE_CONTRACTS = (SETTINGS_LAYOUT_CONTRACT, "app/settings/global-overviews.css")
+SETTINGS_SURFACE_CONTRACTS = (
+    SETTINGS_LAYOUT_CONTRACT,
+    "app/redesign/page-section.css",
+    "app/settings/global-overviews.css",
+)
 # Stylesheets whose rules only redesign markup can match: their classes and hooks
 # (``[data-page-surface]``, ``.onboarding-v2``, …) are emitted only on the redesign's branch of the
 # TSX. Which branch emits a class is not visible from the CSS, so the set is named, not derived.
@@ -339,8 +350,30 @@ def _rel(path: Path) -> str:
     return path.relative_to(SRC).as_posix()
 
 
+def _scan_files(src: Path, suffixes: tuple[str, ...]) -> list[Path]:
+    """List non-ignored files under ``src`` (git-aware when in a repo, else rglob)."""
+    proc = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
+        cwd=src,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode == 0:
+        out: list[Path] = []
+        for raw in proc.stdout.split(b"\0"):
+            if not raw:
+                continue
+            p = src / raw.decode("utf-8", errors="surrogateescape")
+            if p.suffix in suffixes and "node_modules" not in p.parts and p.is_file():
+                out.append(p)
+        return sorted(out)
+    return sorted(p for p in src.rglob("*") if p.suffix in suffixes and "node_modules" not in p.parts)
+
+
 def css_files(src: Path) -> list[Path]:
-    return sorted(p for p in src.rglob("*.css") if "node_modules" not in p.parts)
+    return _scan_files(src, (".css",))
 
 
 def file_findings(rel: str, text: str) -> list[Finding]:
@@ -361,6 +394,609 @@ def file_findings(rel: str, text: str) -> list[Finding]:
     return found
 
 
+# ── Card composition (HADESK-446) ─────────────────────────────────────────────────────────────
+# A card family renders as ONE borderless rounded surface whose rows sit on its text edge. The
+# defects this guard names are the ones a token guard cannot see, because every value involved is
+# legal on its own:
+#
+#   card-flat-box        a rule zeroes the radius of a card's child while that child keeps (or may
+#                        keep, from its component) a fill or stroke, so a sharp-cornered box is drawn
+#                        inside the rounded card. Legal only as a full-bleed band (the card clips it)
+#                        or as a row that also declares itself borderless/surface-less.
+#   card-inset-surface   a rule draws a filled/stroked and rounded box on a card's child — an inset
+#                        surface inside the card instead of a full-bleed band or a token-concentric
+#                        inner surface.
+#   card-flat-corner     a rule gives a card's child a partial radius (``0 X X 0``): a flat edge inside
+#                        a rounded card.
+#   card-spacing-literal a rule on a card or its children states a raw px/rem in margin/padding/gap:
+#                        the card's rhythm and its header-to-first-child spacing come from tokens.
+#   card-pad-one-sided   ``padding-inline: A B`` with a zero on exactly one side — the row hugs one
+#                        card edge and floats off the other.
+#   card-pad-block-one-sided
+#                        the block-axis twin: a nonzero `padding-block-start`/`-end` with no
+#                        counterpart, or ``padding-block: 0 X``. The row hugs its top or bottom edge.
+#   full-bleed-width     a rule combines a negative `margin-inline` outset with ``width: 100%``; the
+#                        negative margin shifts the box left without widening it, so the right edge
+#                        clips by twice the inset. Use ``width: calc(100% + 2 * <inset>)``.
+#   field-utility-sniff  a Portal selector sniffs a Tailwind styling utility (``[class~='border-0']``)
+#                        to decide a field's chrome; a renamed or ``!``-important utility silently
+#                        drops the field out of the contract. Opt out with ``[data-field='bare']``.
+#   field-contract-scattered
+#                        a rule outside ``portal-controls.css`` redefines a field's control-radius
+#                        chrome: the field contract must have one source.
+#   field-adhoc-radius   a Portal rule gives a field a radius other than the control/chip step.
+#   field-ghost          a Portal rule strips a field's stroke or fill outside ``[data-field='bare']``,
+#                        which is how a "ghost" input appears beside a real one.
+CARD_FAMILY = (
+    "portal-card",
+    "global-settings-card",
+    "agent-settings-card",
+    "global-settings-disclosure",
+    "provider-keys-card",
+    "credential-keys-card",
+    "portal-provider-list",
+    "agent-capability-rows",
+)
+_CARD_ALT = "|".join(dict.fromkeys(CARD_FAMILY))
+_CARD_CHILD_RX = re.compile(rf"\.(?:{_CARD_ALT})\b[^{{}}]*>")
+# A section head and the first card under it are one rhythm: the heading's own spacing is a token too.
+_SECTION_HEAD_RX = re.compile(r"\.(?:portal-section-head|global-settings-section-head|global-settings-disclosure-title)\b")
+# The one marker of a deliberate full-bleed band (page-section.css / global-overviews.css).
+_FULL_BLEED_RX = re.compile(r"calc\(\s*-1\s*\*\s*var\(\s*--portal-settings-inset\s*\)\s*\)")
+_PARTIAL_FLAT_RX = re.compile(r"^0(?:px|rem|em)?\s+\S|\s0(?:px|rem|em)?(?:\s|$)")
+# A genuine negative inline outset: ``calc(-1 * <inset>)`` or ``calc(-1*<inset>)``.
+_NEGATIVE_INLINE_OUTSET_RX = re.compile(r"calc\(\s*-\s*1\s*\*")
+# A field the contract owns. Only its own identity selectors count: an ``input`` nested under a
+# wrapper that draws the chrome (``.conn-search input``) is the wrapper's field, not a second one.
+_FIELD_SLOT_RX = re.compile(r"\[data-slot=['\"](?:input|input-group|textarea)['\"]\]")
+_UTILITY_SNIFF_RX = re.compile(r"\[class[~*]=['\"](?:border|rounded|bg-)")
+_CONTROL_RADII = ("--portal-radius-control", "--portal-radius-chip")
+_SPACING_PROPS = ("margin", "padding", "gap")
+_FIELD_CONTRACT_FILE = "app/redesign/portal-controls.css"
+# The files that AUTHOR the card and control geometry. Their spacing values are the contract's
+# own; every other Portal file must read a token instead of restating one.
+_CARD_CONTRACT_FILES = ("app/redesign/page-section.css", _FIELD_CONTRACT_FILE)
+
+
+def _decl(block: Block, prop: str) -> Decl | None:
+    for decl in block.decls:
+        if decl.prop.lower() == prop and not decl.exempt:
+            return decl
+    return None
+
+
+def _decl_prefix(block: Block, prefix: str) -> Decl | None:
+    for decl in block.decls:
+        if decl.prop.lower().startswith(prefix) and not decl.exempt:
+            return decl
+    return None
+
+
+def _is_stroke_prop(prop: str) -> bool:
+    """A property that draws a box's stroke. Never a radius (``border-radius`` is shape, not stroke)."""
+    if "radius" in prop or not prop.startswith("border"):
+        return False
+    rest = prop[len("border"):].lstrip("-")
+    return rest == "" or rest.split("-")[0] in {"width", "style", "color", "top", "right", "bottom", "left", "inline", "block"}
+
+
+def _is_zero(value: str) -> bool:
+    return bool(re.fullmatch(r"0(?:px|rem|em|%)?", value.strip(), re.IGNORECASE))
+
+
+def _is_flat(value: str) -> bool:
+    """A partial radius: at least one corner is square and at least one is not."""
+    corners = [part for part in value.split("/")[0].split() if part]
+    if len(corners) < 2:
+        return False
+    flat = [_is_zero(corner) for corner in corners]
+    return any(flat) and not all(flat)
+
+
+def _surface_removed(block: Block) -> bool:
+    """The rule genuinely stops drawing a surface: it removes the stroke AND the fill. Removing only
+    one of the two still leaves a box, so a flat corner on it is still a flat box in a round card."""
+    strokes = [d for d in block.decls if not d.exempt and _is_stroke_prop(d.prop.lower())]
+    fills = [d for d in block.decls if not d.exempt and d.prop.lower() in ("background", "background-color")]
+    stroke_gone = any(_is_zero(d.value.split()[0]) for d in strokes)
+    fill_gone = any(d.value.strip().lower() in ("none", "transparent", "0 0") for d in fills)
+    return stroke_gone and fill_gone
+
+
+def _card_rule_findings(rel: str, prelude: str, block: Block, radii: list[Decl]) -> list[Finding]:
+    """Card-child findings: a flat box, a flat corner or a second surface inside one card."""
+    if not (_CARD_CHILD_RX.search(prelude) or _SECTION_HEAD_RX.search(prelude)):
+        return []
+    child = bool(_CARD_CHILD_RX.search(prelude))
+    full_bleed = child and any(_FULL_BLEED_RX.search(d.value) for d in block.decls)
+    found: list[Finding] = []
+    if child and not full_bleed:
+        for decl in radii:
+            if _is_zero(decl.value):
+                if not _surface_removed(block):
+                    found.append(Finding(rel, decl.line, "card-flat-box", f"{prelude[:110]} -> border-radius: {decl.value}"))
+            elif _is_flat(decl.value):
+                found.append(Finding(rel, decl.line, "card-flat-corner", f"{prelude[:110]} -> border-radius: {decl.value}"))
+        rounded = next((d for d in radii if d.value.strip().startswith("var(") and not _is_zero(d.value)), None)
+        if rounded is not None and _draws_surface(block):
+            found.append(Finding(rel, rounded.line, "card-inset-surface", f"{prelude[:110]} -> border-radius: {rounded.value}"))
+    if rel in _CARD_CONTRACT_FILES:
+        return found
+    for decl in block.decls:
+        if decl.exempt:
+            continue
+        prop = decl.prop.lower()
+        if any(prop.startswith(prefix) for prefix in _SPACING_PROPS) and _LENGTH.search(_bare(decl.value)):
+            found.append(Finding(rel, decl.line, "card-spacing-literal", f"{prelude[:100]} -> {prop}: {decl.value}"))
+        if prop == "padding-inline" and _pad_is_one_sided(decl.value):
+            found.append(Finding(rel, decl.line, "card-pad-one-sided", f"{prelude[:100]} -> padding-inline: {decl.value}"))
+    one_sided_block = _block_padding_is_one_sided(block)
+    if one_sided_block is not None:
+        found.append(Finding(
+            rel, one_sided_block.line, "card-pad-block-one-sided",
+            f"{prelude[:100]} -> {one_sided_block.prop}: {one_sided_block.value}",
+        ))
+    return found
+
+
+def _draws_surface(block: Block) -> bool:
+    background = _decl_prefix(block, "background")
+    strokes = [d for d in block.decls if not d.exempt and _is_stroke_prop(d.prop.lower())]
+    return bool(
+        background is not None and background.value.strip().lower() not in ("none", "transparent", "0 0")
+    ) or any(not _is_zero(stroke.value.split()[0]) for stroke in strokes)
+
+
+def _pad_is_one_sided(value: str) -> bool:
+    left, _, right = value.strip().partition(" ")
+    if not right or not _PARTIAL_FLAT_RX.search(value):
+        return False
+    return _is_zero(left) != _is_zero(right)
+
+
+def _block_padding_is_one_sided(block: Block) -> Decl | None:
+    """A card row whose block padding lands on only one edge: a nonzero ``padding-block-end``/
+    ``-start`` with the opposite longhand absent, or ``padding-block: 0 X``. A one-value shorthand
+    (symmetric) or an explicit pair is fine; the row is only off the edge when one side is empty."""
+    props = {d.prop.lower(): d for d in block.decls if not d.exempt}
+    if "padding" in props:
+        return None
+    shorthand = props.get("padding-block")
+    if shorthand is not None:
+        parts = shorthand.value.split()
+        if len(parts) == 2 and _is_zero(parts[0]) != _is_zero(parts[1]):
+            return shorthand
+        return None
+    start, end = props.get("padding-block-start"), props.get("padding-block-end")
+    if end is not None and start is None and not _is_zero(end.value):
+        return end
+    if start is not None and end is None and not _is_zero(start.value):
+        return start
+    return None
+
+
+def _full_bleed_width(block: Block) -> Decl | None:
+    """The width that clips a negative inline outset: ``margin-inline: calc(-1 * …)`` shifts the box
+    left without widening it, so a literal ``width: 100%`` leaves the right edge short by 2 × inset."""
+    outset = next(
+        (d for d in block.decls if not d.exempt and d.prop.lower() == "margin-inline"
+         and _NEGATIVE_INLINE_OUTSET_RX.search(d.value)),
+        None,
+    )
+    if outset is None:
+        return None
+    return next(
+        (d for d in block.decls if not d.exempt and d.prop.lower() in ("width", "inline-size")
+         and d.value.strip() == "100%"),
+        None,
+    )
+
+
+_BARE_OPT_OUT_RX = re.compile(r"\[data-field=['\"]bare['\"]\]")
+
+
+def _opts_out_of_chrome(prelude: str) -> bool:
+    """The rule IS the explicit bare opt-out. A selector that merely excludes bare
+    (``[data-slot='input']:not([data-field='bare'])``) is still a rule stripping the contract's field,
+    so it must be judged like any other."""
+    for match in _BARE_OPT_OUT_RX.finditer(prelude):
+        head = prelude[:match.start()]
+        if head.rstrip().endswith(":not("):
+            continue
+        return True
+    return False
+
+
+def _field_rule_findings(rel: str, prelude: str, block: Block) -> list[Finding]:
+    """A field must read the one control contract and opt out of chrome only explicitly."""
+    found: list[Finding] = []
+    if _UTILITY_SNIFF_RX.search(prelude):
+        found.append(Finding(rel, block.line, "field-utility-sniff", prelude[:120]))
+    if not _FIELD_SLOT_RX.search(prelude):
+        return found
+    bare = _opts_out_of_chrome(prelude)
+    for decl in block.decls:
+        if decl.exempt:
+            continue
+        prop = decl.prop.lower()
+        if re.fullmatch(r"border(-[a-z]+)*-radius", prop) and "var(" in decl.value:
+            if "--portal-radius-control" in decl.value and rel != _FIELD_CONTRACT_FILE:
+                found.append(Finding(rel, decl.line, "field-contract-scattered", f"{prelude[:100]} -> {decl.value}"))
+            if not any(token in decl.value for token in _CONTROL_RADII):
+                found.append(Finding(rel, decl.line, "field-adhoc-radius", f"{prelude[:100]} -> {decl.value}"))
+        if bare:
+            continue
+        strips_stroke = _is_stroke_prop(prop) and _is_zero(decl.value.split()[0])
+        strips_fill = prop in ("background", "background-color") and decl.value.strip().lower() in ("transparent", "none")
+        if strips_stroke or strips_fill:
+            found.append(Finding(rel, decl.line, "field-ghost", f"{prelude[:100]} -> {prop}: {decl.value}"))
+    return found
+
+
+def structure_findings(rel: str, text: str) -> list[Finding]:
+    """Card-composition and field-contract findings (never ratcheted: these always fail)."""
+    if rel.startswith(TOKENS):
+        return []
+    whole = any(rx.match(rel) for rx in _REDESIGN_ONLY)
+    if not whole and not _GATE.search(text):
+        return []
+    found: list[Finding] = []
+    for block in parse_css(text).walk():
+        if block.exempt or not block.decls or not block.is_rule or not (whole or block.gated()):
+            continue
+        prelude = block.prelude
+        radii = [d for d in block.decls if re.fullmatch(r"border(-[a-z]+)*-radius", d.prop.lower()) and not d.exempt]
+        found += _card_rule_findings(rel, prelude, block, radii)
+        found += _field_rule_findings(rel, prelude, block)
+        clipped = _full_bleed_width(block)
+        if clipped is not None:
+            found.append(Finding(
+                rel, clipped.line, "full-bleed-width",
+                f"{prelude[:110]} -> margin-inline: calc(-1 * …) with {clipped.prop}: {clipped.value}",
+            ))
+    return found
+
+# ── Root / shell / thread ancestor :has() guard ──────────────────────────────────────────────
+# A descendant `:has(...)` on a root or full-app container forces Blink to mark the entire shell
+# subtree as affected by `:has()` and invalidate style on every chat DOM mutation (e.g. #165125
+# jumped multitab frame p95 from ~13ms to ~40ms via `[data-contrib-shell]:not(:has(...))`).
+# Direct single-sibling checks (`:has(+ .x)`, `:has(~ .x)`) do not scan subtrees and stay allowed.
+_SHELL_TYPE_TARGETS = frozenset({"html", "body"})
+_SHELL_ATTR_TARGETS = frozenset({"data-contrib-shell", "data-tree-split", "data-chat-surface"})
+_SHELL_SLOT_VALUES = frozenset({"layout-cover", "workspace-frame", "aui_thread-viewport", "aui_thread-root"})
+_ATTR_SELECTOR_RX = re.compile(
+    r"^\s*([\w-]+)(?:\s*(?:[~|^$*]?=)\s*(?:'([^']*)'|\"([^\"]*)\"|([^\s\]]+))(?:\s+[is])?)?\s*$",
+    re.IGNORECASE,
+)
+_LEADING_TYPE_RX = re.compile(r"^(?:[\w*-]*\|)?([a-zA-Z_][\w-]*)")
+
+
+def _split_top_level(text: str, sep: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    paren = 0
+    bracket = 0
+    quote = ""
+    for ch in text:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif ch == sep and paren == 0 and bracket == 0:
+            parts.append("".join(buf).strip())
+            buf.clear()
+            continue
+        buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _split_compounds(selector: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    paren = 0
+    bracket = 0
+    quote = ""
+    for ch in selector:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif paren == 0 and bracket == 0 and ch in " \t\r\n>+~":
+            if buf:
+                parts.append("".join(buf))
+                buf.clear()
+            continue
+        buf.append(ch)
+    if buf:
+        parts.append("".join(buf))
+    return parts
+
+
+def _read_balanced(text: str, start: int, opener: str, closer: str) -> tuple[str, int]:
+    """Read from just after ``opener`` until the matching ``closer`` (respecting quotes)."""
+    depth = 1
+    i = start
+    quote = ""
+    while i < len(text) and depth > 0:
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+        i += 1
+    body = text[start : i - 1] if depth == 0 else text[start:]
+    return body.strip(), i
+
+
+def _iter_has_args(compound: str) -> Iterator[str]:
+    needle = ":has("
+    lower = compound.lower()
+    pos = 0
+    while True:
+        idx = lower.find(needle, pos)
+        if idx < 0:
+            return
+        body, end = _read_balanced(compound, idx + len(needle), "(", ")")
+        yield body
+        pos = end
+
+
+def _attr_targets_shell(body: str) -> bool:
+    match = _ATTR_SELECTOR_RX.match(body)
+    if not match:
+        return False
+    name = match.group(1).lower()
+    if name in _SHELL_ATTR_TARGETS:
+        return True
+    if name != "data-slot":
+        return False
+    raw_val = match.group(2) if match.group(2) is not None else (
+        match.group(3) if match.group(3) is not None else (match.group(4) or "")
+    )
+    return raw_val.lower() in _SHELL_SLOT_VALUES
+
+
+def _compound_targets_shell(compound: str) -> bool:
+    """True when the compound selector's own positive subject targets a root/shell/thread ancestor."""
+    lead = _LEADING_TYPE_RX.match(compound)
+    if lead and lead.group(1).lower() in _SHELL_TYPE_TARGETS:
+        return True
+    i = lead.end() if lead else 0
+    n = len(compound)
+    while i < n:
+        ch = compound[i]
+        if ch == "[":
+            body, i = _read_balanced(compound, i + 1, "[", "]")
+            if _attr_targets_shell(body):
+                return True
+        elif ch == ":":
+            i += 1
+            if i < n and compound[i] == ":":
+                i += 1
+            name_start = i
+            while i < n and (compound[i].isalnum() or compound[i] in "-_"):
+                i += 1
+            pseudo = compound[name_start:i].lower()
+            if i < n and compound[i] == "(":
+                body, i = _read_balanced(compound, i + 1, "(", ")")
+                if pseudo in ("is", "where"):
+                    for branch in _split_top_level(body, ","):
+                        compounds = _split_compounds(branch)
+                        if compounds and _compound_targets_shell(compounds[-1]):
+                            return True
+            elif pseudo == "root":
+                return True
+        else:
+            i += 1
+    return False
+
+
+def _has_scans_descendants(arg: str) -> bool:
+    for rel in _split_top_level(arg, ","):
+        if not rel:
+            continue
+        if rel[0] not in ("+", "~"):
+            return True
+        # `+ X Y` or `+ X > Y` still scans the sibling's subtree; only a single sibling compound is flat.
+        if len(_split_compounds(rel[1:].lstrip())) > 1:
+            return True
+    return False
+
+
+def _effective_selectors(block: Block) -> list[str]:
+    own = _split_top_level(block.prelude, ",")
+    parent = block.parent
+    while parent is not None and not parent.is_rule:
+        parent = parent.parent
+    if parent is None:
+        return own
+    ancestors = _effective_selectors(parent)
+    out: list[str] = []
+    for sel in own:
+        if "&" in sel:
+            out.extend(sel.replace("&", anc) for anc in ancestors)
+        else:
+            out.extend(f"{anc} {sel}" for anc in ancestors)
+    return out
+
+
+def shell_has_findings(rel: str, text: str) -> list[Finding]:
+    """Descendant `:has()` on root/shell/thread ancestors across every desktop CSS file."""
+    if ":has(" not in text.lower():
+        return []
+    found: list[Finding] = []
+    seen_lines: set[int] = set()
+    for block in parse_css(text).walk():
+        # Token-exempt comments waive design-value literals, never full-shell `:has()` scans.
+        if not block.is_rule or ":has(" not in block.prelude.lower():
+            continue
+        if block.line in seen_lines:
+            continue
+        for selector in _effective_selectors(block):
+            for compound in _split_compounds(selector):
+                if ":has(" not in compound.lower():
+                    continue
+                if not _compound_targets_shell(compound):
+                    continue
+                if any(_has_scans_descendants(arg) for arg in _iter_has_args(compound)):
+                    found.append(Finding(rel, block.line, "shell-ancestor-has", block.prelude[:120]))
+                    seen_lines.add(block.line)
+                    break
+            if block.line in seen_lines:
+                break
+    return found
+
+def shell_ancestor_has_findings(src: Path) -> list[Finding]:
+    found: list[Finding] = []
+    for path in css_files(src):
+        rel = _rel(path)
+        found += shell_has_findings(rel, path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line))
+
+
+# ── Composer-editor ancestor :has() relation guard ───────────────────────────────────────────
+# `A:has(B) C` anchored on an element that contains the composer's editor makes Blink re-check A on
+# every DOM mutation below it as you type, then restyle A's subtree. The chat surface is the
+# chat-stage size container, so that restyle runs as a whole-document container-query layout: on a
+# 350-message thread it measured 31-36 ms of style + layout per keystroke against 1.3 ms with every
+# `:has()` disabled; `[data-chat-landing]:where(:not(:has([data-chat-empty-host]:not(:empty))))` was
+# +20 ms per key on its own. Tailwind's `group-has-*` / `peer-has-*` compile to the same shape with
+# a universal descendant (#154748). Cheap, and allowed: a `:has()` that is the selector's subject
+# (only A restyles), a flat argument (`> X`, `+ X`, `~ X`: one compound, no subtree walk), and an
+# argument whose subject waits on a pointer/focus state (`:hover`, `:focus-within`), which typing
+# never flips (each measured within 0.5 ms per key).
+_EDITOR_ANCESTOR_ATTRS = frozenset({
+    "data-chat-surface", "data-chat-landing", "data-redesigned-composer", "data-portal-composer",
+    "data-pane-shell", "data-tree-group",
+})
+_EDITOR_ANCESTOR_SLOTS = frozenset({"thread", "composer-dock", "composer-root", "composer-surface"})
+_INTERACTION_STATE_RX = re.compile(r":(?:hover|active|focus|focus-within|focus-visible)(?![\w-])", re.IGNORECASE)
+_TAILWIND_HAS_VARIANT_RX = re.compile(r"(?<![\w-])(?:group|peer)-has-[^\s'\"`]+")
+EDITOR_HAS_FIX = (
+    "anchor the relation on a small element that is not an ancestor of the composer editor (a sibling, "
+    "a row, a toggle), or mirror the state onto a data-* attribute from the component that knows it"
+)
+
+
+def _attr_targets_editor_ancestor(body: str) -> bool:
+    match = _ATTR_SELECTOR_RX.match(body)
+    if not match:
+        return False
+    name = match.group(1).lower()
+    if name in _EDITOR_ANCESTOR_ATTRS:
+        return True
+    value = next((v for v in match.group(2, 3, 4) if v is not None), "")
+    return name == "data-slot" and value.lower() in _EDITOR_ANCESTOR_SLOTS
+
+
+def _compound_targets_editor_ancestor(compound: str) -> bool:
+    """True when the compound's own positive subject is an element that contains the editor."""
+    i, n = 0, len(compound)
+    while i < n:
+        ch = compound[i]
+        if ch == "[":
+            body, i = _read_balanced(compound, i + 1, "[", "]")
+            if _attr_targets_editor_ancestor(body):
+                return True
+        elif ch == ":":
+            match = re.match(r"::?([\w-]+)", compound[i:])
+            i += match.end() if match else 1
+            if i < n and compound[i] == "(":
+                body, i = _read_balanced(compound, i + 1, "(", ")")
+                if match and match.group(1).lower() in ("is", "where") and any(
+                    (parts := _split_compounds(branch)) and _compound_targets_editor_ancestor(parts[-1])
+                    for branch in _split_top_level(body, ",")
+                ):
+                    return True
+        else:
+            i += 1
+    return False
+
+
+def _has_arg_flips_while_typing(arg: str) -> bool:
+    for relative in _split_top_level(arg, ","):
+        compounds = _split_compounds(relative)
+        if not compounds:
+            continue
+        flat = relative[0] in "+~>" and len(compounds) == 1
+        if not flat and not _INTERACTION_STATE_RX.search(compounds[-1]):
+            return True
+    return False
+
+
+def editor_has_findings(rel: str, text: str) -> list[Finding]:
+    """`:has()` relations anchored on an ancestor of the composer editor, in one stylesheet."""
+    if ":has(" not in text.lower():
+        return []
+    found: list[Finding] = []
+    for block in parse_css(text).walk():
+        if not block.is_rule or ":has(" not in block.prelude.lower():
+            continue
+        for selector in _effective_selectors(block):
+            compounds = _split_compounds(selector)
+            if any(
+                ":has(" in compound.lower()
+                and _compound_targets_editor_ancestor(compound)
+                and any(_has_arg_flips_while_typing(arg) for arg in _iter_has_args(compound))
+                for compound in compounds[:-1]
+            ):
+                found.append(Finding(rel, block.line, "editor-ancestor-has", " ".join(selector.split())[:160]))
+                break
+    return found
+
+
+def tailwind_has_variant_findings(rel: str, text: str) -> list[Finding]:
+    """`group-has-*` / `peer-has-*` utilities in one script file (comments ignored)."""
+    if "-has-" not in text:
+        return []
+    code = strip_comments(text, script=True)
+    return [
+        Finding(rel, code.count("\n", 0, m.start()) + 1, "editor-ancestor-has", f"Tailwind {m.group(0)}")
+        for m in _TAILWIND_HAS_VARIANT_RX.finditer(code)
+    ]
+
+
+def editor_ancestor_has_findings(src: Path) -> list[Finding]:
+    found: list[Finding] = []
+    for path in css_files(src):
+        found += editor_has_findings(path.relative_to(src).as_posix(), path.read_text(encoding="utf-8-sig", errors="replace"))
+    for path in _script_files(src):
+        if not path.name.endswith((".test.ts", ".test.tsx")):
+            rel = path.relative_to(src).as_posix()
+            found += tailwind_has_variant_findings(rel, path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line))
+
+
 # ── Definitions and references (undefined / unused tokens) ───────────────────────────────────
 
 _CSS_DEF = re.compile(r"(?<![\w-])(--portal-[\w-]+)\s*:")
@@ -373,7 +1009,7 @@ _TS_DEF = re.compile(
 
 
 def _script_files(src: Path) -> list[Path]:
-    return sorted(p for p in src.rglob("*") if p.suffix in (".ts", ".tsx", ".mts") and "node_modules" not in p.parts)
+    return _scan_files(src, (".ts", ".tsx", ".mts"))
 
 
 def strip_comments(text: str, script: bool) -> str:
@@ -593,6 +1229,15 @@ def settings_column_findings(refs: dict[str, list[tuple[str, int]]]) -> list[Fin
     return sorted(out, key=lambda f: (f.file, f.line, f.text))
 
 
+def card_composition_findings(src: Path) -> list[Finding]:
+    """Card-composition and field-contract findings across every Portal CSS file."""
+    found: list[Finding] = []
+    for path in css_files(src):
+        rel = _rel(path)
+        found += structure_findings(rel, path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line, f.kind))
+
+
 def _format_rule_findings(findings: list[Finding], note: str) -> list[str]:
     return [f"{f}  ({note})" for f in findings]
 
@@ -605,11 +1250,16 @@ def _collect_check_output(
     undefined: list[Finding],
     stale: bool,
     unused: list[str],
+    composition: list[Finding],
+    shell_has: list[Finding] | None = None,
+    editor_has: list[Finding] | None = None,
     *,
     list_all: bool,
     write_baseline: bool,
 ) -> tuple[int, list[str]]:
     over, under = ratchet(counts, baseline)
+    shell_has = shell_has or []
+    editor_has = editor_has or []
     own_column = page_column_findings(refs)
     own_settings_column = settings_column_findings(refs)
     pulled = [f for f in found if f.kind == "page-top"]
@@ -629,6 +1279,24 @@ def _collect_check_output(
         hand_rolled_col,
         "centre page content with max-width: var(--page-content-max-width); margin-inline: auto; padding-inline: var(--page-content-inset) or .page-stage",
     ))
+    lines.extend(_format_rule_findings(
+        composition,
+        "card composition: a card is one borderless rounded surface whose rows sit on its text edge "
+        "(full-bleed bands use `margin-inline: calc(-1 * var(--portal-settings-inset)); padding-inline: "
+        "var(--portal-settings-inset); border-radius: 0` and `width: calc(100% + 2 * var(--portal-settings-inset))`, "
+        "never `width: 100%`; rows keep their padding symmetric on both axes), fields read the one control "
+        f"contract in {_FIELD_CONTRACT_FILE} and opt out of chrome only with [data-field='bare']",
+    ))
+    lines.extend(_format_rule_findings(
+        shell_has,
+        "descendant :has() on a root/shell/thread ancestor forces Blink to invalidate style across "
+        "the full subtree on every chat DOM mutation; stamp a static data-* attribute on the ancestor instead",
+    ))
+    lines.extend(_format_rule_findings(
+        editor_has,
+        "a :has() relation on an ancestor of the composer editor restyles the thread on every keystroke; "
+        + EDITOR_HAS_FIX,
+    ))
     if stale:
         lines.append("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")
     if under and not write_baseline:
@@ -640,7 +1308,10 @@ def _collect_check_output(
         f"desktop design tokens: {len(found)} findings in {len(counts)} files (ratcheted), "
         f"{len(undefined)} undefined, docs {'stale' if stale else 'current'}"
     )
-    failed = bool(over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col)
+    failed = bool(
+        over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col or composition or shell_has
+        or editor_has
+    )
     return (1 if failed else 0), lines
 
 
@@ -677,7 +1348,8 @@ def run_check(*, list_all: bool = False, write_baseline: bool = False, write_doc
     unused = sorted(name for name in token_names if name not in refs)
     stale = docs_block(markdown) != docs
     rc, lines = _collect_check_output(
-        found, counts, baseline, refs, undefined, stale, unused,
+        found, counts, baseline, refs, undefined, stale, unused, card_composition_findings(SRC),
+        shell_ancestor_has_findings(SRC), editor_ancestor_has_findings(SRC),
         list_all=list_all, write_baseline=write_baseline,
     )
     return rc, "\n".join([*prefix, *lines])

@@ -412,6 +412,38 @@ def test_auth_add_explicit_custom_provider_keeps_prefixed_pool_key(
     assert "groq" not in payload["credential_pool"]
 
 
+@pytest.mark.parametrize("ending, first_line", [
+    ("expired", "Could not sign in. Run `hermes auth add nous` to try again"),
+    ("refused", "The sign-in code was not accepted by the server."),
+])
+def test_auth_add_nous_sign_in_that_ends_unapproved_exits_with_guidance_not_a_traceback(
+        tmp_path, monkeypatch, ending, first_line):
+    """The device flow's own endings are a TimeoutError (code ran out) and a RuntimeError (portal
+    refused the code), not AuthError: both are outcomes the user is told about, never a crash."""
+    import types
+
+    from hermes_cli.auth_commands import auth_add_command
+    from hermes_cli.auth_error_copy import DeviceCodeExpired, device_flow_error
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+    endings = {"expired": DeviceCodeExpired("Timed out waiting for device authorization."),
+               "refused": device_flow_error("invalid_grant", "Invalid device code")}
+
+    def login(**_kwargs):
+        raise endings[ending]
+
+    monkeypatch.setattr("hermes_cli.auth._nous_device_code_login", login)
+    args = types.SimpleNamespace(provider="nous", auth_type="oauth", api_key=None, label=None, portal_url=None,
+                                 inference_url=None, client_id=None, scope=None, no_browser=True, timeout=None,
+                                 insecure=False, ca_bundle=None)
+
+    with pytest.raises(SystemExit) as exited:
+        auth_add_command(args)
+
+    assert str(exited.value.code).startswith(first_line)
+
+
 def test_auth_add_nous_oauth_persists_pool_entry(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     _write_auth_store(tmp_path, {"version": 1, "providers": {}})

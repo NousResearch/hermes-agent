@@ -6,6 +6,7 @@ import { _resetItemIndexForTests } from '@/store/item-index'
 import { $shellChoice } from '@/store/shell-variant'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
+import { codeRunResult, declarationStdout } from '../artifacts/code-run-test-utils'
 import { decodeSnapshot, encodeSnapshot, mergeChatItems } from '../artifacts/item-index-snapshot'
 
 import { LibraryPage } from './library-page'
@@ -21,25 +22,31 @@ vi.mock('@/hermes', async () => ({
 
 const day = (n: number) => 1_781_000_000 + n * 86_400
 
-const tool = (n: number, payload: unknown, tool_name = 'execute_code') => ({
+const tool = (n: number, content: string, tool_name = 'execute_code') => ({
   role: 'tool',
   tool_name,
-  content: JSON.stringify(payload),
+  content,
   timestamp: day(n)
 })
 
-// Two good editions, a later failed run, a newer unrelated file, and a later chat that only names
-// the current edition again (a plain mention the Library collapses into one row).
+// Two good editions, a later run that raised, a newer unrelated file, and a later chat that only
+// names the current edition again (a plain mention the Library collapses into one row). Each run is
+// an `execute_code` result as the tool returns it, the script printing its declaration as stdout.
 const transcripts: Record<string, unknown[]> = {
-  mon: [tool(1, { path: '/r/brief-1.md', report: { series: 'Morning brief' } })],
-  tue: [tool(2, { path: '/r/brief-2.md', report: { series: 'Morning brief', supersedes: '/r/brief-1.md' } })],
-  wed: [
-    tool(3, {
-      path: '/r/brief-3.md',
-      report: { series: 'Morning brief', supersedes: '/r/brief-2.md', status: 'failed' }
-    })
+  mon: [tool(1, codeRunResult(declarationStdout('/r/brief-1.md', { series: 'Morning brief' })))],
+  tue: [
+    tool(2, codeRunResult(declarationStdout('/r/brief-2.md', { series: 'Morning brief', supersedes: '/r/brief-1.md' })))
   ],
-  thu: [tool(4, { output_path: '/r/notes.md', success: true }, 'write_file')],
+  wed: [
+    tool(
+      3,
+      codeRunResult(
+        declarationStdout('/r/brief-3.md', { series: 'Morning brief', supersedes: '/r/brief-2.md' }),
+        'error'
+      )
+    )
+  ],
+  thu: [tool(4, JSON.stringify({ output_path: '/r/notes.md', success: true }), 'write_file')],
   fri: [{ role: 'assistant', timestamp: day(5), content: 'Re-read MEDIA:/r/brief-2.md' }]
 }
 

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { codeRunResult, declarationStdout } from '@/app/artifacts/code-run-test-utils'
 import { chatKey, decodeSnapshot, encodeSnapshot, ITEM_INDEX_VERSION } from '@/app/artifacts/item-index-snapshot'
 import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/types/hermes'
@@ -79,7 +80,10 @@ afterEach(() => {
 describe('item index', () => {
   it('honors a peer revocation before the storage event, including a queued flush', async () => {
     serveList([row('a')])
-    getSessionMessages.mockResolvedValue({ session_id: 'a', messages: [{ role: 'user', content: '@file:/work/private.xlsx' }] })
+    getSessionMessages.mockResolvedValue({
+      session_id: 'a',
+      messages: [{ role: 'user', content: '@file:/work/private.xlsx' }]
+    })
     setIndexUploads(true)
     await refreshItemIndex()
     expect(values()).toContain('/work/private.xlsx')
@@ -129,7 +133,6 @@ describe('item index', () => {
     await refreshItemIndex()
     expect(values().sort()).toEqual(['/work/a.xlsx', '/work/b.xlsx'])
   })
-
 
   it('paints the stored list on a cold open before any request', async () => {
     serveList([row('a'), row('b')])
@@ -381,6 +384,85 @@ describe('item index', () => {
     await refreshItemIndex()
 
     expect(values()).toEqual(['/work/a.md'])
+  })
+
+  it("lists a file at its newest declaration with that chat's machine and profile, across mentions and a reload", async () => {
+    const day = (n: number) => 1_781_000_000 + n * 86_400
+    const code = (n: number, content: string) => ({
+      role: 'tool',
+      tool_name: 'execute_code',
+      content,
+      timestamp: day(n)
+    })
+    const mention = (n: number) => ({ role: 'assistant', timestamp: day(n), content: 'Re-read MEDIA:/r/brief-2.md' })
+    const brief = (series: string, extra = {}) => declarationStdout('/r/brief-2.md', { series, ...extra })
+
+    // A studio machine's chats in two profiles (the newest only names the file), and a chat of this
+    // machine writing the same path.
+    const transcripts: Record<string, unknown[]> = {
+      mon: [code(1, codeRunResult(declarationStdout('/r/brief-1.md', { series: 'Morning brief' })))],
+      tue: [code(2, codeRunResult(brief('Morning brief', { supersedes: '/r/brief-1.md' }))), mention(6)],
+      wed: [code(3, codeRunResult(brief('Morning brief', { supersedes: '/r/brief-1.md' }), 'error'))],
+      thu: [mention(7)],
+      lab: [code(4, codeRunResult(brief('Home brief')))]
+    }
+
+    $connection.set(machine('laptop'))
+    serveList([
+      row('mon', 1, { profile: 'work', connection_id: 'studio' }),
+      row('tue', 6, { profile: 'work', connection_id: 'studio' }),
+      row('wed', 3, { profile: 'work', connection_id: 'studio' }),
+      row('thu', 7, { profile: 'home', connection_id: 'studio' }),
+      row('lab', 4, { profile: 'home' })
+    ])
+    getSessionMessages.mockImplementation(async (id: string) => ({ session_id: id, messages: transcripts[id] ?? [] }))
+    await refreshItemIndex()
+
+    const listed = () =>
+      ownerItems(ownerIndex('laptop').snapshot).map(
+        ({ connectionId, profile, report, sessionId, timestamp, value }) => ({
+          connectionId,
+          profile,
+          report,
+          sessionId,
+          timestamp,
+          value
+        })
+      )
+
+    const expected = [
+      {
+        connectionId: 'studio',
+        profile: 'work',
+        report: { series: 'Morning brief', supersedes: '/r/brief-1.md', failed: true, declaredAt: day(3) * 1000 },
+        sessionId: 'wed',
+        timestamp: day(7) * 1000,
+        value: '/r/brief-2.md'
+      },
+      {
+        connectionId: 'laptop',
+        profile: 'home',
+        report: { series: 'Home brief', declaredAt: day(4) * 1000 },
+        sessionId: 'lab',
+        timestamp: day(4) * 1000,
+        value: '/r/brief-2.md'
+      },
+      {
+        connectionId: 'studio',
+        profile: 'work',
+        report: { series: 'Morning brief', declaredAt: day(1) * 1000 },
+        sessionId: 'mon',
+        timestamp: day(1) * 1000,
+        value: '/r/brief-1.md'
+      }
+    ]
+
+    expect(listed()).toEqual(expected)
+
+    // A restart that can read no transcript paints the same rows from the stored snapshot.
+    reopen()
+    getSessionMessages.mockRejectedValue(new Error('offline'))
+    expect(listed()).toEqual(expected)
   })
 })
 

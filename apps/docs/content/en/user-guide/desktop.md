@@ -61,9 +61,14 @@ stays visible when sessions are hidden. Sessions appear only in Chats; other glo
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
 The Library (and the classic Artifacts page) collects recurring reports under **Briefings**, one
-card per series and profile, above the All and Files lists. A file joins a series only when the tool that wrote it says so in its result, next to the
+card per series, profile and machine, above the All and Files lists. A file joins a series only when the tool that wrote it says so in its result, next to the
 path: `"report": {"series": "Morning brief", "supersedes": "<previous edition's path>"}` (add
-`"status": "failed"` for a failed run). The current edition follows those `supersedes` links, not
+`"status": "failed"` for a failed run). A Python script run with `execute_code` declares an edition
+by printing that object, path included, as its whole output
+(`print(json.dumps({"path": ..., "report": {...}}))`); any other printed text means no declaration,
+and a run that ends in an error marks the edition it declared as failed. When a file is declared
+more than once, the latest declaration counts: mentioning the file again in a later chat does not
+undo a failed rewrite. The current edition follows those `supersedes` links, not
 file times, so a failed run or a newer unrelated file never replaces the last good one; older
 editions are listed beneath it. The card shows when you last opened the series on this device and
 marks a newer edition as **New**. If the edition you open is gone, the card offers the nearest

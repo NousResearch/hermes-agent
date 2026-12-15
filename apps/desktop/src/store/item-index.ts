@@ -31,7 +31,8 @@ import {
   type ArtifactRecord,
   artifactSessionTitle,
   collectArtifactsForSession,
-  loadArtifactsForSessions
+  loadArtifactsForSessions,
+  reportSupersedes
 } from '@/app/artifacts/artifact-utils'
 import {
   capChatItems,
@@ -641,47 +642,46 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
 
 /** The owner's indexed items of `origin`, newest first, one row per file or link: a file the agent
  *  made in one chat and named again in another lists once, at its newest mention. Rows collapse only
- *  after the origin is picked, so an upload never hides agent output written to the same path. */
+ *  after the origin is picked, so an upload never hides agent output written to the same path.
+ *
+ *  Each row carries the machine and profile of the chat it was read from. A file some chat declared
+ *  as a briefing edition lists as its newest declaration (that chat, profile and machine, with the
+ *  declaration), dated at its newest mention: a later plain mention, in this profile or another,
+ *  never replaces or re-dates the producer's last word. */
 export function ownerItems(snapshot: ItemIndexSnapshot, origin: ArtifactOriginFilter = 'any'): ArtifactRecord[] {
-  const seen = new Set<string>()
-  // A later plain mention of a declared edition must not strip its briefing declaration: the newest
-  // declaration of each file rides on whichever row the collapse keeps.
-  const declared = new Map<string, { at: number; report: NonNullable<ArtifactRecord['report']> }>()
+  const files = new Map<string, { declared?: ArtifactRecord; newest: ArtifactRecord }>()
 
-  const rows = Object.values(snapshot.chats)
-    .flatMap(chat =>
-      chat.items
-        .filter(item => origin === 'any' || artifactOrigin(item) === origin)
-        .map(item => {
-          const identity = artifactIdentity(item.value)
+  for (const chat of Object.values(snapshot.chats)) {
+    for (const item of chat.items) {
+      if (origin !== 'any' && artifactOrigin(item) !== origin) {
+        continue
+      }
 
-          // The same path on two machines is two files; a web address is one page everywhere.
-          return { item, key: /^(?:https?|data):/i.test(identity) ? identity : `${chat.connectionId}\n${identity}` }
-        })
-    )
-    .sort((left, right) => right.item.timestamp - left.item.timestamp)
+      const identity = artifactIdentity(item.value)
+      // The same path on two machines is two files; a web address is one page everywhere.
+      const key = /^(?:https?|data):/i.test(identity) ? identity : `${chat.connectionId}\n${identity}`
+      const row = { ...item, connectionId: chat.connectionId, profile: chat.profile }
+      const declares = Boolean(row.report) && artifactOrigin(row) === 'generated'
+      const file = files.get(key)
 
-  for (const { item, key } of rows) {
-    const held = declared.get(key)
+      if (!file) {
+        files.set(key, { newest: row, ...(declares ? { declared: row } : {}) })
+        continue
+      }
 
-    if (item.report && (!held || item.timestamp > held.at)) {
-      declared.set(key, { at: item.timestamp, report: item.report })
+      if (row.timestamp > file.newest.timestamp) {
+        file.newest = row
+      }
+
+      if (declares && reportSupersedes(row.report!, file.declared?.report)) {
+        file.declared = row
+      }
     }
   }
 
-  return rows
-    .filter(({ key }) => {
-      const fresh = !seen.has(key)
-
-      seen.add(key)
-
-      return fresh
-    })
-    .map(({ item, key }) => {
-      const report = declared.get(key)?.report
-
-      return report && item.report !== report && artifactOrigin(item) === 'generated' ? { ...item, report } : item
-    })
+  return Array.from(files.values(), ({ declared, newest }) =>
+    declared && declared !== newest ? { ...declared, timestamp: newest.timestamp } : newest
+  ).sort((left, right) => right.timestamp - left.timestamp)
 }
 
 export function _resetItemIndexForTests(): void {

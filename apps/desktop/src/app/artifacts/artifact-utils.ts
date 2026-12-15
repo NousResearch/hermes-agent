@@ -64,6 +64,9 @@ export interface ArtifactRecord {
   label: string
   sessionId: string
   profile?: string
+  /** The connection (machine) whose chat named this record. Stamped by the item index from the chat
+   *  it was read from; absent on a transcript read that has not been placed under an owner yet. */
+  connectionId?: string
   sessionTitle: string
   timestamp: number
   /** Absent on records written before origins were indexed: those were all agent output. */
@@ -79,6 +82,23 @@ export interface ArtifactReportMeta {
   supersedes?: string
   /** A run that says it failed never becomes the current edition. */
   failed?: boolean
+  /** When the producer made this declaration (ms, the unit of `ArtifactRecord.timestamp`). A record's
+   *  timestamp moves to its newest mention; this stays at the declaration, so a later plain mention
+   *  of the file never makes an older declaration look newer than a later one. */
+  declaredAt?: number
+}
+
+/** Whether declaration `next` replaces `held` as a file's producer's last word: the later
+ *  declaration wins; at the same moment a failure wins over success. */
+export function reportSupersedes(next: ArtifactReportMeta, held: ArtifactReportMeta | undefined): boolean {
+  if (!held) {
+    return true
+  }
+
+  const nextAt = next.declaredAt ?? 0
+  const heldAt = held.declaredAt ?? 0
+
+  return nextAt > heldAt || (nextAt === heldAt && (Boolean(next.failed) || !held.failed))
 }
 
 export interface ArtifactLoadFailure {
@@ -654,14 +674,15 @@ function reportString(value: unknown): string {
 function collectReportDeclarations(
   value: unknown,
   onReport: (path: string, meta: ArtifactReportMeta) => void,
-  depth = 0
+  depth = 0,
+  runFailed = false
 ): void {
   if (depth > 6 || !value || typeof value !== 'object') {
     return
   }
 
   if (Array.isArray(value)) {
-    value.forEach(entry => collectReportDeclarations(entry, onReport, depth + 1))
+    value.forEach(entry => collectReportDeclarations(entry, onReport, depth + 1, runFailed))
 
     return
   }
@@ -677,14 +698,49 @@ function collectReportDeclarations(
     if (series && path) {
       const supersedes = reportString(meta.supersedes)
       const status = reportString(meta.status).toLowerCase()
-      const failed = status === 'failed' || status === 'error' || record.success === false || Boolean(record.error)
+      const failed =
+        runFailed || status === 'failed' || status === 'error' || record.success === false || Boolean(record.error)
 
       onReport(normalizeValue(path), { series, ...(supersedes ? { supersedes } : {}), ...(failed ? { failed } : {}) })
     }
   }
 
   for (const child of Object.values(record)) {
-    collectReportDeclarations(child, onReport, depth + 1)
+    collectReportDeclarations(child, onReport, depth + 1, runFailed)
+  }
+}
+
+/** What `execute_code` appends after the script's stdout in `output`: its stderr / traceback
+ *  (`tools/code_kernel.py`, `_finish_remote_kernel_result`) and its timeout notice. */
+const CODE_RUN_STDOUT_END = ['\n--- stderr ---\n', '\n\n⏰ '] as const
+
+/** `execute_code` returns `{status, output, ...}`, its script's stdout in `output`. That stdout
+ *  declares a report only when the whole of it is one JSON value (`print(json.dumps({path, report}))`);
+ *  JSON inside other output never does. A run whose status is not `success` (error, timeout,
+ *  interrupted) fails every edition its stdout declares, whatever the declaration says. */
+function collectCodeRunDeclarations(
+  payload: unknown,
+  onReport: (path: string, meta: ArtifactReportMeta) => void
+): void {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return
+  }
+
+  const { output, status } = payload as Record<string, unknown>
+
+  if (typeof output !== 'string' || typeof status !== 'string') {
+    return
+  }
+
+  const stdoutEnd = Math.min(
+    ...CODE_RUN_STDOUT_END.map(marker => output.indexOf(marker)).filter(index => index !== -1),
+    output.length
+  )
+
+  const stdout = parseMaybeJson(output.slice(0, stdoutEnd))
+
+  if (stdout && typeof stdout === 'object') {
+    collectReportDeclarations(stdout, onReport, 0, status.trim().toLowerCase() !== 'success')
   }
 }
 
@@ -735,12 +791,17 @@ function collectArtifactsFromMessage(
     payloads.push(structured)
   }
 
+  const declare = (path: string, meta: ArtifactReportMeta) => {
+    pushValue(path, true)
+    onReport?.(path, meta)
+  }
+
   for (const parsed of payloads) {
-    if (onReport) {
-      collectReportDeclarations(parsed, (path, meta) => {
-        pushValue(path, true)
-        onReport(path, meta)
-      })
+    // `execute_code` declares only through its script's whole stdout; its envelope is not the script's.
+    if (onReport && name === 'execute_code') {
+      collectCodeRunDeclarations(parsed, declare)
+    } else if (onReport) {
+      collectReportDeclarations(parsed, declare)
     }
 
     collectStringValues(parsed, 'tool_result', (value, keyPath) => {
@@ -845,7 +906,6 @@ export function collectArtifactsForSession(
   const found = new Map<string, ArtifactRecord>()
   const reports = new Map<string, ArtifactReportMeta>()
   const title = artifactSessionTitle(session)
-  const onReport = (path: string, meta: ArtifactReportMeta) => reports.set(artifactIdentity(path), meta)
 
   for (const message of messages) {
     if (message.role !== 'assistant' && message.role !== 'tool' && message.role !== 'user') {
@@ -853,6 +913,17 @@ export function collectArtifactsForSession(
     }
 
     const origin: ArtifactOrigin = message.role === 'user' ? 'uploaded' : 'generated'
+    const declaredAt = artifactTimestamp(message, session)
+
+    // Messages run oldest first, so a later declaration of a file (a failed rewrite) replaces it.
+    const onReport = (path: string, meta: ArtifactReportMeta) => {
+      const identity = artifactIdentity(path)
+      const report = { ...meta, declaredAt }
+
+      if (reportSupersedes(report, reports.get(identity))) {
+        reports.set(identity, report)
+      }
+    }
 
     collectArtifactsFromMessage(
       message,
@@ -952,7 +1023,7 @@ export async function loadArtifactsForSessions(
           }
 
           // A declaration on a later page (a rewrite, a failure) is the producer's last word on it.
-          if (artifact.report) {
+          if (artifact.report && reportSupersedes(artifact.report, previous.report)) {
             previous.report = artifact.report
           }
         }

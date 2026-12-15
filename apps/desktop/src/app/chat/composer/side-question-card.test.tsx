@@ -37,7 +37,7 @@ function Pane({ sessionId, surfaceId = 'pane-a' }: { sessionId: string; surfaceI
   )
 }
 
-const card = () => document.querySelector('[data-slot="composer-side-question"]')
+const card = () => screen.queryByRole('form')
 
 afterEach(() => {
   cleanup()
@@ -55,7 +55,7 @@ describe('SideQuestionCard', () => {
       </>
     )
 
-    expect(document.querySelectorAll('[data-slot="composer-side-question"]')).toHaveLength(1)
+    expect(screen.getAllByRole('form')).toHaveLength(1)
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'what does this mean?' } })
     fireEvent.submit(card()!)
 

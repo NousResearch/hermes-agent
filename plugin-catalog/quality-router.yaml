@@ -12,6 +12,14 @@ description: >-
   Choose a quality mode per chat. Assign specialist roles to APIs, local models
   or subscriptions in Hermes. The built-in preset tracks Codex and Claude usage.
   See routing decisions in Desktop or change modes with /quality.
+  Disclosure — Routes delegated subagents to Codex/Claude subscription models
+  by default and reads your Codex and Claude subscription usage through Hermes
+  to do so; paid OpenRouter routes stay off until you create the allow-metered
+  marker file and enable metered routing per chat, then spend up to US$25 a
+  month on your OpenRouter key (not an account-wide cap); the optional weekly
+  benchmark script, if you schedule it, spends up to US$0.50 a week on
+  synthetic OpenRouter test prompts; the dashboard panel reads your Hermes
+  session history read-only.
 docs_url: https://github.com/JediPieHut/hermes-quality-router/blob/dc3ce63ab71ddaeeb919d18ad688520a91fe8646/README.md
 image: https://raw.githubusercontent.com/JediPieHut/hermes-quality-router/dc3ce63ab71ddaeeb919d18ad688520a91fe8646/docs/banner.png
 screenshots:

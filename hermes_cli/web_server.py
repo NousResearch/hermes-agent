@@ -837,6 +837,7 @@ from hermes_cli.web_routers import (
 
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
 import hermes_cli.web_routers.uploads as _upload_routes
+import hermes_cli.web_routers.kanban_portal as _kanban_portal_routes
 from fastapi import Depends as _Depends
 from hermes_cli.web_server_surface import private_launch, route_on as _route_on
 
@@ -888,6 +889,7 @@ app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_o
 app.include_router(_ui_preferences_routes.router, dependencies=[_Depends(_route_on("ui_preferences"))])
 app.include_router(_gateway_connections_routes.router, dependencies=[_Depends(_route_on("gateway_connections"))])
 app.include_router(_gateway_connections_reach_routes.router, dependencies=[_Depends(_route_on("gateway_connections"))])
+app.include_router(_kanban_portal_routes.router)
 
 # Plugin API routes and the dashboard auth routes (/login, /auth/*, /api/auth/*)
 # mount before the SPA catch-all so /{full_path:path} doesn't swallow them. Auth

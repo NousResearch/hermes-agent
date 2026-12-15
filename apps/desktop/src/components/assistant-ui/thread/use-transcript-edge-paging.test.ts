@@ -49,6 +49,19 @@ describe('useNewerPagePin', () => {
     // Growing from budget=600 by one 600-unit page must clear the 2800 mounted weight so at least one hidden turn reveals.
     expect(result.current.growBudget(600, 600)).toBe(3400)
   })
+
+  it('grows a Show earlier page past mounted weight even when hiddenCount is 0 so window/REST prepends paint immediately (HADESK-883)', () => {
+    // 8 heavy turns of 250 weight each: hiddenCount=0, 7 budgeted mounted = 1750 > 600 + 600.
+    const groups = Array.from({ length: 8 }, () => ({ weight: 250 }))
+    const groupKeys = groups.map((_, index) => `g${index}`)
+    const { result } = renderHook(() =>
+      useNewerPagePin({ budgetCut: 0, groupKeys, groups, holding: false, sessionKey: 'live-window' })
+    )
+
+    expect(result.current.hiddenCount).toBe(0)
+    // Growing for a 'window' expand must clear the 1750 mounted weight so newly prepended turns paint immediately.
+    expect(result.current.growBudget(600, 600)).toBe(2350)
+  })
 })
 
 describe('useTranscriptEdgePaging', () => {

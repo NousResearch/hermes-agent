@@ -98,16 +98,16 @@ export function useNewerPagePin({ budgetCut, groupKeys, groups, holding, session
   const hiddenCount = held ? pinned : budgetCut
   // A grown budget is at least a full page, whose cut leaves the newest group
   // out of its sum (firstVisibleGroupIndex), so the mounted weight does too.
-  // Measure whenever hidden rows exist above the visible tail (not just under
-  // a historical pin): MIN_VISIBLE_GROUPS can also keep heavy turns mounted
-  // past `renderBudget`, where adding `page` to `budget` alone reveals nothing.
+  // Measure even when `hiddenCount === 0`: a 'window' expand (store window,
+  // REST backfill, or history page) grows the budget before prepended turns
+  // arrive, and MIN_VISIBLE_GROUPS can already hold heavy turns past
+  // `renderBudget + paneBudget`, hiding every newly prepended turn on click.
   let mountedWeight = 0
 
-  if (hiddenCount > 0) {
-    for (let i = hiddenCount; i < groups.length - 1; i++) {
-      mountedWeight += groups[i].weight
-    }
+  for (let i = hiddenCount; i < groups.length - 1; i++) {
+    mountedWeight += groups[i].weight
   }
+
   const growBudget = useCallback(
     (budget: number, page: number) => Math.max(budget, mountedWeight) + page,
     [mountedWeight]

@@ -231,18 +231,61 @@ describe('advanceTranscriptWindow', () => {
     expect(state.window.messages).toBe(messages)
   })
 
-  it('reveals newly backfilled older messages when a heavy tail was not yet windowed (HADESK-883)', () => {
+  it('holds expanded heavy pages instead of collapsing back to 30 messages when streaming overflows slack (HADESK-883)', () => {
     const veryHeavyChars = RENDER_WEIGHT_CHARS * 250
-    const tail = transcript(20, veryHeavyChars)
-    const p1 = advanceTranscriptWindow(null, tail, 1)
+    const messages = transcript(60, veryHeavyChars)
+    let state = advanceTranscriptWindow(null, messages, 1)
+    state = advanceTranscriptWindow(state, messages, 2)
+    state = advanceTranscriptWindow(state, messages, 3)
+    const expandedCount = state.window.messages.length
+    expect(expandedCount).toBeGreaterThan(TRANSCRIPT_WINDOW_MIN_MESSAGES + 5)
+
+    // Streaming adds > TRANSCRIPT_WINDOW_SLACK (600) units across 3 new heavy messages.
+    const grown = [
+      ...messages,
+      message('s-1', RENDER_WEIGHT_CHARS * 250),
+      message('s-2', RENDER_WEIGHT_CHARS * 250),
+      message('s-3', RENDER_WEIGHT_CHARS * 250)
+    ]
+    const afterOverflow = advanceTranscriptWindow(state, grown, 3)
+
+    // Must trim only ~slack off the top, not collapse all expanded pages back to 30 messages.
+    expect(afterOverflow.window.messages.length).toBeGreaterThan(TRANSCRIPT_WINDOW_MIN_MESSAGES + 3)
+    expect(afterOverflow.budget).toBe(state.budget)
+  })
+
+  it('reveals newly backfilled older messages across advanceSessionTranscriptWindow on a 30-message heavy tail and post-retention sequence (HADESK-883)', () => {
+    const veryHeavyChars = RENDER_WEIGHT_CHARS * 250
+    const memos = new Map<string, SessionWindowMemo>()
+
+    // Case 1: initial hydrated store holds exactly 30 heavy messages (unwindowed -> memo deleted).
+    const tail30 = transcript(TRANSCRIPT_WINDOW_MIN_MESSAGES, veryHeavyChars)
+    const p1 = advanceSessionTranscriptWindow(memos, 'heavy-30', tail30, 1)
     expect(p1.window.windowed).toBe(false)
+    expect(memos.has('heavy-30')).toBe(false)
 
+    // REST backfill prepends 30 older rows and bumps pages 1 -> 2.
     const older = Array.from({ length: 30 }, (_, i) => message(`older-${i}`, veryHeavyChars))
-    const merged = [...older, ...tail]
-    const p2 = advanceTranscriptWindow(p1, merged, 2)
-
-    expect(p2.window.messages.length).toBeGreaterThan(tail.length)
+    const merged = [...older, ...tail30]
+    const p2 = advanceSessionTranscriptWindow(memos, 'heavy-30', merged, 2)
+    expect(p2.window.messages.length).toBeGreaterThan(tail30.length)
     expect(p2.window.messages.some(m => m.id.startsWith('older-'))).toBe(true)
+
+    // Case 2: windowed -> Show earlier reaches store head (unwindowed, memo deleted) -> REST backfill must keep prior rows + reveal new ones.
+    const retainedPrefix = Array.from({ length: 4 }, (_, i) => message(`retained-${i}`, veryHeavyChars))
+    const afterRetention = [...retainedPrefix, ...tail30]
+    const r1 = advanceSessionTranscriptWindow(memos, 'retained-heavy', afterRetention, 1)
+    expect(r1.window.windowed).toBe(true)
+
+    const r2 = advanceSessionTranscriptWindow(memos, 'retained-heavy', afterRetention, 2)
+    expect(r2.window.windowed).toBe(false)
+    expect(r2.window.messages).toBe(afterRetention)
+    expect(memos.has('retained-heavy')).toBe(false)
+
+    const restFetched = Array.from({ length: 20 }, (_, i) => message(`rest-${i}`, veryHeavyChars))
+    const r3 = advanceSessionTranscriptWindow(memos, 'retained-heavy', [...restFetched, ...afterRetention], 3)
+    expect(r3.window.messages.length).toBeGreaterThan(afterRetention.length)
+    expect(r3.window.messages.some(m => m.id.startsWith('rest-'))).toBe(true)
   })
 
   it('stays pass-through (uncut) while the transcript fits the budget', () => {

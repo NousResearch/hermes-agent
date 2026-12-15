@@ -10,12 +10,13 @@
 ``review`` reads each SOURCE (an .xlsx/.docx/.pptx file, or a profile template
 bundle directory with ``manifest.json`` version 1) and never writes it. It
 prints, per file, everything that would travel and what it carries: hidden and
-very hidden sheets (with the visible formulas that read them), external links
-(linked workbooks, remote hyperlinks), comments, data connections, macros and
-embedded objects, document metadata, credential-looking strings and absolute
-paths. Each finding has an ``id``; blocking findings refuse the export until
-the user drops them (``--drop ID``, where ``droppable`` is true) or fixes the
-source. It also shows the exact ``share-manifest.json`` the export would write.
+very hidden sheets (with the visible formulas that read them), filled hidden
+rows and columns, external links (linked workbooks, remote hyperlinks),
+comments, tracked changes and hidden text, speaker notes and hidden slides,
+data connections, macros and embedded objects, document metadata, PNG text
+chunks, credential-looking strings and absolute paths. Each finding has an
+``id``; blocking findings refuse the export until the user drops them
+(``--drop ID``, where ``droppable`` is true) or fixes the source. It also shows the exact ``share-manifest.json`` the export would write.
 Nothing is exported automatically and no file is selected by default.
 
 ``export`` only runs with ``--approve`` set to the review's ``approval_token``
@@ -60,8 +61,12 @@ SHAREABLE = OFFICE | {".png"}
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 MAX_MEMBERS, MAX_MEMBER_BYTES, MAX_TOTAL_BYTES, MAX_RATIO = 32, 50 << 20, 200 << 20, 200
+MAX_MANIFEST_BYTES, MAX_NOTES_CHARS, MAX_FIELDS = 256 << 10, 8000, 32
+MAX_PART_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_PARTS = 100 << 20, 300 << 20, 5000
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 SHARE_MANIFEST = "share-manifest.json"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+PNG_KEEP = {b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"}  # everything else may carry text
 
 SECRET_RE = re.compile(
     r"(sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{20,}"
@@ -74,7 +79,11 @@ ABS_PATH_RE = re.compile(
     r"|(?<![\w])[A-Za-z]:[\\/][^\s<>\"']+|\\\\[\w.$-]+\\[^\s<>\"']+|file:/{1,3}[^\s<>\"']+)")
 EXTERNAL_REL_RE = re.compile(r"<Relationship\b[^>]*>")
 COMMENT_PART_RE = re.compile(r"^(xl/comments\d*\.xml|xl/threadedComments/|word/comments"
-                             r"|ppt/comments/|ppt/commentAuthors\.xml|xl/persons/)", re.IGNORECASE)
+                             r"|ppt/comments/|ppt/commentAuthors\.xml|xl/persons/|word/people\.xml)",
+                             re.IGNORECASE)
+TRACKED_RE = re.compile(r"<w:(ins|del|moveFrom|moveTo)\b")
+VANISH_RE = re.compile(r"<w:vanish\s*/>|<w:vanish\s+w:val=\"(?:1|true|on)\"")
+NOTES_TEXT_RE = re.compile(r"<a:t>([^<]*\S[^<]*)</a:t>")
 ACTIVE_PART_RE = re.compile(r"(vbaProject\.bin$|/activeX/|/embeddings/.*\.(bin|exe|ole)$"
                             r"|vbaData\.xml$)", re.IGNORECASE)
 CONNECTION_PART_RE = re.compile(r"^(xl/connections\.xml|xl/queryTables/|customXml/.*datamashup)",
@@ -151,7 +160,84 @@ def _part_findings(name: str, data: bytes) -> list[dict]:
     text = html.unescape(data.decode("utf-8", "replace"))
     if name.endswith(".rels"):
         return found + _external_rels(name, text)  # internal targets are part names
-    return found + _text_findings(name, text)
+    return found + _hidden_content(name, text) + _text_findings(name, text)
+
+
+def _hidden_content(name: str, text: str) -> list[dict]:
+    """Text the author does not see on screen: tracked edits, hidden runs, notes, hidden slides."""
+    found = []
+    if name.startswith("word/"):
+        if TRACKED_RE.search(text):
+            found.append({"kind": "tracked_changes", "part": name,
+                          "detail": "tracked insertions or deletions (keep deleted text and "
+                                    "reviewer names)"})
+        if VANISH_RE.search(text):
+            found.append({"kind": "hidden_text", "part": name, "detail": "text formatted as hidden"})
+    elif re.match(r"ppt/notesSlides/notesSlide\d+\.xml$", name):
+        body = re.sub(r"<a:fld\b.*?</a:fld>", "", text, flags=re.DOTALL)  # slide number field
+        if NOTES_TEXT_RE.search(body):
+            found.append({"kind": "speaker_notes", "part": name, "detail": "speaker notes with text"})
+    elif re.match(r"ppt/slides/slide\d+\.xml$", name) and re.search(r"<p:sld\b[^>]*\bshow=\"(0|false)\"",
+                                                                     text):
+        found.append({"kind": "hidden_slide", "part": name, "detail": "slide hidden from the show"})
+    return found
+
+
+def _package_problem(zf: zipfile.ZipFile) -> dict | None:
+    """Refuse to decompress a package whose parts are oversized or over-compressed."""
+    infos = zf.infolist()
+    total = sum(zi.file_size for zi in infos)
+    if len(infos) > MAX_PACKAGE_PARTS or total > MAX_PACKAGE_BYTES or any(
+            zi.file_size > MAX_PART_BYTES or zi.file_size > MAX_RATIO * max(zi.compress_size, 1)
+            for zi in infos):
+        return {"kind": "oversized_package", "part": "*",
+                "detail": "too many, too large or over-compressed parts"}
+    return None
+
+
+def _png_chunks(data: bytes) -> list[tuple[bytes, bytes]]:
+    if not data.startswith(PNG_MAGIC):
+        raise BadInput("not a PNG file")
+    out, pos = [], len(PNG_MAGIC)
+    while pos + 8 <= len(data):
+        size, kind = int.from_bytes(data[pos:pos + 4], "big"), data[pos + 4:pos + 8]
+        out.append((kind, data[pos:pos + 12 + size]))
+        pos += 12 + size
+        if kind == b"IEND":
+            break
+    return out
+
+
+def _png_metadata(data: bytes) -> list[str]:
+    return sorted({k.decode("latin-1") for k, _ in _png_chunks(data) if k not in PNG_KEEP})
+
+
+def _png_strip(path: Path) -> None:
+    data = path.read_bytes()
+    path.write_bytes(PNG_MAGIC + b"".join(c for k, c in _png_chunks(data) if k in PNG_KEEP))
+
+
+def _hidden_rows_cols(path: Path) -> list[dict]:
+    from openpyxl import load_workbook
+    from openpyxl.utils import column_index_from_string
+    wb = load_workbook(path)
+    out = []
+    for ws in wb.worksheets:
+        if ws.sheet_state != "visible":
+            continue  # the whole sheet is reported as hidden_sheet
+        rows = {i for i, d in ws.row_dimensions.items() if d.hidden}
+        cols = set()
+        for key, d in ws.column_dimensions.items():
+            if d.hidden:
+                lo = d.min or column_index_from_string(key)
+                cols.update(range(lo, max(d.max or lo, lo) + 1))
+        cells = sum(1 for row in ws.iter_rows() for c in row
+                    if c.value is not None and (c.row in rows or c.column in cols))
+        if cells:
+            out.append({"kind": "hidden_rows_cols", "part": f"sheet {ws.title}",
+                        "detail": f"{cells} filled cells in hidden rows or columns of "
+                                  f"'{ws.title}'"})
+    return out
 
 
 def _metadata(zf: zipfile.ZipFile) -> list[str]:
@@ -189,15 +275,18 @@ def scan_file(path: Path) -> tuple[list[dict], list[str]]:
     data = path.read_bytes()
     ext = path.suffix.lower()
     if ext not in OFFICE:
-        text = data.decode("latin-1")
-        return _text_findings(path.name, text), []
+        if not data.startswith(PNG_MAGIC):
+            return [{"kind": "not_png", "part": path.name, "detail": "not a PNG image"}], []
+        return _text_findings(path.name, data.decode("latin-1")), _png_metadata(data)
     findings: list[dict] = []
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        if (problem := _package_problem(zf)) is not None:
+            return [problem], []  # never decompress it, never hand it to a parser
         for name in zf.namelist():
             findings += _part_findings(name, zf.read(name))
         meta = _metadata(zf)
     if ext == ".xlsx":
-        findings += _hidden_sheets(path)
+        findings += _hidden_sheets(path) + _hidden_rows_cols(path)
         linked = _linked_cells(path)
         for f in findings:
             if f["kind"] == "external_link" and f["part"].startswith("xl/externalLinks/"):
@@ -213,11 +302,12 @@ def _linked_cells(path: Path) -> list[str]:
             and re.search(r"\[\d+\]", c.value)]
 
 
-DROPPABLE_XLSX = {"hidden_sheet", "external_link", "comments", "custom_properties"}
+DROPPABLE = {"xlsx": {"hidden_sheet", "external_link", "comments", "custom_properties"},
+             "pptx": {"speaker_notes"}}
 
 
 def _classify(fmt: str, f: dict) -> dict:
-    droppable = fmt == "xlsx" and f["kind"] in DROPPABLE_XLSX
+    droppable = f["kind"] in DROPPABLE.get(fmt, set())
     why = None
     if f["kind"] == "hidden_sheet" and f.get("read_by_visible"):
         droppable, why = False, "visible cells read it; drop those formulas in the source first"
@@ -352,9 +442,13 @@ def _xlsx_drop(path: Path, drops: list[dict]) -> None:
     wb.save(path)
 
 
-def _clear_ooxml_props(path: Path, fmt: str) -> None:
+def _clear_ooxml_props(path: Path, fmt: str, drops: list[dict]) -> None:
     mod = __import__("docx" if fmt == "docx" else "pptx")
     doc = mod.Document(str(path)) if fmt == "docx" else mod.Presentation(str(path))
+    if any(d["kind"] == "speaker_notes" for d in drops):
+        for slide in doc.slides:
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
+                slide.notes_slide.notes_text_frame.text = ""
     props = doc.core_properties
     for attr in ("author", "last_modified_by", "title", "subject", "keywords", "comments",
                  "category"):
@@ -369,7 +463,9 @@ def _sanitize(path: Path, fmt: str, drops: list[dict]) -> None:
     if fmt == "xlsx":
         _xlsx_drop(path, drops)
     elif fmt in ("docx", "pptx"):
-        _clear_ooxml_props(path, fmt)
+        _clear_ooxml_props(path, fmt, drops)
+    elif fmt == "png":
+        _png_strip(path)
 
 
 def _residue(path: Path, dropped_sheets: list[str], source: Path) -> list[str]:
@@ -450,6 +546,8 @@ def export(review_path: Path, select: list[str], drop_ids: list[str], token: str
     blob = json.dumps(manifest, indent=2, ensure_ascii=False)
     if _text_findings(SHARE_MANIFEST, blob):
         raise Refused("share manifest would carry a path or credential; nothing written")
+    if (why := _manifest_shape_problem(manifest)) is not None:
+        raise Refused(f"the receiver would reject this share: {why}; nothing written")
     _write_zip(out, [(SHARE_MANIFEST, (blob + "\n").encode())] + members)
     unselected = [f["name"] for f in doc["files"] if f["name"] not in select]
     return {"ok": True, "archive": str(out), "manifest": manifest, "not_selected": unselected,
@@ -469,13 +567,42 @@ def _member_problem(zi: zipfile.ZipInfo) -> str | None:
     if stat.S_ISLNK(zi.external_attr >> 16) or zi.is_dir():
         return "link or directory entry"
     if name == SHARE_MANIFEST:
-        return None
+        return "manifest too large" if zi.file_size > MAX_MANIFEST_BYTES else None
     if len(parts) != 2 or parts[0] != "files" or not SAFE_NAME_RE.match(parts[1]):
         return "unexpected location (only files/<name> is accepted)"
     if PurePosixPath(name).suffix.lower() not in SHAREABLE:
         return "file type not accepted (only .xlsx, .docx, .pptx, .png)"
     if zi.file_size > MAX_MEMBER_BYTES or zi.file_size > MAX_RATIO * max(zi.compress_size, 1):
         return "too large or over-compressed"
+    return None
+
+
+def _short_str(value, limit: int) -> bool:
+    return isinstance(value, str) and len(value) <= limit
+
+
+def _manifest_shape_problem(man) -> str | None:
+    """Every field the import copies must have the type and size a local bundle has."""
+    if not isinstance(man, dict) or man.get("version") != 1 \
+            or man.get("kind") != "office-template-share":
+        return "unsupported manifest"
+    files, fields = man.get("files"), man.get("fields")
+    if not isinstance(files, list) or not all(
+            isinstance(e, dict) and _short_str(e.get("path"), 200)
+            and _short_str(e.get("sha256"), 64) for e in files):
+        return "manifest files list is malformed"
+    if not (isinstance(fields, list) and len(fields) <= MAX_FIELDS
+            and all(_short_str(f, 80) and f.strip() for f in fields)):
+        return "manifest fields must be up to 32 short names"
+    if not _short_str(man.get("title"), 120) or not _short_str(man.get("instructions"),
+                                                               MAX_NOTES_CHARS):
+        return "manifest title or instructions is malformed or too long"
+    template = man.get("template")
+    if man.get("format") not in ("xlsx", "docx", "pptx") or not isinstance(template, str) \
+            or PurePosixPath(template).suffix.lower() != f".{man['format']}":
+        return "manifest format does not match its template"
+    if not isinstance(man.get("excluded", []), list):
+        return "manifest excluded list is malformed"
     return None
 
 
@@ -492,12 +619,15 @@ def _validate_archive(zf: zipfile.ZipFile) -> tuple[dict, list[dict]]:
         return {}, problems
     if SHARE_MANIFEST not in zf.namelist():
         return {}, [{"member": SHARE_MANIFEST, "problem": "missing"}]
-    man = json.loads(zf.read(SHARE_MANIFEST).decode("utf-8"))
-    listed = {e["path"]: e for e in man.get("files", [])}
+    try:
+        man = json.loads(zf.read(SHARE_MANIFEST).decode("utf-8"))
+    except ValueError:
+        man = None
+    if (why := _manifest_shape_problem(man)) is not None:
+        return {}, [{"member": SHARE_MANIFEST, "problem": why}]
+    listed = {e["path"]: e for e in man["files"]}
     actual = set(zf.namelist()) - {SHARE_MANIFEST}
-    if man.get("version") != 1 or man.get("kind") != "office-template-share":
-        problems.append({"member": SHARE_MANIFEST, "problem": "unsupported manifest"})
-    elif set(listed) != actual or man.get("template") not in listed:
+    if set(listed) != actual or man["template"] not in listed:
         problems.append({"member": SHARE_MANIFEST, "problem": "manifest does not match the archive"})
     for name in actual & set(listed):
         if _sha(zf.read(name)) != listed[name].get("sha256"):
@@ -519,8 +649,10 @@ def _content_problems(zf: zipfile.ZipFile, man: dict) -> list[dict]:
     return problems
 
 
-def inspect(archive: Path) -> tuple[int, dict]:
-    data = archive.read_bytes()
+def inspect(archive: Path, data: bytes | None = None) -> tuple[int, dict]:
+    """Judge one archive's bytes; ``import`` passes the bytes it will extract."""
+    if data is None:
+        data = archive.read_bytes()
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -560,7 +692,8 @@ def do_import(plan_path: Path, slug: str, token: str | None, home_arg: str | Non
     if _token(plan) != plan.get("approval_token") or token != plan["approval_token"]:
         raise BadInput("inspection was edited or --approve does not match; inspect again")
     archive = Path(plan["archive"])
-    code, again = inspect(archive)
+    data = archive.read_bytes()  # read once: what was re-inspected is what gets written
+    code, again = inspect(archive, data)
     if code or again["archive_sha256"] != plan["archive_sha256"]:
         raise Refused("archive changed or failed re-inspection; nothing imported")
     root = _home(home_arg) / "office-templates"
@@ -570,7 +703,7 @@ def do_import(plan_path: Path, slug: str, token: str | None, home_arg: str | Non
     root.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".import-{slug}-", dir=root))
     try:
-        with zipfile.ZipFile(archive) as zf:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
             man = json.loads(zf.read(SHARE_MANIFEST))
             for e in man["files"]:  # write only the listed, validated names
                 (stage / PurePosixPath(e["path"]).name).write_bytes(zf.read(e["path"]))
@@ -620,6 +753,8 @@ def _cmd_import(a) -> int:
 
 
 def main(argv=None) -> int:
+    if callable(reconfigure := getattr(sys.stdout, "reconfigure", None)):
+        reconfigure(encoding="utf-8", errors="replace")  # findings hold non-ASCII text
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("review")

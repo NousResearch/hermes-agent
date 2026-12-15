@@ -142,3 +142,49 @@ def test_import_rejects_traversal_and_lands_inert(tmp_path):
     assert "Ignore previous" in landed["sender_notes"]
     assert sorted(p.name for p in bundle.iterdir()) == ["manifest.json", "q3-board.xlsx"]
     assert not (home / "skills").exists()
+
+    # malformed or oversized manifests are rejected, never crash or get copied
+    for bad_man in (b"[1, 2]", json.dumps(dict(man, fields=[{"x": 1}])).encode(),
+                    json.dumps(dict(man, format="exe")).encode(), b" " * (300 << 10)):
+        bad = _archive(tmp_path / "bad.zip", [("share-manifest.json", bad_man)] + members[1:])
+        code, res = run("inspect", bad, "--out", tmp_path / "plan.json", home=home)
+        assert code == 1 and res["rejected"], res
+        bad.unlink()
+
+
+def test_text_hidden_from_view_is_flagged_and_notes_can_be_dropped(tmp_path):
+    docx = pytest.importorskip("docx")
+    pptx = pytest.importorskip("pptx")
+    wb = openpyxl.Workbook()
+    wb.active.append(["Team", "Cost", "Detail"])
+    wb.active.append(["Ops", 10, "Dana Whitfield 184500"])
+    wb.active.column_dimensions["C"].hidden = True
+    wb.save(tmp_path / "cols.xlsx")
+    d = docx.Document()
+    d.add_paragraph("Report")
+    d.save(tmp_path / "tc.docx")
+    with zipfile.ZipFile(tmp_path / "tc.docx") as zf:
+        parts = {n: zf.read(n) for n in zf.namelist()}
+    parts["word/document.xml"] = parts["word/document.xml"].replace(
+        b"</w:p>", b'<w:del w:id="9" w:author="Jane Doe"><w:r><w:delText>Acme pricing'
+                   b"</w:delText></w:r></w:del></w:p>", 1)
+    _archive(tmp_path / "tc.docx", parts.items())
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.notes_slide.notes_text_frame.text = "Remind Initech about the overdue invoice"
+    prs.save(tmp_path / "deck.pptx")
+
+    for name, kind in (("cols.xlsx", "hidden_rows_cols"), ("tc.docx", "tracked_changes"),
+                       ("deck.pptx", "speaker_notes")):
+        code, rev = run("review", tmp_path / name, "--out", tmp_path / "r.json")
+        found = {f["kind"]: f for f in rev["files"][0]["findings"]}
+        assert kind in found, (name, found)
+        out = tmp_path / f"{name}.zip"
+        drops = [x for f in found.values() if f["droppable"] for x in ("--drop", f["id"])]
+        code, res = run("export", tmp_path / "r.json", "--select", name, *drops,
+                        "--approve", rev["approval_token"], "--out", out)
+        if kind == "speaker_notes":  # droppable: the deck travels without its notes
+            assert code == 0, res
+            assert "Initech" not in all_text(out.read_bytes())
+        else:
+            assert code == 1 and not out.exists(), res

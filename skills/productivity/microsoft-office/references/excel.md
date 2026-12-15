@@ -141,24 +141,28 @@ has seen the review and approved its token.
 1. `review` never writes the sources. Per file it lists every finding with an
    `id`: hidden and very hidden sheets (and visible cells that read them),
    linked workbooks (`frozen_on_drop` names the cells that keep their last
-   value once unlinked), remote hyperlinks, comments, custom properties, data
-   connections, macros or embedded programs, credential-like strings and
-   absolute paths, plus the author fields export always clears. It also shows
+   value once unlinked), filled cells in hidden rows or columns, remote
+   hyperlinks, comments, custom properties, Word tracked changes and hidden
+   text, PowerPoint speaker notes and hidden slides, data connections, macros
+   or embedded programs, credential-like strings and absolute paths, plus the
+   author fields and PNG text chunks export always clears. It also shows
    the exact `share-manifest.json` the export would write. Show the user all of
    it; never pick the files or the drops yourself.
 2. `export` needs `--select` for each file, `--approve` with the review's
    `approval_token` (an edited review or changed source is refused) and a
    `--drop ID` for every blocking finding. Hidden sheets, links, comments and
-   custom properties are droppable in workbooks; everything else must be fixed
-   in the source and reviewed again. The copy is rescanned, so a hidden sheet's
-   names, account numbers or the link target cannot survive. The zip holds only
-   `share-manifest.json` and `files/<name>`, with fixed timestamps; `excluded`
+   custom properties are droppable in workbooks, speaker notes in decks;
+   everything else (hidden rows or columns, tracked changes, hidden slides)
+   must be fixed in the source and reviewed again. The copy is rescanned, so a
+   hidden sheet's names, account numbers or the link target cannot survive.
+   The zip holds only `share-manifest.json` and `files/<name>`, with fixed timestamps; `excluded`
    names the kind of each dropped item, never its content.
 3. `inspect` treats a received zip as untrusted and extracts nothing: traversal
    or absolute names, links, scripts, `SKILL.md` or any type other than
    `.xlsx/.docx/.pptx/.png`, duplicates, oversized members, a manifest that does
-   not match, macros, external links, connections, credentials or paths all
-   reject the whole archive.
+   not match or is malformed (title, format, fields, notes of the wrong type or
+   size), over-compressed documents, macros, external links, connections,
+   credentials or paths all reject the whole archive.
 4. `import` (behind the inspection's token) writes only the listed files to
    `$HERMES_HOME/office-templates/<slug>/` (or `--home`) and refuses an existing
    slug. The bundle is a reference: `instructions` is empty and the sender's

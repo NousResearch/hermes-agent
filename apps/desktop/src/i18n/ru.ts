@@ -1841,6 +1841,7 @@ export const ruOverrides = {
     stopCallsFailed: 'С ошибкой',
     stopCallsUnknown: 'Неизвестно',
     stopCallsSkipped: 'Не начато',
+    stopCallsOmitted: (omitted, listed) => `${omitted} более ранних вызовов учтены выше, но не перечислены (показаны последние ${listed})`,
     requestRejected: 'Субагент не принял запрос',
     delegation: index => `Делегирование ${index}`,
     workers: count => `${count} ${RU_NOUN(count, 'воркер', 'воркера', 'воркеров')}`,

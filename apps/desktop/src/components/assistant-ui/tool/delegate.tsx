@@ -81,7 +81,8 @@ function stopSettledText(row: DelegateRow, agents: ReturnType<typeof useI18n>['t
 
   return [
     agents.stopReceipt(receipt.succeeded, receipt.failed, receipt.skipped, receipt.unknown),
-    ...stopReceiptDetail(receipt, agents)
+    ...stopReceiptDetail(receipt, agents),
+    ...(receipt.omitted ? [agents.stopCallsOmitted(receipt.omitted, receipt.calls.length)] : [])
   ]
 }
 

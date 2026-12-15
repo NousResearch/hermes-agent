@@ -2239,6 +2239,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     stopCallsFailed: string
     stopCallsUnknown: string
     stopCallsSkipped: string
+    stopCallsOmitted: (omitted: number, listed: number) => string
     requestRejected: string
     delegation: (index: number) => string
     workers: (count: number) => string

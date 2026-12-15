@@ -159,6 +159,7 @@ export const zhHantCapabilities = {
     stopCallsFailed: '失敗',
     stopCallsUnknown: '未知',
     stopCallsSkipped: '未開始',
+    stopCallsOmitted: (omitted, listed) => `另有 ${omitted} 個更早的呼叫已計入上方統計但未列出（僅列出最近 ${listed} 個）`,
     requestRejected: '子代理未接受請求',
     delegation: index => `派發 ${index}`,
     workers: count => `${count} 個工作單元`,

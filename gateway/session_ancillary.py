@@ -51,11 +51,13 @@ async def subagent_control(connection, ref, params, *, steer):
     with live.event_stream.lock:
         _require_current_route(connection.authority, ref, target=target)
         child = next((r['agent'] for r in _owner_objects(connection.authority, ref)[1] if r.get('subagent_id') == sub), None)
+    from agent.subagents import registry
     if not steer:
         from agent.interrupt_compat import request_hard_interrupt
-        return {'found': child is not None and bool(request_hard_interrupt(child, f'Interrupted via Desktop ({sub})')),
-                'subagent_id': sub}
-    from agent.subagents import registry
+        found = child is not None and bool(request_hard_interrupt(child, f'Interrupted via Desktop ({sub})'))
+        if found:  # the roster and the completion carry when the stop was accepted (the TUI route stamps it too)
+            registry.note_stop_requested(sub, child)
+        return {'found': found, 'subagent_id': sub}
     with registry._active_subagents_lock:  # linearized with the child's final steer drain
         record = registry._active_subagents.get(sub)
         queued = bool(child is not None and record and record.get('agent') is child and record.get('accepting_steer')

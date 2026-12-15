@@ -118,6 +118,7 @@ export const arCapabilities = {
     stopCallsFailed: 'فشلت',
     stopCallsUnknown: 'غير معروفة',
     stopCallsSkipped: 'لم تبدأ',
+    stopCallsOmitted: (omitted, listed) => `${omitted} استدعاءات سابقة محسوبة أعلاه لكنها غير مدرجة (المدرج آخر ${listed})`,
     requestRejected: 'لم يقبل الوكيل الفرعي الطلب',
     delegation: index => `التفويض ${index}`,
     workers: count => `${count} عامل`,

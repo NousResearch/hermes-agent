@@ -2464,6 +2464,7 @@ export const en: Translations = {
     stopCallsFailed: 'Failed',
     stopCallsUnknown: 'Unknown',
     stopCallsSkipped: 'Not started',
+    stopCallsOmitted: (omitted, listed) => `${omitted} earlier calls are counted above but not listed (the latest ${listed} are)`,
     requestRejected: 'The subagent did not accept the request',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} workers`,

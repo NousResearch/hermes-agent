@@ -2903,6 +2903,7 @@ export const deOverrides = {
     stopCallsFailed: 'Fehlgeschlagen',
     stopCallsUnknown: 'Unbekannt',
     stopCallsSkipped: 'Nicht gestartet',
+    stopCallsOmitted: (omitted, listed) => `${omitted} frühere Aufrufe sind oben gezählt, aber nicht aufgeführt (die letzten ${listed} sind es)`,
     requestRejected: 'Der Subagent hat die Anfrage nicht angenommen',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} Worker`,

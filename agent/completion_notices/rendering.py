@@ -356,6 +356,10 @@ def _stop_receipt_lines(r: dict) -> list:
                      for c in calls if c.get("outcome") == outcome]
             if names:
                 lines.append(f"  {label}: {', '.join(names)}")
+        omitted = receipt.get("omitted")
+        if isinstance(omitted, int) and omitted > 0:
+            lines.append(f"  ({omitted} earlier call(s) counted above but not listed: the receipt lists the latest "
+                         f"{len(calls)})")
     if r.get("cleanup") == "pending":
         lines.append("Its worker had not exited when this was reported: the step it was in may still finish on its own.")
     return lines

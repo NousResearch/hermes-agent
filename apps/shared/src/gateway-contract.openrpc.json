@@ -48979,6 +48979,18 @@
             },
             "title": "Calls",
             "type": "array"
+          },
+          "omitted": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Omitted"
           }
         },
         "required": [

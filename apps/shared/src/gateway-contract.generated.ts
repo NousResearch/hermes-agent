@@ -6754,6 +6754,7 @@ export interface SubagentStopReceipt {
   skipped: number
   unknown: number
   calls?: SubagentStopReceiptCall[]
+  omitted?: number | null
 }
 /** One call behind a stop-receipt count. ``target`` is the call's sanitized side-effect target (a path). */
 export interface SubagentStopReceiptCall {

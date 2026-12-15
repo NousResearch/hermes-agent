@@ -59,6 +59,8 @@ export interface StopReceiptCall {
 export interface StopReceipt {
   calls: StopReceiptCall[]
   failed: number
+  /** Older calls counted above but left out of `calls` (the receipt lists the latest ones). */
+  omitted?: number
   skipped: number
   succeeded: number
   unknown: number
@@ -246,7 +248,16 @@ export function asStopReceipt(value: unknown): StopReceipt | undefined {
 
   const [succeeded, failed, skipped, unknown] = counts as number[]
 
-  return { calls: stopReceiptCalls(record.calls), failed, skipped, succeeded, unknown }
+  const omitted = num(record.omitted)
+
+  return {
+    calls: stopReceiptCalls(record.calls),
+    failed,
+    skipped,
+    succeeded,
+    unknown,
+    ...(omitted && omitted > 0 ? { omitted } : {})
+  }
 }
 
 const STOP_OUTCOMES: ReadonlySet<string> = new Set(['failed', 'skipped', 'succeeded', 'unknown'])
@@ -321,11 +332,14 @@ function stopFields(payload: SubagentPayload, prev: SubagentProgress | undefined
  *  sticky while the record stays listed: the completion is emitted before the worker's cleanup stamps the
  *  record, so a roster read in between still shows the row without `cleanup`. Only removal closes it. */
 function withRosterCleanup(prev: SubagentProgress, payload: SubagentPayload): SubagentProgress {
-  if (prev.cleanupPending || str(payload.cleanup) !== 'pending') {
+  const stamp = (num(payload.stop_requested_at) ?? 0) * 1000
+
+  // A pending row still learns a stop stamp it lacks (the completion can predate the record's stamp).
+  if (prev.cleanupPending ? prev.stopRequestedAt || !stamp : str(payload.cleanup) !== 'pending') {
     return prev
   }
 
-  return { ...prev, cleanupPending: true, stopRequestedAt: (num(payload.stop_requested_at) ?? 0) * 1000 || prev.stopRequestedAt }
+  return { ...prev, cleanupPending: true, stopRequestedAt: stamp || prev.stopRequestedAt }
 }
 
 /** The stopped worker exited (its record left the roster): close the row's cleanup without a new completion. */

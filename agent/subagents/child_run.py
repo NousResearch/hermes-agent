@@ -28,6 +28,8 @@ from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
 )
 from tools.terminal_tool import set_approval_callback
+from tools.connectors import is_connector_name
+from tools.deferral import normalize_tool_call_entries
 from tools.tool_search_catalog import TOOL_CALL_NAME
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -739,49 +741,33 @@ def _reports_failure(content: str) -> bool:
         isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0)
 
 
-def _stop_outcome(row: Optional[dict[str, Any]]) -> str:
-    """One call's recorded outcome. ``succeeded`` means the tool returned without reporting a failure (its own
-    report, not an independent check of its effect); ``failed`` reported one; ``skipped`` never started
-    (``effect_disposition: none``); ``unknown`` was cut off mid-run or has no result row at all."""
-    if row is None:
-        return "unknown"
-    disposition = row.get("effect_disposition")
-    if disposition == "none":
-        return "skipped"
-    if disposition is not None:
-        return "unknown"
-    return "failed" if _reports_failure(_stringify_tool_content(row.get("content", ""))) else "succeeded"
-
-
-def _bridge_entries(fn: dict[str, Any]) -> Optional[list[tuple[str, Any]]]:
-    """The calls a deferred-tool bridge call (``tool_call``) ran, as ``(tool, arguments)`` in ``calls[]`` order,
-    or None for any other tool (or a bridge call naming none), so the receipt shows each tool, never the bridge."""
-    if fn.get("name") != TOOL_CALL_NAME:
-        return None
-    arguments = fn.get("arguments", "")
+def _bridge_split(arguments: Any) -> Optional[tuple[list[dict[str, Any]], bool]]:
+    """The calls a deferred-tool bridge call (``tool_call``) names, read by the dispatcher's own normalizer
+    (``normalize_tool_call_entries``: batch or legacy single shape, ``calls``/``arguments`` as JSON strings),
+    plus whether it took the connector-batch branch (every entry a connector: one indexed reply). None when the
+    arguments do not normalize; the dispatcher refused those as one failed ``tool_call``."""
     try:
-        parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
+        args = json.loads(arguments, strict=False) if isinstance(arguments, str) else arguments
     except ValueError:
         return None
-    calls = parsed.get("calls") if isinstance(parsed, dict) else None
-    entries = [c for c in (calls if isinstance(calls, list) else [parsed]) if isinstance(c, dict) and c.get("name")]
-    return [(str(c["name"]), c.get("arguments") if isinstance(c.get("arguments"), dict) else "")
-            for c in entries] or None
-
-
-def _bridge_results(row: Optional[dict[str, Any]]) -> Optional[dict[int, dict[str, Any]]]:
-    """A bridge row's per-call results keyed by ``index`` (``assemble_results`` shape), or None when the row
-    is missing, was never dispatched, or is not that shape (then every entry shares the row's outcome)."""
-    if row is None or row.get("effect_disposition") is not None:
+    entries, error = normalize_tool_call_entries(args if isinstance(args, dict) else {})
+    if error or not entries:
         return None
+    return entries, all(is_connector_name(e["name"]) for e in entries)
+
+
+def _bridge_results(content: Any) -> Optional[dict[int, dict[str, Any]]]:
+    """A connector batch reply's per-call results keyed by ``index`` (``assemble_results`` shape), or None when
+    it is not that shape (then every entry shares the call's own outcome)."""
     try:
-        parsed = json.loads(_stringify_tool_content(row.get("content", "")))
+        parsed = json.loads(_stringify_tool_content(content)) if not isinstance(content, dict) else content
     except ValueError:
         return None
     results = parsed.get("results") if isinstance(parsed, dict) else None
     if not isinstance(results, list):
         return None
-    return {r["index"]: r for r in results if isinstance(r, dict) and isinstance(r.get("index"), int)}
+    indexed = {r["index"]: r for r in results if isinstance(r, dict) and isinstance(r.get("index"), int)}
+    return indexed or None
 
 
 def _bridge_entry_outcome(entry: Optional[dict[str, Any]]) -> str:
@@ -799,43 +785,93 @@ def _bridge_entry_outcome(entry: Optional[dict[str, Any]]) -> str:
     return "failed" if isinstance(response, dict) and _reports_failure(json.dumps(response)) else "succeeded"
 
 
-def _receipt_entries(call: dict[str, Any], row: Optional[dict[str, Any]]) -> list[tuple[str, Any, str, str]]:
-    """``(tool, arguments, outcome, evidence id)`` per operation one recorded call performed. A bridge call
-    splits into its indexed calls, each with its own target and the ``<id>#<index>`` id it ran under."""
+def _receipt_entries(name: str, arguments: Any, call_id: str, outcome: str,
+                     content: Any = None) -> list[tuple[str, Any, str, str]]:
+    """``(tool, arguments, outcome, evidence id)`` per operation one call performed. A bridge call is named by
+    the tool(s) it ran: a local call (the loop splits local batches into one call each) keeps its own id and
+    reply; a connector batch splits into its indexed calls, each with the ``<id>#<index>`` id it ran under and
+    its own result when the reply carries one."""
+    split = _bridge_split(arguments) if name == TOOL_CALL_NAME else None
+    if split is None:
+        return [(name or "unknown", arguments, outcome, call_id)]
+    entries, connector_batch = split
+    results = _bridge_results(content) if connector_batch and outcome in ("succeeded", "failed") else None
+    return [(e["name"], e["arguments"],
+             _bridge_entry_outcome(results.get(i)) if results is not None else outcome,
+             f"{call_id}#{i}" if connector_batch and call_id else call_id)
+            for i, e in enumerate(entries)]
+
+
+def _recorded_outcome(content: Any, *, failed: bool, effect_disposition: Optional[str]) -> str:
+    """One call's outcome from its raw result. ``succeeded`` means the tool returned without reporting a failure
+    (its own report, not an independent check of its effect); ``failed`` reported one; ``skipped`` never
+    started (``effect_disposition: none``); ``unknown`` was cut off mid-run."""
+    if effect_disposition == "none":
+        return "skipped"
+    if effect_disposition is not None:
+        return "unknown"
+    return "failed" if failed or _reports_failure(_stringify_tool_content(content)) else "succeeded"
+
+
+class _CallOutcomeLedger:
+    """A delegated child's ``_call_outcome_recorder``: each call's receipt lines, classified when its result row
+    is built (``record_call_outcome``), so neither untrusted-data wrapping nor a mid-run compression that rewrites
+    or drops rows can alter or omit what the stop receipt reports. Ordered by result time; one line set per id."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, list[tuple[str, Any, str, str]]] = {}
+
+    def __call__(self, call_id: Any, name: str, arguments: Any, result: Any, *, failed: bool,
+                 effect_disposition: Optional[str] = None) -> None:
+        cid = str(call_id or "")
+        lines = _receipt_entries(name, arguments, cid, _recorded_outcome(
+            result, failed=failed, effect_disposition=effect_disposition), result)
+        with self._lock:
+            self._entries[cid or f"_anon{len(self._entries)}"] = lines
+
+    def snapshot(self) -> dict[str, list[tuple[str, Any, str, str]]]:
+        with self._lock:
+            return dict(self._entries)
+
+
+def _message_entries(call: dict[str, Any], row: Optional[dict[str, Any]]) -> list[tuple[str, Any, str, str]]:
+    """Receipt lines for a call the ledger never saw (no result row was built for it: cut off mid-run, or a
+    recovery path wrote its row), read from the transcript row if any."""
     fn = call.get("function") or {}
-    call_id = str(call.get("id") or "")
-    bridged = _bridge_entries(fn)
-    if bridged is None:
-        return [(str(fn.get("name") or "unknown"), fn.get("arguments", ""), _stop_outcome(row), call_id)]
-    results = _bridge_results(row)
-    shared = _stop_outcome(row)
-    return [(tool, json.dumps(args) if isinstance(args, dict) else "",
-             _bridge_entry_outcome(results.get(i)) if results is not None else shared,
-             f"{call_id}#{i}" if call_id else "")
-            for i, (tool, args) in enumerate(bridged)]
+    if row is None:
+        outcome = "unknown"
+    else:
+        outcome = _recorded_outcome(row.get("content", ""), failed=False,
+                                    effect_disposition=row.get("effect_disposition"))
+    return _receipt_entries(str(fn.get("name") or "unknown"), fn.get("arguments", ""), str(call.get("id") or ""),
+                            outcome, row.get("content") if row else None)
 
 
-def _stop_receipt(messages: list[dict[str, Any]]) -> dict[str, Any]:
-    """What a stopped child's tool calls did, read from the result rows already recorded (never a rerun, never a
-    rollback): counts per outcome plus each call (tool, outcome, call id, its sanitized target such as a path) so every count points
-    at the calls behind it. The calls list keeps the latest ``_STOP_RECEIPT_CALLS_CAP``."""
+def _stop_receipt(messages: list[dict[str, Any]], ledger: Optional[_CallOutcomeLedger] = None) -> dict[str, Any]:
+    """What a stopped child's tool calls did, from outcomes recorded as each result was built (never a rerun,
+    never a rollback), plus any call in the transcript the ledger never saw: counts per outcome and each call
+    (tool, outcome, call id, sanitized target such as a path) so every count points at the calls behind it. The
+    calls list keeps the latest ``_STOP_RECEIPT_CALLS_CAP``; ``omitted`` counts the older calls left out."""
+    recorded = ledger.snapshot() if ledger is not None else {}
     rows = {m.get("tool_call_id"): m for m in messages if m.get("role") == "tool"}
-    receipt: dict[str, Any] = {"succeeded": 0, "failed": 0, "skipped": 0, "unknown": 0, "calls": []}
+    lines = [line for entries in recorded.values() for line in entries]
     for m in messages:
         if m.get("role") != "assistant":
             continue
         for call in m.get("tool_calls") or []:
-            if not isinstance(call, dict):
-                continue
-            for tool, arguments, outcome, evidence in _receipt_entries(call, rows.get(call.get("id"))):
-                receipt[outcome] += 1
-                targets = _summarize_tool_arguments(arguments)["targets"]
-                target = next((str(v)[:120] for v in targets.values() if isinstance(v, str) and v), None)
-                receipt["calls"].append({
-                    "tool": tool, "outcome": outcome, "call_id": evidence,
-                    **({"target": target} if target else {}),
-                })
-    receipt["calls"] = receipt["calls"][-_STOP_RECEIPT_CALLS_CAP:]
+            if isinstance(call, dict) and str(call.get("id") or "") not in recorded:
+                lines += _message_entries(call, rows.get(call.get("id")))
+    receipt: dict[str, Any] = {"succeeded": 0, "failed": 0, "skipped": 0, "unknown": 0, "calls": []}
+    for tool, arguments, outcome, evidence in lines:
+        receipt[outcome] += 1
+        targets = _summarize_tool_arguments(arguments if isinstance(arguments, str) else json.dumps(arguments))["targets"]
+        target = next((str(v)[:120] for v in targets.values() if isinstance(v, str) and v), None)
+        receipt["calls"].append({"tool": tool, "outcome": outcome, "call_id": evidence,
+                                 **({"target": target} if target else {})})
+    if len(receipt["calls"]) > _STOP_RECEIPT_CALLS_CAP:
+        receipt["omitted"] = len(receipt["calls"]) - _STOP_RECEIPT_CALLS_CAP
+        receipt["calls"] = receipt["calls"][-_STOP_RECEIPT_CALLS_CAP:]
     return receipt
 
 def _build_result_entry(
@@ -926,7 +962,9 @@ def _build_result_entry(
     elif interrupt_note:
         entry["error"] = interrupt_note
     if result.get("interrupted", False):
-        entry["stop_receipt"] = _stop_receipt(result.get("messages") or [])
+        ledger = getattr(child, "_call_outcome_recorder", None)
+        entry["stop_receipt"] = _stop_receipt(result.get("messages") or [],
+                                              ledger if isinstance(ledger, _CallOutcomeLedger) else None)
         if tool_workers_running(child):
             entry["cleanup"] = "pending"  # a step that ignored the stop is still running; it may still act
 
@@ -1211,6 +1249,9 @@ class _ChildRun:
         task_text = self.goal if resume else _brief
         user_message: Any = _build_child_goal_message(task_text, _images, child) if _images else task_text
 
+        # Each call's outcome is classified as its result row is built (the stop receipt's source of truth).
+        child._call_outcome_recorder = _CallOutcomeLedger()
+
         def _run_with_thread_capture():
             worker_thread_holder["t"] = threading.current_thread()
             from agent.delegation_context import delegated_child_context
@@ -1451,7 +1492,11 @@ class _ChildRun:
 
         # All session/task cleanup must finish before the same IDs can be reused by continue.
         def finish():
-            self.close_resources()
+            # Child resource teardown (``child.close()``, its Relay scope) runs as the child's profile on every
+            # path: the late worker-exit watcher and the deferred close run off-turn and inherit the parent's scope.
+            from agent.subagents.routes import child_profile_scope
+            with _quiet("Failed to enter child profile for cleanup: %s"), child_profile_scope(child):
+                self.close_resources()
             with _quiet("Durable subagent stop record failed: %s"):
                 from agent.subagents.resumable import record_stop, release_unstarted
                 record_stop(self, self.final_entry)

@@ -1726,6 +1726,7 @@ export const jaOverrides = {
     stopCallsFailed: '失敗',
     stopCallsUnknown: '不明',
     stopCallsSkipped: '未開始',
+    stopCallsOmitted: (omitted, listed) => `それ以前の ${omitted} 件の呼び出しは上の件数に含まれますが一覧にはありません（最新 ${listed} 件のみ表示）`,
     requestRejected: 'サブエージェントが要求を受け付けませんでした',
     delegation: index => `委任 ${index}`,
     workers: count => `${count} ワーカー`,

@@ -2896,6 +2896,7 @@ export const esOverrides = {
     stopCallsFailed: 'Con error',
     stopCallsUnknown: 'Desconocido',
     stopCallsSkipped: 'Sin iniciar',
+    stopCallsOmitted: (omitted, listed) => `${omitted} llamadas anteriores se cuentan arriba pero no se listan (se listan las últimas ${listed})`,
     requestRejected: 'El subagente no aceptó la solicitud',
     delegation: index => `Delegación ${index}`,
     workers: count => `${count} ${count === 1 ? 'trabajador' : 'trabajadores'}`,

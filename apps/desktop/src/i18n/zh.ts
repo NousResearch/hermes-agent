@@ -2463,6 +2463,7 @@ export const zhOverrides = {
     stopCallsFailed: '失败',
     stopCallsUnknown: '未知',
     stopCallsSkipped: '未开始',
+    stopCallsOmitted: (omitted, listed) => `另有 ${omitted} 个更早的调用已计入上方统计但未列出（仅列出最近 ${listed} 个）`,
     requestRejected: '子代理未接受请求',
     delegation: index => `派发 ${index}`,
     workers: count => `${count} 个工作单元`,

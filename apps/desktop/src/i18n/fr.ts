@@ -2912,6 +2912,7 @@ export const frOverrides = {
     stopCallsFailed: 'En échec',
     stopCallsUnknown: 'Inconnu',
     stopCallsSkipped: 'Non démarré',
+    stopCallsOmitted: (omitted, listed) => `${omitted} appels antérieurs sont comptés ci-dessus mais non listés (les ${listed} derniers le sont)`,
     requestRejected: "Le sous-agent n'a pas accepté la demande",
     delegation: index => `Délégation ${index}`,
     workers: count => `${count} travailleurs`,

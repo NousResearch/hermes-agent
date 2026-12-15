@@ -706,6 +706,8 @@ class SubagentStopReceipt(Payload):
     skipped: int
     unknown: int
     calls: list[SubagentStopReceiptCall] = []
+    #: Older calls counted above but left out of ``calls`` (it keeps the latest ones).
+    omitted: int | None = None
 
 
 class SubagentEventPayload(Payload):

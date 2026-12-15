@@ -102,7 +102,7 @@ def classify(gate: ClassifierGate, excerpt: str) -> Decision:
         response = auxiliary_client.call_llm(task=AUX_TASK, messages=messages, temperature=0, max_tokens=8)
         answer = str(response.choices[0].message.content or "")
     except Exception as exc:  # any provider failure holds the event; it never grants a match
-        logger.warning("[webhook] classifier call failed: %s", type(exc).__name__)
+        logger.warning("[webhook] classifier call failed: %s", type(exc).__name__, exc_info=True)
         return Decision(Verdict.UNCERTAIN, "provider_error")
     verdict = _WORDS.get(answer.strip().strip(".").strip().upper())
     if verdict is None:
@@ -135,7 +135,7 @@ def list_held(home: Path, route_name: Optional[str] = None) -> list[dict]:
     for folder in folders:
         for path in folder.glob("*.json"):
             try:
-                record = json.loads(path.read_text(encoding="utf-8"))
+                record = json.loads(path.read_text(encoding="utf-8-sig"))
             except (OSError, json.JSONDecodeError):
                 continue
             rows.append({key: record.get(key) for key in ("route", "delivery_id", "event_type", "reason", "held_at")})

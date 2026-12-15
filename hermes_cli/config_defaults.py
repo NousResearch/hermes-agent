@@ -754,7 +754,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "title_generation": {
             "enabled": True,
             "model_upgrade_enabled": True,  # False = keep the instant derived title, never call a model
-            # session_search no longer uses an aux LLM (#27590); leftover auxiliary.session_search is ignored.
             "provider": "auto",
             "model": "",
             "prefer_fast_model": False,
@@ -774,8 +773,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "profile_describer": _aux(60),   # 1-2 sentence profile blurb; short, cheap
         "goal_judge": _aux(60),          # /goal satisfaction + contract drafting; JSON calls
         "group_router": _aux(20),        # Group Chat routing "auto": who answers; fast/cheap model OK
-        # Webhook route `classify` gates: one one-word verdict per event that passed the filters.
-        "webhook_classify": _aux(30),
+        "webhook_classify": _aux(30),    # webhook route `classify` gates: one-word verdict per event
         # Curator skill-usage review can take minutes on reasoning models (umbrellas over hundreds
         # of skills); route cheaper via `hermes model` → auxiliary → Curator.
         "curator": _aux(600),

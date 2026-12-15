@@ -1670,15 +1670,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # running). Bundled plugins stay in-process; `hermes plugins validate` says whether a
         # plugin can run in the host.
         "isolation": "in_process",
-        "host": {
-            # argv prefix the plugin host runs under, e.g. a sandbox runner. [] = plain subprocess.
-            "launcher": [],
-        },
+        "host": {"launcher": []},  # argv prefix the plugin host runs under (sandbox runner); [] = plain subprocess
         "mcp_tools": {},  # per-server include/exclude overrides for plugin MCP servers
-        # Approved plugin origins. [] = any source (default). Non-empty: install, inspect and update
-        # refuse a plugin whose resolved clone URL is not under one of these URL prefixes; "catalog"
-        # admits Hermes catalog installs at their reviewed pin. Pin it in the managed
-        # /etc/hermes/config.yaml to enforce it for every user.
+        # Approved plugin origins; [] = any source. Else install/update refuse a resolved clone URL not under
+        # one of these URL prefixes ("catalog" = Hermes catalog at its reviewed pin). Managed scope enforces it.
         "allowed_sources": [],
     },
     # Shell-script hooks: event name (pre_tool_call, post_tool_call, pre_llm_call, subagent_stop,

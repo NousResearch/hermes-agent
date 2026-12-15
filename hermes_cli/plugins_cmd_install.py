@@ -535,8 +535,9 @@ def _install_plugin_core(
         git_exe = _pc()._resolve_git_executable()
         at_reviewed_pin = bool(reviewed_pin) and installed_revision == (
             _pc()._git_resolve_commit(tmp_clone, git_exe, reviewed_pin) if git_exe and reviewed_pin else reviewed_pin)
-        if catalog and not at_reviewed_pin:  # an off-pin --ref is not the reviewed catalog install
-            raise_if_origin_refused(git_url, subdir)
+        # Only the checkout tells whether a catalog install is at its reviewed pin; an off-pin --ref is
+        # judged on its URL like any other source.
+        raise_if_origin_refused(git_url, subdir, catalog_pin=at_reviewed_pin)
         tmp_target = _pc()._resolve_subdir_within(tmp_clone, subdir) if subdir else tmp_clone
         _ensure_tree_readable(tmp_target, plugins_dir)
         manifest = _read_manifest_for_install(tmp_target)

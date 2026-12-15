@@ -14,17 +14,14 @@ import { $treeDragging, SESSION_TILE_DRAG } from '@/components/pane-shell/tree/s
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { $pluginRecords } from '@/contrib/plugins-store'
-import { $openBotChat, $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
-import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
+import { $openBotChat } from '@/plugins/hermes-bots/bot-state'
 import { $groupChats } from '@/plugins/hermes-bots/group-chat'
 import { botsText } from '@/plugins/hermes-bots/i18n'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import {
   $hiddenSidebarAgents,
-  $hiddenSidebarAgentsExpanded,
   $portalPinnedSectionOpen,
   $sidebarAgentExpanded,
-  $sidebarAgentScroll,
   agentSidebarKey,
   setSidebarAgentHidden
 } from '@/store/agent-sidebar-preferences'
@@ -36,21 +33,15 @@ import {
   $sessionsLimit,
   $sidebarOpen,
   $sidebarPinsOpen,
-  $sidebarRecentsOpen,
   $sidebarShowArchived,
   $sidebarStatusFilter,
   requestSessionSearchFocus,
-  setSidebarOpen,
-  SIDEBAR_SESSIONS_PAGE_SIZE
+  setSidebarOpen
 } from '@/store/layout'
 import {
-  $portalCarriedSessions,
-  $portalDetachedSessionIds,
-  $portalNoProjectPreviewSessions,
   carryPortalSession,
   setPortalNoProjectPreviewSessions
 } from '@/store/portal-projects-carried'
-import { resetDetachedPortalSessionHydration } from '@/store/portal-projects-sync'
 import type * as ProfileModule from '@/store/profile'
 import {
   $activeGatewayProfile,
@@ -72,10 +63,8 @@ import {
   $selectedStoredSessionId,
   $sessionProfilesTruncated,
   $sessions,
-  $sessionsLoadError,
   $sessionsLoading
 } from '@/store/session'
-import { resetSessionPinMirror } from '@/store/session-pin-sync'
 import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { $sessionTiles } from '@/store/session-states'
 import { $sessionWindows } from '@/store/session-windows'
@@ -87,8 +76,7 @@ import { makeSessionInfo } from '@/test/session-info'
 
 import { AGENT_CHAT_CAP } from './portal/agent-chat-cap'
 import { PortalSidebar } from './portal/portal-sidebar'
-import { $sessionListPinDragging } from './reorderable-list'
-import { $simplifiedPinnedRows } from './use-simplified-pin-writes'
+import { cleanupSidebarState, resetSidebarState } from './simplified-agent-sidebar.harness'
 
 vi.mock('@/plugins/hermes-bots/roster-actions', () => ({ openRosterBot: vi.fn(async () => true) }))
 vi.mock('@/plugins/hermes-bots/create-dialog', () => ({ CreateGroupChatDialog: () => <div role="dialog" /> }))
@@ -151,85 +139,11 @@ describe('Portal sidebar', () => {
   }
 
   beforeEach(() => {
-    $hiddenSidebarAgents.set([])
-    $hiddenSidebarAgentsExpanded.set(false)
-    $sidebarAgentExpanded.set({})
-    $sidebarAgentScroll.set(0)
-    setPortalPreferred(true)
-    $apiRequestScope.set({ connectionId: null, profile: null })
-    $gatewayState.set('idle')
-    $selectedStoredSessionId.set(null)
-    $sessionTiles.set([])
-    $openBotChat.set(null)
-    $pendingBotOpen.set(null)
-    vi.mocked(openRosterBot).mockClear()
-    $connectionsRegistry.set(null)
-    $fleetRoster.set(null)
-    $profiles.set([
-      { name: 'default', is_default: true },
-      { name: 'research', display_name: 'Research', is_default: false }
-    ] as typeof $profiles.value)
-    $sessions.set([
-      makeSessionInfo({ id: 'pinned', title: 'Pinned plan', profile: 'research', pinned: true }),
-      makeSessionInfo({ id: 'regular', title: 'Regular chat', profile: 'default' })
-    ])
-    $sessionsLoading.set(false)
-    $sessionsLoadError.set(false)
-    $messagingTruncated.set(false)
-    $messagingPlatformTotals.set({})
-    $sessionProfilesTruncated.set({})
-    $messagingSessions.set([])
-    $cronSessions.set([])
-    $pinnedSessionIds.set([])
-    $botMeta.set({})
-    $groupChats.set({})
-    $lastRoster.set([])
-    $treeDragging.set(null)
-    $sessionListPinDragging.set(false)
-    $worktreeDialog.set(null)
-    $portalCarriedSessions.set({})
-    $portalDetachedSessionIds.set({})
-    $portalNoProjectPreviewSessions.set({})
-    resetDetachedPortalSessionHydration()
-    $sidebarPinsOpen.set(true)
-    $sidebarRecentsOpen.set(true)
-    $sidebarShowArchived.set(false)
-    $archivedSessions.set([])
-    $portalPinnedSectionOpen.set(true)
+    resetSidebarState()
     navigate.mockClear()
     resume.mockClear()
   })
-  afterEach(async () => {
-    cleanup()
-    // Radix restores focus on the next task; finish before JSDOM is torn down.
-    const { promise, resolve } = Promise.withResolvers<void>()
-    setTimeout(resolve, 0)
-    await promise
-    $simplifiedPinnedRows.set(new Map())
-    // A sidebar pin write records module-global pin-sync state (guards, the local pin set).
-    resetSessionPinMirror()
-    $pluginRecords.set({})
-    $botMeta.set({})
-    $groupChats.set({})
-    $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
-    $sessionWindows.set({})
-    $lastRoster.set([])
-    $treeDragging.set(null)
-    $sessionListPinDragging.set(false)
-    $worktreeDialog.set(null)
-    vi.restoreAllMocks()
-    setPortalPreferred(false)
-    $sessions.set([])
-    $archivedSessions.set([])
-    $sidebarShowArchived.set(false)
-    $sessionTiles.set([])
-    $apiRequestScope.set({ connectionId: null, profile: null })
-    $gatewayState.set('idle')
-    $selectedStoredSessionId.set(null)
-    $openBotChat.set(null)
-    $pendingBotOpen.set(null)
-    $fleetRoster.set(null)
-  })
+  afterEach(cleanupSidebarState)
   // A chat older than the loaded window, moved out of its project in this window, has no loaded row.
   it('lists an older chat moved out of its project under its agent until it is archived', () => {
     const older = makeSessionInfo({
@@ -789,14 +703,14 @@ describe('Portal sidebar', () => {
 
     // A row lifted by dnd-kit (ReorderableList) arms its own flag — it never touches $treeDragging —
     // and the shelf comes straight out, hint and all, so elementsFromPoint can hit-test its target.
-    act(() => $sessionListPinDragging.set(true))
+    void act(() => $sessionListPinDragging.set(true))
     expect(shelf()?.getAttribute('data-dragging')).toBe('')
     expect(screen.getByText('Pinned')).toBeTruthy()
     expect(view.container.querySelector('[data-slot="pinned-empty"]')).not.toBeNull()
     expect(view.container.querySelector(PIN_DROP_SELECTOR)).toBe(shelf())
 
     // Let go and it stands down again.
-    act(() => $sessionListPinDragging.set(false))
+    void act(() => $sessionListPinDragging.set(false))
     expect(screen.queryByText('Pinned')).toBeNull()
   })
 

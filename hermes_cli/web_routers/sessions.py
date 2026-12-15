@@ -543,7 +543,7 @@ async def search_sessions(
                         SessionQuery(search_text=q.strip(), include_archived=True, order=SessionOrder.LAST_ACTIVE,
                                      sources=tuple(include_sources) if include_sources else None,
                                      exclude_sources=tuple(exclude_list)),
-                        SessionWindow(limit=safe_limit))
+                        SessionWindow(limit=max(safe_limit * 5, 50)))  # wide enough that ranking sees older exact titles
                 except Exception:  # health: allow BLE001 -- best-effort title lane: an old/odd store that rejects the search_query read must not fail the id results already collected
                     _log.debug("Title-match lane skipped for %r", q[: 200])
                     title_rows = []

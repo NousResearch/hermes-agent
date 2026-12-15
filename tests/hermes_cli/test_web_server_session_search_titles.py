@@ -125,3 +125,15 @@ def test_search_title_match_wins_the_only_slot(ranked_db, needle, title_hit):
     first and starve the title lane entirely."""
     response = asyncio.run(_rt_sessions.search_sessions(q=needle, limit=1))
     assert [row["session_id"] for row in response["results"]] == [title_hit]
+
+
+def test_search_exact_title_beats_newer_partial_titles_at_limit(real_db, db_path_for_profile):
+    """The exact title is older than `limit` newer chats that merely contain the word; it still wins slot one."""
+    seed_session(real_db, "exact_old", "cli", model="m", title="Zorblax")
+    seed_messages(real_db, "exact_old", {"role": "user", "content": "hi"})
+    for i in range(10):
+        sid = f"partial_{i}"
+        seed_session(real_db, sid, "cli", model="m", title=f"Notes on Zorblax {i}")
+        seed_messages(real_db, sid, {"role": "user", "content": "hi"})
+    response = asyncio.run(_rt_sessions.search_sessions(q="Zorblax", limit=1))
+    assert [r["session_id"] for r in response["results"]] == ["exact_old"]

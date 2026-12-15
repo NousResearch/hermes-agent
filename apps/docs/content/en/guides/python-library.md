@@ -258,13 +258,29 @@ class CodingSession:
                                         input_id=uuid.uuid4().hex, text=text)
         admission = receipt.get("admission_id")
         questions: dict[str, asyncio.Task[None]] = {}  # prompt_id -> answer being collected
+        asked: set[str] = set()  # every question this turn already handed to ``ask``: never asked twice
         gap = False  # live text stops at a replay gap; the full reply comes with the completion
+        reader: asyncio.Task | None = None
+
+        def open_question(question: dict) -> None:
+            if question["prompt_id"] not in asked:
+                asked.add(question["prompt_id"])
+                questions[question["prompt_id"]] = asyncio.create_task(self._answer(question["kind"], question, ask))
+
         try:
             while True:
-                try:  # while a question is open, the gateway's own question timeout bounds the wait
-                    event = await asyncio.wait_for(self.client.events.get(), None if questions else idle_timeout)
-                except TimeoutError:
-                    raise TurnUnsettledError(f"no event for {idle_timeout:g}s; the turn may still be running") from None
+                reader = reader or asyncio.ensure_future(self.client.events.get())
+                # Wake on the next event OR on a question finishing; while one is open, the gateway's own
+                # question timeout bounds the wait, and the idle deadline is back as soon as none is.
+                done, _ = await asyncio.wait({reader, *questions.values()}, return_when=asyncio.FIRST_COMPLETED,
+                                             timeout=None if questions else idle_timeout)
+                for prompt_id in [key for key, task in questions.items() if task.done()]:
+                    del questions[prompt_id]
+                if not done:
+                    raise TurnUnsettledError(f"no event for {idle_timeout:g}s; the turn may still be running")
+                if reader not in done:
+                    continue
+                event, reader = reader.result(), None
                 if isinstance(event, Exception):  # the connection dropped; the turn runs on in the gateway
                     raise TurnUnsettledError(f"connection lost: {event}") from event
                 if "id" in event:  # a request this client cannot answer (sudo, secret): refuse it at once
@@ -277,17 +293,18 @@ class CodingSession:
                 self.generation = params.get("execution_generation", self.generation)
                 kind, payload = params.get("type"), params.get("payload", {})
                 if kind == "session.replay_gap":  # this reader fell behind: the gateway dropped its subscription
-                    if (saved := await self._reattach(admission)) is not None:
+                    saved, still_open = await self._reattach(admission)
+                    if saved is not None:
                         return saved
+                    for question in still_open:  # opened while this reader was detached: no event will repeat it
+                        open_question(question)
                     gap = True  # still running: its completion arrives on the new subscription
                     continue
                 if kind in ("approval.request", "clarify.request"):
-                    prompt_id = payload["prompt_id"]
-                    questions[prompt_id] = asyncio.create_task(self._answer(kind.split(".")[0], payload, ask))
-                    questions[prompt_id].add_done_callback(lambda _, key=prompt_id: questions.pop(key, None))
+                    open_question({**payload, "kind": kind.split(".")[0]})
                     continue
                 if kind in ("approval.settled", "clarify.settled"):  # answered elsewhere, or expired
-                    if (task := questions.get(payload.get("prompt_id"))) is not None:
+                    if (task := questions.pop(payload.get("prompt_id"), None)) is not None:
                         task.cancel()
                     continue
                 if (params.get("admission_id") or payload.get("admission_id")) != admission:
@@ -296,9 +313,10 @@ class CodingSession:
                     on_delta(payload.get("text") or "")
                 elif kind == "message.complete":
                     return TurnResult(payload.get("text") or "", payload.get("status") or "complete", recovered=gap)
-        finally:  # the turn ended (or this wait did): stop asking questions nobody will read
-            for task in list(questions.values()):
-                task.cancel()
+        finally:  # the turn ended (or this wait did): stop reading and stop asking questions nobody will read
+            for task in [reader, *questions.values()]:
+                if task is not None:
+                    task.cancel()
 
     async def _answer(self, kind: str, payload: dict, ask: Ask) -> None:
         answer = await ask(kind, payload)
@@ -313,19 +331,20 @@ class CodingSession:
         except GatewayClientError as exc:  # the question expired or was answered elsewhere first
             print(f"\n[{kind} answer not taken: {exc}]", file=sys.stderr)
 
-    async def _reattach(self, admission: str) -> TurnResult | None:
+    async def _reattach(self, admission: str) -> tuple[TurnResult | None, list[dict]]:
         """After a replay gap: subscribe again, then read the turn's saved receipt once. Returns the saved
-        result of a turn that ended in the gap, or None when it still runs. Never resubmits."""
-        await self.client.rpc("session.resume", session_id=self.stored_session_id)
+        result of a turn that ended in the gap (or None while it still runs) and the questions still open,
+        which ``session.resume`` lists because their request events will not be sent again. Never resubmits."""
+        snapshot = await self.client.rpc("session.resume", session_id=self.stored_session_id)
         receipt = await self.client.rpc("prompt.receipt", session_id=self.session_id,
                                         admission_id=admission, include_result=True)
         if receipt.get("status") in ("queued", "started"):
-            return None
+            return None, [q for q in snapshot.get("prompts") or () if q.get("kind") in ("approval", "clarify")]
         result = receipt.get("result") if isinstance(receipt.get("result"), dict) else {}
         outcome = receipt.get("outcome") or "complete"
         if receipt.get("status") == "terminal" and (
                 isinstance(result.get("final_response"), str) or outcome in ("cancelled", "interrupted", "failed")):
-            return TurnResult(result.get("final_response") or "", outcome, recovered=True)
+            return TurnResult(result.get("final_response") or "", outcome, recovered=True), []
         raise TurnUnsettledError(f"event stream fell behind (turn {receipt.get('status')})")
 
     async def cancel(self) -> None:
@@ -446,8 +465,8 @@ Run it with `python durable_session.py ...` from the activated checkout describe
 - **Working directory.** `cwd` is fixed when the session is created; every resume runs tools there. Resume takes no route or directory overrides.
 - **Cancel.** `session.interrupt` stops the running turn. The prompt stays in the session history and the next `send` continues from it.
 - **Questions.** Approval and clarify requests go to `ask`. The default refuses them at once (denies the command, skips the question), so an unattended run never waits on a prompt and never approves anything; `--ask` reads each answer from stdin. `ask` runs beside the event loop: a cancel, a dropped connection, the turn ending or the gateway expiring the question (`approval.settled` / `clarify.settled`) cancels the pending answer, and stdin is read by a daemon thread, so an unanswered question never keeps the process alive.
-- **Bounded waits.** If the connection drops or nothing arrives for `idle_timeout` seconds (not counted while a question is open; the gateway times questions out itself), `send` raises `TurnUnsettledError`. The prompt is never resent: `show <id>` prints the last saved reply without submitting anything (or open it with `hermes --resume <id>`).
-- **Falling behind.** If this reader falls behind, the gateway drops its subscription and sends `session.replay_gap`. `send` then subscribes again (`session.resume`) and reads the turn's receipt once (`prompt.receipt`, reply in `result.final_response`): a turn that ended in the gap returns its saved reply, and one still running returns the full reply from its `message.complete`. Live text stops at the gap and only the part it missed is printed, so the reply appears exactly once and nothing is resubmitted.
+- **Bounded waits.** If the connection drops or nothing arrives for `idle_timeout` seconds (not counted while a question is open, since the gateway times questions out itself; the deadline restarts the moment the last open question is answered, refused or settled), `send` raises `TurnUnsettledError`. The prompt is never resent: `show <id>` prints the last saved reply without submitting anything (or open it with `hermes --resume <id>`).
+- **Falling behind.** If this reader falls behind, the gateway drops its subscription and sends `session.replay_gap`. `send` then subscribes again (`session.resume`) and reads the turn's receipt once (`prompt.receipt`, reply in `result.final_response`): a turn that ended in the gap returns its saved reply, and one still running returns the full reply from its `message.complete`. A question that opened while the reader was detached sends no new request event, so the questions `session.resume` lists as still open go to the same `ask` (refused by default, never approved); one already handed to `ask` is not asked again. Live text stops at the gap and only the part it missed is printed, so the reply appears exactly once and nothing is resubmitted.
 - **Same session everywhere.** The id is the one `hermes sessions list` shows, so you can open the task in the CLI, TUI or desktop app as well.
 
 ---

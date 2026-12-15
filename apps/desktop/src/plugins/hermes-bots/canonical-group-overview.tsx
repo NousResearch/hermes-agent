@@ -33,8 +33,11 @@ import type {
   CanonicalRoomContext,
   CanonicalRoomMember
 } from './canonical-groups'
+import { $lastRoster } from './data'
+import { peerMemberRow } from './group-room-avatar'
 import type { MemberStatus } from './group-room-status'
 import { fill } from './group-room-ui'
+import { resolveBotConnectionRoute } from './routing'
 
 export interface ActiveGroupOverview {
   /** Stable room identity key (`canonical:<connection>:<profile>:<roomId>`). */
@@ -102,16 +105,42 @@ function capitalize(text: string): string {
   return text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}` : text
 }
 
-function memberOrbProfile(member: CanonicalRoomMember): string {
-  if (member.target?.kind === 'peer' && typeof member.target.profile === 'string' && member.target.profile) {
-    return member.target.profile
-  }
-
-  return member.profile || member.handle || member.member_id
+interface MemberOrbProps {
+  className: string
+  connectionId: string
+  member: CanonicalRoomMember
+  size: number
 }
 
-function memberOrbConnection(member: CanonicalRoomMember, bindingConnectionId: string): string | undefined {
-  return member.target?.kind === 'peer' ? undefined : bindingConnectionId
+/** A member's orb. A member on another machine reads only that machine's appearance record: without a
+ *  connection the lookup falls back to the local agent of the same name, usually both `default`. */
+function MemberOrb({ className, connectionId, member, size }: MemberOrbProps) {
+  const roster = useValue($lastRoster)
+  const target = member.target
+
+  if (target?.kind !== 'peer') {
+    return (
+      <AgentOrb
+        className={className}
+        connectionId={connectionId}
+        profile={member.profile || member.handle || member.member_id}
+        size={size}
+      />
+    )
+  }
+
+  const route = resolveBotConnectionRoute(peerMemberRow(member, roster)).route
+  const targetProfile = typeof target.profile === 'string' ? target.profile : ''
+
+  return (
+    <AgentOrb
+      className={className}
+      // An unlisted machine has no stored record, so its installation id resolves to the generated artwork.
+      connectionId={route?.connectionId ?? String(target.installation_id || 'peer')}
+      profile={route?.profile ?? (targetProfile || member.profile || member.handle || member.member_id)}
+      size={size}
+    />
+  )
 }
 
 function fileMeta(kind: string, name: string): string {
@@ -384,12 +413,16 @@ function GroupOverviewAvatarStack({
 
     return (
       <span className="portal-overview-orb">
-        <AgentOrb
-          className="portal-overview-orb-tile"
-          connectionId={first ? memberOrbConnection(first, connectionId) : connectionId}
-          profile={first ? memberOrbProfile(first) : fallbackProfile}
-          size={88}
-        />
+        {first ? (
+          <MemberOrb className="portal-overview-orb-tile" connectionId={connectionId} member={first} size={88} />
+        ) : (
+          <AgentOrb
+            className="portal-overview-orb-tile"
+            connectionId={connectionId}
+            profile={fallbackProfile}
+            size={88}
+          />
+        )}
       </span>
     )
   }
@@ -399,12 +432,7 @@ function GroupOverviewAvatarStack({
       <div className="portal-overview-orb-group">
         {[...shownAvatars].reverse().map(member => (
           <span className="portal-overview-orb" data-member-orb={member.member_id} key={member.member_id}>
-            <AgentOrb
-              className="portal-overview-orb-tile"
-              connectionId={memberOrbConnection(member, connectionId)}
-              profile={memberOrbProfile(member)}
-              size={88}
-            />
+            <MemberOrb className="portal-overview-orb-tile" connectionId={connectionId} member={member} size={88} />
           </span>
         ))}
       </div>
@@ -568,10 +596,10 @@ export function CanonicalGroupOverview({ group }: { group: ActiveGroupOverview }
                   data-member-status={meta.tone}
                   key={member.member_id}
                 >
-                  <AgentOrb
+                  <MemberOrb
                     className="portal-overview-member-orb"
-                    connectionId={memberOrbConnection(member, group.binding.connectionId)}
-                    profile={memberOrbProfile(member)}
+                    connectionId={group.binding.connectionId}
+                    member={member}
                     size={20}
                   />
                   <span className="portal-overview-row-title">{canonicalMemberName(member)}</span>

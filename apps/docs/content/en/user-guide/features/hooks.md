@@ -474,7 +474,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `transform_api_error_classification` | Transform | On each failed provider attempt, at the top of the built-in classifier; all callbacks run, then the first dict with a valid `reason` wins (run-all-then-pick-first), and skipped valid results log a runtime warning. Python plugins only. | `provider`, `model`, `status_code`, `error_type`, `error_code`, `error_message`, `error_body`, `error`, `approx_tokens`, `context_length`, `num_messages` | `error_message` and `error_body` may contain raw provider/user data. |
 | `on_session_start` | Observer | First turn of a new session; return ignored. | `session_id`, `model`, `platform` | Identifiers and routing metadata only. |
 | `on_session_open` | Observer | Once each time a client creates or opens a local session (CLI, TUI, Desktop, ACP, kanban/A2A workers), in the gateway under the session's agent, before its first turn; never for messaging chats. Timeout-bounded; return ignored. | `session_id`, `platform`, `reason` (`create` or `resume`) | Session identifiers only. |
-| `on_session_end` | Observer | Canonically at each turn finalization; CLI/TUI exits have additional reduced legacy shapes. Return ignored. | Canonical: `session_id`, `task_id`, `turn_id`, `completed`, `failed`, `interrupted`, `turn_exit_reason`, `model`, `platform`; exit paths may add `reason`/`api_request_id` and omit fields. | IDs, model/platform, and outcome; canonical payload has no message body. |
+| `on_session_end` | Observer | Canonically at each turn finalization; CLI/TUI exits have additional reduced legacy shapes. Return ignored. | Canonical: `session_id`, `task_id`, `turn_id`, `completed`, `failed`, `interrupted`, `turn_exit_reason`, `model`, `platform`, `outstanding` (counts of work left running); exit paths may add `reason`/`api_request_id` and omit fields. | IDs, model/platform, and outcome; canonical payload has no message body. |
 | `on_session_finalize` | Observer | CLI/TUI/gateway teardown through `finalize_session`; gateway shutdown may finalize without a reset. Return ignored. | Surface-dependent `session_id`, `platform`, optionally `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
 | `on_session_reset` | Observer | CLI/TUI session boundary and gateway after the replacement session exists; return ignored. | CLI: `session_id`, `platform`, `reason`; TUI: `session_id`, `platform`; gateway: those plus `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
 | `on_session_delete` | Observer | After a session delete or deliberate archive commits (CLI, TUI, Desktop/dashboard, gateway API, sweeps, prune); return ignored. | `session_id`, `reason`, `profile`, optional `deleted_ids` (full set when more than one row went), `sessions_dir` | Session identifiers only; no message content. |
@@ -1051,6 +1051,26 @@ def my_callback(session_id: str, completed: bool, interrupted: bool,
 | `interrupted` | `bool` | `True` if the turn was interrupted (user sent new message, `/stop`, or quit) |
 | `model` | `str` | The model identifier |
 | `platform` | `str` | Where the session is running |
+| `outstanding` | `dict` | Turn finalization only. What the turn leaves behind, captured as the hook fires (see below). |
+
+`outstanding` counts the work that outlives the turn, for this conversation only:
+
+```python
+{
+    "captured_at": 1797304600.8,  # epoch seconds the snapshot was taken
+    "subagents": {
+        "carried_forward": 1,    # children still running; they report on their own later
+        "cancelling": 0,         # children a stop ended that are still closing their resources
+        "waiting_to_resume": 1,  # children waiting on a promised automatic resume (delegation.auto_resume)
+    },
+    "processes": {
+        "running": 2,            # background processes this turn's task owns
+        "will_notify": 1,        # of those, how many report their exit into a later turn
+    },
+}
+```
+
+It holds counts only, never a goal or a command. A child that finishes while the snapshot is taken is counted once. A child that was waiting on its resume and is running again is counted as running. Use it to tell "done" from "done for now": `completed=True` with `carried_forward > 0` means the reply went out while delegated work is still running. The field is omitted from the CLI/TUI exit-path shapes, and Hermes builds it only when an `on_session_end` hook (or outbound webhook) is registered.
 
 **Fires:** In two places:
 1. **`agent/turn_finalizer.py`** — at the end of every `run_conversation()` call (`agent/conversation_loop.py`), after all cleanup. Always fires, even if the turn errored.

@@ -112,6 +112,20 @@ def _invoke_hook_safely(name: str, logger: logging.Logger, **kwargs) -> list:
         return []
 
 
+def _outstanding_field(agent: Any, task_id: Optional[str], logger: logging.Logger) -> dict[str, Any]:
+    """``{"outstanding": ...}`` (``agent.turn_outstanding``) when something listens to ``on_session_end``, else
+    nothing: the snapshot reads the subagent registry and resume ledger, a cost no turn pays for nobody."""
+    try:
+        from hermes_cli.lifecycle import has_hook
+        if not has_hook("on_session_end"):
+            return {}
+        from agent.turn_outstanding import outstanding_work
+        return {"outstanding": outstanding_work(agent, task_id)}
+    except Exception:
+        logger.debug("outstanding-work snapshot failed", exc_info=True)
+        return {}
+
+
 def _guarded_cleanup(label: str, fn: Callable[[], Any], errors: list[str], logger) -> None:
     """Post-loop cleanup must never lose the response: each step is guarded
     independently and errors surface via ``cleanup_errors`` (#8049)."""
@@ -957,6 +971,7 @@ def finalize_turn(
             turn_exit_reason=_turn_exit_reason,
             model=agent.model,
             platform=_platform,
+            **_outstanding_field(agent, effective_task_id, logger),
         )
 
     agent._turn_preflight_display_snapshot = None

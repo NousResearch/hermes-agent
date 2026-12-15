@@ -369,6 +369,37 @@ def test_provider_name_uninstall_alias_never_spawns_stock(client, catalog, monke
     assert result.json()['error']['code'] == 'review_required'
 
 
+@pytest.mark.parametrize('targeted', [False, True])
+@pytest.mark.parametrize('state', ['hidden', 'sign_in_required', 'unavailable', 'ready'])
+def test_search_only_sends_query_to_ready_provider(client, catalog, monkeypatch, targeted, state):
+    from hermes_cli.skill_catalog.registry import snapshot
+    entry, = snapshot()
+    queries = []
+
+    def availability(self, request):
+        return {'ok': True, 'data': {'state': state, 'message': ''}}
+
+    def search(self, request):
+        queries.append(request['query'])
+        return {'ok': True, 'data': {'items': [], 'next_cursor': None}}
+
+    monkeypatch.setattr(type(entry.provider), 'availability', availability)
+    monkeypatch.setattr(type(entry.provider), 'search', search)
+    params = {'source': entry.source_id if targeted else 'all', 'q': 'handoff'}
+    response = client.get('/api/skills/hub/search', params=params)
+    assert queries == (['handoff'] if state == 'ready' else [])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert (entry.source_id in result['source_counts']) == (state == 'ready')
+    if targeted and state != 'ready':
+        error, = result['provider_errors']
+        assert error['source'] == entry.source_id
+        assert error['code'] == {'hidden': 'not_found', 'unavailable': 'provider_unavailable',
+                                 'sign_in_required': 'sign_in_required'}[state]
+    elif state == 'hidden':
+        assert entry.source_id not in response.text
+
+
 def test_read_host_timeout_is_source_scoped(catalog, monkeypatch):
     from hermes_cli.skill_catalog.registry import snapshot
     from hermes_cli.skill_catalog.service import Service

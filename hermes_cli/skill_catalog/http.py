@@ -101,6 +101,15 @@ def _search(service, params):
     results, counts, errors, timed_out, cursor = [], {}, [], [], None
     for entry in entries:
         try:
+            state = call(entry, 'availability', {})['state']
+            if state != 'ready':
+                if source == 'all':
+                    continue
+                if state == 'hidden':
+                    raise CatalogError('not_found', 'Catalog source is not available.')
+                if state == 'sign_in_required':
+                    raise CatalogError('sign_in_required', 'Sign in to search this catalog.')
+                raise CatalogError('provider_unavailable', 'Catalog source is unavailable.')
             page = call(entry, 'search', dict(query=params.get('q', ''), limit=limit,
                         cursor=params.get('cursor') if source != 'all' else None))
             results.extend(page['items'])

@@ -1,0 +1,278 @@
+"""Host directories that stand in for a Docker container's ``/workspace`` and ``/root``.
+
+``base.py`` is over the file-size ratchet, so the candidate list lives here.
+The workspace digest is passed in: delivery runs after the turn's context is
+gone, and scanning every ``*_ws_*`` directory would serve another session's file.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import re
+from pathlib import Path
+
+from terminal_backends.terminal_scope import bound_terminal_task
+
+logger = logging.getLogger(__name__)
+
+_WORKSPACE_KEY_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+def _scope():
+    from gateway.platforms.base import _docker_persistent_active, _tenv
+
+    return _tenv, _docker_persistent_active
+
+
+def _cwd_mount_enabled() -> bool:
+    """The terminal's own predicate, so the file panel agrees with what the container mounted."""
+    from terminal_backends.config import _tenv_bool
+
+    return _tenv_bool("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "false")
+
+
+def _docker_sandbox_dir_candidates(session_key: str = "", workspace_key: str = "") -> list[str]:
+    """Candidate host sandbox dir names, best first.
+
+    Mirrors ``_resolve_container_task_id``: profile scope (``default``, else
+    ``profile:<name>``), then the legacy ``session:<key>`` layout. A session
+    that bound a host workspace also has ``<base>:ws:<digest>`` — a different
+    directory from the shared profile sandbox — but only with the cwd mount on:
+    without it every session keeps the profile sandbox, and a ``*_ws_*`` dir
+    left by an older build is not this session's. The digest is explicit because
+    an ambient lookup after the turn would collapse onto ``default``.
+    """
+    tenv, _persistent = _scope()
+    try:
+        from terminal_backends.path_utils import sanitize_task_id_for_path
+        from terminal_backends.config import home_profile_name, profile_container_key
+        base = profile_container_key(home_profile_name())
+    except Exception:  # health: allow BLE001 -- path translation fails closed; a miss is a 404, not a 500
+        return ["default"]
+    candidates: list[str] = []
+    # Explicit trusted-profiles opt-in: one shared container identity. That
+    # key is not a per-workspace container, so a :ws: digest does not apply.
+    if shared := tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip():
+        candidates.append(sanitize_task_id_for_path(f"shared:{shared}"))
+    elif _WORKSPACE_KEY_RE.fullmatch(workspace_key or "") and _cwd_mount_enabled():
+        candidates.append(sanitize_task_id_for_path(f"{base}:ws:{workspace_key}"))
+    if base != "default":
+        candidates.append(sanitize_task_id_for_path(base))
+    candidates.append("default")
+    if session_key:  # bug-window legacy layout: per-session sandboxes
+        candidates.append(sanitize_task_id_for_path(f"session:{session_key}"))
+    return candidates
+
+
+def _docker_persistent_sandbox_roots(
+    session_key: str, leaf: str, workspace_key: str = "", *, own_only: bool = False,
+) -> list[Path]:
+    """Existing ``<sandbox>/docker/<candidate>/<leaf>`` dirs, candidate order.
+
+    Empty unless Docker + persistent. The translator tries each until the file
+    resolves.
+    """
+    _tenv, persistent = _scope()
+    if not persistent():
+        return []
+    try:
+        from terminal_backends.environment import get_sandbox_dir
+        base = get_sandbox_dir() / "docker"
+        names = _docker_sandbox_dir_candidates(session_key, workspace_key)
+        return [cand for name in (names[:1] if own_only else names)
+                if (cand := (base / name / leaf).resolve(strict=False)).is_dir()]
+    except Exception:  # health: allow BLE001 -- path translation fails closed; a miss is a 404, not a 500
+        return []
+
+
+def _mounted_workspace_cwd(workspace_cwd: str = "") -> list[Path]:
+    """The host dir the cwd bind mounts at ``/workspace``, or nothing.
+
+    The terminal does not bind a cwd that ``host_cwd_mount_refusal`` refuses (a home, a Hermes home
+    or state inside one); that container's ``/workspace`` is its own sandbox directory, so the
+    refused dir is never the host side of ``/workspace``.
+    """
+    from terminal_backends.docker_mount_guard import host_cwd_mount_refusal
+
+    tenv, _persistent = _scope()
+    cwd = workspace_cwd or tenv("TERMINAL_CWD") or os.getcwd()
+    try:
+        spelled = os.path.abspath(os.path.expanduser(cwd))
+        host = Path(spelled).resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return []
+    # The terminal judges the cwd as spelled, links kept; so must this.
+    if not host.is_dir() or host_cwd_mount_refusal(spelled):
+        return []
+    return [host]
+
+
+def _session_mounted_workspace(workspace_key: str, workspace_cwd: str) -> list[Path]:
+    """The host dir a session bound to a workspace mounts at ``/workspace``, or nothing.
+
+    A gateway turn runs with the session's own cwd as ``TERMINAL_CWD``
+    (``gateway.session_policy.build_policy``), and that cwd is also what
+    ``bind_turn_workspace`` registers and hashes into ``workspace_key``. So the
+    mount is that cwd, never the profile's ``terminal.cwd``. A cwd whose digest
+    is not ``workspace_key`` names some other container's mount: no root.
+    """
+    from tools.terminal_tool import workspace_key_for
+
+    cwd = (workspace_cwd or "").strip()
+    if not cwd or "\0" in cwd or not os.path.isabs(os.path.expanduser(cwd)):
+        return []
+    if workspace_key_for(cwd) != workspace_key:
+        return []
+    return _mounted_workspace_cwd(cwd)
+
+
+def _shared_cwd_mount_guess(workspace_key: str) -> list[Path]:
+    """The profile cwd that stands in for a shared container's ``/workspace``, or nothing.
+
+    With ``TERMINAL_DOCKER_SHARED_CONTAINER_KEY`` every session reuses one
+    ``shared:<key>`` container, which mounts whatever cwd the session that
+    created it brought, so a session's own cwd is not its mount. Nothing records
+    that first cwd: shared containers carry no mount fingerprint label, and a
+    cross-process attach never inspects the container's mounts. Reads keep the
+    profile cwd, as before; a session Save there is a guess the caller refuses.
+    """
+    tenv, persistent = _scope()
+    if not persistent() or not _WORKSPACE_KEY_RE.fullmatch(workspace_key or ""):
+        return []
+    if not _cwd_mount_enabled():
+        return []
+    if not tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip():
+        return []
+    return _mounted_workspace_cwd()
+
+
+def _workspace_volume_taken() -> bool:
+    """True when a ``docker_volumes`` entry owns ``/workspace``, judged by the terminal's own
+    destination parser. A named volume there has no host path, so nothing on the host stands in
+    for that ``/workspace``: neither the cwd nor a sandbox directory the container never mounted."""
+    from terminal_backends.docker import _container_mount_taken
+
+    tenv, _persistent = _scope()
+    try:
+        volumes = json.loads(tenv("TERMINAL_DOCKER_VOLUMES", "") or "[]")
+    except ValueError:
+        return False
+    specs = [v for v in volumes if isinstance(v, str)] if isinstance(volumes, list) else []
+    return _container_mount_taken(specs, "/workspace")
+
+
+def _task_workspace_roots(task_id: str) -> list[Path]:
+    """Use the same mount source and sandbox directory as this task's Docker terminal."""
+    from gateway.platforms.base import _resolve_path
+    from terminal_backends.environment import get_sandbox_dir
+    from terminal_backends.path_utils import sanitize_task_id_for_path
+    from tools.terminal_tool import _resolve_config_cwd, _resolve_container_task_id, _resolve_task_host_cwd
+
+    _, launch_cwd = _resolve_config_cwd("docker", True)
+    source = _resolve_task_host_cwd({
+        "env_type": "docker", "docker_mount_cwd_to_workspace": True, "host_cwd": launch_cwd,
+    }, task_id)
+    if source and (mounted := _mounted_workspace_cwd(source)):
+        return mounted
+    name = sanitize_task_id_for_path(_resolve_container_task_id(task_id))
+    try:
+        sandbox = get_sandbox_dir()
+    except OSError:  # path translation fails closed: a miss is a 404, not a 500
+        return []
+    root = _resolve_path(sandbox / "docker" / name / "workspace")
+    return [root] if root is not None and root.is_dir() else []
+
+
+def _default_docker_workspace_host_roots(
+    session_key: str = "", workspace_key: str = "", workspace_cwd: str = "",
+    *, terminal_task_id: str | None = None,
+) -> list[Path]:
+    """Host dirs that stand in for ``/workspace``.
+
+    In-turn MEDIA follows its terminal task's cwd mount or its sandbox. After
+    the turn, MEDIA uses the profile's cwd or its sandbox if that bind was
+    refused. A download that names a digest mounts that
+    session's own cwd (``workspace_cwd``) instead, unless its container is a
+    shared one (``_shared_cwd_mount_guess``), then tries that session's
+    sandbox: the container key can be ``default:ws:<digest>`` while
+    ``/workspace`` is still the sandbox directory, because the host cwd was
+    not bind-mounted when the container was created. A user volume that owns
+    ``/workspace`` but has no host path (a named volume) leaves no host root.
+    """
+    tenv, persistent = _scope()
+    if not persistent() or _workspace_volume_taken():
+        return []
+    roots: list[Path] = []
+    if _cwd_mount_enabled():
+        if not _WORKSPACE_KEY_RE.fullmatch(workspace_key or ""):
+            task_id = bound_terminal_task()
+            if task_id:
+                # An explicit connector ID is only authoritative inside its owning turn.
+                if terminal_task_id is not None and terminal_task_id != task_id:
+                    return []
+                return _task_workspace_roots(terminal_task_id or task_id)
+            if mounted := _mounted_workspace_cwd():
+                return mounted
+            return _docker_persistent_sandbox_roots("", "workspace", own_only=True)
+        elif tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip():
+            roots.extend(_shared_cwd_mount_guess(workspace_key))
+        else:
+            roots.extend(_session_mounted_workspace(workspace_key, workspace_cwd))
+    for root in _docker_persistent_sandbox_roots(session_key, "workspace", workspace_key):
+        if root not in roots:
+            roots.append(root)
+    return roots
+
+
+def docker_media_mounts(
+    candidate: Path, session_key: str, workspace_key: str, workspace_cwd: str, terminal_task_id: str | None,
+) -> list[tuple[Path, Path]]:
+    """Explicit and inferred host-to-container mounts, in lookup order."""
+    from gateway.platforms.base import _cache_dir_container_mounts, _parse_docker_volume_mounts
+
+    # In-process gateways (Desktop, `hermes serve`) may not have bridged terminal.* config into
+    # TERMINAL_* env yet; the bridge is idempotent.
+    with contextlib.suppress(Exception):
+        from tools.terminal_tool import _ensure_terminal_env_bridged
+        _ensure_terminal_env_bridged()
+    mounts = [*_parse_docker_volume_mounts(), *_cache_dir_container_mounts()]
+    mounted = {c.as_posix() for _, c in mounts}
+    # Synthetic /workspace mounts: in-turn MEDIA uses the terminal's own workspace.
+    # Explicit file routes can also try the shared profile layout and the legacy per-session dir.
+    if "/workspace" not in mounted:
+        mounts.extend(
+            (root, Path("/workspace"))
+            for root in _default_docker_workspace_host_roots(
+                session_key, workspace_key, workspace_cwd, terminal_task_id=terminal_task_id))
+    # Synthetic /root mounts catch stray home writes (/root/out.png; cache mounts are longer
+    # prefixes). /root/.hermes/* that missed a cache mount is the container's credential surface —
+    # translating it via the home mount would dodge the host denylist.
+    if "/root" not in mounted and not candidate.as_posix().startswith("/root/.hermes"):
+        mounts.extend(
+            (root, Path("/root"))
+            for root in _docker_persistent_sandbox_roots(session_key, "home", workspace_key))
+    return mounts
+
+
+async def hand_back_unreadable_media(paths: list[str]) -> None:
+    """Validated MEDIA files a root Docker sandbox restricted (``chmod 600``) are unreadable to the
+    gateway while the container lives (teardown hands files back only on removal): give each one
+    to the host user through the container itself; the sandbox keeps ``no-new-privileges``. Docker
+    CLI calls block, so they run off the event loop (``to_thread`` carries the profile scope)."""
+    from gateway.platforms.base import _docker_env_active
+    if not (unreadable := [p for p in paths if not os.access(p, os.R_OK)]) or not _docker_env_active():
+        return
+    await asyncio.to_thread(_hand_back_files, unreadable)
+
+
+def _hand_back_files(paths: list[str]) -> None:
+    from terminal_backends.docker import find_docker
+    from terminal_backends.docker_ownership import hand_back_media_file
+    docker_exe = find_docker()
+    for path in paths if docker_exe else []:
+        if hand_back_media_file(docker_exe, path):
+            logger.info("Handed Docker sandbox MEDIA file %s back to the gateway user", Path(path).name)

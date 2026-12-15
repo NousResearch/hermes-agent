@@ -33,9 +33,8 @@ _SLOW_COMMAND_STATUS = (
     ("/skills inspect", "cli.stream.busy_skills_inspect"), ("/skills install", "cli.stream.busy_skills_install"),
     ("/skills", "cli.stream.busy_skills"), ("/browser", "cli.stream.busy_browser"))
 _SLOW_COMMAND_STATUS_EXACT = {
-    "/reload-mcp": "cli.stream.busy_reload_mcp",
-    "/reload-skills": "cli.stream.busy_reload_skills",
-    "/reload_skills": "cli.stream.busy_reload_skills"}
+    "/reload mcp": "cli.stream.busy_reload_mcp",
+    "/reload skills": "cli.stream.busy_reload_skills"}
 
 
 def _thinking_prefix() -> str:
@@ -106,7 +105,7 @@ class CLIStreamMixin:
         except Exception:
             pass
 
-    def _on_notice_clear(self, key: str) -> None:
+    def _on_notice_clear(self, key: str, scope: str | None = None) -> None:
         """No-op for the REPL (lines are printed, no persistent slot to wipe); kept so the
         agent's clear callback is bound symmetrically with the show callback."""
         return
@@ -231,7 +230,7 @@ class CLIStreamMixin:
     def _print_user_message_preview(self, user_input: str) -> None:
         """Render a user message using the normal chat scrollback style."""
         from cli import ChatConsole, _accent_hex, _cprint
-        from tools.process_registry_notifications import TimelineNotification
+        from agent.completion_notices.rendering import TimelineNotification
         if isinstance(user_input, TimelineNotification):
             from gateway.warning_notifications import render_notification
             render_notification(lambda: ChatConsole().print(f"[dim]◈ {_escape(user_input.display_text)}[/dim]"),
@@ -252,6 +251,9 @@ class CLIStreamMixin:
             ChatConsole().print(user_echo_markup(text, _accent_hex()), soft_wrap=True)
         else:
             ChatConsole().print(f"[bold {_accent_hex()}]●[/] [bold]{_escape(text)}[/]")
+        if modern:
+            from hermes_cli.cli_modern_layout import closing_separator
+            _cprint(closing_separator(True))
 
     def _stream_reasoning_delta(self, text: str) -> None:
         """Stream reasoning tokens into a dim box above the response.
@@ -270,9 +272,8 @@ class CLIStreamMixin:
             from hermes_cli.cli_modern_layout import reasoning_text_line, separator
             if not getattr(self, "_reasoning_box_opened", False):
                 self._reasoning_box_opened, self._reasoning_started_at = True, time.monotonic()
-                self._reasoning_buf, self._reasoning_full_text = "", ""
+                self._reasoning_buf = ""
                 _cprint("\n" + separator(False))
-            self._reasoning_full_text = getattr(self, "_reasoning_full_text", "") + text
             self._reasoning_buf = getattr(self, "_reasoning_buf", "") + text
             # Live, as classic: complete lines now, long partial lines force-flushed.
             while "\n" in self._reasoning_buf:
@@ -324,13 +325,13 @@ class CLIStreamMixin:
         if not getattr(self, "_reasoning_box_opened", False):
             return
         if getattr(self, "_modern_layout", False):
-            from hermes_cli.cli_modern_layout import reasoning_text_line, thought_line
+            from hermes_cli.cli_modern_layout import closing_separator, reasoning_text_line, thought_line
             if getattr(self, "_reasoning_buf", ""):
                 _cprint(reasoning_text_line(self._reasoning_buf))
             started = getattr(self, "_reasoning_started_at", 0.0)
-            _cprint(thought_line(time.monotonic() - started if started else None,
-                                 getattr(self, "_reasoning_full_text", "")))
-            self._reasoning_buf, self._reasoning_full_text, self._reasoning_box_opened = "", "", False
+            _cprint(thought_line(time.monotonic() - started if started else None))
+            _cprint(closing_separator(False))
+            self._reasoning_buf, self._reasoning_box_opened = "", False
             if not getattr(self, "_stream_box_live", False):
                 self._release_held_status_lines()
             return
@@ -432,12 +433,26 @@ class CLIStreamMixin:
                 self._stream_prefilt = self._stream_prefilt[-_MAX_CLOSE_TAG_LEN:]
             return
 
-    def _emit_stream_line(self, printed_line: str) -> None:
-        """Print one response line with the skin's true-color text escape (if any)."""
+    def _emit_stream_line(self, printed_line: str, *, source_row: str | None = None) -> None:
+        """Print one response line with the skin's true-color text escape (if any).
+
+        ``source_row`` is the same row before markdown stripping: with ``final_response_markdown:
+        strip`` the fence markers are gone from what prints, and only the source can still say
+        whether a row is code."""
         from cli import _RST, _STREAM_PAD, _cprint
         _tc = getattr(self, "_stream_text_ansi", "")
-        _cprint(
-            f"{_STREAM_PAD}{_tc}{printed_line}{_RST}" if _tc else f"{_STREAM_PAD}{printed_line}")
+        rows = [printed_line]
+        # display.answer_wrap: "word" (default) breaks prose onto word boundaries itself instead of
+        # letting the terminal cut at the last cell, in both layouts. Code fences, indented code
+        # and table rows are left whole, and a resize no longer re-flows these rows.
+        if getattr(self, "_answer_wrap_word", False):
+            from cli import _terminal_width_for_streaming
+            from hermes_cli.cli_modern_layout import wrap_stream_row
+            rows, self._wrap_in_fence = wrap_stream_row(
+                printed_line, _terminal_width_for_streaming(), source_row=source_row,
+                fence=getattr(self, "_wrap_in_fence", None))
+        for row in rows:
+            _cprint(f"{_STREAM_PAD}{_tc}{row}{_RST}" if _tc else f"{_STREAM_PAD}{row}")
 
     def _flush_stream_table_buf(self) -> None:
         """Emit the held table block re-aligned as a whole. Cell-level markdown is stripped FIRST
@@ -515,12 +530,14 @@ class CLIStreamMixin:
                 self._stream_table_buf.append(line)
                 self._in_stream_table = True
                 continue
+            source = line
             if self.final_response_markdown == "strip":
                 line = _strip_markdown_syntax(line)
-            self._emit_stream_line(line)
+            self._emit_stream_line(line, source_row=source)
 
-        # Partial lines are emitted ONLY at real newlines (no hard-wrapping — the terminal
-        # soft-wraps, so highlight-copy yields the original text). For TTFT perception, mirror
+        # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
+        # (display.answer_wrap: word, see _emit_stream_line) or, with "terminal", left for the
+        # terminal to soft-wrap. For TTFT perception, mirror
         # the tail of a long unfinished paragraph into the status-bar spinner.
         if (
             self._stream_buf
@@ -559,12 +576,17 @@ class CLIStreamMixin:
         if getattr(self, "_stream_table_buf", None):
             self._flush_stream_table_buf()
         if self._stream_buf:
-            line = _strip_markdown_syntax(self._stream_buf) if self.final_response_markdown == "strip" else self._stream_buf
-            self._emit_stream_line(line)
+            source = self._stream_buf
+            line = _strip_markdown_syntax(source) if self.final_response_markdown == "strip" else source
+            self._emit_stream_line(line, source_row=source)
             self._stream_buf = ""
-        if self._stream_box_opened and getattr(self, "_stream_box_live", False) and not getattr(self, "_modern_layout", False):
-            w = self._scrollback_box_width()
-            _cprint(f"{_ACCENT}╰{'─' * (w - 2)}╯{_RST}")
+        if self._stream_box_opened and getattr(self, "_stream_box_live", False):
+            if getattr(self, "_modern_layout", False):
+                from hermes_cli.cli_modern_layout import closing_separator
+                _cprint(closing_separator(True))
+            else:
+                w = self._scrollback_box_width()
+                _cprint(f"{_ACCENT}╰{'─' * (w - 2)}╯{_RST}")
         self._stream_box_live = False
         self._release_held_status_lines()
 
@@ -585,6 +607,7 @@ class CLIStreamMixin:
         self._stream_table_buf = []
         self._in_stream_table = False
         self._stream_box_live = False
+        self._wrap_in_fence = None  # display.answer_wrap: the open ``` fence of this answer, if any
 
     def _slow_command_status(self, command: str) -> str:
         """Return a user-facing status message for slower slash commands."""
@@ -705,7 +728,7 @@ class CLIStreamMixin:
         from agent.display import bridge_generating_phrase, get_tool_emoji
         what = bridge_generating_phrase(tool_name) or tool_name
         if getattr(self, "_modern_layout", False):  # the composer rule shows it; scrollback stays quiet
-            self._spinner_text = t("cli.modern.preparing", what=what)
+            self._spinner_text = f"{get_tool_emoji(tool_name, default='⚡')} {t('cli.modern.preparing', what=what)}"
             self._invalidate()
             return
         _cprint(f"  ┊ {t('cli.stream.tool_preparing', emoji=get_tool_emoji(tool_name, default='⚡'), what=what)}")
@@ -748,6 +771,7 @@ class CLIStreamMixin:
         if event_type == "tool.started":
             self._pet_reasoning = False
             self.__dict__.pop("_tool_gen_announced", None)
+            self._voice_realtime_narrate_tool(function_name)  # ty: ignore[missing-attribute]
         elif event_type == "tool.completed" and kwargs.get("is_error"):
             self._pet_turn_error = True
         elif event_type and event_type.startswith("reasoning"):
@@ -755,6 +779,7 @@ class CLIStreamMixin:
 
         if event_type == "tool.completed":
             self._tool_start_time = 0.0
+            self._forget_tool_label(function_name)
             self._turn_summary_record(
                 function_name, kwargs.get("result"), kwargs.get("is_error", False))
             # Focus view: count the hidden scrollback line for the post-turn recovery report.
@@ -764,7 +789,7 @@ class CLIStreamMixin:
                 except Exception:
                     pass
             # "verbose" must commit the same line as "all": non-streaming calls (MoA aggregator,
-            # copilot-acp) never emit the "preparing" line, so nothing else builds history.
+            # ACP subprocess providers) never emit the "preparing" line, so nothing else builds history.
             if function_name and self.tool_progress_mode in {"new", "all", "verbose"}:
                 duration = kwargs.get("duration", 0.0)
                 # Pop stored args from tool.started for this function
@@ -774,6 +799,7 @@ class CLIStreamMixin:
                     del self._pending_tool_info[function_name]
                 # "new" mode: skip consecutive repeats of the same tool
                 if self.tool_progress_mode == "new" and function_name == self._last_scrollback_tool:
+                    self._print_tool_image(function_name, stored_args, kwargs.get("result"), kwargs.get("is_error"))
                     self._invalidate()
                     return
                 self._last_scrollback_tool = function_name
@@ -783,6 +809,7 @@ class CLIStreamMixin:
                                                 kwargs.get("is_error", False)))
                 except Exception:
                     pass
+                self._print_tool_image(function_name, stored_args, kwargs.get("result"), kwargs.get("is_error"))
                 # One-time /verbose hint on the first long tool in the noisiest mode; latched
                 # on self and persisted to config.yaml.
                 try:
@@ -802,7 +829,7 @@ class CLIStreamMixin:
             self._invalidate()
             return
         if event_type != "tool.started":
-            return
+            return self._show_tool_progress(event_type, function_name, preview, kwargs.get("percent"))
         if function_name and not function_name.startswith("_"):
             from agent.display import get_tool_preview_max_len, tool_row_emoji
             label = preview or function_name
@@ -810,10 +837,29 @@ class CLIStreamMixin:
             if _pl > 0 and len(label) > _pl:
                 label = label[:_pl - 3] + "..."
             self._spinner_text = f"{tool_row_emoji(function_name, function_args)} {label}"
+            self.__dict__.setdefault("_running_tool_labels", {}).setdefault(function_name, []).append(self._spinner_text)
             self._tool_start_time = time.monotonic()
             # Store args for stacked scrollback line on completion
             self._pending_tool_info.setdefault(function_name, []).append(
                 function_args if function_args is not None else {})
+            self._invalidate()
+
+    def _forget_tool_label(self, function_name) -> None:
+        labels = self.__dict__.get("_running_tool_labels", {})
+        if labels.get(function_name):
+            labels[function_name].pop(0)
+            if not labels[function_name]:
+                del labels[function_name]
+
+    def _show_tool_progress(self, event_type, function_name, message, percent) -> None:
+        """Live MCP progress rides the spinner line: ``<tool label> · 42% · message``. The CLI has one
+        spinner, so progress shows only while exactly one call of that tool runs and nothing else does:
+        with parallel calls the label could belong to another call (tool.started carries no call id)."""
+        labels = self.__dict__.get("_running_tool_labels", {})
+        running = labels.get(function_name) or []
+        if event_type == "tool.progress" and len(running) == 1 and sum(map(len, labels.values())) == 1:
+            parts = [running[0]] + ([f"{percent}%"] if percent is not None else []) + ([message] if message else [])
+            self._spinner_text = " · ".join(parts)
             self._invalidate()
 
     def _on_tool_start(self, tool_call_id: str, function_name: str, function_args: dict):
@@ -821,11 +867,20 @@ class CLIStreamMixin:
         from cli import logger
         try:
             from agent.display import capture_local_edit_snapshot
-            snapshot = capture_local_edit_snapshot(function_name, function_args)
+            # The turn's task id names its terminal backend; without one, no host snapshot.
+            task_id = getattr(getattr(self, "agent", None), "_current_task_id", None)
+            snapshot = capture_local_edit_snapshot(function_name, function_args, task_id=task_id)
             if snapshot is not None:
                 self._pending_edit_snapshots[tool_call_id] = snapshot
         except Exception:
             logger.debug("Edit snapshot capture failed for %s", function_name, exc_info=True)
+
+    def _print_tool_image(self, function_name, args, result, is_error) -> None:
+        """Show the local image a finished tool produced or looked at (``display.inline_images``)."""
+        from agent.terminal_image import tool_image_path
+        from hermes_cli.cli_inline_images import print_inline_images
+        if path := tool_image_path(function_name, args, result, is_error=bool(is_error)):
+            print_inline_images(self, [path])
 
     def _on_tool_complete(self, tool_call_id: str, function_name: str, function_args: dict, function_result: str):
         """Render file edits with inline diff after write-capable tools complete."""

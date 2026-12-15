@@ -15,13 +15,13 @@ import time
 from datetime import datetime
 
 from agent.i18n import t
+from wcwidth import wcswidth
 
 logger = logging.getLogger(__name__)
 
 _SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _RST, _BOLD, _DIM = "\x1b[0m", "\x1b[1m", "\x1b[2m"
 _RED = "\x1b[38;2;239;83;80m"
-_TITLE_MAX = 72
 
 
 def is_modern(cli) -> bool:
@@ -36,6 +36,166 @@ def layout_from_config(display: dict) -> bool:
 def busy_input_mode_from_config(display: dict) -> str:
     """``display.busy_input_mode``; unset interrupts in both layouts (Tab still queues in this one)."""
     return str((display or {}).get("busy_input_mode") or "interrupt").strip().lower()
+
+
+def answer_wrap_from_config(display: dict) -> bool:
+    """``display.answer_wrap: word`` (the default) word-wraps prose rows to the terminal width;
+    ``terminal`` prints each row whole and lets the terminal soft-wrap it.
+
+    A terminal wraps at the last cell, so it breaks mid-word; wrapping here puts the break on a
+    space instead. The cost: an inserted break is a real newline, so prose copied out of the
+    scrollback comes back hard-wrapped (code, tables and URLs are never wrapped).
+    ``terminal`` trades the mid-word breaks back for whole-line copy."""
+    return str((display or {}).get("answer_wrap", "word") or "word").strip().lower() != "terminal"
+
+
+# Markdown that must never be re-broken: a fence line, an indented code line, a table row. A fence
+# may open on a list item's own line ("- ```sh"), as it does when a step carries its command.
+_FENCE_ROW_RE = re.compile(r"^(?:\s*>\s?)*\s*(?:(?:[-*+]|\d{1,3}[.)])\s+)?(`{3,}|~{3,})")
+_CODE_ROW_RE = re.compile(r"^(?:\t| {4,})")
+_LIST_MARKER_RE = re.compile(r"^(?:[-*+]|\d{1,3}[.)])\s+")
+# The prefix a wrapped row keeps on every continuation: leading whitespace, plus any "> " quote markers.
+_ROW_PREFIX_RE = re.compile(r"^(?:\s*>\s?)*\s*")
+# CSI/OSC escapes: measured text drops them (wcswidth returns -1 on control bytes), output keeps them.
+# OSC covers both terminators (BEL and ST = ESC \), so an OSC-8 hyperlink measures its link text only.
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\](?:[^\x07\x1b]|\x1b(?!\\))*(?:\x07|\x1b\\)")
+
+
+def _cells(text: str) -> int:
+    """Display width of ``text`` with escapes removed; falls back to len() when wcwidth cannot measure."""
+    visible = _ANSI_ESCAPE_RE.sub("", text)
+    width = wcswidth(visible)
+    return len(visible) if width < 0 else width
+
+
+def _is_table_row(row: str) -> bool:
+    """A markdown table row: the stream's own permissive test, plus the two-column form the stream
+    detector misses (``a | b`` has one pipe, no leading pipe). Wrapping one corrupts the table."""
+    from agent.markdown_tables import looks_like_table_row
+    return looks_like_table_row(row) or " | " in row
+
+
+def wrap_prose(row: str, width: int) -> list[str]:
+    """Word-wrap one printed prose row to ``width`` display cells.
+
+    A token wider than the row (a URL, a path, a hash) is never split, so that row overflows and
+    the terminal finishes the job — the same rule rich and pi's renderer use. Fence lines, code
+    (tab or 4-space indent), and table rows come back untouched: re-breaking them corrupts what
+    they encode, and they are the rows a user copies. A row that already fits is returned
+    unchanged, whitespace and all. A list item keeps its marker on the first row and hangs its
+    continuations under the text; a quoted row keeps its ``>`` markers; each row is measured
+    against its own prefix so a continuation can never overflow."""
+    if width <= 0 or not row or _FENCE_ROW_RE.match(row) or _CODE_ROW_RE.match(row):
+        return [row]
+    if _is_table_row(row):
+        return [row]
+    # Inline escapes (model-emitted colour) cannot be split across rows without re-opening the
+    # style on every continuation: leave such a row to the terminal, as the default mode does.
+    if _ANSI_ESCAPE_RE.search(row):
+        return [row]
+    prefix_match = _ROW_PREFIX_RE.match(row)
+    prefix = prefix_match.group(0) if prefix_match else ""
+    body = row[len(prefix):]
+    if not body:
+        return [row]
+    if _cells(row) <= width:
+        return [row]
+    marker = _LIST_MARKER_RE.match(body)
+    hang = prefix + " " * marker.end() if marker else prefix
+    first_budget, cont_budget = width - _cells(prefix), width - _cells(hang)
+    if first_budget <= 0 or cont_budget <= 0:
+        return [row]
+    # Keep the original separators (a run of spaces inside inline code is content, not noise).
+    words = re.findall(r"\S+", body)
+    if not words:
+        return [row]
+    seps = re.findall(r"\s+", body)
+    rows: list[str] = []
+    current, on_first_row = words[0], True
+    for index, word in enumerate(words[1:]):
+        candidate = current + (seps[index] if index < len(seps) else " ") + word
+        if _cells(candidate) <= (first_budget if on_first_row else cont_budget):
+            current = candidate
+        else:
+            rows.append(current)
+            current, on_first_row = word, False
+    rows.append(current)
+    return [prefix + rows[0]] + [hang + cont for cont in rows[1:]]
+
+
+def _fence_marker(row: str) -> tuple[str, int] | None:
+    """``(char, run length)`` for a ``` / ~~~ line, else None."""
+    match = _FENCE_ROW_RE.match(row or "")
+    if not match:
+        return None
+    run = match.group(1)
+    return (run[0], len(run))
+
+
+# A CLOSING fence carries nothing but whitespace after the run (after the same "> " prefixes the
+# opener allows); ```literal is an opener, not a close.
+_FENCE_CLOSE_RE = re.compile(r"^(?:\s*>\s?)*\s*(?:`{3,}|~{3,})\s*$")
+
+
+def _next_fence(source: str, fence: tuple[str, int] | None) -> tuple[bool, tuple[str, int] | None]:
+    """Whether source row ``source`` is code (a fence line, inside a fence, or indented), and the
+    fenced-block state after it. A fence opens on a run of ``` or ~~~, and closes only on a line
+    that is that same character, at least as long, with nothing but whitespace after it — so an
+    inner ``` or a ``~~~literal`` inside a longer block stays content."""
+    marker = _fence_marker(source)
+    if marker is None:
+        return fence is not None or bool(_CODE_ROW_RE.match(source)), fence
+    if fence is None:
+        return True, marker
+    closes = fence[0] == marker[0] and marker[1] >= fence[1] and _FENCE_CLOSE_RE.match(source)
+    return True, None if closes else fence
+
+
+def wrap_stream_row(printed_row: str, width: int, *, source_row: str | None = None,
+                    fence: tuple[str, int] | None = None) -> tuple[list[str], tuple[str, int] | None]:
+    """Rows for one streamed answer line, plus the fenced-block state after it.
+
+    ``source_row`` is the row before markdown stripping (``final_response_markdown: strip`` removes
+    the fence markers, and code must still be recognised as code)."""
+    is_code, fence = _next_fence(printed_row if source_row is None else source_row, fence)
+    return ([printed_row] if is_code else wrap_prose(printed_row, width)), fence
+
+
+def _strip_markdown(text: str) -> str:
+    """Late import of the markdown stripper (its own home pulls the ``cli`` facade in at call time).
+
+    A named seam so tests can substitute a stripper without importing the whole CLI."""
+    from hermes_cli.cli_render import _strip_markdown_syntax
+    return _strip_markdown_syntax(text)
+
+
+def wrap_answer_rows(text: str, width: int, *, strip: bool = False) -> list[str]:
+    """Rows for a whole non-streamed answer, wrapped with the same prose/code/fence rules.
+
+    Rows are classified as code or prose on the SOURCE text, before ``final_response_markdown:
+    strip`` deletes the fence markers and collapses blank lines (which would misalign a row-by-row
+    pairing). Each run of code or prose is then stripped on its own, so an emphasis span that
+    crosses a newline inside a paragraph still loses both markers; blank rows pass through."""
+    rows: list[str] = []
+    run: list[str] = []
+    run_is_code, fence = False, None
+
+    def flush() -> None:
+        shown = _strip_markdown("\n".join(run)).split("\n") if strip and run else run
+        rows.extend(shown if run_is_code else [r for row in shown for r in wrap_prose(row, width)])
+        run.clear()
+
+    for source in (text or "").split("\n"):
+        is_code, fence = _next_fence(source, fence)
+        if is_code != run_is_code or (not is_code and not source.strip()):
+            flush()
+            run_is_code = is_code
+        if not is_code and not source.strip():
+            rows.append(source)
+            continue
+        run.append(source)
+    flush()
+    return rows
 
 
 def _skin_hex(key: str, fallback: str) -> str:
@@ -70,10 +230,33 @@ def prompt_glyph() -> str:
 _SEPARATOR_WIDTH = 40
 
 
+# Every block (user message, reasoning, answer) is framed the same way: blank line, bar, content,
+# bar, blank line. A closing bar leaves the blank line owed; whatever prints next (a tool row, the
+# turn footer) pays it, and an opening bar pays it with its own leading blank line.
+_GAP_PENDING = False
+
+
 def separator(accent: bool) -> str:
-    """The bar above each user message and answer (accent) or reasoning block (dim)."""
+    """An opening bar: accent for user messages and answers, dim for reasoning. Every caller prints
+    a blank line ahead of it, so it also settles a gap the previous block owes."""
+    global _GAP_PENDING
+    _GAP_PENDING = False
     color = _fg(_skin_hex("ui_accent", "#FFBF00")) if accent else _DIM
     return f"{color}{'─' * _SEPARATOR_WIDTH}{_RST}"
+
+
+def closing_separator(accent: bool) -> str:
+    """The bar that closes a block; the blank line after it is owed to whatever prints next."""
+    global _GAP_PENDING
+    bar = separator(accent)
+    _GAP_PENDING = True
+    return bar
+
+
+def _take_gap() -> str:
+    global _GAP_PENDING
+    gap, _GAP_PENDING = ("\n" if _GAP_PENDING else ""), False
+    return gap
 
 
 def user_echo_markup(text: str, accent_hex: str, ts_suffix: str = "") -> str:
@@ -89,21 +272,11 @@ def answer_label(timestamp: str = "") -> str:
     return f"\n{separator(True)}\n{_fg(_skin_hex('ui_accent', '#FFBF00'), bold=True)}{glyph} {name}{_RST}{stamp}"
 
 
-def thought_title(text: str) -> str:
-    """Short title for a reasoning block: its first ``**bold**`` heading, else its first sentence."""
-    text = (text or "").strip()
-    match = re.search(r"\*\*(.+?)\*\*", text)
-    title = match.group(1) if match else re.split(r"(?<=[.!?])\s|\n", text, maxsplit=1)[0]
-    title = " ".join(title.split()).strip("*# ")
-    return title if len(title) <= _TITLE_MAX else title[:_TITLE_MAX - 1].rstrip() + "…"
-
-
-def thought_line(seconds: float | None, text: str) -> str:
-    """``∴ Thought for 3s · Planning the change`` (dim italic), closing a reasoning block."""
-    title = thought_title(text)
+def thought_line(seconds: float | None) -> str:
+    """``∴ Thought for 3s`` (dim italic), closing a reasoning block. No title: the reasoning is
+    printed right above, so any excerpt of it would repeat what the user just read."""
     took = t("cli.modern.thought_for", seconds=f"{max(seconds or 0.0, 0.0):.0f}") if seconds else t("cli.modern.thought")
-    body = f"{took} · {title}" if title else took
-    return f"\x1b[2;3m∴ {body}{_RST}"
+    return f"\x1b[2;3m∴ {took}{_RST}"
 
 
 _REASONING_PREVIEW_LINES = 10  # classic's post-hoc reasoning box shows this many unless /reasoning full
@@ -119,35 +292,39 @@ def thought_rows(seconds: float | None, text: str, full: bool) -> list[str]:
     lines unless ``full``, as classic), then the ``∴ Thought for 3s`` summary."""
     lines = (text or "").strip().splitlines()
     shown = lines if full or len(lines) <= _REASONING_PREVIEW_LINES else lines[:_REASONING_PREVIEW_LINES]
-    rows = [separator(False), *(reasoning_text_line(line) for line in shown)]
+    rows = ["", separator(False), *(reasoning_text_line(line) for line in shown)]
     if len(shown) < len(lines):
         rows.append(f"{_DIM}  {t('cli.chat.reasoning_more_lines', count=len(lines) - len(shown))}{_RST}")
-    return [*rows, thought_line(seconds, text)]
+    return [*rows, thought_line(seconds), closing_separator(False)]
 
 
 def completed_tool_line(cli, function_name: str, args: dict | None, duration: float, result=None,
                         is_error: bool = False) -> str:
     """The scrollback line for a finished tool call in the active layout."""
     if is_modern(cli):
-        return tool_row(function_name, args, duration, result, is_error)
+        return _take_gap() + tool_row(function_name, args, duration, result, is_error)
     from agent.display import get_cute_tool_message
     return f"  {get_cute_tool_message(function_name, args, duration, result=result)}"
 
 
 def tool_row(function_name: str, args: dict | None, duration: float, result=None, is_error: bool = False) -> str:
-    """``● Read calc.py  0.2s`` / ``✗ Ran $ pytest -q  0.4s [exit 1]`` — one row per completed call."""
-    from agent.display import get_tool_row_parts
+    """``📖 Read calc.py  0.2s`` / ``✗ $ pytest -q  0.4s [exit 1]`` — one row per completed call, led by
+    the tool's emoji (the classic ``┊`` row's), or a red ``✗`` when that entry failed. A tool in
+    ``NEUTRAL_FAILURE_TOOLS`` keeps its emoji and shows the reason dim."""
+    from agent.display import get_tool_row_parts, is_neutral_failure
     rows = get_tool_row_parts(function_name, args or {}, result, is_error=bool(is_error))
+    neutral = is_neutral_failure(function_name, result)
     out = []
-    for index, (verb, detail, suffix) in enumerate(rows):
+    for index, (emoji, verb, detail, suffix) in enumerate(rows):
         verb = (verb or function_name).strip()
-        line = f"{f'{_RED}✗{_RST}' if suffix is not None else '●'} {_BOLD}{verb[:1].upper()}{verb[1:]}{_RST}"
+        mark = f"{_RED}✗{_RST}" if suffix is not None and not neutral else (emoji or "●")
+        line = f"{mark} {_BOLD}{verb[:1].upper()}{verb[1:]}{_RST}"
         if detail:
             line += f" {detail}"
         if index == len(rows) - 1 and duration >= 0.1:
             line += f"  {_DIM}{duration:.1f}s{_RST}"
         if suffix:
-            line += f"{_RED}{suffix}{_RST}"
+            line += f"{_DIM if neutral else _RED}{suffix}{_RST}"
         out.append(line)
     return "\n".join(out)
 
@@ -199,7 +376,7 @@ def turn_footer(summary: str) -> str:
     """``─ 12.4s · read 3 files · edited 1 file +4 -0 · 7:02 AM`` closing each turn."""
     body = summary.lstrip("⋯ ").strip()
     clock = datetime.now().strftime("%-I:%M %p") if os.name != "nt" else datetime.now().strftime("%I:%M %p")
-    return f"{_DIM}─ {body} · {clock}{_RST}" if body else f"{_DIM}─ {clock}{_RST}"
+    return _take_gap() + (f"{_DIM}─ {body} · {clock}{_RST}" if body else f"{_DIM}─ {clock}{_RST}")
 
 
 # ── live region (prompt_toolkit fragments, redrawn every frame) ─────────────────────────────
@@ -318,7 +495,7 @@ def _status_line_fragments(cli) -> list:
     stash = cli._prompt_stash.indicator() if _on("stash") and hasattr(cli, "_prompt_stash") else ""
     if stash:  # a parked draft is never silently forgotten
         left += [(dim, " · "), (strong, stash)]
-    battery = snapshot.get("battery_label") or ""  # only set while /battery is on
+    battery = snapshot.get("battery_label") or ""  # only set while /statusbar battery is on
     if battery and _on("battery"):
         left[0:0] = [("", " "), (cli._battery_status_style(snapshot.get("battery_category", "dim")), battery),
                      (dim, " ·")]

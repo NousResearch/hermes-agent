@@ -45,9 +45,12 @@ _CHILD = textwrap.dedent('''
         # The selected interpreter is the shim: its SQLite probe is the runtime-safety fact.
         sys.executable = os.environ["PROBE_SHIM"]
     import hermes_yaml as yaml
-    from hermes_cli.config import DEFAULT_CONFIG
+    from hermes_cli.config import DEFAULT_CONFIG, ensure_hermes_home
     home = Path(os.environ["HERMES_HOME"])
     home.mkdir(parents=True, exist_ok=True)
+    # The process's first config read secures the home (0700) once. Do it now, as a real process
+    # has by the time it runs the update tail: config-ro's later chmod must stay in force.
+    ensure_hermes_home()
     (home / "config.yaml").write_text(yaml.safe_dump({
         "_config_version": DEFAULT_CONFIG["_config_version"] - 1,
         "telemetry": {"shared_metrics": {"enabled": False}},
@@ -56,7 +59,11 @@ _CHILD = textwrap.dedent('''
     from hermes_cli import gateway_migrate, update_cmd, update_cmd_fleet as fleet
     from hermes_cli import update_cmd_fleet_verify as verify, update_cmd_maint as maint
     entered = cell / "migration-entered"
-    gateway_migrate.maybe_auto_migrate_after_update = lambda: entered.write_text("entered")
+
+    def mark_migration_entered() -> None:
+        entered.write_text("entered", encoding="utf-8")
+
+    gateway_migrate.maybe_auto_migrate_after_update = mark_migration_entered
     real_restart = update_cmd._restart_gateway_fleet_after_update
     update_cmd._restart_gateway_fleet_after_update = lambda plan, gateway_mode: fleet._GatewayRestartOutcome(
         incomplete=False, phase_errors=[], pre_restart_gateway_pids=[], restarted_services=[],
@@ -64,6 +71,9 @@ _CHILD = textwrap.dedent('''
     update_cmd._fleet_restart_skip_reason = lambda plan: None
     update_cmd._surviving_pre_update_serve_runtimes = lambda plan: []
     maint._refresh_dashboard_after_update = lambda **kwargs: None
+    # A detached git writer would outlive the test in its deleted tmp checkout.
+    from hermes_cli import git_commit_graph
+    git_commit_graph.spawn_commit_graph_refresh = lambda root: False
     verify._print_legacy_units_warning = lambda: None
     verify._collect_fleet_snapshot = lambda *args: []
     windows_resume = None

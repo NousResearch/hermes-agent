@@ -1899,7 +1899,9 @@ const desktopLog = createDesktopLogBuffer({
   directory: path.dirname(DESKTOP_LOG_PATH),
   flushMs: DESKTOP_LOG_FLUSH_MS,
   maxChars: DESKTOP_LOG_BUFFER_MAX_CHARS,
-  mkdir: directory => fs.promises.mkdir(directory, { recursive: true }),
+  mkdir: async directory => {
+    await fs.promises.mkdir(directory, { recursive: true })
+  },
   mkdirSync: directory => fs.mkdirSync(directory, { recursive: true }),
   path: DESKTOP_LOG_PATH,
   rotate: () => rotateDesktopLogIfNeededAsync(),

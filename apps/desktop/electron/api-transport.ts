@@ -243,7 +243,10 @@ function withRequestDeadline<T>(
   const fail = settle(reject)
 
   timer = setTimeout(() => {
-    const error = new Error(`Timed out waiting for Hermes backend after ${timeoutMs}ms`)
+    // Worded "connecting" on purpose: isCloudColdStart reads this exact prefix
+    // off the IPC-crossed message to park a sleeping Cloud machine instead of
+    // reporting a failed dial (cloud-cold-start.ts).
+    const error = new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`)
 
     req.destroy(error)
     fail(error)

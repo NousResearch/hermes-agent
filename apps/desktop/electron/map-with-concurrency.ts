@@ -19,12 +19,23 @@ export async function mapWithConcurrency<T, R>(
   const results: R[] = new Array(items.length)
   const workers = Math.min(Math.max(1, Math.floor(limit)), items.length)
   let next = 0
+  // Set when a worker rejects: the caller already saw the failure (like
+  // `Promise.all`), so surviving workers must not launch items nobody is
+  // waiting for — against a stalled gateway each launch takes a pool socket.
+  let failed = false
 
   const consume = async (): Promise<void> => {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const index = next
       next += 1
-      results[index] = await mapItem(items[index], index)
+
+      try {
+        results[index] = await mapItem(items[index], index)
+      } catch (error) {
+        failed = true
+
+        throw error
+      }
     }
   }
 

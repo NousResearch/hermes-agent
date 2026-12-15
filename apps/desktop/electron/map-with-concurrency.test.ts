@@ -90,4 +90,35 @@ describe('mapWithConcurrency', () => {
       ['y', 1]
     ])
   })
+
+  it('stops launching unstarted items once a worker rejects', async () => {
+    const started: number[] = []
+    const { promise: gate, resolve: openGate } = Promise.withResolvers<void>()
+
+    const running = mapWithConcurrency([0, 1, 2, 3, 4, 5], 2, async item => {
+      started.push(item)
+
+      if (item === 0) {
+        throw new Error('boom')
+      }
+
+      await gate
+
+      return item
+    })
+
+    await expect(running).rejects.toThrow('boom')
+    expect(started).toEqual([0, 1])
+
+    // The surviving worker was mid-item when its peer rejected: once that read
+    // finishes it must not pick up items 2-5 for a result nobody reads. Drain
+    // the microtasks it would need to launch and settle those items.
+    openGate()
+
+    for (let turn = 0; turn < 10; turn += 1) {
+      await Promise.resolve()
+    }
+
+    expect(started).toEqual([0, 1])
+  })
 })

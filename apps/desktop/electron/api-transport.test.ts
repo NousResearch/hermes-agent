@@ -481,7 +481,7 @@ describe('withRequestDeadline', () => {
       await vi.advanceTimersByTimeAsync(1)
 
       expect(destroyed).toHaveLength(1)
-      expect(destroyed[0].message).toBe('Timed out waiting for Hermes backend after 250ms')
+      expect(destroyed[0].message).toBe('Timed out connecting to Hermes backend after 250ms')
       expect(reject).toHaveBeenCalledTimes(1)
       expect(reject).toHaveBeenCalledWith(destroyed[0])
       // Fired timer is gone, and the loser (a destroyed request's 'error'
@@ -545,7 +545,7 @@ describe('withRequestDeadline', () => {
       })
 
     try {
-      await expect(queued()).rejects.toThrow('Timed out waiting for Hermes backend after 100ms')
+      await expect(queued()).rejects.toThrow('Timed out connecting to Hermes backend after 100ms')
       // The deadline dropped the queued request, not the stalled one.
       expect(hung.destroyed).toBe(false)
     } finally {

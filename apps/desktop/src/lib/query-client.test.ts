@@ -159,6 +159,28 @@ describe('shouldRetryQuery', () => {
     }
   })
 
+  it('does not retry an AbortError cancellation', () => {
+    const aborted = Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })
+    const signalled = new Error('signal is aborted without reason')
+    const messageOnly = new Error('The operation was aborted')
+
+    for (const error of [aborted, signalled, messageOnly]) {
+      expect(shouldRetryQuery(0, error)).toBe(false)
+    }
+  })
+
+  it('retries connection aborts that are not cancellations, exactly once', () => {
+    const econnaborted = Object.assign(new Error('connect ECONNABORTED'), { code: 'ECONNABORTED' })
+    const connectionAborted = new Error('net::ERR_CONNECTION_ABORTED')
+    // A mid-response TCP reset reaches the renderer as a bare Error('aborted').
+    const transportAborted = new Error('aborted')
+
+    for (const error of [econnaborted, connectionAborted, transportAborted]) {
+      expect(shouldRetryQuery(0, error)).toBe(true)
+      expect(shouldRetryQuery(1, error)).toBe(false)
+    }
+  })
+
   it('stops immediately when the local disk is full', () => {
     const enospc = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
     const edquot = Object.assign(new Error('EDQUOT: disk quota exceeded'), { code: 'EDQUOT' })

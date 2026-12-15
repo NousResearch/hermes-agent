@@ -18,13 +18,12 @@ export const queryClient = new QueryClient({
 // disk-full read became a 3x-amplified 30-60s stall per query (#HADESK-916).
 const MAX_QUERY_RETRIES = 1
 
-// Lowercase fragments of failures a retry cannot fix: a timeout/abort burns the
-// same wall clock again, and a full local disk (`ENOSPC`, `EDQUOT`, SQLite's
+// Lowercase fragments of failures a retry cannot fix: a timeout burns the same
+// wall clock again, and a full local disk (`ENOSPC`, `EDQUOT`, SQLite's
 // `SQLITE_FULL`) stays full until the user frees space. Matched against the
 // error name, message and `code` so both `httpStatusError`'s "<status>: <body>"
 // shape and a raw fs error are recognised.
 const NON_RETRYABLE_TEXT = [
-  'abort',
   'timed out',
   'etimedout',
   'enospc',
@@ -35,39 +34,53 @@ const NON_RETRYABLE_TEXT = [
   'database or disk is full'
 ]
 
+// A cancellation, not a failure: the caller abandoned the request, so a retry
+// runs for nobody. A bare `abort` fragment cannot express that — it also catches
+// real transport errors (`ECONNABORTED`, `net::ERR_CONNECTION_ABORTED`, a
+// mid-response `Error('aborted')`) that deserve their one retry — so match the
+// cancellation shapes explicitly.
+const ABORT_CANCELLATIONS = ['aborterror', 'the operation was aborted', 'signal is aborted']
+
 // 4xx answers are the client's fault (bad request, auth, gone): retrying only
 // repeats them. 408 (request timeout) and 429 (rate limited) are worth one.
 const RETRYABLE_4XX = new Set([408, 429])
 
+/** `value` as a string-keyed record, or null when it is not object-shaped. */
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : null
+}
+
 /** Numeric field of an unknown error object; NaN when absent or non-numeric. */
 function numberField(source: unknown, key: string): number {
-  if (!source || typeof source !== 'object' || !(key in source)) {
+  const record = asRecord(source)
+
+  if (!record || !(key in record)) {
     return NaN
   }
 
-  const value = Number(source[key])
+  const value = Number(record[key])
 
   return Number.isFinite(value) ? value : NaN
 }
 
 /** String field of an unknown error object; '' when absent or not a string. */
 function textField(source: unknown, key: string): string {
-  if (!source || typeof source !== 'object' || !(key in source)) {
+  const record = asRecord(source)
+
+  if (!record || !(key in record)) {
     return ''
   }
 
-  const value = source[key]
+  const value = record[key]
 
   return typeof value === 'string' ? value : ''
 }
 
 /** `status` of an axios-shaped `error.response`, NaN when there is none. */
 function responseStatus(error: unknown): number {
-  if (!error || typeof error !== 'object' || !('response' in error)) {
-    return NaN
-  }
+  const record = asRecord(error)
 
-  return numberField(error.response, 'status')
+  return record && 'response' in record ? numberField(record.response, 'status') : NaN
 }
 
 function queryErrorStatus(error: unknown): number {
@@ -99,8 +112,8 @@ function queryErrorText(error: unknown): string {
  *
  * `failureCount` is TanStack's count of failures so far (0 on the first), so
  * `failureCount < MAX_QUERY_RETRIES` allows exactly one retry. Non-retryable
- * failures — 4xx, timeouts/aborts, disk-full — return false immediately instead
- * of paying the retry delay for a guaranteed failure.
+ * failures — 4xx, timeouts, cancellations, disk-full — return false immediately
+ * instead of paying the retry delay for a guaranteed failure.
  */
 export function shouldRetryQuery(failureCount: number, error: unknown): boolean {
   if (failureCount >= MAX_QUERY_RETRIES) {
@@ -114,6 +127,10 @@ export function shouldRetryQuery(failureCount: number, error: unknown): boolean 
   }
 
   const text = queryErrorText(error)
+
+  if (ABORT_CANCELLATIONS.some(fragment => text.includes(fragment))) {
+    return false
+  }
 
   return !NON_RETRYABLE_TEXT.some(fragment => text.includes(fragment))
 }

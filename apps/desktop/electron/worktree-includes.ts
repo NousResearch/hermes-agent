@@ -213,7 +213,23 @@ function reachableFrom(start: string, limit: number): string[] | null {
     let entries: fs.Dirent[]
 
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true })
+      const handle = fs.opendirSync(dir, { bufferSize: Math.min(32, budget + 1) })
+
+      try {
+        entries = []
+        // One lookahead distinguishes an exact fit from a truncated scan.
+        while (entries.length <= budget) {
+          const entry = handle.readSync()
+
+          if (!entry) {
+            break
+          }
+
+          entries.push(entry)
+        }
+      } finally {
+        handle.closeSync()
+      }
     } catch {
       continue
     }

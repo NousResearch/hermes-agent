@@ -6,6 +6,7 @@ these names; ``_cprint`` is imported lazily from ``cli`` to avoid a cycle.
 """
 import concurrent.futures
 import fnmatch
+import itertools
 import json
 import logging
 import os
@@ -394,7 +395,8 @@ def _reachable_from(start: Path):
     while stack:
         try:
             with os.scandir(stack.pop()) as it:
-                entries = list(it)
+                # One lookahead distinguishes an exact fit from a truncated scan.
+                entries = list(itertools.islice(it, budget + 1))
         except OSError:
             continue
         budget -= len(entries)

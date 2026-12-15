@@ -230,9 +230,13 @@ async def test_a_lost_steer_ack_reconciles_by_admission_id_and_never_runs_the_co
         await _drained(authority)
         retry = await _call(conn, 'prompt.steer_queued', admission_id=queued.admission_id)
         receipt = await _call(conn, 'prompt.receipt', admission_id=queued.admission_id)
-    assert retry.get('error', {}).get('data', {}).get('reason') == 'admission_started', retry
+    evidence = 'consumed' if answered else 'needs_confirmation'
+    refused = retry.get('error', {}).get('data', {})
+    # The refusal keeps its reason and names what the delivery reached; it never invites a resend.
+    assert (refused.get('reason'), refused.get('field')) == ('admission_started', 'admission_id'), retry
+    assert refused['detail'].startswith(f'steer_evidence={evidence}: ') and 'resend' not in refused['detail']
     assert (receipt['result']['status'], receipt['result']['outcome']) == ('terminal', 'interrupted'), receipt
-    assert receipt['result']['steer_evidence'] == ('consumed' if answered else 'needs_confirmation')
+    assert receipt['result']['steer_evidence'] == evidence
     assert ran == ['running'], 'the correction never runs again as its own turn'
 
 

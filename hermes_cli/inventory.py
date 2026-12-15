@@ -10,7 +10,7 @@ from threading import Lock, Thread, current_thread
 from typing import Any, Optional
 from datetime import UTC
 
-from agent.account_usage_route import SessionUsageRoute
+from agent.allowance.route import SessionUsageRoute
 
 _pricing_prewarm_lock = Lock()
 _pricing_prewarm_threads: dict[tuple[str, tuple[tuple[str, str], ...]], Thread] = {}
@@ -24,8 +24,8 @@ class ConfigContext:
     current_provider: str
     current_model: str
     current_base_url: str
-    user_providers: dict
-    custom_providers: list
+    user_providers: dict = field(repr=False)
+    custom_providers: list = field(repr=False)
     excluded_providers: Optional[list] = None
     session_route: Optional[SessionUsageRoute] = field(default=None, repr=False)
 
@@ -67,6 +67,33 @@ def load_picker_context() -> ConfigContext:
         custom_providers=get_compatible_custom_providers(cfg),
         excluded_providers=excluded if isinstance(excluded, list) else [],
     )
+
+
+def session_picker_context(agent, *, policy=None, fallback_model=None, session_requested=False) -> ConfigContext:
+    """Build a picker under the caller's profile scope. Only a retained agent proves a live login.
+
+    A frozen policy can name a cold session's selected model, but it is not a credential. Never
+    pair a partial live route with the profile's configured endpoint or grant for a usage read.
+    """
+    ctx = load_picker_context()
+    live_provider = getattr(agent, "provider", None)
+    live_url = getattr(agent, "base_url", None)
+    provider = live_provider or getattr(policy, "provider", None)
+    base_url = live_url or getattr(policy, "base_url", None)
+    model = getattr(agent, "model", None) or getattr(policy, "model", None) or fallback_model
+    if str(provider or "").strip().lower() == "custom":
+        from hermes_cli.runtime_provider import canonical_custom_identity
+        provider = canonical_custom_identity(
+            base_url=base_url or None, config_provider=ctx.current_provider, model=model or None,
+            requested=getattr(agent, "requested_provider", None)) or provider
+    ctx = ctx.with_overrides(current_provider=provider, current_model=model, current_base_url=base_url)
+    if agent is None and not session_requested:
+        return ctx
+    client_kwargs = getattr(agent, "_client_kwargs", None) or {}
+    route = SessionUsageRoute.capture(
+        provider if live_provider else "", live_url, getattr(agent, "api_key", None),
+        default_query=client_kwargs.get("default_query") if isinstance(client_kwargs, dict) else True)
+    return replace(ctx, session_route=route)
 
 
 def _slug(row: dict) -> str:
@@ -363,7 +390,7 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
         if not slug or row.get("is_user_defined"):
             continue
         route = context.session_route if context else None
-        if route and route.provider in ("", slug):
+        if route and route.provider in ("", slug) and (not route.proven() or pooled_sizes.get(slug, 0) < 2):
             _session_usage(row, route, entry_requests)
             continue
         if row.get("authenticated") is False:
@@ -385,6 +412,10 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
         if pooled_sizes.get(slug, 0) < 2:
             if not supports_usage:
                 continue
+            if slug in ("openrouter", "openai-codex"):
+                from agent.allowance.route import native_ambient_route
+                if not native_ambient_route(slug):
+                    continue
             wanted.append(slug)
             snapshot = cached_account_usage(slug)
             if policy and policy["display_mode"] == "persistent":
@@ -449,7 +480,7 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
 
     try:
         if slug == "anthropic":
-            from agent.anthropic_selection import anthropic_usage_rows, anthropic_usage_token
+            from agent.allowance.anthropic import anthropic_usage_rows, anthropic_usage_token
             entries = anthropic_usage_rows()
             active_token = anthropic_usage_token(entries)
         else:
@@ -475,6 +506,9 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
         can_poll = supports_usage and not is_dead and (
             slug != "anthropic" or (bool(active_token) and entry.runtime_api_key == active_token))
         base_url = _pool_entry_route_base_url(slug, entry) if can_poll else None
+        if can_poll and slug in ("openrouter", "openai-codex"):
+            from agent.allowance.route import destination_bound
+            can_poll = destination_bound(slug, base_url, entry.runtime_api_key)
         snapshot = cached_account_usage(slug, identity_id=identity_id, base_url=base_url) if can_poll else None
         stale = snapshot_is_stale(snapshot)
         windows = wire_windows(snapshot) if not stale else []

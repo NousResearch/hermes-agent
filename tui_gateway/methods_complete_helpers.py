@@ -131,28 +131,10 @@ def _abs_completion_prefix_exists(path_part: str) -> bool:
         return False
 
 
-def _model_picker_context(agent, *, session_requested=False):
-    """Layer live session state onto config without losing custom identity."""
-    from hermes_cli.inventory import load_picker_context
-    ctx = load_picker_context()
-    provider, base_url, model = (getattr(agent, k, "") if agent else "" for k in ("provider", "base_url", "model"))
-    if str(provider or "").strip().lower() == "custom":
-        try:
-            from hermes_cli.runtime_provider import canonical_custom_identity
-            provider = canonical_custom_identity(
-                base_url=base_url or None, config_provider=ctx.current_provider, model=model or None,
-                requested=getattr(agent, "requested_provider", None)) or provider
-        except Exception:
-            logger.debug("custom provider identity recovery failed (model picker)", exc_info=True)
-    from dataclasses import replace
-    from agent.account_usage_route import SessionUsageRoute
-
-    ctx = ctx.with_overrides(
-        current_provider=provider, current_model=model or _resolve_model(), current_base_url=base_url)
-    if agent is None and not session_requested:
-        return ctx
-    route = SessionUsageRoute.capture(provider, base_url, getattr(agent, "api_key", None))
-    return replace(ctx, session_route=route)
+def _model_picker_context(agent):
+    """Keep the legacy one-argument helper and its launch-model fallback."""
+    from hermes_cli.inventory import session_picker_context
+    return session_picker_context(agent, fallback_model=None if getattr(agent, "model", None) else _resolve_model())
 
 
 def register(server) -> None:

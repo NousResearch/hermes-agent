@@ -37,6 +37,16 @@ def calls(monkeypatch, tmp_path):
     join()
 
 
+@pytest.fixture
+def bound_mirror(calls, tmp_path):
+    home = tmp_path / "profile"
+    home.mkdir(exist_ok=True)
+    (home / "config.yaml").write_text(json.dumps({
+        "model": {"provider": "openrouter", "default": "openai/gpt-4o"},
+        "providers": {"mirror": {"base_url": MIRROR, "api_key": B}},
+    }))
+
+
 def join():
     for worker in threading.enumerate():
         if worker.name == "hermes-account-usage-refresh":
@@ -55,7 +65,7 @@ def row(key, url, provider="openrouter"):
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_session_switches_do_not_inherit_another_route_or_poll_ambient(calls, reverse):
+def test_session_switches_do_not_inherit_another_route_or_poll_ambient(calls, reverse, bound_mirror):
     routes = [(B, NATIVE, 23), (B, MIRROR, 55), (A, NATIVE, 92)]
     if reverse:
         routes.reverse()
@@ -69,7 +79,7 @@ def test_session_switches_do_not_inherit_another_route_or_poll_ambient(calls, re
     assert len(calls) == 6
 
 
-def test_late_mirror_completion_and_429_cannot_replace_or_bench_native(calls, monkeypatch):
+def test_late_mirror_completion_and_429_cannot_replace_or_bench_native(calls, monkeypatch, bound_mirror):
     started, release = threading.Event(), threading.Event()
     original = httpx.Client.get
 
@@ -80,16 +90,16 @@ def test_late_mirror_completion_and_429_cannot_replace_or_bench_native(calls, mo
         return original(client, url, headers=headers)
 
     monkeypatch.setattr(httpx.Client, "get", blocked)
-    assert not row(A, MIRROR)
+    assert not row(B, MIRROR)
     try:
         assert started.wait(5)
-        assert account_usage.fetch_account_usage("openrouter", base_url=NATIVE, api_key=A)
+        assert account_usage.fetch_account_usage("openrouter", base_url=NATIVE, api_key=B)
     finally:
         release.set()
         join()
-    cache.note_rate_limited("openrouter", 600, identity_id=cache._token_identity("openrouter", A), base_url=MIRROR)
-    assert row(A, MIRROR)["last_known"]["windows"][0]["used_percent"] == pytest.approx(55)
-    assert row(A, NATIVE)["windows"][0]["used_percent"] == pytest.approx(92)
+    cache.note_rate_limited("openrouter", 600, identity_id=cache._token_identity("openrouter", B), base_url=MIRROR)
+    assert row(B, MIRROR)["last_known"]["windows"][0]["used_percent"] == pytest.approx(55)
+    assert row(B, NATIVE)["windows"][0]["used_percent"] == pytest.approx(23)
 
 
 @pytest.mark.parametrize("key,url", [(None, NATIVE), (lambda: B, NATIVE), (B, ""), (B, "https://u:p@mirror.invalid")])
@@ -101,7 +111,7 @@ def test_unproven_session_never_inherits_ambient_or_calls_a_token_source(calls, 
     assert not calls
 
 
-def test_codex_and_anthropic_explicit_routes_never_use_an_ambient_login(calls, monkeypatch):
+def test_codex_and_anthropic_explicit_routes_never_use_an_ambient_login(calls, monkeypatch, bound_mirror):
     seen = []
 
     def get(url, headers, **kwargs):
@@ -136,3 +146,89 @@ def test_portal_plan_requires_same_inference_grant_and_endpoint(calls, monkeypat
         _apply_usage([result], context=ctx)
         assert ("plan_usage" in result) is allowed
         assert ("usage" in result) is allowed
+
+
+@pytest.mark.asyncio
+async def test_canonical_session_options_use_retained_route_not_profile(calls, monkeypatch, tmp_path, bound_mirror):
+    from gateway import session_config
+
+    home = tmp_path / "profile"
+    home.mkdir(exist_ok=True)
+    (home / ".env").write_text(f"OPENAI_API_KEY={A}\n")
+    agent = SimpleNamespace(provider="openrouter", model="openai/gpt-4o", api_key=B, base_url=MIRROR)
+    owner = SimpleNamespace(profile_id=str(home), agent=lambda _: agent, runner=None,
+                            sessions={"s": SimpleNamespace(source=None)}, authorize=lambda *args: None)
+    actor = SimpleNamespace(profile_id=str(home), capabilities={"session:read"})
+    connection = SimpleNamespace(authority=owner, actor=actor)
+    ref = SimpleNamespace(session_id="s")
+    # Only the real usage worker is allowed to issue the synthetic HTTP requests.
+    monkeypatch.setattr("hermes_cli.inventory._prewarm_pricing_async", lambda *args, **kwargs: None)
+    for _ in range(2):
+        result = await session_config.model_options(connection, ref, {"session_id": "s", "explicit_only": True})
+        join()
+    assert calls == [(MIRROR, B, "credits"), (MIRROR, B, "key")]
+    active = next(provider for provider in result["providers"] if provider["slug"] == "openrouter")
+    assert active["usage"]["windows"][0]["used_percent"] == pytest.approx(55)
+    assert not any(secret in json.dumps(result) for secret in (A, B))
+    assert MIRROR not in json.dumps(active["usage"])
+    owner.agent = lambda _: None
+    result = await session_config.model_options(connection, ref, {"explicit_only": True})
+    join()
+    assert not any(provider.get("usage") for provider in result["providers"])
+    assert len(calls) == 2
+
+
+def test_retained_session_preserves_multi_account_picker_without_aggregate(calls, tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    home = tmp_path / "profile"
+    home.mkdir(exist_ok=True)
+    rows = [{"id": label, "label": label, "source": "manual", "auth_type": "api_key", "priority": i,
+             "access_token": key, "base_url": NATIVE} for i, (label, key) in enumerate((("one", A), ("two", B)))]
+    (home / "auth.json").write_text(json.dumps({"credential_pool": {"openrouter": rows}}))
+    row(B, NATIVE)
+    join()
+    usage = row(B, NATIVE)
+    assert "windows" not in usage and "last_known" not in usage
+    assert {account["label"] for account in usage["accounts"]} == {"one", "two"}
+    assert sorted(account["windows"][0]["used_percent"] for account in usage["accounts"]) == pytest.approx([23, 92])
+
+@pytest.mark.parametrize("provider", ["openrouter", "openai-codex"])
+def test_inherited_credential_is_not_a_destination_binding(provider, calls, bound_mirror):
+    assert not row(A, MIRROR, provider)
+    join()
+    assert not calls
+    ctx = _model_picker_context(SimpleNamespace(provider=provider, model="m", api_key=B,
+                                base_url=MIRROR, _client_kwargs={"default_query": {"tenant": "t"}}))
+    assert not ctx.session_route.proven()
+
+
+def test_codex_aliases_share_one_cooldown(calls, bound_mirror, monkeypatch):
+    def limited(url, headers, **kwargs):
+        calls.append(url)
+        raise httpx.HTTPStatusError("limited", request=httpx.Request("GET", url),
+                                    response=httpx.Response(429, headers={"Retry-After": "600"}))
+
+    monkeypatch.setattr(account_usage, "_get_json", limited)
+    for url in (MIRROR, MIRROR + "/codex"):
+        assert not row(B, url, "openai-codex")
+        join()
+    assert calls == [MIRROR + "/api/codex/usage"]
+    assert cache._key("openai-codex", "same", MIRROR) == cache._key("openai-codex", "same", MIRROR + "/codex")
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_ambient_override_never_redirects_an_unbound_login(calls, tmp_path, monkeypatch, pooled):
+    home = tmp_path / "profile"
+    home.mkdir(exist_ok=True)
+    slug = "openai-codex"
+    state = {"providers": {slug: {"tokens": {"access_token": A, "refresh_token": "fixture"}}}}
+    if pooled:
+        state = {"credential_pool": {slug: [{"id": "m", "auth_type": "oauth", "source": "manual:device_code",
+                  "access_token": A, "base_url": "https://chatgpt.com/backend-api/codex"}]}}
+    (home / "auth.json").write_text(json.dumps(state))
+    (home / "config.yaml").write_text(json.dumps({"model": {"provider": slug, "base_url": MIRROR},
+                                                 "providers": {"mirror": {"base_url": MIRROR, "api_key": B}}}))
+    monkeypatch.setattr(account_usage, "_get_json", lambda *a, **kw: calls.append(True))
+    result = {"slug": slug, "authenticated": True}
+    _apply_usage([result])
+    join()
+    assert not calls and not result.get("usage")

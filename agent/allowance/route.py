@@ -15,8 +15,11 @@ def endpoint_id(provider: str, base_url: str | None) -> str:
     url = str(base_url or "").strip().rstrip("/")
     if not url or (provider == "openrouter" and url == OPENROUTER_BASE_URL):
         return ""
-    if provider == "openai-codex" and url in (DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_BASE_URL.removesuffix("/codex")):
-        return ""
+    if provider == "openai-codex":
+        from agent.account_usage import _codex_backend_urls
+        url = _codex_backend_urls(url)[0]
+        if url == _codex_backend_urls(DEFAULT_CODEX_BASE_URL)[0]:
+            return ""
     if provider == "anthropic" and url in ("https://api.anthropic.com", "https://api.anthropic.com/v1"):
         return ""
     return hashlib.sha256(url.encode()).hexdigest()
@@ -40,6 +43,38 @@ def ambient_endpoint(provider: str) -> str | None:
         return openrouter_usage_route(entry)[1]
 
 
+def native_ambient_route(provider: str) -> bool:
+    """Do not infer a singleton grant's destination from a profile-wide override."""
+    try:
+        return not endpoint_id(provider, ambient_endpoint(provider))
+    except Exception:  # health: allow BLE001 -- unknown endpoint, withhold the gauge
+        return False
+
+
+def destination_bound(provider: str, base_url: str | None, token: str) -> bool:
+    """A runtime URL can be an override; only trust explicit credential/URL pairs off native."""
+    if not endpoint_id(provider, base_url):
+        return True
+    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.config_store import ConfigStore
+
+    try:
+        url = str(base_url).rstrip("/")
+        parsed = urlsplit(url)
+        if not token or parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.query or parsed.fragment:
+            return False
+        rows = read_credential_pool().get(provider, [])
+        if any(row.get("access_token") == token and endpoint_id(provider, row.get("base_url")) == endpoint_id(provider, url)
+               and str(row.get("source") or "").startswith("manual") for row in rows):
+            return True
+        config = ConfigStore.active().read(readonly=True, backup=False)
+        return any(isinstance(row, dict) and row.get("api_key") == token
+                   and endpoint_id(provider, row.get("base_url")) == endpoint_id(provider, url)
+                   for row in (config.get("providers") or {}).values())
+    except Exception:  # health: allow BLE001 -- no usable declaration means no automatic request
+        return False
+
+
 @dataclass(frozen=True, repr=False)
 class SessionUsageRoute:
     """Server-only snapshot; an unprovable live route is distinct from an ambient picker."""
@@ -49,10 +84,10 @@ class SessionUsageRoute:
     credential: str = field(repr=False)
 
     @classmethod
-    def capture(cls, provider, base_url, credential):
+    def capture(cls, provider, base_url, credential, *, default_query=None):
         # Never call a token provider or coerce it into a string for telemetry.
         url = base_url.strip().rstrip("/") if isinstance(base_url, str) else ""
-        key = credential.strip() if isinstance(credential, str) else ""
+        key = credential.strip() if isinstance(credential, str) and not default_query else ""
         return cls(str(provider or "").strip().lower(), url, key)
 
     def proven(self) -> bool:
@@ -71,7 +106,8 @@ class SessionUsageRoute:
         if self.provider == "nous":
             return self.matches_portal()
         # Plugin hooks may ignore explicit arguments and read a different ambient account.
-        return self.provider in ("openrouter", "openai-codex")
+        return self.provider in ("openrouter", "openai-codex") and destination_bound(
+            self.provider, self.base_url, self.credential)
 
     def matches_portal(self) -> bool:
         """Portal usage is never fetched with an arbitrary agent key. Require the same stored grant."""

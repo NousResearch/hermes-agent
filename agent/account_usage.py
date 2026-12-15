@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 import httpx
 
 from agent.anthropic_credentials import _is_oauth_token
-from agent.anthropic_selection import resolve_anthropic_usage_token as resolve_anthropic_token
+from agent.allowance.anthropic import resolve_anthropic_usage_token as resolve_anthropic_token
 from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth import AuthError, _read_codex_tokens, resolve_codex_runtime_credentials
 from hermes_cli.auth_codex import _codex_pool_route_base_url
@@ -717,9 +717,16 @@ class _UsageAttempt:
     identity: Optional[str] = None
     base_url: Optional[str] = field(default=None, repr=False)
 
+    automatic: bool = False
+
     def bind(self, provider: str, token: str, base_url: str) -> None:
         from agent.account_usage_cache import _token_identity
 
+        from agent.allowance.route import destination_bound
+
+        # Check the actual, final destination again after resolution (including on retry).
+        if self.automatic and not destination_bound(provider, base_url, token):
+            raise ValueError("Unconfirmed usage destination")
         self.identity = _token_identity(provider, token)
         self.base_url = base_url
 

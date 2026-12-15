@@ -58,7 +58,7 @@ _UNCAPTURED = ""
 
 
 def _key(provider: str, identity_id: Optional[str] = None, base_url: Optional[str] = None) -> tuple[str, str, str, str]:
-    from agent.account_usage_route import endpoint_id
+    from agent.allowance.route import endpoint_id
     from hermes_constants import hermes_home_key
 
     return (
@@ -120,7 +120,7 @@ def _login_id(provider: str) -> Optional[str]:
 
     try:
         if provider == "anthropic":
-            from agent.anthropic_selection import anthropic_usage_token
+            from agent.allowance.anthropic import anthropic_usage_token
             token = anthropic_usage_token()
             return _token_identity(provider, token) if token else _AMBIGUOUS
         entries = read_credential_pool().get(provider, [])
@@ -153,7 +153,7 @@ def _reading_key(provider: str, identity_id: Optional[str] = None, base_url: Opt
     """Read exactly the supplied session/pool slot, or preview the profile's current route."""
     if identity_id is not None:
         return _key(provider, identity_id, base_url)
-    from agent.account_usage_route import ambient_endpoint
+    from agent.allowance.route import ambient_endpoint
 
     try:
         return _key(provider, _login_id(provider), base_url or ambient_endpoint(provider))
@@ -335,7 +335,7 @@ def _refresh_claimed(provider: str, key: tuple[str, str, str, str], **kwargs: An
     """A credential may rotate before the first request or on a 401 retry, even on failure."""
     from agent.account_usage import _UsageAttempt, fetch_account_usage
 
-    attempt = _UsageAttempt()
+    attempt = _UsageAttempt(automatic=True)
     started, ok = time.monotonic(), False
     try:
         snapshot = fetch_account_usage(provider, _attempt=attempt, **kwargs)  # remembers its own result
@@ -344,7 +344,7 @@ def _refresh_claimed(provider: str, key: tuple[str, str, str, str], **kwargs: An
         with _lock:
             if attempt.identity and not kwargs.get("identity_id"):
                 # Preserve the claimed profile, but pace the actual login and endpoint.
-                from agent.account_usage_route import endpoint_id
+                from agent.allowance.route import endpoint_id
                 endpoint = endpoint_id(provider, attempt.base_url) if attempt.base_url is not None else key[3]
                 key = (key[0], key[1], attempt.identity, endpoint)
                 _last_try[key] = max(_last_try.get(key, 0.0), started)

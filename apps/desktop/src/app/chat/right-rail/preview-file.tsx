@@ -1112,6 +1112,15 @@ async function loadOptionalFileDiff(filePath: string, sessionId?: string): Promi
   }
 }
 
+/** A rendered Markdown file; a cited report also gets its outline and evidence. */
+function RenderedMarkdown({ filePath, sessionId, text }: { filePath: string; sessionId?: string; text: string }) {
+  return (
+    <ReportReader text={text}>
+      <MarkdownPreview filePath={filePath} sessionId={sessionId} text={text} />
+    </ReportReader>
+  )
+}
+
 export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, tabId = '', target }: {
   autoReloadKey?: number
   initialSource?: boolean
@@ -1692,9 +1701,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         {/* Find scope for ⌘F while this preview has focus (#174650). */}
         {mode === 'rendered' ? (
           <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto outline-none" findScope="preview">
-            <ReportReader text={state.text}>
-              <MarkdownPreview filePath={filePath} sessionId={sessionId} text={state.text} />
-            </ReportReader>
+            <RenderedMarkdown filePath={filePath} sessionId={sessionId} text={state.text} />
           </PreviewSelectAllScroller>
         ) : (
           // Source owns its select-all (with the full windowed buffer); diff

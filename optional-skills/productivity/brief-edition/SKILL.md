@@ -2,7 +2,7 @@
 name: brief-edition
 description: "Capped, source-linked briefs from sources you pick."
 version: 1.0.0
-author: Hermes Agent
+author: Teknium (teknium1), Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

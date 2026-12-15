@@ -17,7 +17,7 @@ Capped, source-linked briefs from sources you pick.
 | Source | Optional — install with `hermes skills install official/productivity/brief-edition` |
 | Path | `optional-skills/productivity/brief-edition` |
 | Version | `1.0.0` |
-| Author | Hermes Agent |
+| Author | Teknium (teknium1), Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
 | Tags | `Brief`, `Morning`, `Digest`, `Calendar`, `Gmail`, `Kanban`, `Watchlist`, `Productivity` |

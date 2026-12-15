@@ -4,8 +4,10 @@ The other writer is a real second process using the real config writer; the publ
 real one. An edit to a key outside the plugin selection (a dashboard prompt's answer) must not refuse
 the publication nor be overwritten by it; an edit to the selection itself still refuses it.
 """
+import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -69,3 +71,186 @@ def test_a_plugin_selection_written_meanwhile_still_refuses_and_survives(prepare
             change.publish(repo)
 
     assert (home / "config.yaml").read_bytes() == theirs
+
+
+@pytest.mark.parametrize("case", ["creation", "selection", "provider", "eviction"])
+def test_edit_after_the_selection_scan_is_not_adopted_as_the_publish_base(prepared, monkeypatch, case):
+    from hermes_cli.runtime_state import runtime_lock
+    from pm import publication
+    from pm.environments import install_state_dir
+    from pm.plugin_eviction import PluginEviction
+
+    home, repo = prepared
+    config = home / "config.yaml"
+    if case == "creation":
+        config.unlink()
+    with runtime_lock(repo):
+        if case == "eviction":
+            plugin = home / "plugins" / "feishu"
+            plugin.mkdir(parents=True)
+            change = PluginEviction([(plugin.parent, plugin.name, plugin)], {plugin: "cannot build"})
+        else:
+            change = publication.PluginSelection({"home": str(home), "enabled": ["qqbot"], "disabled": [],
+                                                  "created_config": {"_config_version": 1}})
+        scan = publication.selection_snapshot
+        theirs = None
+
+        def scan_then_edit():
+            nonlocal theirs
+            snapshot = scan()
+            if theirs is None:
+                if case == "provider":
+                    _write_key_from_another_process(home, "memory.provider", '"other"')
+                else:
+                    _write_key_from_another_process(home, "plugins.enabled", '["other"]')
+                theirs = config.read_bytes()
+            return snapshot
+
+        monkeypatch.setattr(publication, "selection_snapshot", scan_then_edit)
+        with pytest.raises(publication.SelectionChanged):
+            change.publish(repo)
+        assert config.read_bytes() == theirs
+        assert not (install_state_dir(repo) / "publication.json").exists()
+
+
+def test_a_direct_edit_during_the_journal_write_survives(prepared, monkeypatch):
+    from hermes_cli.runtime_state import runtime_lock
+    from pm import publication
+    from pm.environments import install_state_dir
+
+    home, repo = prepared
+    config = home / "config.yaml"
+    theirs = b"plugins: {enabled: [other]}\n"
+    write = publication.durable_write_bytes
+
+    def write_then_edit(path, data):
+        write(path, data)
+        if path.name == "publication.json":
+            config.write_bytes(theirs)  # an editor that does not take Hermes' lock
+
+    with runtime_lock(repo):
+        change = publication.PluginSelection({"home": str(home), "enabled": ["qqbot"], "disabled": []})
+        monkeypatch.setattr(publication, "durable_write_bytes", write_then_edit)
+        with pytest.raises(publication.SelectionChanged):
+            change.publish(repo)
+        assert config.read_bytes() == theirs
+        assert not (install_state_dir(repo) / "publication.json").exists()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_eviction_rolls_back_only_its_own_edits_on_a_late_profile_conflict(prepared, monkeypatch, existing):
+    from hermes_cli.runtime_state import recover_publication, runtime_lock
+    from pm import publication
+    from pm.environments import install_state_dir
+    from pm.plugin_eviction import PluginEviction
+
+    home, repo = prepared
+    first = home / "config.yaml"
+    before = first.read_bytes()
+    profile = home / "profiles" / "work"
+    second = profile / "config.yaml"
+    trees = [root / "plugins" / "feishu" for root in (home, profile)]
+    for tree in trees:
+        tree.mkdir(parents=True)
+    (profile / "SOUL.md").touch()  # a live profile even without a config yet
+    if existing:
+        second.write_bytes(before)
+    theirs = b"plugins: {enabled: [other]}\n"
+    replace = os.replace
+
+    def edit_second_after_first(source, target):
+        replace(source, target)
+        if Path(target) == first and first.read_bytes() != before:
+            second.write_bytes(theirs)
+
+    with runtime_lock(repo):
+        change = PluginEviction([(tree.parent, tree.name, tree) for tree in trees],
+                                {tree.resolve(): "cannot build" for tree in trees})
+        monkeypatch.setattr(os, "replace", edit_second_after_first)
+        with pytest.raises(publication.SelectionChanged):
+            change.publish(repo)
+        assert first.read_bytes() == before  # no partial eviction visible to the next lock holder
+        recover_publication(repo)
+        assert first.read_bytes() == before
+        assert second.read_bytes() == theirs
+        assert not (install_state_dir(repo) / "publication.json").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_eviction_of_plugins_in_two_homes_sharing_one_config(prepared):
+    from hermes_cli.runtime_state import finish_publication, runtime_lock
+    from hermes_yaml import safe_load
+    from pm.plugin_eviction import PluginEviction
+
+    home, repo = prepared
+    profile = home / "profiles" / "work"
+    trees = [home / "plugins" / "feishu", profile / "plugins" / "qqbot"]
+    for tree in trees:
+        tree.mkdir(parents=True)
+    config = home / "config.yaml"
+    config.write_bytes(b"plugins: {enabled: [feishu, qqbot]}\n")
+    link = profile / "config.yaml"
+    link.symlink_to(config)
+    with runtime_lock(repo):
+        change = PluginEviction([(tree.parent, tree.name, tree) for tree in trees],
+                                {tree.resolve(): "cannot build" for tree in trees})
+        change.publish(repo)
+        finish_publication(repo)
+    assert link.is_symlink()
+    assert set(safe_load(config.read_bytes())["plugins"]["disabled"]) == {"feishu", "qqbot"}
+
+
+# PM and the CLI must contend on the same byte on Windows and the same flock on POSIX.
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("writer", ["set", "unset", "key", "consent", "rollback"])
+def test_a_writer_starting_during_replace_keeps_both_changes(prepared, monkeypatch, writer):
+    from hermes_cli import runtime_state
+    from hermes_cli.config import set_config_value, unset_config_value
+    from hermes_cli.config_backend import write_config_key
+    from hermes_cli.observability.shared_metrics_consent import save_consent
+    from hermes_yaml import safe_load
+    from pm import publication
+    from tests.lock_contention import watch_file_lock_contention
+    from tests.waiting import wait_until
+
+    home, repo = prepared
+    config = home / "config.yaml"
+    waiting = watch_file_lock_contention(monkeypatch)
+    write = publication.durable_write_bytes
+    rollback = writer == "rollback"
+    edit = {
+        "set": lambda: set_config_value("model.default", "changed"),
+        "unset": lambda: unset_config_value("model"),
+        "key": lambda: write_config_key(config, "model", {"default": "changed"}),
+        "consent": lambda: save_consent(False, False),
+        "rollback": lambda: set_config_value("model.default", "changed"),
+    }[writer]
+
+    pending = None
+
+    def race_replace(path, data):
+        nonlocal pending
+        if path == config:
+            future = pool.submit(edit)
+            pending = future
+            wait_until(lambda: waiting.is_set() or future.done(), timeout=10)
+        write(path, data)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, runtime_state.runtime_lock(repo):
+        change = publication.PluginSelection({"home": str(home), "enabled": ["qqbot"], "disabled": []})
+        if rollback:
+            change.publish(repo)
+            monkeypatch.setattr(runtime_state, "_atomic_bytes", race_replace)
+            runtime_state.recover_publication(repo)
+        else:
+            monkeypatch.setattr(publication, "durable_write_bytes", race_replace)
+            change.publish(repo)
+            runtime_state.finish_publication(repo)
+        assert pending is not None
+        pending.result(timeout=10)
+    doc = safe_load(config.read_bytes())
+    assert doc["plugins"]["enabled"] == (["feishu"] if rollback else ["qqbot"])
+    if writer == "consent":
+        assert doc["telemetry"]["shared_metrics"]["enabled"] is False
+    else:
+        assert doc.get("model") == (None if writer == "unset" else {"default": "changed"})

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
     from tools.builtin.files.models import PatchResult
 
-from tools.builtin.files.models import PatchResult
+from tools.builtin.files.models import PatchResult, _ending_of_line_at, _normalize_line_endings
 
 
 class PatchShape(Enum):
@@ -296,7 +296,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 continue
             search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
             new_simulated, count, _strategy, match_error = fuzzy_find_and_replace(
-                simulated, search_pattern, replacement, replace_all=False)
+                simulated, search_pattern, replacement, replace_all=False, keep_line_endings=True)
             if count:
                 simulated = new_simulated
             elif not is_already_applied(simulated or "", search_pattern, replacement):
@@ -502,19 +502,26 @@ def _apply_move(op: PatchOperation, file_ops: Any) -> ApplyResult:
 
 
 def _insert_addition_only(new_content: str, hunk: Hunk, insert_text: str) -> tuple[Optional[str], Optional[str]]:
-    """Place an addition-only hunk after its context hint (or at EOF). Returns (content, error)."""
+    """Place an addition-only hunk after its context hint (or at EOF). Returns (content, error).
+    The added lines take the ending of the line they follow; nothing else changes."""
     if hunk.context_hint:
         occurrences, ambiguous = _hint_ambiguity(
             new_content, hunk.context_hint, " — provide a more unique hint")
         if ambiguous:
             return None, f"Addition-only hunk: {ambiguous}"
         if occurrences == 1:
-            eol = new_content.find('\n', new_content.find(hunk.context_hint))
+            hint_at = new_content.find(hunk.context_hint)
+            eol = new_content.find('\n', hint_at)
+            ending = _ending_of_line_at(new_content, hint_at) or '\n'
             if eol == -1:
-                return new_content + '\n' + insert_text, None
-            return new_content[:eol + 1] + insert_text + '\n' + new_content[eol + 1:], None
+                return new_content + ending + _normalize_line_endings(insert_text, ending), None
+            return (new_content[:eol + 1] + _normalize_line_endings(insert_text + '\n', ending)
+                    + new_content[eol + 1:]), None
     # No hint / hint not found — append at end as a safe fallback.
-    return new_content.rstrip('\n') + '\n' + insert_text + '\n', None
+    ending = _ending_of_line_at(new_content, len(new_content)) or '\n'
+    body = new_content.rstrip('\n')
+    return (body + ('\n' if body.endswith('\r') else ending)
+            + _normalize_line_endings(insert_text + '\n', ending)), None
 
 
 def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
@@ -539,7 +546,8 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             new_content = inserted
             continue
         new_content, count, strategy, error = fuzzy_find_and_replace(
-            new_content, search_pattern, replacement, replace_all=False, correction_notes=notes)
+            new_content, search_pattern, replacement, replace_all=False, correction_notes=notes,
+            keep_line_endings=True)
         if not (error and count == 0):
             if count > 0 and strategy is not None:
                 strategies.append(strategy)
@@ -551,7 +559,7 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             window_end = min(len(new_content), hint_pos + 2000)
             window_new, count, strategy, error = fuzzy_find_and_replace(
                 new_content[window_start:window_end], search_pattern, replacement, replace_all=False,
-                correction_notes=notes)
+                correction_notes=notes, keep_line_endings=True)
             if count > 0:
                 if strategy is not None:
                     strategies.append(strategy)

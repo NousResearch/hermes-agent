@@ -357,6 +357,31 @@ def _keep_untouched_line_endings(original: str, edited: str, fallback: Optional[
     return "".join(out)
 
 
+def _ending_of_line_at(text: str, index: int) -> Optional[str]:
+    """Ending of the line holding ``text[index]``, else of the last terminated line
+    before it; None when ``text`` has no line break."""
+    newline = text.find("\n", index)
+    if newline == -1:
+        newline = text.rfind("\n", 0, index)
+    if newline == -1:
+        return None
+    return "\r\n" if newline and text[newline - 1] == "\r" else "\n"
+
+
+def _with_local_line_endings(content: str, start: int, end: int, replacement: str) -> str:
+    """``replacement`` as it should be spliced over ``content[start:end]``: lines it keeps
+    from that region keep their ending, new lines take the ending of the line they
+    replace, else of the line the match sits on. Only the region is consulted, so the
+    rest of the file is written back byte for byte however far apart the edits are."""
+    if end > start and content[end - 1:end + 1] == "\r\n":
+        # A span ending between CR and LF owns half a CRLF: judge the whole ending.
+        return _with_local_line_endings(content, start, end + 1, replacement + "\n")[:-1]
+    if "\n" not in replacement:
+        return replacement
+    return _keep_untouched_line_endings(
+        content[start:end], replacement, _ending_of_line_at(content, max(start, end - 1)))
+
+
 # UTF-8 BOM (EF BB BF == U+FEFF), prepended by some Windows editors. Stripped on
 # read so the model never sees a phantom first character (and patch's first-line
 # match works), restored on write when the on-disk file had one.

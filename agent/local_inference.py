@@ -42,7 +42,7 @@ def configured() -> bool:
 
 def lock_active(agent: Any = None) -> bool:
     """True while ``agent``'s session holds the lock, or the profile has it on now."""
-    return bool(getattr(agent, "_local_inference_locked", False)) or configured()
+    return getattr(agent, "_local_inference_locked", False) is True or configured()
 
 
 def latch(agent: Any, parent: Any = None) -> None:

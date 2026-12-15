@@ -39,6 +39,8 @@ def bind_detached_fork_origin(origin: str) -> Iterator[None]:
 class TurnFacadeMixin:
     """run_conversation()/chat() (see module docstring)."""
 
+    _turn_origin: str | None = None  # Review forks set this before starting their turn.
+
     def run_conversation(
         self, user_message: Any, system_message: str | None=None,
         conversation_history: list[dict[str, Any]] | None=None, task_id: str | None=None,
@@ -155,7 +157,7 @@ class TurnFacadeMixin:
                     # A review fork shares the user's session and platform: name its work kind.
                     entrypoint=(
                         "background_review"
-                        if getattr(self, "_turn_origin", None) == "background_review" else ""
+                        if self._turn_origin == "background_review" else ""
                     ),
                 )
                 task_started = True

@@ -323,7 +323,8 @@ async def resume_rich_parts(adapter: Any, chat_id: str, result: SendResult,
         cooldown = adapter._send_flood_cooldown_remaining(chat_id)
         if cooldown is not None:
             return _partial_failure(_flood_cap_result(cooldown), sent, total, rest=rest)
-        return await _deliver_parts(adapter, chat_id, rest, sent, None, metadata, total)
+        delivered = await _deliver_parts(adapter, chat_id, rest, sent, None, metadata, total)
+        return delivered if delivered is not None else SendResult(success=False, error="rich_parts_empty")
 
 
 async def edit_rich_parts(

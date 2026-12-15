@@ -18,41 +18,33 @@ _OK = '{"exit_code": 0}'
 
 
 def _reload_then_work(c: ToolCallGuardrailController, window: int):
-    """One post-compaction window: the mandatory skill reload, then productive work."""
+    """Interleave read-only work: successful terminal calls independently clear read evidence."""
     decision = c.before_call("skill_view", {"name": "x"})
-    if decision.should_halt:
+    if not decision.allows_execution:
         return decision
     c.after_call("skill_view", {"name": "x"}, _SKILL_BODY, failed=False)
     for i in range(20):
-        c.after_call("terminal", {"command": f"step {window}-{i}"}, _OK, failed=False)
+        c.after_call("search_files", {"pattern": f"step {window}-{i}"}, _OK, failed=False)
     return decision
 
 
-def test_a_post_compaction_skill_reload_never_hits_the_no_progress_hard_stop():
+def test_a_post_compaction_skill_reload_is_allowed():
     c = _controller()
     for window in range(8):
         decision = _reload_then_work(c, window)
-        assert not decision.should_halt, (
-            f"window {window + 1} halted: {decision.code} count={decision.count}"
-        )
+        assert decision.allows_execution, decision
         c.reset_after_context_boundary()
     assert c.halt_decision is None
 
 
-def test_the_same_loop_without_a_boundary_still_hard_stops():
-    """The reset is the boundary's doing, not a weakened threshold: six identical reloads with no
-    compaction between them still end the turn."""
+def test_the_same_loop_without_a_boundary_still_steers():
     c = _controller()
-    halted = False
-    for window in range(6):
-        decision = _reload_then_work(c, window)
-        if decision.should_halt:
-            halted = True
-            assert decision.code == "idempotent_no_progress_block"
-            break
-    assert halted, (
-        "an uninterrupted identical-reload loop must still trip the hard stop"
-    )
+    for window in range(5):
+        assert _reload_then_work(c, window).allows_execution
+    decision = _reload_then_work(c, 5)
+    assert not decision.allows_execution
+    assert decision.code == "idempotent_no_progress_steer"
+    assert decision.count == 6
 
 
 def test_the_boundary_reset_keeps_call_level_evidence():
@@ -111,11 +103,11 @@ def _cron_windows(c: ToolCallGuardrailController, boundary) -> list:
     for window in range(1, 7):
         decision = c.before_call("read_file", _READ_ARGS)
         seen.append((window, decision.action, decision.code, decision.count))
-        if decision.should_halt:
+        if not decision.allows_execution:
             break
         c.after_call("read_file", _READ_ARGS, _STATUS_JSON, failed=False)
         for i in range(10):
-            c.after_call("terminal", {"command": f"step {window}-{i}"}, _OK, failed=False)
+            c.after_call("search_files", {"pattern": f"step {window}-{i}"}, _OK, failed=False)
         boundary()
     return seen
 
@@ -132,19 +124,15 @@ def test_a_cron_run_rereading_a_file_after_each_compaction_is_not_a_loop():
     assert c.halt_decision is None
 
 
-def test_the_same_cron_loop_halts_when_only_the_dedup_caches_are_reset():
-    """The base behaviour, verbatim from the report: the dedup reset alone leaves the guard's
-    window evidence behind, and window 6 is blocked with count=5."""
+def test_the_same_cron_loop_steers_when_only_the_dedup_caches_are_reset():
     from agent.conversation_compression import _reset_read_dedup_caches
 
     c = _controller(platform="cron")
 
     seen = _cron_windows(c, lambda: _reset_read_dedup_caches("task-cron", session_id="s-cron"))
 
-    assert seen[-1][0] == 6, seen
-    assert seen[-1][2] == "idempotent_no_progress_block"
-    assert seen[-1][3] == 5
-    assert c.halt_decision is not None
+    assert seen[-1] == (6, "steer", "idempotent_no_progress_steer", 6), seen
+    assert c.halt_decision is None
 
 
 def test_a_committed_compaction_resets_the_live_agents_guard():

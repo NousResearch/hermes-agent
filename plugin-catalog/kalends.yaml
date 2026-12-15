@@ -1,0 +1,28 @@
+name: kalends
+title: Kalends
+repo: https://github.com/Anunnaki-Astronaut/kalends
+sha: 16a914f4953a23e56fb306e4ab986ecbf2bd430a
+version: "0.3.1"
+requires_hermes: ">=0.22.3"
+maintainer: Anunnaki-Astronaut
+tier: community
+category: desktop
+platforms: [macos]
+description: "An unofficial iCloud calendar sidebar for Hermes Desktop with per-calendar access controls, optional local Sonarr and Radarr schedules, and Pirate Weather forecasts. The sidebar is read-only; separately granted Agent tools can change eligible events after confirmation. Disclosure — Unofficial; signs in to Apple's iCloud CalDAV (caldav.icloud.com) with the Apple ID and app-specific password you store in Hermes. Agent tools can create, edit, move and delete events only on calendars you grant those rights, after a confirmation prompt for each change. Optional, off by default: sends only the coordinates you enter to Pirate Weather (api.pirateweather.net), and reads Sonarr and Radarr calendar feeds from a private LAN address you configure, over plain HTTP only if you allow it. Reads your Hermes scheduled automations (cron jobs) to show them on the calendar."
+docs_url: https://github.com/Anunnaki-Astronaut/kalends/blob/16a914f4953a23e56fb306e4ab986ecbf2bd430a/docs/INSTALL.md
+image: https://raw.githubusercontent.com/Anunnaki-Astronaut/kalends/16a914f4953a23e56fb306e4ab986ecbf2bd430a/docs/media/kalends.jpg
+known_issues:
+  - "Fresh install only. Existing icloud-caldav settings and calendar grants are not migrated."
+  - "Verified on macOS; native Windows support has not been verified."
+capabilities:
+  provides_tools:
+    - icloud_calendars_list
+    - icloud_events_query
+    - icloud_event_get
+    - icloud_event_create
+    - icloud_event_update
+    - icloud_event_delete
+    - icloud_event_move
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

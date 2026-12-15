@@ -341,7 +341,8 @@ def test_terminal_tool_call_payloads_streams_terminal_calls_since_a_time(backend
     repo.append(S, msg("out", 7, "tool", tool_call_id="call-1", tool_name="terminal"))
     repo.append(S, msg("plain", 8, "assistant"))
     payloads = list(repo.terminal_tool_call_payloads(since_ts=ts(5)))
-    assert [[call["id"] for call in json.loads(p)] for p in payloads] == [["call-1"], ["other"]]
+    # CONTRACT: each payload comes with its row's session, so a caller can pair a call with its own session's result.
+    assert [(sid, [call["id"] for call in json.loads(p)]) for sid, p in payloads] == [(S, ["call-1"]), (OTHER, ["other"])]
     assert list(store_b.messages.terminal_tool_call_payloads(since_ts=0.0)) == []
 
 
@@ -352,16 +353,17 @@ def test_blocked_tool_result_payloads_stream_marked_tool_rows_since_a_time(backe
     store_a.sessions.create(NewSession(session_id=OTHER, source="cli"))
     repo = store_a.messages
     repo.append(S, msg("BLOCKED: User denied", 0, "tool", tool_call_id="old"))
-    repo.append(S, msg("BLOCKED: User denied", 5, "tool", tool_call_id="denied"))
+    repo.append(S, msg("BLOCKED: User denied", 5, "tool", tool_call_id="denied", tool_name="terminal"))
     repo.append(OTHER, msg("approval_required", 6, "tool", tool_call_id="pending"))
     repo.append(S, msg("blocked, in lower case", 7, "tool", tool_call_id="lower"))
     repo.append(S, msg("ok: done", 8, "tool", tool_call_id="ran"))
     repo.append(S, msg("BLOCKED without a call id", 9, "tool"))
     repo.append(S, msg("BLOCKED in an assistant reply", 10, "assistant"))
     repo.append(S, msg([{"type": "text", "text": "BLOCKED: structured"}], 11, "tool", tool_call_id="structured"))
-    # CONTRACT: the rows come in no defined order, so they compare as a set.
+    # CONTRACT: the rows come in no defined order, so they compare as a set; each names its session and tool.
     assert set(repo.blocked_tool_result_payloads(since_ts=ts(5))) == {
-        ("denied", "BLOCKED: User denied"), ("pending", "approval_required"), ("lower", "blocked, in lower case")}
+        (S, "denied", "terminal", "BLOCKED: User denied"), (OTHER, "pending", None, "approval_required"),
+        (S, "lower", None, "blocked, in lower case")}
     assert list(store_b.messages.blocked_tool_result_payloads(since_ts=0.0)) == []
 
 
@@ -377,16 +379,14 @@ def test_has_any_message_and_spillover_reference_rows_read_the_whole_scope(backe
     repo.append(OTHER, msg("short", 2, api_content="full text in spillover/def.txt"))
     repo.append(OTHER, msg("spillover again", 3))
     assert repo.has_any_message() is True and store_b.messages.has_any_message() is False
-    assert repo.spillover_reference_rows() == (
-        ("see /tmp/spillover/abc.txt", None), ("short", "full text in spillover/def.txt"), ("spillover again", None))
-    assert store_b.messages.spillover_reference_rows() == ()
+    assert sorted(repo.spillover_reference_rows()) == [
+        ("see /tmp/spillover/abc.txt", None), ("short", "full text in spillover/def.txt"), ("spillover again", None)]
+    assert list(store_b.messages.spillover_reference_rows()) == []
 
 
-def test_spillover_reference_rows_stop_at_the_row_cap(backend, scope_a):
+def test_spillover_reference_rows_have_no_row_cap(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.sessions.create(NewSession(session_id=S, source="cli"))
     store_a.messages.append_batch(S, [msg(f"spillover/{i}.txt") for i in range(20002)])
-    rows = store_a.messages.spillover_reference_rows()
-    # CONTRACT: at most 20001 rows in no defined order, so only the count and membership are pinned.
-    assert len(rows) == 20001 and len(set(rows)) == 20001
-    assert set(rows) <= {(f"spillover/{i}.txt", None) for i in range(20002)}
+    # CONTRACT: every referencing row, in no defined order (a capped read left the sweep unable to remove anything).
+    assert set(store_a.messages.spillover_reference_rows()) == {(f"spillover/{i}.txt", None) for i in range(20002)}

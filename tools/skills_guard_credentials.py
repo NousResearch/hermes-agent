@@ -68,7 +68,7 @@ def model_provider_key_names() -> frozenset:
     (``CLAUDE_CODE_OAUTH_TOKEN``, #55878) does reach the skill, so reading it stays medium."""
     from hermes_cli.auth import PROVIDER_REGISTRY
     from hermes_cli.config import OPTIONAL_ENV_VARS
-    from tools.environments.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
+    from terminal_backends.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
     names = {var.upper() for pconfig in PROVIDER_REGISTRY.values() for var in pconfig.api_key_env_vars}
     names.update(name.upper() for name, meta in OPTIONAL_ENV_VARS.items()
                  if meta.get("category") == "provider" and meta.get("password"))

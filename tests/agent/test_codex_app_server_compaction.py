@@ -70,11 +70,13 @@ class DummyAgent:
         self.built_prompts = []
         self.touch_calls = []
         self.touch_provenances = []
+        self.touch_persists = []
         self._compression_activity_heartbeat_interval = 0.1
 
-    def _touch_activity(self, desc, *, provenance=None, force_persist=False):
+    def _touch_activity(self, desc, *, provenance=None, force_persist=False, persist: bool = True):
         self.touch_calls.append(desc)
         self.touch_provenances.append(provenance)
+        self.touch_persists.append(persist)
 
     def _emit_status(self, message):
         self.statuses.append(message)
@@ -338,7 +340,7 @@ def test_codex_compaction_resets_guardrail_only_after_success(failure):
     for _ in range(5):
         assert guard.before_call("skill_view", args).allows_execution
         guard.after_call("skill_view", args, result_body, failed=False)
-    assert guard.before_call("skill_view", args).code == "idempotent_no_progress_block"
+    assert guard.before_call("skill_view", args).code == "idempotent_no_progress_steer"
 
     messages = [{"role": "user", "content": "hi"}]
     returned, _ = compress_context(
@@ -348,3 +350,15 @@ def test_codex_compaction_resets_guardrail_only_after_success(failure):
     assert returned is messages
     assert agent._codex_session.calls == 1
     assert guard.before_call("skill_view", args).allows_execution is (not failure)
+
+
+@pytest.mark.parametrize("trigger, persist", [("cache_expiry", False), ("idle", False), (None, True)])
+def test_codex_app_server_background_compaction_touches_in_memory_only(trigger, persist):
+    """#166359: background Codex compaction keeps the in-memory heartbeat but skips durable recency."""
+    agent = DummyAgent(TurnResult(thread_id="thread-1", turn_id="compact-turn-1"), auto_compaction="hermes")
+
+    compress_context(agent, [], "system", force=True, trigger=trigger)
+
+    assert agent.touch_calls[0] == "context compression started"
+    assert agent.touch_calls[-1] == "context compression completed"
+    assert agent.touch_persists == [persist] * len(agent.touch_calls)

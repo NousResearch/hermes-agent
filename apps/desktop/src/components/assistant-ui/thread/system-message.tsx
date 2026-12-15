@@ -1,17 +1,28 @@
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
-import { type FC, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { type FC, useCallback, useRef, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
+import { failedTurnRetryAllowed } from '@/app/session/hooks/use-prompt-actions/utils'
 import { MarkdownTextContent } from '@/components/assistant-ui/markdown-text'
 import { messageContentText } from '@/components/assistant-ui/thread/content'
+import { PluginCardRow, useClaimedPluginCard } from '@/components/assistant-ui/thread/plugin-card'
+import { ReviewNote } from '@/components/assistant-ui/thread/review-note'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
+import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { LogView } from '@/components/ui/log-view'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { useI18n } from '@/i18n'
+import type { FailedTurnRetry } from '@/lib/chat-messages'
 import { LinkifiedText } from '@/lib/external-link'
+import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
+import { $cronRunReadOnlyVerdicts, $readOnlyStoredTranscripts, isReadOnlyRuntimeId } from '@/store/read-only-transcript'
+import { isWatchWindow } from '@/store/windows'
 
 const SLASH_STATUS_RE = /^slash:(?<command>\/[^\n]+)\n(?<output>[\s\S]*)$/
 const STEER_NOTE_RE = /^steer:(?<text>[\s\S]+)$/
@@ -55,9 +66,13 @@ export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, proc
       </div>
       {open &&
         (process ? (
-          <LogView className="mt-2 max-h-80 overscroll-x-contain overscroll-y-auto">{report}</LogView>
+          // A cron/background report is only on screen because the reader opened
+          // it, so it renders at its natural height. A capped inner scroller here
+          // trapped long job output in a box the reader could not expand
+          // (HADESK-575); collapsing the row is the way back.
+          <LogView className="mt-2" data-slot="aui_background-report">{report}</LogView>
         ) : (
-          <div className="mt-2 max-h-80 min-w-0 max-w-full overflow-auto overscroll-x-contain overscroll-y-auto wrap-anywhere">
+          <div className="mt-2 min-w-0 max-w-full wrap-anywhere" data-slot="aui_background-report">
             <MarkdownTextContent isRunning={false} text={report} />
           </div>
         ))}
@@ -86,11 +101,111 @@ const ContentRefusedNote: FC<{ notice: string; userText: string }> = ({ notice, 
   </MessagePrimitive.Root>
 )
 
-export const SystemMessage: FC = () => {
+/**
+ * The failed-turn notice, with its own resend invitation rendered as the
+ * inline action it describes. Only the latest failed turn in a writable chat
+ * gets a button; an older notice, a history page, a watch window, or a
+ * stored-transcript tile keeps the same sentence as plain text. The handler
+ * reloads from this row's anchor, which re-admits the prompt and attachment
+ * refs the failed turn closed — never the composer draft or a newer message.
+ */
+const FailedTurnRetryNotice: FC<{
+  onRetryFailedTurn?: (parentId: string | null) => Promise<void> | void
+  payload: FailedTurnRetry
+}> = ({ onRetryFailedTurn, payload }) => {
+  const { t } = useI18n()
+  const copy = t.assistant.thread.failedTurnRetry
+  const { isHistorical } = useTranscriptWindow()
+  const view = useSessionView()
+  const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
+  const readOnlyTranscripts = useStore($readOnlyStoredTranscripts)
+  // Subscribe to the verdict map: a cron run can resolve after the tile opened,
+  // and a read-only verdict must remove the offered button without a remount.
+  const cronVerdicts = useStore($cronRunReadOnlyVerdicts)
+
+  const parentId = useAuiState(s => {
+    const index = s.thread.messages.findIndex(message => message.id === s.message.id)
+
+    return index > 0 ? s.thread.messages[index - 1].id : null
+  })
+
+  const newerUserTurn = useAuiState(s => {
+    const index = s.thread.messages.findIndex(message => message.id === s.message.id)
+
+    return index >= 0 && s.thread.messages.slice(index + 1).some(message => message.role === 'user')
+  })
+
+  const running = useAuiState(s => s.thread.isRunning)
+  const threadDisabled = useAuiState(s => s.thread.isDisabled)
+  const readOnly =
+    isHistorical ||
+    isWatchWindow() ||
+    threadDisabled ||
+    isReadOnlyRuntimeId(runtimeId) ||
+    Boolean(
+      storedId && (readOnlyTranscripts.has(storedId.trim()) || cronVerdicts.get(storedId.trim()) === true)
+    )
+
+  const [retrying, setRetrying] = useState(false)
+  const retryingRef = useRef(false)
+  const hasPayload = Boolean(payload.prompt || payload.attachmentRefs?.length)
+  const allowed = failedTurnRetryAllowed({ hasPayload, newerUserTurn, readOnly, retrying, running })
+  const offer = Boolean(onRetryFailedTurn) && hasPayload && !readOnly && !newerUserTurn && !running
+
+  const retry = useCallback(async () => {
+    if (!onRetryFailedTurn || !allowed || retryingRef.current) {
+      return
+    }
+
+    retryingRef.current = true
+    setRetrying(true)
+    triggerHaptic('submit')
+
+    try {
+      await onRetryFailedTurn(parentId)
+    } finally {
+      retryingRef.current = false
+      setRetrying(false)
+    }
+  }, [allowed, onRetryFailedTurn, parentId])
+
+  return (
+    <MessagePrimitive.Root
+      className="w-[60%] max-w-[44rem] self-center px-2 py-0.5 text-center text-[0.6875rem] leading-5 text-muted-foreground/55"
+      data-role="system"
+      data-slot="aui_system-message-root"
+    >
+      <span className="whitespace-pre-wrap">
+        {copy.before}
+        {offer ? (
+          <Button
+            className="text-[length:inherit] leading-5 align-baseline"
+            data-testid="failed-turn-retry"
+            disabled={!allowed}
+            onClick={() => void retry()}
+            size="inline"
+            type="button"
+            variant="textStrong"
+          >
+            {copy.action}
+          </Button>
+        ) : (
+          copy.action
+        )}
+        {copy.after}
+      </span>{' '}
+      <MessageTimelineTimestamp className="ml-1.5" />
+    </MessagePrimitive.Root>
+  )
+}
+
+const SystemMessageBody: FC = () => {
   const { t } = useI18n()
   const text = useAuiState(s => messageContentText(s.message.content))
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
   const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
+  const pluginCard = useClaimedPluginCard()
 
   const contentRefused = useAuiState(
     s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string }
@@ -104,6 +219,12 @@ export const SystemMessage: FC = () => {
 
   if (!text) {
     return null
+  }
+
+  // A plugin's card whose Desktop half claims the directive renders as that
+  // plugin's component; unclaimed, it falls through to the plain text row.
+  if (pluginCard) {
+    return <PluginCardRow card={pluginCard} />
   }
 
   if (processResult || (typeof asyncResult === 'string' && asyncResult)) {
@@ -129,25 +250,9 @@ export const SystemMessage: FC = () => {
   const reviewNote = text.match(REVIEW_NOTE_RE)
 
   if (reviewNote?.groups) {
-    const detail = reviewNote.groups.detail.trim()
-
-    return (
-      <MessagePrimitive.Root
-        className="flex w-full min-w-0 max-w-full items-start gap-1.5 self-start py-0.5"
-        data-role="system"
-        data-slot="aui_system-message-root"
-      >
-        <span className="tool-memory-legendary-glyph flex h-(--conversation-line-height) w-3.5 shrink-0 items-center justify-center">
-          <ToolIcon className="text-(--tool-memory-legendary-icon)" name="brain" size="0.875rem" />
-        </span>
-        <span className={cn(SCAFFOLD_LABEL_CLASS, 'tool-memory-legendary-title shrink-0 text-transparent')}>
-          {reviewNote.groups.label.trim()}
-        </span>
-        {detail && (
-          <span className={cn(SCAFFOLD_LABEL_CLASS, 'tool-memory-legendary-meta min-w-0 wrap-anywhere')}>{detail}</span>
-        )}
-      </MessagePrimitive.Root>
-    )
+    // A newly arriving review plays its one-shot entrance (HADESK-590); every
+    // other mount renders the same row settled.
+    return <ReviewNote detail={reviewNote.groups.detail.trim()} label={reviewNote.groups.label.trim()} />
   }
 
   const steerNote = text.match(STEER_NOTE_RE)
@@ -191,7 +296,7 @@ export const SystemMessage: FC = () => {
         <span className="font-mono text-muted-foreground/55">{slashStatus.groups.command}</span>
         {multiline ? (
           <LinkifiedText
-            className={cn('mt-0.5 block whitespace-pre-wrap', tabular && 'font-mono text-[0.65rem] leading-[1.15rem]')}
+            className={cn('mt-0.5 block whitespace-pre-wrap', tabular && 'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]')}
             explicitOnly
             pretty={false}
             text={output}
@@ -221,5 +326,22 @@ export const SystemMessage: FC = () => {
       <LinkifiedText className="whitespace-pre-wrap" explicitOnly pretty={false} text={text} />{' '}
       <MessageTimelineTimestamp className={cn(multiline ? 'mt-0.5 block' : 'ml-1.5')} />
     </MessagePrimitive.Root>
+  )
+}
+
+
+/** System rows plus the failed-turn notice's inline retry. Split from the body
+ *  so the notice's one extra branch stays out of that row dispatcher. */
+export const SystemMessage: FC<{
+  onRetryFailedTurn?: (parentId: string | null) => Promise<void> | void
+}> = ({ onRetryFailedTurn }) => {
+  const failedTurnRetry = useAuiState(
+    s => s.message.metadata.custom?.failedTurnRetry as FailedTurnRetry | undefined
+  )
+
+  return failedTurnRetry ? (
+    <FailedTurnRetryNotice onRetryFailedTurn={onRetryFailedTurn} payload={failedTurnRetry} />
+  ) : (
+    <SystemMessageBody />
   )
 }

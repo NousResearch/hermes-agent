@@ -5,7 +5,10 @@ export class UpdateOperation {
   private strategy: Promise<UpdaterStrategy | null> | undefined
   private applying: boolean = false
 
-  constructor(private readonly initialize: () => Promise<UpdaterStrategy | null>) {}
+  constructor(
+    private readonly initialize: () => Promise<UpdaterStrategy | null>,
+    private readonly onApplyChange?: (active: boolean) => void
+  ) {}
 
   resolve(): Promise<UpdaterStrategy | null> {
     this.strategy ??= this.initialize().catch((error: Error): never => {
@@ -22,6 +25,7 @@ export class UpdateOperation {
     }
 
     this.applying = true
+    this.onApplyChange?.(true)
     let handedOff: boolean = false
 
     try {
@@ -32,6 +36,7 @@ export class UpdateOperation {
     } finally {
       if (!handedOff) {
         this.applying = false
+        this.onApplyChange?.(false)
       }
     }
   }

@@ -5,7 +5,8 @@
 - ``utils.urls``: base URL hostname, path and origin, and domain matching.
 - ``utils.env``: truthy strings, numeric env vars, and proxy env var normalization.
 
-Callers import from ``utils``; tests patch a name in the module that defines it.
+Existing callers import from ``utils``; new code imports from the submodule. Tests patch a name in
+the module that defines it.
 """
 
 from utils.env import (
@@ -38,6 +39,7 @@ from utils.files import (
     mtime_is_racy,
     preserve_file_mode,
     preserve_file_owner,
+    publish_new_file,
     racy_content_digest,
     RACY_MTIME_WINDOW_NS,
     read_json_or_empty,
@@ -88,6 +90,7 @@ __all__ = [
     "normalize_proxy_url",
     "preserve_file_mode",
     "preserve_file_owner",
+    "publish_new_file",
     "racy_content_digest",
     "read_json_or_empty",
     "restore_file_mode",

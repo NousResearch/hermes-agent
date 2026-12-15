@@ -16,10 +16,11 @@ import json
 import shlex
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from gateway import status
+from gateway import status, status_inline_source
 from gateway.status import looks_like_gateway_command_line, looks_like_gateway_runtime_command_line
 from gateway.status_inline_source import inline_bootstrap_argv
 from hermes_cli import _launchers, venv_sync
@@ -169,3 +170,56 @@ def test_live_payload_launched_gateway_is_found_for_its_home(argv, profile, foun
     monkeypatch.setattr(status, "_read_process_cmdline", lambda pid: " ".join(_payload_launcher(argv)))
 
     assert status.live_gateway_pid_for_home(home) == (4242 if found else None)
+
+
+@pytest.fixture(autouse=True)
+def clear_identity_caches():
+    # The same tests also run against an uncached baseline.
+    clear = [getattr(parser, "cache_clear", lambda: None) for parser in (
+        status._gateway_command_subcommand,
+        getattr(status_inline_source, "_inline_bootstrap_argv_cached", None),
+    )]
+    for reset in clear:
+        reset()
+    yield
+    for reset in clear:
+        reset()
+
+
+@pytest.mark.parametrize("scan_size", [0, 700], ids=["repeat", "process-scan"])
+def test_gateway_command_line_is_not_reparsed(scan_size):
+    command_line = _JOINS["space-joined"](_forms(["gateway", "run"])["launcher-script"])
+    with patch.object(status.shlex, "split", wraps=status.shlex.split) as split:
+        assert looks_like_gateway_command_line(command_line)
+        for n in range(scan_size):
+            assert not looks_like_gateway_command_line(f"python -c print({n})")
+        assert looks_like_gateway_command_line(command_line)
+        assert split.call_count == scan_size + 1
+
+
+@pytest.mark.parametrize("scan_size", [0, 700], ids=["repeat", "process-scan"])
+def test_inline_bootstrap_argv_is_not_reparsed_and_returns_a_fresh_list(scan_size):
+    tokens = _JOINS["space-joined"](_forms(["gateway", "run"])["launcher-script"]).split()
+    expected = [PY, "-m", "hermes_cli.main", "gateway", "run"]
+    with patch.object(status_inline_source, "_bootstrap_entry", wraps=status_inline_source._bootstrap_entry) as parse:
+        first = inline_bootstrap_argv(tokens)
+        assert first is not None and first == expected
+        first.clear()
+        assert parse.call_count > 0
+        for n in range(scan_size):
+            assert inline_bootstrap_argv(["python", "-c", f"print({n})"]) is None
+        before = parse.call_count
+        assert inline_bootstrap_argv(tokens) == expected
+        assert parse.call_count - before == 0
+
+
+@pytest.mark.parametrize("join", _JOINS)
+@pytest.mark.parametrize("form", ["launcher-script", "cmd-launcher"])
+@pytest.mark.parametrize("module", ["other_module", "hermes_cli.main"])
+def test_run_module_maps_to_the_requested_module_cold_and_warm(form, module, join) -> None:
+    tokens = _forms(["--run-module", module, "gateway", "run"])[form]
+    expected = [PY, "-m", module, "gateway", "run"]
+    command_line = _JOINS[join](tokens)
+    for _ in range(2):
+        assert inline_bootstrap_argv(tokens) == expected
+        assert looks_like_gateway_command_line(command_line) is (module == "hermes_cli.main")

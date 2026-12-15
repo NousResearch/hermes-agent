@@ -8,7 +8,14 @@ import type {
   HermesConnection
 } from '@/global'
 import { createServedProfiles, SERVED_SET_READ_TIMEOUT_MS, type ServedProfiles } from '@/lib/browser-served-profiles'
-import { browserApi, type BrowserBootstrap, websocketUrl } from '@/lib/browser-transport'
+import {
+  browserApi,
+  BrowserApiError,
+  type BrowserBootstrap,
+  CloudSignInRequiredError,
+  isMachineAsleep,
+  websocketUrl
+} from '@/lib/browser-transport'
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
 /**
@@ -37,7 +44,10 @@ const ROUTE = '/api/gateway-connections'
 
 /** The sockets a relayed connection opens; each is admitted here by this gateway's relay ticket. */
 export type RelayedSocketPath =
-  '/api/audio/speak-stream' | '/api/audio/transcribe-stream' | '/api/host-terminal' | '/api/ws'
+  | '/api/audio/speak-stream'
+  | '/api/audio/transcribe-stream'
+  | '/api/host-terminal'
+  | '/api/ws'
 
 export function relayBasePath(bootstrap: BrowserBootstrap, connectionId: string): string {
   return `${bootstrap.basePath}/api/relay/${encodeURIComponent(connectionId)}`
@@ -50,7 +60,60 @@ export function relayBootstrap(bootstrap: BrowserBootstrap, connectionId: string
 
 // What makes a saved connection dial somewhere else: a change here disposes and re-dials its sockets.
 const dialKey = (row: DesktopRegistryConnection) =>
-  JSON.stringify([row.kind, row.url, row.authMode, row.tokenPreview, row.headerNames ?? [], row.host, row.port])
+  JSON.stringify([
+    row.kind,
+    row.url,
+    row.authMode,
+    row.tokenPreview,
+    row.headerNames ?? [],
+    row.host,
+    row.user,
+    row.port,
+    row.keyPath,
+    row.remoteHermesPath,
+    row.remoteProfile
+  ])
+
+function sshRemoteHost(row: DesktopRegistryConnection): string {
+  if (!row.host) {
+    return row.id
+  }
+
+  const host = row.port && row.host.includes(':') && !row.host.startsWith('[') ? `[${row.host}]` : row.host
+
+  return `${row.user ? `${row.user}@` : ''}${host}${row.port ? `:${row.port}` : ''}`
+}
+
+function relayRefusalDetail(error: unknown): null | string {
+  if (!(error instanceof BrowserApiError)) {
+    return null
+  }
+
+  try {
+    const body = JSON.parse(error.body) as { detail?: unknown; message?: unknown }
+    const detail = body?.detail
+
+    if (typeof detail === 'string' && detail.trim()) {
+      return detail.trim()
+    }
+
+    if (detail && typeof detail === 'object') {
+      const message = (detail as { message?: unknown }).message
+
+      if (typeof message === 'string' && message.trim()) {
+        return message.trim()
+      }
+    }
+
+    if (typeof body?.message === 'string' && body.message.trim()) {
+      return body.message.trim()
+    }
+  } catch {
+    return null
+  }
+
+  return null
+}
 
 /** Which connections changed between two snapshots, and how (the native `connections:changed` reasons). */
 export function registryChanges(
@@ -95,6 +158,8 @@ export function registryChanges(
 export interface BrowserSavedConnections {
   /** A saved connection this page reaches through its gateway, or undefined (`local` included). */
   gateway: (connectionId: null | string | undefined) => DesktopRegistryConnection | undefined
+  /** Cached non-local saved connections from the last snapshot, or null before the first list read. */
+  cachedGateways: () => DesktopRegistryConnection[] | null
   /** The saved connections other than this machine's own, read fresh. */
   gateways: () => Promise<DesktopRegistryConnection[]>
   /** The bootstrap a request for *connectionId* rides: the serving gateway's, or its relay's. */
@@ -118,8 +183,8 @@ export interface BrowserSavedConnections {
  */
 export const RELAYED_ROSTER_TIMEOUT_MS = 8_000
 
-/** The connection kinds the serving gateway reaches for this page (SSH needs a tunnel it does not hold yet). */
-const REACHED_KINDS = new Set(['remote', 'cloud'])
+/** Cold SSH tunnels wait out OpenSSH's 15 s connect timeout and bring up the remote serve. */
+export const SSH_RELAYED_ROSTER_TIMEOUT_MS = 30_000
 
 export function createBrowserSavedConnections({
   api,
@@ -146,14 +211,30 @@ export function createBrowserSavedConnections({
     return next
   }
 
-  const list = async () => {
-    const read = await api<DesktopConnectionsRegistry | null>({ path: ROUTE })
+  let listInFlight: Promise<DesktopConnectionsRegistry> | null = null
 
-    if (!Array.isArray(read?.connections)) {
-      throw new Error('Hermes did not return the saved connections')
+  const list = () => {
+    if (listInFlight) {
+      return listInFlight
     }
 
-    return publish(read)
+    const pending = api<DesktopConnectionsRegistry | null>({ path: ROUTE })
+      .then(read => {
+        if (!Array.isArray(read?.connections)) {
+          throw new Error('Hermes did not return the saved connections')
+        }
+
+        return publish(read)
+      })
+      .finally(() => {
+        if (listInFlight === pending) {
+          listInFlight = null
+        }
+      })
+
+    listInFlight = pending
+
+    return pending
   }
 
   const mutated = async <T extends { registry: DesktopConnectionsRegistry }>(request: HermesApiRequest) => {
@@ -211,8 +292,8 @@ export function createBrowserSavedConnections({
       nativeOverlayWidth: 0,
       profile: profile || undefined,
       registryScoped: true,
-      remoteHost: row?.url ? new URL(row.url).host : connectionId,
-      remoteKind: row?.kind === 'cloud' ? 'cloud' : 'url',
+      remoteHost: row?.kind === 'ssh' ? sshRemoteHost(row) : row?.url ? new URL(row.url).host : connectionId,
+      remoteKind: row?.kind === 'cloud' ? 'cloud' : row?.kind === 'ssh' ? 'ssh' : 'url',
       sharedPrimary: false,
       sharedRemote: Boolean(profile),
       source: 'settings',
@@ -258,10 +339,12 @@ export function createBrowserSavedConnections({
   const serves = (connectionId: string, profile?: null | string) =>
     !profile?.trim() || (served.get(servedKey(connectionId))?.serves(profile) ?? true)
 
-  const installedProfiles = async (connectionId: string, timeoutMs: number) => {
+  // `background`: the roster's poll, which must not wake a sleeping Hermes Cloud machine.
+  const installedProfiles = async (connectionId: string, timeoutMs: number, background = false) => {
     const result = await browserApi<{ profiles?: { name?: string }[] }>(bootstrapFor(connectionId), {
       path: '/api/profiles',
-      timeoutMs
+      timeoutMs,
+      ...(background ? { passive: true } : {})
     })
 
     const names = [
@@ -273,10 +356,13 @@ export function createBrowserSavedConnections({
     return names
   }
 
-  // A profile created there since the last roster read is missing from the set. Bounded like the
-  // serving gateway's own refresh on a pick, so a profile that stays unserved is still refused.
-  const refreshServed = (connectionId: string) =>
-    withTimeout(
+  // A profile created there since the last roster read is missing from the set, or was read as
+  // unserved before that gateway adopted it. Bounded like the serving gateway's own refresh on a
+  // pick, so a profile that stays unserved is still refused.
+  const refreshServed = (connectionId: string) => {
+    servedFor(connectionId).invalidate()
+
+    return withTimeout(
       installedProfiles(connectionId, SERVED_SET_READ_TIMEOUT_MS),
       SERVED_SET_READ_TIMEOUT_MS,
       'served profile refresh timed out'
@@ -284,19 +370,31 @@ export function createBrowserSavedConnections({
       () => undefined,
       () => undefined
     )
+  }
 
   const rosterAgents = async (connectionId: string): Promise<DesktopRosterAgent[]> => {
     const row = gateway(connectionId)
+    const timeoutMs = row?.kind === 'ssh' ? SSH_RELAYED_ROSTER_TIMEOUT_MS : RELAYED_ROSTER_TIMEOUT_MS
+    let names: string[]
 
-    if (row && !REACHED_KINDS.has(row.kind)) {
-      throw new Error(`${row.label} is an SSH connection, which the Webapp does not reach yet`)
+    try {
+      names = await withTimeout(
+        installedProfiles(connectionId, timeoutMs, true),
+        timeoutMs,
+        `${row?.label ?? connectionId} did not answer`
+      )
+    } catch (error) {
+      // Sleeping and sign-in-refused Cloud machines stay typed: the roster keeps their agents listed
+      // instead of dropping them into unreachable 5s retry loops.
+      const detail =
+        isMachineAsleep(error) || error instanceof CloudSignInRequiredError ? null : relayRefusalDetail(error)
+
+      if (detail) {
+        throw new Error(detail, { cause: error })
+      }
+
+      throw error
     }
-
-    const names = await withTimeout(
-      installedProfiles(connectionId, RELAYED_ROSTER_TIMEOUT_MS),
-      RELAYED_ROSTER_TIMEOUT_MS,
-      `${row?.label ?? connectionId} did not answer`
-    )
 
     return names.map(profile => ({
       connectionId,
@@ -324,11 +422,12 @@ export function createBrowserSavedConnections({
     setLastUsed: connectionId => mutated({ body: { id: connectionId }, method: 'POST', path: `${ROUTE}/last-used` }),
     setLaunchMode: mode => mutated({ body: { mode }, method: 'POST', path: `${ROUTE}/launch-mode` }),
     setPrimary: connectionId => mutated({ method: 'POST', path: `${ROUTE}/${id(connectionId)}/primary` }),
-    test: connectionId => api({
-      method: 'POST',
-      path: `${ROUTE}/${id(connectionId)}/test`,
-      timeoutMs: gateway(connectionId)?.kind === 'ssh' ? BACKEND_BOOT_WAIT_TIMEOUT_MS : 20_000
-    })
+    test: connectionId =>
+      api({
+        method: 'POST',
+        path: `${ROUTE}/${id(connectionId)}/test`,
+        timeoutMs: gateway(connectionId)?.kind === 'ssh' ? BACKEND_BOOT_WAIT_TIMEOUT_MS : 20_000
+      })
   }
 
   // Another window or native Desktop may have edited the list while this tab was in the background.
@@ -336,6 +435,7 @@ export function createBrowserSavedConnections({
 
   return {
     bootstrapFor,
+    cachedGateways: () => (snapshot ? snapshot.connections.filter(row => row.kind !== 'local') : null),
     connection,
     connections,
     gateway,

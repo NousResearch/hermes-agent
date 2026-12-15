@@ -189,19 +189,20 @@ def _authority_refusal(authority: Any, actor_id: Any, admin_ids: Any, extra: Any
 def slash_confirm_refusal(session_key: str, confirm_id: str, actor_id: Any, *, admin_ids: Any = (),
                           extra: Any = None, admitted: bool = True) -> Optional[str]:
     """:func:`approval_refusal` for the slash-command confirmation (``/reload mcp``) a click or typed
-    reply would resolve: the same rule, read from the pending confirm, with the confirmed command as
-    the slash floor (answering runs it). Nothing pending (or another confirm id) is never refused: the
-    resolver reports it as before."""
+    reply would resolve: the same rule, read from the pending confirm, with the confirmed invocation's
+    permission keys (``invocation_keys``) as the slash floor (answering runs it). Nothing pending (or
+    another confirm id) is never refused: the resolver reports it as before."""
     from hermes_cli.commands import resolve_command
     from approval.slash_confirm import get_pending
+    from gateway.slash_access import invocation_keys
 
     pending = get_pending(session_key) or {}
     if pending.get("confirm_id") != confirm_id:
         return None
-    command = str(pending.get("command") or "")
-    cmd_def = resolve_command(command)
+    name, _, args = str(pending.get("command") or "").partition(" ")
+    cmd_def = resolve_command(name)
     return _authority_refusal(pending.get("authority"), actor_id, admin_ids, extra,
-                              (cmd_def.name if cmd_def else command.lstrip("/"),), admitted)
+                              invocation_keys(cmd_def.name, args) if cmd_def else (name.lstrip("/"),), admitted)
 
 
 def clarify_refusal(clarify_id: str, actor_id: Any, *, admin_ids: Any = (),

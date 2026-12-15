@@ -17,7 +17,8 @@ from .base import JsonValue, Params, Result
 from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
 from .events import SkinPayload
 from .groups_bot_relay import (
-    GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult, RoomParams, RoomTaskReceipt,
+    GroupsListParams, GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult,
+    Room, RoomParams, RoomTaskReceipt,
 )
 from .prompt_voice import ClarifyLockParams, ClarifyLockResult
 from .registry import canonical_method, canonical_namespace, method
@@ -139,6 +140,28 @@ canonical_method("session.prune", params=SessionPruneParams, result=SessionPrune
                      "selected, skipping busy sessions and retained reset owners; or the dashboard's "
                      "bulk delete of named sessions, or its sweep of empty ones.")
 
+
+
+class PromptHistoryListResult(Result):
+    """Newest first, unique, at most 1000: the owner's typed prompts from every surface."""
+
+    entries: list[str]
+
+
+class PromptHistoryAddParams(ProfileParams):
+    text: str
+
+
+class PromptHistoryAddResult(Result):
+    ok: bool
+
+
+canonical_method("prompt.history.list", params=ProfileParams, result=PromptHistoryListResult,
+                 doc="The machine owner's prompt history (`<profile home>/.hermes_history`, the file the "
+                     "classic CLI and the TUI complete from), for Desktop's composer suggestions.")
+canonical_method("prompt.history.add", params=PromptHistoryAddParams, result=PromptHistoryAddResult,
+                 doc="Append one prompt the owner sent from Desktop to the profile's prompt history "
+                     "(skipped when it repeats the newest entry).")
 
 class CommandObserveParams(Params):
     session_id: str
@@ -706,6 +729,23 @@ _DISCARD_DOC = "Discard one indeterminate room task after explicit user confirma
 canonical_method("groups.discard", params=GroupsDiscardParams, result=GroupsDiscardResult, doc=_DISCARD_DOC)
 # The standalone route forwards it to the room's owning gateway (#145960), like the byte verbs.
 method("groups.discard", params=GroupsDiscardParams, result=GroupsDiscardResult, doc=_DISCARD_DOC)
+
+
+class ListedProfileRoom(Room):
+    profile: str
+
+
+class GroupsListAllResult(Result):
+    rooms: list[ListedProfileRoom]
+    next_offset: int | None
+    # Served profiles whose rooms could not be read this time: absent from ``rooms``, not gone.
+    unread_profiles: list[str] | None = None
+
+
+canonical_method("groups.list_all", params=GroupsListParams, result=GroupsListAllResult,
+                 doc="Host scoped: list visible rooms across served local profiles, most recently changed first.")
+method("groups.list_all", params=GroupsListParams, result=GroupsListAllResult,
+       doc="List rooms across this backend's profiles, each tagged with the profile that stores it.")
 
 
 # Cross-gateway members: the shared names, with the keys the gateway accepts. Grant ids are the

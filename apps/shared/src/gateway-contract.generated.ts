@@ -2514,6 +2514,7 @@ export interface VaultItem {
   identifier_type?: string | null
   has_otp?: boolean | null
   allowed_origins?: string[] | null
+  revision?: number | null
   backend: string
 }
 export interface VaultSourcesResult {
@@ -2579,10 +2580,11 @@ export type VaultKind = 'login' | 'payment' | 'address'
 export interface VaultAddResult {
   id: string
 }
-/** A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the saved one (an empty ``password`` is rejected, a login needs one), and an empty optional field (``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result carries only the id. */
+/** A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the saved one (an empty ``password`` is rejected, a login needs one), and an empty optional field (``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result carries only the id. Pass ``revision`` from ``vault.list`` as ``expected_revision`` to reject outdated edits (5195). */
 export interface VaultUpdateParams {
   profile?: string | null
   id?: string | null
+  expected_revision?: number | null
   label?: string | null
   origin?: string | null
   secret?: Record<string, unknown> | null
@@ -3114,6 +3116,33 @@ export interface ImageAttachParams {
 }
 /** ``content_base64`` (or the ``data`` alias) carries the bytes; ``filename`` / ``ext`` only hint the extension — magic bytes decide. */
 export interface ImageAttachBytesParams {
+  session_id: string
+  profile?: string | null
+  content_base64?: string | null
+  data?: string | null
+  filename?: string | null
+  ext?: string | null
+}
+export interface MediaAttachParams {
+  session_id: string
+  profile?: string | null
+  path: string
+}
+/** ``methods_prompt.py::_attached_media_result``: an audio file or video is queued for the next turn (``agent/media_input.py`` decides native parts vs a path note at submit). */
+export interface AttachedMediaResult {
+  attached: boolean
+  kind?: 'audio' | 'video' | null
+  path?: string | null
+  mime?: string | null
+  name?: string | null
+  count?: number | null
+  bytes?: number | null
+  remainder?: string | null
+  text?: string | null
+  message?: string | null
+}
+/** ``content_base64`` (or the ``data`` alias) carries the bytes (≤ 64 MiB decoded); ``filename`` / ``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams). */
+export interface MediaAttachBytesParams {
   session_id: string
   profile?: string | null
   content_base64?: string | null
@@ -4436,17 +4465,19 @@ export interface ReloadEnvParams {
 export interface ReloadEnvResult {
   updated: number
 }
-/** Without ``confirm`` the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``); ``always`` persists the opt-out; ``rev`` is the config revision the caller wants loaded (coalescing). */
+/** Without consent the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``); a typed cancel answers ``cancelled``. Consent is ``confirm``, ``always`` (also persists the opt-out) or ``answer``, the word a user typed after ``/reload mcp`` (``now``, ``always``, ...), which the gateway parses (``approval.slash_confirm``) so no client keeps its own word list. ``rev`` is the config revision the caller wants loaded (coalescing). */
 export interface ReloadMcpParams {
   session_id?: string | null
   confirm?: boolean
   always?: boolean
+  answer?: string | null
   rev?: string | null
 }
-/** ``session``: what the calling local session's MCP servers did (a new policy generation, nothing to change, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect beside what did apply; ``session_servers``: the MCP servers that session's committed policy runs. */
+/** ``session``: what the calling local session's MCP servers did (a new policy generation, nothing to change, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect beside what did apply; ``session_servers``: the MCP servers that session's committed policy runs; ``opted_out``: an ``always`` consent persisted ``approvals.mcp_reload_confirm: false``; ``loaded_rev``: the config revision the servers now hold, ``""`` when the config changed during every pass so none is known loaded (absent: the revision asked for). */
 export interface ReloadMcpResult {
   status: ReloadMcpStatus
   message?: string | null
+  opted_out?: boolean | null
   loaded_rev?: string | null
   coalesced?: boolean | null
   turn_isolation?: boolean | null
@@ -4455,7 +4486,7 @@ export interface ReloadMcpResult {
   unavailable?: string[] | null
   session_servers?: string[] | null
 }
-export type ReloadMcpStatus = 'confirm_required' | 'reloaded'
+export type ReloadMcpStatus = 'confirm_required' | 'cancelled' | 'reloaded'
 export type ReloadMcpSession = 'applied' | 'unchanged' | 'busy'
 /** ``query`` is the search text / hub identifier / browse page (digits); ``page`` / ``page_size`` apply to ``browse``. */
 export interface SkillsManageParams {
@@ -5043,6 +5074,29 @@ export interface GroupsDiscardResult {
   discarded?: boolean
   task: RoomTaskReceipt
 }
+export interface GroupsListAllResult {
+  rooms: ListedProfileRoom[]
+  next_offset: number | null
+  unread_profiles?: string[] | null
+}
+export interface ListedProfileRoom {
+  room_id: string
+  name: string
+  members: RoomMember[]
+  authority_gateway_id: string
+  authority_epoch: number
+  revision: number
+  created_at: number
+  updated_at: number
+  idempotent?: boolean
+  disbanded_at?: number | null
+  latest_seq?: number | null
+  adopted?: boolean | null
+  claim_event?: RoomEvent | null
+  authority_claim?: RoomEvent | null
+  event?: RoomEvent | null
+  profile: string
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -5116,6 +5170,17 @@ export interface SessionPruneResult {
   routing_deleted?: number | null
   skipped?: number | null
   skipped_ids?: string[] | null
+}
+/** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
+export interface PromptHistoryListResult {
+  entries: string[]
+}
+export interface PromptHistoryAddParams {
+  profile?: string | null
+  text: string
+}
+export interface PromptHistoryAddResult {
+  ok: boolean
 }
 export interface CommandObserveParams {
   session_id: string
@@ -6444,6 +6509,7 @@ export interface MessageCompletePayload {
   partial?: boolean | null
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
+  unsaved?: string | null
 }
 /** ``prompt_turn._result_status``. */
 export type TurnStatus = 'complete' | 'error' | 'interrupted'
@@ -6958,6 +7024,8 @@ export interface RpcMethods {
   'groups.discard': { params: GroupsDiscardParams; result: GroupsDiscardResult }
   /** List rooms hosted by this gateway, most recently changed first. */
   'groups.list': { params: GroupsListParams; result: GroupsListResult }
+  /** List rooms across this backend's profiles, each tagged with the profile that stores it. */
+  'groups.list_all': { params: GroupsListParams; result: GroupsListAllResult }
   /** A monotonic room-log delta after since_seq, bounded by count and page bytes. */
   'groups.log': { params: GroupsLogParams; result: GroupsLogResult }
   /** Replace the local roster of an idle hosted room while preserving the room and its history. */
@@ -6998,7 +7066,7 @@ export interface RpcMethods {
   'image.attach': { params: ImageAttachParams; result: AttachedImageResult }
   /** Queue an image uploaded as base64 (remote client); reply mirrors image.attach. */
   'image.attach_bytes': { params: ImageAttachBytesParams; result: AttachedImageResult }
-  /** Drop a queued image before the turn is sent. */
+  /** Drop a queued image or audio/video clip before the turn is sent. */
   'image.detach': { params: ImageDetachParams; result: ImageDetachResult }
   /** Generate an image through the tool's provider dispatcher and hand the renderer a data URL. */
   'image.generate': { params: ImageGenerateParams; result: ImageGenerateResult }
@@ -7042,6 +7110,10 @@ export interface RpcMethods {
   'mcp.servers.status': { params: ProfileParams; result: McpServersStatusResult }
   /** Return live server tools when connected (unless refresh=true), else probe; OAuth without token is not ok. */
   'mcp.servers.test': { params: McpServersTestParams; result: McpServersTestResult }
+  /** Queue a gateway-visible audio file or video for the next turn; 4016 when it is neither. */
+  'media.attach': { params: MediaAttachParams; result: AttachedMediaResult }
+  /** Queue an audio file or video uploaded as base64 (remote client); reply mirrors media.attach. */
+  'media.attach_bytes': { params: MediaAttachBytesParams; result: AttachedMediaResult }
   /** Set/clear one author's emoji reaction on a message; returns the row's full reaction list. */
   'message.react': { params: MessageReactParams; result: MessageReactResult }
   /** Remove every credential (env keys and OAuth state) for a provider. */
@@ -7425,6 +7497,7 @@ export const RPC_METHODS = [
   'groups.disband',
   'groups.discard',
   'groups.list',
+  'groups.list_all',
   'groups.log',
   'groups.members.update',
   'groups.peer.invite',
@@ -7467,6 +7540,8 @@ export const RPC_METHODS = [
   'mcp.servers.set_api_key',
   'mcp.servers.status',
   'mcp.servers.test',
+  'media.attach',
+  'media.attach_bytes',
   'message.react',
   'model.disconnect',
   'model.options',
@@ -7657,6 +7732,8 @@ export interface CanonicalRpcMethods {
   'groups.create': { params: CanonicalRoomCreateParams; result: GroupsCreateResult }
   /** Discard one indeterminate room task after explicit user confirmation. */
   'groups.discard': { params: GroupsDiscardParams; result: GroupsDiscardResult }
+  /** Host scoped: list visible rooms across served local profiles, most recently changed first. */
+  'groups.list_all': { params: GroupsListParams; result: GroupsListAllResult }
   /** Operator only: mint one room grant for a member of another gateway's room. */
   'groups.peer.invite': { params: CanonicalGroupsPeerInviteParams; result: GroupsPeerInviteResult }
   /** Bind a target grant to the room's pinned peer member after a live scoped probe. */
@@ -7674,6 +7751,10 @@ export interface CanonicalRpcMethods {
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
+  /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry). */
+  'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
+  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. */
+  'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }
   /** Cancel a still-queued admission and admit the edited prompt as a new admission at the back of the FIFO, in one write bound to the replaced admission. Refusals: admission_started, admission_conflict (the submission_id replaced another admission), queue_full, unsupported_control, not_found. */
@@ -7747,6 +7828,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.attachment.upload',
   'groups.create',
   'groups.discard',
+  'groups.list_all',
   'groups.peer.invite',
   'groups.peer.register',
   'groups.peer.revoke',
@@ -7757,6 +7839,8 @@ export const CANONICAL_RPC_METHODS = [
   'kanban.run',
   'profiles.list',
   'prompt.cancel',
+  'prompt.history.add',
+  'prompt.history.list',
   'prompt.receipt',
   'prompt.replace_queued',
   'prompt.resolve_unknown',
@@ -7923,6 +8007,8 @@ export interface BackendGatewayEventMap {
   'moa.progress': MoaProgressPayload
   /** One MoA reference model's output. */
   'moa.reference': MoaReferencePayload
+  /** A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options. */
+  'model_catalog.changed': ChangeSignalPayload
   /** Informational one-liner for the session (capabilities refreshed). */
   notice: NoticePayload
   /** Withdraw the notice with this key. */
@@ -8058,6 +8144,7 @@ export const GATEWAY_EVENT_TYPES = [
   'moa.phase',
   'moa.progress',
   'moa.reference',
+  'model_catalog.changed',
   'notice',
   'notification.clear',
   'notification.show',

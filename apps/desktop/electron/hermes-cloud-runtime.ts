@@ -125,12 +125,19 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
     background: () => !isUserWake(),
     rowIdsFor: baseUrl => {
       const url = deps.normalizeUrl(baseUrl)
+
+      // A saved row whose URL no longer parses matches nothing; it never hides the other rows.
+      const sameUrl = (entryUrl: unknown) => {
+        try {
+          return typeof entryUrl === 'string' && deps.normalizeUrl(entryUrl) === url
+        } catch {
+          return false
+        }
+      }
+
       const row = deps
         .readRegistry()
-        .connections?.find(
-          entry =>
-            cloudMachineLink(entry) !== null && typeof entry.url === 'string' && deps.normalizeUrl(entry.url) === url
-        )
+        .connections?.find(entry => cloudMachineLink(entry) !== null && sameUrl(entry.url))
 
       const link = cloudMachineLink(row)
 

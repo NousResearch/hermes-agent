@@ -17,7 +17,9 @@
  * throw on every launch, which surfaced as "signed out after restart" (#73271).
  */
 
+import { NativeAuthChangedError } from './native-access-token'
 import { type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
+import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
 /** One encrypted blob as written per gateway base URL. */
 export interface StoredTokenSecret {
@@ -121,6 +123,10 @@ export function persistNativeTokenSet(baseUrl: string, tokens: NativeTokenSet | 
   try {
     io.writeStoreText(JSON.stringify(store))
   } catch (error) {
+    if (error instanceof NativeAuthChangedError) {
+      throw error
+    }
+
     const detail = error instanceof Error ? error.message : String(error)
 
     io.rememberLog?.(`[native-oauth] failed to persist tokens: ${detail}`)
@@ -196,7 +202,8 @@ export function createNativeTokenCache(io: NativeTokenStoreIo, normalizeBaseUrl:
 
       const tokens = loadNativeTokenSet(baseUrl, io)
 
-      if (tokens) {
+      // Machine passes have no rotating refresh token. Recheck the shared registry on every use.
+      if (tokens && tokens.provider !== CLOUD_AGENT_TOKEN_PROVIDER) {
         memory.set(baseUrl, tokens)
       }
 
@@ -204,6 +211,13 @@ export function createNativeTokenCache(io: NativeTokenStoreIo, normalizeBaseUrl:
     },
     store(rawUrl: string, tokens: NativeTokenSet): void {
       const baseUrl = normalizeBaseUrl(rawUrl)
+
+      if (tokens.provider === CLOUD_AGENT_TOKEN_PROVIDER) {
+        persistNativeTokenSet(baseUrl, tokens, io)
+        memory.delete(baseUrl)
+
+        return
+      }
 
       memory.set(baseUrl, tokens)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from contextlib import closing, suppress
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import sqlite3
 import subprocess
 import tomllib
 from urllib.parse import urlsplit
+from zipfile import BadZipFile, ZipFile
 
 from hermes_cli.bundle_migration._paths import _norm_path_key, _profile_homes
 from hermes_cli.bundle_migration.models import DowngradeRisk, SourceGitState
@@ -342,22 +344,23 @@ def _generated_launcher(path: Path, root: Path) -> bool:
 
     if _is_link_or_junction(path) or not path.is_file() or path.stem not in _launchers.WINDOWS_BIN_LAUNCHERS:
         return False
-    if path.suffix in {".exe", ".cmd"}:
-        if path.suffix == ".cmd":
-            lines = [s for s in path.read_text(encoding="utf-8-sig").splitlines() if s.strip()]
-            if len(lines) != 2 or lines[0] != "@echo off" or not lines[1].endswith('" %*'):
-                return False
-        return _launchers._launcher_checkout(path) == root
+    # Rebuild from the bundled template. Never run code from the checkout to verify it.
+    python = _launchers._launcher_python(path)
+    if not python:
+        return False
+    script = _launchers._launcher_script(path.stem, root, None)
+    if path.suffix == ".exe":
+        with ZipFile(path) as archive:
+            return archive.namelist() == ["__main__.py"] and archive.read("__main__.py") == script.encode()
+    if path.suffix == ".cmd":
+        encoded = base64.b64encode(script.encode()).decode("ascii")
+        code = f"import base64; exec(base64.b64decode('{encoded}'))"
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        return [line for line in lines if line] == ["@echo off", f'"{python}" -I -c "{code}" %*']
     if path.suffix:
         return False
-    # Allow older bootstrap versions, but not shell customizations around them.
-    args = shlex.split(path.read_text(encoding="utf-8-sig"), comments=True)
-    module, func = _launchers.ENTRY_POINTS[path.name]
-    return (
-        len(args) == 6 and args[0] == "exec" and args[2:4] == ["-I", "-c"] and args[5] == "$@"
-        and f"sys.path.insert(0, {str(root)!r})" in args[4]
-        and f"from {module} import {func}" in args[4] and args[4].rstrip().endswith(f"sys.exit({func}())")
-    )
+    command = shlex.join([str(python), "-I", "-c", script])
+    return path.read_bytes() == f'#!/bin/sh\nexec {command} "$@"\n'.encode()
 
 
 def _only_generated_launchers(root: Path, status: str) -> bool:
@@ -375,7 +378,7 @@ def _only_generated_launchers(root: Path, status: str) -> bool:
             return False
         files = list(commands.iterdir())
         return bool(files) and all(_generated_launcher(path, root) for path in files)
-    except (OSError, ValueError):
+    except (OSError, ValueError, BadZipFile, RuntimeError):
         return False
 
 

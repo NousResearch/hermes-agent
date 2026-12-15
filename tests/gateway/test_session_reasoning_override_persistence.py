@@ -69,9 +69,13 @@ def _make_runner(store):
     from gateway.run import GatewayRunner
 
     runner = object.__new__(GatewayRunner)
-    runner._session_reasoning_overrides = {}
     runner.session_store = store
     return runner
+
+
+def _live_override(runner, session_key):
+    state = runner._peek_session_state(session_key)
+    return None if state is None else state.conversation.reasoning_override
 
 
 def test_override_persists_and_survives_restart(store_factory):
@@ -98,7 +102,7 @@ def test_runner_write_through_survives_restart(store_factory):
     runner = _make_runner(store_factory())
     runner._rehydrate_session_reasoning_override(session_key)
 
-    assert runner._session_reasoning_overrides[session_key] == OVERRIDE
+    assert _live_override(runner, session_key) == OVERRIDE
 
 
 def test_clearing_nulls_memory_and_disk(store_factory, tmp_path):
@@ -113,7 +117,7 @@ def test_clearing_nulls_memory_and_disk(store_factory, tmp_path):
 
     runner._set_session_reasoning_override(session_key, None)
 
-    assert session_key not in runner._session_reasoning_overrides
+    assert _live_override(runner, session_key) is None
     assert store.get_reasoning_override(session_key) is None
     # And a post-restart rehydrate cannot resurrect it.
     assert store_factory().get_reasoning_override(session_key) is None
@@ -155,10 +159,10 @@ def test_live_in_memory_override_wins_over_persisted(store_factory):
     store.set_reasoning_override(session_key, {"enabled": True, "effort": "low"})
 
     runner = _make_runner(store)
-    runner._session_reasoning_overrides[session_key] = OVERRIDE
+    runner._session_state(session_key).conversation.reasoning_override = dict(OVERRIDE)
     runner._rehydrate_session_reasoning_override(session_key)
 
-    assert runner._session_reasoning_overrides[session_key] == OVERRIDE
+    assert _live_override(runner, session_key) == OVERRIDE
 
 
 def test_rehydrate_is_a_noop_with_nothing_persisted(store_factory):
@@ -168,7 +172,7 @@ def test_rehydrate_is_a_noop_with_nothing_persisted(store_factory):
     runner = _make_runner(store)
     runner._rehydrate_session_reasoning_override(session_key)
 
-    assert session_key not in runner._session_reasoning_overrides
+    assert _live_override(runner, session_key) is None
 
 
 def test_resolve_reads_the_persisted_override_after_restart(
@@ -252,11 +256,10 @@ def test_only_safe_keys_are_serialized(store_factory, tmp_path):
         {"enabled": True, "effort": "high", "api_key": "sk-should-never-persist"},
     )
 
-    persisted = _sessions_json(tmp_path)[session_key]["reasoning_override"]
-    assert persisted == OVERRIDE
-    assert "sk-should-never-persist" not in (tmp_path / "sessions.json").read_text(
-        encoding="utf-8"
-    )
+    assert store_factory().get_reasoning_override(session_key) == OVERRIDE
+    mirror = tmp_path / "sessions.json"
+    if mirror.exists():
+        assert "sk-should-never-persist" not in mirror.read_text(encoding="utf-8")
 
 
 def test_sanitize_reasoning_override():

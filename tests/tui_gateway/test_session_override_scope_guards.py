@@ -48,7 +48,9 @@ def _patch_switch(monkeypatch, scope):
 def _records_persist(monkeypatch):
     calls = []
     monkeypatch.setattr(server, "_persist_session_row_override",
-                        lambda *a, **k: calls.append((a, k)) or True)
+                        lambda *a, **k: calls.append(("persist", a, k)) or True)
+    monkeypatch.setattr(server, "_clear_session_row_override",
+                        lambda *a, **k: calls.append(("clear", a, k)) or True)
     return calls
 
 
@@ -59,7 +61,9 @@ def test_global_switch_does_not_stamp_a_session_override(monkeypatch):
     try:
         resp = _config_set_model("anthropic/claude-sonnet-4.6 --global")
         assert not resp.get("error"), resp
-        assert calls == [], "--global must not pin the session row"
+        # --global clears the model leg instead of pinning it (no stale marker).
+        assert [c[0] for c in calls] == ["clear"], calls
+        assert calls[0][1][1:] == ("model",), calls
     finally:
         server._sessions.pop("sid", None)
 
@@ -71,7 +75,7 @@ def test_once_switch_does_not_stamp_a_session_override(monkeypatch):
     try:
         resp = _config_set_model("anthropic/claude-sonnet-4.6 --once")
         assert not resp.get("error"), resp
-        assert calls == [], "--once must not pin the session row"
+        assert calls == [], "--once must not touch the session row marker"
     finally:
         server._sessions.pop("sid", None)
 
@@ -128,7 +132,22 @@ def test_non_live_session_pick_is_refused_before_any_persist(monkeypatch):
     monkeypatch.delitem(server._sessions, "sid", raising=False)
     writes = []
     monkeypatch.setattr(server, "_persist_session_row_override", lambda *a, **k: writes.append("row"))
+    monkeypatch.setattr(server, "_clear_session_row_override", lambda *a, **k: writes.append("clear"))
     monkeypatch.setattr(server, "_save_cfg", lambda *a, **k: writes.append("profile"))
     response = _config_set_model("vendor/model --session")
     assert response.get("error", {}).get("code") == 4001, response
     assert writes == []
+
+
+def test_reset_clears_the_model_leg_instead_of_stamping_it(monkeypatch):
+    """``/model reset`` reports scope ``session``; stamping it would pin the profile
+    model the reset just adopted. It clears the leg."""
+    _patch_switch(monkeypatch, "session")
+    calls = _records_persist(monkeypatch)
+    server._sessions["sid"] = _session()
+    try:
+        resp = _config_set_model("reset")
+        assert not resp.get("error"), resp
+        assert [c[0] for c in calls] == ["clear"], calls
+    finally:
+        server._sessions.pop("sid", None)

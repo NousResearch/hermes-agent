@@ -199,6 +199,9 @@ class CLITuiRuntimeMixin:
             return None
         _seed, self._pending_agent_seed = self._pending_agent_seed, None
         if not self._should_exit:
+            # The person acted on the tab: the last turn's error/done is stale, so it reads idle again.
+            self._program_turn_outcome = None
+            self._sync_program_status()  # ty: ignore[missing-attribute]
             self._sync_program_resume()
         return _seed or None
 

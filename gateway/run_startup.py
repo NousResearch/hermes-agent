@@ -745,12 +745,19 @@ class GatewayStartupMixin:
         finished its turn (the marker is held until the reply is ledgered), so nothing re-runs it —
         the old 120 s recency sweep re-answered every recently active chat. Returns (resumed,
         ledgered)."""
-        from gateway.run import _float_env
+        from gateway.session_lifecycle import crash_turn_max_age
         resumed = ledgered = 0
-        max_age = max(60 * 60, int(max(1.0, _float_env("HERMES_AGENT_TIMEOUT", 1800)) * 2))
+        max_age = crash_turn_max_age()
         with _log_suppressed(logging.WARNING, "Crash-left reply recovery on startup failed: %s"):
             ledgered = await self._ledger_crash_left_replies(max_age)
         with _log_suppressed(logging.WARNING, "Exact active-turn recovery on startup failed: %s"):
+            # The dead process never reached shutdown's stuck-loop count, so each turn it left in
+            # flight that recovery is about to replay is counted here (same age bound: a marker
+            # recovery discards is not a replay). Otherwise a resume that hangs until the next
+            # SIGKILL is replayed at every boot (#96181).
+            struck = await self.async_session_store.live_turn_marker_keys(max_age_seconds=max_age)
+            if struck:
+                await asyncio.to_thread(self._add_restart_failure_counts, struck)
             resumed = await self.async_session_store.recover_interrupted_turns(max_age_seconds=max_age)
         return resumed, ledgered
 

@@ -40,6 +40,7 @@ READY_TIMEOUT_SECONDS = 60.0
 _POLL_SECONDS = 0.4
 _PORT_RETRIES = 3
 _LOG_TAIL_CHARS = 4000
+_ACCEPT_SECONDS = 1.5  # an event loop accepts at once; http.server's poll loop within 0.5 s
 # IPv4 listener addresses that serve http://127.0.0.1:<port>: the address itself or the IPv4 wildcard.
 _SERVES_URL = frozenset({LOOPBACK_HOST, "0.0.0.0", "::ffff:127.0.0.1"})
 # The IPv6 wildcard serves it too, but only while dual-stack; one that opted out (IPV6_V6ONLY) does not.
@@ -133,26 +134,39 @@ def _tree_listeners(pid: int | None, port: int) -> set[str] | None:
     return found
 
 
-def _ipv4_listened(port: int) -> bool:
-    """Some IPv4 socket on this host listens where http://127.0.0.1:<port> lands."""
+def _tree_accepts_url(pid: int, port: int) -> bool:
+    """Connect to the URL's address and look for the accepted end in *pid*'s own tree. Only our
+    processes' sockets are read, so this holds where the OS hides other processes' owners; no
+    sighting (an IPv6-only socket, another program answering, nothing accepting) is never ours."""
     try:
-        connections = psutil.net_connections(kind="tcp4")
-    except psutil.Error:  # the OS hides other processes' sockets: keep the IPv6 wildcard's answer
+        with socket.create_connection((LOOPBACK_HOST, port), timeout=1.0) as probe:
+            mine = probe.getsockname()[1]
+            deadline = time.monotonic() + _ACCEPT_SECONDS
+            while time.monotonic() < deadline:
+                root = psutil.Process(pid)
+                for proc in (root, *root.children(recursive=True)):
+                    try:
+                        if any(c.laddr and c.laddr.port == port and c.raddr and c.raddr.port == mine
+                               for c in proc.net_connections(kind="inet")):
+                            return True
+                    except psutil.Error:
+                        continue
+                time.sleep(0.05)
+    except (OSError, psutil.Error):
         return False
-    return any(c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port and c.laddr.ip in _SERVES_URL
-               for c in connections)
+    return False
 
 
 def _tree_listens(pid: int | None, port: int) -> bool | None:
     """Whether *pid*'s tree listens where its URL points (not merely on the same port number). An IPv6
-    wildcard counts only while no IPv4 socket holds the URL's address: a dual-stack one excludes any,
-    so one there means ours is IPv6-only and the URL reaches that other program."""
+    wildcard counts only once our tree is seen accepting a connection to the IPv4 URL: dual-stack it
+    does, IPv6-only it cannot (the URL then reaches whatever else holds that address)."""
     listeners = _tree_listeners(pid, port)
-    if listeners is None:
+    if not pid or listeners is None:
         return None
     if listeners & _SERVES_URL:
         return True
-    return _DUAL_STACK_WILDCARD in listeners and not _ipv4_listened(port)
+    return _DUAL_STACK_WILDCARD in listeners and _tree_accepts_url(pid, port)
 
 
 def _accepts(port: int) -> bool:
@@ -357,7 +371,10 @@ def _lapsed(server: _Server, proc) -> str:
         return ""
     if proc is None or proc.exited:
         return f"exited with code {getattr(proc, 'exit_code', None)}"
-    if _tree_listens(proc.pid, server.namespace.port) is False:
+    # Only a certain loss lapses it: an IPv6 wildcard still open was verified at readiness, and a busy
+    # server not accepting a probe right now is no evidence it left.
+    listeners = _tree_listeners(proc.pid, server.namespace.port)
+    if listeners is not None and not listeners & (_SERVES_URL | {_DUAL_STACK_WILDCARD}):
         return f"nothing it started listens on {server.namespace.url} any more"
     return ""
 

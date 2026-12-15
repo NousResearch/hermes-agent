@@ -19,7 +19,7 @@ from tools.preview_servers import servers as servers_mod
 from tools.preview_servers.servers import ApprovalRequired
 
 # Binds $BIND_HOST:$PORT (default 127.0.0.1:4173, the same for every copy) after an optional delay and
-# serves its folder name (an IPv6 BIND_HOST is IPv6-only). GET /close drops the listener while the process lives on. With $THIEF_PIDS
+# serves its folder name (an IPv6 BIND_HOST is IPv6-only unless V6ONLY=0). GET /close drops the listener while the process lives on. With $THIEF_PIDS
 # it also starts an unrelated program (outside its process tree) answering on 127.0.0.1 at its port.
 SERVER = textwrap.dedent("""
     import http.server, os, pathlib, socket, subprocess, sys, threading, time
@@ -37,7 +37,7 @@ SERVER = textwrap.dedent("""
     class S(http.server.HTTPServer):
         address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
         def server_bind(self):
-            if ":" in host:  # an IPv6 wildcard that opted out of IPv4
+            if ":" in host and os.environ.get("V6ONLY") != "0":  # an IPv6 wildcard that opted out of IPv4
                 self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             super().server_bind()
     httpd = S((host, port), H)
@@ -99,6 +99,7 @@ def stack(tmp_path):
     (main / "v6only").mkdir()
     (main / "v6only" / "thief.py").write_text(THIEF)
     _procfile(main / "v6only", f"BIND_HOST=:: THIEF=thief.py THIEF_PIDS={tmp_path / 'thieves'} {py} serve.py")
+    _procfile(main / "dual", f"BIND_HOST=:: V6ONLY=0 {py} serve.py")
     _git(main, "init", "-q", "-b", "main")
     _git(main, "add", "-A")
     _git(main, "commit", "-qm", "init")
@@ -242,6 +243,10 @@ def test_approval_lives_in_the_hermes_home_and_a_repository_cannot_grant_it(stac
 def test_ready_needs_our_listener_on_the_url_address_and_lapses_when_it_leaves(stack, tmp_path, monkeypatch):
     main, _ = stack
     monkeypatch.setattr(servers_mod, "READY_TIMEOUT_SECONDS", 8.0)
+
+    def hidden(*_a, **_k):  # the host's socket table hides other processes' owners (as macOS does)
+        raise psutil.AccessDenied()
+    monkeypatch.setattr(psutil, "net_connections", hidden)
     try:
         # Our server listens on 127.0.0.2 at its port while an unrelated program answers the URL's
         # 127.0.0.1 there: the page the URL shows is not ours, so it never becomes Ready.
@@ -251,6 +256,9 @@ def test_ready_needs_our_listener_on_the_url_address_and_lapses_when_it_leaves(s
         # An IPv6-only wildcard does not serve the IPv4 URL, where an unrelated program answers.
         v6 = _settled(main, start_server(main, _recipe(main, "v6only").id, approve=True)["id"])
         assert v6["state"] == "failed" and _get(v6["url"]) == "thief"
+        # A dual-stack IPv6 wildcard does serve it: verified, it is Ready.
+        dual = _settled(main, start_server(main, _recipe(main, "dual").id, approve=True)["id"])
+        assert dual["state"] == "ready" and _get(dual["url"]) == "dual"
 
         # A Ready server whose listener goes away, while its process lives on, is no longer Ready.
         web = _settled(main, start_server(main, _recipe(main).id, approve=True)["id"])
@@ -262,7 +270,7 @@ def test_ready_needs_our_listener_on_the_url_address_and_lapses_when_it_leaves(s
         assert lapsed["error"] == f"nothing it started listens on {web['url']} any more"
 
         # Stop all ends our processes and never the unrelated program on our old port.
-        assert stop_servers(main) == 3
+        assert stop_servers(main) == 4
         thieves = [int(p) for p in (tmp_path / "thieves").read_text().split()]
         assert thieves and all(psutil.pid_exists(p) for p in thieves)
     finally:

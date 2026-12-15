@@ -1278,7 +1278,8 @@ def test_installer_desktop_output_allows_switch_but_never_checkout_deletion(
     state = inspect()
     assert state.safe_to_switch and not state.safe_to_delete
     assert source_stamp.write_source_stamp(root)
-    (root / ".bytecode-fingerprint").write_text(f"git:refs/heads/main:{head}", encoding="utf-8")
+    (root / ".bytecode-fingerprint").write_text(f"git:refs/heads/main:{head}", encoding="utf-8-sig")
+    assert inspect().safe_to_switch
     for product, path in (("web", "hermes_cli/web_dist"), ("webapp", "apps/desktop/dist-webapp")):
         output = root / path
         (output / "assets").mkdir(parents=True)
@@ -1291,7 +1292,8 @@ def test_installer_desktop_output_allows_switch_but_never_checkout_deletion(
             "schema": 1, "product": product,
             "outputHash": "13265124561f6a0d178d5de322bf8aa19055dc5c7ac99344ac10f1c113859010",
         }
-        (output / "hermes-build.json").write_text(json.dumps(receipt_data), encoding="utf-8")
+        encoding = "utf-8-sig" if product == "web" else "utf-8"
+        (output / "hermes-build.json").write_text(json.dumps(receipt_data), encoding=encoding)
         assert inspect().safe_to_switch
         (output / "assets" / "._bundle.js").write_bytes(b"AppleDouble metadata")
         assert inspect().safe_to_switch

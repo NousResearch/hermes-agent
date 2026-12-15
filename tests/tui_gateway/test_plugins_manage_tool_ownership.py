@@ -137,6 +137,17 @@ def _list_meshy_tools(live: list[str] | None = None, lazy: list[str] | None = No
     return {row["name"]: row for row in resp["result"]["plugins"]}["meshy-ish"]["tools"]
 
 
+def test_review_uses_the_runtime_plugin_data_directory():
+    from hermes_cli.plugins import get_plugin_manager
+
+    _list_meshy_tools(args=["${PLUGIN_DATA}/state.json"])
+    declared = get_plugin_manager().get_portable_mcp_servers()["meshy-3d"]
+    assert "plugin-data" in declared["args"][0]
+    native = {"meshy-3d": {"command": "python", "args": declared["args"]}}
+    _list_meshy_tools(native=native)
+    assert [s["name"] for s in _list_rows()["meshy-ish"]["servers"]] == ["meshy-3d"]
+
+
 def test_a_lazily_cached_server_still_owns_its_tools():
     # A cache-registered (lazy) server keeps its tool names outside the live connection table;
     # they are still that server's tools, so its package owns them before it connects.

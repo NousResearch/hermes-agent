@@ -16,7 +16,12 @@ def _plugin_server_rows(
 ) -> list[dict]:
     if not portable or plugin_dir is None:
         return []
-    package = _tools_mod("hermes_cli.agent_plugins").load_agent_plugin(plugin_dir, plugin_dir)
+    from hermes_cli.agent_plugins import load_agent_plugin
+    from hermes_cli.plugins_manifest import _portable_data_namespace
+    from hermes_constants import get_hermes_home
+
+    data_dir = get_hermes_home() / "plugin-data" / _portable_data_namespace(key)
+    package = load_agent_plugin(plugin_dir, data_dir)
     # mcp.json defines the servers. Optional extension metadata only describes them.
     declared = package.mcp_servers
     server_name_for = _tools_mod("hermes_cli.plugins_manifest").portable_mcp_server_name

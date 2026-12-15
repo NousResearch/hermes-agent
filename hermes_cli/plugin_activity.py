@@ -24,7 +24,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import threading
 import time
 from pathlib import Path
@@ -83,10 +82,8 @@ def _load(path: Path) -> dict[str, Any]:
 
 
 def _save(path: Path, data: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    from utils import atomic_json_write
+    atomic_json_write(path, data, indent=None, sort_keys=True, mode=0o600)
 
 
 def _mutate(mutator: Callable[[dict[str, Any]], bool]) -> None:

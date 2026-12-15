@@ -257,6 +257,32 @@ def test_translated_failure_keeps_committed_ids(backend, scope_a, tmp_path, monk
     assert getattr(caught.value, "committed_ids", ()) == gone
 
 
+@pytest.mark.parametrize("count", [2, 1], ids=["later-batch", "cleanup"])
+def test_cli_prune_finishes_committed_deletes_before_reraising_interrupt(
+        backend, scope_a, monkeypatch, count):
+    store = backend.open(scope_a)
+    directory = get_hermes_home() / "sessions"
+    directory.mkdir(exist_ok=True)
+    rows = [_old_session(sid, started_at=1, ended_at=2) for sid in ("a", "b")[:count]]
+    assert store.maintenance.import_sessions(rows).imported == count
+    for sid in ("a", "b"):
+        (directory / f"{sid}.jsonl").touch()
+    interrupt = KeyboardInterrupt()
+    _fail_second_write(store, monkeypatch, interrupt)
+    hooks = []
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda name, **kw: hooks.append(kw["session_id"]))
+
+    args = SimpleNamespace(older_than="90", dry_run=False, yes=True)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        sessions_cmd._cmd_prune_or_archive(args, "prune", persistence=store)
+    assert caught.value is interrupt
+    assert getattr(interrupt, "committed_ids", ()) == ("a",)
+    assert store.sessions.get("a") is None
+    assert not (directory / "a.jsonl").exists()
+    assert (directory / "b.jsonl").exists()
+    assert hooks == ["a"]
+
+
 @pytest.mark.parametrize("consumer", ["auto", "cli", "web", "state"])
 def test_partial_prune_preserves_primary_error_when_cleanup_fails(
         backend, scope_a, tmp_path, monkeypatch, caplog, consumer):

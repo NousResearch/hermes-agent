@@ -123,7 +123,7 @@ def prune_with_cleanup(store, store_home, sessions_dir, *args, **kwargs):
     """Finish committed batches even when a later write fails; retry cannot rediscover them."""
     try:
         outcome = store.maintenance.prune_sessions(*args, **kwargs)
-    except Exception as exc:
+    except BaseException as exc:
         if committed := getattr(exc, "committed_ids", ()):
             try:
                 _finish_prune(store, store_home, sessions_dir, committed)

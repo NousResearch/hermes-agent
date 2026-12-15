@@ -1,7 +1,7 @@
 name: duotask
 repo: https://github.com/tuancookiez-hub/hermes-duotask
-sha: dc3a0150c8f3d576def0a9e1863b7ebbb4980e1f
-version: "0.8.0"
+sha: b4d2c98ca0c50c7567d339233e512058b6dcc2f0
+version: "0.8.1"
 requires_hermes: ">=0.23.0"
 title: DuoTask
 description: "DuoTask: do your task, together. A task companion for Hermes Desktop. Everything is your conversation with DuoTask (a fresh chat each day, opened by a morning brief at a time you pick) where you ask what is going on and hand it new work. Tasks: every recent chat with a status (Working, Needs input, Ready for review, Waiting on someone, Stopped, Done) and an AI plan card (goal, steps, what it waits on), plus an Overview / Chat panel to reply, open the chat or mark it done. Files and Sessions in the left column. Agent tools let the DuoTask chat list, read, update, start, follow up on and tick off tasks. Disclosures: reads state.db (your chats) and cron/jobs.json (your routines, for the Scheduled tab) read-only, and writes only its own state file and settings. Plan cards are optional llm.oneshot calls, one per changed chat. Optional, off until you say yes: show Claude Code and Codex sessions from this computer as read-only tasks (reads ~/.claude/projects and ~/.codex/sessions). Another optional setting (off by default) lets the brief read your recent email through the email tools you already connected to Hermes, read-only. The morning brief is a Hermes routine named 'DuoTask brief' that DuoTask creates and keeps in step with its settings (removed when you turn the brief off). Chat messages are sent when you press Send, for tasks the DuoTask chat starts, and for follow-ups (automatic ones only if you turn that on); any message that sends, posts, pays, deletes, signs, deploys or pushes waits for your Do it. No network requests of its own, no telemetry, no background processes."

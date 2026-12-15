@@ -1,8 +1,8 @@
 name: nousviz
 title: "NousViz — Agentic Analytics"
 repo: https://github.com/nousviz/nousviz-agentic-analytics
-sha: 08e9ca47585e1974d762965c0559de3811f89236
-version: "0.15.0"
+sha: 746c38fd96fb9799f05d7bb2c0676ab8622d0aa7
+version: "0.15.1"
 description: "Turn Hermes into a data analyst over your self-hosted NousViz — discover data with a live catalog, query it in natural language (read-only SQL across Postgres/ClickHouse/MySQL), and build dashboards, alerts and annotations by conversation. Disclosure: all data calls go to the NousViz server you configure. Public share links and alert deletion ask for approval on every call. Feedback to the plugin builder and telemetry to your own server are off until you switch them on."
 maintainer: nousviz
 tier: community

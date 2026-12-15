@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
 import urllib.error
 from datetime import UTC, datetime, timedelta
 
@@ -199,6 +201,38 @@ def test_an_unusable_payload_is_counted_as_rejected(store, clock):
     _consent(store, clock[0])
     assert _pass(store, clock, lambda *a, **k: _Response(202, None, "")).rejected == 1
     assert [e for (_d, e) in _delivery(store)] == ["rejected"]
+
+
+def test_exit_drain_waits_for_a_detached_batch_to_requeue(store, monkeypatch):
+    from contextlib import contextmanager
+
+    detached, resume = threading.Event(), threading.Event()
+    original = store._write
+
+    @contextmanager
+    def contended(**kwargs):
+        if threading.current_thread() is writer:
+            detached.set()
+            assert resume.wait(5)
+            raise sqlite3.OperationalError("database is locked")
+        with original(**kwargs) as connection:
+            yield connection
+
+    monkeypatch.setattr(store, "_write", contended)
+    writer = threading.Thread(target=store.record_counter, args=("hermes.client.active", {}, RESOURCE))
+    writer.start()
+    try:
+        assert detached.wait(5)
+        # A very short deadline must still return even when the writer cannot progress.
+        sm.drain_deferring_stores(time.monotonic() + 0.01)
+        assert writer.is_alive()
+        timer = threading.Timer(0.05, resume.set)
+        timer.start()
+        sm.drain_deferring_stores(time.monotonic() + 3)
+        assert [row["value"] for row in store.counter_snapshot()] == [1]
+    finally:
+        resume.set()
+        writer.join(5)
 
 
 def _overflow_total(store):

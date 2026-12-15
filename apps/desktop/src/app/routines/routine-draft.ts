@@ -20,6 +20,8 @@ import { composeSchedule, pickForSchedule, type SchedulePick } from './routine-s
 export const MODEL_DEFAULT = '__default__'
 
 export interface RoutineDraft {
+  /** The machine it runs on: null is the one the Routines page shows (routine-host.ts). */
+  connectionId: null | string
   profile: string
   name: string
   prompt: string
@@ -39,6 +41,7 @@ export interface RoutineDraft {
 export function blankDraft(profile: string): RoutineDraft {
   return {
     catchUp: 'default',
+    connectionId: null,
     deliver: 'local',
     model: MODEL_DEFAULT,
     name: '',
@@ -74,6 +77,7 @@ export function draftFromJob(job: CronJob, nowMs = Date.now()): RoutineDraft {
 
   return {
     catchUp: catchUpChoice(job.catch_up),
+    connectionId: null,
     deliver: (job.deliver ?? '').trim() || 'local',
     model: model ? cronModelChoiceValue((job.provider ?? '').trim(), model) : MODEL_DEFAULT,
     name: (job.name ?? '').trim(),
@@ -82,7 +86,8 @@ export function draftFromJob(job: CronJob, nowMs = Date.now()): RoutineDraft {
     prompt: job.prompt ?? '',
     remember: remembersLastRun(job),
     runLimit: limit === null ? '' : String(limit),
-    skills: []
+    // Only a copy to another machine sends them (copyPayload); an edit never rewrites them.
+    skills: job.skills ?? []
   }
 }
 
@@ -123,6 +128,17 @@ export function createPayload(draft: RoutineDraft): CronJobCreatePayload {
     ...(catchUp === null ? {} : { catch_up: catchUp }),
     ...(limit === null ? {} : { repeat: limit }),
     ...(draft.remember ? { context_from: ['self'] } : {})
+  }
+}
+
+/** A copy of `job` as `draft` shows it, for another machine. Only what travels goes: never its
+ *  script, folder or other routines' results (routine-host.ts blocks those first). The sheet sends it
+ *  through the paused-creation route, which pauses it in the same request. */
+export function copyPayload(draft: RoutineDraft, job: CronJob): CronJobCreatePayload {
+  return {
+    ...createPayload(draft),
+    ...(job.enabled_toolsets ? { enabled_toolsets: job.enabled_toolsets } : {}),
+    ...(job.timezone ? { timezone: job.timezone } : {})
   }
 }
 

@@ -5,6 +5,8 @@ export interface CronJob {
   context_from?: null | string[]
   deliver?: null | string
   enabled: boolean
+  /** Toolsets each run may use ([] = none); absent = the agent's own. */
+  enabled_toolsets?: null | string[]
   /** Consecutive failed runs, reset by a success. */
   failure_streak?: number
   id: string
@@ -34,6 +36,10 @@ export interface CronJob {
   skill?: null | string
   skills?: null | string[]
   state?: null | string
+  /** IANA zone pinning the schedule's wall clock; absent = the agent's zone. */
+  timezone?: null | string
+  /** A folder on the routine's machine whose AGENTS.md each run loads. */
+  workdir?: null | string
 }
 
 export interface CronJobExecution {
@@ -61,14 +67,18 @@ export interface CronJobCreatePayload {
   catch_up?: boolean
   context_from?: string[]
   deliver?: string
+  enabled_toolsets?: string[]
   model?: string
   name?: string
+  /** Created paused: it never fires until resumed. */
+  paused?: boolean
   prompt: string
   provider?: string
   repeat?: number
   schedule: string
   /** Skills each run loads first (a template's own, kept when the routine starts from it). */
   skills?: string[]
+  timezone?: string
 }
 
 export interface CronJobSchedule {

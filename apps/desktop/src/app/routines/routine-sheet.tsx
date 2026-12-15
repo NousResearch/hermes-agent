@@ -40,6 +40,7 @@ import { jobIsScriptOnly } from '../cron/cron-job-model'
 
 import {
   blankDraft,
+  copyPayload,
   createPayload,
   type DraftError,
   draftFromJob,
@@ -49,6 +50,15 @@ import {
   validateDraft
 } from './routine-draft'
 import { DeliveryField, ScheduleField } from './routine-fields'
+import {
+  agentOnHost,
+  hostBlocksSave,
+  localOnlyOf,
+  type RunOnChoice,
+  useHostCheck,
+  useRunOnChoices
+} from './routine-host'
+import { HostNotice, RunOnField } from './routine-host-fields'
 import { routineTitle } from './routine-model'
 import { AdvancedFields, AgentField, type StartFrom, StartFromField, useHasAgentChoice } from './routine-sheet-fields'
 import { ROUTINE_FORM_ID, RoutineSheetFooter } from './routine-sheet-footer'
@@ -66,12 +76,13 @@ function focusInvalidField(invalid: DraftError) {
   control?.focus()
 }
 
-/** A profile alias can be repointed without changing the selected machine's ID. */
-function pausedTarget(source: RoutineSource, profile: string) {
-  const connectionId = source.connectionId ?? ambientOwnerConnectionId() ?? null
+/** A profile alias can be repointed without changing the selected machine's ID. `chosen` is the Run on
+ *  machine (null: the one the page shows); a per-profile remote override applies only to the latter. */
+function pausedTarget(source: RoutineSource, profile: string, chosen: null | string) {
+  const connectionId = chosen ?? source.connectionId ?? ambientOwnerConnectionId() ?? null
   const backend = agentBackendProfile({ connectionId, profile }) ?? profile
   const connection = $connectionsRegistry.get()?.connections.find(row => row.id === connectionId)
-  const override = source.connectionId ? null : $profileRemoteOverrides.get()[profile]?.url
+  const override = chosen || source.connectionId ? null : $profileRemoteOverrides.get()[profile]?.url
   const key = JSON.stringify([
     connectionId, connection?.url, connection?.host, connection?.port, connection?.user, override, profile, backend
   ])
@@ -86,15 +97,17 @@ interface PausedAttempt {
 }
 
 /** Bind before the first POST, not after its (possibly lost) response. Repeat the read on every retry. */
-async function resolvePausedAttempt(attempt: PausedAttempt, source: RoutineSource, profile: string, changed: string) {
-  if (attempt.target !== pausedTarget(source, profile)) {
+async function resolvePausedAttempt(attempt: PausedAttempt, source: RoutineSource, draft: RoutineDraft, changed: string) {
+  const { connectionId, profile } = draft
+
+  if (attempt.target !== pausedTarget(source, profile, connectionId)) {
     throw new Error(changed)
   }
 
-  const current = await getPausedCronTarget(attempt.id, source.createScope(profile))
+  const current = await getPausedCronTarget(attempt.id, source.createScope(profile, connectionId))
   const previous = attempt.resolved
 
-  if (!current?.install_id || !current.profile || attempt.target !== pausedTarget(source, profile)) {
+  if (!current?.install_id || !current.profile || attempt.target !== pausedTarget(source, profile, connectionId)) {
     throw new Error(changed)
   }
 
@@ -224,6 +237,19 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const set = (patch: Partial<RoutineDraft>) => setDraft(current => ({ ...current, ...patch }))
   const choosing = !job && start === 'template' && !template
   const showFields = Boolean(job) || start === 'blank' || Boolean(template)
+  // Run on (routine-host.ts): another machine creates the routine there, or copies this one there.
+  const hostChoices = useRunOnChoices(t.settings.gateway.webappHostTitle)
+  const [homeProfile] = useState(draft.profile)
+  const [localOnly, setLocalOnly] = useState(() => localOnlyOf(job))
+  const hostCheck = useHostCheck(draft, localOnly)
+  const host = hostChoices.find(choice => choice.connectionId === draft.connectionId) ?? hostChoices[0]
+  const copying = Boolean(job) && draft.connectionId !== null
+
+  const pickHost = (choice: RunOnChoice) =>
+    set({
+      connectionId: choice.connectionId,
+      profile: choice.connectionId === null ? homeProfile : agentOnHost(draft.profile, choice.profiles)
+    })
 
   const pickStart = (next: StartFrom) => {
     setStart(next)
@@ -244,18 +270,19 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
 
   async function save(attempt: null | PausedAttempt) {
     return source.mutate(async isCurrent => {
-      if (job) {
+      // Editing never moves a routine: another machine gets a separate paused copy (persist forces the attempt).
+      if (job && !copying) {
         return updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
       }
 
-      const scope = source.createScope(draft.profile)
-      const body = createPayload(draft)
+      const scope = source.createScope(draft.profile, draft.connectionId)
+      const body = job ? copyPayload(draft, job) : createPayload(draft)
 
       if (!attempt) {
         return createCronJob(body, scope)
       }
 
-      const resolved = await resolvePausedAttempt(attempt, source, draft.profile, copy.pausedTargetChanged)
+      const resolved = await resolvePausedAttempt(attempt, source, draft, copy.pausedTargetChanged)
 
       if (!isCurrent()) {
         return null
@@ -272,13 +299,16 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     }, ownsSheet)
   }
 
-  /** Validate and save; `paused` (Save paused) creates the routine paused in the same request. */
-  async function persist(paused: boolean) {
-    if (saving || !ownsSheet()) {
+  /** Validate and save; `paused` (Save paused) creates the routine paused in the same request. A copy
+   *  to another machine is always a paused attempt with the same draft-id idempotency and target fence. */
+  async function persist(requested: boolean) {
+    // Enter in a field submits too: the chosen machine's gaps block it like the buttons.
+    if (saving || !ownsSheet() || hostBlocksSave(hostCheck)) {
       return
     }
 
-    const attempt = staged ?? (paused ? { id: randomUuid(), target: pausedTarget(source, draft.profile) } : null)
+    const paused = requested || copying
+    const attempt = staged ?? (paused ? { id: randomUuid(), target: pausedTarget(source, draft.profile, draft.connectionId) } : null)
     setStaged(attempt)
     const invalid = validateDraft(draft, job ?? undefined)
     setError(invalid)
@@ -298,19 +328,30 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
       const saved = await save(attempt)
 
       if (saved && ownsSheet()) {
-        recordFirstRoutine?.('ia.sticking.first_routine')
+        const elsewhere = draft.connectionId !== null
+        const hostLabel = host?.label ?? ''
 
-        // A new routine's toast says when it first runs (rev 1406:24302); a paused one, that it waits.
+        if (!elsewhere) {
+          recordFirstRoutine?.('ia.sticking.first_routine')
+        }
+
+        // A new routine's toast says when it first runs (rev 1406:24302); a paused one, that it waits;
+        // and where, when not here.
         const first = job || paused ? null : nextFirstRun(draft.pick, Date.now())
-        const when = paused ? copy.savedPaused : first ? copy.firstRun(firstRunText(first, locale, Date.now())) : ''
+        const when = paused && !copying ? copy.savedPaused : first ? copy.firstRun(firstRunText(first, locale, Date.now())) : ''
+        const where = elsewhere && !job ? copy.createdOn(hostLabel) : ''
 
         notify({
           kind: 'success',
-          message: [routineTitle(saved), when].filter(Boolean).join(' · '),
-          title: job ? t.cron.updated : t.cron.created
+          message: [routineTitle(saved), when, where].filter(Boolean).join(' · '),
+          title: copying ? copy.copiedPaused(hostLabel) : job ? t.cron.updated : t.cron.created
         })
         closeRoutineSheet()
-        selectRoutine(refOf(saved))
+
+        // A routine made on another machine is listed there, not on this page.
+        if (!elsewhere) {
+          selectRoutine(refOf(saved))
+        }
       }
     } catch (err) {
       if (ownsSheet()) {
@@ -339,8 +380,21 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
             void persist(staged !== null)
           }}
         >
-          {agentChoice && (
-            <AgentField locked={Boolean(job || staged)} onChange={profile => set({ profile })} profile={draft.profile} />
+          <RunOnField
+            choices={hostChoices}
+            copying={Boolean(job)}
+            locked={staged !== null}
+            onChange={pickHost}
+            pinnedByScript={Boolean(job?.script)}
+            value={draft.connectionId}
+          />
+          {(draft.connectionId === null ? agentChoice : (host?.profiles.length ?? 0) > 1) && (
+            <AgentField
+              locked={Boolean(staged) || (Boolean(job) && !copying)}
+              names={draft.connectionId === null ? undefined : host?.profiles}
+              onChange={profile => set({ profile })}
+              profile={draft.profile}
+            />
           )}
           {!job && <StartFromField onChange={pickStart} value={start} />}
           {choosing && (
@@ -361,6 +415,16 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
             </p>
           )}
           {showFields && (
+            <HostNotice
+              check={hostCheck}
+              draft={draft}
+              here={hostChoices[0]?.label ?? ''}
+              host={host?.label ?? ''}
+              onDropLocalOnly={() => setLocalOnly({ chained: [], workdir: null })}
+              set={set}
+            />
+          )}
+          {showFields && (
             <RoutineFields
               developer={developer}
               draft={draft}
@@ -376,7 +440,9 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
         </form>
       </div>
       <RoutineSheetFooter
+        blocked={hostBlocksSave(hostCheck)}
         confirmingDelete={confirmingDelete}
+        copying={copying}
         draft={draft}
         job={job}
         onConfirmDelete={setConfirmingDelete}
@@ -443,7 +509,13 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
         </Field>
       )}
       <ScheduleField invalid={error === 'schedule'} onChange={pick => set({ pick })} pick={draft.pick} />
-      <DeliveryField onChange={deliver => set({ deliver })} profile={draft.profile} source={source} value={draft.deliver} />
+      <DeliveryField
+        connectionId={draft.connectionId}
+        onChange={deliver => set({ deliver })}
+        profile={draft.profile}
+        source={source}
+        value={draft.deliver}
+      />
       <AdvancedFields draft={draft} routineId={developer && job ? job.id : undefined} scriptOnly={scriptOnly} set={set} />
     </>
   )

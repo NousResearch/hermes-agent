@@ -9,6 +9,7 @@ import { $apiRequestScope } from '@/api/client'
 import type * as HermesApi from '@/hermes'
 import type { AutomationBlueprint, CronJob, ProfileInfo } from '@/hermes'
 import { en } from '@/i18n/en'
+import { requestModelOptions } from '@/lib/model-options'
 import { queryClient } from '@/lib/query-client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -20,6 +21,7 @@ import {
   settleMetrics,
   storedMetricsRecords
 } from '@/store/desktop-metrics-test-locks'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
@@ -43,8 +45,10 @@ const api = vi.hoisted(() => ({
   getAutomationBlueprints: vi.fn(),
   getCronJobRuns: vi.fn(),
   getCronJobs: vi.fn(),
+  getGlobalModelOptions: vi.fn(),
   getOwnerCronDeliveryTargets: vi.fn(),
   getPausedCronTarget: vi.fn(),
+  getSkills: vi.fn(),
   pauseCronJob: vi.fn(),
   resumeCronJob: vi.fn(),
   triggerCronJob: vi.fn(),
@@ -874,6 +878,141 @@ describe('editing a routine', () => {
       profile: 'ops'
     })
     expect(vi.mocked(notify)).toHaveBeenCalledWith(expect.objectContaining({ title: en.cron.updated }))
+  })
+})
+
+describe('choosing the machine a routine runs on', () => {
+  beforeEach(() => {
+    // This window shows the Studio machine's routines.
+    $apiRequestScope.set({ connectionId: 'studio', profile: 'default' })
+    $fleetRoster.set({
+      agents: [
+        { connectionId: 'studio', connectionKind: 'local', connectionLabel: 'Studio', handle: 'default', profile: 'default' },
+        { connectionId: 'cloud', connectionKind: 'url', connectionLabel: 'Cloud box', handle: 'default', profile: 'default' },
+        { connectionId: 'away', connectionKind: 'url', connectionLabel: 'Away box', handle: 'default', profile: 'default' }
+      ],
+      primaryConnectionId: 'studio',
+      sources: [
+        { connectionId: 'studio', kind: 'local', label: 'Studio', reachable: true },
+        { connectionId: 'cloud', kind: 'url', label: 'Cloud box', reachable: true },
+        { connectionId: 'away', kind: 'url', label: 'Away box', needsSignIn: true, reachable: true }
+      ]
+    } as never)
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [{ authenticated: true, models: ['llama-3'], name: 'Local LLM', slug: 'custom:local-llm' }]
+    } as never)
+    // The cloud machine has no google-workspace skill and no local-llm provider.
+    api.getSkills.mockResolvedValue([{ name: 'web-research' }])
+    api.getGlobalModelOptions.mockResolvedValue({
+      providers: [{ authenticated: true, models: ['big-model'], name: 'Cloud AI', slug: 'cloud-ai' }]
+    })
+  })
+
+  afterEach(() => {
+    $fleetRoster.set(null)
+    $apiRequestScope.set({ connectionId: null, profile: null })
+  })
+
+  it('offers this machine and the signed-in others, and blocks Create until what the chosen one lacks is corrected', async () => {
+    api.createCronJob.mockResolvedValue({ ...brief, id: 'job-remote', name: 'Workday start reminder' })
+    renderPage()
+    const created = await openNewRoutine()
+    const runOn = within(created).getByRole('combobox', { name: copy.runOn })
+    expect(runOn.textContent).toBe('Studio')
+
+    // Set up on this machine first: a template (with its skill) and this machine's local model.
+    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.template) }))
+    fireEvent.click(await within(created).findByRole('button', { name: /Workday start reminder/ }))
+    fireEvent.click(within(created).getByRole('combobox', { name: copy.model }))
+    fireEvent.click(await screen.findByRole('option', { name: 'llama-3' }))
+
+    fireEvent.click(runOn)
+    const choices = (await screen.findAllByRole('option')).map((option: HTMLElement) => option.textContent)
+    // A machine waiting on a sign-in is not authorized yet, so it is not offered.
+    expect(choices).toEqual(['Studio', 'Cloud box'])
+    fireEvent.click(screen.getByRole('option', { name: 'Cloud box' }))
+    const create = () => screen.getByRole<HTMLButtonElement>('button', { name: en.cron.createAction })
+
+    expect(await within(created).findByText(copy.hostLacksModel('llama-3', 'Cloud box'))).toBeTruthy()
+    expect(within(created).getByText(copy.hostLacksSkills('google-workspace', 'Cloud box'))).toBeTruthy()
+    expect(create().disabled).toBe(true)
+
+    // Correct one: still blocked by the other.
+    fireEvent.click(within(created).getByRole('button', { name: copy.useDefaultModel }))
+    expect(create().disabled).toBe(true)
+    fireEvent.click(within(created).getByRole('button', { name: copy.runWithoutSkills }))
+    await waitFor(() => expect(create().disabled).toBe(false))
+
+    await act(async () => fireEvent.click(create()))
+
+    expect(api.createCronJob).toHaveBeenCalledWith(
+      expect.not.objectContaining({ model: expect.anything(), skills: expect.anything() }),
+      { connectionId: 'cloud', profile: 'default' }
+    )
+    expect(vi.mocked(notify)).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining(copy.createdOn('Cloud box')) })
+    )
+  })
+
+  it('keeps Create blocked when the chosen machine cannot be checked', async () => {
+    api.getSkills.mockRejectedValue(new Error('offline'))
+    renderPage()
+    const created = await openNewRoutine()
+    fireEvent.click(within(created).getByRole('combobox', { name: copy.runOn }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Cloud box' }))
+    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.template) }))
+    fireEvent.click(await within(created).findByRole('button', { name: /Workday start reminder/ }))
+
+    expect(await within(created).findByText(copy.hostCheckFailed('Cloud box'))).toBeTruthy()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: en.cron.createAction }).disabled).toBe(true)
+  })
+
+  it('copies an existing routine to another machine as one paused routine, retrying the same draft there', async () => {
+    const target = { install_id: 'cloud-install', profile: 'default' }
+    const cloud = { connectionId: 'cloud', profile: 'default' }
+    api.getPausedCronTarget.mockResolvedValue(target)
+    api.createPausedCronJob
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce({ ...brief, enabled: false, id: 'job-copy', next_run_at: null, state: 'paused' })
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: en.cron.edit }))
+    const edit = await screen.findByRole('dialog', { name: copy.editTitle('Daily brief') })
+    fireEvent.click(within(edit).getByRole('combobox', { name: copy.runOn }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Cloud box' }))
+
+    expect(within(edit).getByText(copy.copyNote('Cloud box'))).toBeTruthy()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.copyPaused })))
+    await waitFor(() => expect(notifyError).toHaveBeenCalled())
+
+    // A lost response keeps the attempt bound to Cloud box: the machine can no longer be switched,
+    // and the retry reuses the draft id, so the server cannot arm a second copy.
+    expect((within(edit).getByRole('combobox', { name: copy.runOn }) as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.copyPaused })))
+    await waitFor(() => expect(api.createPausedCronJob).toHaveBeenCalledTimes(2))
+
+    const [[firstId, body, scope, expected], [retryId]] = api.createPausedCronJob.mock.calls
+    expect(retryId).toBe(firstId)
+    expect(body).toEqual(expect.objectContaining({ prompt: 'Brief me', schedule: '0 7 * * *' }))
+    expect(scope).toEqual(cloud)
+    expect(expected).toEqual(target)
+    expect(api.getPausedCronTarget).toHaveBeenCalledWith(firstId, cloud)
+    expect(api.updateCronJob).not.toHaveBeenCalled()
+    expect(api.createCronJob).not.toHaveBeenCalled()
+    expect(api.pauseCronJob).not.toHaveBeenCalled()
+  })
+
+  it('never offers a script routine to another machine', async () => {
+    const scripted = { ...brief, prompt: '', script: 'collect.py' } as CronJob
+    setCronJobs([scripted])
+    api.getCronJobs.mockResolvedValue([scripted])
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: en.cron.edit }))
+    const edit = await screen.findByRole('dialog', { name: copy.editTitle('Daily brief') })
+
+    expect(within(edit).queryByRole('combobox', { name: copy.runOn })).toBeNull()
+    expect(within(edit).getByText(copy.scriptStaysHere('Studio'))).toBeTruthy()
   })
 })
 

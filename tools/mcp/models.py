@@ -469,7 +469,7 @@ def _check_call_admission(server) -> None:
 
 _KEYED_LEDGERS = (
     "servers", "scope_keys", "tool_scopes", "adopted_identities",
-    "connect_errors",
+    "connect_errors", "breaker_application_tool",
     "lazy_configs", "lazy_fingerprints", "lazy_tool_names",
     "connect_retry_after", "connect_failures", "error_counts",
     "breaker_opened_at", "errors_all_application", "trust_levels",

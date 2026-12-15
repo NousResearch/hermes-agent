@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { resolveRequestedPathForIpc } from './hardening'
+import { seedWorktree } from './git-worktree-transfer'
 import { execGit } from './no-console-git'
 import {
   checkWorktreeSpace,
@@ -412,6 +413,8 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
     args.push(base)
   }
 
+  let createdBranch = true
+
   try {
     await runGit(gitBin, args, root)
   } catch (err) {
@@ -421,12 +424,41 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
 
     if (/already exists/i.test(stderr)) {
       await runGit(gitBin, ['worktree', 'add', dir, branch], root)
+      createdBranch = false
     } else {
       throw err
     }
   }
 
+  const seedPaths = Array.isArray(opts.seedPaths) ? opts.seedPaths.map(String).filter(Boolean) : []
+
+  if (seedPaths.length) {
+    await seedNewWorktree(gitBin, { createdBranch, dir, root, source: resolved }, branch, seedPaths)
+  }
+
   return { path: dir, branch, repoRoot: root }
+}
+
+// Copy the chosen local edits into the new lane. A seed that does not apply
+// removes the lane (and the branch this call made), so no half-seeded
+// worktree is left looking ready.
+async function seedNewWorktree(
+  gitBin: string,
+  lane: { createdBranch: boolean; dir: string; root: string; source: string },
+  branch: string,
+  seedPaths: string[]
+) {
+  try {
+    await seedWorktree(gitBin, lane.source, lane.dir, seedPaths)
+  } catch (err) {
+    await gitOk(gitBin, ['worktree', 'remove', '--force', lane.dir], lane.root)
+
+    if (lane.createdBranch) {
+      await gitOk(gitBin, ['branch', '-D', branch], lane.root)
+    }
+
+    throw err
+  }
 }
 
 async function removeWorktree(repoPath, worktreePath, options, gitBin) {

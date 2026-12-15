@@ -16,7 +16,7 @@ GENERATED = {
     ],
     "actions": [
         {"id": "A1", "outcome": "Send invite list", "owner": "Priya", "due": "2027-02-20", "source": "[00:05:01]"},
-        {"id": "A2", "outcome": "Draft pricing FAQ", "owner": "", "due": "", "source": "[00:11:30]"},
+        {"id": "A2", "outcome": "Draft pricing FAQ", "owner": "  ", "due": " \t", "source": "[00:11:30]"},
     ],
 }
 NOTE = "- Legal sign-off may slip past the beta - private worry\n"
@@ -53,18 +53,22 @@ def test_refresh_keeps_private_note_and_share_projection_excludes_private(tmp_pa
     assert "D3: repeats your private note" in out
     assert (ws / "notes.md").read_bytes() == before
     with (ws / "notes.md").open("a", encoding="utf-8") as fh:
-        fh.write("# Project Owl\n[share] [slides](../internal.pdf)\n")
+        fh.write("# Project Owl\n[share] [slides](../internal.pdf)\n"
+                 "[share] See `/agenda.md`\n[share] See `C:/Users/Ada/agenda.md`\n"
+                 "[share] See docs/agenda.md\n[share] Compare Q1/Q2\n")
     data = json.loads(gen.read_text(encoding="utf-8"))
     data["decisions"].append({"id": "D4", "text": "Discuss Project Owl", "source": "S4"})
     gen.write_text(json.dumps(data), encoding="utf-8")
     _run("refresh", ws, "--generated", gen)
     minutes = ws / "minutes.json"
     cur = json.loads(minutes.read_text(encoding="utf-8"))
+    assert [cur["generated"]["actions"][1][field] for field in ("owner", "due")] == ["unresolved", "unresolved"]
     cur["title"] = "Budget https://private.example/export"
     minutes.write_text(json.dumps(cur), encoding="utf-8")
     _run("approve-action", ws, "A1")
     preview = _run("preview", ws)
     shared = preview.split("-" * 72)[1]
+    assert "agenda.md" not in shared and "Compare Q1/Q2" in shared
     assert "Ship the beta on March 3" in shared and "Send invite list" in shared
     for private in ("Project Owl", "internal.pdf", "private.example", "Legal sign-off", "://", "token", "00:0", "/srv/rec", "Draft pricing FAQ"):
         assert private not in shared, private

@@ -34,7 +34,7 @@ APPROVAL_TTL_S = 15 * 60
 PRIVATE_PATTERNS = (
     ("embedded reference", re.compile(r"[<>\r\n]|\]\s*[(:\[]|\[\[|(?:^|\s)(?:\.{1,2}/|\\\\)")),
     ("link", re.compile(r"\b[a-z][a-z0-9+.-]*://|\bwww\.", re.IGNORECASE)),
-    ("file path", re.compile(r"(^|[\s(\"'])(~/|/[^\s]|[A-Za-z]:[\\/])")),
+    ("file path", re.compile(r"(^|[\s(`*_[<\"'])(~/|/[^\s]|[A-Za-z]:[\\/])")),
     ("relative path", re.compile(r"(?:^|[^\w])(?:[\w.-]+[\\/])+[\w.-]+\.[a-zA-Z0-9]{1,12}\b")),
     ("transcript anchor", re.compile(r"\[\d{1,2}:\d{2}(?::\d{2})?\]|\btranscript\b|\brecording\b", re.IGNORECASE)),
     ("token", re.compile(r"\b(?:token|sig|key|secret)=|\b[A-Za-z0-9_-]{32,}\b", re.IGNORECASE)),
@@ -150,8 +150,9 @@ def _validate_generated(gen: dict) -> dict:
                 raise Refused(f"{key} {item['id']} has no source reference; cite it or drop it")
             row = dict(item)
             if key == "actions":
-                row["owner"] = row.get("owner") or "unresolved"
-                row["due"] = row.get("due") or "unresolved"
+                for field in ("owner", "due"):
+                    if not row.get(field, "").strip():
+                        row[field] = "unresolved"
             out[key].append(row)
     return out
 

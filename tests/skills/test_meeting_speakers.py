@@ -82,6 +82,8 @@ def test_rename_refuses_ambiguous_or_unknown_labels(tmp_path):
     _run("speakers.py", "rename", ws, "--recording", "rec-a", "Speaker 1", "Lee Park")
     assert "already named" in _run("speakers.py", "rename", ws, "--recording", "rec-a", "Speaker 2",
                                    "lee park", check=False)
+    _run("speakers.py", "ingest", ws, "--recording", "rec-a", "--replace", "--transcript", tmp_path / "rec-b.txt")
+    assert "Lee Park" not in _run("speakers.py", "spans", ws)
     unscoped = dict(GENERATED["actions"][3], recording=None)
     minutes = json.loads((ws / "minutes.json").read_text(encoding="utf-8-sig"))
     minutes["generated"]["actions"] = [unscoped]

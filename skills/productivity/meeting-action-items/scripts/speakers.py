@@ -111,6 +111,9 @@ def cmd_ingest(args) -> None:
     spans = parse_transcript(Path(args.transcript))
     if not spans:
         raise Refused(f"no transcript text found in {args.transcript}")
+    # New diarization can assign the same numbers to different people.
+    if args.replace and state["aliases"].pop(args.recording, None):
+        print("Replacement clears prior speaker names for this recording; confirm them again.")
     state["recordings"][args.recording] = {"spans": spans}
     _write_json(ws / SPEAKERS, state)
     labels = sorted({s["speaker"] for s in spans if s["speaker"]}, key=label_key)
@@ -195,7 +198,7 @@ def _recording_for(item: dict, label: str, state: dict) -> tuple[str | None, str
 
 def _sub_label(text: str, label: str, name: str) -> str:
     pattern = re.compile(r"\b" + r"[\s_-]*".join(map(re.escape, label_key(label).split())) + r"\b", re.IGNORECASE)
-    return pattern.sub(name, text)
+    return pattern.sub(lambda _: name, text)
 
 
 def _correct_action(action: dict, state: dict, held: set[str]) -> tuple[dict, str]:
@@ -213,6 +216,8 @@ def _correct_action(action: dict, state: dict, held: set[str]) -> tuple[dict, st
     if uncertain:
         return row, (f"uncertain owner left unresolved as {owner!r}; {owner.rstrip('?').strip()} in {rec} "
                      f"is now {name}, but only an explicit owner edit assigns it")
+    if action.get("record"):
+        return row, f"HELD: linked record keeps owner {owner}; review the external record separately"
     if action["id"] in held:
         return row, f"HELD: approved record keeps owner {owner}; proposed {name} (use --include-approved)"
     row["owner"] = name
@@ -292,8 +297,19 @@ def main(argv=None) -> int:
     s.add_argument("--include-approved", action="store_true"); s.set_defaults(fn=cmd_proposals)
     args = p.parse_args(argv)
     try:
-        args.fn(args)
-    except Refused as exc:
+        # The interpreter's isolated mode omits the sibling script directory.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import minutes
+
+        ws = Path(args.workspace)
+        if not ws.is_dir():
+            raise Refused("not a meeting workspace (run init)")
+        fd = minutes._acquire(ws)
+        try:
+            args.fn(args)
+        finally:
+            os.close(fd)
+    except (Refused, minutes.Refused) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
     return 0

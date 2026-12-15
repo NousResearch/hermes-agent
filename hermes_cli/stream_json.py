@@ -40,6 +40,10 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def _tag(record_id: str | None) -> dict[str, str]:
+    return {"id": record_id} if record_id else {}
+
+
 class StreamJsonEmitter:
     """Agent-callback sink that writes JSONL events to stdout and flushes each line."""
 
@@ -61,22 +65,23 @@ class StreamJsonEmitter:
         run still reports which session holds the accepted work."""
         self._session_id = session_id or self._session_id
 
-    def on_text_delta(self, text: str | None) -> None:
+    def on_text_delta(self, text: str | None, *, record_id: str | None = None) -> None:
         # Only None/"" (the turn-end sentinel) is dropped: whitespace deltas are part of the text, and
         # a consumer concatenating ``text`` events must reproduce the answer byte for byte.
         if text:
-            self._emit({"type": "text", "text": str(text)})
+            self._emit({"type": "text", **_tag(record_id), "text": str(text)})
 
     def on_tool_progress(self, event_type: str, tool_name: str | None = None, preview: Any = None, args: Any = None,
-                         **kwargs: Any) -> None:
+                         *, record_id: str | None = None, **kwargs: Any) -> None:
         """``tool.started`` → ``tool_use`` (with ``input`` when the args are a dict); ``tool.completed`` →
-        ``tool_result``. Other progress events (reasoning, output risk) are not part of the protocol."""
+        ``tool_result``. Other progress events (reasoning, output risk) are not part of the protocol.
+        ``record_id`` tags the record with the duplex prompt it belongs to."""
         name = tool_name or "unknown"
         # Parallel same-name calls would clobber each other's start time under a name-only key.
         key = kwargs.get("tool_call_id") or name
         if event_type == "tool.started":
             self._tool_started[key] = time.time()
-            payload: dict[str, Any] = {"type": "tool_use", "name": name}
+            payload: dict[str, Any] = {"type": "tool_use", **_tag(record_id), "name": name}
             if kwargs.get("tool_call_id"):
                 payload["tool_call_id"] = kwargs["tool_call_id"]
             if isinstance(args, dict):
@@ -85,7 +90,7 @@ class StreamJsonEmitter:
         elif event_type == "tool.completed":
             duration = kwargs.get("duration") or (time.time() - self._tool_started.pop(key, time.time()))
             output = str(kwargs.get("result") or "")
-            self._emit({"type": "tool_result", "name": name,
+            self._emit({"type": "tool_result", **_tag(record_id), "name": name,
                         **({"tool_call_id": kwargs["tool_call_id"]} if kwargs.get("tool_call_id") else {}),
                         "output": output if len(output) <= _TOOL_OUTPUT_CAP else output[:_TOOL_OUTPUT_CAP] + "...",
                         "duration_ms": int(float(duration) * 1000), "is_error": bool(kwargs.get("is_error", False))})

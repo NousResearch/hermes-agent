@@ -156,9 +156,13 @@ Walk it in order:
    re-issue the SAME action with `delivery_mode="foreground"`. This briefly
    raises the window and restores focus after; pair with `bring_to_front=True`
    for a short sequence to avoid per-call flashes. It needs its own approval
-   (it's a visible focus change) and is only appropriate when the user isn't
-   actively working. Classic cases: Electron/Chromium consent dialogs (e.g.
-   tldraw offline's "Run Script"), DirectInput games, raw-input canvases.
+   even when the session is in yolo, unless `computer_use.foreground` is
+   `allow`. `deny` returns `foreground_denied`; with nobody present to ask,
+   `foreground_unattended`. Do not retry foreground after either code.
+   On macOS, Hermes may move the target window off the display that holds
+   the cursor before the action. Don't compensate by raising it. Classic
+   cases for a real foreground escalation: Electron/Chromium consent dialogs
+   (e.g. tldraw offline's "Run Script"), DirectInput games, raw-input canvases.
 5. **Keystrokes verified-lost on a KDE/Qt editor → use the app's own I/O.**
    Some Qt text components (KTextEditor: Kate, KWrite, KDevelop) discard
    SYNTHETIC X keystrokes entirely — foreground `type` reports ok

@@ -148,6 +148,18 @@ def register_all_web_providers():
         register_provider(cls())
 
 
+@pytest.fixture(autouse=True)
+def _computer_use_does_not_move_host_windows(monkeypatch):
+    """Keep a developer Mac's windows where they are during tool tests.
+
+    The avoidance path shells out to System Events. Tests that want the real
+    decision call ``avoid_active_display`` with a fake survey.
+    """
+    from tools.computer_use import tool as cu_tool
+
+    monkeypatch.setattr(cu_tool, "_avoid_active_display", lambda *args, **kwargs: None)
+
+
 @pytest.fixture
 def grant_computer_use_approvals(monkeypatch):
     """Answer every computer_use approval prompt with "once" through the shared gate.

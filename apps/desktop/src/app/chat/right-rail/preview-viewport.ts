@@ -26,18 +26,21 @@ import { $sessionStates } from '@/store/session-states'
 
 import { activePreviewTabFor } from './preview-active-tab'
 import { activePreviewScriptRunner, type PreviewScriptRunner } from './preview-script-runner'
+import { currentTurnId, endFinishedTurns, turnVerdict } from './preview-viewport-turn'
 
 export interface PreviewViewportLease {
   height: number
   label: string
   /** What the page measured at this size, once it answered. */
   measured?: { dpr: number; height: number; width: number }
-  /** The runtime whose turn set it; its settling restores the pane, and only
-   *  its own reset clears it. A pop-out window keeps it but sees no turn state,
-   *  so the chat window sends the reset (`preview-viewport-popout.ts`). */
+  /** The runtime whose turn set it; that turn ending restores the pane, and
+   *  only its own reset clears it. A pop-out window keeps it but sees no turn
+   *  state, so the chat window sends the reset (`preview-viewport-popout.ts`). */
   runtimeId?: string
   /** Emulated device pixel ratio; absent = the monitor's. */
   scale?: number
+  /** The turn (`message.start` id) that set it (`preview-viewport-turn.ts`). */
+  turnId?: null | string
   width: number
 }
 
@@ -64,17 +67,6 @@ function releaseViewport(tabId: string, lease: PreviewViewportLease): void {
   }
 }
 
-/** Leases whose owning turn has settled. A runtime the window has no state
- *  for is not judged: it may be another window's session. */
-export function settledViewportTabs<Lease extends { runtimeId?: string }>(
-  leases: Readonly<Record<string, Lease>>,
-  states: Readonly<Record<string, { busy: boolean }>>
-): string[] {
-  return Object.entries(leases)
-    .filter(([, lease]) => lease.runtimeId && states[lease.runtimeId] && !states[lease.runtimeId].busy)
-    .map(([tabId]) => tabId)
-}
-
 /** `size=reset` from `runtimeId`'s chat: every tab its checks sized, plus the
  *  active tab when no chat holds it. Another chat's lease is left alone.
  *  Returns whether anything was restored and who still holds the active tab. */
@@ -93,11 +85,7 @@ function resetViewports(activeTabId: string, runtimeId: string | undefined): { h
   return { heldBy: active && !ours(active) ? active.label : undefined, restored: mine.length > 0 }
 }
 
-$sessionStates.listen(states => {
-  for (const tabId of settledViewportTabs($previewViewports.get(), states)) {
-    clearPreviewViewport(tabId)
-  }
-})
+$sessionStates.listen(states => endFinishedTurns($previewViewports.get(), states, releaseViewport))
 
 /** What the page reports at its current size. */
 export interface PreviewViewportMeasure {
@@ -286,13 +274,14 @@ export async function actOnPreviewViewport(action: PreviewActAction, owner?: Pre
     label: action.label || `${width}x${height}`,
     runtimeId,
     scale,
+    turnId: currentTurnId(runtimeId),
     width
   }
   const asked = `${width}x${height}${scale ? ` @${scale}x` : ''}`
   setPreviewViewport(tab.id, lease)
 
   // Stop can land before this request does: a turn that already ended owns no pane.
-  if (settledViewportTabs({ [tab.id]: lease }, $sessionStates.get()).length) {
+  if (turnVerdict(lease, $sessionStates.get()) === 'over') {
     releaseViewport(tab.id, lease)
 
     return {

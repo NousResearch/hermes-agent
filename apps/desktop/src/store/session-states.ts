@@ -381,7 +381,7 @@ export function liveTurnVerdict(
   return status === 'starting' || status === 'waiting' || status === 'working' ? 'running' : 'unknown'
 }
 
-async function checkLiveTurn(runtimeId: string): Promise<LiveTurnVerdict> {
+export async function checkLiveTurn(runtimeId: string): Promise<LiveTurnVerdict> {
   const backend = liveTurnBackend
 
   if (!backend) {

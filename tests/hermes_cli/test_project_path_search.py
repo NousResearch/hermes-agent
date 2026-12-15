@@ -71,6 +71,29 @@ def test_qualified_path_names_the_right_projects_file_and_folder_removal_drops_i
     assert [h["path"] for h in _search(client, "Project B/Notes")] == [str(b / "Notes.md")]
 
 
+def test_every_listed_folder_browses_as_listed(client, tmp_path):
+    """A folder answer typed back (`<display>/`) lists that same folder: same-name folders that differ
+    only in case stay apart, and a linked folder keeps the name it was listed under."""
+    root = _tree(tmp_path / "work" / "delta", {"Docs/upper.md": "u", "docs/lower.md": "l",
+                                               "packages/guide/intro.md": "i"})
+    if not {"Docs", "docs"} <= {p.name for p in root.iterdir()}:
+        pytest.skip("case-insensitive filesystem")
+    try:
+        (root / "alias").symlink_to(root / "packages", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("filesystem does not allow symlinks")
+    with pdb.connect_closing() as conn:
+        pdb.create_project(conn, name="Delta", folders=[str(root)])
+
+    folders = [h["display"] for h in _search(client, "Delta/") if h["kind"] == "directory"]
+    assert {"Delta/Docs", "Delta/docs", "Delta/alias"} <= set(folders)
+    browsed = {d: [h["display"] for h in _search(client, f"{d}/")] for d in folders}
+    assert browsed["Delta/Docs"] == ["Delta/Docs/upper.md"]
+    assert browsed["Delta/docs"] == ["Delta/docs/lower.md"]
+    assert browsed["Delta/alias"] == ["Delta/alias/guide"]
+    assert [h["display"] for h in _search(client, "Delta/alias/guide/")] == ["Delta/alias/guide/intro.md"]
+
+
 def test_a_path_never_leaves_the_project_folder(client, tmp_path):
     root = _tree(tmp_path / "work" / "gamma", {"inside.md": "x"})
     _tree(tmp_path / "work", {"outside.md": "secret"})

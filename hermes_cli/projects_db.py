@@ -647,12 +647,15 @@ def _folder_hits(project: Project, folder: str, dirs: list[str], last: str, refu
         return []
     current, shown = root, [_path_label(project)]
     for segment in dirs:
-        match = next((real for entry, real in _visible_entries(current, root, segment, refused)
-                      if entry.name.casefold() == segment.casefold() and os.path.isdir(real)), None)
+        # The exact name wins over a case-only twin (``Docs`` beside ``docs``), and the shown path keeps
+        # the entry's own name, so a linked folder never shows (or re-browses as) its target's name.
+        named = [(entry.name, real) for entry, real in _visible_entries(current, root, segment, refused)
+                 if entry.name.casefold() == segment.casefold() and os.path.isdir(real)]
+        match = next((m for m in named if m[0] == segment), named[0] if named else None)
         if match is None:
             return []
-        current = match
-        shown.append(os.path.basename(match))
+        shown.append(match[0])
+        current = match[1]
     hits = []
     for entry, real in _visible_entries(current, root, last, refused):
         kind = "directory" if os.path.isdir(real) else "file"

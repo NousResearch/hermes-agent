@@ -10,6 +10,7 @@ import asyncio
 import json
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -128,6 +129,34 @@ def test_transfer_pin_only_narrows_the_relay_route(webapp, monkeypatch, pin, exp
         assert len(requests) == 1
         assert "x-hermes-transfer-url" not in requests[0]
     assert response.status_code == expected
+
+
+_TRANSFER_CASES = json.loads((Path(__file__).parents[1] / "fixtures/transfer-destinations.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("address, canonical", _TRANSFER_CASES)
+def test_desktop_transfer_address_corpus(webapp, monkeypatch, address, canonical):
+    async def resolve(_state, connection_id, **_kwargs):
+        return webapp_relay_target.Target(connection_id, "One", address)
+
+    sent = []
+
+    def upstream(request):
+        sent.append(request.url)
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client",
+                        lambda _state: httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+    path = f"/api/relay/{webapp.id}/api/profiles"
+    pin = {"X-Hermes-Transfer-Url": canonical}
+    assert webapp.browser.get(path, headers=pin).status_code == 200
+    assert len(sent) == 1
+    assert webapp_relay_proxy._transfer_base(address) == canonical
+    sent.clear()
+    address = "https://changed.example"
+    assert webapp.browser.get(path, headers=pin).status_code == 409
+    assert not sent
 
 
 def test_transfer_pin_is_rechecked_after_refresh(webapp, monkeypatch):

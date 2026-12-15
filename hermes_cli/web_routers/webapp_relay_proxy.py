@@ -32,6 +32,7 @@ from typing import Optional
 import httpx
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import AnyHttpUrl
 from starlette.background import BackgroundTask
 
 from hermes_cli import webapp_relay_target as reach
@@ -188,18 +189,14 @@ class _TransferTargetChanged(Exception):
     """The saved route no longer names the gateway confirmed by the user."""
 
 
-def _transfer_base(value: str) -> tuple[str, str, int | None, str]:
-    """Match Desktop's transferDestination: keep path case, ignore default ports and URL suffixes."""
+def _transfer_base(value: str) -> str:
+    """Use Pydantic's WHATWG URL parser, matching Desktop's transferDestination."""
     try:
-        url = urllib.parse.urlsplit(value.strip())
-        port = url.port
+        url = AnyHttpUrl(value)
     except ValueError as exc:
         raise _TransferTargetChanged from exc
-    if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
-        raise _TransferTargetChanged
-    if port == (443 if url.scheme == "https" else 80):
-        port = None
-    return url.scheme, url.hostname, port, url.path.rstrip("/")
+    base = str(url).partition("#")[0].partition("?")[0].rstrip("/")
+    return base if (url.path or "").rstrip("/") else base + "/"
 
 
 async def _send(request: Request, row: reach.Target, method: str, target: str, headers: dict[str, str],

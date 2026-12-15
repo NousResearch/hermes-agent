@@ -5,6 +5,7 @@ bypass a rule the create door enforces.
 """
 from typing import Optional
 
+from cron.inbox import is_inbox_token
 from hermes_constants import display_hermes_home
 
 NO_AGENT_WITHOUT_SCRIPT_ERROR = (
@@ -65,6 +66,16 @@ def validate_schedule_knobs(
         raise ValueError(
             f"grace_minutes only applies to cron schedules (a fixed wall clock that can be "
             f"missed); this job's schedule kind is {kind!r}.")
+
+
+def validate_notice(notice: Optional[str], deliver) -> None:
+    """A ``link`` / ``preview`` notice points at the run's Inbox item, so the job must file one:
+    refused at BOTH doors, or every destination would get a link to nothing."""
+    parts = deliver if isinstance(deliver, (list, tuple)) else str(deliver or "").split(",")
+    if notice in ("link", "preview") and not any(is_inbox_token(str(p)) for p in parts):
+        raise ValueError(
+            f"notice={notice} sends a link to the run's Inbox item, so deliver must include "
+            "'inbox' (e.g. 'inbox,email:you@example.com'). Use notice=silent or full otherwise.")
 
 
 def _script_is_command_line(script: str) -> bool:

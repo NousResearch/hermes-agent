@@ -11,6 +11,7 @@ from hermes_cli.config_schema import (
     AttachmentsSection,
     DatabaseSection,
     FallbackSection,
+    MeetingsSection,
     RuntimeSection,
     SessionSection,
 )
@@ -56,6 +57,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # own attachments back (#110662). Read per profile from that profile's config;
     # a remote (ssh) workspace keeps the profile home dir either way.
     "attachments": AttachmentsSection.defaults(),
+    # recall: "off" (default) | "same_meeting" — recall of meeting-tagged sessions only (agent/meeting_recall.py).
+    "meetings": MeetingsSection.defaults(),
     "agent": {
         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
         # caps; "none"/"unlimited"/"inf"/0/-1 also mean unlimited (resolve_turn_limit).

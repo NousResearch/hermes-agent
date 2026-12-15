@@ -29,7 +29,7 @@ except ImportError:
     # would reset the already-imported ``web`` to None (500 on POST /v1/runs).
     RequestKey = None  # type: ignore[assignment,misc]
 
-from gateway.platforms import api_server_drain
+from gateway.platforms import api_server_drain, room_runs
 from gateway.platforms.api_server_room_grants import _json_error, _room_grant_error_response, room_run_claims
 from gateway.turn_executor import _UnboundedThreadExecutor
 from gateway.platforms.api_server_run_idempotency import TERMINAL_STATUSES
@@ -320,11 +320,11 @@ def _initialize_run_state(self, *, store_factory) -> None:
     ) = ({} for _ in range(7))
 
 
-def _http_routes(self, *, _api_server) -> list[tuple[str, str, Any]]:
+def _http_routes(self) -> list[tuple[str, str, Any]]:
     return [
         ("POST", "/v1/runs", self._handle_runs), ("GET", "/v1/runs/{run_id}", self._handle_get_run),
         ("GET", "/v1/runs/{run_id}/events", self._handle_run_events),
-        ("GET", "/v1/runs/{run_id}/room-children", functools.partial(_handle_room_children, self, _api_server=_api_server)),
+        ("GET", "/v1/runs/{run_id}/room-children", functools.partial(room_runs.handle_room_children, self)),
         ("POST", "/v1/runs/{run_id}/approval", self._handle_run_approval),
         ("POST", "/v1/runs/{run_id}/clarify", self._handle_run_clarify),
         ("POST", "/v1/runs/{run_id}/steer", self._handle_steer_run),
@@ -747,13 +747,6 @@ def _run_idempotency_identity(self, request, body, gateway_session_key, idempote
     """``(principal scope, request fingerprint)`` for a keyed POST /v1/runs; ``("", "")`` unkeyed."""
     if not idempotency_key:
         return "", ""
-    if room := body.get("hosted_room_dispatch"):
-        # An ordinary v2 task retried across an upgrade retains the exact original
-        # fingerprint. The negotiated thread is durable on its first admission.
-        if not room.get("room_followup") and "thread_id" in room:
-            body = {**body, "hosted_room_dispatch": {k: v for k, v in room.items() if k != "thread_id"}}
-        elif room.get("room_followup"):
-            body = {**body, "parent_run_id": request.headers.get("X-Hermes-Room-Parent-Run")}
     return self._run_idempotency_scope(request), hashlib.sha256(json.dumps(
         {"body": body, "gateway_session_key": gateway_session_key or ""},
         sort_keys=True, separators=(",", ":"), ensure_ascii=False,
@@ -810,31 +803,6 @@ async def _admit_run_to_authority(
     return None
 
 
-async def _replay_or_prepare_room_input(self, request, user_message, *, session_id, room_dispatch, idempotency_key,
-                                        idempotency_scope, idempotency_fingerprint, gateway_session_key, _openai_error):
-    # A lost-acceptance replay must resolve even while the original run holds the last
-    # concurrency slot; this read reserves nothing (the atomic reserve below closes the race).
-    if idempotency_key:
-        outcome, record = self._run_idempotency_store.lookup(
-            idempotency_scope, idempotency_key, idempotency_fingerprint,
-            retention_until=_room_retention_until(request))
-        if outcome == "conflict" or (outcome == "reused" and record is not None):
-            return None, _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error)
-    if room_dispatch and room_dispatch.get("room_followup"):
-        # Expand results on the lender after replay: an accepted POST can be recovered
-        # even once a completed delegation's payload has been retired.
-        import sqlite3
-        from persistence import STORE_FAILURES
-        from gateway.platforms.api_server_authority_runs import store_error_response
-        from gateway.platforms.api_server_room_dispatch import followup_context
-        try:
-            context = await asyncio.to_thread(followup_context, self, request, room_dispatch, session_id=session_id)
-        except (AuthorityRefusal, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
-            return None, store_error_response(_openai_error, exc)
-        user_message += "\n\n" + context
-    return user_message, None
-
-
 async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Response:
     """POST /v1/runs — start an agent run, return run_id immediately."""
     _openai_error = _api_server._openai_error
@@ -882,14 +850,17 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
         requested_provider=agent_overrides.get("requested_provider"), route=route)
     if selection_error:
         return _json_error(_openai_error, selection_error, status=400)
-    user_message, early_response = await _replay_or_prepare_room_input(
-        self, request, user_message, session_id=session_id, room_dispatch=room_dispatch, idempotency_key=idempotency_key,
-        idempotency_scope=idempotency_scope, idempotency_fingerprint=idempotency_fingerprint,
-        gateway_session_key=gateway_session_key, _openai_error=_openai_error)
-    if early_response is not None:
-        return early_response
+    # A lost-acceptance replay must resolve even while the original run holds the last
+    # concurrency slot; this read reserves nothing (the atomic reserve below closes the race).
+    if idempotency_key:
+        outcome, record = self._run_idempotency_store.lookup(
+            idempotency_scope, idempotency_key, idempotency_fingerprint,
+            retention_until=_room_retention_until(request))
+        if outcome == "conflict" or (outcome == "reused" and record is not None):
+            return _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error)
     # Enforce concurrency only for a genuinely new run.
-    limited = self._concurrency_limited_response()
+    user_message, limited = await room_runs.prepare_run_input(
+        self, request, user_message, session_id=session_id, room_dispatch=room_dispatch, _openai_error=_openai_error)
     if limited is not None:
         return limited
     run_id = f"run_{uuid.uuid4().hex}"
@@ -1315,38 +1286,16 @@ def _load_owned_run(self, request, *, _api_server, permission: Optional[str], ac
     return run_id, status, agent, task, None
 
 
-async def _handle_room_children(self, request, *, _api_server):
-    """Read metadata for an exact RoomLink attempt. No durable status write, polling or resolution."""
-    from gateway.platforms.api_server_room_dispatch import run_children
-    if web is None:
-        raise RuntimeError("RoomLink status requires aiohttp")
-    run_id = request.match_info["run_id"]
-    if not self._room_grant_token(request):
-        return _run_not_found(_api_server._openai_error, run_id)
-    error = self._check_run_auth(request, permission="status")
-    if error is not None:
-        return error
-    if not self._request_owns_run(request, run_id):
-        return _run_not_found(_api_server._openai_error, run_id)
-    children = await asyncio.to_thread(run_children, self, run_id, request.headers)
-    if children is None:
-        return _run_not_found(_api_server._openai_error, run_id)
-    return web.json_response({"run_id": run_id, "children": children})
-
-
 async def _handle_get_run(self, request: web.Request, *, _api_server) -> web.Response:
     """GET /v1/runs/{run_id} — return pollable run status for external UIs."""
-    run_id, status, _, _, err = _load_owned_run(
+    if request.headers.get("X-Hermes-Room-Followup-Status") == "exact":
+        return await room_runs.observe_room_run(
+            self, request, "room_followup", _openai_error=_api_server._openai_error)
+    _, status, _, _, err = _load_owned_run(
         self, request, _api_server=_api_server, permission="status", active_fallback=True)
-    if err is not None:
-        return err
-    if (self._room_grant_token(request) and status.get("status") == "completed"
-            and request.headers.get("X-Hermes-Room-Followup-Status") == "1"):
-        from gateway.platforms.api_server_room_dispatch import parent_delegations
-        cohort = await asyncio.to_thread(parent_delegations, self, run_id)
-        if cohort:
-            status = {**status, "room_followup": cohort}
-    return web.json_response(status)
+    if err is None:
+        status = await room_runs.with_room_followup_status(self, request, status)
+    return err or web.json_response(status)
 
 
 async def _handle_run_events(self, request: web.Request, *, _api_server) -> web.StreamResponse:

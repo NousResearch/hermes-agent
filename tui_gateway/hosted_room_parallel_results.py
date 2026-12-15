@@ -5,6 +5,50 @@ its children still run; the reporting turn then owns that seat until its own chi
 """
 
 from gateway import hosted_room_driver as driver
+from persistence.gateway.hosted_rooms import StaleTaskError
+
+
+def admit_assignment(service, plans, *, cursor):
+    try:
+        service.store.hosted_room_driver.admit_assignment(
+            [(plan.identity, plan.payload) for plan in plans], placement=service.placement,
+            expected_latest_seq=cursor, now=service.runtime.clock())
+    except StaleTaskError:
+        pass  # The room changed since the assignment was planned.
+
+
+def cancel_superseded_work(service, binding, live, snapshot):
+    """New chat supersedes pending host work. Stop also fences already owed reports."""
+    superseded = {}
+    for task in live:
+        payload = task["payload"]
+        followup = payload.get("room_followup")
+        if task["status"] != "queued" or not (payload.get("host_assignment") or followup):
+            continue
+        identity = task["identity"]
+        seq = payload["source_event_seq"]
+        stopped = snapshot.stopped_through_seq > seq
+        key = identity.thread_id, seq
+        if not stopped and not followup and key not in superseded:
+            events = service.policy_checkpoint.events_for_task(
+                room_id=binding.room_id, source_event_seq=seq, input_context=payload["input_context"],
+                task_id=identity.task_id)
+            superseded[key] = _newer_chat(events, identity.thread_id, seq)
+        if stopped or (not followup and superseded[key]):
+            service.runtime.cancel(identity, cancel_id="superseded:" + identity.task_id, acknowledge=False)
+
+
+def _newer_chat(events, thread_id, seq):
+    return any(e["kind"] == "message.user" and e["seq"] > seq and e["payload"].get("thread_id") == thread_id
+               for e in events)
+
+
+def _ordinary_mode(task, snapshot):
+    payload = task["payload"]
+    if (task["status"] != "deferred" and payload.get("room_followup")
+            and snapshot.stopped_through_seq > payload["source_event_seq"]):
+        return "cancel"
+    return "normal"
 
 
 def source(task):
@@ -65,7 +109,7 @@ def publishable(service, room, terminals, snapshot, *, waiting_sources=None):
     )
     chains = chain_roots(all_tasks)
     cohorts = {k[0] for k in chains}
-    ready = [(t, "normal") for t in pending if source(t) not in cohorts]
+    ready = [(t, _ordinary_mode(t, snapshot)) for t in pending if source(t) not in cohorts]
     if not cohorts:
         return ready
     pending_ids = {t["identity"].task_id for t in pending}
@@ -86,15 +130,14 @@ def publishable(service, room, terminals, snapshot, *, waiting_sources=None):
             input_context=root["payload"].get("input_context"),
             task_id=root["identity"].task_id,
         )
-        superseded = snapshot.stopped_through_seq > src[1] or any(
-            e["kind"] == "message.user"
-            and e["seq"] > src[1]
-            and e["payload"].get("thread_id") == src[0]
-            for e in events
-        )
-        if superseded:
-            ready.extend((t, "cancel") for t in active if t["status"] != "deferred")
-            ready.extend((t, "normal") for t in active if t["status"] == "deferred")
+        stopped = snapshot.stopped_through_seq > src[1]
+        if stopped or _newer_chat(events, src[0], src[1]):
+            # A newer request supersedes the old host's dispatch and aggregate, while a completed
+            # child's already owed report can still answer the user on that thread.
+            for task in active:
+                retain_report = not stopped and task["payload"].get("room_followup")
+                mode = "normal" if task["status"] == "deferred" or retain_report else "cancel"
+                ready.append((task, mode))
             continue
         staged, complete = [], True
         for member in root["payload"]["parallel_members"]:
@@ -129,26 +172,3 @@ def publishable(service, room, terminals, snapshot, *, waiting_sources=None):
         if complete:
             ready.extend(staged)
     return ready
-
-
-def parallel_depth(service, task):
-    """Nonzero only for an exact original or report in the original independent assignment."""
-    if not (
-        task["payload"].get("parallel_members") or task["payload"].get("room_followup")
-    ):
-        return 0
-    tasks = driver.list_tasks(
-        service.store, placement=service.placement, room_id=task["identity"].room_id
-    )
-    chain = chain_roots(tasks).get(
-        (source(task), task["payload"]["target_member_id"]), ()
-    )
-    return next(
-        (
-            i
-            for i, t in enumerate(chain, 1)
-            if t["identity"] == task["identity"]
-            and t["execution_generation"] == task["execution_generation"]
-        ),
-        0,
-    )

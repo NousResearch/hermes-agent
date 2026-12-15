@@ -1,16 +1,20 @@
-"""Bounded, profile-local receipts for completed terminal processes.
+"""Completion delivery and bounded, profile-local receipts for terminal processes.
 
 Receipts are read through process_manage, never replayed as notifications or
 adopted as live PIDs. Each producer writes its own file so independent one-shot
 parents cannot overwrite each other's results in the running-PID checkpoint.
 """
 
+from dataclasses import dataclass, field
 import json
 import logging
 import re
 import time
+from typing import Required, TypedDict
+import uuid
 from hermes_dir_acl import make_user_dir
 
+from agent.completion_notices.ownership import ProcessSink, take_process_completion
 from hermes_constants import get_hermes_home
 from persistence import STORE_FAILURES
 from utils import atomic_json_write
@@ -25,6 +29,43 @@ _RESULT_FIELDS = (
     "parent_session_id", "started_at", "exit_code", "completion_reason",
     "termination_source", "notify_on_complete",
 )
+
+
+@dataclass(kw_only=True)
+class ProcessCompletionRoute:
+    # The in-memory sink is not restored. The checkpoint still remembers its
+    # ownership so only the ledger can provide the outcome after restart.
+    completion_owned: bool = False
+    completion_sink: ProcessSink | None = field(default=None, repr=False, compare=False)
+
+
+class _ProcessIdentity(TypedDict, total=False):
+    id: Required[str]
+    notify_on_complete: bool
+    completion_owned: bool
+    completion_sink: ProcessSink
+    completion_output_chars: int
+
+
+def new_process_id() -> str:
+    return f"proc_{uuid.uuid4().hex[:12]}"
+
+
+def process_identity() -> _ProcessIdentity:
+    completion = take_process_completion()
+    if completion is None:
+        return {"id": new_process_id()}
+    return {"id": completion.process_id, "notify_on_complete": True, "completion_owned": True,
+            "completion_sink": completion.sink, "completion_output_chars": completion.output_chars}
+
+
+def publish_completion(session, target, notification, *, redact):
+    if session.completion_owned:
+        if session.completion_sink is not None:
+            session.completion_sink(notification)
+        return
+    redact(notification)
+    target.put(notification)
 
 
 def output_tail(session, n: int) -> str:

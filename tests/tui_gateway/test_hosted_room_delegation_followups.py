@@ -11,7 +11,7 @@ from persistence_assembly import open_persistence, profile_scope
 from tui_gateway.hosted_room_service import HostedRoomService
 
 
-@pytest.mark.parametrize("finish", ["ready", "stop", "stop_during_poll", "remove", "revoked", "supersede", "bounded"])
+@pytest.mark.parametrize("finish", ["ready", "stop", "stop_during_poll", "remove", "revoked", "nudge", "bounded"])
 def test_settled_room_resumes_only_the_seat_that_owes_a_reply(tmp_path, monkeypatch, finish):
     home = tmp_path / ".hermes"
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -52,7 +52,7 @@ def test_settled_room_resumes_only_the_seat_that_owes_a_reply(tmp_path, monkeypa
         parent = complete("I started the checks.", room_followup={"delegation_ids": ids, "ready": False})
         assert queued()[0]["payload"]["target_member_id"] == "reviewer"
         monkeypatch.setattr(service, "_resolve_member_transport",
-                            lambda *_: SimpleNamespace(room_followup_status=lambda **_: None))
+                            lambda *a, **kw: SimpleNamespace(room_followup_status=lambda **ref: None))
         complete("I finished my own check.")
         assert not queued()
         # Normal retention can clear already-published tasks while a delayed child is still running.
@@ -60,7 +60,9 @@ def test_settled_room_resumes_only_the_seat_that_owes_a_reply(tmp_path, monkeypa
                                                                 retention_seconds=0, retain=0)
         # A new host process has no callback to the original turn.
         service = connect()
-        ref = {"task_id": parent["identity"].task_id, "execution_generation": 1, "delegation_ids": ids}
+        origin = parent["identity"]
+        ref = {"task_id": origin.task_id, "thread_id": origin.thread_id, "turn_id": origin.turn_id,
+               "execution_generation": 1, "delegation_ids": ids}
 
         def ready(**fields):
             assert fields == ref
@@ -70,8 +72,11 @@ def test_settled_room_resumes_only_the_seat_that_owes_a_reply(tmp_path, monkeypa
                 raise AuthorityRefusal("permission_denied")
             return True
 
-        monkeypatch.setattr(service, "_resolve_member_transport",
-                            lambda *_: SimpleNamespace(room_followup_status=ready))
+        def observe(_binding, _task, *, observe_only):
+            assert observe_only
+            return SimpleNamespace(room_followup_status=ready)
+
+        monkeypatch.setattr(service, "_resolve_member_transport", observe)
         if finish == "stop":
             service.stop_room("room", cancel_id="stop-after-settlement")
         elif finish == "remove":
@@ -80,7 +85,7 @@ def test_settled_room_resumes_only_the_seat_that_owes_a_reply(tmp_path, monkeypa
             service.replace_members(room_id="room", event_id="replace", expected_revision=created["revision"],
                                     members=[created["members"][1], {"member_id": "replacement",
                                              "profile": "replacement", "handle": "replacement"}])
-        elif finish == "supersede":
+        elif finish == "nudge":
             service.send(room_id="room", event_id="new", payload={"text": "@reviewer next", "thread_id": "thread"})
             complete("New answer")
         service.prepare_room(binding)
@@ -93,7 +98,7 @@ def test_settled_room_resumes_only_the_seat_that_owes_a_reply(tmp_path, monkeypa
                 if queued() and "room_followup" not in queued()[0]["payload"]:
                     complete("PASS")
             service.prepare_room(binding)
-        if finish in {"stop", "stop_during_poll", "remove", "revoked", "supersede"}:
+        if finish in {"stop", "stop_during_poll", "remove", "revoked"}:
             assert not queued()
             service.prepare_room(binding)
             assert not store.hosted_room_driver.pending_followups(placement="profile", room_id="room")
@@ -106,6 +111,9 @@ def test_settled_room_resumes_only_the_seat_that_owes_a_reply(tmp_path, monkeypa
         service.prepare_room(binding)
         assert not queued()
         messages = [e["payload"]["text"] for e in service._events("room") if e["kind"] == "message.member"]
-        assert messages == ["I started the checks.", "I finished my own check.", "Both results verified"]
+        assert messages == [
+            "I started the checks.", "I finished my own check.",
+            *(["New answer"] if finish == "nudge" else []), "Both results verified",
+        ]
     finally:
         store.close()

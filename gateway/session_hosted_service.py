@@ -100,7 +100,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         if target_home is None or claimed != str(target_home):
             raise AuthorityRefusal('permission_denied')
         result = {'owner': owner, 'target_home': str(target_home)}
-        if operation == 'room_children':
+        if operation in {'room_children', 'room_followup_status'}:
             if type(params.get('execution_generation')) is not int or not isinstance(params.get('task_id'), str):
                 raise AuthorityRefusal('permission_denied')
             try:
@@ -108,9 +108,9 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 stored = self.store.hosted_room_driver.get_task(identity, placement=self.placement)
             except (TaskConflictError, ValueError) as exc:
                 raise AuthorityRefusal('permission_denied') from exc
-            if not stored or (stored['identity'].thread_id, stored['execution_generation'],
+            if not stored or (stored['identity'].thread_id, stored['identity'].turn_id, stored['execution_generation'],
                     stored['payload'].get('target_member_id',stored['payload']['target_profile']), stored['payload']['target_profile']) != (
-                    params.get('thread_id'), params['execution_generation'], member, profile):
+                    params.get('thread_id'), params.get('turn_id'), params['execution_generation'], member, profile):
                 raise AuthorityRefusal('permission_denied')
         if operation == 'execute':
             # The exact attempt is over (deferred, finished, or retried as a newer generation): its
@@ -155,7 +155,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             else:
                 from gateway.session_hosted_transport import source_attachment_digests
                 manifest = payload.get('attachments', [])
-                result.update(room_delegation_tracking_v1=True, room_followup=payload.get('room_followup'),
+                result.update(room_followup=payload.get('room_followup'),
                               prompt=payload['prompt'], attachments=manifest,
                               attachment_digests=source_attachment_digests(self, member, room_id, manifest))
         return result
@@ -295,11 +295,11 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                         if t['identity'] == identity)
             rpc = self._resolve_member_transport(HostedRoomBinding(identity.room_id,
                 room['authority_gateway_id'], room['authority_epoch']), task)
-            from gateway.session_hosted_delegations import followup_prompt, matches_hosted_payload
+            from gateway.session_hosted_delegations import followup_prompt
             reference = task['payload'].get('room_followup')
             prompt = followup_prompt(self.store, ref.session_id, owner, identity, task['payload']['prompt'], reference)
-            if (getattr(rpc, 'ref', None) != ref or not matches_hosted_payload(
-                    row['payload'], committed_submission_payload(rpc, prompt, task['payload'].get('attachments')))):
+            if (getattr(rpc, 'ref', None) != ref or row['payload'] != committed_submission_payload(
+                    rpc, prompt, task['payload'].get('attachments'))):
                 raise ValueError('changed hosted binding')
             retired = attempt_retired(task, generation)
             # A retired attempt still needs a seated, served member: only the attempt check is skipped.

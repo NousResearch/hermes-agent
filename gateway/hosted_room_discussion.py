@@ -28,9 +28,9 @@ from gateway.hosted_room_task_input import validate_task_input
 from gateway.hosted_rooms_common import compact_json
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from session_rules.hosted_rooms import room_tool_name
-
-
+from session_rules.hosted_tasks import HOST_ORCHESTRATION_TASK_FIELDS
 from session_rules.hosted_tasks import MAX_PARALLEL_MEMBERS as MAX_DISCUSSION_MEMBERS
+
 MIN_DISCUSSION_MEMBERS = 2
 MAX_DISCUSSION_ROUNDS = 3
 MAX_DISCUSSION_MESSAGES = 10
@@ -643,7 +643,9 @@ def _build_prompt(
     *, room: DiscussionRoom, member: DiscussionMember, messages: Sequence[_ValidatedEvent], watermark: int,
     seen_through_seq: int, reply_required: bool = False, context: Mapping[str, str] | None = None,
     addressed_by_job: str | None = None, assigned_by: DiscussionMember | None = None, routed: bool = False,
-    independent: bool = False, included_event_seqs: list[int] | None = None) -> str:
+    options: Mapping[str, Any] | None = None) -> str:
+    options = options or {}
+    included_event_seqs = options.get("included_event_seqs")
     delta = [event for event in messages if watermark < event.seq <= seen_through_seq][- MAX_DISCUSSION_DELTA_LINES:]
     peers = ", ".join(f"@{candidate.handle}" for candidate in room.members if candidate.member_id != member.member_id)
     opening = [
@@ -663,7 +665,7 @@ def _build_prompt(
     rules = [
         "", "Rules for this Discussion:", *participation,
         ("- Complete your own assignment and report the result or blocker. The host chooses what happens after all reports."
-         if independent else orchestrator.participation_rule(member, context)),
+         if options.get("independent") else orchestrator.participation_rule(member, context)),
         "- Never reveal content from private conversations. Your reply is published verbatim."]
     fixed_bytes = len("\n".join([*opening, *rules]).encode("utf-8"))
     available = max(0, driver.MAX_PROMPT_BYTES - fixed_bytes - 1)
@@ -699,13 +701,13 @@ def _make_task_plan(
     round_index: int, seen_through_seq: int, prompt: str,
     input_context: Mapping[str, Any] | None = None,
     attachments: Sequence[Mapping[str, Any]] = (), lead_routing: bool = False,
-    room_followup: Mapping[str, Any] | None = None, parallel_members: Sequence[str] = (),
-    host_assignment: Mapping[str, Any] | None = None, peer_handoff_seqs: Sequence[int] = ()) -> DiscussionTaskPlan:
+    options: Mapping[str, Any] | None = None) -> DiscussionTaskPlan:
     turn_id = f"d{discussion_event.seq}.r{round_index}.p{member_index}.s{seen_through_seq}.m{_member_digest(member)}"
-    if host_assignment:
-        turn_id += f".h{host_assignment['seq']}{'m' if host_assignment['phase']=='member' else 'r'}"
-    if room_followup:
-        turn_id += ".f" + hashlib.sha256(compact_json(room_followup).encode()).hexdigest()[:24]
+    options = options or {}
+    if assignment := options.get("host_assignment"):
+        turn_id += f".h{assignment['seq']}{assignment['phase'][0]}"
+    if followup := options.get("room_followup"):
+        turn_id += ".f" + hashlib.sha256(compact_json(followup).encode()).hexdigest()[:24]
     if attachments:
         attachments = driver.validate_bound_task_manifest(list(attachments))
     # A routing turn's id omits its prompt: the planner re-mints it on every replay to find its receipt, and
@@ -716,10 +718,7 @@ def _make_task_plan(
         "room_id": room.room_id,
         "round_index": round_index, "seen_through_seq": seen_through_seq, "source_event_seq": discussion_event.seq,
         "thread_id": discussion_event.payload["thread_id"],
-        **({"host_assignment": dict(host_assignment)} if host_assignment else {}),
-        **({"room_followup": room_followup} if room_followup else {}),
-        **({"parallel_members": list(parallel_members)} if parallel_members else {}),
-        **({"peer_handoff_seqs": list(peer_handoff_seqs)} if peer_handoff_seqs else {}),
+        **options,
         **({"input_context": input_context} if input_context is not None else {}),
         **({"attachments": attachments} if attachments else {}),
         **({"lead_routing": True} if lead_routing else {})})
@@ -735,14 +734,7 @@ def _make_task_plan(
         payload["input_context"] = dict(input_context)
     if lead_routing:
         payload["lead_routing"] = True
-    if host_assignment:
-        payload["host_assignment"] = dict(host_assignment)
-    if peer_handoff_seqs:
-        payload["peer_handoff_seqs"] = list(peer_handoff_seqs)
-    if parallel_members:
-        payload["parallel_members"] = list(parallel_members)
-    if room_followup:
-        payload["room_followup"] = dict(room_followup)
+    payload.update(options)
     return DiscussionTaskPlan(
         identity, payload, discussion_event.event_id, member, member_index, round_index, seen_through_seq)
 
@@ -905,9 +897,6 @@ def plan_next_task(
                     and e.payload["discussion_event_id"] == discussion.event_id for m in e.payload["member_ids"]}
         decide = partial(decide, handoff_seq=batch.handoff_seq)
         member_messages = tuple(e for e in member_messages if not _assignment_turn(e))
-    from gateway.hosted_room_parallel import independent_request, plan_assignments
-    if context.get("routing") != "orchestrator" and independent_request(discussion):
-        return plan_assignments(room, discussion, validated, thread_messages, context, max_messages, decide)
     if len(member_messages) >= max_messages and batch is None:
         return decide("bounded", "max_messages")
     if (close := peer_handoffs.boundary(validated, discussion)) is not None:
@@ -1038,29 +1027,10 @@ def reconstruct_task_plan(
         room=room, discussion_event=discussion, member=member, member_index=int(match.group("position")),
         round_index=int(match.group("round")), seen_through_seq=int(match.group("seen")), prompt=prompt,
         input_context=input_context, attachments=attachments, lead_routing=lead_routing,
-        room_followup=payload.get("room_followup"), parallel_members=payload.get("parallel_members", ()),
-        host_assignment=payload.get("host_assignment"),peer_handoff_seqs=payload.get("peer_handoff_seqs",()))
+        options={field: payload[field] for field in HOST_ORCHESTRATION_TASK_FIELDS if field in payload})
     if reconstructed.identity != identity or dict(reconstructed.payload) != dict(payload):
         raise DiscussionReconstructionError("driver task failed deterministic reconstruction")
     return reconstructed
-
-
-def followup_plan(room_value, source, parent, *, local_profiles):
-    """This member's results return to its original discussion, even after the active projection compacts."""
-    room = validate_room(room_value, local_profiles=local_profiles)
-    member = next((m for m in room.members if m.member_id == parent["payload"]["target_member_id"]), None)
-    match = _TURN_ID_RE.fullmatch(parent["identity"].turn_id)
-    if member is None or not match or _member_digest(member) != match.group("member"):
-        return None
-    source, = _validated_events([source], room=room)
-    ref = {"task_id": parent["identity"].task_id, "execution_generation": parent["execution_generation"],
-           "delegation_ids": parent["result"]["room_followup"]["delegation_ids"]}
-    return _make_task_plan(
-        room=room, discussion_event=source, member=member, member_index=room.members.index(member),
-        round_index=int(match.group("round")), seen_through_seq=source.seq,
-        prompt="Review the completed delegation results for this request. Verify the findings and report the outcome to the room.",
-        input_context={"watermark": 0, "event_seqs": [source.seq]}, room_followup=ref,
-        host_assignment=parent["payload"].get("host_assignment"))
 
 
 def _turn_coordinates(task: DiscussionTaskPlan) -> dict[str, Any]:
@@ -1160,8 +1130,8 @@ def plan_publication(
     result: Any = None, execution_generation: int | None = None, local_profiles: Iterable[str], suppress_reply: bool = False, room_context=None) -> PublicationPlan:
     """Plan idempotent room effects for one terminal driver task.
 
-    A newer user event in the same thread supersedes a late result: the task stays terminal in driver state,
-    but only a deterministic cancellation is published so stale prose and its watermark cannot hide it.
+    A newer user event in the same thread supersedes a late conversation reply. An owed
+    background report still publishes in its original thread.
     """
     room = validate_room(room_value, local_profiles=local_profiles)
     validated = _validated_events(events, room=room)
@@ -1176,7 +1146,8 @@ def plan_publication(
     newer_same_thread = any(
         event.kind == "message.user" and event.seq > int(task.payload["source_event_seq"])
         and event.payload.get("thread_id") == task.identity.thread_id for event in validated)
-    effective_status: TerminalKind = ("cancelled" if newer_same_thread and status != "deferred" else status)
+    effective_status: TerminalKind = ("cancelled" if newer_same_thread and status != "deferred"
+                                      and not task.payload.get("room_followup") else status)
     source = next((event for event in validated if event.event_id == task.discussion_event_id), None)
     if (not suppress_reply and effective_status == "settled" and (task.payload.get("host_assignment")
             or _requires_direct_reply(room, source, task.member, task.round_index))
@@ -1195,7 +1166,7 @@ def plan_publication(
         newer_same_thread=newer_same_thread, execution_generation=execution_generation)
     if routing:
         effects = lead_routing.assignment_effect(result, task=task, room=room, status=effective_status) + effects
-    if effective_status == "settled" and (post := next((e for e in effects if e.kind=="message.member"),None)):
+    if effective_status == "settled" and not newer_same_thread and (post := next((e for e in effects if e.kind=="message.member"),None)):
         if marker := (orchestrator.intent(room, task, source, post, room_context) or
                       peer_handoffs.intent(room, task, source, post, room_context)):
             effects.append(marker)

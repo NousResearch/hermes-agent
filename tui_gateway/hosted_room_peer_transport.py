@@ -27,10 +27,10 @@ class HostedRoomPeerClient(Protocol):
     def prepare(self, *, room_id: str, profile: str, source: str, grant: str, create: bool,
                 expected_session_id: str | None = None) -> Mapping[str, Any] | None: ...
     def dispatch(self, *, dispatch: Mapping[str, Any], grant: str) -> Mapping[str, Any]: ...
-    def room_children(self, *, task_id: str, execution_generation: int, thread_id: str,
+    def room_children(self, *, task_id: str, execution_generation: int, thread_id: str, turn_id: str,
                       grant: str) -> list[dict] | None: ...
     def room_followup_status(self, *, task_id: str, execution_generation: int,
-                             delegation_ids: list[str], grant: str) -> bool | None: ...
+                             thread_id: str, turn_id: str, delegation_ids: list[str], grant: str) -> bool | None: ...
     def history(self, *, room_id: str, profile: str, session_id: str, grant: str,
                 task_id: str | None = None, execution_generation: int | None = None,
                 ) -> Sequence[Mapping[str, Any]]: ...
@@ -148,12 +148,13 @@ def route_identity(
 def build_member_dispatch(
     *, binding: HostedRoomBinding, route: PeerMemberRoute, room_id: str, task_id: str,
     target_profile: str, execution_generation: int, source_event_seq: int, prompt: str,
-    trace_id: str, thread_id: str | None = None,
+    trace_id: str, thread_id: str | None = None, turn_id: str | None = None,
     room_followup: Mapping[str, Any] | None = None) -> HostedMemberDispatch:
     """Build the fully fenced member dispatch shared by submit and recovery."""
     return HostedMemberDispatch.from_mapping({
         "protocol_version": PROTOCOL_VERSION, "room_id": room_id,
         **({"thread_id": thread_id} if thread_id else {}),
+        **({"turn_id": turn_id} if turn_id else {}),
         **({"room_followup": room_followup} if room_followup is not None else {}),
         "home_install_id": route.home_install_id, "authority_gateway_id": binding.gateway_id,
         "authority_epoch": binding.authority_epoch, "member_id": route.member_id,
@@ -243,7 +244,7 @@ class PeerHostedRoomTransport(InternalSessionRPC):
             binding=self.binding, route=self.route, room_id=task.room_id, task_id=task.task_id,
             target_profile=profile, execution_generation=execution_generation,
             source_event_seq=self.source_event_seq, prompt=prompt,
-            thread_id=task.thread_id, room_followup=room_followup,
+            thread_id=task.thread_id, turn_id=task.turn_id, room_followup=room_followup,
             trace_id=self.route.trace_id or f"trace-{uuid.uuid4().hex}")
         self._dispatch = dispatch
         self.task_id, self.execution_generation = task.task_id, execution_generation
@@ -259,12 +260,15 @@ class PeerHostedRoomTransport(InternalSessionRPC):
         if self.task_id is not None and (self.task_id,self.execution_generation) != (task_id,execution_generation):
             return None
         return self.client.room_children(task_id=task_id, execution_generation=execution_generation,
-                                         thread_id=thread_id, grant=self.route.grant)
+                                         thread_id=thread_id, turn_id=turn_id, grant=self.route.grant)
 
     def room_followup_status(self, *, task_id: str, execution_generation: int,
-                             delegation_ids: list[str]) -> bool | None:
+                             thread_id: str, turn_id: str, delegation_ids: list[str]) -> bool | None:
+        if self.task_id is not None and (self.task_id, self.execution_generation) != (task_id, execution_generation):
+            return False
         return self.client.room_followup_status(task_id=task_id, execution_generation=execution_generation,
-                                                delegation_ids=delegation_ids, grant=self.route.grant)
+                                                thread_id=thread_id, turn_id=turn_id, delegation_ids=delegation_ids,
+                                                grant=self.route.grant)
 
     def history(self, *, profile: str, session_id: str, source: str) -> Sequence[Mapping[str, Any]]:
         self._validate_coordinates(profile=profile, source=source)

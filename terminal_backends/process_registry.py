@@ -39,7 +39,7 @@ from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
-from terminal_backends.process_registry_results import load_completed_results, output_tail, save_completed_result
+from terminal_backends.process_registry_results import ProcessCompletionRoute, load_completed_results, output_tail, process_identity, publish_completion, save_completed_result
 from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
@@ -124,7 +124,7 @@ def _completion_output(session: "ProcessSession") -> dict:
 
 
 @dataclass
-class ProcessSession:
+class ProcessSession(ProcessCompletionRoute):
     """A tracked background process with output buffering."""
     id: str                                     # "proc_xxxxxxxxxxxx"
     command: str
@@ -249,7 +249,7 @@ _CHECKPOINT_FIELDS = (
     "started_at", "task_id", "owner_task_id", "session_key",
     *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
     "parent_session_id", "notify_on_complete", "completion_output_chars", "watch_patterns",
-    "heartbeat_seconds", "persist_on_release", "output_log")
+    "heartbeat_seconds", "persist_on_release", "output_log", "completion_owned")
 _CHECKPOINT_DEFAULTS = {
     f.name: ([] if f.name == "watch_patterns" else f.default)
     for f in ProcessSession.__dataclass_fields__.values()
@@ -685,7 +685,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         from terminal_backends.hosted_scope import current_sandbox_key
 
         return ProcessSession(
-            id=f"proc_{uuid.uuid4().hex[:12]}", command=command, task_id=task_id,
+            **process_identity(), command=command, task_id=task_id,
             owner_task_id=owner_task_id, session_key=session_key, cwd=cwd, sandbox_key=current_sandbox_key(),
             parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
             wsl_chain=_is_wsl_launcher_command(command),
@@ -1194,8 +1194,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # consumer-observed completion timestamp).
             "started_at": session.started_at,
         }
-        _redact_process_result(notification)
-        self.completion_queue.put(notification)
+        publish_completion(session, self.completion_queue, notification, redact=_redact_process_result)
 
     @staticmethod
     def _exit_fields(session: ProcessSession) -> dict:

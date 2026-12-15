@@ -761,6 +761,13 @@ class HostedRoomDriverRepository(Protocol):
         """Admit a queued task for a live room; an identical task replays, a different one refuses ``TaskConflictError``."""
         ...
 
+    def admit_assignment(
+        self, tasks: Sequence[tuple[HostedTaskIdentity, Mapping[str, JsonValue]]], *, placement: HostedPlacement,
+        expected_latest_seq: int, now: float | None = None,
+    ) -> tuple[Mapping[str, JsonValue], ...]:
+        """Admit every member of one host assignment in a single cursor-fenced transaction."""
+        ...
+
     def start_task(self, identity: HostedTaskIdentity, lease: DriverLease, *, placement: HostedPlacement, expected_cancel_generation: int, now: float | None = None) -> TaskAttempt:
         """Start the room's next queued task under an active lease."""
         ...

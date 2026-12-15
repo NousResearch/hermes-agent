@@ -13,6 +13,9 @@ from collections.abc import Sequence
 from typing import Any, Literal, Optional
 
 from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
+from persistence.authority.completion_ownership import (
+    AdmissionCompletion, MAX_OWNED_COMPLETIONS, OWNED_TASK_FIELD, completion_summary, task_with_owner,
+)
 from persistence.authority.coordination import (
     COMPLETION_DELIVERIES,
     DELEGATION_CLAIM_STALE_SECONDS,
@@ -97,25 +100,32 @@ class DelegationLedger:
     def _ledger(self) -> dict[str, dict[str, Any]]:
         return self._table("async_delegations")
 
-    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '', room_parent: tuple[str, str, int] | None = None) -> None:
-        stored_task = _json_value(task)
+    def _completion_owned(self, delegation_id):
+        task = self._ledger().get(str(delegation_id), {}).get("task")
+        return (delegation_id in self._table("room_delegation_results")
+                or isinstance(task, dict) and task.get(OWNED_TASK_FIELD) is True)
+
+    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '', completion_owner: AdmissionCompletion | None = None) -> None:
+        stored_task = _json_value(task_with_owner(task, completion_owner))
         row = _dispatch_row(str(delegation_id), origin_session, origin_session_id, dispatched_at)
         row.update(origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id,
                    owner_pid=owner.pid, owner_birth=owner.started_at, task=stored_task, updated_at=time.time())
         receipts = self._table("room_delegation_results")
-        if delegation_id in receipts or room_parent is not None and delegation_id in self._ledger():
+        if self._completion_owned(delegation_id) or completion_owner is not None and delegation_id in self._ledger():
             raise AuthorityRefusal("admission_conflict", field="delegation_id")
-        if room_parent is not None:
-            session_id, admission_id, generation = room_parent
+        if completion_owner is not None:
+            admission_id = completion_owner.admission_id
             from .admissions import InMemoryAdmissionRepository
             parent = InMemoryAdmissionRepository(self._backend).get(admission_id=admission_id)
-            if parent is None or (parent.target_session_id, parent.generation, parent.status) != (session_id, generation, "started"):
+            if parent is None or (parent.target_session_id, parent.generation, parent.status) != (
+                    completion_owner.session_id, completion_owner.generation, "started"):
                 raise AuthorityRefusal("stale_generation")
-            if sum(ref["parent"] == admission_id for ref in receipts.values()) >= 128:
+            if sum(ref["parent"] == admission_id for ref in receipts.values()) >= MAX_OWNED_COMPLETIONS:
                 raise AuthorityRefusal("queue_full", field="delegation_ids")
             count = sum(len(r.get('children',{})) for r in receipts.values() if r['parent'] == admission_id)
+            selected = () if isinstance(stored_task, dict) and stored_task.get("kind") == "process" else indexes(stored_task)
             receipts[delegation_id] = {"parent": admission_id, "result": None, "dispatched": dispatched_at,
-                                       "children": {i: ["queued",None,None] for i in indexes(stored_task)[:max(0,MAX_ROOM_CHILDREN-count)]}}
+                                       "children": {i: ["queued",None,None] for i in selected[:max(0,MAX_ROOM_CHILDREN-count)]}}
         self._ledger()[str(delegation_id)] = row
 
     def _units_owed_a_resume(self) -> set[str]:
@@ -149,7 +159,7 @@ class DelegationLedger:
                 if r['parent']==admission_id for i,v in r['children'].items()]
         return tuple(row[1:] for row in sorted(rows)[:MAX_ROOM_CHILDREN])
 
-    def room_child_started(self, *, delegation_id, task_index, at):
+    def record_unit_child_started(self, *, delegation_id, task_index, at):
         child = self._table('room_delegation_results').get(delegation_id,{}).get('children',{}).get(task_index)
         if child and child[0]=='queued':
             child[:2] = ['running',at]
@@ -167,27 +177,32 @@ class DelegationLedger:
         return tuple((str(key), row["result"] is not None, row["result"] if results else None)
                      for key, row in sorted(self._table("room_delegation_results").items()) if row["parent"] == admission_id)
 
-    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending", room_result: str | None = None) -> Optional[DeliveryState]:
+    def _settle_owned_completion(self, delegation_id, completed_at, state, event, result):
+        receipt = self._table("room_delegation_results").get(delegation_id)
+        if receipt is not None and receipt["result"] is None:
+            receipt["result"] = completion_summary(event if isinstance(event, dict) else {})
+            for idx, public in finish_rows(receipt["children"], result, state):
+                self._room_child_finished(delegation_id, idx, public, completed_at)
+        task = self._ledger().get(str(delegation_id), {}).get("task")
+        if isinstance(task, dict) and task.get("kind") == "process":
+            self._ledger().pop(str(delegation_id), None)
+
+    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
         if delivery not in COMPLETION_DELIVERIES:
             raise AuthorityRefusal("invalid_params", field="delivery")
         stored_event, stored_result = _json_value(event), _json_value(result)
         row = self._ledger().get(str(delegation_id))
-        ref = self._table("room_delegation_results").get(delegation_id)
-        if ref is not None and room_result is None:
-            raise AuthorityRefusal("invalid_params", field="room_result")
         if row is None:
             return None
-        effective = DeliveryState.DELIVERED if ref is not None else DeliveryState(delivery)
+        owned = self._completion_owned(delegation_id)
+        effective = DeliveryState.DELIVERED if owned else DeliveryState(delivery)
         if row["delivery_state"] == DeliveryState.DROPPED:
             effective = DeliveryState.DROPPED
             stored_event, stored_result = cancelled_delegation_payload(stored_event, stored_result)
         row.update(state=state, completed_at=completed_at, updated_at=time.time(), event=stored_event,
                    result=stored_result, delivery_state=effective)
-        if ref is not None:
-            for idx, public in finish_rows(ref['children'], stored_result, state):
-                self._room_child_finished(delegation_id, idx, public, completed_at)
-            if ref["result"] is None:
-                ref["result"] = room_result
+        if owned:
+            self._settle_owned_completion(delegation_id, completed_at, state, stored_event, stored_result)
         return effective
 
     def record_unit_child(self, *, delegation_id: DelegationId, entry: JsonValue) -> Optional[DeliveryState]:
@@ -199,10 +214,9 @@ class DelegationLedger:
         index = stored_entry.get("task_index") if isinstance(stored_entry, dict) else None
         results = [r for r in partial.get("results") or [] if r.get("task_index") != index]
         results.append(stored_entry)
-        now = time.time()
-        row.update(result={"results": results, "partial": True}, updated_at=now)
+        row.update(result={"results": results, "partial": True}, updated_at=time.time())
         if isinstance(stored_entry, dict):
-            self._room_child_finished(delegation_id, index, terminal_status(stored_entry.get("status")), now)
+            self._room_child_finished(delegation_id, index, terminal_status(stored_entry.get("status")), time.time())
         return DeliveryState(row["delivery_state"])
 
     def _recover_subagents(self, recoveries: Sequence[SubagentRecovery], limits: Optional[SubagentLimits], now: float) -> None:
@@ -216,18 +230,15 @@ class DelegationLedger:
             row = ledger.get(str(recovery.delegation_id))
             if row is None or row["state"] != recovery.expected_state or row["updated_at"] != recovery.expected_updated_at:
                 continue
-            effective = DeliveryState.DELIVERED if recovery.room_result is not None else DeliveryState(recovery.delivery)
+            owned = self._completion_owned(recovery.delegation_id)
+            effective = DeliveryState.DELIVERED if owned else DeliveryState(recovery.delivery)
             if row["delivery_state"] == DeliveryState.DROPPED:
                 effective = DeliveryState.DROPPED
                 event, result = cancelled_delegation_payload(event, result, recovery.cancelled_error)
             row.update(state="unknown", completed_at=recovery.completed_at, updated_at=now, event=event, result=result,
                        delivery_state=effective)
-            ref = self._table("room_delegation_results").get(recovery.delegation_id)
-            if ref is not None:
-                for idx, public in finish_rows(ref['children'], result, 'unknown'):
-                    self._room_child_finished(recovery.delegation_id, idx, public, recovery.completed_at)
-                if ref["result"] is None:
-                    ref["result"] = recovery.room_result
+            if owned:
+                self._settle_owned_completion(recovery.delegation_id, recovery.completed_at, "unknown", event, result)
             written += 1
         return written
 
@@ -297,7 +308,7 @@ class DelegationLedger:
         return row
 
     def claim_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
-        if delegation_id in self._table("room_delegation_results"):
+        if self._completion_owned(delegation_id):
             return False
         now = time.time()
         row = self._ledger().get(str(delegation_id))
@@ -354,7 +365,7 @@ class DelegationLedger:
         return True
 
     def reopen_admitted_completion(self, *, delegation_id: DelegationId) -> Optional[PendingCompletion]:
-        if delegation_id in self._table("room_delegation_results"):
+        if self._completion_owned(delegation_id):
             return None
         now = time.time()
         row = self._ledger().get(str(delegation_id))
@@ -372,7 +383,7 @@ class DelegationLedger:
         return offered[0] if offered else None
 
     def get_admitted_completion(self, *, delegation_id: DelegationId) -> Optional[PendingCompletion]:
-        if delegation_id in self._table("room_delegation_results"):
+        if self._completion_owned(delegation_id):
             return None
         row = self._ledger().get(str(delegation_id))
         if (row is None or row["delivery_state"] != DeliveryState.DELIVERED or row["event"] is None

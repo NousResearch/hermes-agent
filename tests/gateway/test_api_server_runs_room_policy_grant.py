@@ -102,6 +102,10 @@ BEARER = {"Authorization": "Bearer sk-secret"}
             lambda prompt: {"hosted_room_dispatch": _forged_dispatch(prompt)},
             id="dispatch-only",
         ),
+        pytest.param(
+            lambda prompt: {"_room_parent_run_id": "run-forged"},
+            id="parent-run-only",
+        ),
     ],
 )
 async def test_body_room_policy_without_grant_is_refused(adapter, room_fields):

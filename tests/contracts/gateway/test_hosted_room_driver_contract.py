@@ -90,15 +90,32 @@ def test_followup_admission_consumes_only_its_exact_origin_and_room_cursor(backe
     [owed] = repo.pending_followups(placement="profile", room_id=ROOM)
     assert owed["task"]["identity"] == parent and owed["source"]["event_id"] == "source"
     child = HostedTaskIdentity(ROOM, "followup", parent.thread_id, "continuation")
-    ref = {"task_id": parent.task_id, "execution_generation": 1, "delegation_ids": descriptor["delegation_ids"]}
-    for cursor, ids in [(source["seq"] - 1, ["deleg_a"]), (source["seq"], ["deleg_b"])]:
+    ref = {"task_id": parent.task_id, "thread_id": parent.thread_id, "turn_id": parent.turn_id,
+           "execution_generation": 1, "delegation_ids": descriptor["delegation_ids"]}
+    for cursor, override in (
+        (source["seq"] - 1, {}),
+        (source["seq"], {"delegation_ids": ["deleg_b"]}),
+        (source["seq"], {"thread_id": "other-thread"}),
+        (source["seq"], {"turn_id": "other-turn"}),
+    ):
         with pytest.raises(StaleTaskError):
-            repo.admit_task(child, placement="profile", payload={**payload, "room_followup": {**ref, "delegation_ids": ids}},
+            repo.admit_task(child, placement="profile", payload={**payload, "room_followup": {**ref, **override}},
                             expected_latest_seq=cursor, now=125)
     args = dict(placement="profile", payload={**payload, "room_followup": ref}, expected_latest_seq=source["seq"], now=125)
     assert repo.admit_task(child, **args)["status"] == "queued"
     assert repo.admit_task(child, **args)["idempotent"]
     assert not repo.pending_followups(placement="profile", room_id=ROOM)
+
+
+def test_invalid_followup_descriptor_leaves_a_replayable_settlement(backend, scope_a):
+    store = backend.open(scope_a)
+    _room(store)
+    _admit(store)
+    attempt = _start(store, _lease(store))
+    result = {"text": "Done", "room_followup": {"ready": "invalid", "delegation_ids": ["deleg_a"]}}
+    assert _settle(store, attempt, result=result)["result"] == {"text": "Done"}
+    assert _settle(store, attempt, result=result)["idempotent"]
+    assert not store.hosted_room_driver.pending_followups(placement="profile", room_id=ROOM)
 
 
 def test_acquire_lease_takes_over_an_expired_or_released_lease_with_the_next_generation(backend, scope_a):

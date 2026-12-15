@@ -108,11 +108,12 @@ def plan_host_assignment(room, source, events, context, max_rounds, max_messages
     if len(messages) >= max_messages:
         return result("bounded", "max_messages")
     round_index = int(post.payload["round_index"]) + 1
+    # Dispatch only when the budget also covers the host collecting the results.
+    if round_index + 1 >= max_rounds:
+        return result("bounded", "max_rounds")
     missing = [m for m in expected if m not in final]
     if missing:
-        if round_index >= max_rounds:
-            return result("bounded", "max_rounds")
-        if len(messages) + len(missing) > max_messages:
+        if len(messages) + len(missing) >= max_messages:
             return result("bounded", "max_messages")
         plans = []
         for i, member_id in enumerate(expected):
@@ -129,7 +130,7 @@ def plan_host_assignment(room, source, events, context, max_rounds, max_messages
                 reply_required=True,
                 context=context,
                 assigned_by=by_id[host_id],
-                independent=True,
+                options={"independent": True},
             )
             assets = [a for e in frozen for a in policy._event_attachments(e, member)]
             plans.append(
@@ -143,14 +144,12 @@ def plan_host_assignment(room, source, events, context, max_rounds, max_messages
                     prompt=prompt,
                     attachments=assets,
                     input_context={"watermark": 0, "event_seqs": [source.seq, post.seq]},
-                    parallel_members=expected,
-                    host_assignment={"seq": control.seq, "phase": "member"},
+                    options={"parallel_members": list(expected),
+                             "host_assignment": {"seq": control.seq, "phase": "member"}},
                 )
             )
         return result("task", "parallel_assignments", task=plans[0], tasks=tuple(plans))
 
-    if round_index + 1 >= max_rounds:
-        return result("bounded", "max_rounds")
     # Only the host's public assignment and committed worker results are selected. Failed seats
     # also get a line. Reserve a bounded share for every worker rather than dropping earlier reports.
     prefix = "Report the combined outcome of the independent work you assigned. The following are room messages and task outcomes.\n"
@@ -179,6 +178,6 @@ def plan_host_assignment(room, source, events, context, max_rounds, max_messages
         seen_through_seq=frozen[-1],
         prompt=prompt,
         input_context={"watermark": 0, "event_seqs": frozen},
-        host_assignment={"seq": control.seq, "phase": "return"},
+        options={"host_assignment": {"seq": control.seq, "phase": "return"}},
     )
     return result("task", "host_assignment_return", task=plan)

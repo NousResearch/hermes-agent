@@ -424,6 +424,7 @@ class HostedMemberDispatch:
     trace_id: str
 
     thread_id: str | None = None
+    turn_id: str | None = None
     room_followup: dict[str, Any] | None = None
 
     def as_mapping(self) -> dict[str, Any]:
@@ -434,17 +435,23 @@ class HostedMemberDispatch:
     def from_mapping(cls, value: Mapping[str, Any]) -> HostedMemberDispatch:
         from session_rules.hosted_tasks import validate_room_followup
         _exact_fields(value, required=set(_DISPATCH_FIELDS) | {"prompt", "prompt_digest"},
-                      optional={"thread_id", "room_followup"}, label="dispatch")
+                      optional={"thread_id", "turn_id", "room_followup"}, label="dispatch")
         if not isinstance(prompt := value["prompt"], str) or not prompt.strip():
             raise HostedRoomPeerError("prompt must be a non-empty string")
         text(prompt, error=HostedRoomPeerError, label="prompt", max_bytes=MAX_PROMPT_BYTES, strip=False)
         prompt_digest = _digest(value["prompt_digest"], field="prompt_digest")
         if not hmac.compare_digest(hashlib.sha256(prompt.encode("utf-8")).hexdigest(), prompt_digest):
             raise HostedRoomPeerError("prompt_digest does not match prompt")
+        thread_id = _identifier(value["thread_id"], field="thread_id") if "thread_id" in value else None
+        turn_id = _identifier(value["turn_id"], field="turn_id") if "turn_id" in value else None
+        if (thread_id is None) != (turn_id is None):
+            raise HostedRoomPeerError("room dispatch needs both thread_id and turn_id")
+        followup = validate_room_followup(value["room_followup"]) if "room_followup" in value else None
+        if followup is not None and followup["thread_id"] != thread_id:
+            raise HostedRoomPeerError("room follow-up needs its original thread")
         return cls(
             prompt=prompt, prompt_digest=prompt_digest,
-            thread_id=_identifier(value["thread_id"], field="thread_id") if "thread_id" in value else None,
-            room_followup=validate_room_followup(value["room_followup"]) if "room_followup" in value else None,
+            thread_id=thread_id, turn_id=turn_id, room_followup=followup,
             **{name: check(value[name], field=name) for name, check in _DISPATCH_FIELDS.items()})
 
 

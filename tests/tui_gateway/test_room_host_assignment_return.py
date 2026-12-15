@@ -149,12 +149,15 @@ def test_designated_host_collects_final_public_outcomes_once_for_each_batch(tmp_
             (host,) = queued()
             assert "room_followup" in host["payload"]
         finish(start(host), "settled", {"text": "@west, @east compare the two cases independently."})
+        if scenario == "continue":
+            assert not queued()
+            service.continue_room("r", discussion_event_id="request")
         first = open_pair()
         finish(first["east"], "settled", {"text": "East evidence @west"})
         assert not queued() and "East evidence @west" not in posted()
         if scenario == "child_reports":
             ready = None
-            service._resolve_member_transport = lambda binding, task: SimpleNamespace(
+            service._resolve_member_transport = lambda binding, task, **kwargs: SimpleNamespace(
                 room_followup_status=lambda **kwargs: ready
             )
             finish(
@@ -185,9 +188,6 @@ def test_designated_host_collects_final_public_outcomes_once_for_each_batch(tmp_
         binding = service.bindings()[0]
         for _ in range(3):
             service.prepare_room(binding)
-        if scenario == "continue":
-            assert not queued()
-            service.continue_room("r", discussion_event_id="request")
         (lead,) = queued()
         assert lead["payload"]["target_member_id"] == "lead"
         assert "East evidence @west" in lead["payload"]["prompt"]

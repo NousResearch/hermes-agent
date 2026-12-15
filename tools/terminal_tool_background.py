@@ -10,6 +10,9 @@ import logging
 import sys
 from typing import Any, List, Optional
 
+from agent.completion_notices.ownership import ProcessCompletion, current_owner, process_launch_scope
+from agent.delegation_context import is_delegated_child_context
+from terminal_backends.process_registry_results import new_process_id
 from tools.user_device.routes import current_call
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -120,6 +123,25 @@ def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, 
     return session
 
 
+def _spawn_with_completion(notify, output_chars, process_registry, **kwargs):
+    owner = current_owner.get()
+    if owner is None or not notify or is_delegated_child_context():
+        return _spawn(process_registry, **kwargs)
+    process_id = new_process_id()
+    with owner.process(process_id) as sink, process_launch_scope(ProcessCompletion(process_id, sink, output_chars)):
+        return _spawn(process_registry, **kwargs)
+
+
+def _owned_completion_result(data, watch_patterns, heartbeat_seconds):
+    data["notify_on_complete"] = True
+    data["completion_delivery"] = "The process result will be available in a follow-up turn."
+    if watch_patterns:
+        data["watch_patterns_ignored"] = "notify_on_complete is enabled for this process."
+    if heartbeat_seconds:
+        data["heartbeat_ignored"] = "The follow-up receives the final result."
+    return json.dumps(data, ensure_ascii=False)
+
+
 def _apply_async_support(proc_session, result_data, notify_on_complete, watch_patterns):
     """Sessions that can't route a completion back after the turn ends (stateless HTTP, one-shot
     Kanban workers) drop the flags and tell the agent to wait. A finite turn keeps
@@ -207,8 +229,9 @@ def spawn_background_process(
         env=env,
     )
     try:
-        proc_session = _spawn(
-            process_registry, env=env, env_type=env_type, command=command, cwd=effective_cwd,
+        proc_session = _spawn_with_completion(
+            notify_on_complete, completion_output_chars, process_registry,
+            env=env, env_type=env_type, command=command, cwd=effective_cwd,
             effective_task_id=effective_task_id, task_id=task_id, session_key=session_key,
             effective_pty=effective_pty, persist_on_release=persist_on_release,
             allow_cwd_fallback=not workdir,  # a named workdir is refused, never swapped for a parent
@@ -237,6 +260,9 @@ def spawn_background_process(
             result_data["hint"] = (existing + "\n\n" + _HOMEBREW_CI_POLLER_HINT if existing
                                    else _HOMEBREW_CI_POLLER_HINT)
 
+        if proc_session.completion_owned:
+            return _owned_completion_result(result_data, watch_patterns, heartbeat_seconds)
+
         notify_on_complete, watch_patterns = _apply_async_support(
             proc_session, result_data, notify_on_complete, watch_patterns)
         watch_patterns, conflict_note = _resolve_notification_flag_conflict(
@@ -253,7 +279,6 @@ def spawn_background_process(
             result_data["notify_on_complete"] = True
             if proc_session.watcher_platform:
                 _register_completion_watcher(process_registry, proc_session, session_key)
-            from agent.delegation_context import is_delegated_child_context
             if is_delegated_child_context():
                 result_data["notify_on_complete"] = False
                 result_data["subagent_note"] = _SUBAGENT_NOTIFY_NOTE

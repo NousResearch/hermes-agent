@@ -53,64 +53,11 @@ def finish(conn, did, at, entry=None, overall=None, result=None):
 
 
 def read(conn, sid, admission):
-    # Current rows retain the earliest observed child-level timestamps even after generic ledger pruning.
-    projected = list(
-        conn.execute(
-            """SELECT c.dispatched_at,c.delegation_id,c.task_index,c.status,c.started_at,c.completed_at
-                           FROM room_delegation_results r JOIN room_child_activity c USING(delegation_id)
-                           JOIN session_admissions a ON a.admission_id=r.parent_admission_id
-                           WHERE a.target_session_id=? AND r.parent_admission_id=?
-                           ORDER BY c.dispatched_at,c.delegation_id,c.task_index LIMIT ?""",
-            (sid, admission, MAX_ROOM_CHILDREN),
-        )
-    )
-    if len(projected) < MAX_ROOM_CHILDREN:
-        # Before child projection existed, a room receipt already named the exact admission.
-        # Recover only identities/native states proven by that receipt, never other work in the same session.
-        import json
-
-        prior = conn.execute(
-            """SELECT r.delegation_id,d.dispatched_at,d.completed_at,d.state,
-                    json_extract(d.task_json,'$.is_batch'),json_extract(d.task_json,'$.task_indexes'),
-                    json_array_length(d.task_json,'$.goals')
-                    FROM room_delegation_results r JOIN session_admissions a ON a.admission_id=r.parent_admission_id
-                    JOIN async_delegations d USING(delegation_id)
-                    WHERE a.target_session_id=? AND r.parent_admission_id=?
-                    AND NOT EXISTS(SELECT 1 FROM room_child_activity c WHERE c.delegation_id=r.delegation_id)
-                    ORDER BY d.dispatched_at,d.delegation_id LIMIT ?""",
-            (sid, admission, MAX_ROOM_CHILDREN),
-        )
-        for unit, dispatched, ended, state, batch, indices, count in prior:
-            idxs = (
-                (
-                    json.loads(indices)
-                    if indices
-                    else range(min(count or 0, MAX_ROOM_CHILDREN))
-                )
-                if batch
-                else (0,)
-            )
-            statuses = dict(
-                conn.execute(
-                    """SELECT json_extract(e.value,'$.task_index'),json_extract(e.value,'$.status')
-                            FROM async_delegations d,json_each(d.result_json,'$.results') e
-                            WHERE d.delegation_id=?""",
-                    (unit,),
-                )
-            )
-            for idx in idxs:
-                if type(idx) is not int or idx < 0:
-                    continue
-                status = terminal_status(
-                    statuses.get(idx, "unknown" if batch or ended is None else state)
-                )
-                projected.append(
-                    (dispatched, unit, idx, status, None, None if batch else ended)
-                )
-                if len(projected) >= MAX_ROOM_CHILDREN:
-                    break
-            if len(projected) >= MAX_ROOM_CHILDREN:
-                break
-    return tuple(
-        tuple(row)[1:] for row in sorted(projected, key=lambda r: (r[0], r[1], r[2]))
-    )
+    return tuple(tuple(row) for row in conn.execute(
+        """SELECT c.delegation_id,c.task_index,c.status,c.started_at,c.completed_at
+           FROM room_delegation_results r JOIN room_child_activity c USING(delegation_id)
+           JOIN session_admissions a ON a.admission_id=r.parent_admission_id
+           WHERE a.target_session_id=? AND r.parent_admission_id=?
+           ORDER BY c.dispatched_at,c.delegation_id,c.task_index LIMIT ?""",
+        (sid, admission, MAX_ROOM_CHILDREN),
+    ))

@@ -23,6 +23,7 @@ from typing import Any, Callable, Literal, Optional, Protocol, runtime_checkable
 
 from ..core.errors import StoreContention
 from ..core.identity import DelegationId, JsonValue, SessionId
+from .completion_ownership import AdmissionCompletion
 from .subagents import SubagentLedger, SubagentLimits, SubagentRecovery
 
 logger = logging.getLogger(__name__)
@@ -410,7 +411,6 @@ class DelegationRecovery:
     result: JsonValue
     delivery: Literal["pending", "delivered"] = "pending"
     cancelled_error: Optional[str] = None  # caller-redacted outcome without a resume notice if the session stops
-    room_result: str | None = None
 
     def __post_init__(self) -> None:
         if self.delivery not in COMPLETION_DELIVERIES:
@@ -553,10 +553,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     # ── delegation ledger (agent/subagents/background.py) ──
 
-    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '', room_parent: tuple[str, str, int] | None = None) -> None:
+    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '', completion_owner: AdmissionCompletion | None = None) -> None:
         """Insert or replace the row: state ``running``, delivery ``pending`` with 0 attempts, ``updated_at`` now, the owner stamp and the task payload.
 
-        A room parent must match a started session/admission/generation. Its receipt is created
+        A completion owner must match a started session/admission/generation. Its receipt is created
         atomically, reserves this ID, and excludes ordinary delivery throughout its lifetime.
         """
         ...
@@ -569,7 +569,7 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """Bounded neutral child metadata for just this session and admission, in dispatch order."""
         ...
 
-    def room_child_started(self, *, delegation_id: str, task_index: int, at: float) -> None:
+    def record_unit_child_started(self, *, delegation_id: str, task_index: int, at: float) -> None:
         """Mark an enrolled, queued child started; unknown and terminal children do not change."""
         ...
 
@@ -579,7 +579,7 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """
         ...
 
-    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending", room_result: str | None = None) -> Optional[DeliveryState]:
+    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
         """Store the state, completion time, ``updated_at`` now, the caller-redacted event and result, and return the effective delivery. A missing row writes nothing and returns None. A delivery outside :data:`COMPLETION_DELIVERIES` is refused ``invalid_params``. A session stop wins over a later offer: retain the outcome without retry promises and return ``dropped`` so the caller also withholds its in-memory notice."""
         ...
 

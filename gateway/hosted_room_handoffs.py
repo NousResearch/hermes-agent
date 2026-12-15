@@ -9,21 +9,51 @@ READ_KIND = "room.peer_seen"
 def directed(room, speaker, text, context):
     from gateway import hosted_room_discussion as p
 
-    # A non-host broadcast asks only the orchestrator. Direct peer handles still work.
-    if context and context.get("routing") == "orchestrator" and speaker == context.get("lead_member_id"):
+    if not context or context.get("routing") != "orchestrator":
+        return p.resolve_mentions([text], room.members, default_all=False)
+    host_id = context.get("lead_member_id")
+    if speaker == host_id:
         return ()  # Only an authenticated host assignment dispatches workers.
-    if (
-        context
-        and context.get("routing") == "orchestrator"
-        and speaker != context.get("lead_member_id")
-        and any(
-            m.group(1).casefold() not in {seat.handle.casefold() for seat in room.members}
-            and m.group(1).casefold().rstrip(".:") in ("all", "everyone")
-            for m in p._MENTION_RE.finditer(text)
-        )
-    ):
-        return tuple(m for m in room.members if m.member_id == context.get("lead_member_id"))
-    return p.resolve_mentions([text], room.members, default_all=False)
+
+    # Replace a broadcast with the host's address while retaining explicit peer handles.
+    handles = {member.handle.casefold() for member in room.members}
+    host = next((member for member in room.members if member.member_id == host_id), None)
+
+    def address(match):
+        handle = match.group(1).casefold()
+        if handle not in handles and handle.rstrip(".:") in {"all", "everyone"}:
+            return f"@{host.handle}" if host else ""
+        return match.group(0)
+
+    return p.resolve_mentions([p._MENTION_RE.sub(address, text)], room.members, default_all=False)
+
+
+def followup_plan(room_value, source, parent, *, local_profiles):
+    """Report a child's findings in the originating thread from the exact admitted parent."""
+    from gateway import hosted_room_discussion as p
+
+    room = p.validate_room(room_value, local_profiles=local_profiles)
+    member = next((m for m in room.members if m.member_id == parent["payload"]["target_member_id"]), None)
+    identity = parent["identity"]
+    match = p._TURN_ID_RE.fullmatch(identity.turn_id)
+    if member is None or not match or p._member_digest(member) != match.group("member"):
+        return None
+    source, = p._validated_events([source], room=room)
+    ref = {
+        "task_id": identity.task_id,
+        "thread_id": identity.thread_id,
+        "turn_id": identity.turn_id,
+        "execution_generation": parent["execution_generation"],
+        "delegation_ids": parent["result"]["room_followup"]["delegation_ids"],
+    }
+    options = {"room_followup": ref}
+    if assignment := parent["payload"].get("host_assignment"):
+        options["host_assignment"] = assignment
+    return p._make_task_plan(
+        room=room, discussion_event=source, member=member, member_index=room.members.index(member),
+        round_index=int(match.group("round")), seen_through_seq=source.seq,
+        prompt="Review the completed background results for this request. Verify the findings and report the outcome to the room.",
+        input_context={"watermark": 0, "event_seqs": [source.seq]}, options=options)
 
 
 def read_effect(room, task):
@@ -51,13 +81,11 @@ def read_effect(room, task):
 def intent(room, task, source, message, context=None):
     """An explicit gateway intent makes old transcripts inert, even on full checkpoint rebuild."""
     from gateway.hosted_room_discussion import EventPlan
-    from gateway.hosted_room_parallel import independent_request
 
     if (
         not (task.payload.get("room_followup") or task.payload.get("peer_handoff_seqs"))
         or (task.payload.get("host_assignment") or {}).get("phase") == "member"
         or source is None
-        or independent_request(source)
     ):
         return None
     recipients = [
@@ -89,6 +117,7 @@ def validate_event(kind, payload, actor, room):
         _identifier,
         _require_gateway_actor,
         DiscussionValidationError,
+        MAX_DISCUSSION_MEMBERS,
     )
 
     _require_gateway_actor(actor, room, "peer handoff needs the room authority")
@@ -126,7 +155,7 @@ def validate_event(kind, payload, actor, room):
     ids = payload.get("member_ids")
     if (
         not isinstance(ids, list)
-        or not 0 < len(ids) <= 6
+        or not 0 < len(ids) <= MAX_DISCUSSION_MEMBERS
         or any(not isinstance(v, str) for v in ids)
         or len(set(ids)) != len(ids)
     ):
@@ -138,14 +167,13 @@ def validate_event(kind, payload, actor, room):
 
 def boundary(events, source):
     """The settled boundary opened by a *new* intent and its committed member reply."""
-    from gateway.hosted_room_parallel import independent_request
 
     controls = [
         e
         for e in events
         if e.payload.get("discussion_event_id") == source.event_id and e.kind in ("room.activity", "room.continued")
     ]
-    if not controls or independent_request(source):
+    if not controls:
         return None
     if controls[-1].kind == "room.activity" and controls[-1].payload.get("status") == "bounded":
         return None
@@ -281,7 +309,7 @@ def next_turn(
                 watermark=frozen_wm,
                 seen_through_seq=post.seq,
                 context=context,
-                included_event_seqs=shown,
+                options={"included_event_seqs": shown},
             )
             if posts[0].seq in shown:
                 break
@@ -307,7 +335,7 @@ def next_turn(
                 "watermark": frozen_wm,
                 "event_seqs": [e.seq for e in delta],
             },
-            peer_handoff_seqs=[e.seq for e in delta if e.seq in unread and e.seq in shown],
+            options={"peer_handoff_seqs": [e.seq for e in delta if e.seq in unread and e.seq in shown]},
         )
         return replace(decide("task", "peer_handoff", task=plan), handoff_seq=close)
     return replace(

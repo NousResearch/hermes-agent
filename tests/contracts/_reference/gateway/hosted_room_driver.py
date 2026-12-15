@@ -33,6 +33,7 @@ from . import hosted_room_rules as rules
 from .hosted_room_driver_tasks import (
     DriverTaskMixin,
     Row,
+    followup_fenced,
     lease_row_matches,
     load_task,
     require_active_lease,
@@ -148,13 +149,17 @@ class InMemoryHostedRoomDriverRepository(DriverTaskMixin):
             published = {key[0] for key in tables["hosted_room_policy_publications"].get(room_id, {}) if key[1] in _TERMINAL_PUBLICATIONS}
             all_rows = tables["hosted_room_driver_tasks"].get(room_id, {}).values()
             def batch(row):
-                members = task_view(row)["payload"].get("parallel_members")
+                payload = task_view(row)["payload"]
+                members = payload.get("parallel_members")
                 return (row["thread_id"], row["source_event_seq"], tuple(members)) if members else None
             unfinished = {batch(row) for row in all_rows if row["status"] in {"queued", "running", "indeterminate", "stopping", "deferred"}}
             unfinished.discard(None)
+            referenced = {ref["task_id"] for row in all_rows
+                          if (ref := task_view(row)["payload"].get("room_followup"))}
             rows = [row for row in all_rows
                     if row["status"] in {"settled", "failed", "cancelled"} and row["task_id"] in published
-                    and row["task_id"] not in tables["hosted_room_followups"].get(room_id, {}) and batch(row) not in unfinished]
+                    and row["task_id"] not in tables["hosted_room_followups"].get(room_id, {})
+                    and row["task_id"] not in referenced and batch(row) not in unfinished]
             # ORDER BY terminal_at DESC, task_id ASC: SQLite sorts NULL below every number, so a NULL terminal_at comes last.
             rows.sort(key=lambda row: (row["terminal_at"] is None, -float(row["terminal_at"] or 0.0), row["task_id"]))
             cutoff = now - float(retention_seconds)
@@ -174,20 +179,29 @@ class InMemoryHostedRoomDriverRepository(DriverTaskMixin):
         room = tables["hosted_rooms"][room_id]
         events = [event_from_row(row) for _, row in sorted(tables["hosted_room_events"][room_id].items())]
         pending = []
+        rows = tables["hosted_room_driver_tasks"][room_id]
         for row in tasks_in_order(tables, room_id):
             if row["task_id"] not in owed:
                 continue
+            generation, epoch = owed[row["task_id"]]
+            if row["execution_generation"] != generation:
+                continue
             parent = task_view(row)
             source = next(e for e in events if e["seq"] == row["source_event_seq"] and e["kind"] == "message.user")
-            after = [e for e in events if e["seq"] > source["seq"]]
-            discussion = [e for e in after if e["payload"].get("discussion_event_id") == source["event_id"]]
+            current = next((e for e in reversed(events) if e["seq"] > source["seq"] and e["kind"] == "message.user"
+                            and e["payload"]["thread_id"] == row["thread_id"]), source)
+            discussion = [e for e in events if e["payload"].get("discussion_event_id") == current["event_id"]]
             latest = next((e for e in reversed(discussion) if e["kind"] in {"room.activity", "room.continued"}), None)
-            stopped = ((owed[row["task_id"]][1], parent["run_gateway_id"]) != (room["authority_epoch"], room["authority_gateway_id"])
-                       or any(e["kind"] == "room.stop_requested"
-                              or (e["kind"] == "message.user" and e["payload"]["thread_id"] == row["thread_id"])
-                              or (e["kind"] == "room.members_changed" and parent["payload"]["target_member_id"] not in
-                                  {m["member_id"] for m in e["payload"]["members"]}) for e in after))
-            pending.append({"task": parent, "source": source, "stopped": stopped, "cursor": room["next_seq"] - 1,
+            depth, link = 1, parent
+            while ref := link["payload"].get("room_followup"):
+                bound = rows.get(ref["task_id"])
+                if not bound or bound["execution_generation"] != ref["execution_generation"]:
+                    break
+                depth += 1
+                link = task_view(bound)
+            pending.append({"task": parent, "source": source, "discussion": current, "chain_depth": depth,
+                            "stopped": followup_fenced(tables, row, epoch, parent["payload"]["target_member_id"]),
+                            "cursor": room["next_seq"] - 1,
                             "messages": sum(e["kind"] == "message.member" for e in discussion),
                             "continues": sum(e["kind"] == "room.continued" for e in discussion),
                             "discussion_status": latest["payload"].get("status") if latest else None})

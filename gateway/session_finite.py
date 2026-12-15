@@ -151,6 +151,6 @@ async def execute_finite_admission(authority, ref, row):
             surface_turn_scope(row['payload'].get('surface_v1')), \
             display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \
             submission_turn_scope(row['admission_id'], row.get('request_id')), \
-            cli_turn_scope(row['admission_id'], row['payload'].get('cli_turn_v1')):
-        async with admission_scope(ref.session_id, row, profile_id=getattr(authority, 'profile_id', None)):
-            return await execute_admission(authority, ref, row)
+            cli_turn_scope(row['admission_id'], row['payload'].get('cli_turn_v1')), \
+            admission_scope(authority, ref, row):
+        return await execute_admission(authority, ref, row)

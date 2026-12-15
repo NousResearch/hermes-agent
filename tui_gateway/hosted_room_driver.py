@@ -1386,15 +1386,15 @@ def discarded_receipt(result: Mapping[str, Any], task: Mapping[str, Any]) -> _Te
 
 
 def _bounded_terminal_result(receipt: Mapping[str, Any]) -> dict[str, Any]:
-    from session_rules.hosted_tasks import validate_room_followup
+    from session_rules.hosted_tasks import followup_receipt
     text, truncated = _truncate_utf8(receipt.get("text", ""), max_bytes=MAX_TERMINAL_TEXT_BYTES)
     error, error_truncated = _truncate_utf8(receipt.get("error", ""), max_bytes=4096)
     tools = turn_tool_records(receipt.get("tools"))
     omitted = receipt.get("tools_omitted")
+    followup = followup_receipt(receipt.get("room_followup"))
     return {
         "message_id": receipt.get("message_id"), "text": text,
-        **({"room_followup": validate_room_followup(receipt["room_followup"], receipt=True)}
-           if receipt.get("room_followup") is not None else {}),
+        **({"room_followup": followup} if followup else {}),
         **({"error": error} if error else {}),
         **({"truncated": True} if truncated or error_truncated else {}),
         **({"tools": tools} if tools else {}),

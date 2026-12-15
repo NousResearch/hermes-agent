@@ -6,13 +6,14 @@ A transition is one write: an optional lease check (before the row load on the l
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import (
     TERMINAL_STATUSES,
     DriverLease,
+    DriverValidationError,
     HostedPlacement,
     HostedTaskIdentity,
     InvalidTaskTransitionError,
@@ -23,7 +24,8 @@ from persistence.gateway.hosted_rooms import (
     TaskConflictError,
     TerminalStatus,
 )
-from session_rules.hosted_tasks import compact_json, normalize_task_payload, validate_room_followup
+from session_rules.hosted_tasks import compact_json, followup_receipt, normalize_task_payload
+from session_rules.room_parallel_attempts import check_parallel_start, validate_assignment_batch
 
 from . import hosted_room_rules as rules
 from .hosted_room_tables import HostedTables, task_view, write_tables
@@ -125,8 +127,30 @@ def _run_fence_of(row: Row) -> tuple[Any, Any, Any]:
     return row["run_gateway_id"], row["run_process_generation"], row["run_lease_generation"]
 
 
+def _enroll_followup(tables: HostedTables, row: Row) -> None:
+    room_id = row["room_id"]
+    tables.rows("hosted_room_followups", room_id)[row["task_id"]] = (
+        row["execution_generation"], tables["hosted_rooms"][room_id]["authority_epoch"])
+
+
+def followup_fenced(tables, row, epoch, member_id):
+    room = tables["hosted_rooms"][row["room_id"]]
+    if (epoch, row["run_gateway_id"]) != (room["authority_epoch"], room["authority_gateway_id"]):
+        return True
+    return any(
+        e["seq"] > row["source_event_seq"] and (
+            e["kind"] == "room.stop_requested"
+            or (e["kind"] == "room.members_changed" and member_id not in
+                {m["member_id"] for m in json.loads(e["payload_json"])["members"]}))
+        for e in tables["hosted_room_events"].get(row["room_id"], {}).values()
+    )
+
+
 def _settlement(settlement_id: str, status: str, result: JsonValue, now: float) -> tuple[Replay, Row]:
     """The settlement after the caller's checks: the replay and the settlement columns."""
+    if status == "settled" and isinstance(result, dict) and "room_followup" in result:
+        if followup_receipt(result["room_followup"]) is None:
+            result = {key: value for key, value in result.items() if key != "room_followup"}
     result_json = compact_json(result)
 
     def replay(row: Row) -> dict[str, Any] | None:
@@ -174,13 +198,12 @@ class DriverTaskMixin:
                 guard(row)
             if not fence(row):
                 raise StaleTaskError(stale)
+            settling = row["settlement_id"] is None and changes.get("settlement_status") == "settled"
             row.update(changes)
             capture_transition_locked(tables, identity.room_id)
             task = task_view(row)
-            if task["status"] == "settled" and isinstance(task["result"], dict) and task["result"].get("room_followup"):
-                validate_room_followup(task["result"]["room_followup"], receipt=True)
-                tables.rows("hosted_room_followups", identity.room_id)[identity.task_id] = (
-                    task["execution_generation"], tables["hosted_rooms"][identity.room_id]["authority_epoch"])
+            if settling and isinstance(task["result"], dict) and "room_followup" in task["result"]:
+                _enroll_followup(tables, row)
             return task
 
     def _generation_transition(self, placement: HostedPlacement, identity: HostedTaskIdentity, lease: DriverLease, name: str, execution_generation: int, cancel_generation: int, *, changes: Row, now: float, replay: Replay | None = None) -> dict[str, Any]:
@@ -211,9 +234,26 @@ class DriverTaskMixin:
         return self._transition(placement, attempt.identity, lease=attempt.lease, guard=guard, fence=fenced, **transition)
 
     def admit_task(self, identity: HostedTaskIdentity, *, placement: HostedPlacement, payload: Mapping[str, JsonValue], now: float | None = None, expected_latest_seq: int | None = None) -> Mapping[str, JsonValue]:
-        normalized, payload_json, payload_digest = normalize_task_payload(dict(payload))
-        now = rules.clock(now)
+        if "parallel_members" in payload:
+            raise DriverValidationError("host assignments must be admitted as a batch")
+        admit = self._prepare_admission(identity, payload, rules.clock(now), expected_latest_seq)
         with write_tables(self._store, placement) as tables:
+            return admit(tables)
+
+    def admit_assignment(
+        self, tasks: Sequence[tuple[HostedTaskIdentity, Mapping[str, JsonValue]]], *, placement: HostedPlacement,
+        expected_latest_seq: int, now: float | None = None,
+    ) -> tuple[Mapping[str, JsonValue], ...]:
+        validate_assignment_batch(tasks)
+        now = rules.clock(now)
+        admissions = [self._prepare_admission(identity, payload, now, expected_latest_seq) for identity, payload in tasks]
+        with write_tables(self._store, placement) as tables:
+            return tuple(admit(tables) for admit in admissions)
+
+    def _prepare_admission(self, identity, payload, now, cursor):
+        normalized, payload_json, payload_digest = normalize_task_payload(dict(payload))
+
+        def admit(tables):
             active_room(tables, identity.room_id)
             existing = load_task(tables, identity, required=False)
             if existing is not None:
@@ -223,24 +263,36 @@ class DriverTaskMixin:
             rows = tables.rows("hosted_room_driver_tasks", identity.room_id)
             if any((row["thread_id"], row["turn_id"]) == (identity.thread_id, identity.turn_id) for row in rows.values()):
                 raise TaskConflictError("thread_id and turn_id are already bound to a task")
-            if expected_latest_seq is not None and not normalized.get("room_followup") and expected_latest_seq != tables["hosted_rooms"][identity.room_id]["next_seq"]-1:
-                raise StaleTaskError("room changed before handoff admission")
+            latest_seq = tables["hosted_rooms"][identity.room_id]["next_seq"] - 1
             if origin := normalized.get("room_followup"):
-                owed = tables.rows("hosted_room_followups", identity.room_id)
-                parent = task_view(rows[origin["task_id"]]) if origin["task_id"] in rows else None
-                if (not parent or origin["task_id"] not in owed or owed[origin["task_id"]][0] != origin["execution_generation"]
-                        or parent["identity"].thread_id != identity.thread_id
-                        or parent["payload"]["source_event_seq"] != normalized["source_event_seq"]
-                        or parent["payload"].get("target_member_id") != normalized.get("target_member_id")
-                        or parent["result"]["room_followup"]["delegation_ids"] != origin["delegation_ids"]):
-                    raise StaleTaskError("follow-up differs from the recorded room delegation")
-                if (expected_latest_seq != tables["hosted_rooms"][identity.room_id]["next_seq"] - 1
-                        or any(row["status"] in {"queued", "running", "stopping"} for row in rows.values())):
-                    raise StaleTaskError("room changed before follow-up admission")
-                del owed[origin["task_id"]]
+                self._consume(tables, rows, identity, normalized, origin, cursor == latest_seq)
+            elif cursor is not None and cursor != latest_seq:
+                raise StaleTaskError("room changed before task admission")
             rows[identity.task_id] = _new_task(identity, source_event_seq=normalized["source_event_seq"], payload_json=payload_json, payload_digest=payload_digest, now=now)
             capture_transition_locked(tables, identity.room_id)
             return task_view(rows[identity.task_id])
+
+        return admit
+
+    def _consume(self, tables, rows, identity, normalized, origin, cursor_matches):
+        owed = tables.rows("hosted_room_followups", identity.room_id)
+        parent_row = rows.get(origin["task_id"])
+        generation, epoch = owed.get(origin["task_id"], (None, None))
+        member_id = normalized.get("target_member_id")
+        if not isinstance(member_id, str) or not member_id:
+            raise StaleTaskError("room follow-up requires a target member")
+        if (not parent_row or parent_row["status"] != "settled"
+                or generation != origin["execution_generation"] or generation != parent_row["execution_generation"]
+                or not parent_row["thread_id"] == identity.thread_id == origin["thread_id"]
+                or parent_row["turn_id"] != origin["turn_id"]
+                or parent_row["source_event_seq"] != normalized["source_event_seq"]
+                or json.loads(parent_row["payload_json"]).get("target_member_id") != member_id
+                or json.loads(parent_row["result_json"])["room_followup"]["delegation_ids"] != origin["delegation_ids"]):
+            raise StaleTaskError("follow-up differs from the recorded room workload")
+        if (not cursor_matches or followup_fenced(tables, parent_row, epoch, member_id)
+                or any(row["status"] in {"queued", "running", "stopping"} for row in rows.values())):
+            raise StaleTaskError("room changed before follow-up admission")
+        del owed[origin["task_id"]]
 
     def start_task(self, identity: HostedTaskIdentity, lease: DriverLease, *, placement: HostedPlacement, expected_cancel_generation: int, now: float | None = None) -> TaskAttempt:
         now = rules.clock(now)
@@ -254,20 +306,19 @@ class DriverTaskMixin:
                 raise InvalidTaskTransitionError(f"cannot start task in state '{row['status']}'")
             ordered = tasks_in_order(tables, identity.room_id)
             payload = task_view(row)["payload"]
-            if payload.get("host_assignment") and any(
-                e["seq"] > row["source_event_seq"] and (e["kind"]=="room.stop_requested" or
-                    (e["kind"]=="message.user" and json.loads(e["payload_json"]).get("thread_id")==identity.thread_id))
-                for e in tables["hosted_room_events"].get(identity.room_id,{}).values()):
-                raise InvalidTaskTransitionError("host assignment was stopped or superseded")
+            followup = payload.get("room_followup")
+            if (payload.get("host_assignment") or followup) and any(
+                e["seq"] > row["source_event_seq"] and (e["kind"] == "room.stop_requested" or
+                    (not followup and e["kind"] == "message.user"
+                     and json.loads(e["payload_json"]).get("thread_id") == identity.thread_id))
+                for e in tables["hosted_room_events"].get(identity.room_id, {}).values()):
+                raise InvalidTaskTransitionError("hosted room task was stopped or superseded")
             batch = payload.get("parallel_members")
             if batch:
-                from session_rules.room_parallel_attempts import check_parallel_start
                 def project(item):
                     payload = task_view(item)["payload"]
                     return item["thread_id"], (item["source_event_seq"], (payload.get("host_assignment") or {}).get("seq")), payload.get("parallel_members"), payload.get("target_member_id"), item["status"]
-                stopped = any(e["kind"] == "room.stop_requested" and e["seq"] > row["source_event_seq"]
-                              for e in tables["hosted_room_events"].get(identity.room_id, {}).values())
-                check_parallel_start(project(row), [project(item) for item in ordered], stopped=stopped)
+                check_parallel_start(project(row), [project(item) for item in ordered])
             elif any(task["status"] in _STARTED_STATUSES for task in ordered):
                 raise InvalidTaskTransitionError("room recovery must resolve the prior task before starting new work")
             queued = [task for task in ordered if task["status"] == "queued"]

@@ -20,8 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from gateway import room_delegations
-from persistence.core.errors import AuthorityRefusal
+from agent.completion_notices.ownership import child_scope, current_owner, owns_unit
+from persistence.core.errors import AuthorityRefusal, STORE_FAILURES
 from hermes_constants import get_hermes_home, hermes_home_key
 from persistence.authority.coordination import (
     DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORPHAN_STALE_SECONDS,
@@ -166,9 +166,6 @@ def _persist_dispatch(record: dict[str, Any]) -> None:
         key: record.get(key)
         for key in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes", "task_transcripts", *_ROUTING_KEYS)
         if key in record}
-    room_parent = record.get('_room_parent')
-    if room_parent is not None:
-        task_payload['room_delegation_owned'] = True
     try:  # where the children's terminals started; lets recovery add a git-state hint
         task_payload["owner_cwd"] = os.getcwd()
     except OSError:
@@ -180,7 +177,7 @@ def _persist_dispatch(record: dict[str, Any]) -> None:
             parent_session_id=record.get("parent_session_id"), dispatched_at=record["dispatched_at"],
             owner=OwnerStamp(pid=os.getpid(), started_at=owner_started_at), task=task_payload,
             origin_session_id=record.get("origin_session_id", ""),
-            **({'room_parent': room_parent} if room_parent is not None else {}))
+            **({'completion_owner': record['_completion_owner']} if '_completion_owner' in record else {}))
     _prune_durable_records()
 
 
@@ -191,31 +188,28 @@ def _prune_durable_records() -> None:
         store.coordination.prune_delegation_ledger()
 
 
-def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delivery: str = "pending", room_owned: bool = False) -> Optional[str]:
+def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delivery: str = "pending") -> Optional[str]:
     """*delivery* ``delivered``: a unit whose every child waits on a promised automatic resume is recorded but never
     offered (restart recovery must not resurrect it)."""
     event, result = redact_completion_event(event), redact_child_result(result)
     if remote := worker_ledger():
         return remote.complete(event, result, delivery)
-    extra = {}
-    if room_owned:
-        extra['room_result'] = room_delegations.result_summary(event)
     with _DB_LOCK, _ledger() as store:
         return store.coordination.record_delegation_completion(
             delegation_id=event["delegation_id"], state=event.get("status", "completed"),
-            completed_at=event.get("completed_at", time.time()), event=event, result=result, delivery=delivery, **extra)
+            completed_at=event.get("completed_at", time.time()), event=event, result=result, delivery=delivery)
 
 
-def room_child_started(unit_id, index):
-    """The executor reached this child. Record its actual start only for a room-owned unit."""
-    if not room_delegations.owns_child(unit_id):
+def unit_child_started(unit_id, index):
+    """Record the actual start of an observed child."""
+    if not owns_unit(unit_id):
         return
     try:
         with _DB_LOCK, _ledger() as store:
-            store.coordination.room_child_started(delegation_id=unit_id, task_index=index, at=time.time())
-    except Exception:
+            store.coordination.record_unit_child_started(delegation_id=unit_id, task_index=index, at=time.time())
+    except STORE_FAILURES:
         # A failed observation cannot prevent execution or its authoritative terminal receipt.
-        logger.debug("Could not record room child start", exc_info=True)
+        logger.debug("Could not record observed child start", exc_info=True)
 
 
 def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> Optional[str]:
@@ -298,7 +292,8 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             continue
         delegation_id, last_state = row.delegation_id, row.state
         task = row.task if isinstance(row.task, dict) else {}
-        error = "Delegation owner exited before recording a terminal result; outcome unknown."
+        kind = "Background process" if task.get("kind") == "process" else "Delegation"
+        error = f"{kind} owner exited before recording a terminal result; outcome unknown."
         recovered_results = _recovered_results(task, row.result, error)
         if recovered_results:
             done = sum(1 for r in recovered_results if r.get("status") != "unknown")
@@ -340,14 +335,10 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
         result = {"status": "unknown", "summary": None, "error": event["error"], **diagnostics,
                   **({"results": recovered_results} if recovered_results else {})}
         event, result = redact_completion_event(event), redact_child_result(result)
-        room_result = None
-        if task.get('room_delegation_owned'):
-            room_result = room_delegations.result_summary(event)
         recoveries.append(DelegationRecovery(
             delegation_id=DelegationId(delegation_id), expected_state=last_state, expected_updated_at=row.updated_at,
-            completed_at=now, event=event, result=result,
-            delivery="delivered" if silent or room_result is not None else "pending",
-            cancelled_error=cancelled_error, room_result=room_result))
+            completed_at=now, event=event, result=result, delivery="delivered" if silent else "pending",
+            cancelled_error=cancelled_error))
     return recoveries, promised_ids
 
 
@@ -869,8 +860,8 @@ def _dispatch_admitted(
         # Stale-monitor bookkeeping (see _stale_monitor_loop).
         "_progress_token": None, "_progress_ts": dispatched_at, "_interrupted_at": None,
         "_home": hermes_home_key(get_hermes_home())}  # the profile that dispatched it (``active_count(home=...)``)
-    if (room_parent := room_delegations.current_origin()) is not None:
-        record['_room_parent'] = room_parent
+    if (owner := current_owner.get()) is not None:
+        record['_completion_owner'] = owner.admission
     with _records_lock:
         if any((field, record[field]) in _refused_by for field in _FENCED_FIELDS):
             return {"status": "rejected", "error": "This session was closed (exit or /new): no new background work."}
@@ -884,11 +875,11 @@ def _dispatch_admitted(
     except Exception as exc:
         with _records_lock:
             _records.pop(delegation_id, None)
-        if record.get('_room_parent') is not None and isinstance(exc, AuthorityRefusal):
+        if owner is not None and isinstance(exc, AuthorityRefusal):
             if exc.reason == 'queue_full':
-                return {"status": "rejected", "error": "This room turn has reached its background delegation limit."}
+                return {"status": "rejected", "error": "The turn has reached its background work limit."}
             if exc.reason == 'stale_generation':
-                return {"status": "rejected", "error": "The room turn that requested this delegation is no longer running."}
+                return {"status": "rejected", "error": "The turn that requested this delegation is no longer running."}
         raise
     # Units of one call share a slot, so live units can exceed slots: size the pool by units or a
     # unit queues behind a full pool and the stale monitor kills it before its child ever starts.
@@ -908,9 +899,9 @@ def _dispatch_admitted(
                 # The stall clock starts when the runner starts; a unit queued behind a full pool is not stalled.
                 rec.update(_started=True, _progress_ts=time.time())
         try:
-            with room_delegations.child_scope(delegation_id if record.get('_room_parent') is not None else None):
-                if not is_batch and record.get('_room_parent') is not None:
-                    room_child_started(delegation_id, 0)
+            with child_scope(delegation_id if owner is not None else None):
+                if not is_batch and owner is not None:
+                    unit_child_started(delegation_id, 0)
                 result = run_with_notify_lease(lease, runner) or {}
             status = classify(result)
         except Exception as exc:
@@ -1115,11 +1106,12 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
 
     The queued event is the parent's in-process copy and honours ``security.redact_secrets: false``;
     ``_persist_completion`` re-scrubs with force for the durable row (and the worker IPC)."""
-    if record.get('_room_parent') is not None:
-        # The room reads the authoritative terminal result. A generic fallback would
-        # wake a second turn and could cross the room's stop fence.
-        evt, result, _ = completion_event(record, result, status)
-        _persist_completion(evt, result, delivery="delivered", room_owned=True)
+    if record.get('_completion_owner') is not None:
+        event, result, _ = completion_event(record, result, status)
+        try:
+            _persist_completion(event, result, delivery="delivered")
+        except STORE_FAILURES:
+            logger.exception("Could not retain owned delegation %s", record.get("delegation_id"))
         return
     label = " batch" if record.get("is_batch") else ""
     try:
@@ -1158,7 +1150,7 @@ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tas
     entry = redact_child_result(entry, force=False)
     with _records_lock:
         record = _records.get(delegation_id)
-        if record is None or record.get("status") not in _ACTIVE_STATES or record.get('_room_parent') is not None:
+        if record is None or record.get("status") not in _ACTIVE_STATES or record.get('_completion_owner') is not None:
             return
         snapshot = dict(record)
     try:

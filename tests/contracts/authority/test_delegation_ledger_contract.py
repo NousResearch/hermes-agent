@@ -361,6 +361,7 @@ def test_delegation_ledger_two_profile_isolation(backend, scope_a, scope_b, cloc
 
 def test_room_parent_is_fenced_and_its_terminal_receipt_survives_ordinary_replay_and_pruning(backend, scope_a, clock):
     from persistence import AuthorityRefusal
+    from persistence.authority.completion_ownership import AdmissionCompletion
     from persistence.authority.coordination import DELEGATION_RETENTION_SECONDS
     from persistence.conversation.sessions import NewSession
 
@@ -371,22 +372,23 @@ def test_room_parent_is_fenced_and_its_terminal_receipt_survives_ordinary_replay
     epoch = store.runtime.begin_epoch(instance_id='room')
     store.admissions.admit(epoch=epoch, principal_id='room', session_id=sid, request_id='parent', payload={'text':'parent'})
     row = store.admissions.claim(session_id=sid, epoch=epoch)
-    origin = (sid, row.admission_id, row.generation)
+    origin = AdmissionCompletion(sid, row.admission_id, row.generation)
     receipt = dict(session_id=sid, admission_id=row.admission_id)
     base = dict(origin_session='room', origin_ui_session_id='', parent_session_id=sid, dispatched_at=NOW,
-                owner=OWNER, task={'room_delegation_owned': True})
+                owner=OWNER, task={})
     with pytest.raises(AuthorityRefusal, match='stale_generation'):
-        coord.record_delegation_dispatch(delegation_id='stale-child', **base, room_parent=(sid, row.admission_id, row.generation+1))
+        coord.record_delegation_dispatch(delegation_id='stale-child', **base,
+                                         completion_owner=AdmissionCompletion(sid, row.admission_id, row.generation+1))
     assert coord.room_delegations(**receipt) == ()
     did = 'room-child'
-    coord.record_delegation_dispatch(delegation_id=did, **base, room_parent=origin)
+    coord.record_delegation_dispatch(delegation_id=did, **base, completion_owner=origin)
     with pytest.raises(AuthorityRefusal, match='admission_conflict'):
         dispatch(coord, did)
     assert coord.room_delegations(**receipt) == ((did, False, None),)
     assert not coord.claim_delivery(delegation_id=did, claim_id='ordinary-chat')
-    terminal = dict(delegation_id=did, state='completed', completed_at=NOW, event={'status':'completed'}, result={})
-    coord.record_delegation_completion(**terminal, room_result='original only')
-    coord.record_delegation_completion(**terminal, room_result='later replay')
+    terminal = dict(delegation_id=did, state='completed', completed_at=NOW, result={})
+    coord.record_delegation_completion(**terminal, event={'status': 'completed', 'summary': 'original only'})
+    coord.record_delegation_completion(**terminal, event={'status': 'completed', 'summary': 'later replay'})
     assert coord.get_admitted_completion(delegation_id=did) is None
     assert coord.reopen_admitted_completion(delegation_id=did) is None
     assert coord.take_replayable_completions() == ()
@@ -394,5 +396,7 @@ def test_room_parent_is_fenced_and_its_terminal_receipt_survives_ordinary_replay
     coord.prune_delegation_ledger()
     assert coord.get_delegation(delegation_id=did) is None
     assert coord.room_delegations(**receipt) == ((did, True, None),)
-    assert coord.room_delegations(**receipt, results=True) == ((did, True, 'original only'),)
+    (unit, ready, result), = coord.room_delegations(**receipt, results=True)
+    assert (unit, ready) == (did, True)
+    assert 'original only' in result and 'later replay' not in result
     assert not coord.claim_delivery(delegation_id=did, claim_id='ordinary-chat')

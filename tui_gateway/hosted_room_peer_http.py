@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 from gateway.hosted_room_peer import (
     GatewayRoomCatalog, HostedMemberDispatch, validate_room_link_url)
+from session_rules.hosted_tasks import followup_receipt
 
 if TYPE_CHECKING:
     from persistence.gateway.hosted_rooms import HostedPlacement
@@ -207,14 +208,15 @@ def _run_path(record: Mapping[str, Any], *suffix: str) -> str:
     return "/".join(("/v1/runs", urllib.parse.quote(str(record["run_id"]), safe=""), *suffix))
 
 
+def _attempt_headers(task_id, execution_generation, thread_id, turn_id):
+    return {"X-Hermes-Room-Task": task_id, "X-Hermes-Room-Generation": str(execution_generation),
+            "X-Hermes-Room-Thread": thread_id, "X-Hermes-Room-Turn": turn_id}
+
+
 def _run_status(full: Mapping[str, Any]) -> dict[str, Any]:
     status = {key: full[key] for key in _RUN_STATUS_KEYS if key in full}
-    if full.get("status") == "completed" and "room_followup" in full:
-        from session_rules.hosted_tasks import DriverValidationError, validate_room_followup
-        try:
-            status["room_followup"] = validate_room_followup(full["room_followup"], receipt=True)
-        except DriverValidationError:
-            pass  # A malformed extension cannot schedule work or suppress the ordinary parent reply.
+    if full.get("status") == "completed" and (cohort := followup_receipt(full.get("room_followup"))) is not None:
+        status["room_followup"] = cohort
     if "pending_controls" in full:
         prompt = next((p for p in full["pending_controls"] if p.get("kind") == "approval"), None)
         status["approval"] = None if prompt is None else {
@@ -466,21 +468,17 @@ class PeerRunsHTTPClient:
     def _admit_dispatch(self, checked: HostedMemberDispatch, *, grant: str) -> Mapping[str, Any]:
         session_id = self._session_id(checked, grant=grant)
 
-        wire = checked.as_mapping()
         headers = {"Idempotency-Key": f"room:{checked.task_id}:{checked.execution_generation}"}
-        # Older lenders accept this same v2 dispatch and ignore the thread header.
-        # Only a terminal receipt from a cooperating lender advertises a cohort.
-        if thread := wire.pop("thread_id", None):
-            headers["X-Hermes-Room-Thread"] = thread
         if followup := checked.room_followup:
-            origin = self._receipt(followup["task_id"], followup["execution_generation"])
-            if origin is None or not thread:
+            origin = self._room_attempt_receipt(followup["task_id"], followup["execution_generation"])
+            if origin is None:
                 raise PeerRunsHTTPError("peer room follow-up has no originating run", not_admitted=True)
             headers["X-Hermes-Room-Parent-Run"] = origin["run_id"]
 
         def admit() -> dict[str, Any]:
             result = self._request(
-                "/v1/runs", method="POST", body={"input": checked.prompt, "hosted_room_dispatch": wire},
+                "/v1/runs", method="POST",
+                body={"input": checked.prompt, "hosted_room_dispatch": checked.as_mapping()},
                 headers=headers, room_grant=grant)
 
             if not str(result.get("run_id") or ""):
@@ -564,7 +562,7 @@ class PeerRunsHTTPClient:
         cached = self._status_cache.get(run_id)
         if cached is not None:
             status = cached["status"]
-            if status.get("status") in _TERMINAL_RUN_STATES and status.get("room_followup", {}).get("ready", True):
+            if status.get("status") in _TERMINAL_RUN_STATES:
                 return status
             if now < float(cached["next_poll_at"]):
                 error = cached.get("error")
@@ -649,19 +647,23 @@ class PeerRunsHTTPClient:
             "approval": status.get("approval"),
             **{key: status[key] for key in ("tool", "progress_at", "room_followup") if key in status}}
 
-    def room_children(self, *, task_id, execution_generation, thread_id, grant):
-        # No generic status fallback: older lenders do not implement this narrow route.
+    def _room_attempt_receipt(self, task_id, execution_generation):
         if type(execution_generation) is not int or execution_generation < 1 or not self._room_scope:
             return None
         record = self._receipt(task_id, execution_generation)
         if not record or any(record.get(k) != v for k,v in self._room_scope.items()):
             return None
+        return record
+
+    def room_children(self, *, task_id, execution_generation, thread_id, turn_id, grant):
+        record = self._room_attempt_receipt(task_id, execution_generation)
+        if record is None:
+            return None
         try:
             response = self._request(_run_path(record, "room-children"), room_grant=self._require_room_grant(grant),
-                                     headers={"X-Hermes-Room-Thread": thread_id, "X-Hermes-Room-Task": task_id,
-                                              "X-Hermes-Room-Generation": str(execution_generation)})
+                                     headers=_attempt_headers(task_id, execution_generation, thread_id, turn_id))
         except PeerRunsHTTPError as exc:
-            if exc.status_code in (403,404,405):
+            if exc.status_code in (403, 404):
                 return None
             raise
         from gateway.room_delegations import checked_children
@@ -670,18 +672,22 @@ class PeerRunsHTTPClient:
         return checked_children(response.get("children"))
 
     def room_followup_status(self, *, task_id: str, execution_generation: int,
+                             thread_id: str, turn_id: str,
                              delegation_ids: list[str], grant: str) -> bool | None:
-        record = self._receipt(task_id, execution_generation)
+        record = self._room_attempt_receipt(task_id, execution_generation)
         if record is None:
             return False
         try:
-            status = self._poll_receipt(record, grant=grant)
+            status = self._request(
+                _run_path(record), room_grant=self._require_room_grant(grant),
+                headers={**_attempt_headers(task_id, execution_generation, thread_id, turn_id),
+                         "X-Hermes-Room-Followup-Status": "exact"})
         except PeerRunsHTTPError as exc:
             if exc.status_code == 404 and exc.error_code == "run_not_found":
                 return False
             raise
-        cohort = status.get("room_followup")
-        if not cohort or cohort["delegation_ids"] != delegation_ids:
+        cohort = followup_receipt(status.get("room_followup"))
+        if status.get("run_id") != record["run_id"] or cohort is None or cohort["delegation_ids"] != delegation_ids:
             return False
         return True if cohort["ready"] else None
 

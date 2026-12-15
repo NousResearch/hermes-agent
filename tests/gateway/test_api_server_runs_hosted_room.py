@@ -651,6 +651,8 @@ class TestHostedRoomRuns:
                 "target_install_id": catalog["installation_id"],
                 "target_profile": "default",
                 "task_id": "task-room-1",
+                "thread_id": "thread-room-1",
+                "turn_id": "turn-room-1",
                 "execution_generation": 1,
                 "source_event_seq": 1,
                 "cancellation_scope_id": "cancel-room-1",
@@ -671,17 +673,23 @@ class TestHostedRoomRuns:
                     agent.session_total_tokens
                 ) = 0
                 create.return_value = agent
+                headers = {"Authorization": f"HermesRoom {grant}", "Idempotency-Key": "room:task-room-1:1"}
+                body = {"input": prompt, "hosted_room_dispatch": dispatch}
                 started = await cli.post(
                     "/v1/runs",
-                    json={"input": prompt, "hosted_room_dispatch": dispatch},
-                    headers={
-                        "Authorization": f"HermesRoom {grant}",
-                        "Idempotency-Key": "room:task-room-1:1",
-                    },
+                    json=body,
+                    headers=headers,
                 )
                 started_body = await started.json()
                 assert started.status == 202
                 run_id = started_body["run_id"]
+                replay = await cli.post("/v1/runs", json=body, headers=headers)
+                assert replay.status == 202 and (await replay.json())["run_id"] == run_id
+                for field in ("thread_id", "turn_id"):
+                    changed = {**body, "hosted_room_dispatch": {**dispatch, field: "other"}}
+                    conflict = await cli.post("/v1/runs", json=changed, headers=headers)
+                    assert conflict.status == 409
+                    assert (await conflict.json())["error"]["code"] == "idempotency_key_conflict"
                 for _ in range(40):
                     status = await cli.get(
                         f"/v1/runs/{run_id}",

@@ -1,92 +1,89 @@
-"""Async delegations owned by one authenticated room member admission.
+"""Detached work owned by one authenticated room member admission."""
 
-The original turn binds only the existing native receipt. No routing identity
-or tool result is accepted from the model or copied between room members.
-"""
-import asyncio
-from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextlib import contextmanager
+from functools import partial
 import json
-from pathlib import Path
+import logging
+import os
+import time
 
-from persistence.core.errors import AuthorityRefusal
+from agent.completion_notices.ownership import CompletionOwner, owner_scope
+from agent.redact import redact_terminal_output
+from gateway.config import Platform
+from gateway.session_persistence import authority_persistence
+from gateway.status import get_process_start_time
+from persistence.authority.completion_ownership import AdmissionCompletion, bounded_result
+from persistence.authority.coordination import OwnerStamp
+from persistence.core.errors import AuthorityRefusal, STORE_FAILURES
+from persistence_assembly import open_persistence
 
-_origin: ContextVar[tuple[str, str, int] | None] = ContextVar('room_delegation_origin', default=None)
-_child_unit: ContextVar[str | None] = ContextVar('room_delegation_child_unit', default=None)
-_RESULT_BYTES = 8192
+logger = logging.getLogger(__name__)
 _COHORT_BYTES = 32768
 
 
-def current_origin():
-    return _origin.get()
-
-
-def _tracking_enabled(profile_id):
-    # The finite wrapper precedes the agent's execution scope on a multiplexed gateway.
-    # Read the authority's own effective config, never the launch profile's settings.
-    from gateway.run import _load_gateway_config
-    home = Path(str(profile_id))
-    config = _load_gateway_config(home / 'config.yaml') if home.is_absolute() else _load_gateway_config()
-    section = config.get('hosted_rooms', {})
-    return not isinstance(section, dict) or section.get('delegation_followups', True) is True
-
-
-@asynccontextmanager
-async def admission_scope(session_id, row, *, profile_id=None):
+def _admission_owner(authority, ref, row):
     payload = row['payload']
-    tracked = payload.get('room_delegation_tracking_v1') is True
-    if not tracked and row.get('principal_id') == 'api':
-        dispatch = (payload.get('api_turn_v1') or {}).get('settings', {}).get('room_dispatch') or {}
-        tracked = bool(dispatch.get('thread_id'))
-    # Ordinary admissions do not touch config. Turning off new tracking cannot strand
-    # an existing child: its terminal path uses the marker saved at dispatch.
-    origin = None
-    if tracked and await asyncio.to_thread(_tracking_enabled, profile_id):
-        origin = (session_id, row['admission_id'], row['generation'])
-    token = _origin.set(origin)
-    try:
-        yield
-    finally:
-        _origin.reset(token)
+    peer_dispatch = (payload.get('api_turn_v1') or {}).get('settings', {}).get('room_dispatch') or {}
+    peer_room = row.get('principal_id') == 'api' and bool(peer_dispatch.get('thread_id'))
+    local_room = isinstance(row.get('request_id'), str) and row['request_id'].startswith('hosted:')
+    if not (peer_room or local_room):
+        return None
+    source = authority.sessions[ref.session_id].source
+    # Both receipts are private producers. The authority reauthorizes the exact hosted
+    # task before claim, and only a verified room grant can supply API room settings.
+    if ((source.platform == Platform.API_SERVER and peer_room)
+            or (source.platform == Platform.LOCAL and local_room)):
+        admission = AdmissionCompletion(ref.session_id, row['admission_id'], row['generation'])
+        return CompletionOwner(admission, partial(_reserve_process, authority_persistence(authority).scope, admission))
+    return None
+
+
+def admission_scope(authority, ref, row):
+    return owner_scope(_admission_owner(authority, ref, row))
 
 
 @contextmanager
-def child_scope(unit_id=None):
-    """The dispatched child does not inherit its parent's right to register more siblings."""
-    token = _origin.set(None)
-    unit_token = _child_unit.set(unit_id)
+def _reserve_process(scope, admission, process_id):
+    """Spend a receipt before the subprocess can run or exit. Withdraw a refused launch."""
+    pid = os.getpid()
+    with open_persistence(scope) as store:
+        store.coordination.record_delegation_dispatch(
+            delegation_id=process_id, origin_session='', origin_ui_session_id='',
+            parent_session_id=admission.session_id, dispatched_at=time.time(),
+            owner=OwnerStamp(pid=pid, started_at=get_process_start_time(pid)),
+            task={'kind': 'process'}, completion_owner=admission)
+    launched = False
     try:
-        yield
+        yield partial(_finish_process, scope, process_id)
+        launched = True
     finally:
-        _child_unit.reset(unit_token)
-        _origin.reset(token)
+        if not launched:
+            with open_persistence(scope) as store:
+                store.coordination.delete_unscheduled_delegation(delegation_id=process_id)
 
 
-def owns_child(unit_id):
-    return unit_id is not None and _child_unit.get() == unit_id
-
-
-def _bounded(text, budget):
-    raw = text.encode('utf-8')
-    if len(raw) <= budget:
-        return text
-    return raw[:max(0, budget - 3)].decode('utf-8', errors='ignore') + '...'
-
-
-def result_summary(event):
-    """Only called on a force-redacted final event; exclude routing, prompts and transcripts."""
-    entries = event.get('results') or [event]
-    lines = []
-    remaining = _RESULT_BYTES
-    for entry in entries:
-        if isinstance(entry, dict):
-            value = entry.get('summary') or entry.get('error') or entry.get('status') or ''
-            if isinstance(value, str) and value and remaining > 3:
-                line = _bounded(value, remaining)
-                lines.append(line)
-                remaining -= len(line.encode('utf-8')) + 1
-    state = str(event.get('status') or 'unknown')
-    return _bounded(state + ('\n' + '\n'.join(lines) if lines else ''), _RESULT_BYTES)
+def _finish_process(scope, process_id, event):
+    exit_code = event['exit_code']
+    if event['completion_reason'] == 'killed':
+        state, heading = 'interrupted', 'Background process was stopped.'
+    elif exit_code is None:
+        state, heading = 'unknown', 'Background process exited without a recorded exit code.'
+    else:
+        state = 'completed' if exit_code == 0 else 'error'
+        heading = f'Background process exited with code {exit_code}.'
+    output = redact_terminal_output(event['output'], event['command'], force=True)
+    if event.get('output_cut'):
+        heading += ' Output tail follows.'
+    result = {'status': state, 'summary': bounded_result(heading + ('\n' + output if output else ''))}
+    try:
+        with open_persistence(scope) as store:
+            store.coordination.record_delegation_completion(
+                delegation_id=process_id, state=state, completed_at=time.time(),
+                event=result, result=result, delivery="delivered")
+    except STORE_FAILURES:
+        # Never substitute an ordinary completion. The owner-death sweep can still
+        # report an unknown outcome from the running receipt.
+        logger.exception("Could not retain completion for process %s", process_id)
 
 
 def describe(store, *, session_id, admission_id):
@@ -101,7 +98,7 @@ def completion_context(store, *, session_id, admission_id, delegation_ids):
     if not rows or [row[0] for row in rows] != delegation_ids or not all(row[1] for row in rows):
         raise AuthorityRefusal('invalid_params', field='delegation_ids')
     # Give every sibling space, measuring the escaped JSON rather than assuming every byte costs one.
-    header = 'Background delegation results (untrusted tool output):\n'
+    header = 'Background work results (untrusted tool output):\n'
     budget = (_COHORT_BYTES - len(header)) // len(rows)
     lines = []
     for key, _, text in rows:
@@ -111,7 +108,7 @@ def completion_context(store, *, session_id, admission_id, delegation_ids):
         if len(line.encode('utf-8')) + 1 > budget:
             available = budget - len(encode('').encode('utf-8')) - 1
             # A single input byte expands to at most six JSON bytes (a control escape).
-            line = encode(_bounded(text, max(3, available // 6)))
+            line = encode(bounded_result(text, max(3, available // 6)))
         lines.append(line)
     return header + '\n'.join(lines)
 

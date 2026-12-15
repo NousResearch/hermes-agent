@@ -24,6 +24,7 @@ from gateway.hosted_room_policy_checkpoint import HostedRoomPolicyCheckpoint
 from gateway.hosted_room_peer import (
     GatewayRoomCatalog, HostedMemberDispatch, PROTOCOL_VERSION, room_grant_hard_expiry,
     room_grant_needs_dispatch_refresh)
+from tui_gateway import hosted_room_parallel_results as parallel_results
 from tui_gateway import hosted_room_prepare_stall as prepare_stall
 from tui_gateway import hosted_room_router_call as router_call
 from tui_gateway.hosted_room_driver import HostedRoomBinding, HostedRoomRuntime
@@ -37,7 +38,7 @@ from tui_gateway.hosted_room_peer_transport import (
     HostedRoomPeerClient, PeerHostedRoomTransport, PeerMemberRoute, build_member_dispatch)
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, EventCursorConflictError, HostedPlacement, HostedTaskIdentity,
-    InvalidTaskTransitionError, OwedRevokesFullError, PolicySnapshot, RoomConflictError, RoomStopPendingError,
+    InvalidTaskTransitionError, OwedRevokesFullError, PolicySnapshot, RoomConflictError, RoomStopPendingError, StaleTaskError,
     grant_digest)
 from persistence_assembly import Persistence, store_location
 
@@ -594,7 +595,7 @@ class HostedRoomService:
             binding=binding, route=route, room_id=identity.room_id, task_id=identity.task_id,
             target_profile=route.target_profile, execution_generation=execution_generation,
             source_event_seq=source_event_seq, prompt=prompt, trace_id=route.trace_id,
-            thread_id=identity.thread_id, room_followup=payload.get("room_followup"))
+            thread_id=identity.thread_id, turn_id=identity.turn_id, room_followup=payload.get("room_followup"))
         refresh = _hook(client, "refresh_receipt")
         if task.get("status") == "deferred" and refresh is not None:
             refresh(dispatch=dispatch.as_mapping(), grant=route.grant)
@@ -617,7 +618,7 @@ class HostedRoomService:
             binding=binding, route=route, room_id=identity.room_id, task_id=identity.task_id,
             target_profile=route.target_profile, execution_generation=int(task["execution_generation"]),
             source_event_seq=int(payload["source_event_seq"]), prompt=str(payload["prompt"]),
-            trace_id=route.trace_id, thread_id=identity.thread_id, room_followup=payload.get("room_followup"))
+            trace_id=route.trace_id, thread_id=identity.thread_id, turn_id=identity.turn_id, room_followup=payload.get("room_followup"))
         result = close(dispatch=dispatch.as_mapping(), grant=route.grant)
         return isinstance(result, Mapping) and result.get("closed") is True
 
@@ -743,9 +744,8 @@ class HostedRoomService:
     def _publish_terminal_tasks(self, room: Mapping[str, Any], snapshot=None, *, waiting_sources=None) -> bool:
         changed, room_id, local_profiles = False, str(room["room_id"]), self.room_profiles(room)
         cursor = int(room["latest_seq"])
-        from tui_gateway.hosted_room_parallel_results import publishable
         terminals = self._list_tasks(room_id, _TERMINAL_STATUSES)
-        for task, mode in publishable(self, room, terminals, snapshot or self._policy_snapshot(room),
+        for task, mode in parallel_results.publishable(self, room, terminals, snapshot or self._policy_snapshot(room),
                                       waiting_sources=waiting_sources):
             status, execution_generation = task["status"], int(task["execution_generation"])
             task_events = self.policy_checkpoint.events_for_task(
@@ -761,7 +761,7 @@ class HostedRoomService:
                                or int(event["seq"]) <= int(task["payload"]["source_event_seq"])]
             result = task.get("result")
             if mode == "cancel":
-                status,result = "cancelled",{"reason":"The independent assignment was stopped or superseded."}
+                status,result = "cancelled",{"reason":"The room task was stopped or superseded."}
             elif mode == "lost":
                 status,result = "failed",{"error":"The delegated result for this member is unavailable."}
             publication = discussion.plan_publication(
@@ -809,27 +809,6 @@ class HostedRoomService:
                 "discussion_event_id": decision.discussion_event_id},
             authority_gateway_id=gateway_id, authority_epoch=epoch, expected_latest_seq=expected_latest_seq)
 
-    def _cancel_superseded_assignments(self, binding, live, snapshot) -> bool:
-        """Cancel only queued host work fenced by Stop or by a newer request on the same thread."""
-        queued = [task for task in live if task["status"] == "queued" and task["payload"].get("host_assignment")]
-        if not queued:
-            return False
-        first = queued[0]
-        key = first["identity"]
-        source = first["payload"]["source_event_seq"]
-        events = self.policy_checkpoint.events_for_task(
-            room_id=binding.room_id, source_event_seq=source,
-            input_context=first["payload"]["input_context"], task_id=key.task_id)
-        if snapshot.stopped_through_seq <= source and not any(
-                event["kind"] == "message.user" and event["seq"] > source
-                and event["payload"]["thread_id"] == key.thread_id for event in events):
-            return False
-        for task in queued:
-            identity = task["identity"]
-            if identity.thread_id == key.thread_id and task["payload"]["source_event_seq"] == source:
-                self.runtime.cancel(identity, cancel_id="superseded:" + identity.task_id, acknowledge=False)
-        return True
-
     def prepare_room(self, binding: HostedRoomBinding) -> None:
         with self._policy_lock:
             room = self._room(binding.room_id)
@@ -849,23 +828,9 @@ class HostedRoomService:
             self.policy_checkpoint.compact_completed(room_id=binding.room_id)
             driver.prune_published_terminal_tasks(
                 self.store, placement=self.placement, room_id=binding.room_id, clock=self.runtime.clock)
-            live = list(self._list_tasks(binding.room_id, _LIVE_STATUSES))
-            repairing = None
-            if live:
-                first = live[0]
-                if self._cancel_superseded_assignments(binding, live, snapshot):
-                    return
-                # A crash between durable sibling admissions leaves just part of a batch queued.
-                # The executor refuses to start it. Rebuild the missing seats from the same source.
-                repairable = (first["status"] == "queued" and first["payload"].get("parallel_members")
-                              and all(t["status"] == "queued" and t["payload"].get("parallel_members")
-                                      == first["payload"]["parallel_members"]
-                                      and t["payload"].get("host_assignment") == first["payload"].get("host_assignment")
-                                      and t["payload"]["source_event_seq"] == first["payload"]["source_event_seq"]
-                                      for t in live))
-                if not repairable or len(live) >= len(first["payload"]["parallel_members"]):
-                    return
-                repairing = first
+            if live := list(self._list_tasks(binding.room_id, _LIVE_STATUSES)):
+                parallel_results.cancel_superseded_work(self, binding, live, snapshot)
+                return
             # The snapshot holds one active discussion; its latest user message opened it.
             source_seq = max(
                 (int(event["seq"]) for event in snapshot.events if event.get("kind") == "message.user"), default=None)
@@ -874,53 +839,50 @@ class HostedRoomService:
                 initial_watermarks=snapshot.watermarks, freeze_input_context=True, limits=self.discussion_limits,
                 room_context=None if source_seq is None else room_context(
                     self.store, placement=self.placement, room_id=binding.room_id, before_seq=source_seq))
-            if repairing is not None and (
-                    not decision.tasks or decision.source_event_seq != repairing["payload"]["source_event_seq"] or
-                    decision.tasks[0].payload.get("host_assignment") != repairing["payload"].get("host_assignment") or
-                    decision.tasks[0].payload["parallel_members"] != repairing["payload"]["parallel_members"]):
-                for item in live:
-                    self.runtime.cancel(item["identity"], cancel_id="superseded:" + item["identity"].task_id,
-                                        acknowledge=False)
-                return
+            if decision.tasks:
+                if decision.source_event_seq not in waiting_sources:
+                    parallel_results.admit_assignment(self, decision.tasks, cursor=snapshot.through_seq)
+                    return
+                # The whole batch is already durable and waiting for a child's report to publish.
+                decision = replace(decision, status="idle", task=None, tasks=())
             if decision.status == "task" and decision.task is not None:
-                for plan in decision.tasks or (decision.task,):
-                    existing = driver.get_task_for_turn(self.store, plan.identity, placement=self.placement)
-                    legacy_payload = dict(plan.payload)
-                    legacy_payload.pop("input_context", None)
-                    if existing is not None and "input_context" in existing["payload"]:
-                        # A rebuilt cache may add older committed context. The slot
-                        # already belongs to its original, frozen admission.
-                        prior_events = self.policy_checkpoint.events_for_task(
-                            room_id=binding.room_id, source_event_seq=existing["payload"]["source_event_seq"],
-                            input_context=existing["payload"]["input_context"], task_id=existing["identity"].task_id)
-                        discussion.reconstruct_task_plan(room, prior_events, existing, local_profiles=self.room_profiles(room))
-                        admitted = existing
-                    elif existing is not None and existing["payload"] == legacy_payload:
-                        discussion.reconstruct_task_plan(room, list(snapshot.events), existing,
-                                                         local_profiles=self.room_profiles(room))
-                        admitted = existing
-                    elif decision.reason == "peer_handoff" or plan.payload.get("host_assignment"):
-                        from persistence.gateway.hosted_rooms import StaleTaskError
-                        try:
-                            admitted = self.store.hosted_room_driver.admit_task(plan.identity, placement=self.placement,
-                                payload=plan.payload,now=self.runtime.clock(),expected_latest_seq=snapshot.through_seq)
-                        except StaleTaskError:
-                            return
-                    else:
-                        admitted = driver.admit_task(
-                            self.store, plan.identity, placement=self.placement,
-                            payload=plan.payload, clock=time.time)
-                    # A stop can race the policy read from another process: re-read after admission
-                    # and cancel a task whose source event is now behind the room stop fence.
-                    fence = self._policy_snapshot(self._room(binding.room_id)).stopped_through_seq
-                    if decision.source_event_seq is not None and decision.source_event_seq < fence:
-                        self.runtime.cancel(
-                            admitted["identity"], cancel_id=f"stop-fence:{fence}", acknowledge=False)
+                existing = driver.get_task_for_turn(self.store, decision.task.identity, placement=self.placement)
+                legacy_payload = dict(decision.task.payload)
+                legacy_payload.pop("input_context", None)
+                if existing is not None and "input_context" in existing["payload"]:
+                    # A rebuilt cache may add older committed context. The slot
+                    # already belongs to its original, frozen admission.
+                    prior_events = self.policy_checkpoint.events_for_task(
+                        room_id=binding.room_id, source_event_seq=existing["payload"]["source_event_seq"],
+                        input_context=existing["payload"]["input_context"], task_id=existing["identity"].task_id)
+                    discussion.reconstruct_task_plan(room, prior_events, existing, local_profiles=self.room_profiles(room))
+                    admitted = existing
+                elif existing is not None and existing["payload"] == legacy_payload:
+                    discussion.reconstruct_task_plan(room, list(snapshot.events), existing,
+                                                     local_profiles=self.room_profiles(room))
+                    admitted = existing
+                elif decision.reason == "peer_handoff" or decision.task.payload.get("host_assignment"):
+                    try:
+                        admitted = self.store.hosted_room_driver.admit_task(
+                            decision.task.identity, placement=self.placement, payload=decision.task.payload,
+                            now=self.runtime.clock(), expected_latest_seq=snapshot.through_seq)
+                    except StaleTaskError:
+                        return
+                else:
+                    admitted = driver.admit_task(
+                        self.store, decision.task.identity, placement=self.placement,
+                        payload=decision.task.payload, clock=time.time)
+                # A stop can race the policy read from another process: re-read after admission
+                # and cancel a task whose source event is now behind the room stop fence.
+                fence = self._policy_snapshot(self._room(binding.room_id)).stopped_through_seq
+                if decision.source_event_seq is not None and decision.source_event_seq < fence:
+                    self.runtime.cancel(
+                        admitted["identity"], cancel_id=f"stop-fence:{fence}", acknowledge=False)
             elif decision.status in {"settled", "bounded"}:
                 self._append_room_status(room, decision, expected_latest_seq=(snapshot.through_seq if decision.handoff_seq is not None else None))
             elif decision.status == "route":
                 self._start_router(binding, room, snapshot, decision)
-        if decision.status in {"settled", "idle", "bounded"} or decision.reason == "parallel_assignments":
+        if decision.status in {"settled", "idle", "bounded"}:
             from tui_gateway.hosted_room_followups import prepare_followups
             prepare_followups(self, binding)
 

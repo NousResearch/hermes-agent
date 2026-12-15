@@ -603,8 +603,10 @@ def test_a_failed_start_whose_hand_back_also_failed_still_reports_once_after_the
 def test_room_scheduler_owns_limited_child_without_a_second_generic_auto_resume(tmp_path):
     import asyncio
     from dataclasses import asdict
+    from types import SimpleNamespace
     from agent.subagents.auto_resume import tick
     from gateway import room_delegations
+    from gateway.config import Platform
     from persistence_assembly import open_persistence, profile_scope
 
     _enable()
@@ -612,11 +614,15 @@ def test_room_scheduler_owns_limited_child_without_a_second_generic_auto_resume(
     sid = parent.session_id
     with open_persistence(profile_scope()) as store:
         epoch = store.runtime.begin_epoch(instance_id='room-target')
-        store.admissions.admit(epoch=epoch, principal_id='room', session_id=sid, request_id='parent',
-                               payload={'text':'work','room_delegation_tracking_v1':True})
+        request_id = 'hosted:' + json.dumps([{'room_id':'room','task_id':'parent','thread_id':'thread','turn_id':'turn'}, 1])
+        store.admissions.admit(epoch=epoch, principal_id='room', session_id=sid, request_id=request_id,
+                               payload={'text':'work'})
         row = store.admissions.claim(session_id=sid, epoch=epoch)
+        authority = SimpleNamespace(persistence=store, sessions={
+            sid: SimpleNamespace(source=SimpleNamespace(platform=Platform.LOCAL)),
+        })
         async def limited_child():
-            async with room_delegations.admission_scope(sid, asdict(row)):
+            with room_delegations.admission_scope(authority, SimpleNamespace(session_id=sid), asdict(row)):
                 return _silent_stop(tmp_path, parent)
         child_id, unit = asyncio.run(limited_child())
         state, _, child = _db_rows(parent)[child_id]

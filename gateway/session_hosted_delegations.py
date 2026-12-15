@@ -1,41 +1,45 @@
 """Bind a hosted follow-up to the original admission on this member's own store."""
+from dataclasses import asdict
 import json
 
-from gateway.owner_identity import same_owner
+from gateway.room_delegations import completion_context
 from persistence.core.errors import AuthorityRefusal
+from persistence.gateway.hosted_rooms import DriverValidationError, HostedTaskIdentity
+from session_rules.hosted_tasks import validate_room_followup
 
 
-def origin_admission(store, session_id, owner, room_id, task_id, generation, *, thread_id=None):
-    """A member session is shared by threads. Only the exact successful hosted attempt can lend its result."""
-    if not isinstance(task_id, str) or type(generation) is not int or generation < 1:
+def hosted_request_id(task, generation):
+    if type(generation) is not int or generation < 1:
         raise AuthorityRefusal('invalid_params')
-    for row in store.admissions.list(session_id=session_id, pending_only=False):
-        if (row.status != 'terminal' or row.outcome != 'completed' or not same_owner(row.principal_id, owner)
-                or not row.request_id.startswith('hosted:')):
-            continue
-        identity, attempt = json.loads(row.request_id[len('hosted:'):])
-        if (attempt == generation and identity['room_id'] == room_id and identity['task_id'] == task_id
-                and (thread_id is None or identity['thread_id'] == thread_id)):
-            return row.admission_id
-    raise AuthorityRefusal('permission_denied')
+    return 'hosted:' + json.dumps([asdict(task), generation], sort_keys=True, separators=(',', ':'))
+
+
+def observation_task(room_id, params):
+    try:
+        return HostedTaskIdentity(room_id, params.get('task_id'), params.get('thread_id'), params.get('turn_id'))
+    except DriverValidationError as exc:
+        raise AuthorityRefusal('invalid_params') from exc
+
+
+def completed_admission_id(row):
+    if row is None or row.status != 'terminal' or row.outcome != 'completed':
+        raise AuthorityRefusal('permission_denied')
+    return row.admission_id
 
 
 def followup_prompt(store, session_id, owner, task, prompt, reference):
     """The signed/attested room task supplies a reference, never another session's transcript."""
     if reference is None:
         return prompt
-    if not isinstance(reference, dict) or set(reference) != {'task_id', 'execution_generation', 'delegation_ids'}:
-        raise AuthorityRefusal('invalid_params')
-    from gateway.room_delegations import completion_context
-    origin = origin_admission(store, session_id, owner, task.room_id, reference['task_id'],
-                              reference['execution_generation'], thread_id=task.thread_id)
-    result = completion_context(store, session_id=session_id, admission_id=origin,
+    try:
+        reference = validate_room_followup(reference)
+    except DriverValidationError as exc:
+        raise AuthorityRefusal('invalid_params') from exc
+    parent = observation_task(task.room_id, reference)
+    if parent.thread_id != task.thread_id:
+        raise AuthorityRefusal('permission_denied')
+    row = store.admissions.find(principal_id=owner, session_id=session_id,
+                               request_id=hosted_request_id(parent, reference['execution_generation']))
+    result = completion_context(store, session_id=session_id, admission_id=completed_admission_id(row),
                                 delegation_ids=reference['delegation_ids'])
     return prompt + '\n\n' + result
-
-
-def matches_hosted_payload(saved, expected):
-    # Older accepted tasks have no marker. New ones receive it after public payload validation.
-    if saved.get('room_delegation_tracking_v1') is True:
-        expected = {**expected, 'room_delegation_tracking_v1': True}
-    return saved == expected

@@ -4,8 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from aiohttp import web
-from gateway.platforms import api_server_authority_runs, api_server_runs
+from gateway.platforms import api_server_authority_runs, room_runs
 from gateway.room_delegations import checked_children
 
 
@@ -16,6 +15,7 @@ async def test_live_and_report_parent_read_metadata_only_and_refuse_wrong_scope(
 ):
     dispatch = {
         "thread_id": "thread",
+        "turn_id": "turn",
         "room_id": "room",
         "member_id": "seat",
         "task_id": "task",
@@ -51,6 +51,7 @@ async def test_live_and_report_parent_read_metadata_only_and_refuse_wrong_scope(
         headers={
             "X-Hermes-Room-Task": "task",
             "X-Hermes-Room-Thread": "thread",
+            "X-Hermes-Room-Turn": "turn",
             "X-Hermes-Room-Generation": "2",
         },
         match_info={"run_id": "run"},
@@ -60,14 +61,8 @@ async def test_live_and_report_parent_read_metadata_only_and_refuse_wrong_scope(
         _check_run_auth=lambda req, permission: None,
         _request_owns_run=lambda req, rid: rid == "run",
     )
-    monkeypatch.setattr(
-        api_server_runs, "_run_not_found", lambda *_: web.Response(status=404)
-    )
-
     async def read():
-        return await api_server_runs._handle_room_children(
-            adapter, request, _api_server=SimpleNamespace(_openai_error=None)
-        )
+        return await room_runs.handle_room_children(adapter, request)
 
     value = json.loads((await read()).text)
     assert set(value) == {"run_id", "children"} and value["run_id"] == "run"
@@ -103,6 +98,7 @@ def test_incompatible_peer_response_cannot_smuggle_private_fields_or_unknown_sta
 def test_local_producer_reads_only_its_own_member_attempt_and_thread(hosted_owner):
     from dataclasses import asdict
     from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
+    from persistence.authority.completion_ownership import AdmissionCompletion
     from persistence.authority.coordination import OwnerStamp
     from persistence.gateway.hosted_rooms import HostedTaskIdentity
 
@@ -140,7 +136,7 @@ def test_local_producer_reads_only_its_own_member_attempt_and_thread(hosted_owne
         dispatched_at=10.0,
         owner=OwnerStamp(pid=1111, started_at=2.0),
         task={"goal": "private"},
-        room_parent=(sid, row.admission_id, row.generation),
+        completion_owner=AdmissionCompletion(sid, row.admission_id, row.generation),
     )
     query = {
         "task_id": "task",
@@ -169,6 +165,74 @@ def test_local_producer_reads_only_its_own_member_attempt_and_thread(hosted_owne
     assert other.room_children(**query) is None
 
 
+def test_readiness_for_a_cold_member_is_exact_and_keeps_the_owner_loop_responsive(hosted_owner, monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from threading import Event
+
+    from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
+    from persistence.authority.completion_ownership import AdmissionCompletion
+    from persistence.authority.coordination import OwnerStamp
+    from persistence.core.errors import AuthorityRefusal
+    from persistence.gateway.hosted_rooms import HostedTaskIdentity
+
+    authority, loop, principal, _ = hosted_owner
+    store = authority.persistence
+    kwargs = dict(room_id="room", member_id="seat", profile="default", authorize=lambda *_: True)
+    rpc = HostedRoomAuthorityRPC(authority, loop, principal=principal, **kwargs)
+    sid = rpc.create(profile="default", source="bot_room", title="Group: room")["session_id"]
+    rpc.submit(profile="default", session_id=sid, source="bot_room", prompt="start work",
+               task=HostedTaskIdentity("room", "task", "thread", "turn"),
+               execution_generation=2, on_terminal=lambda _: None)
+    row = store.admissions.claim(epoch=authority.epoch, session_id=sid)
+    store.coordination.record_delegation_dispatch(
+        delegation_id="deleg-reader", origin_session="", origin_ui_session_id="",
+        parent_session_id=sid, dispatched_at=10.0, owner=OwnerStamp(pid=1111, started_at=2.0),
+        task={"goal": "private"}, completion_owner=AdmissionCompletion(sid, row.admission_id, row.generation))
+    store.admissions.settle(epoch=authority.epoch, admission_id=row.admission_id,
+                            generation=row.generation, outcome="completed")
+
+    async def evict():
+        authority.sessions.pop(sid)
+
+    asyncio.run_coroutine_threadsafe(evict(), loop).result(timeout=5)
+    ref = dict(task_id="task", thread_id="thread", turn_id="turn",
+               execution_generation=2, delegation_ids=["deleg-reader"])
+    for change in (dict(thread_id="other"), dict(turn_id="other"), dict(execution_generation=1),
+                   dict(delegation_ids=["deleg-other"])):
+        with pytest.raises(AuthorityRefusal, match="permission_denied"):
+            rpc.room_followup_status(**{**ref, **change})
+    no_read = HostedRoomAuthorityRPC(authority, loop, principal=replace(principal, capabilities=frozenset()), **kwargs)
+    with pytest.raises(AuthorityRefusal, match="permission_denied"):
+        no_read.room_followup_status(**ref)
+
+    entered, release, tick = Event(), Event(), Event()
+    repo = type(store.coordination)
+    original = repo.room_delegations
+
+    def blocked_read(self, **params):
+        entered.set()
+        assert release.wait(15)
+        return original(self, **params)
+
+    monkeypatch.setattr(repo, "room_delegations", blocked_read)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(rpc.room_followup_status, **ref)
+        try:
+            assert entered.wait(5)
+            loop.call_soon_threadsafe(tick.set)
+            assert tick.wait(5)
+        finally:
+            release.set()
+        assert pending.result(timeout=5) is None
+    store.coordination.record_delegation_completion(
+        delegation_id="deleg-reader", state="completed", completed_at=11.0,
+        event={"summary": "private result"}, result={"summary": "private result"})
+    assert rpc.room_followup_status(**ref) is True
+    assert sid not in authority.sessions
+
+
 def test_peer_reads_scoped_receipt_without_recovery_or_output_fallback(monkeypatch):
     from tui_gateway.hosted_room_peer_http import PeerRunsHTTPClient, PeerRunsHTTPError
 
@@ -190,7 +254,7 @@ def test_peer_reads_scoped_receipt_without_recovery_or_output_fallback(monkeypat
         "run_id": "run_scoped",
         "session_id": "private",
     }
-    args = dict(task_id="a", execution_generation=2, thread_id="t", grant="narrow")
+    args = dict(task_id="a", execution_generation=2, thread_id="t", turn_id="turn", grant="narrow")
     calls = []
     result = [{"id": "child-" + "0" * 24, "status": "unknown"}]
 
@@ -200,6 +264,7 @@ def test_peer_reads_scoped_receipt_without_recovery_or_output_fallback(monkeypat
         assert (
             headers["X-Hermes-Room-Generation"] == "2"
             and headers["X-Hermes-Room-Thread"] == "t"
+            and headers["X-Hermes-Room-Turn"] == "turn"
         )
         return {"run_id": "run_scoped", "children": result}
 
@@ -222,6 +287,7 @@ async def test_native_worker_reports_real_start_and_completion_for_its_exact_roo
     from dataclasses import asdict
     from threading import Event
     from agent.subagents import background
+    from gateway.config import Platform
     from gateway.room_delegations import admission_scope, child_activity
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
@@ -242,12 +308,15 @@ async def test_native_worker_reports_real_start_and_completion_for_its_exact_roo
                 epoch=epoch,
                 principal_id="owner",
                 session_id=sid,
-                request_id="starter",
-                payload={"text": "private job", "room_delegation_tracking_v1": True},
+                request_id='hosted:[{"room_id":"room","task_id":"task","thread_id":"thread","turn_id":"turn"},1]',
+                payload={"text": "private job"},
             )
             row = store.admissions.claim(epoch=epoch, session_id=sid)
             origin = dict(session_id=sid, admission_id=row.admission_id)
-            async with admission_scope(sid, asdict(row)):
+            authority = SimpleNamespace(
+                persistence=store,
+                sessions={sid: SimpleNamespace(source=SimpleNamespace(platform=Platform.LOCAL))})
+            with admission_scope(authority, SimpleNamespace(session_id=sid), asdict(row)):
                 result = await asyncio.to_thread(
                     background.dispatch_async_delegation,
                     goal="private goal",

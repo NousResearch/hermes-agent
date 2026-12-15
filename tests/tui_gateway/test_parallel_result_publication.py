@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from gateway import hosted_room_driver as driver
-from gateway.hosted_room_discussion import DiscussionLimits
+from gateway.hosted_room_context import set_room_context
 from persistence_assembly import open_persistence, profile_scope
 from tui_gateway.hosted_room_service import HostedRoomService
 
@@ -20,34 +20,35 @@ def test_independent_assignments_publish_once_in_roster_order_across_report_chai
     home = tmp_path / ".hermes"
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
-    second = home / "profiles" / "second"
-    second.mkdir(parents=True)
-    (second / "config.yaml").write_text("{}\n")
+    for name in ("first", "second"):
+        profile = home / "profiles" / name
+        profile.mkdir(parents=True)
+        (profile / "config.yaml").write_text("{}\n")
     with open_persistence(profile_scope(home=home)) as store:
 
         def connect():
             server = SimpleNamespace(
                 _methods={}, _sessions={}, _sessions_lock=threading.Lock()
             )
-            service = HostedRoomService(server, store=store, placement="profile")
-            if finish == "continue":
-                service.discussion_limits = DiscussionLimits(max_rounds=2)
-            return service
+            return HostedRoomService(server, store=store, placement="profile")
 
         service = connect()
         service.create_room(
             room_id="r",
             name="Room",
             members=[
-                {"member_id": "a", "profile": "default", "handle": "a"},
+                {"member_id": "lead", "profile": "default", "handle": "lead"},
+                {"member_id": "a", "profile": "first", "handle": "a"},
                 {"member_id": "b", "profile": "second", "handle": "b"},
             ],
         )
+        set_room_context(store, placement="profile", room_id="r", event_id="settings", purpose="", notes="",
+                         routing="orchestrator", lead_member_id="lead")
         binding = service.bindings()[0]
         service.send(
             room_id="r",
             event_id="q",
-            payload={"text": "/parallel @everyone investigate", "thread_id": "thread"},
+            payload={"text": "Investigate both cases", "thread_id": "thread"},
         )
         lease = service.runtime._ensure_lease(binding)
 
@@ -82,10 +83,13 @@ def test_independent_assignments_publish_once_in_roster_order_across_report_chai
                 for e in service._events("r")
                 if e["kind"] == "message.member"
                 and e["payload"].get("discussion_event_id") == "q"
+                and e["payload"].get("member_id") in {"a", "b"}
             ]
 
-        first, second = tasks("queued")
-        assert first["payload"]["target_member_id"] == "a"
+        [host] = tasks("queued")
+        settle(host, "@a investigate case A.\n@b investigate case B.")
+        assigned = {t["payload"]["target_member_id"]: t for t in tasks("queued")}
+        first, second = assigned["a"], assigned["b"]
         # Start both seats before settling the later one. Completion order is deliberately reversed.
         attempts = [
             driver.start_task(
@@ -158,7 +162,7 @@ def test_independent_assignments_publish_once_in_roster_order_across_report_chai
             monkeypatch.setattr(
                 service,
                 "_resolve_member_transport",
-                lambda *args: SimpleNamespace(room_followup_status=lambda **kw: False),
+                lambda *args, **kwargs: SimpleNamespace(room_followup_status=lambda **kw: False),
             )
             service.prepare_room(binding)
             service.prepare_room(binding)
@@ -177,12 +181,21 @@ def test_independent_assignments_publish_once_in_roster_order_across_report_chai
             room_followup={"ready": True, "delegation_ids": ["deleg-b"]},
         )
         if finish == "continue":
+            # The original turn and first report both spent a round. Use the remaining grant
+            # on another child and ensure the next report stays pending until Continue.
+            for round_index in range(2, service.discussion_limits.max_rounds):
+                [report] = tasks("queued")
+                settle(report, "A child is still running.",
+                       room_followup={"ready": True, "delegation_ids": [f"deleg-{round_index}"]})
             assert not tasks("queued") and not visible()
             service.continue_room("r", discussion_event_id="q")
         [last] = tasks("queued")
         assert last["payload"]["room_followup"]["task_id"] == report["identity"].task_id
         assert not visible()
         settle(last, "A final @b")
+        [collect] = tasks("queued")
+        assert collect["payload"]["target_member_id"] == "lead"
+        settle(collect, "Both cases investigated.")
         for _ in range(2):
             service.prepare_room(binding)
         assert visible() == ["A final @b", "B final @a"]

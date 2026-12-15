@@ -6,6 +6,7 @@ import pytest
 
 from gateway import hosted_room_discussion as policy
 from gateway import hosted_rooms
+from gateway.hosted_room_handoffs import followup_plan
 from gateway.hosted_room_policy_checkpoint import HostedRoomPolicyCheckpoint
 from tests.gateway.test_hosted_room_discussion import (
     GATEWAY_ID,
@@ -25,7 +26,7 @@ room_db = _room_db
 
 
 def _report(room, source, parent):
-    return policy.followup_plan(
+    return followup_plan(
         room,
         source,
         {
@@ -205,6 +206,28 @@ def test_orchestrator_handles_broadcasts_but_named_peers_still_receive_active_an
     )
     _append_publication(db, result)
     assert plan().task.member.profile == expected
+
+
+def test_member_broadcast_keeps_its_explicit_peer_address(room_db):
+    db, room = room_db
+    context = {"routing": "orchestrator", "lead_member_id": "member-review"}
+    source = _append_user(db, event_id="source", text="@research Check this")
+    initial = _settle_next(room, db, text="Checking.")
+    _append_activity(db, event_id="close", discussion_event_id="source", thread_id="thread-1")
+    events = _events(db)
+    report = policy.plan_publication(
+        room, events, _report(room, source, initial), status="settled",
+        result={"text": "@everyone done. @build please double-check."},
+        local_profiles=LOCAL_PROFILES, room_context=context,
+    )
+    _append_publication(db, report)
+    observed = set()
+    for _ in ("build", "review"):
+        decision = policy.plan_next_task(room, _events(db), local_profiles=LOCAL_PROFILES, room_context=context)
+        assert decision.reason == "peer_handoff"
+        observed.add(decision.task.member.profile)
+        _append_publication(db, _pub(room, db, decision.task, "(pass)"))
+    assert observed == {"build", "review"}
 
 
 def test_late_mentions_coalesce_with_a_bounded_round_and_continue_without_replaying_acknowledged_inputs(room_db):

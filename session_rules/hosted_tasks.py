@@ -24,7 +24,9 @@ MAX_TASK_PRUNE_BATCH = 1000
 
 
 _TASK_PAYLOAD_REQUIRED_FIELDS = frozenset({"target_profile", "prompt", "source_event_seq"})
-_TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({"target_member_id", "input_context", "attachments", "lead_routing", "room_followup", "peer_handoff_seqs", "parallel_members", "host_assignment"})
+HOST_ORCHESTRATION_TASK_FIELDS = ("room_followup", "peer_handoff_seqs", "parallel_members", "host_assignment")
+_TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({
+    "target_member_id", "input_context", "attachments", "lead_routing", *HOST_ORCHESTRATION_TASK_FIELDS})
 
 
 _identifier = partial(identifier, error=DriverValidationError, max_chars=MAX_IDENTIFIER_CHARS)
@@ -44,7 +46,8 @@ def validate_delegation_ids(ids):
 
 
 def validate_room_followup(value, *, receipt=False):
-    fields = {"delegation_ids", "ready"} if receipt else {"delegation_ids", "task_id", "execution_generation"}
+    fields = ({"delegation_ids", "ready"} if receipt else
+              {"delegation_ids", "task_id", "thread_id", "turn_id", "execution_generation"})
     if not isinstance(value, dict) or set(value) != fields:
         raise DriverValidationError("invalid room follow-up")
     ids = validate_delegation_ids(value["delegation_ids"])
@@ -52,11 +55,20 @@ def validate_room_followup(value, *, receipt=False):
         if type(value["ready"]) is not bool:
             raise DriverValidationError("invalid room follow-up readiness")
     else:
-        if _identifier(value["task_id"], label="originating room task") != value["task_id"]:
-            raise DriverValidationError("invalid originating room task")
+        for field in ("task_id", "thread_id", "turn_id"):
+            if _identifier(value[field], label=f"originating room {field}") != value[field]:
+                raise DriverValidationError(f"invalid originating room {field}")
         if type(value["execution_generation"]) is not int or value["execution_generation"] < 1:
             raise DriverValidationError("invalid originating room task generation")
     return {**value, "delegation_ids": ids}
+
+
+def followup_receipt(value: Any) -> dict[str, Any] | None:
+    """An invalid optional descriptor cannot block settlement of the room reply."""
+    try:
+        return validate_room_followup(value, receipt=True)
+    except DriverValidationError:
+        return None
 
 
 def validate_task_input(value: Any) -> dict[str, Any]:
@@ -120,11 +132,8 @@ def validate_parallel_members(value):
     context = value.get("input_context")
     seqs = context.get("event_seqs") if isinstance(context, dict) else None
     boundary = seqs[-1] if isinstance(seqs,list) and seqs else None
-    if "host_assignment" in value:
-        marker = validate_host_assignment(value)
-        valid_boundary = type(boundary) is int and value["source_event_seq"] < boundary < marker["seq"]
-    else:
-        valid_boundary = boundary == value["source_event_seq"]
+    marker = value.get("host_assignment")
+    valid_boundary = marker and type(boundary) is int and value["source_event_seq"] < boundary < marker["seq"]
     if (not isinstance(members, list) or not 1 <= len(members) <= MAX_PARALLEL_MEMBERS
             or not all(isinstance(m, str) for m in members) or len(set(members)) != len(members)
             or value.get("target_member_id") not in members or "lead_routing" in value or "room_followup" in value

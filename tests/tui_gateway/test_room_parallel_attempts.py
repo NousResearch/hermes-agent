@@ -29,15 +29,15 @@ def test_different_boxes_with_the_same_profile_can_overlap_then_stop_or_publish(
         rpc.route = SimpleNamespace(target_install_id="install-" + member)
     runtime = _runtime(store, None, turn_lock, lease_ttl_seconds=10,
                        transport_resolver=lambda binding, task: seats[task["payload"]["target_member_id"]])
-    def admit(member):
-        state.admit_task(store, _identity(member), placement="profile", payload={
+    store.hosted_room_driver.admit_assignment(
+        [(_identity(member), {
             "target_profile": "interactive", "target_member_id": member, "parallel_members": members,
-            "input_context": {"watermark": 0, "event_seqs": [1]},
-            "source_event_seq": 1, "prompt": "Check independently."}, clock=time.time)
-    admit("one")
-    runtime._run_room_once(BINDING)
-    assert not seats["one"].submitted.is_set()
-    admit("two")
+            "host_assignment": {"seq": 3, "phase": "member"},
+            "input_context": {"watermark": 0, "event_seqs": [1, 2]},
+            "source_event_seq": 1, "prompt": "Check independently.",
+        }) for member in members],
+        placement="profile", expected_latest_seq=0, now=time.time(),
+    )
     runtime.start()
     try:
         assert all(rpc.submitted.wait(5) for rpc in seats.values())
@@ -53,43 +53,3 @@ def test_different_boxes_with_the_same_profile_can_overlap_then_stop_or_publish(
         assert all(sum(n == "submit" for n, _ in rpc.calls) == 1 for rpc in seats.values())
     finally:
         runtime.stop()
-
-
-def test_reopened_owner_finishes_admitting_a_partial_assignment(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from gateway import hosted_room_driver
-    from persistence_assembly import open_persistence, profile_scope
-    from tui_gateway.hosted_room_service import HostedRoomService
-
-    home = tmp_path / ".hermes"
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
-    other = home / "profiles" / "other"
-    other.mkdir(parents=True)
-    (other / "config.yaml").write_text("{}\n")
-    with open_persistence(profile_scope(home=home)) as store:
-        def owner():
-            server = SimpleNamespace(_methods={}, _sessions={}, _sessions_lock=threading.Lock())
-            return HostedRoomService(server, store=store, placement="profile")
-
-        first = owner()
-        first.create_room(room_id="r", name="Project", members=[
-            {"member_id":"a","profile":"default","handle":"a"},
-            {"member_id":"b","profile":"other","handle":"b"}])
-        persist = hosted_room_driver.admit_task
-        def interrupt_after_first(*args, **kwargs):
-            persist(*args, **kwargs)
-            raise RuntimeError("owner interrupted after a durable admission")
-        with monkeypatch.context() as patch:
-            patch.setattr(hosted_room_driver, "admit_task", interrupt_after_first)
-            try:
-                first.send(room_id="r", event_id="one", payload={"text":"/parallel check", "thread_id":"thread"})
-            except RuntimeError as exc:
-                assert "owner interrupted" in str(exc)
-        def queued():
-            return hosted_room_driver.list_tasks(store, room_id="r", placement="profile", status="queued")
-        assert [t["payload"]["target_member_id"] for t in queued()] == ["a"]
-        resumed = owner()
-        resumed.prepare_room(resumed.bindings()[0])
-        resumed.prepare_room(resumed.bindings()[0])
-        assert [t["payload"]["target_member_id"] for t in queued()] == ["a", "b"]

@@ -42,6 +42,8 @@ class ProjectInfo(Result):
     primary_path: str | None = None
     archived: bool = False
     created_at: int
+    # Epoch second the project opted into project-only recall; ``None`` = shared recall.
+    recall_only_since: int | None = None
     folders: list[ProjectFolder] = Field(default_factory=list)
 
 

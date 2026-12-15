@@ -34927,6 +34927,18 @@
             "title": "Created At",
             "type": "integer"
           },
+          "recall_only_since": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Recall Only Since"
+          },
           "folders": {
             "items": {
               "$ref": "#/components/schemas/ProjectFolder"

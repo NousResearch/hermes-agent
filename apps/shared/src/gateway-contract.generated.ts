@@ -2723,6 +2723,7 @@ export interface ProjectInfo {
   primary_path?: string | null
   archived?: boolean
   created_at: number
+  recall_only_since?: number | null
   folders?: ProjectFolder[]
 }
 /** ``hermes_cli/projects_db.py::ProjectFolder.to_dict``. */

@@ -23,12 +23,13 @@ import { atom } from 'nanostores'
 
 import { type SessionInfo, setSessionUnreadRemote } from '@/hermes'
 
-import { $cronSessions, $messagingSessions, $sessions, ownerLookupSessionRows, setCronSessions, setMessagingSessions, setSessions } from './session'
+import { nextDeltaFenceTick } from './delta-refresh-watermarks'
+import { ownerLookupSessionRows, setCronSessions, setMessagingSessions, setSessions } from './session'
 
 export const UNREAD_WRITE_GUARD_MS = 10_000
 
 /** id -> the value we wrote and when. Guarded rows outrank list pages. */
-type UnreadWrite = { at: number; value: boolean; pending?: boolean; owner?: string }
+type UnreadWrite = { at: number; value: boolean; pending?: boolean; owner?: string; savedAt?: number }
 export const $unreadWriteGuard = atom<Map<string, UnreadWrite>>(new Map())
 
 const ownerKey = (row: SessionInfo) => JSON.stringify([row.connection_id || '', row.profile || 'default'])
@@ -80,7 +81,7 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
   saving.set(key, settled.promise)
   const guard = new Map($unreadWriteGuard.get())
   let confirmed = guardedUnread(row, guard.get(storedId))
-  const entry = { at: Date.now(), value: unread, owner: ownerKey(row), pending: true }
+  const entry: UnreadWrite = { at: Date.now(), value: unread, owner: ownerKey(row), pending: true }
   guard.set(storedId, entry)
   $unreadWriteGuard.set(guard)
 
@@ -103,6 +104,7 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
     if ($unreadWriteGuard.get().get(storedId) === entry) {
       // A refresh may have replaced the optimistic row while the request was in flight.
       patchUnread(row, unread)
+      entry.savedAt = nextDeltaFenceTick()
       entry.pending = false
       entry.at = Date.now()
     }
@@ -142,35 +144,26 @@ export async function clearUnreadOnOpen(storedId: string): Promise<void> {
   }
 }
 
-/** Release guard entries once a list page confirms the value we wrote. Call
- *  once at boot, next to watchSessionPins(). Listens to every slice — a
- *  messaging row's confirm arrives on $messagingSessions, never recents. */
-export function watchUnreadWriteGuard(): void {
-  const check = (rows: readonly SessionInfo[], previous: readonly SessionInfo[]) => {
-    const guard = $unreadWriteGuard.get()
-    let changed = false
+/** Only a real page started after the save can confirm it. The local stores also
+ * publish optimistic edits, including clones made by a pin or rename. */
+export function confirmUnreadWrites(rows: readonly SessionInfo[] | undefined, startedAt: number): void {
+  const guard = $unreadWriteGuard.get()
+  let next: Map<string, UnreadWrite> | undefined
 
-    for (const [id, entry] of guard) {
-      if (entry.pending) {
-        continue
-      }
-
-      // A change to a different slice or sibling cannot confirm our own cached row.
-      const row = rows.find(r => r.id === id && (!entry.owner || entry.owner === ownerKey(r)))
-      const confirmed = row && !previous.includes(row) && row.unread === entry.value
-
-      if (Date.now() - entry.at >= UNREAD_WRITE_GUARD_MS || confirmed) {
-        guard.delete(id)
-        changed = true
-      }
+  for (const [id, entry] of guard) {
+    if (entry.pending || startedAt <= (entry.savedAt ?? 0)) {
+      continue
     }
 
-    if (changed) {
-      $unreadWriteGuard.set(new Map(guard))
+    const row = rows?.find(r => r.id === id && (!entry.owner || entry.owner === ownerKey(r)))
+
+    if (Date.now() - entry.at >= UNREAD_WRITE_GUARD_MS || row?.unread === entry.value) {
+      next ??= new Map(guard)
+      next.delete(id)
     }
   }
 
-  $sessions.listen(check)
-  $messagingSessions.listen(check)
-  $cronSessions.listen(check)
+  if (next) {
+    $unreadWriteGuard.set(next)
+  }
 }

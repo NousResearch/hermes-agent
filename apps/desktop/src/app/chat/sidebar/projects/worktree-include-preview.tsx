@@ -14,7 +14,8 @@ interface WorktreeIncludePreviewProps {
  * The `.worktreeinclude` inputs a new worktree would receive, shown before it
  * is created. Plain files are copied and folders linked back to the main
  * checkout; credential-like files stay out unless their own box is checked
- * (unchecked by default, one box per path). Absent required inputs are named
+ * (unchecked by default, one box per path), and a folder or alias that would
+ * reach an unchecked one waits for it. Absent required inputs are named
  * so the user knows the new tree will not be test-ready.
  */
 export function WorktreeIncludePreview({ approved, disabled, items, onToggle }: WorktreeIncludePreviewProps) {
@@ -45,23 +46,38 @@ export function WorktreeIncludePreview({ approved, disabled, items, onToggle }: 
             </span>
           </li>
         ))}
-        {review.map(item => (
-          <li data-include-action="review" key={item.path}>
-            <label className="flex items-center gap-1.5 min-w-0 cursor-pointer">
-              <Checkbox
-                aria-label={item.path}
-                checked={approved.has(item.path)}
-                data-include-path={item.path}
-                disabled={disabled}
-                onCheckedChange={next => onToggle(item.path, next === true)}
-              />
-              <span className="truncate font-mono">{item.path}</span>
-              <span className="ml-auto shrink-0 text-warning">
-                {p.worktreeInputSensitive}
-              </span>
-            </label>
-          </li>
-        ))}
+        {review.map(item => {
+          // A folder or alias that would reach an unchecked credential-like
+          // path waits for that path; it has no box of its own unless it is
+          // credential-like itself.
+          const waitingOn = (item.exposes ?? []).filter(path => !approved.has(path))
+
+          return (
+            <li data-include-action="review" key={item.path}>
+              <label className="flex items-center gap-1.5 min-w-0 cursor-pointer">
+                {item.sensitive ? (
+                  <Checkbox
+                    aria-label={item.path}
+                    checked={approved.has(item.path)}
+                    data-include-path={item.path}
+                    disabled={disabled}
+                    onCheckedChange={next => onToggle(item.path, next === true)}
+                  />
+                ) : (
+                  <Codicon
+                    className="shrink-0 text-(--ui-text-tertiary)"
+                    name={waitingOn.length ? 'lock' : 'link'}
+                    size="0.75rem"
+                  />
+                )}
+                <span className="truncate font-mono">{item.path}</span>
+                <span className="ml-auto shrink-0 text-warning" data-include-exposes={waitingOn.join(',') || undefined}>
+                  {waitingOn.length ? p.worktreeInputExposes(waitingOn.join(', ')) : item.sensitive ? p.worktreeInputSensitive : p.worktreeInputLink}
+                </span>
+              </label>
+            </li>
+          )
+        })}
       </ul>
       {missing.length > 0 && (
         <div

@@ -177,6 +177,8 @@ export const zhHantChrome = {
       worktreeInputSensitive: '可能包含憑證：除非勾選，否則略過',
       worktreeInputsMissing: paths =>
         `此工作樹缺少 .worktreeinclude 中列出的輸入：${paths}。補齊之前，其中的測試可能失敗。`,
+      worktreeInputExposes: paths => `在勾選 ${paths} 之前保留`,
+      worktreeInputsFailed: paths => `無法放置（工作樹已在缺少它們的情況下建立）：${paths}`,
       worktreeInputsReview: paths => `可能包含憑證，未複製（核准後才會包含）：${paths}`,
       lowDiskTitle: '磁碟空間不足，無法建立新工作樹',
       lowDiskBody: (free, need) =>

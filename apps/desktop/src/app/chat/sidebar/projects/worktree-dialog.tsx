@@ -153,21 +153,22 @@ export function WorktreeDialog() {
     }
   }, [state])
 
-  // The include preview follows the target repo; approvals never carry over to
-  // another repo or a reopened dialog.
+  // The include preview follows the target repo and the selected base (the
+  // tree the checkout will hold); approvals never carry over to another repo,
+  // base or a reopened dialog.
   useEffect(() => {
     let live = true
     setIncludes([])
     setApproved(new Set())
 
     if (open && repoPath) {
-      void previewWorktreeInputs(repoPath, owner).then(items => live && setIncludes(items))
+      void previewWorktreeInputs(repoPath, owner, selectedBase).then(items => live && setIncludes(items))
     }
 
     return () => {
       live = false
     }
-  }, [open, owner, repoPath])
+  }, [open, owner, repoPath, selectedBase])
 
   const toggleApproved = (path: string, next: boolean) =>
     setApproved(prev => {

@@ -65,6 +65,8 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   worktreeInputSensitive: 'Puede contener credenciales: se omite salvo que lo marques',
   worktreeInputsMissing: paths =>
     `A este worktree le faltan entradas indicadas en .worktreeinclude: ${paths}. Las pruebas allí pueden fallar hasta que las añadas.`,
+  worktreeInputExposes: paths => `Retenido mientras ${paths} siga sin marcar`,
+  worktreeInputsFailed: paths => `No se pudieron colocar (el worktree se creó sin ellos): ${paths}`,
   worktreeInputsReview: paths =>
     `No se copiaron porque pueden contener credenciales (apruébalas para incluirlas): ${paths}`,
   lowDiskTitle: 'No hay espacio en disco suficiente para un worktree nuevo',

@@ -61,6 +61,8 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   worktreeInputSensitive: '可能包含凭据：除非勾选，否则跳过',
   worktreeInputsMissing: paths =>
     `此工作树缺少 .worktreeinclude 中列出的输入：${paths}。在补齐之前，其中的测试可能失败。`,
+  worktreeInputExposes: paths => `在勾选 ${paths} 之前保留`,
+  worktreeInputsFailed: paths => `无法放置（工作树已在缺少它们的情况下创建）：${paths}`,
   worktreeInputsReview: paths => `可能包含凭据，未复制（批准后才会包含）：${paths}`,
   lowDiskTitle: '磁盘空间不足，无法创建新工作树',
   lowDiskBody: (free, need) =>

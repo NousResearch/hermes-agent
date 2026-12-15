@@ -60,8 +60,8 @@ export function registerGitIpc(deps: GitIpcDeps) {
     return addWorktree(repoPath, options || {}, resolveGitBinary(), floor)
   })
 
-  ipcMain.handle('hermes:git:worktreeIncludePreview', async (_event, repoPath) =>
-    (await loadWorktreeOps()).previewWorktreeIncludes(repoPath, resolveGitBinary())
+  ipcMain.handle('hermes:git:worktreeIncludePreview', async (_event, repoPath, base) =>
+    (await loadWorktreeOps()).previewWorktreeIncludes(repoPath, resolveGitBinary(), base)
   )
 
   ipcMain.handle('hermes:git:worktreeRemove', async (_event, repoPath, worktreePath, options) =>

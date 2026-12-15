@@ -14,6 +14,8 @@ export type WorktreeIncludeAction = 'copy' | 'link' | 'missing' | 'review' | 'sk
 
 export interface WorktreeIncludeItem {
   action: WorktreeIncludeAction
+  // Listed credential-like paths this folder or alias would reach while they are unapproved.
+  exposes?: string[]
   optional: boolean
   path: string
   reason: string
@@ -115,6 +117,7 @@ export function planWorktreeIncludes(root: string, dir: string, approveSensitive
   const approved = new Set(approveSensitive)
   const plan: WorktreeIncludeItem[] = []
   const seen = new Set<string>()
+  const real = new Map<WorktreeIncludeItem, string>()
 
   for (const raw of includeLines(root)) {
     const optional = raw.startsWith('?')
@@ -140,9 +143,17 @@ export function planWorktreeIncludes(root: string, dir: string, approveSensitive
     const src = path.join(root, entry)
     const dst = path.join(dir, entry)
 
+    const srcReal = realOrResolved(src)
+
+    if (!duplicate && within(srcReal, rootReal)) {
+      // An innocent-looking alias (`local.cfg -> .env`) is judged by what it resolves to.
+      item.sensitive ||= includeIsSensitive(path.relative(rootReal, srcReal))
+      real.set(item, srcReal)
+    }
+
     if (duplicate) {
       item.reason = 'duplicate'
-    } else if (!within(realOrResolved(src), rootReal)) {
+    } else if (!within(srcReal, rootReal)) {
       item.reason = 'outside-repo'
     } else if (!within(realOrResolved(dst), dirReal)) {
       item.reason = 'escapes-worktree'
@@ -175,25 +186,61 @@ export function planWorktreeIncludes(root: string, dir: string, approveSensitive
     }
   }
 
+  holdBackExposingEntries(plan, real)
+
   return plan
 }
 
-// What a NEW worktree of `root` would receive, before it exists: the plan runs
-// against a destination that does not exist yet, and every entry git tracks
-// (an exact path, or a directory holding tracked files) is skipped, because the
-// checkout itself will put it there. The NUL in the stand-in destination makes
-// it a path that can never exist. Nothing is read or written.
-export function previewWorktreeIncludes(root: string, isTracked: (entry: string) => boolean) {
+// A placed folder or alias must not reach a credential-like entry left
+// unapproved: linking `config` exposes `config/.env`, and so do `cfg -> config`
+// and `local.cfg -> config/.env`. Such an entry waits (`review` /
+// `exposes-unapproved`) naming what it would expose; approving those releases
+// it. Mirrors hermes_cli/worktree_ops.py::_hold_back_exposing_entries.
+function holdBackExposingEntries(plan: WorktreeIncludeItem[], real: Map<WorktreeIncludeItem, string>) {
+  const held = plan.filter(item => item.reason === 'needs-approval').map(item => [real.get(item)!, item.path] as const)
+
+  for (const item of plan) {
+    if (!held.length || (item.action !== 'copy' && item.action !== 'link')) {
+      continue
+    }
+
+    const exposes = held.filter(([target]) => within(target, real.get(item)!)).map(([, entry]) => entry)
+
+    if (exposes.length) {
+      Object.assign(item, { action: 'review', exposes, reason: 'exposes-unapproved' })
+    }
+  }
+}
+
+// What a NEW worktree of `root` would receive, before it exists: one plan
+// against a destination that does not exist yet, where every entry the chosen
+// base tracks (an exact path, or a directory holding tracked files) is
+// skipped, because the checkout itself will put it there. The NUL in the
+// stand-in destination makes it a path that can never exist. Nothing is read
+// or written.
+export function previewWorktreeIncludes(root: string, trackedInBase: readonly string[]) {
   const plan = planWorktreeIncludes(root, path.join(root, '.worktrees', '\u0000preview'))
 
   for (const item of plan) {
-    if (item.reason !== 'duplicate' && item.action !== 'skip' && isTracked(item.path)) {
-      item.action = 'skip'
-      item.reason = 'tracked'
+    const key = path.normalize(item.path).replace(/\\/g, '/').replace(/\/+$/, '')
+
+    if (
+      item.reason !== 'duplicate' &&
+      item.action !== 'skip' &&
+      trackedInBase.some(file => file === key || file.startsWith(`${key}/`))
+    ) {
+      Object.assign(item, { action: 'skip', exposes: undefined, reason: 'tracked' })
     }
   }
 
   return plan
+}
+
+// The listed paths, for asking git which of them a base tracks.
+export function listedWorktreeIncludes(root: string): string[] {
+  return includeLines(root)
+    .map(line => line.replace(/^\?+/, '').trim())
+    .filter(Boolean)
 }
 
 export function applyWorktreeIncludes(root: string, dir: string, approveSensitive: readonly string[] = []) {

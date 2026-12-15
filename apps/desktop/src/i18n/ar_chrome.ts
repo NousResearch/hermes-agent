@@ -286,6 +286,8 @@ export const arChrome = {
       worktreeInputSensitive: 'قد يحتوي على بيانات اعتماد: يُتخطّى ما لم تحدده',
       worktreeInputsMissing: paths =>
         `تفتقد شجرة العمل هذه مدخلات مذكورة في .worktreeinclude: ${paths}. قد تفشل الاختبارات فيها حتى تضيفها.`,
+      worktreeInputExposes: paths => `محجوز ما دام ${paths} غير محدد`,
+      worktreeInputsFailed: paths => `تعذّر وضعها (أُنشئت شجرة العمل بدونها): ${paths}`,
       worktreeInputsReview: paths => `لم تُنسخ لأنها قد تحتوي على بيانات اعتماد (وافق عليها لتضمينها): ${paths}`,
       lowDiskTitle: 'لا توجد مساحة كافية على القرص لشجرة عمل جديدة',
       lowDiskBody: (free, need) =>

@@ -60,6 +60,8 @@ export interface SidebarProjectsTranslations {
   worktreeInputLink: string
   worktreeInputSensitive: string
   worktreeInputsMissing: (paths: string) => string
+  worktreeInputExposes: (paths: string) => string
+  worktreeInputsFailed: (paths: string) => string
   worktreeInputsReview: (paths: string) => string
   lowDiskTitle: string
   lowDiskBody: (free: string, need: string) => string

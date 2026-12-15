@@ -65,6 +65,8 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   worktreeInputSensitive: 'Peut contenir des identifiants : ignoré sauf si vous le cochez',
   worktreeInputsMissing: paths =>
     `Ce worktree n’a pas les éléments listés dans .worktreeinclude : ${paths}. Les tests peuvent y échouer tant que vous ne les ajoutez pas.`,
+  worktreeInputExposes: paths => `Retenu tant que ${paths} n’est pas coché`,
+  worktreeInputsFailed: paths => `Impossible de les placer (le worktree a été créé sans eux) : ${paths}`,
   worktreeInputsReview: paths =>
     `Non copiés car ils peuvent contenir des identifiants (approuvez-les pour les inclure) : ${paths}`,
   lowDiskTitle: 'Espace disque insuffisant pour un nouveau worktree',

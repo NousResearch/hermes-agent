@@ -7,7 +7,7 @@ import path from 'node:path'
 import { test } from 'vitest'
 
 import { addWorktree, previewWorktreeIncludes } from './git-worktree-ops'
-import { includeIsSensitive } from './worktree-includes'
+import { includeIsSensitive, planWorktreeIncludes } from './worktree-includes'
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], {
@@ -107,5 +107,55 @@ test('preview lists candidates before creation: tracked paths skipped, secrets h
   })
   assert.deepEqual(fs.readdirSync(repo).sort(), before)
   assert.ok(!fs.existsSync(path.join(repo, '.worktrees')))
+  fs.rmSync(base, { force: true, recursive: true })
+})
+
+test('a linked folder or an in-repo alias never reaches an unchecked credential-like file', () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-nested-')))
+  const repo = path.join(base, 'repo')
+  const wt = path.join(base, 'wt')
+  fs.mkdirSync(path.join(repo, 'config'), { recursive: true })
+  fs.mkdirSync(path.join(repo, 'cache'))
+  fs.mkdirSync(wt)
+  fs.writeFileSync(path.join(repo, 'config', '.env'), 'TOKEN=synthetic\n')
+  fs.writeFileSync(path.join(repo, 'config', 'app.json'), '{}\n')
+  fs.writeFileSync(path.join(repo, 'notes.txt'), 'n\n')
+  fs.symlinkSync('config', path.join(repo, 'cfg'))
+  fs.symlinkSync('config/.env', path.join(repo, 'local.cfg'))
+  fs.writeFileSync(path.join(repo, '.worktreeinclude'), 'config\ncfg\nconfig/.env\nlocal.cfg\ncache\nnotes.txt\n')
+
+  const actions = (approve: string[]) =>
+    Object.fromEntries(planWorktreeIncludes(repo, wt, approve).map(i => [i.path, i.action]))
+
+  const held = actions([])
+  assert.equal(held['config/.env'], 'review')
+  for (const exposed of ['config', 'cfg', 'local.cfg']) {
+    assert.ok(!['copy', 'link'].includes(held[exposed]), `${exposed} exposes config/.env: ${held[exposed]}`)
+  }
+  assert.deepEqual([held.cache, held['notes.txt']], ['link', 'copy']) // safe inputs keep flowing
+  const ok = actions(['config/.env', 'local.cfg'])
+  assert.deepEqual([ok.config, ok.cfg, ok['local.cfg']], ['link', 'link', 'copy'])
+  fs.rmSync(base, { force: true, recursive: true })
+})
+
+test('preview judges tracked paths against the selected base, not the main checkout', async () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-base-')))
+  const repo = path.join(base, 'repo')
+  fs.mkdirSync(repo)
+  git(repo, 'init', '-q', '-b', 'main')
+  fs.writeFileSync(path.join(repo, 'README'), 'r\n')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-q', '-m', 'init')
+  git(repo, 'branch', 'clean-base')
+  fs.writeFileSync(path.join(repo, '.env'), 'TOKEN=synthetic\n')
+  git(repo, 'add', '-f', '.env')
+  git(repo, 'commit', '-q', '-m', 'track env on main only')
+  fs.writeFileSync(path.join(repo, '.worktreeinclude'), '.env\n')
+
+  const onMain = await previewWorktreeIncludes(repo, 'git')
+  const onClean = await previewWorktreeIncludes(repo, 'git', 'clean-base')
+
+  assert.equal(onMain.find(i => i.path === '.env')?.reason, 'tracked')
+  assert.equal(onClean.find(i => i.path === '.env')?.action, 'review') // the user can approve it there
   fs.rmSync(base, { force: true, recursive: true })
 })

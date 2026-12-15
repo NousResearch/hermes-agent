@@ -63,6 +63,8 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   worktreeInputSensitive: 'Может содержать учётные данные: пропускается, если не отмечено',
   worktreeInputsMissing: paths =>
     `В этом рабочем дереве нет входных данных из .worktreeinclude: ${paths}. Тесты в нём могут падать, пока вы их не добавите.`,
+  worktreeInputExposes: paths => `Не добавляется, пока ${paths} не отмечен`,
+  worktreeInputsFailed: paths => `Не удалось разместить (worktree создан без них): ${paths}`,
   worktreeInputsReview: paths =>
     `Не скопированы, так как могут содержать учётные данные (одобрите, чтобы включить): ${paths}`,
   lowDiskTitle: 'Недостаточно места на диске для нового worktree',

@@ -64,6 +64,8 @@ export const enProjects: Translations['sidebar']['projects'] = {
   worktreeInputSensitive: 'May hold credentials: skipped unless you check it',
   worktreeInputsMissing: paths =>
     `This worktree is missing inputs listed in .worktreeinclude: ${paths}. Tests there may fail until you add them.`,
+  worktreeInputExposes: paths => `Held back while ${paths} stays unchecked`,
+  worktreeInputsFailed: paths => `Could not be placed (the worktree was created without them): ${paths}`,
   worktreeInputsReview: paths => `Not copied because they may hold credentials (approve them to include): ${paths}`,
   lowDiskTitle: 'Not enough disk space for a new worktree',
   lowDiskBody: (free, need) =>

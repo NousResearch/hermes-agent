@@ -65,6 +65,8 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   worktreeInputSensitive: 'Kann Zugangsdaten enthalten: wird übersprungen, außer du hakst es an',
   worktreeInputsMissing: paths =>
     `Diesem Worktree fehlen in .worktreeinclude aufgeführte Eingaben: ${paths}. Tests dort können fehlschlagen, bis du sie hinzufügst.`,
+  worktreeInputExposes: paths => `Zurückgehalten, solange ${paths} nicht angehakt ist`,
+  worktreeInputsFailed: paths => `Konnten nicht übernommen werden (der Worktree wurde ohne sie erstellt): ${paths}`,
   worktreeInputsReview: paths =>
     `Nicht kopiert, da sie Zugangsdaten enthalten könnten (zum Übernehmen freigeben): ${paths}`,
   lowDiskTitle: 'Nicht genug Speicherplatz für einen neuen Worktree',

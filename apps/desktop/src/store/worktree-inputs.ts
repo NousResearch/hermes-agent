@@ -6,11 +6,15 @@ import { translateNow } from '@/i18n'
 import { desktopGit, type GitOwnerRoute } from '@/lib/desktop-git'
 import { notify } from '@/store/notifications'
 
-// The `.worktreeinclude` candidates a new worktree of `repoPath` would get, for
-// the New worktree dialog. Empty when there is nothing to preview or the repo
+// The `.worktreeinclude` candidates a new worktree of `repoPath` branched from
+// `base` (HEAD when empty) would get, for the New worktree dialog. Empty when there is nothing to preview or the repo
 // lives on another gateway (that backend has no preview; it still holds
 // credential-like files back).
-export async function previewWorktreeInputs(repoPath: string, owner?: GitOwnerRoute): Promise<HermesWorktreeInclude[]> {
+export async function previewWorktreeInputs(
+  repoPath: string,
+  owner?: GitOwnerRoute,
+  base?: string
+): Promise<HermesWorktreeInclude[]> {
   const preview = owner ? undefined : desktopGit()?.worktreeIncludePreview
 
   if (!preview || !repoPath) {
@@ -18,21 +22,23 @@ export async function previewWorktreeInputs(repoPath: string, owner?: GitOwnerRo
   }
 
   try {
-    return await preview(repoPath)
+    return await preview(repoPath, base || undefined)
   } catch {
     return []
   }
 }
 
 // The new tree is a valid checkout but may lack the ignored inputs its tests
-// need (`.worktreeinclude`): say which are absent and which were held back.
+// need (`.worktreeinclude`): say which are absent, which were held back, and
+// which failed to be placed (a failed write never passes silently).
 export function notifyWorktreeInputs(includes?: HermesWorktreeInclude[]): void {
-  const paths = (action: HermesWorktreeInclude['action']) =>
-    (includes ?? []).filter(item => item.action === action).map(item => item.path)
+  const items = includes ?? []
+  const paths = (match: (item: HermesWorktreeInclude) => boolean) => items.filter(match).map(item => item.path)
 
   for (const [key, list] of [
-    ['sidebar.projects.worktreeInputsMissing', paths('missing')],
-    ['sidebar.projects.worktreeInputsReview', paths('review')]
+    ['sidebar.projects.worktreeInputsMissing', paths(item => item.action === 'missing')],
+    ['sidebar.projects.worktreeInputsReview', paths(item => item.action === 'review')],
+    ['sidebar.projects.worktreeInputsFailed', paths(item => item.action === 'skip' && item.reason === 'failed')]
   ] as const) {
     if (list.length) {
       notify({ kind: 'warning', message: translateNow(key, list.join(', ')) })

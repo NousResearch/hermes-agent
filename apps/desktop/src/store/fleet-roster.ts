@@ -32,6 +32,15 @@ export function agentBackendProfile(
   return pinned || row?.targetProfile || (pinned === undefined ? null : owner.profile)
 }
 
+// An unchanged inventory may still have new presentation data on its open SSH sockets.
+// Notify only after a real bridge read, not on cache hits or identity-only updates.
+const rosterReaders = new Set<(roster: DesktopAgentRoster) => void>()
+
+export function onFleetRosterRead(reader: (roster: DesktopAgentRoster) => void) {
+  rosterReaders.add(reader)
+  return () => rosterReaders.delete(reader)
+}
+
 const FLEET_ROSTER_STALE_MS = 60_000
 // Focus/mount may retry a partial result sooner, but never on every event.
 const FLEET_ROSTER_RETRY_MS = 5_000
@@ -162,6 +171,29 @@ export function reconcileFleetRoster(
   return sameFleetRoster(previous, candidate) ? previous! : candidate
 }
 
+/** A directory-only listing says nothing about the socket's last known name. Never carry a
+ *  title across a change of install, listed profile or backend target, even if the id is reused. */
+function retainSshNames(previous: DesktopAgentRoster, next: DesktopAgentRoster): DesktopAgentRoster {
+  const identities = (roster: DesktopAgentRoster) => {
+    const installs = new Map(roster.sources.map(s => [s.connectionId, s.installId]))
+    return (agent: DesktopRosterAgent) => {
+      const install = installs.get(agent.connectionId)
+      return install && agent.connectionKind === 'ssh'
+        ? JSON.stringify([agent.connectionId, install, agent.profile, agent.targetProfile])
+        : null
+    }
+  }
+  const priorKey = identities(previous)
+  const nextKey = identities(next)
+  const names = new Map(previous.agents.map(agent => [priorKey(agent), agent.profileMetadata]))
+  const agents = next.agents.map(agent => {
+    const key = nextKey(agent)
+    const prior = key && names.get(key)
+    return prior && !agent.profileMetadata ? { ...agent, profileMetadata: prior } : agent
+  })
+  return { ...next, agents }
+}
+
 export async function refreshFleetRoster(options: { force?: boolean } = {}): Promise<void> {
   const bridge = window.hermesDesktop?.getAgentRoster
 
@@ -198,7 +230,10 @@ export async function refreshFleetRoster(options: { force?: boolean } = {}): Pro
   inflight = bridge()
     .then(roster => {
       const previous = $fleetRoster.get()
-      const next = reconcileFleetRoster(previous, roster)
+      const next = reconcileFleetRoster(
+        previous,
+        previous && roster.sources.some(s => s.kind === 'ssh') ? retainSshNames(previous, roster) : roster
+      )
 
       if (next !== previous) {
         $fleetRoster.set(next)
@@ -206,6 +241,7 @@ export async function refreshFleetRoster(options: { force?: boolean } = {}): Pro
 
       fetchedAt = Date.now()
       noteRosterAnswered(askedAt, roster.sources)
+      rosterReaders.forEach(reader => reader(next))
     })
     .catch((error: unknown) => {
       // A failed enumeration keeps the last roster: the rail should not lose

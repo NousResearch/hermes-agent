@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { $gatewayState } from '@/store/session'
+import { watchSshRosterIdentities } from '@/store/ssh-roster-identity'
 
 /**
  * Keep the fleet roster fresh for the profile rail while more than one
@@ -22,6 +23,7 @@ export function useFleetRoster(enabled: boolean): void {
       return
     }
 
+    const offIdentities = watchSshRosterIdentities()
     void refreshFleetRoster()
 
     const onFocus = () => void refreshFleetRoster()
@@ -52,6 +54,7 @@ export function useFleetRoster(enabled: boolean): void {
       document.removeEventListener('visibilitychange', onVisibility)
       offRegistry?.()
       offGateway()
+      offIdentities()
     }
   }, [enabled])
 }

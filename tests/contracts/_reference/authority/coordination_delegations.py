@@ -140,7 +140,7 @@ class DelegationLedger:
                    result=stored_result, delivery_state=effective)
         return effective
 
-    def record_unit_child(self, *, delegation_id: DelegationId, entry: JsonValue) -> None:
+    def record_unit_child(self, *, delegation_id: DelegationId, entry: JsonValue) -> Optional[DeliveryState]:
         stored_entry = _json_value(entry)
         row = self._ledger().get(str(delegation_id))
         if row is None or row["state"] != "running":
@@ -150,6 +150,7 @@ class DelegationLedger:
         results = [r for r in partial.get("results") or [] if r.get("task_index") != index]
         results.append(stored_entry)
         row.update(result={"results": results, "partial": True}, updated_at=time.time())
+        return DeliveryState(row["delivery_state"])
 
     def _recover_subagents(self, recoveries: Sequence[SubagentRecovery], limits: Optional[SubagentLimits], now: float) -> None:
         raise NotImplementedError
@@ -165,7 +166,7 @@ class DelegationLedger:
             effective = DeliveryState(recovery.delivery)
             if row["delivery_state"] == DeliveryState.DROPPED:
                 effective = DeliveryState.DROPPED
-                event, result = cancelled_delegation_payload(event, result)
+                event, result = cancelled_delegation_payload(event, result, recovery.cancelled_error)
             row.update(state="unknown", completed_at=recovery.completed_at, updated_at=now, event=event, result=result,
                        delivery_state=effective)
             written += 1

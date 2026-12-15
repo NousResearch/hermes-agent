@@ -401,7 +401,7 @@ class SubagentRecords:
             delegation = self._table("async_delegations")[unit]
             if delegation["state"] == "running":
                 delegation["delivery_state"] = "dropped"
-            if row["state"] == S.RUNNING:
+            if row["state"] == S.RUNNING and row["document"].get("auto_cancel") is None:
                 _mark_cancel(row, S.SUPERSEDED, note)
         rows = [row for row in self._subagents().values()
                 if row["state"] == S.CLAIMED or (row["state"] == S.RESUMABLE and (not promised_only or _owed(row))) or (row["state"] == S.EXPIRED and _owed(row))]

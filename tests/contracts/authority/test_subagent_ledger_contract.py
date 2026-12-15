@@ -486,11 +486,14 @@ def test_session_stop_prevents_a_running_child_from_promising_a_late_retry(coord
     result: dict[str, JsonValue] = {"status": "unknown", "error": "will resume", "waiting_to_resume": ["dead"],
                                     "resumable_subagent_ids": ["dead"], "results": [{"status": "completed", "summary": "kept"}]}
     recovery = DelegationRecovery(delegation_id=unit.delegation_id, expected_state=unit.state, expected_updated_at=unit.updated_at,
-                                  completed_at=T0 + 5, event=result, result=result, delivery="delivered")
+                                  completed_at=T0 + 5, event=result, result=result, delivery="delivered",
+                                  cancelled_error="1/2 child results were recorded. Parent session stopped.")
     # CONTRACT: stopping does not count a running child as pending or release its owner or pin.
     assert coord.supersede_subagents_for_session(note="n", session_key="sk-1", promised_only=promised_only) == 0
     marked = coord.get_subagent(subagent_id="late")
     assert (marked.state, marked.owner_pid, marked.owner_started_at, marked.pinned) == (S.RUNNING, PID, BIRTH, True)
+    assert coord.supersede_subagents_for_session(note="later close", session_key="sk-1", promised_only=promised_only) == 0
+    assert coord.get_subagent(subagent_id="late") == marked
     assert not coord.put_subagent(subagent_id="late", write=limited, expected=stale, now=T0 + 1)
     assert coord.put_subagent(subagent_id="late", write=limited, expected=marked, now=T0 + 1)
     seed(coord, "done", S.COMPLETED, now=T0 + 1, unit_id="u-1")
@@ -506,7 +509,7 @@ def test_session_stop_prevents_a_running_child_from_promising_a_late_retry(coord
     saved = coord.get_delegation(delegation_id=unit.delegation_id)
     assert saved.delivery_state == DeliveryState.DROPPED and not coord.take_replayable_completions()
     assert saved.result["results"] == result["results"] and "waiting_to_resume" not in saved.result
-    assert "will resume" not in saved.result["error"]
+    assert saved.result["error"] == recovery.cancelled_error and "resumable_subagent_ids" not in saved.result
     dead = coord.get_subagent(subagent_id="dead")
     assert (dead.state, dead.owed) == (S.SUPERSEDED, False)
     assert coord.list_auto_resume_candidates(owed_only=True) == (coord.get_subagent(subagent_id="other"),)

@@ -253,8 +253,8 @@ class UsageAnalytics(Protocol):
         """``tool_calls`` and ``timestamp`` of the assistant rows ``insight_tool_call_payloads`` reads whose ``tool_calls`` text contains ``skill_view`` or ``skill_manage`` anywhere, unordered."""
         ...
 
-    def sessions_calling_tools(self, *, name_prefix: str) -> int:
-        """Distinct sessions (any age, any visibility) with an assistant row whose ``tool_calls`` text contains ``name_prefix`` anywhere, a name inside a bridge call's arguments included."""
+    def tool_call_payloads_containing(self, *, fragment: str) -> list[dict[str, JsonValue]]:
+        """``session_id`` and ``tool_calls`` text of every assistant row (any age, any visibility) whose ``tool_calls`` text contains ``fragment`` anywhere, unordered: a cheap prefilter the caller parses."""
         ...
 
     def insight_message_stats(self, *, started_since: float, source: Optional[str] = None) -> dict[str, JsonValue]:

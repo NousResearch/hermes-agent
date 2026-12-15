@@ -268,8 +268,9 @@ class InMemoryUsageAnalytics:
             if "skill_view" in text or "skill_manage" in text
         ]
 
-    def sessions_calling_tools(self, *, name_prefix: str) -> int:
-        return len({session_id for session_id, _, text in self._tool_call_rows(float("-inf"), None) if name_prefix in text})
+    def tool_call_payloads_containing(self, *, fragment: str) -> list[dict[str, Any]]:
+        return [{"session_id": session_id, "tool_calls": text}
+                for session_id, _, text in self._tool_call_rows(float("-inf"), None) if fragment in text]
 
     def insight_message_stats(self, *, started_since: float, source: Optional[str] = None) -> dict[str, Any]:
         roles = [stored.message.role for _, stored in self._messages(self._started_since(started_since, source))]

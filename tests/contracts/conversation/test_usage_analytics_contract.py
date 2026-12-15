@@ -404,18 +404,18 @@ def test_insight_skill_call_payloads_match_the_text_anywhere(backend, scope_a):
     assert skills(started_since=C, source="local") == []
 
 
-def test_sessions_calling_tools_counts_distinct_sessions_of_any_age(backend, scope_a):
+def test_tool_call_payloads_containing_reads_rows_of_any_age(backend, scope_a):
     store = backend.open(scope_a)
-    (calling,) = _reads(store, "sessions_calling_tools")
-    # CONTRACT: 0 on a store with no transcripts.
-    assert calling(name_prefix="skill_view") == 0
+    (containing,) = _reads(store, "tool_call_payloads_containing")
+    # CONTRACT: no rows on a store with no transcripts.
+    assert containing(fragment="skill_view") == []
     _seed_messages(backend, scope_a, store)
-    # CONTRACT: distinct sessions of any age whose assistant tool_calls text contains the prefix anywhere (a name inside
-    # another call's arguments included); a session with two matching rows counts once.
-    assert calling(name_prefix="skill_view") == 2
-    assert calling(name_prefix="skill_manage") == 1
-    assert calling(name_prefix="terminal") == 2
-    assert calling(name_prefix="connectors__nope__") == 0
+    # CONTRACT: every assistant row of any age whose tool_calls text contains the fragment anywhere (a name inside
+    # another call's arguments included), one entry per row.
+    assert sorted(row["session_id"] for row in containing(fragment="skill_view")) == ["m-cli", "m-old"]
+    assert [row["session_id"] for row in containing(fragment="skill_manage")] == ["m-tg"]
+    assert all("terminal" in row["tool_calls"] for row in containing(fragment="terminal"))
+    assert containing(fragment="connectors__nope__") == []
 
 
 def test_insight_message_stats_over_rows_and_over_none(backend, scope_a):

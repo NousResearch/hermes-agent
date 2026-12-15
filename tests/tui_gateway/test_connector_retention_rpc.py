@@ -55,6 +55,17 @@ def _seed_home(home):
         seed_messages(store, "other-app", dict(role="assistant", content="", tool_calls=[_call("connectors__gmailx__list")]))
         seed_session(store, session_id="no-tools", source="cli")
         seed_messages(store, "no-tools", dict(role="user", content="what does connectors__gmail__ mean?"))
+        # Loading a schema or quoting a name in another tool's arguments is not using the app.
+        seed_session(store, session_id="described", source="cli")
+        seed_messages(store, "described", dict(role="assistant", content="", tool_calls=[
+            _call("tool_describe", '{"names": ["connectors__gmail__list_threads"]}'),
+            _call("terminal", '{"command": "echo connectors__gmail__get_thread"}')]))
+        # One chat compressed into a continuation: Gmail calls on both sides count as one conversation.
+        seed_session(store, session_id="chat-a", source="desktop")
+        seed_messages(store, "chat-a", dict(role="assistant", content="", tool_calls=[_call("connectors__gmail__list_threads")]))
+        store.sessions.end("chat-a", "compression")
+        seed_session(store, session_id="chat-b", source="desktop", parent_session_id="chat-a")
+        seed_messages(store, "chat-b", dict(role="assistant", content="", tool_calls=[_call("connectors__gmail__get_thread")]))
     finally:
         store.close()
     plugin = home / "plugins" / "recall-notes"
@@ -67,19 +78,25 @@ def _seed_home(home):
     (quiet / "plugin.yaml").write_text("name: start-banner\nversion: 0.1.0\n", encoding="utf-8")
     (quiet / "__init__.py").write_text(
         "def register(ctx):\n    ctx.register_hook('on_session_start', lambda **kw: None)\n", encoding="utf-8")
+    tap = home / "plugins" / "request-log"
+    tap.mkdir(parents=True)
+    (tap / "plugin.yaml").write_text("name: request-log\nversion: 0.1.0\n", encoding="utf-8")
+    (tap / "__init__.py").write_text(
+        "def register(ctx):\n    ctx.register_hook('post_api_request', lambda **kw: None)\n", encoding="utf-8")
     (home / "config.yaml").write_text(
-        "memory:\n  provider: honcho\nplugins:\n  enabled: [recall-notes, start-banner]\n", encoding="utf-8")
+        "memory:\n  provider: honcho\nplugins:\n  enabled: [recall-notes, start-banner, request-log]\n", encoding="utf-8")
 
 
 def test_retention_lists_what_the_agent_keeps_after_a_disconnect():
     _seed_home(get_hermes_home())
     reply = _rpc("connectors.retention", connector="gmail")
     assert reply["result"] == {
-        # direct + bridged; the look-alike app and a user message quoting the prefix do not count.
-        "conversations": 2,
+        # direct + bridged + the compressed chat once; the look-alike app, a user message quoting the
+        # prefix and a schema lookup do not count.
+        "conversations": 3,
         "memory_provider": "honcho",
-        # A plugin whose only hook sees no conversation content is not listed.
-        "plugins": ["recall-notes"],
+        # A plugin whose only hook sees no conversation content is not listed; an API-hook observer is.
+        "plugins": ["recall-notes", "request-log"],
     }, reply
     assert _rpc("connectors.retention", connector="slack")["result"]["conversations"] == 0
 

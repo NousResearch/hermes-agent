@@ -15,6 +15,7 @@ import time
 from typing import Any, Dict, Optional
 
 from agent.error_classifier import FailoverReason
+from agent.interrupt_control import note_model_dispatch
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
@@ -134,6 +135,8 @@ def perform_api_call(
     with _bracket:
         if _model_request_active is not None:
             _model_request_active.set()
+    # Past here the request may reach the provider: no steer row it carries can be handed back.
+    note_model_dispatch(agent)
     _call_start = time.monotonic()
     try:
         response = run_llm_execution_middleware(

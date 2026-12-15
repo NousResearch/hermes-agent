@@ -718,6 +718,13 @@ def finalize_turn(
         logger=logger,
     )
 
+    if interrupted:
+        # An interrupt that landed after the post-tool drain ends the turn before the request that
+        # would carry a queued correction: it was never sent, so it goes back unread (its owner's
+        # settlement runs it once, as the liveness watchdog told the user) and leaves the transcript.
+        from agent.interrupt_control import take_back_undispatched_steers
+        take_back_undispatched_steers(agent, messages)
+
     # A non-interrupted turn that fell out of the loop after a tool result, with no
     # follow-up assistant text, is the Desktop/TUI "silent stop" (#55316, #54756): the
     # composer returns to ready (or keeps spinning) while the durable transcript ends

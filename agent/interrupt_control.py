@@ -217,6 +217,56 @@ def note_model_response(agent) -> None:
                 evidence[ticket] = _ANSWERED
 
 
+def _undispatched_steer_rows(agent) -> list:
+    """``[(row, parts)]``: transcript rows built from a drain that carried a ticketed steer, appended to
+    ``messages`` but not yet carried by a dispatched model request (``note_model_dispatch`` clears it)."""
+    return vars(agent).setdefault("_steer_undispatched_rows", [])
+
+
+def stage_steer_row(agent, steer_text: str, row: dict) -> None:
+    """Record the row a drain of *steer_text* became, when that drain held a ticketed steer: until a
+    request carrying it is dispatched, ``take_back_undispatched_steers`` can still return it unread."""
+    with _ic_lock(agent, "_pending_steer_lock"):
+        drained, parts = vars(agent).get("_steer_last_drain", (None, None))
+        if drained == steer_text and parts and any(part.ticket is not None for part in parts):
+            _undispatched_steer_rows(agent).append((row, list(parts)))
+
+
+def note_model_dispatch(agent) -> None:
+    """The dispatch boundary: a model request carrying every staged steer row is going out, so none of
+    them may be handed back (re-running one would duplicate a correction the model may have read)."""
+    with _ic_lock(agent, "_pending_steer_lock"):
+        _undispatched_steer_rows(agent).clear()
+
+
+def take_back_undispatched_steers(agent, messages: list) -> int:
+    """The turn ends before dispatching the request that would carry a staged steer row (an interrupt
+    landed after the post-tool drain): take the row out of ``messages`` and put its steers back in the
+    buffer, tickets unread, so the owner's settlement returns each transfer to its queue place and it runs
+    once. A row already persisted stays (its text is in the transcript; re-running it would duplicate it).
+    Returns the number of rows taken back."""
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+
+    taken = 0
+    with _ic_lock(agent, "_pending_steer_lock"):
+        staged = _undispatched_steer_rows(agent)
+        restored: list = []
+        for row, parts in staged:
+            index = next((i for i, m in enumerate(messages) if m is row), None)
+            if index is None or row.get(_DB_PERSISTED_MARKER):
+                continue
+            del messages[index]
+            for part in parts:
+                _steer_fates(agent).pop(part.ticket, None)
+                _steer_evidence(agent).pop(part.ticket, None)
+            restored.extend(parts)
+            taken += 1
+        staged.clear()
+        if restored:  # drained first, so they go back ahead of anything steered since
+            _set_steer_parts(agent, restored + _steer_parts(agent))
+    return taken
+
+
 def requeue_drained_steer(agent, steer_text: str) -> None:
     """Put drained steer text back (nothing took it). When it is the last drain's text, its parts go back
     with their tickets, so a transfer in it reads unconsumed again."""

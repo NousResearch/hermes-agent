@@ -118,8 +118,21 @@ async function retry<T>(work: () => Promise<T>, timing: TransferTiming, signal?:
   throw lastError
 }
 
+export class RestoreUnknown extends Error {
+  constructor(
+    readonly action: string,
+    readonly paused: number,
+    readonly archive: null | string,
+    cause: unknown
+  ) {
+    super('Restore status unavailable', { cause })
+  }
+}
+
+class StatusUnavailable extends Error {}
+
 export interface WaitOptions {
-  reconcile?: () => boolean
+  polling?: AbortSignal
   /** Called once, by the first status poll that carries an undo point. */
   onUndoArchive?: (archive: string) => void
   signal?: AbortSignal
@@ -134,13 +147,28 @@ export async function waitForAction(
   owner: TransferEndpoint,
   name: string,
   onLine: (line: string) => void,
-  { onUndoArchive, reconcile, signal, timing = realTiming, tolerateFailures = 0 }: WaitOptions = {}
+  { onUndoArchive, polling, signal, timing = realTiming, tolerateFailures = 0 }: WaitOptions = {}
 ): Promise<ActionStatus> {
   let failures = 0
   let undoReported = false
 
   for (;;) {
-    await timing.sleep(POLL_MS)
+    if (polling && timing === realTiming && !polling.aborted) {
+      await new Promise<void>(resolve => {
+        const finish = () => {
+          clearTimeout(timer)
+          polling.removeEventListener('abort', finish)
+          resolve()
+        }
+        const timer = setTimeout(finish, POLL_MS)
+        polling.addEventListener('abort', finish)
+      })
+    } else if (!polling?.aborted) {
+      await timing.sleep(POLL_MS)
+    }
+    if (polling?.aborted) {
+      throw new StatusUnavailable()
+    }
     signal?.throwIfAborted()
 
     let status: ActionStatus
@@ -154,11 +182,10 @@ export async function waitForAction(
       failures += 1
 
       if (error instanceof TransferTargetChanged || failures > tolerateFailures) {
-        if (!reconcile?.()) {
-          throw error
+        if (polling) {
+          throw new StatusUnavailable('Status unavailable', { cause: error })
         }
-        // A lost status read isn't an import outcome. Keep the reservation and probe less often.
-        await timing.sleep(15_000)
+        throw error
       }
 
       continue
@@ -410,7 +437,7 @@ export async function undoTransfer(
 
 export interface TransferOptions {
   onRestoreAccepted?: () => void
-  reconcile?: () => boolean
+  polling?: AbortSignal
   /** The cloud agent's undo point, the moment its restore reports it (also when it later fails). */
   onUndoArchive?: (archive: string) => void
   /** Honoured until the restore is requested: a restore cannot be canceled. */
@@ -425,7 +452,7 @@ export async function transferAgent(
   source: TransferEndpoint,
   target: TransferEndpoint,
   onProgress: (progress: TransferProgress) => void,
-  { onRestoreAccepted, onUndoArchive, reconcile, signal, timing = realTiming }: TransferOptions = {}
+  { onRestoreAccepted, onUndoArchive, polling, signal, timing = realTiming }: TransferOptions = {}
 ): Promise<TransferResult> {
   signal?.throwIfAborted()
   const status = await request<null | { config_file_tooling?: boolean; import_keep_host?: number }>(target, {
@@ -471,28 +498,46 @@ export async function transferAgent(
   })
   onRestoreAccepted?.()
 
-  let undoArchive: null | string = null
+  return pollRestore(
+    request,
+    target,
+    started.name || 'import',
+    routinesPausedIn(backedUp.lines),
+    line => onProgress({ line, phase: 'restore' }),
+    { onUndoArchive, polling, timing },
+    null,
+    POLL_FAILURES
+  )
+}
+
+export async function pollRestore(
+  request: TransferRequestFn,
+  target: TransferEndpoint,
+  action: string,
+  paused: number,
+  onLine: (line: string) => void,
+  { onUndoArchive, polling, timing }: TransferOptions,
+  undoArchive: null | string,
+  tolerateFailures = 0
+): Promise<TransferResult> {
   let finished: ActionStatus
 
   try {
-    finished = await waitForAction(
-      request,
-      target,
-      started.name || 'import',
-      line => onProgress({ line, phase: 'restore' }),
-      {
-        onUndoArchive: archivePath => {
-          undoArchive = archivePath
-          onUndoArchive?.(archivePath)
-        },
-        reconcile,
-        timing,
-        tolerateFailures: POLL_FAILURES
-      }
-    )
+    finished = await waitForAction(request, target, action, onLine, {
+      onUndoArchive: archivePath => {
+        undoArchive = archivePath
+        onUndoArchive?.(archivePath)
+      },
+      polling,
+      timing,
+      tolerateFailures
+    })
   } catch (error) {
     if (error instanceof TransferTargetChanged) {
       throw error
+    }
+    if (error instanceof StatusUnavailable) {
+      throw new RestoreUnknown(action, paused, undoArchive, error.cause)
     }
     throw new TransferRestoreError(errorText(error), undoArchive)
   }
@@ -505,7 +550,7 @@ export async function transferAgent(
     gatewayDown: Boolean(finished.gateway_down),
     messagingOff: finished.messaging_off ?? [],
     // The jobs arrive paused from the archive, so a current agent's own restore finds none to pause.
-    routinesPaused: Math.max(finished.routines_paused ?? 0, routinesPausedIn(backedUp.lines)),
+    routinesPaused: Math.max(finished.routines_paused ?? 0, paused),
     undoArchive
   }
 }

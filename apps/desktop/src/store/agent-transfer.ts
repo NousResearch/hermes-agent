@@ -6,6 +6,8 @@ import type { DesktopCloudAgent } from '@/global'
 import {
   cloudEndpoint,
   createUndoLedger,
+  pollRestore,
+  RestoreUnknown,
   transferAgent,
   type TransferEndpoint,
   type TransferProgress,
@@ -37,6 +39,7 @@ interface Flow {
 }
 
 export type TransferStatus =
+  | { kind: 'unknown'; error: RestoreUnknown }
   | { kind: 'confirm' }
   | { kind: 'working'; progress: TransferProgress }
   | { kind: 'done'; result: TransferResult; target: TransferEndpoint }
@@ -45,6 +48,7 @@ export type TransferStatus =
 
 interface Operation extends Flow {
   controller: AbortController
+  polling: AbortController
   status: TransferStatus
   previous?: TransferStatus
 }
@@ -64,10 +68,15 @@ function sameDestination(other: Flow, agent: DesktopCloudAgent, target?: Transfe
 // The target has one shared import action. Derive reservations from the current attempts
 // so connection setup counts, and a stale completion has no separate lock to release.
 export const $busyTransferTargets = computed($agentTransfers, transfers => {
-  const active = Object.values(transfers).filter(({ status }) => status.kind === 'working' || status.kind === 'undoing')
+  const active = Object.values(transfers).filter(
+    ({ status }) => status.kind === 'working' || status.kind === 'unknown' || status.kind === 'undoing'
+  )
   return {
     activity(agent: DesktopCloudAgent, target?: TransferEndpoint, self?: AbortController) {
       const match = active.find(other => other.controller !== self && sameDestination(other, agent, target))
+      if (match?.status.kind === 'unknown') {
+        return 'restore'
+      }
       if (match) {
         return match.status.kind === 'working' ? match.status.progress.phase : 'undoing'
       }
@@ -86,7 +95,11 @@ export function updateTransferOwner(source: TransferEndpoint, renamed?: string) 
     remaining[transferKey(owner)] = { ...operation, owner, source: { ...operation.source, profile: renamed } }
   } else {
     const { status } = operation
-    if (status.kind === 'undoing' || (status.kind === 'working' && status.progress.phase === 'restore')) {
+    if (
+      status.kind === 'unknown' ||
+      status.kind === 'undoing' ||
+      (status.kind === 'working' && status.progress.phase === 'restore')
+    ) {
       // The import is already running. Keep its reservation, never its old profile key.
       remaining[randomUuid()] = operation
     } else {
@@ -107,7 +120,7 @@ function publish(operation: Operation, status: TransferStatus) {
     return
   }
   const [key, { owner, source }] = attempt
-  const finished = status.kind !== 'working' && status.kind !== 'undoing'
+  const finished = status.kind !== 'unknown' && status.kind !== 'working' && status.kind !== 'undoing'
   $agentTransfers.setKey(
     key,
     finished && key !== transferKey(owner) ? undefined : { ...operation, owner, source, status }
@@ -149,6 +162,7 @@ async function run(flow: Flow, previous?: TransferStatus) {
   let operation: Operation = {
     ...flow,
     controller,
+    polling: new AbortController(),
     previous,
     status: { kind: 'working', progress: { phase: 'backup' } }
   }
@@ -191,12 +205,55 @@ async function run(flow: Flow, previous?: TransferStatus) {
       source,
       target,
       progress => publish(operation, { kind: 'working', progress }),
-      { onRestoreAccepted, onUndoArchive: record, reconcile: active, signal: controller.signal }
+      { onRestoreAccepted, onUndoArchive: record, polling: operation.polling.signal, signal: controller.signal }
     )
     record(result.undoArchive)
     publish(operation, { kind: 'done', result, target })
   } catch (error) {
-    publish(operation, { action: 'transfer', error, kind: 'failed' })
+    restoreFailure(operation, error)
+  }
+}
+
+function restoreFailure(operation: Operation, error: unknown) {
+  publish(
+    operation,
+    error instanceof RestoreUnknown ? { kind: 'unknown', error } : { action: 'transfer', error, kind: 'failed' }
+  )
+}
+
+export function pauseRestore(key: string) {
+  const operation = $agentTransfers.get()[key]
+  if (operation?.status.kind === 'working') {
+    operation.polling.abort()
+  }
+}
+
+export async function checkRestore(selected: Operation) {
+  const key = transferKey(selected.owner)
+  const { status, target, points, agent } = selected
+  if (!target || status.kind !== 'unknown' || $agentTransfers.get()[key] !== selected) {
+    return
+  }
+  const operation: Operation = {
+    ...selected,
+    controller: new AbortController(),
+    polling: new AbortController(),
+    status: { kind: 'working', progress: { phase: 'restore' } }
+  }
+  $agentTransfers.setKey(key, operation)
+  try {
+    const result = await pollRestore(
+      boundRequest(operation, target),
+      target,
+      status.error.action,
+      status.error.paused,
+      line => publish(operation, { kind: 'working', progress: { line, phase: 'restore' } }),
+      { polling: operation.polling.signal, onUndoArchive: archive => points.record(agent.id, { archive, target }) },
+      status.error.archive
+    )
+    publish(operation, { kind: 'done', result, target })
+  } catch (error) {
+    restoreFailure(operation, error)
   }
 }
 
@@ -223,7 +280,11 @@ export function dismissTransfer(selected: Operation) {
     return
   }
   const { status } = operation
-  if (status.kind === 'undoing' || (status.kind === 'working' && status.progress.phase === 'restore')) {
+  if (
+    status.kind === 'unknown' ||
+    status.kind === 'undoing' ||
+    (status.kind === 'working' && status.progress.phase === 'restore')
+  ) {
     return
   }
 

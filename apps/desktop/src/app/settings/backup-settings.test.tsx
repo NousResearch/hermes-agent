@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopCloudAgent, DesktopCloudDiscoverResult } from '@/global'
 import type * as AgentTransfer from '@/lib/agent-transfer'
-import type { TransferOptions } from '@/lib/agent-transfer'
+import { RestoreUnknown, type TransferOptions } from '@/lib/agent-transfer'
 import { discoverCloudAgents } from '@/lib/hermes-cloud-agents'
 import {
   $agentTransfers,
@@ -114,6 +114,22 @@ const team: DesktopCloudDiscoverResult = {
 describe('Transfer to Hermes Cloud', () => {
   const source = { connectionId: null, profile: 'default' }
   const other = { connectionId: null, profile: 'work' }
+
+  it('pauses restore polling when Settings closes and offers Check again on return', async () => {
+    mocks.transferAgent.mockImplementationOnce((_request, _source, _target, progress, options) => {
+      progress({ phase: 'restore' })
+      options.onRestoreAccepted()
+      return new Promise((_, reject) => options.polling.addEventListener('abort', () =>
+        reject(new RestoreUnknown('import', 0, null, undefined))))
+    })
+    const page = renderPage()
+    await startTransfer()
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalled())
+    await act(async () => page.unmount())
+    renderPage()
+    expect(await screen.findByRole('button', { name: 'Check again' })).toBeTruthy()
+    expect(screen.getByText('Agent One status: unknown')).toBeTruthy()
+  })
 
   it('reserves the same target across sources during connection but lets another target run', async () => {
     const connecting = Promise.withResolvers<string>()

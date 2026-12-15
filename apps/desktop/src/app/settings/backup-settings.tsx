@@ -21,7 +21,9 @@ import { Archive, CloudUpload } from '@/lib/icons'
 import {
   $agentTransfers,
   $busyTransferTargets,
+  checkRestore,
   dismissTransfer,
+  pauseRestore,
   retryTransfer,
   startTransfer,
   transferKey,
@@ -272,6 +274,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const { locale, t } = useI18n()
   const redesign = usePortalShell()
   const key = transferKey(transferOwner(owner))
+  useEffect(() => () => pauseRestore(key), [key])
   const operation = useStore($agentTransfers, { keys: [key] })[key]
   const [selection, setSelection] = useState<Selection>({ kind: 'agents' })
   const signedOut = useCallback(() => setSelection({ kind: 'signin' }), [])
@@ -348,6 +351,14 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
           copy={copy}
           onCancel={operation ? backToAgents : () => setSelection({ kind: 'agents', org: cloud.org, resume: true })}
           onReplace={() => operation ? retryTransfer(operation) : startTransfer(owner, phase.agent, cloud.org)}
+        />
+      ),
+    unknown: () =>
+      operation && phase.kind === 'unknown' && (
+        <Outcome
+          actions={[{ label: t.shell.gatewayMenu.checkAgain, onClick: () => void checkRestore(operation), primary: true }]}
+          body={phase.error.cause instanceof TransferTargetChanged ? `${t.prompts.reconnect}: ${phase.agent.name}` : copy.stepRestore(phase.agent.name)}
+          title={t.shell.gatewayMenu.machineStatus(phase.agent.name, t.shell.statusbar.unknown)}
         />
       ),
     working: () =>

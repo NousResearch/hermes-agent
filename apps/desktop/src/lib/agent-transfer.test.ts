@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { DesktopCloudAgent, HermesApiRequest } from '@/global'
 import { transferRequest } from '@/lib/hermes-cloud-agents'
-import { $agentTransfers, retryTransfer, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
+import { $agentTransfers, checkRestore, pauseRestore, retryTransfer, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
 
 import { unwrapCloudSignInIpc } from '../../../shared/src/cloud-signin-ipc'
 import { withCloudSignInSentinel } from '../../electron/cloud-auth-errors'
@@ -250,6 +250,43 @@ it.each([
   }
 })
 
+it.each(['offline', 'changed', 'unmount'])('pauses unresolved restore: %s', async mode => {
+  const row = savedGateway()
+  const backend = fakeBackends(new Uint8Array(2), { flaky: mode === 'offline' ? 12 : 0 })
+  const current = () => $agentTransfers.get()[transferKey(SOURCE)]
+  vi.useFakeTimers()
+  try {
+    vi.mocked(transferRequest).mockImplementation(backend.request)
+    startTransfer(SOURCE, agent)
+    await vi.advanceTimersByTimeAsync(2000)
+    if (mode === 'changed') {
+      row.id = 'replaced'
+    }
+    if (mode === 'unmount') {
+      pauseRestore(transferKey(SOURCE))
+    }
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    expect(current().status.kind).toBe('unknown')
+    expect(vi.getTimerCount()).toBe(0)
+    if (mode !== 'unmount') {
+      void checkRestore(current())
+      await vi.runAllTimersAsync()
+      expect(current().status.kind).toBe('unknown')
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    row.id = 'saved'
+    void checkRestore(current())
+    await vi.runAllTimersAsync()
+    expect(current().status.kind).toBe('done')
+    expect(backend.calls.filter(({ req }) => req.path === '/api/ops/transfer/restore')).toHaveLength(1)
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    $agentTransfers.set({})
+    vi.mocked(transferRequest).mockReset()
+  }
+})
+
 it.each(['no archive', 'lost polls', 'failed backup', 'rejected restore'])(
   'retires earlier recovery at restore acceptance: %s', async scenario => {
     savedGateway()
@@ -283,6 +320,11 @@ it.each(['no archive', 'lost polls', 'failed backup', 'rejected restore'])(
         expect($agentTransfers.get()[transferKey(SOURCE)]).toBeUndefined()
         startTransfer(third, agent)
         expect($agentTransfers.get()[transferKey(third)]).toBeUndefined()
+        const current = () => $agentTransfers.get()[transferKey(work)]
+        await vi.advanceTimersByTimeAsync(3_600_000)
+        expect(current().status.kind).toBe('unknown')
+        expect(vi.getTimerCount()).toBe(0)
+        void checkRestore(current())
       }
       await vi.runAllTimersAsync()
       if (scenario === 'failed backup' || scenario === 'rejected restore') {

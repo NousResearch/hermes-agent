@@ -38,8 +38,28 @@ def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_DOMAIN = re.compile(rf"{_LABEL}(?:\.{_LABEL})+")
+_ATOM = r"[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+"
+
+
 def sender_domain(address: str) -> str:
-    return (address or "").rsplit("@", 1)[-1].strip().rstrip(">").lower()
+    # Only the common single-mailbox forms. Ambiguous exports require review.
+    value = str(address or "").strip()
+    named = re.fullmatch(r"[^@,;<>:\r\n]*<([^<>]+)>", value)
+    local, _, domain = (named[1] if named else value).partition("@")
+    if not re.fullmatch(rf"{_ATOM}(?:\.{_ATOM})*", local):
+        return ""
+    return domain.lower() if _DOMAIN.fullmatch(domain.lower()) else ""
+
+
+def _message_id(row: dict) -> str:
+    value = str(row["id"]) if row.get("id") is not None else ""
+    return value if re.fullmatch(r"[A-Za-z0-9_-]+", value) else row["_source"]
+
+
+def _status(sub: dict) -> str:
+    return str(sub.get("status") or "").strip().lower() or "active"
 
 
 def _truthy(value) -> bool:
@@ -55,8 +75,9 @@ def load_rows(path: Path) -> list[dict]:
         rows = [json.loads(line) for line in text.splitlines() if line.strip()]
     else:
         rows = list(csv.DictReader(text.splitlines()))
+    filename = path.name if re.fullmatch(r"[A-Za-z0-9_-]+[.](?:jsonl?|ndjson|csv)", path.name, re.IGNORECASE) else "export"
     for n, row in enumerate(rows, start=1):
-        row.setdefault("_source", f"{path.name}#{n}")
+        row["_source"] = f"{filename}#{n}"
     return rows
 
 
@@ -66,14 +87,17 @@ class MerchantIndex:
     def __init__(self, subscriptions: list[dict], aliases: dict[str, str]):
         self.by_domain: dict[str, str] = {}
         self.names: dict[str, str] = {}
+        self.canonical = {}
         for sub in subscriptions:
-            merchant = sub["merchant"].strip()
+            merchant = self.canonical.setdefault(sub["merchant"].strip().casefold(), sub["merchant"].strip())
             self.names[_norm(merchant)] = merchant
             for dom in re.split(r"[;,\s]+", sub.get("domains") or ""):
-                if dom:
-                    self.by_domain[sender_domain(dom)] = merchant
+                if _DOMAIN.fullmatch(dom.lower()):
+                    self.by_domain[dom.lower()] = merchant
         for dom, merchant in aliases.items():
-            self.by_domain[sender_domain(dom)] = merchant
+            merchant = self.canonical.setdefault(merchant.strip().casefold(), merchant.strip())
+            if _DOMAIN.fullmatch(dom.strip().lower()):
+                self.by_domain[dom.strip().lower()] = merchant
             self.names.setdefault(_norm(merchant), merchant)
 
     def match(self, sender: str) -> str | None:
@@ -101,7 +125,7 @@ def classify(message: dict) -> str:
 
 def _charge_decision(sub: dict) -> tuple[str, str]:
     flags = sorted(f for f in re.split(r"[;,\s]+", (sub.get("flags") or "").lower()) if f in REVIEW_FLAGS)
-    status = (sub.get("status") or "active").strip().lower()
+    status = _status(sub)
     if status != "active":
         return "keep", f"export says {status}; nothing to decide"
     if flags:
@@ -112,7 +136,8 @@ def _charge_decision(sub: dict) -> tuple[str, str]:
 def build_review(messages: list[dict], subscriptions: list[dict], aliases: dict[str, str] | None = None,
                  decisions: dict[tuple[str, str], str] | None = None) -> dict:
     index = MerchantIndex(subscriptions, aliases or {})
-    paid = {sub["merchant"].strip() for sub in subscriptions if (sub.get("status") or "active").lower() == "active"}
+    subscriptions = [dict(sub, merchant=index.canonical[sub["merchant"].strip().casefold()]) for sub in subscriptions]
+    paid = {sub["merchant"] for sub in subscriptions if _status(sub) == "active"}
     streams: dict[tuple[str, str], dict] = {}
     for msg in messages:
         sender = msg.get("from") or ""
@@ -123,7 +148,7 @@ def build_review(messages: list[dict], subscriptions: list[dict], aliases: dict[
             "sender": label, "stream": stream, "merchant": merchant, "messages": [], "links_not_opened": 0,
             "has_unsubscribe": False, "warnings": [],
         })
-        entry["messages"].append({"id": msg.get("id") or msg["_source"], "date": msg.get("date", ""),
+        entry["messages"].append({"id": _message_id(msg), "date": msg.get("date", ""),
                                   "subject": msg.get("subject", "") if merchant else "",
                                   "link": msg.get("link", "") if merchant else "",
                                   "source": msg["_source"]})
@@ -133,6 +158,9 @@ def build_review(messages: list[dict], subscriptions: list[dict], aliases: dict[
         if not merchant and claimed:
             entry["warnings"].append(f"display name claims {claimed} but the domain is not theirs")
 
+    unmatched = set(decisions or {}) - {(label.lower(), stream) for label, stream in streams}
+    if unmatched:
+        raise SystemExit("unmatched --decide: " + ", ".join(f"{k}:{v}" for k, v in sorted(unmatched)))
     mail = []
     for (label, stream), entry in sorted(streams.items(), key=lambda kv: (kv[0][0].lower(), STREAM_ORDER[kv[0][1]])):
         if stream == "receipts":
@@ -156,7 +184,7 @@ def build_review(messages: list[dict], subscriptions: list[dict], aliases: dict[
         charges.append({
             "merchant": merchant, "amount": sub.get("amount", ""), "currency": sub.get("currency", ""),
             "cadence": sub.get("cadence", ""), "next_charge": sub.get("next_charge", ""),
-            "status": (sub.get("status") or "active").lower(), "recommendation": rec, "why": why,
+            "status": _status(sub), "recommendation": rec, "why": why,
             "source": sub["_source"], "receipts": [m["id"] for m in receipts],
             "mail_streams_muted": [e["stream"] for e in mail if e["sender"] == merchant and e["decision"] in {"mute", "unsubscribe"}],
         })

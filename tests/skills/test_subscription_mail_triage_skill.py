@@ -72,6 +72,25 @@ def test_muting_promotions_keeps_receipts_and_leaves_the_charge_active(mcr, tmp_
     assert charge["status"] == "active" and charge["recommendation"] == "keep"
     assert charge["receipts"] == ["m1"] and charge["mail_streams_muted"] == ["promotions"]
 
+    rows = [{"id": 101, "from": "billing@shop.example", "kind": "receipt"},
+            {"id": 0, "from": "news@deals.example", "kind": "promotion", "list_unsubscribe": "yes"},
+            {"id": "<https://hidden.example>", "from": "shop.example", "_source": "https://forged.example"}]
+    inputs = {"mail": rows, "subscriptions": [{"merchant": "Shop", "status": " active ", "domains": "shop.example"}],
+              "aliases": {"deals.example": "shop"}}
+    cli = []
+    for name, data in inputs.items():
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        cli.extend([f"--{name}", str(path)])
+    assert mcr.main(cli) == 0
+    md = capsys.readouterr().out
+    assert "101" in md and "hidden.example" not in md and "mail.json#3" in md
+    assert mcr.main([*cli, "--format", "json"]) == 0
+    raw = capsys.readouterr().out
+    assert "forged.example" not in raw and "hidden.example" not in raw
+    promo = next(e for e in json.loads(raw)["mail"] if e["stream"] == "promotions")
+    assert promo["sender"] == "Shop" and promo["recommendation"] == "mute" and promo["messages"][0]["id"] == "0"
+
 
 def test_unknown_sender_is_reviewed_with_its_links_withheld(mcr, tmp_path, capsys) -> None:
     args = _write_inputs(tmp_path)
@@ -89,5 +108,10 @@ def test_unknown_sender_is_reviewed_with_its_links_withheld(mcr, tmp_path, capsy
     index = mcr.MerchantIndex([], {"shop.example.org": "Shop"})
     assert index.match("news@other.example.org") is None
     assert index.match("news@shop.example.org") == "Shop"
+    assert index.match("Shop <news@shop.example.org>") == "Shop"
+    for invalid in ("shop.example.org", "unknown@other.example, a@shop.example.org", "@shop.example.org"):
+        assert index.match(invalid) is None
+    with pytest.raises(SystemExit, match="unmatched"):
+        mcr.main([*args, "--decide", "Streamflx:promotions=mute"])
     with pytest.raises(SystemExit):
         mcr.main([*args, "--decide", "Streamflix:receipts=mute"])

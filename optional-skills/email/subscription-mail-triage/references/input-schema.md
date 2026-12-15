@@ -4,7 +4,12 @@ All inputs are local files the user approved. CSV, JSON (a list, or `{"rows": [.
 
 ## Mail metadata (`--mail`, repeatable)
 
-Headers only; message bodies are not needed.
+Headers only; message bodies are not needed. Use one mailbox per sender, such as
+`news@shop.example` or `Shop <news@shop.example>`. Bare domains and ambiguous
+sender lists stay unverified. The report derives source rows from the input
+file, ignoring any `_source` field. IDs other than letters, digits, hyphens and
+underscores use the row reference instead. Unmatched `--decide` targets stop
+the preview so a misspelling cannot lose a choice.
 
 | Field | Required | Notes |
 |---|---|---|

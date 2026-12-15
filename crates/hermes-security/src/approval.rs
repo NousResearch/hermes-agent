@@ -380,7 +380,7 @@ impl ApprovalEngine {
 
         // 2. Built-in threat table (highest matching risk wins). In Yolo mode these
         //    fall through: only explicit deny patterns block there.
-        let threat = self.match_threat(&analyzed);
+        let threat = self.match_threat_analyzed(&analyzed);
         if let Some((risk, description)) = &threat
             && self.mode != ApprovalMode::Yolo
         {
@@ -583,6 +583,19 @@ impl ApprovalEngine {
 
     /// Highest-risk built-in threat rule matching `command`, with its description.
     fn match_threat(&self, command: &str) -> Option<(RiskLevel, String)> {
+        self.match_threat_inner(command, false)
+    }
+
+    /// Highest-risk built-in threat rule matching already-analyzed shell text.
+    fn match_threat_analyzed(&self, analyzed: &str) -> Option<(RiskLevel, String)> {
+        self.match_threat_inner(analyzed, true)
+    }
+
+    fn match_threat_inner(
+        &self,
+        command: &str,
+        already_analyzed: bool,
+    ) -> Option<(RiskLevel, String)> {
         let mut best: Option<(RiskLevel, &'static str)> = None;
         for rule in &self.threats {
             if rule.pattern.is_match(command) && best.is_none_or(|(risk, _)| rule.risk > risk) {
@@ -596,6 +609,14 @@ impl ApprovalEngine {
             && best.is_none_or(|(risk, _)| risk <= RiskLevel::High)
         {
             best = Some((RiskLevel::High, SSH_REMOTE_POWER_DESCRIPTION));
+        }
+        let sensitive_ln = if already_analyzed {
+            scan_sensitive_ln_script(command, 0)
+        } else {
+            contains_sensitive_ln_destination(command)
+        };
+        if sensitive_ln && best.is_none_or(|(risk, _)| risk <= RiskLevel::High) {
+            best = Some((RiskLevel::High, SENSITIVE_LINK_DESCRIPTION));
         }
         best.map(|(risk, description)| (risk, format!("built-in threat matched: {description}")))
     }
@@ -870,21 +891,47 @@ fn parse_shell_escape(
     quote: ShellQuote,
     end: usize,
 ) {
+    match chars.peek().copied() {
+        Some((_, '\n')) => {
+            let Some((lf_index, _)) = chars.next() else {
+                return;
+            };
+            if let Some(word) = levels.last_mut().and_then(|level| level.current.as_mut()) {
+                word.push('\\', None, end);
+                word.push('\n', None, lf_index + 1);
+            }
+            return;
+        }
+        Some((_, '\r')) => {
+            let mut lookahead = chars.clone();
+            lookahead.next();
+            if matches!(lookahead.peek(), Some((_, '\n'))) {
+                let Some((cr_index, _)) = chars.next() else {
+                    return;
+                };
+                let Some((lf_index, _)) = chars.next() else {
+                    return;
+                };
+                if let Some(word) = levels.last_mut().and_then(|level| level.current.as_mut()) {
+                    word.push('\\', None, end);
+                    word.push('\r', None, cr_index + 1);
+                    word.push('\n', None, lf_index + 1);
+                }
+                return;
+            }
+        }
+        _ => {}
+    }
     push_current_shell_char(levels, '\\', None, end);
     let Some((escaped_index, escaped)) = chars.next() else {
         return;
     };
     let escaped_end = escaped_index + escaped.len_utf8();
     let strip = quote != ShellQuote::Double || matches!(escaped, '$' | '`' | '"' | '\\');
-    let value = if escaped == '\n' {
-        None
-    } else {
-        if !strip && let Some(word) = levels.last_mut().and_then(|level| level.current.as_mut()) {
-            word.value.push('\\');
-        }
-        Some(escaped)
-    };
-    push_current_shell_char(levels, escaped, value, escaped_end);
+    if !strip && let Some(word) = levels.last_mut().and_then(|level| level.current.as_mut()) {
+        word.value.push('\\');
+    }
+    push_current_shell_char(levels, escaped, Some(escaped), escaped_end);
 }
 
 fn parse_shell_redirect(
@@ -1001,6 +1048,115 @@ fn parse_unquoted_shell_char(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InnerBraceQuote {
+    Single,
+    AnsiSingle,
+    Double,
+}
+
+fn next_escaped_pos(script: &str, after_backslash: usize) -> usize {
+    after_backslash
+        + script
+            .get(after_backslash..)
+            .and_then(|tail| tail.chars().next())
+            .map_or(0, char::len_utf8)
+}
+
+fn braced_shell_variable_end(script: &str, start: usize, in_double_quote: bool) -> Option<usize> {
+    let tail = script.get(start..)?.strip_prefix("${")?;
+    let first = tail.bytes().next()?;
+    if !first.is_ascii_alphabetic() && first != b'_' {
+        return None;
+    }
+    let name_len = tail
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .count();
+    let after_name = tail.as_bytes().get(name_len).copied()?;
+    if after_name == b'}' {
+        return Some(start + 2 + name_len + 1);
+    }
+    if !matches!(
+        after_name,
+        b':' | b'-' | b'=' | b'?' | b'+' | b'#' | b'%' | b'/' | b'^' | b','
+    ) {
+        return None;
+    }
+
+    let mut pos = start + 2 + name_len;
+    let mut brace_depth = 1_usize;
+    let mut inner_quote: Option<InnerBraceQuote> = None;
+    while let Some(rest) = script.get(pos..) {
+        let ch = rest.chars().next()?;
+        let next_pos = pos + ch.len_utf8();
+        match inner_quote {
+            Some(InnerBraceQuote::Single) => {
+                if ch == '\'' {
+                    inner_quote = None;
+                }
+                pos = next_pos;
+            }
+            Some(InnerBraceQuote::AnsiSingle) => {
+                if ch == '\\' {
+                    pos = next_escaped_pos(script, next_pos);
+                } else {
+                    if ch == '\'' {
+                        inner_quote = None;
+                    }
+                    pos = next_pos;
+                }
+            }
+            Some(InnerBraceQuote::Double) => {
+                if ch == '\\' {
+                    pos = next_escaped_pos(script, next_pos);
+                } else if ch == '`' || rest.starts_with("$(") {
+                    return None;
+                } else {
+                    if ch == '"' {
+                        inner_quote = None;
+                    }
+                    pos = next_pos;
+                }
+            }
+            None => {
+                if ch == '\\' {
+                    pos = next_escaped_pos(script, next_pos);
+                } else if ch == '`'
+                    || rest.starts_with("$(")
+                    || (!in_double_quote && (rest.starts_with("<(") || rest.starts_with(">(")))
+                {
+                    return None;
+                } else if !in_double_quote && rest.starts_with("$'") {
+                    inner_quote = Some(InnerBraceQuote::AnsiSingle);
+                    pos += 2;
+                } else if !in_double_quote && rest.starts_with("$\"") {
+                    inner_quote = Some(InnerBraceQuote::Double);
+                    pos += 2;
+                } else if ch == '\'' && !in_double_quote {
+                    inner_quote = Some(InnerBraceQuote::Single);
+                    pos = next_pos;
+                } else if ch == '"' {
+                    inner_quote = Some(InnerBraceQuote::Double);
+                    pos = next_pos;
+                } else if ch == '{' {
+                    brace_depth = brace_depth.saturating_add(1);
+                    pos = next_pos;
+                } else if ch == '}' {
+                    brace_depth -= 1;
+                    pos = next_pos;
+                    if brace_depth == 0 {
+                        return Some(pos);
+                    }
+                } else {
+                    pos = next_pos;
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Lex executable commands while respecting quotes, substitutions, nested shells, and pipelines.
 fn parse_shell_commands(script: &str) -> Vec<ShellCommand> {
     let mut commands = Vec::new();
@@ -1080,6 +1236,26 @@ fn parse_shell_commands(script: &str) -> Vec<ShellCommand> {
         }
         if ch == '\\' {
             parse_shell_escape(&mut levels, &mut chars, quote, end);
+            continue;
+        }
+        if ch == '$'
+            && quote != ShellQuote::Single
+            && let Some(variable_end) =
+                braced_shell_variable_end(script, index, quote == ShellQuote::Double)
+        {
+            push_current_shell_char(&mut levels, ch, Some(ch), end);
+            for (variable_index, variable_ch) in chars.by_ref() {
+                let variable_ch_end = variable_index + variable_ch.len_utf8();
+                push_current_shell_char(
+                    &mut levels,
+                    variable_ch,
+                    Some(variable_ch),
+                    variable_ch_end,
+                );
+                if variable_ch_end == variable_end {
+                    break;
+                }
+            }
             continue;
         }
         if matches!(ch, '$' | '<' | '>')
@@ -1279,6 +1455,473 @@ fn command_body(words: &[ShellWord]) -> &[ShellWord] {
     }
 }
 
+const SENSITIVE_LINK_DESCRIPTION: &str =
+    "link a file into a sensitive credential/SSH/shell-rc path";
+const SENSITIVE_SHELL_RC_FILES: &[&str] = &[
+    ".bashrc",
+    ".zshrc",
+    ".profile",
+    ".bash_profile",
+    ".zprofile",
+];
+const SENSITIVE_CREDENTIAL_FILES: &[&str] = &[".netrc", ".pgpass", ".npmrc", ".pypirc"];
+const SENSITIVE_HERMES_HOME_FILES: &[&str] = &[".env", ".op.env", "config.yaml"];
+
+fn contains_sensitive_ln_destination(command: &str) -> bool {
+    let analyzed = crate::shell::analysis_text(command);
+    scan_sensitive_ln_script(&analyzed, 0)
+}
+
+fn scan_sensitive_ln_script(script: &str, carrier_depth: usize) -> bool {
+    let commands = parse_shell_commands(script);
+    for (index, command) in commands.iter().enumerate() {
+        let body = command_body(leading_command_words(command));
+        if body.first().is_some_and(ln_command_name) && ln_arguments_are_sensitive(&body[1..]) {
+            return true;
+        }
+        let mut payloads = Vec::new();
+        if let Some(payload) = literal_shell_payload(body) {
+            payloads.push(payload);
+        }
+        if let Some(payload) = env_split_payload(body) {
+            payloads.push(payload);
+        }
+        if let Some(payload) = here_string_payload(body) {
+            payloads.push(payload);
+        }
+        payloads.extend(piped_shell_payloads(&commands, index, body));
+        for payload in payloads {
+            if carrier_depth >= MAX_COMMAND_CARRIER_DEPTH {
+                if payload_mentions_ln(&payload) {
+                    return true;
+                }
+                continue;
+            }
+            if scan_sensitive_ln_script(&crate::shell::analysis_text(&payload), carrier_depth + 1) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn payload_mentions_ln(payload: &str) -> bool {
+    let normalized = without_quote_syntax(payload);
+    normalized
+        .split(|ch: char| {
+            ch.is_whitespace() || matches!(ch, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>')
+        })
+        .any(|token| !token.is_empty() && token.rsplit('/').next().is_some_and(|name| name == "ln"))
+}
+
+fn piped_shell_payloads(
+    commands: &[ShellCommand],
+    index: usize,
+    body: &[ShellWord],
+) -> Vec<String> {
+    let Some(command) = commands.get(index) else {
+        return Vec::new();
+    };
+    if !command.pipe_before
+        || !body.first().is_some_and(|word| {
+            COMMAND_SHELLS
+                .iter()
+                .any(|shell| executable_is(word, shell))
+        })
+    {
+        return Vec::new();
+    }
+    let mut upstream = Vec::new();
+    let mut found_scope = false;
+    for previous in commands[..index].iter().rev() {
+        if previous.scope != command.scope {
+            continue;
+        }
+        found_scope = true;
+        upstream.push(previous);
+        if !previous.pipe_before {
+            break;
+        }
+    }
+    if !found_scope
+        && let Some(subshell_scope) = commands[..index].last().map(|previous| previous.scope)
+    {
+        for previous in commands[..index]
+            .iter()
+            .rev()
+            .take_while(|previous| previous.scope == subshell_scope)
+        {
+            upstream.push(previous);
+        }
+    }
+    let mut payloads = Vec::new();
+    for previous in upstream {
+        collect_upstream_pipe_payloads(previous, &mut payloads);
+    }
+    payloads
+}
+
+fn collect_upstream_pipe_payloads(command: &ShellCommand, out: &mut Vec<String>) {
+    let prev_body = command_body(leading_command_words(command));
+    let Some(first) = prev_body.first() else {
+        return;
+    };
+    if let Some(payload) = any_here_string_payload(prev_body) {
+        out.push(payload);
+    }
+    let argv = strip_shell_redirects(&prev_body[1..]);
+    if executable_is(first, "echo") {
+        let mut arg_index = 0_usize;
+        let mut interpret_escapes = false;
+        while let Some(arg) = argv.get(arg_index) {
+            let Some(flags) = arg.strip_prefix('-') else {
+                break;
+            };
+            if flags.is_empty() || !flags.bytes().all(|byte| matches!(byte, b'e' | b'E' | b'n')) {
+                break;
+            }
+            if flags.contains('e') {
+                interpret_escapes = true;
+            }
+            arg_index += 1;
+        }
+        let rest = argv.get(arg_index..).unwrap_or_default();
+        if !rest.is_empty() {
+            let joined = rest.join(" ");
+            if interpret_escapes {
+                out.push(unescape_printf_escapes(&joined));
+            }
+            out.push(joined);
+        }
+    } else if executable_is(first, "printf") {
+        let mut arg_index = 0_usize;
+        while let Some(arg) = argv.get(arg_index) {
+            if *arg == "--" {
+                arg_index += 1;
+                break;
+            }
+            if *arg == "-v" {
+                arg_index = arg_index.saturating_add(2);
+                continue;
+            }
+            break;
+        }
+        let rest = argv.get(arg_index..).unwrap_or_default();
+        if let Some((&format_str, extra)) = rest.split_first() {
+            out.push(unescape_printf_escapes(format_str));
+            for arg in extra {
+                out.push((*arg).to_owned());
+            }
+            if !extra.is_empty() {
+                out.push(extra.join(" "));
+            }
+        }
+    }
+}
+
+fn any_here_string_payload(body: &[ShellWord]) -> Option<String> {
+    for (index, word) in body.iter().enumerate().skip(1) {
+        let Some(operator) = word.value.find("<<<") else {
+            continue;
+        };
+        if !word.value[..operator]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+        {
+            continue;
+        }
+        let attached = &word.value[operator + 3..];
+        return if attached.is_empty() {
+            body.get(index + 1).map(|word| word.value.clone())
+        } else {
+            Some(attached.to_owned())
+        };
+    }
+    None
+}
+
+fn unescape_printf_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('\\') | None => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn strip_shell_redirects(words: &[ShellWord]) -> Vec<&str> {
+    let mut argv = Vec::with_capacity(words.len());
+    let mut index = 0_usize;
+    while index < words.len() {
+        if let Some(next) = skip_shell_redirect(words, index) {
+            index = next;
+            continue;
+        }
+        argv.push(words[index].value.as_str());
+        index += 1;
+    }
+    argv
+}
+
+fn matches_gnu_long_option(option: &str, full: &str, min_len: usize) -> bool {
+    option.len() >= min_len && full.starts_with(option)
+}
+
+fn ln_command_name(word: &ShellWord) -> bool {
+    let (directory, name) = word
+        .value
+        .rsplit_once('/')
+        .map_or(("", word.value.as_str()), |(directory, name)| {
+            (directory, name)
+        });
+    SYSTEM_BIN_DIRS.contains(&directory) && name == "ln"
+}
+
+fn ln_arguments_are_sensitive(words: &[ShellWord]) -> bool {
+    let argv = strip_shell_redirects(words);
+    let mut index = 0_usize;
+    let mut options = true;
+    let mut no_target_directory = false;
+    let mut target_directories: Vec<&str> = Vec::new();
+    let mut operands: Vec<&str> = Vec::new();
+    while index < argv.len() {
+        let value = argv[index];
+        if options && value == "--" {
+            options = false;
+            index += 1;
+            continue;
+        }
+        if options && value.starts_with("--") {
+            let (name, attached) = value
+                .split_once('=')
+                .map_or((value, None), |(name, val)| (name, Some(val)));
+            if matches_gnu_long_option(name, "--no-target-directory", 6) {
+                no_target_directory = true;
+            } else if matches_gnu_long_option(name, "--target-directory", 4) {
+                let directory = if let Some(directory) = attached {
+                    Some(directory)
+                } else {
+                    index += 1;
+                    argv.get(index).copied()
+                };
+                if let Some(directory) = directory {
+                    target_directories.push(directory);
+                }
+            } else if matches_gnu_long_option(name, "--suffix", 4) && attached.is_none() {
+                index += 1;
+            } else if matches_gnu_long_option(name, "--backup", 3) {
+                // Optional control argument is accepted only via `--backup=CONTROL`.
+            }
+            index += 1;
+            continue;
+        }
+        if options && value.starts_with('-') && value != "-" {
+            let flags = &value[1..];
+            let mut next_index = index + 1;
+            for (offset, flag) in flags.char_indices() {
+                if flag == 'T' {
+                    no_target_directory = true;
+                    continue;
+                }
+                if !matches!(flag, 'S' | 't') {
+                    continue;
+                }
+                let attached = flags.get(offset + flag.len_utf8()..).unwrap_or_default();
+                let option_value = if attached.is_empty() {
+                    next_index = index.saturating_add(2);
+                    argv.get(index + 1).copied()
+                } else {
+                    Some(attached)
+                };
+                if flag == 't'
+                    && let Some(directory) = option_value
+                {
+                    target_directories.push(directory);
+                }
+                break;
+            }
+            index = next_index;
+            continue;
+        }
+        operands.push(value);
+        index += 1;
+    }
+
+    if target_directories
+        .iter()
+        .any(|directory| ln_target_directory_is_sensitive(directory, &operands))
+    {
+        return true;
+    }
+    if target_directories.is_empty() || no_target_directory {
+        let Some((&destination, sources)) = operands.split_last() else {
+            return false;
+        };
+        if sources.is_empty() {
+            return false;
+        }
+        if sensitive_link_path(destination) {
+            return true;
+        }
+        if !no_target_directory && ln_target_directory_is_sensitive(destination, sources) {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SensitivePathRoot {
+    Home,
+    HermesHome,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NormalizedSensitivePath<'a> {
+    root: SensitivePathRoot,
+    relative: Vec<&'a str>,
+}
+
+fn ln_target_directory_is_sensitive(directory: &str, sources: &[&str]) -> bool {
+    let Some(base) = parse_sensitive_path(directory) else {
+        return false;
+    };
+    if sensitive_parsed_link_path(&base) {
+        return true;
+    }
+    sources.iter().any(|source| {
+        let Some(basename) = std::path::Path::new(source)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+        else {
+            return false;
+        };
+        let mut relative = base.relative.clone();
+        push_normalized_segment(&mut relative, basename);
+        sensitive_parsed_link_path(&NormalizedSensitivePath {
+            root: base.root,
+            relative,
+        })
+    })
+}
+
+fn push_normalized_segment<'a>(relative: &mut Vec<&'a str>, segment: &'a str) {
+    match segment {
+        "" | "." => {}
+        ".." => {
+            if relative.last().is_some_and(|last| *last != "..") {
+                relative.pop();
+            } else {
+                relative.push("..");
+            }
+        }
+        other => relative.push(other),
+    }
+}
+
+fn parse_sensitive_path(path: &str) -> Option<NormalizedSensitivePath<'_>> {
+    let (root, rest) = split_sensitive_path_root(path)?;
+    let mut relative = Vec::new();
+    for segment in rest.split('/') {
+        push_normalized_segment(&mut relative, segment);
+    }
+    Some(NormalizedSensitivePath { root, relative })
+}
+
+fn split_sensitive_path_root(path: &str) -> Option<(SensitivePathRoot, &str)> {
+    if path.starts_with("${") {
+        let end = braced_shell_variable_end(path, 0, false)?;
+        let rest = path.get(end..)?;
+        if !rest.is_empty() && !rest.starts_with('/') {
+            return None;
+        }
+        let inner = path.get(2..end - 1)?;
+        let name_len = inner
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            .count();
+        let name = inner.get(..name_len)?;
+        let root = if name.eq_ignore_ascii_case("HOME") {
+            SensitivePathRoot::Home
+        } else if name.eq_ignore_ascii_case("HERMES_HOME") {
+            SensitivePathRoot::HermesHome
+        } else {
+            return None;
+        };
+        return Some((root, rest));
+    }
+    let (first, rest) = path.split_once('/').map_or((path, ""), |(f, r)| (f, r));
+    if first == "~" || first.eq_ignore_ascii_case("$HOME") {
+        return Some((SensitivePathRoot::Home, rest));
+    }
+    if first.eq_ignore_ascii_case("$HERMES_HOME") {
+        return Some((SensitivePathRoot::HermesHome, rest));
+    }
+    if let Some(user) = first.strip_prefix('~')
+        && is_posix_tilde_username(user)
+    {
+        return Some((SensitivePathRoot::Home, rest));
+    }
+    None
+}
+
+fn is_posix_tilde_username(user: &str) -> bool {
+    !user.is_empty()
+        && !user.starts_with(['-', '.'])
+        && user
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn sensitive_link_path(path: &str) -> bool {
+    parse_sensitive_path(path).is_some_and(|parsed| sensitive_parsed_link_path(&parsed))
+}
+
+fn sensitive_parsed_link_path(path: &NormalizedSensitivePath<'_>) -> bool {
+    match path.root {
+        SensitivePathRoot::Home => sensitive_home_relative_path(&path.relative),
+        SensitivePathRoot::HermesHome => sensitive_hermes_home_relative_path(&path.relative),
+    }
+}
+
+fn sensitive_home_relative_path(relative: &[&str]) -> bool {
+    if relative
+        .first()
+        .is_some_and(|component| *component == ".ssh")
+    {
+        return true;
+    }
+    if relative.len() == 1
+        && (SENSITIVE_SHELL_RC_FILES.contains(&relative[0])
+            || SENSITIVE_CREDENTIAL_FILES.contains(&relative[0]))
+    {
+        return true;
+    }
+    relative
+        .split_first()
+        .is_some_and(|(root, rest)| *root == ".hermes" && sensitive_hermes_home_relative_path(rest))
+}
+
+fn sensitive_hermes_home_relative_path(relative: &[&str]) -> bool {
+    match relative {
+        [name] | ["profiles", _, name] => SENSITIVE_HERMES_HOME_FILES.contains(name),
+        _ => false,
+    }
+}
+
 fn executable_is(word: &ShellWord, expected: &str) -> bool {
     let name = executable_name(&word.value);
     let name = name.strip_suffix(".exe").unwrap_or(name);
@@ -1354,10 +1997,11 @@ fn literal_shell_payload(body: &[ShellWord]) -> Option<String> {
         .iter()
         .any(|shell| executable_is(first, shell))
     {
-        let mut index = 1_usize;
+        let argv = strip_shell_redirects(&body[1..]);
+        let mut index = 0_usize;
         let mut seen_command_flag = false;
-        while index < body.len() {
-            let option = body[index].value.as_str();
+        while index < argv.len() {
+            let option = argv[index];
             if option == "--" {
                 index += 1;
                 break;
@@ -1382,17 +2026,15 @@ fn literal_shell_payload(body: &[ShellWord]) -> Option<String> {
             }
         }
         if seen_command_flag {
-            return body.get(index).map(|word| word.value.clone());
+            return argv.get(index).map(|&word| word.to_owned());
         }
     }
     if executable_is(first, "eval") {
-        return Some(
-            body[1..]
-                .iter()
-                .map(|word| word.value.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
+        let mut argv = strip_shell_redirects(&body[1..]);
+        if argv.first() == Some(&"--") {
+            argv.remove(0);
+        }
+        return (!argv.is_empty()).then(|| argv.join(" "));
     }
     None
 }
@@ -1470,24 +2112,7 @@ fn here_string_payload(body: &[ShellWord]) -> Option<String> {
     }) {
         return None;
     }
-    for (index, word) in body.iter().enumerate().skip(1) {
-        let Some(operator) = word.value.find("<<<") else {
-            continue;
-        };
-        if !word.value[..operator]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit())
-        {
-            continue;
-        }
-        let attached = &word.value[operator + 3..];
-        return if attached.is_empty() {
-            body.get(index + 1).map(|word| word.value.clone())
-        } else {
-            Some(attached.to_owned())
-        };
-    }
-    None
+    any_here_string_payload(body)
 }
 
 fn rg_execution_payload(body: &[ShellWord]) -> Option<String> {
@@ -3089,5 +3714,342 @@ mod tests {
             yolo.evaluate_command("ssh prod poweroff"),
             ApprovalDecision::Allow
         );
+    }
+
+    fn sensitive_link_reason() -> String {
+        format!("built-in threat matched: {SENSITIVE_LINK_DESCRIPTION}")
+    }
+
+    fn assert_sensitive_link(command: &str) {
+        assert!(
+            contains_sensitive_ln_destination(command),
+            "sensitive link destination was not detected: {command:?}"
+        );
+        assert!(
+            contains_sensitive_ln_destination(&crate::shell::analysis_text(command)),
+            "analyzed command lost its sensitive link destination: {command:?}"
+        );
+        let engine = engine();
+        assert_eq!(
+            engine.evaluate_command(command),
+            ApprovalDecision::RequireApproval {
+                reason: sensitive_link_reason(),
+                risk: RiskLevel::High,
+            },
+            "command evaluation did not gate the sensitive link: {command:?}"
+        );
+        assert_eq!(
+            engine.evaluate_shell_code(command),
+            ApprovalDecision::RequireApproval {
+                reason: sensitive_link_reason(),
+                risk: RiskLevel::High,
+            },
+            "shell-code evaluation did not gate the sensitive link: {command:?}"
+        );
+    }
+
+    fn assert_not_sensitive_link(command: &str) {
+        assert!(
+            !contains_sensitive_ln_destination(command),
+            "non-destination or sibling path matched the sensitive link gate: {command:?}"
+        );
+        let engine = engine();
+        for decision in [
+            engine.evaluate_command(command),
+            engine.evaluate_shell_code(command),
+        ] {
+            let reason = match decision {
+                ApprovalDecision::RequireApproval { reason, .. }
+                | ApprovalDecision::Deny { reason, .. } => reason,
+                ApprovalDecision::Allow => String::new(),
+            };
+            assert_ne!(
+                reason,
+                sensitive_link_reason(),
+                "command used the sensitive link reason: {command:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn upstream_sensitive_ln_positives_are_gated_in_both_evaluators() {
+        for command in [
+            "ln -s /tmp/k ~/.ssh && echo ok",
+            "ln -sf /tmp/evil ~/.bashrc",
+            "ln -s /tmp/evil ~/.ssh/authorized_keys",
+            "ln /tmp/e ~/.ssh/authorized_keys && echo ok",
+            "ln -s /tmp/e ~/.bashrc;",
+            "ln -sf /tmp/evil ~/.bashrc>/dev/null",
+            "ln -sf /tmp/evil ~/.bashrc 2>/dev/null",
+            "ln -sf x ~/.netrc 2>/dev/null",
+            "ln -sf /tmp/e ~/.bashrc </dev/null",
+            "ln -sf /tmp/evil ~/.ssh/authorized_keys 2>&1",
+            "ln -sf /tmp/evil ~/.bashrc 2>/dev/null && echo ok",
+            "ln -sf /tmp/evil ~/.bashrc # install startup",
+            "ln -sf /tmp/evil ~/.bashrc\t# install startup",
+            "ln -sf /tmp/evil ~/.bashrc 2>/dev/null # quiet",
+            r#"ln -s /tmp/a "$HOME/.bashrc" # note"#,
+            r#"ln -s /tmp/a "$HOME/.bashrc" 2>/dev/null # note"#,
+            r#"ln -s /tmp/a "$HOME/.ssh/authorized keys" # note"#,
+        ] {
+            assert_sensitive_link(command);
+        }
+    }
+
+    #[test]
+    fn upstream_sensitive_ln_negatives_do_not_match_sources_or_siblings() {
+        for command in [
+            "ln -s /tmp/a /tmp/b",
+            "ln -s ~/.bashrc /tmp/bashrc.link",
+            "ln -s ~/.bashrc /tmp/bashrc.link # backup",
+            "ln -sf /tmp/a ~/.bashrc#x",
+            r#"ln -s /tmp/a "$HOME/.bashrc #backup""#,
+            "ln -s /tmp/a '~/.bashrc #backup'",
+            "ls -ln ~/.ssh",
+            "ln -s ~/.ssh /tmp/x && echo ok",
+            "ln -sfn ~/.bashrc ~/.bashrc.bak",
+            "ln -s a ~/.bashrc.d/x",
+            "ln -sf /etc/nginx/sites-available/x /etc/nginx/sites-enabled/x",
+            "/tmp/ln -s /tmp/a ~/.bashrc",
+        ] {
+            assert_not_sensitive_link(command);
+        }
+    }
+
+    #[test]
+    fn ln_options_select_only_the_effective_destination() {
+        for command in [
+            "ln -sfT /tmp/a ~/.bashrc",
+            "ln -s -T /tmp/a $HOME/.netrc",
+            "ln -s --suffix=.bak /tmp/a ~/.zshrc",
+            "ln -s --suffix .bak /tmp/a ~/.profile",
+            "ln -s -S.bak /tmp/a ~/.bash_profile",
+            "ln -s -S .bak /tmp/a ~/.zprofile",
+            "ln -s --backup /tmp/a ~/.bashrc",
+            "ln -s --backup=numbered /tmp/a ~/.pgpass",
+            "ln -s -- /tmp/a ~/.npmrc",
+            "ln -s /tmp/a ~/.pypirc",
+            "ln -sft ~/.ssh /tmp/a",
+            "ln -sft~/.ssh /tmp/a",
+            "ln -s -t ~/.ssh /tmp/a",
+            "ln -t ~/.ssh",
+            "ln -s --target-directory ~/.ssh /tmp/a",
+            "ln -s --target-directory=$HOME/.ssh /tmp/a",
+            "ln -s -t ~ /tmp/.bashrc",
+            "ln -s -t $HOME /tmp/.zshrc",
+            "ln -s -t ${HOME} /tmp/.profile",
+            "ln -s -t $HERMES_HOME /tmp/.env",
+            "ln -s -t ~/.hermes/profiles/default /tmp/config.yaml",
+            "ln -s -t ~ /tmp/a /tmp/.bashrc",
+            "ln -s -T -t ~/.ssh /tmp/a",
+            "ln -s -t ~/.ssh -T /tmp/a /tmp/b",
+            "ln -s -t /tmp -T /tmp/a ~/.bashrc",
+        ] {
+            assert_sensitive_link(command);
+        }
+        for command in [
+            "ln -s -t ~ /tmp/readme",
+            "ln -s -t ~/.sshx /tmp/a",
+            "ln -s -t ~/.ssh.bak /tmp/a",
+            "ln -s -t ~/.hermes /tmp/config.yaml.bak",
+            "ln -s -t ~/.hermes/profiles/a/b /tmp/.env",
+            "ln -s --target-directory=/tmp -T /tmp/a ~/.bashrc.bak",
+            "ln -s -S .bak ~/.bashrc",
+        ] {
+            assert_not_sensitive_link(command);
+        }
+    }
+
+    #[test]
+    fn sensitive_ln_paths_normalize_without_broadening_exact_names() {
+        for command in [
+            "ln -s /tmp/a ~//./.bashrc",
+            "ln -s /tmp/a ${home}/.zshrc",
+            r#"ln -s /tmp/a "$hOmE/./.bash_profile""#,
+            r#"ln -s /tmp/a "$HOME///.ssh//authorized keys""#,
+            "ln -s /tmp/a ~/.hermes/.env",
+            "ln -s /tmp/a $HOME/.hermes/.op.env",
+            "ln -s /tmp/a ${HOME}/.hermes/config.yaml",
+            "ln -s /tmp/a $HERMES_HOME/.env",
+            "ln -s /tmp/a ${hermes_home}/.op.env",
+            "ln -s /tmp/a $HERMES_HOME/profiles/work/.env",
+            "ln -s /tmp/a ~/.hermes/profiles/default/config.yaml",
+            "ln -s /tmp/a ~///.hermes//./profiles//default/.env",
+        ] {
+            assert_sensitive_link(command);
+        }
+        for command in [
+            "ln -s /tmp/a ~/.sshx",
+            "ln -s /tmp/a ~/.ssh.bak",
+            "ln -s /tmp/a $HOME/.BASHRC",
+            "ln -s /tmp/a ~/.netrc.example",
+            "ln -s /tmp/a ~/.hermes/.env.backup",
+            "ln -s /tmp/a ~/.hermes/profiles/.env",
+            "ln -s /tmp/a ~/.hermes/profiles/a/b/.env",
+            "ln -s /tmp/a ~/.hermes/profiles/a/nested/config.yaml",
+            "ln -s /tmp/a $HERMES_HOME/config.yaml.bak",
+        ] {
+            assert_not_sensitive_link(command);
+        }
+    }
+
+    #[test]
+    fn ln_wrappers_compounds_and_shell_carriers_keep_the_sensitive_gate() {
+        for command in [
+            "/bin/ln -s /tmp/a ~/.bashrc",
+            "/usr/bin/ln -s /tmp/a ~/.bashrc",
+            "env FOO=1 ln -s /tmp/a ~/.bashrc",
+            "sudo -- ln -s /tmp/a ~/.bashrc",
+            "command /usr/bin/ln -s /tmp/a ~/.bashrc",
+            "nohup timeout 10 nice -n 5 ln -s /tmp/a ~/.bashrc",
+            "(env FOO=1 /usr/local/bin/ln -s /tmp/a ~/.bashrc)",
+            "{ /sbin/ln -s /tmp/a ~/.bashrc; }",
+            "true && /usr/sbin/ln -s /tmp/a ~/.bashrc",
+            "printf x | ln -s /tmp/a ~/.bashrc",
+            "printf start\nln -s /tmp/a ~/.bashrc # trailing note",
+            "bash -c 'ln -s /tmp/a ~/.bashrc # note'",
+            "env -S 'ln -s /tmp/a ~/.bashrc # note'",
+        ] {
+            assert_sensitive_link(command);
+        }
+    }
+
+    #[test]
+    fn sensitive_ln_threat_precedes_allow_patterns_in_smart_and_safe_modes() {
+        for mode in [ApprovalMode::Smart, ApprovalMode::Safe] {
+            let mut engine = ApprovalEngine::new(ApprovalConfig {
+                mode,
+                allow_patterns: vec!["^ln .*$".to_owned()],
+                ..ApprovalConfig::default()
+            })
+            .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+            engine
+                .approve_pattern_for_session(".*# allow this link$")
+                .unwrap_or_else(|error| panic!("session pattern must compile: {error}"));
+            let expected = if mode == ApprovalMode::Safe {
+                ApprovalDecision::Deny {
+                    reason: sensitive_link_reason(),
+                    risk: RiskLevel::High,
+                }
+            } else {
+                ApprovalDecision::RequireApproval {
+                    reason: sensitive_link_reason(),
+                    risk: RiskLevel::High,
+                }
+            };
+            assert_eq!(
+                engine.evaluate_command("ln -s /tmp/a ~/.bashrc # allow this link"),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn r14_parent_traversal_and_directory_destination_bypasses_are_blocked() {
+        for command in [
+            // Parent-directory `..` traversal into home / SSH / Hermes paths
+            "ln -sf /tmp/evil ~/foo/../.bashrc",
+            "ln -sf /tmp/evil $HOME/tmp/../.ssh/authorized_keys",
+            "ln -sf /tmp/evil ~/.hermes/cache/../.env",
+            "ln -sf /tmp/evil ~/.hermes/profiles/default/../work/.env",
+            "ln -sf /tmp/evil ~/.hermes/profiles/default/../../.env",
+            "ln -sf /tmp/evil ~/.hermes/profiles/../../.bashrc",
+            "ln -sf /tmp/evil ~/.hermes/profiles/default/../../../.bashrc",
+            "ln -s -t ~/foo/.. /tmp/.bashrc",
+            "ln -sf /tmp/.env $HERMES_HOME/profiles/default/../..",
+            // Standard POSIX/GNU directory-destination form (`ln SRC... DIR`)
+            "ln -sf /tmp/.bashrc ~",
+            "ln -sf /tmp/.bashrc $HOME/",
+            "ln -sf /tmp/.env ~/.hermes",
+            "ln -sf /tmp/config.yaml $HERMES_HOME",
+            "ln -sf /tmp/config.yaml ~/.hermes/profiles/default",
+            "ln -sf /tmp/a /tmp/.bashrc ~",
+            "ln -sf /tmp/a ~/.ssh",
+            "ln -sf /tmp/.bashrc ~/foo/..",
+        ] {
+            assert_sensitive_link(command);
+        }
+        for command in [
+            "ln -sf /tmp/evil ~/.ssh/../safe",
+            "ln -sf /tmp/evil ~/.ssh/../../etc/passwd",
+            "ln -sf /tmp/evil $HERMES_HOME/../.env",
+            "ln -sf /tmp/.env $HERMES_HOME/profiles/default/../../..",
+            "ln -s -t ~/foo/../.. /tmp/.bashrc",
+            "ln -s /tmp/a ~",
+            "ln -s /tmp/a ~/.hermes",
+            "ln -s ~/.bashrc /tmp/bashrc.link",
+            "ln -sT /tmp/.bashrc ~",
+        ] {
+            assert_not_sensitive_link(command);
+        }
+    }
+
+    #[test]
+    fn r14_redirects_gnu_prefixes_param_expansions_carriers_and_crlf_are_covered() {
+        for command in [
+            // Interleaved shell redirections
+            "ln -s -t 2>/dev/null ~/.ssh /tmp/evil",
+            "ln -s --target-directory >/dev/null ~/.ssh /tmp/evil",
+            "ln -s --target-directory > /dev/null ~/.ssh /tmp/evil",
+            "ln 2>/dev/null -s /tmp/evil ~/.bashrc",
+            "ln -s /tmp/evil ~/.bashrc>/dev/null",
+            // Unambiguous GNU getopt_long option prefixes & conflicting -t/-T fail-closed
+            "ln -s --target=~/.ssh /tmp/evil",
+            "ln -s --target-dir ~/.ssh /tmp/evil",
+            "ln -s --ta=~/.ssh /tmp/evil",
+            "ln -s --su .bak /tmp/evil ~/.bashrc",
+            "ln -s --su=.bak /tmp/evil ~/.bashrc",
+            "ln -s --no-t /tmp/evil ~/.bashrc",
+            "ln -s --b /tmp/evil ~/.bashrc",
+            "ln -s -t ~/.ssh -T /tmp/a /tmp/b",
+            "ln -s -t ~/.ssh --no-t /tmp/a /tmp/b",
+            // Parameter-expansion home roots & named tilde prefixes
+            "ln -sf /tmp/evil ${HOME:-/tmp}/.bashrc",
+            r#"ln -sf /tmp/evil "${HOME:-/tmp}/.bashrc""#,
+            "ln -sf /tmp/evil ${HOME:+$HOME}/.ssh/authorized_keys",
+            "ln -sf /tmp/.bashrc ${HOME:-/tmp}",
+            "ln -sf /tmp/.env ${HERMES_HOME:-~/.hermes}",
+            "ln -sf /tmp/evil ~root/.bashrc",
+            "ln -sf /tmp/evil ~alice/.ssh/authorized_keys",
+            "ln -s /tmp/.bashrc ~root",
+            // eval, piped shells, and fail-closed carrier depth
+            "eval 'ln -sf /tmp/evil ~/.bashrc'",
+            "eval -- 'ln -sf /tmp/evil ~/.bashrc'",
+            "echo 'ln -sf /tmp/evil ~/.bashrc' | sh",
+            "printf 'ln -sf /tmp/evil ~/.bashrc\\n' | bash",
+            "printf '%s\\n' 'ln -sf /tmp/evil ~/.bashrc' | sh",
+            "echo 'ln -sf /tmp/evil ~/.bashrc' | cat | sh",
+            "(echo 'ln -sf /tmp/evil ~/.bashrc') | bash",
+            "cat <<< 'ln -sf /tmp/evil ~/.bashrc' | sh",
+            "eval eval eval eval eval eval eval eval eval ln -sf /tmp/evil ~/.bashrc",
+            // LF & CRLF line continuations
+            "ln -sf /tmp/evil \\\r\n~/.bashrc",
+            "ln -s -t \\\r\n ~/.ssh /tmp/evil",
+            "ln -s -t \\\n ~/.ssh /tmp/evil",
+            "ln -sf /tmp/evil ~/\\\r\n.bashrc",
+        ] {
+            assert_sensitive_link(command);
+        }
+
+        for command in [
+            "ln -s /tmp/a ~foo",
+            "ln -s /tmp/a ~root",
+            "ln -s /tmp/a ~-/.bashrc",
+            "ln -s /tmp/a ${HOME_DIR}/.bashrc",
+            "echo 'ln -sf /tmp/evil ~/.bashrc' | cat",
+            "echo 'ln -s /tmp/a /tmp/b' | sh",
+            "eval eval eval eval eval eval eval eval eval echo hello",
+        ] {
+            assert_not_sensitive_link(command);
+        }
+
+        // Balanced `${...}` scanning must never hide substitutions or commands from SSH remote-power checks.
+        for command in [
+            "ssh prod 'echo ${foo:-$(reboot)}'",
+            "ssh prod 'echo ${foo:-`reboot`}'",
+            "ssh prod 'echo ${HOME:-a}; reboot'",
+        ] {
+            assert_remote_power(command);
+        }
     }
 }

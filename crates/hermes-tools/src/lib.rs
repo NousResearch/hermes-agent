@@ -198,6 +198,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn patch_file_checks_path_confinement_before_reading_or_matching() {
+        let workspace = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let ctx = context(workspace.path());
+        let matching = outside.path().join("matching.txt");
+        let non_matching = outside.path().join("non-matching.txt");
+        let missing = outside.path().join("missing.txt");
+        std::fs::write(&matching, "old needle\n").unwrap();
+        std::fs::write(&non_matching, "different content\n").unwrap();
+
+        for (path, old_text) in [
+            (matching.as_path(), "old"),
+            (non_matching.as_path(), "old"),
+            (missing.as_path(), "old"),
+        ] {
+            let error = PatchFileTool::new()
+                .execute(
+                    json!({
+                        "path": path.display().to_string(),
+                        "old_text": old_text,
+                        "new_text": "new"
+                    }),
+                    &ctx,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, HermesError::Security(message) if message.contains("path policy violation")),
+                "external patch did not fail at path confinement: {error}"
+            );
+            assert!(!error.to_string().contains("search text was not found"));
+        }
+
+        assert_eq!(std::fs::read_to_string(matching).unwrap(), "old needle\n");
+        assert_eq!(
+            std::fs::read_to_string(non_matching).unwrap(),
+            "different content\n"
+        );
+        assert!(!missing.exists());
+    }
+
+    #[tokio::test]
     async fn terminal_tool_executes_bounded_command() {
         let directory = TempDir::new().unwrap();
         let ctx = context(directory.path());

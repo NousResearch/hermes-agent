@@ -2,9 +2,29 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `6cef38a0e2bc36f15a6142a9addd5604b94c1dc7`
+Pinned commit: `afad72d12a0f2fd5cf6fb710d55ec1180fb05e31`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `afad72d12a`
+
+The table accounts for all 11 non-merge commits in `6cef38a0e2bc36f15a6142a9addd5604b94c1dc7..afad72d12a0f2fd5cf6fb710d55ec1180fb05e31`: seven are Python-only changes without a corresponding Rust subsystem, two approval fixes are ported, and the two file-tool fixes were already native and now have a focused regression.
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `b4720a3101186ab075896081b481b8362e664f94` | N/A | Changes Python `/model` alias persistence so an alias credential survives relaunch when its endpoint matches a named provider entry. Rust model switching selects a typed provider/model for the running agent; it has no Python alias-save, `key_env` persistence, or custom-route relaunch resolver. |
+| `874f75d4203749536ae16ff16d2d4740d6c3330f` | N/A | Routes the Python CLI `/mcp` checklist through the attached gateway's live-first `mcp.servers.test` result. The Rust MCP registry has no Python CLI checklist or local `probe_or_live_mcp_server` path to replace. |
+| `b6ce47860656c71f3bd51e567e49e470a2fd0011` | N/A | Adds `key_cmd` to the Python model-alias route comparison because it outranks `key_env` on relaunch. Rust has neither those credential-priority fields nor that alias persistence resolver; its runtime model switch does not save Python aliases. |
+| `0551e77dbc1395f506cbef9480cb15248a00fd7d` | N/A | Reconciles borrowed Python MCP resource/prompt utility wrappers after configuration reload while retaining the owner's live session. Rust has MCP clients and adapters but no cross-scope adopter overlay, borrower tool registry, or shared short-toolset alias. |
+| `4bf0ba640f7b14a65f2c6643acef7d63b6bb50d6` | N/A | Clears a Python per-RPC HTTP status before an httpx OAuth resend so a lost retry response cannot refund booked spend. Rust MCP HTTP uses `reqwest` and has no httpx response hooks, `_TOOL_CALL_STATUSES` map, or corresponding OAuth spend-refund ledger. |
+| `ff07276bd67eb416d7cde41fefd20822b9602868` | N/A | Renames the Python adopter republish argument to `replace_view` without changing behavior. The borrower full-view restoration path that owns this flag does not exist in Rust. |
+| `2cff97fcbb6d0449ec6d8e93260a059c80b38366` | N/A | Extends the Python CLI `/mcp` checklist RPC budget for a gateway cold probe using `connect_timeout` plus grace. Rust has neither that checklist's `mcp.servers.test` client nor the Python probe-timeout helper. |
+| `728c87cb4b9dae4aa7217099fc255aade0d2dd7b` | Ported | `crates/hermes-security/src/approval.rs` now parses `ln` operands structurally after comment/heredoc analysis. Unquoted trailing comments terminate the command, glued hashes stay in filenames, redirections are ignored, and only the effective destination is matched against sensitive home, SSH, shell-rc, credential, and Hermes-home paths. |
+| `344da944ecadc097232bfb06ea23956957d5e4b9` | Already native; regression added | Rust has no separate host-side approval gate ahead of the writer: `PatchFileTool::execute` already calls `ctx.path_policy.check_write` on its actual target before `read_to_string` or match counting. `crates/hermes-tools/src/lib.rs` now proves matching, non-matching, and missing external files all return a path-confinement security error, without modifying the external file. |
+| `45a8012198b7f39753076e9147a8763a292d8be3` | Ported | Shell-word values preserve quoted spaces and hashes, so `"$HOME/.bashrc #backup"` and `'~/.bashrc #backup'` remain non-sensitive sibling filenames while every child below `.ssh/` is gated. Braced home variables normalize correctly; `ln` option values, wrappers, compounds, source-basename construction for target directories, and both shell evaluators have regression coverage. |
+| `7c3e991caf543820db6e52bf89e84c4a3247630c` | Already native; regression added | The single-file Rust patch path already confines the write target before any stale-read or search-text diagnostic, avoiding the upstream local-backend retry problem. Rust has no Python V4A multi-file apply loop; the new external matching/non-matching/missing regression pins the applicable pre-read invariant. |
+
+No Cargo manifest or lockfile change was needed for this synchronization.
 
 ## Synchronization through `6cef38a0e2`
 

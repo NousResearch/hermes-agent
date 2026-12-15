@@ -34,8 +34,11 @@ class _DispatcherSettings:
     """``kanban.*`` dispatch settings, resolved at boot.
 
     The concurrency caps (``max_spawn``, ``max_in_progress``,
-    ``max_in_progress_per_profile``) are re-read every tick by
-    :meth:`_KanbanDispatcher.refresh_caps`; everything else needs a restart.
+    ``max_in_progress_per_profile``) and ``default_assignee`` are re-read every
+    tick by :meth:`_KanbanDispatcher.refresh_caps`; everything else needs a
+    restart. (A frozen ``default_assignee`` left unassigned ready cards parked
+    silently for hours after the key was set post-boot — the dispatcher never
+    saw them and its stuck-warning only counts assigned rows.)
     """
 
     interval: float
@@ -140,10 +143,22 @@ def _positive_cap(key: str, raw: Any) -> Optional[int]:
     return value
 
 
+def _assignee_cap(raw: Any) -> Optional[str]:
+    # A non-string default_assignee is a typo, not a profile name; a bad read
+    # keeps the live value rather than killing the tick. Empty/blank means
+    # "no fallback, skip unassigned cards" (the schema default).
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise _UntrustedCapRead(f"kanban.default_assignee={raw!r} is not a string")
+    return raw.strip() or None
+
+
 _LIVE_CAP_PARSERS = {
     "max_spawn": _spawn_cap,
     "max_in_progress": lambda raw: _kbd().resolve_max_in_progress(_positive_cap("max_in_progress", raw)),
     "max_in_progress_per_profile": lambda raw: _positive_cap("max_in_progress_per_profile", raw),
+    "default_assignee": _assignee_cap,
 }
 
 

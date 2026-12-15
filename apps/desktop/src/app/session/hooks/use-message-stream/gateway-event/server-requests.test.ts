@@ -17,7 +17,8 @@ import { $toursEnabled } from '@/store/tours'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { ServerRequestContext } from './server-request-context'
-import { handleServerRequest, previewSessionRoute, requestNamesActiveSession } from './server-requests'
+import { requestNamesActiveSession } from './server-request-context'
+import { handleServerRequest, previewSessionRoute } from './server-requests'
 
 vi.mock('@/lib/tour', () => ({ runTour: vi.fn(async () => ({ ok: true })) }))
 

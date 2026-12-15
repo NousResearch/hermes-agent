@@ -69,8 +69,6 @@ const WINDOW_OWNED_REQUESTS = new Set([
  */
 const declineNotShown = (request: ScopedServerRequest) => request.decline?.('This window is not showing the session.')
 
-export { requestNamesActiveSession } from './server-request-context'
-
 /** This window hosts the session: it is the primary view or an open session tile. */
 export function windowHostsSession(
   sessionId: string,

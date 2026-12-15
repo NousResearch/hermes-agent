@@ -8,7 +8,6 @@ thread is bound to the launch profile.
 from __future__ import annotations
 
 import contextlib
-import inspect
 import logging
 import sqlite3
 from pathlib import Path
@@ -94,16 +93,5 @@ def spawn(conn: sqlite3.Connection, claimed: Task, workspace: str, *, board: Opt
             continue
         logger.info("kanban dispatcher: %s %s ran by worker lane %r", lane, claimed.id, worker_lane.name)
         return pid
-    return _call_spawn_fn(native, claimed, workspace, board)
+    return native(claimed, workspace, board=board)
 
-
-def _call_spawn_fn(spawn_fn, task: Task, workspace: str, board: Optional[str]) -> Optional[int]:
-    """Back-compat: older spawn_fn signatures (and test stubs) accept only
-    ``(task, workspace)``; pass ``board`` only when the callable supports it."""
-    try:
-        sig = inspect.signature(spawn_fn)
-        if "board" in sig.parameters:
-            return spawn_fn(task, workspace, board=board)
-        return spawn_fn(task, workspace)
-    except (TypeError, ValueError):
-        return spawn_fn(task, workspace)

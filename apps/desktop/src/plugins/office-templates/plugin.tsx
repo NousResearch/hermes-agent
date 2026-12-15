@@ -110,7 +110,7 @@ function TemplateTile({
         <span className="text-destructive">{copy.templateMissing}</span>
       )}
       {card.unavailable.includes('helper_missing') && (
-        <span className="text-amber-600 dark:text-amber-400">{copy.helperMissing}</span>
+        <span className="text-ds-warning">{copy.helperMissing}</span>
       )}
     </button>
   )

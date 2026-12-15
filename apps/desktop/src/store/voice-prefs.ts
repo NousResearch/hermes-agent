@@ -225,6 +225,23 @@ export function knownVoiceMaxRecordingSeconds(owner: ResolvedOwner): number {
   return knownMaxRecordingSeconds.get(recordingCapKey(owner)) ?? DEFAULT_MAX_RECORDING_SECONDS
 }
 
+// `stt.enabled` per dictation owner, from the same config reads as the cap. The
+// recording's owner is the agent whose chat it belongs to, which need not be the
+// profile the app's gateway socket serves.
+const knownSttEnabled = new Map<string, boolean>()
+
+/** Note whether an owner's loaded config has speech-to-text on. */
+export function rememberSttEnabled(owner: ResolvedOwner, config: ConfigPayload): void {
+  const stt = (config as { stt?: { enabled?: unknown } | null } | null | undefined)?.stt
+
+  knownSttEnabled.set(recordingCapKey(owner), stt?.enabled !== false)
+}
+
+/** Whether the owner's last loaded config has speech-to-text on; unknown is on (the backend still refuses). */
+export function ownerSttEnabled(owner: ResolvedOwner): boolean {
+  return knownSttEnabled.get(recordingCapKey(owner)) ?? true
+}
+
 // `voice.thinking_sound` — ambient bubble blips while the agent works during a
 // voice conversation (default on, matching the backend default).
 export const $thinkingSoundEnabled = atom<boolean>(true)

@@ -8,7 +8,7 @@ import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
 import { type DictationStreamSession, openDictationStream } from '@/lib/voice-stream'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
-import { knownVoiceMaxRecordingSeconds, rememberVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
+import { knownVoiceMaxRecordingSeconds, rememberSttEnabled, rememberVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
 import type { VoiceActivityState, VoiceStatus } from '../types'
@@ -407,7 +407,10 @@ export function useVoiceRecorder({
  *  delay or block the take. null when the read fails (the take keeps the last known cap). */
 async function readOwnerCap(owner: ResolvedOwner): Promise<null | number> {
   try {
-    return rememberVoiceMaxRecordingSeconds(owner, await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' }))
+    const config = await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' })
+    rememberSttEnabled(owner, config)
+
+    return rememberVoiceMaxRecordingSeconds(owner, config)
   } catch {
     return null
   }

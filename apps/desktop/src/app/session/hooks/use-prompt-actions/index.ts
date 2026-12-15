@@ -48,6 +48,7 @@ import { flushStreamDeltas } from '@/store/stream-delta-flush'
 import { runGatewayRestart } from '@/store/system-actions'
 import { clearSessionTodos } from '@/store/todos'
 import { $signUpRequired } from '@/store/visitor-access'
+import { ownerSttEnabled } from '@/store/voice-prefs'
 
 import type {
   ClientSessionState,
@@ -816,7 +817,8 @@ export function usePromptActions({
 
   const transcribeVoiceAudio = useCallback(
     async (audio: Blob, owner?: ResolvedOwner) => {
-      if (!sttEnabled) {
+      // The recording's own agent decides, not the profile the app's socket serves.
+      if (!(owner ? ownerSttEnabled(owner) : sttEnabled)) {
         throw new Error(copy.sttDisabled)
       }
 

@@ -1303,10 +1303,9 @@ def _redecorate_prompt_cache_for_provider(
         messages = _peel_moa_guidance(messages, guidance)
 
     strip_anthropic_cache_control(messages)
-    planned_tools = strip_anthropic_tool_cache_control(
-        tools_for_api if tools_for_api is not None else getattr(agent, "tools", [])
-    )
+    tools = tools_for_api if tools_for_api is not None else getattr(agent, "tools", [])
     if prepared is not None and getattr(agent, "provider", None) == "moa":
+        planned_tools = strip_anthropic_tool_cache_control(tools)
         # Prepared MoA state is canonical: the synchronous acting-aggregator
         # sender owns its destination-local cache plan after it resolves the slot.
         completions = getattr(getattr(agent.client, "chat", None), "completions", None)
@@ -1320,9 +1319,10 @@ def _redecorate_prompt_cache_for_provider(
         _ensure_cached_system_prompt_static(agent, system_message=system_message)
         static = getattr(agent, "_cached_system_prompt_static", None)
         from agent.prompt_caching import envelope_tool_part_cache_markers_supported
+        # The planner strips stale markers on its own deep copy for this destination.
         plan = build_prompt_cache_plan(
             messages,
-            planned_tools,
+            tools,
             # Clamp per-destination: a configured 1h regresses to 5m on
             # Qwen/Alibaba routes, whose context cache is 5m-only (#84733).
             cache_ttl=effective_cache_ttl(agent._cache_ttl, provider=agent.provider, model=agent.model,
@@ -1341,6 +1341,8 @@ def _redecorate_prompt_cache_for_provider(
             ),
         )
         messages, planned_tools = plan.messages, plan.tools
+    else:
+        planned_tools = strip_anthropic_tool_cache_control(tools)
 
     return messages, prepared, planned_tools
 

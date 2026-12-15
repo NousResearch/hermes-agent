@@ -239,6 +239,8 @@ class TestRedecoratePromptCacheOnPolicyChange:
         assert [t["function"] for t in planned_tools] == [t["function"] for t in registered_tools]
         assert (_count_cache_markers(decorated) > 0) == use_caching
         assert any("cache_control" in t for t in planned_tools) == native
+        # A transport can normalize nested schemas in place, including after failover.
+        planned_tools[0]["function"]["parameters"]["type"] = "string"
         assert (messages, registered_tools) == before
 
     def test_cache_off_to_cache_on_adds_breakpoints(self):

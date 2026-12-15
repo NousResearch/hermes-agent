@@ -239,6 +239,25 @@ def test_first_channels_read_keeps_the_plugins_a_backend_loaded_at_start(home_na
     assert (plugin_dir / "loads").read_text() == "x"
 
 
+@pytest.mark.parametrize("missing", [[], ["chat-sdk"]])
+def test_catalog_install_without_a_card_keeps_warnings_and_explains_restart(fixture_catalog, monkeypatch, missing):
+    def install(source, *, force, enable, catalog_name):
+        assert enable and catalog_name == "chatone"
+        return {"ok": True, "plugin_name": catalog_name, "warnings": ["Installer note"],
+                "restart_required": bool(missing),
+                "activation": {"missing_dependencies": missing, "missing_in": ["backend"]} if missing else None}
+
+    monkeypatch.setattr("hermes_cli.plugins_cmd_install.dashboard_install_plugin", install)
+    monkeypatch.setattr("hermes_cli.plugins_loader.installed_in_selected_environment", lambda deps: True)
+    result = catalog_platform_listing.install_catalog_platform("chatone")
+    assert result["ok"] and result["platforms"] == []
+    assert "Installer note" in result["warnings"]
+    advice = " ".join(result["warnings"]).lower()
+    assert "restart" in advice
+    if missing:
+        assert "chat-sdk" in advice and "dashboard" in advice
+
+
 def test_catalog_platform_installed_by_another_process_is_not_offered_and_install_says_already(fixture_catalog):
     from hermes_cli.catalog_platform_listing import available_catalog_platforms, install_catalog_platform
 

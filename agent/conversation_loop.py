@@ -755,6 +755,9 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
         if persist_tools:
             from agent.tool_snapshot import persist_agent_tool_names
             persist_agent_tool_names(agent)
+        # A first build rendered its plugin sections before the session row existed: record them now.
+        from agent.system_prompt import persist_plugin_sections_digest
+        persist_plugin_sections_digest(agent)
     except Exception as exc:
         logger.warning(failure_message, agent.session_id, exc)
 
@@ -855,7 +858,7 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
             if refresh_epoch:  # an operator refresh is pending too: it rebuilds from current sources
                 rebuild_for_refresh(agent, system_message, conversation_history, refresh_epoch)
                 return
-            continue_without_memory(agent, stored_prompt, system_message, conversation_history)
+            continue_without_memory(agent, stored_prompt, system_message, conversation_history, session_row)
             _persist_system_prompt(agent, "Session DB tools pin failed after memory opt-out (session=%s): %s.",
                                    persist_tools=True)
             return
@@ -922,7 +925,7 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         # fresh-per-turn gateway agents fall back to the single-breakpoint layout
         # (reconstruct_static_prefix gates on _use_prompt_caching, fails open to legacy).
         from agent.system_prompt import reconstruct_static_prefix, restore_plugin_prompt_sections
-        restore_plugin_prompt_sections(agent, stored_prompt)
+        restore_plugin_prompt_sections(agent, stored_prompt, session_row)
         reconstruct_static_prefix(agent, system_message=system_message)
         return
     if stored_prompt:

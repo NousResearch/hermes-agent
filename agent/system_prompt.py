@@ -125,7 +125,8 @@ def _frozen_plugin_prompt_sections(agent: Any) -> tuple:
         return agent._plugin_system_prompt_sections_snapshot
     stored_prompt = getattr(agent, "_cached_system_prompt", None)
     if isinstance(stored_prompt, str) and stored_prompt:
-        rendered = _restore_plugin_prompt_sections(stored_prompt, _active_profile_line(agent))
+        rendered = _restore_plugin_prompt_sections(stored_prompt, _active_profile_line(agent),
+                                                   getattr(agent, "_plugin_sections_digest", None))
     else:
         try:
             from hermes_cli.plugins import render_system_prompt_sections
@@ -137,16 +138,67 @@ def _frozen_plugin_prompt_sections(agent: Any) -> tuple:
             else:
                 logger.warning("Plugin system prompt sections could not be rendered: %s", exc)
                 rendered = ()
+        record_plugin_sections_digest(agent, rendered)
     agent._plugin_system_prompt_sections_snapshot = rendered
     return rendered
 
 
-def _restore_plugin_prompt_sections(prompt: str, profile_line: str = "") -> tuple:
+PLUGIN_SECTIONS_DIGEST_KEY = "plugin_sections_digest"
+
+
+def _plugin_container_digest(sections) -> str:
+    """sha256 of the exact container core renders for *sections* ("" when there is none)."""
+    import hashlib
+    try:
+        block = "".join(_plugin_section_blocks(tuple(sections or ()), "after_memory"))
+    except (AttributeError, TypeError):  # a malformed fallback snapshot: record "none", restore nothing
+        return ""
+    return hashlib.sha256(block.encode()).hexdigest() if block else ""
+
+
+def record_plugin_sections_digest(agent: Any, sections) -> None:
+    """Remember which plugin container THIS render produced, on the agent and in the session row
+    (best effort; a row created later gets it from ``persist_plugin_sections_digest``). A resume
+    trusts only a container with this digest, never text that merely looks like one."""
+    agent._plugin_sections_digest = _plugin_container_digest(sections)
+    persist_plugin_sections_digest(agent)
+
+
+def persist_plugin_sections_digest(agent: Any) -> None:
+    digest = getattr(agent, "_plugin_sections_digest", None)
+    db = getattr(agent, "_session_db", None)
+    # No container (or already recorded): nothing to write; a row without a digest restores nothing.
+    if not digest or digest == getattr(agent, "_plugin_sections_digest_saved", None) \
+            or not db or not getattr(agent, "session_id", None):
+        return
+    try:
+        from agent.agent_init_session import agent_interface
+        store = agent_interface(agent)
+        (store.sessions.patch_model_config if store is not None
+         else db.patch_session_model_config)(agent.session_id, {PLUGIN_SECTIONS_DIGEST_KEY: digest})
+        agent._plugin_sections_digest_saved = digest
+    except Exception:
+        logger.debug("Could not record the plugin sections digest (session=%s)", agent.session_id, exc_info=True)
+
+
+def stored_plugin_sections_digest(session_row: Any) -> Optional[str]:
+    """The digest recorded with the session's prompt, None for a session saved before it existed."""
+    from persistence.conversation.sessions import parse_model_config
+    getter = getattr(session_row, "get", None)
+    value = parse_model_config(getter("model_config") if getter else None).get(PLUGIN_SECTIONS_DIGEST_KEY)
+    return value if isinstance(value, str) else None
+
+
+def _restore_plugin_prompt_sections(prompt: str, profile_line: str = "", digest: Optional[str] = None) -> tuple:
     """Recover frozen section bytes from the persisted full prompt.  Only the
     exact canonical container emitted by core is accepted — user/project text
     may resemble a frame: the block must be followed by exactly what core puts
     after it, the agent's own *profile_line* (rendered here, never read from the
-    prompt) and then the ``Conversation started:`` line."""
+    prompt) and then the ``Conversation started:`` line, and its bytes must hash to *digest*, the one
+    recorded when core rendered it. No digest (a legacy session) or a mismatch restores nothing: text
+    in the prompt is never taken as plugin output on its own say-so."""
+    if not digest:
+        return ()
     from hermes_cli.plugins import (
         MAX_SYSTEM_PROMPT_SECTION_CHARS, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
         RenderedPluginSystemPromptSection, format_system_prompt_sections,
@@ -168,12 +220,20 @@ def _restore_plugin_prompt_sections(prompt: str, profile_line: str = "") -> tupl
             continue
         restored.append(RenderedPluginSystemPromptSection(id=match.group("id"), content=content,
                                                           position="after_memory", plugin="persisted-prompt"))
-    return tuple(restored) if format_system_prompt_sections(restored) == framed else ()
+    if format_system_prompt_sections(restored) != framed or _plugin_container_digest(restored) != digest:
+        return ()
+    return tuple(restored)
 
 
-def restore_plugin_prompt_sections(agent: Any, prompt: str) -> None:
-    """Seed a resumed agent's frozen snapshot from persisted prompt bytes."""
-    agent._plugin_system_prompt_sections_snapshot = _restore_plugin_prompt_sections(prompt, _active_profile_line(agent))
+def restore_plugin_prompt_sections(agent: Any, prompt: str, session_row: Any = None) -> None:
+    """Seed a resumed agent's frozen snapshot from persisted prompt bytes, trusting only the
+    container whose digest the session recorded when it was rendered."""
+    digest = stored_plugin_sections_digest(session_row)
+    if digest is None:
+        digest = getattr(agent, "_plugin_sections_digest", None)
+    agent._plugin_sections_digest = digest
+    agent._plugin_system_prompt_sections_snapshot = _restore_plugin_prompt_sections(
+        prompt, _active_profile_line(agent), digest)
 
 
 def _plugin_section_blocks(sections: tuple, position: str) -> list[str]:

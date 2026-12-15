@@ -163,7 +163,8 @@ def adopt_memory_opt_out(agent: Any, system_message: Any = None, conversation_hi
         continue_without_memory(agent, prompt, system_message, conversation_history)
 
 
-def continue_without_memory(agent: Any, prompt: str, system_message: Any, conversation_history: Any) -> None:
+def continue_without_memory(agent: Any, prompt: str, system_message: Any, conversation_history: Any,
+                            session_row: Any = None) -> None:
     """Rebuild a CONTINUING session's prompt without the MEMORY.md/GOALS.md blocks the user opted out
     of, like ``rebuild_for_refresh``: history, session id and the tools[] pin are kept,
     ``on_session_start`` does not fire, plugin sections keep the bytes this session froze (parsed
@@ -177,7 +178,7 @@ def continue_without_memory(agent: Any, prompt: str, system_message: Any, conver
     logger.info("Memory turned off for session %s; rebuilding its prompt without MEMORY.md/GOALS.md "
                 "(one-time prefix-cache break).", agent.session_id)
     if not hasattr(agent, "_plugin_system_prompt_sections_snapshot"):  # a warm agent keeps its own frozen bytes
-        restore_plugin_prompt_sections(agent, prompt)
+        restore_plugin_prompt_sections(agent, prompt, session_row)
     agent._cached_system_prompt = agent._build_system_prompt(system_message)
     record_cache_break(agent, "system_prompt_rebuild")
     stage_surface_switch_note(agent, agent._cached_system_prompt, conversation_history)

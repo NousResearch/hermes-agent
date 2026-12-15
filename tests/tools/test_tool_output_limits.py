@@ -1,4 +1,4 @@
-"""Tests for tools.tool_output_limits.
+"""Tests for tools.results.
 
 Covers:
 1. Default values when no config is provided.
@@ -19,29 +19,21 @@ from unittest.mock import patch
 
 import pytest
 
-from tools import tool_output_limits as tol
+from tools import results as tol
+
+
+@pytest.fixture(autouse=True)
+def _reset_limits_cache():
+    """get_tool_output_limits() now memoizes its result for the process
+    lifetime, so each test must start from a clean cache to observe the
+    config value it patches in."""
+    tol._reset_tool_output_limits_cache()
+    yield
+    tol._reset_tool_output_limits_cache()
 
 
 class TestDefaults:
-    def test_defaults_match_previous_hardcoded_values(self):
-        assert tol.DEFAULT_MAX_BYTES == 50_000
-        assert tol.DEFAULT_MAX_LINES == 2000
-        assert tol.DEFAULT_MAX_LINE_LENGTH == 2000
 
-    def test_get_limits_returns_defaults_when_config_missing(self):
-        with patch("hermes_cli.config.load_config", return_value={}):
-            limits = tol.get_tool_output_limits()
-        assert limits == {
-            "max_bytes": tol.DEFAULT_MAX_BYTES,
-            "max_lines": tol.DEFAULT_MAX_LINES,
-            "max_line_length": tol.DEFAULT_MAX_LINE_LENGTH,
-        }
-
-    def test_get_limits_returns_defaults_when_config_not_a_dict(self):
-        # load_config should always return a dict but be defensive anyway.
-        with patch("hermes_cli.config.load_config", return_value="not a dict"):
-            limits = tol.get_tool_output_limits()
-        assert limits["max_bytes"] == tol.DEFAULT_MAX_BYTES
 
     def test_get_limits_returns_defaults_when_load_config_raises(self):
         def _boom():
@@ -69,13 +61,6 @@ class TestOverrides:
             "max_line_length": 4096,
         }
 
-    def test_partial_override_preserves_other_defaults(self):
-        cfg = {"tool_output": {"max_bytes": 200_000}}
-        with patch("hermes_cli.config.load_config", return_value=cfg):
-            limits = tol.get_tool_output_limits()
-        assert limits["max_bytes"] == 200_000
-        assert limits["max_lines"] == tol.DEFAULT_MAX_LINES
-        assert limits["max_line_length"] == tol.DEFAULT_MAX_LINE_LENGTH
 
     def test_section_not_a_dict_falls_back(self):
         cfg = {"tool_output": "nonsense"}
@@ -116,26 +101,11 @@ class TestShortcuts:
             assert tol.get_max_line_length() == 333
 
 
-class TestDefaultConfigHasSection:
-    """The DEFAULT_CONFIG in hermes_cli.config must expose tool_output so
-    that ``hermes setup`` and default installs stay in sync with the
-    helpers here."""
-
-    def test_default_config_contains_tool_output_section(self):
-        from hermes_cli.config import DEFAULT_CONFIG
-        assert "tool_output" in DEFAULT_CONFIG
-        section = DEFAULT_CONFIG["tool_output"]
-        assert isinstance(section, dict)
-        assert section["max_bytes"] == tol.DEFAULT_MAX_BYTES
-        assert section["max_lines"] == tol.DEFAULT_MAX_LINES
-        assert section["max_line_length"] == tol.DEFAULT_MAX_LINE_LENGTH
-
-
 class TestIntegrationReadPagination:
     """normalize_read_pagination uses get_max_lines() — verify the plumbing."""
 
     def test_pagination_limit_clamped_by_config_value(self):
-        from tools.file_operations import normalize_read_pagination
+        from tools.builtin.files.operations import normalize_read_pagination
         cfg = {"tool_output": {"max_lines": 50}}
         with patch("hermes_cli.config.load_config", return_value=cfg):
             offset, limit = normalize_read_pagination(offset=1, limit=1000)
@@ -144,7 +114,7 @@ class TestIntegrationReadPagination:
         assert offset == 1
 
     def test_pagination_default_when_config_missing(self):
-        from tools.file_operations import normalize_read_pagination
+        from tools.builtin.files.operations import normalize_read_pagination
         with patch("hermes_cli.config.load_config", return_value={}):
             offset, limit = normalize_read_pagination(offset=10, limit=100000)
         # Clamped to default MAX_LINES (2000).

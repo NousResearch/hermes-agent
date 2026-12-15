@@ -321,6 +321,20 @@ def test_cross_file_teardown_drops_a_stop_left_on_the_main_thread():
         context.set_interrupt(False, threading.main_thread().ident)
 
 
+def test_cross_file_teardown_drops_a_turn_trace_left_in_the_main_context():
+    """A file driving the gateway turn runner in the main context left its turn trace there, and a
+    later file's admission task inherited it (test_turn_timing_line: ``TURN_TRACE.get() is None``)."""
+    from agent.stream_diag import TURN_TRACE, turn_trace_begin
+
+    turn_trace_begin("inbound", session_id="left-by-an-earlier-file")
+    try:
+        reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/gateway/test_a.py")),
+                                        types.SimpleNamespace(path=Path("tests/gateway/test_b.py")))
+        assert TURN_TRACE.get() is None
+    finally:
+        TURN_TRACE.set(None)
+
+
 def test_cross_file_teardown_forgets_a_previous_files_process_sessions():
     """A previous file's killed or hand-injected sessions must not reach the next file's dock."""
     import time

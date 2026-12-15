@@ -534,6 +534,9 @@ def _reset_contextvars() -> None:
         ("gateway.hosted_room_execution_policy", (("_CURRENT_POLICY", None), ("_PROFILE_ROUTED", False))),
         ("agent.relay_runtime", (("_CURRENT_TURN", None), ("_MANAGED_CALLBACK_DEPTH", 0))),
         ("hermes_cli.update_receipt", (("_current", None), ("_scope_terminal", None))),
+        # turn_trace_begin() sets the trace without a reset (production runs it in the turn's own
+        # task); a test driving the turn runner in the main context leaves it for later files.
+        ("agent.stream_diag", (("TURN_TRACE", None),)),
         (
             "approval.context",
             (

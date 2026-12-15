@@ -8,7 +8,7 @@ description: >-
   Unicode, HTML), RFC 7519/7515 JWT security inspector (including clock skew tolerance and
   crit header checks), and passive/opt-in redacting transform_tool_result auditor with
   /entropy slash command (analyze, mode, stats, help; 4 tools, 1 hook, 1 skill;
-  stdlib-only, offline). Disclosure: local-only with zero network calls, subprocesses, or
+  stdlib-only, offline). Disclosure — local-only with zero network calls, subprocesses, or
   background daemons; registers transform_tool_result inspecting the first 64 KiB of tool
   results in passive audit mode by default (does not mutate outputs unless
   redact_detected_secrets is opted in, using ctx.redact_text(force=True) and
@@ -18,7 +18,7 @@ description: >-
 maintainer: 1nc0gn30
 tier: community
 category: tools
-requires_hermes: ">=0.21.5"
+requires_hermes: ">=0.23.2"
 docs_url: https://github.com/1nc0gn30/hermes-entropy-shield#readme
 image: https://raw.githubusercontent.com/1nc0gn30/hermes-entropy-shield/183ae0bd61bb128dd58d904eacd256d22b2fa16e/docs/banner.png
 version: "1.1.0"

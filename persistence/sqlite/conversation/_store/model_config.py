@@ -133,16 +133,18 @@ def marker_listing(db, query) -> dict[str, Any]:
     from persistence.sqlite.conversation._store.sessions import _parse_model_config
     state = _marker_state_sql(query)
     while True:
-        with db.transcript_read_snapshot() as consistent, db._read_ctx() as conn:
-            narrowed = query
-            if query.session_id is not None:
-                # An id listed before its run compressed names the live tip's item (the write paths resolve
-                # it the same way); one row needs no counts over every kept result.
-                narrowed = replace(query, session_id=_compression_tip_on(db, conn, query.session_id))
-            rows = conn.execute(*marker_page_sql(narrowed)).fetchall()
-            counts = (0, 0, 0) if query.session_id is not None else conn.execute(
-                f"SELECT COUNT(*), TOTAL({state['unread']}), TOTAL({state['needs_review']}) FROM sessions "
-                f"WHERE {_marker_live_sql(query)}").fetchone()
+        with db.transcript_read_snapshot() as consistent:
+            # The unpooled reader holds the same lock that consistent() needs.
+            with db._read_ctx() as conn:
+                narrowed = query
+                if query.session_id is not None:
+                    # An id listed before its run compressed names the live tip's item (the write paths resolve
+                    # it the same way); one row needs no counts over every kept result.
+                    narrowed = replace(query, session_id=_compression_tip_on(db, conn, query.session_id))
+                rows = conn.execute(*marker_page_sql(narrowed)).fetchall()
+                counts = (0, 0, 0) if query.session_id is not None else conn.execute(
+                    f"SELECT COUNT(*), TOTAL({state['unread']}), TOTAL({state['needs_review']}) FROM sessions "
+                    f"WHERE {_marker_live_sql(query)}").fetchone()
             if consistent():
                 break
     return {"rows": [{"session_id": row["id"], "order_at": float(row["order_at"] or 0),

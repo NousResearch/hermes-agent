@@ -7,6 +7,31 @@ from persistence.conversation.sessions import NewSession, ReplaceSessionConfig
 from tests.persistence_sqlite.conftest import store_for
 
 
+def test_marker_listing_finishes_without_a_pooled_reader(backend, scope_a):
+    """Read-only holders use the writer lock for both the page and the snapshot check."""
+    import threading
+
+    from persistence.conversation.sessions import MarkerListingQuery
+    from persistence.sqlite._holder import StoreHolder
+    from persistence.sqlite.conversation._store.model_config import marker_listing
+
+    backend.open(scope_a).sessions.create(NewSession("filed", "cron", model_config={"inbox": {"at": 1}}))
+    result = {}
+
+    def read():
+        holder = StoreHolder(store_for(scope_a), read_only=True)
+        try:
+            result.update(marker_listing(holder, MarkerListingQuery("inbox", "at", "continued", "review", 10)))
+        finally:
+            holder.close()
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout=10)
+    assert not reader.is_alive(), "snapshot check reacquired the unpooled reader's lock"
+    assert result["total"] == 1 and result["rows"][0]["session_id"] == "filed"
+
+
 def _stored_config(scope, session_id):
     with sqlite3.connect(store_for(scope)) as connection:
         return connection.execute("SELECT model_config FROM sessions WHERE id = ?", (session_id,)).fetchone()[0]

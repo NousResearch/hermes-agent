@@ -314,7 +314,7 @@ hermes cron resume <job_id_or_name>
 hermes cron run <job_id_or_name>
 hermes cron cancel <job_id_or_name>
 hermes cron rehearse <job_id_or_name>
-hermes cron grants <job_id_or_name> [--allow N | --revoke ID|all]
+hermes cron grants <job_id_or_name> [--allow ID | --revoke ID|all]
 hermes cron remove <job_id_or_name>
 hermes cron edit <job_id_or_name> [...flags]
 hermes cron status
@@ -422,7 +422,7 @@ terminal, asks whether to allow each one for this job.
 
 ```bash
 hermes cron grants inbox-digest              # what it may run, and what its runs were refused
-hermes cron grants inbox-digest --allow 1    # allow refused command 1 for this job only
+hermes cron grants inbox-digest --allow 3f9c2a7b1e    # allow the refused command listed as [3f9c2a7b1e], this job only
 hermes cron grants inbox-digest --revoke all # or --revoke <grant id>
 ```
 
@@ -435,6 +435,13 @@ chat):
   job (prompt, skills, model, script, schedule...) voids its grants; `grants` shows
   them as "no longer applies" until you rehearse and allow again.
 - It is read every time the gate checks a command, so a revoke holds before the next run.
+  A run that started before an edit uses the version it started with, so it gets no grant
+  made for the new version.
+- A rehearsal waits its turn: it is refused while another run of the job is in progress,
+  and a scheduled fire waits until the rehearsal ends. It does not record what a
+  monitor saw, so the next real run still reports the change. If you stop a rehearsal
+  before it reports a result, it may still be running: `hermes cron runs` shows it and
+  `hermes cron cancel` stops it.
 - Stricter rules still win: [`approvals.deny`](../security.md) and the hardline
   blocklist are checked before any approval and are never waived by a grant.
 

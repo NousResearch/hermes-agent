@@ -296,6 +296,22 @@ function indexTimelineParts(parts: ChatMessagePart[], start: number) {
   return (part: ChatMessagePart) => bucket(part)?.pop()
 }
 
+function timelinePartMatcher(parts: ChatMessagePart[]) {
+  let lookup: ReturnType<typeof indexTimelineParts> | undefined
+
+  return (part: ChatMessagePart, index: number) => {
+    const aligned = parts[index]
+
+    if (!lookup && aligned && timelinePartMatch(part, aligned)) {
+      return aligned
+    }
+
+    lookup ??= indexTimelineParts(parts, index)
+
+    return lookup(part)
+  }
+}
+
 // A refresh can bring several pages of new replies. None advances the local
 // cursor, so scanning the local transcript again for each one is quadratic.
 // Index on the first mismatch only. Each list is ordered oldest to newest,
@@ -417,20 +433,13 @@ export function reconcileLocalAssistantTimeline(
       return memo
     }
 
-    let takePart: ReturnType<typeof indexTimelineParts> | undefined
+    const takePart = timelinePartMatcher(local.parts)
     let parts: ChatMessagePart[] | null = null
     let sameOccurrence: boolean | undefined
 
     for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
       const part = message.parts[partIndex]
-
-      const aligned = local.parts[partIndex]
-
-      if (takePart || !aligned || !timelinePartMatch(part, aligned)) {
-        takePart ??= indexTimelineParts(local.parts, partIndex)
-      }
-
-      const localPart = takePart ? takePart(part) : aligned
+      const localPart = takePart(part, partIndex)
 
       if (!localPart) {
         continue

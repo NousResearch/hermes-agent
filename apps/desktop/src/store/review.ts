@@ -344,12 +344,18 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
 
   try {
     const { scope, baseRef } = reviewReadParams()
-    const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged, { ignoreWhitespace })
+    const readDiff = (ignoreWhitespace: boolean) =>
+      ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged, { ignoreWhitespace })
+    const diff = await readDiff(ignoreWhitespace)
+
+    // Both transports can return empty text for an unavailable repository. Only
+    // attribute an empty view to filtering if there is a raw change to reveal.
+    const unconfirmed = ignoreWhitespace && !diff && ownsSelection() && !(await readDiff(false))
 
     if (ownsSelection()) {
-      $reviewDiffFailed.set(false)
+      $reviewDiffFailed.set(unconfirmed && (file.added > 0 || file.removed > 0))
       $reviewDiff.set(diff || '')
-      $reviewDiffWhitespaceHidden.set(ignoreWhitespace)
+      $reviewDiffWhitespaceHidden.set(ignoreWhitespace && !unconfirmed)
     }
   } catch {
     if (ownsSelection()) {

@@ -204,6 +204,9 @@ describe('ReviewPane whitespace filter', () => {
             const ignoreWhitespace = options?.ignoreWhitespace === true
 
             requests.push({ ignoreWhitespace, path })
+            if (path === 'missing.js') {
+              return ''
+            }
             if (path === 'disconnected.js') {
               throw new Error('disconnected')
             }
@@ -226,11 +229,16 @@ describe('ReviewPane whitespace filter', () => {
 
   it('does not describe a failed read as a whitespace-only change', async () => {
     const lost = { ...guard, path: 'disconnected.js' }
-    $reviewFiles.set([lost, spaces])
+    $reviewFiles.set([lost, spaces, { ...lost, path: 'missing.js' }])
     $reviewIgnoreWhitespace.set(true)
     await act(() => selectReviewFile(spaces))
     const { container } = renderPane()
     await act(() => selectReviewFile(lost))
+    expect(container.textContent).not.toContain('Only whitespace changed in this file.')
+    expect(container.textContent).toContain('Could not load the diff.')
+
+    // An unavailable repository can resolve to empty text instead of rejecting.
+    await act(() => selectReviewFile({ ...lost, path: 'missing.js' }))
     expect(container.textContent).not.toContain('Only whitespace changed in this file.')
     expect(container.textContent).toContain('Could not load the diff.')
   })
@@ -267,7 +275,10 @@ describe('ReviewPane whitespace filter', () => {
 
     // Another file keeps the pane-wide mode; one that only changed whitespace says so.
     await act(() => selectReviewFile(spaces))
-    expect(requests.at(-1)).toEqual({ ignoreWhitespace: true, path: 'spaces.js' })
+    expect(requests.slice(-2)).toEqual([
+      { ignoreWhitespace: true, path: 'spaces.js' },
+      { ignoreWhitespace: false, path: 'spaces.js' }
+    ])
     expect(container.querySelector('[data-slot="review-diff-empty"]')?.textContent).toBe(
       'Only whitespace changed in this file.'
     )

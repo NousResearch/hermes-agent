@@ -71,10 +71,10 @@ def _append(path: Path, text: str) -> bool:
     # The file is plaintext and every surface completes from it: Desktop adds no credential to it.
     if _carries_credential(text):
         return False
+    _ensure_owner_only(path)  # before the repeat check: a repeated prompt still tightens an older 0644 file
     history = FileHistory(str(path))
     # The CLI never stores the same prompt twice in a row; neither does Desktop.
     if next(iter(history.load_history_strings()), None) != text:
-        _ensure_owner_only(path)
         history.store_string(text)
     return True
 

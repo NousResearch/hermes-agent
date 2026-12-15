@@ -198,9 +198,25 @@ export function rememberPrompt(
               forget(held, trimmed)
             }
           }
+
+          // A ghost painted from it meanwhile (any chat) recomputes now, not on the next keystroke.
+          for (const listener of [...forgetListeners]) {
+            listener()
+          }
         }
       })
       .catch(() => undefined)
+  }
+}
+
+const forgetListeners = new Set<() => void>()
+
+/** Called whenever a sent prompt is dropped from the cache because the owner left it out. */
+export function onPromptHistoryForget(listener: () => void): () => void {
+  forgetListeners.add(listener)
+
+  return () => {
+    forgetListeners.delete(listener)
   }
 }
 

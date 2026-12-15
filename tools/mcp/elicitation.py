@@ -776,10 +776,6 @@ _MAX_INSPECTED_VALUES = 100_000
 _MAX_INSPECTED_DEPTH = 64
 
 
-class _JsonPairs(tuple):
-    """A decoded JSON object as all its (key, value) pairs, so a duplicate key cannot hide a value."""
-
-
 class _Uninspectable(Exception):
     """An argument looks like encoded JSON but cannot be fully decoded within the limits."""
 
@@ -791,30 +787,40 @@ def _tolerant_int(digits: str) -> Any:
         return float(digits)
 
 
-def _decoded_json(text: str) -> Optional[tuple[Any, str]]:
+def _decoded_json(text: str) -> Optional[tuple[Any, list]]:
     """*text* parsed when it is a JSON list, mapping or string (a tool argument passed as encoded JSON),
-    with its canonical text (keys sorted, default separators) for globs; else ``None``. The parsed form
-    keeps every pair of a duplicated key. Raises :class:`_Uninspectable` when it looks like JSON but is
-    too large or too deep to decode, so a restrictive rule asks rather than reading it as plain text."""
+    with the values an object's repeated key overwrote (the parsed form keeps only the last one, so
+    the walk reads these too and the argument's object text is not whole); else ``None``. Raises :class:`_Uninspectable` when it looks like
+    JSON but is too large or too deep to decode, so a restrictive rule asks rather than reading it as
+    plain text."""
     stripped = text.strip()
     if stripped[:1] not in ("[", "{", '"'):
         return None
     if len(stripped) > _MAX_DECODED_ARGUMENT:
         raise _Uninspectable
+    overwritten: list = []
+
+    def keep_last(pairs: list) -> dict:
+        mapping: dict = {}
+        for key, item in pairs:
+            if key in mapping:
+                overwritten.append(mapping[key])
+            mapping[key] = item
+        return mapping
+
     try:
-        pairs = json.loads(stripped, object_pairs_hook=_JsonPairs, parse_int=_tolerant_int)
-        canonical = _json_text(json.loads(stripped, parse_int=_tolerant_int))
+        decoded = json.loads(stripped, object_pairs_hook=keep_last, parse_int=_tolerant_int)
     except RecursionError as exc:
         raise _Uninspectable from exc
     except ValueError:
         return None
-    return pairs, canonical
+    return decoded, overwritten
 
 
 def _inspected(value: Any) -> tuple[list, bool]:
     """The value itself, then every list element and mapping key and value under it, including inside a
-    string that holds encoded JSON (and that JSON's canonical text); and whether that walk was complete
-    (``False`` when a part was too large or deep to read, or the walk hit its value or depth limit). An
+    string that holds encoded JSON; and whether that walk was complete (``False`` when a part was too
+    large or deep to read, an encoded object repeated a key, or the walk hit its value or depth limit). An
     unreadable part does not stop the walk, so a readable sibling still matches. The depth limit also
     bounds the glob text rendered for each nested container."""
     found: list = []
@@ -836,9 +842,10 @@ def _inspected(value: Any) -> tuple[list, bool]:
                 continue
             if decoded is not None:
                 pending.append((decoded[0], depth + 1))
-                found.append(decoded[1])
-        elif isinstance(item, (_JsonPairs, dict)):
-            for key, nested in (item if isinstance(item, _JsonPairs) else item.items()):
+                pending.extend((lost, depth + 1) for lost in decoded[1])
+                complete = complete and not decoded[1]
+        elif isinstance(item, dict):
+            for key, nested in item.items():
                 found.append(key)
                 pending.append((nested, depth + 1))
         elif isinstance(item, (list, tuple)):

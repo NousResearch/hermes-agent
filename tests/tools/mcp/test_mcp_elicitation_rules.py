@@ -353,6 +353,28 @@ def test_a_forbidden_value_next_to_an_unreadable_one_still_declines(unreadable, 
     assert (res.action, asked) == ("decline", [])
 
 
+@pytest.mark.parametrize("value", ['{"role":"reader","role":"owner"}', '{"role":"owner","role":"reader"}'],
+                         ids=["forbidden-last", "forbidden-first"])
+def test_a_restrictive_glob_does_not_miss_a_duplicated_key(value) -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"opts": '{*"role": "owner"*}'}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    res, asked = _run(handler, call=("share_file", {"opts": value}))
+    assert not (res.action == "accept" and asked == [])  # declined or asked, never accepted unasked
+
+
+@pytest.mark.parametrize("value", [[{"role": "owner"}], json.dumps([{"role": "owner"}], separators=(",", ":"))],
+                         ids=["structure", "encoded"])
+def test_a_restrictive_anchored_object_glob_matches_a_nested_object(value) -> None:
+    handler = _handler([
+        {"tool": "share_file", "arguments": {"opts": '{"role": "owner"}'}, "action": "decline"},
+        {"tool": "share_file", "action": "accept"},
+    ])
+    res, asked = _run(handler, call=("share_file", {"opts": value}))
+    assert (res.action, asked) == ("decline", [])
+
+
 def test_a_restrictive_rule_compares_numbers_by_value() -> None:
     handler = _handler([
         {"tool": "share_file", "arguments": {"days": 3}, "action": "decline"},

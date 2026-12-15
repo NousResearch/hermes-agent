@@ -550,6 +550,44 @@ describe('the run history', () => {
     expect(screen.getByText('Script exited 1')).toBeTruthy()
   })
 
+  it('shows a run’s result in place, says No change for a silent run, and keeps delivery apart', async () => {
+    const done = { status: 'completed' }
+    api.getCronJobRuns.mockResolvedValue([
+      run('cron_job-brief_1', { execution_outcome: done, result: { excerpt: 'Inbox clear.', state: 'output' } }),
+      run('cron_job-brief_2', { execution_outcome: done, result: { excerpt: null, state: 'silent' } }),
+      run('cron_job-brief_3', {
+        execution_outcome: { ...done, delivery_outcome: 'failed' },
+        result: { excerpt: 'Report ready.', state: 'output' }
+      })
+    ])
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+    const table = await screen.findByRole('table')
+    const [, first, second, third] = within(table).getAllByRole('row')
+
+    fireEvent.click(within(first).getByRole('button', { name: copy.runResult.show }))
+    expect(screen.getByText('Inbox clear.')).toBeTruthy()
+    fireEvent.click(within(second).getByRole('button', { name: copy.runResult.show }))
+    expect(screen.getByText(copy.runResult.noChange)).toBeTruthy()
+    fireEvent.click(within(third).getByRole('button', { name: copy.runResult.show }))
+    expect(screen.getByText(`${copy.runResult.ran} · ${copy.runChips.delivery}`)).toBeTruthy()
+    expect(screen.getByText('Report ready.')).toBeTruthy()
+  })
+
+  it('asks the server for one outcome when the history is filtered', async () => {
+    api.getCronJobRuns.mockResolvedValue([run('cron_job-brief_1')])
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+    await screen.findByRole('table')
+
+    fireEvent.click(screen.getByRole('combobox', { name: copy.runFilter.label }))
+    fireEvent.click(await screen.findByRole('option', { name: copy.runFilter.deliveryFailed }))
+
+    await waitFor(() =>
+      expect(api.getCronJobRuns).toHaveBeenLastCalledWith(brief.id, RUNS_BATCH, expect.anything(), 'delivery_failed')
+    )
+  })
+
   it('draws the history on the shared card-table hook, so its rows fill the card', async () => {
     api.getCronJobRuns.mockResolvedValue([run('cron_job-brief_1')])
     selectRoutine({ id: brief.id, profile: 'default' })

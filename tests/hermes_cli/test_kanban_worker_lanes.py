@@ -118,6 +118,50 @@ def test_accepts_predicate_filters_before_the_claim(board_home):
     assert _task("default", other).status == "ready"
 
 
+class _KindLane(_Lane):
+    """Accepts only one lane kind: ``"ready"`` or ``"review"``."""
+
+    def __init__(self, kind, **kwargs):
+        super().__init__(**kwargs)
+        self.kind = kind
+
+    def accepts(self, task, *, board, lane):
+        return lane == self.kind
+
+
+def _probe(column):
+    with kbc.connect_closing(board="default") as conn:
+        return (kbd.has_spawnable_ready if column == "ready" else kbd.has_spawnable_review)(conn, board="default")
+
+
+def test_ready_probe_agrees_with_dispatch_when_the_lane_declines_ready_work(board_home):
+    _register(_KindLane("review", assignees=("codex-*",)))
+    native, calls = _native()
+    task_id = _create("default", assignee="codex-1")
+
+    assert not _probe("ready")
+    assert _dispatch("default", spawn_fn=native).skipped_nonspawnable == [task_id]
+    assert calls == []
+
+    _register(_KindLane("ready", name="worker", assignees=("codex-*",)))
+    assert _probe("ready")
+
+
+def test_review_probe_agrees_with_dispatch_when_the_lane_declines_review_runs(board_home):
+    lane = _register(_KindLane("ready", assignees=("codex-*",)))
+    task_id = _create("default", assignee="codex-1")
+    _dispatch("default")
+    assert lane.claims[0].request_review("ready for review")
+    assert _task("default", task_id).status == "review"
+
+    assert not _probe("review")
+    _dispatch("default")
+    assert len(lane.claims) == 1
+
+    _register(_KindLane("review", name="reviewer", assignees=("codex-*",)))
+    assert _probe("review")
+
+
 def test_a_declined_spawn_falls_back_to_the_native_spawn(board_home):
     lane = _register(_Lane(assignees=("alice",), result=NOT_HANDLED))
     native, calls = _native()

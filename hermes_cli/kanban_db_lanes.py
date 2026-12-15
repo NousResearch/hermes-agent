@@ -61,9 +61,27 @@ def _accepting(task: Task, board: Optional[str], lane_kind: str) -> list[tuple[O
 
 
 def has_lane(assignee: Any, board: Optional[str]) -> bool:
-    """A lane's ``assignees`` and ``boards`` match. Readiness telemetry uses this; it does not
-    load tasks, so it skips :meth:`KanbanWorkerLane.accepts`."""
+    """A lane's ``assignees`` and ``boards`` match. Cheap pre-filter: it does not load tasks, so it
+    skips :meth:`KanbanWorkerLane.accepts`; :func:`runnable` and :func:`spawnable` add that check."""
     return bool(_lanes(assignee, board))
+
+
+def spawnable(conn: sqlite3.Connection, assignee: str, board: Optional[str], status: str) -> bool:
+    """Whether a lane would run one of ``assignee``'s unclaimed ``status`` tasks (``status`` is the
+    lane kind, ``"ready"`` or ``"review"``). Readiness telemetry uses this, so it applies the same
+    ``accepts`` check as dispatch: a queue only lanes decline is idle, not stuck."""
+    if not has_lane(assignee, board):
+        return False
+    from hermes_cli import kanban_db
+    rows = conn.execute(
+        "SELECT id FROM tasks WHERE status = ? AND assignee = ? AND claim_lock IS NULL",
+        (status, assignee),
+    ).fetchall()
+    for row in rows:
+        task = kanban_db.get_task(conn, row[0])
+        if task is not None and _accepting(task, board, status):
+            return True
+    return False
 
 
 def runnable(conn: sqlite3.Connection, task_id: str, assignee: str, *, board: Optional[str], lane: str,

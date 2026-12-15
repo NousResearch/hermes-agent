@@ -1632,7 +1632,7 @@ def _has_spawnable(conn: sqlite3.Connection, status: str, board: Optional[str] =
     if profile_exists is None:
         # Can't introspect — assume spawnable, preserve legacy behavior.
         return True
-    return any(profile_exists(row["assignee"]) or _kbl.has_lane(row["assignee"], board) for row in rows)
+    return any(profile_exists(row["assignee"]) or _kbl.spawnable(conn, row["assignee"], board, status) for row in rows)
 
 
 def has_spawnable_ready(conn: sqlite3.Connection, *, board: Optional[str] = None) -> bool:
@@ -1640,7 +1640,7 @@ def has_spawnable_ready(conn: sqlite3.Connection, *, board: Optional[str] = None
 
     Lets health telemetry tell "stuck" (``0 spawned`` with spawnable work) from
     "correctly idle" (only control-plane lanes waiting on ``claim_task``). Falls back to "any assigned" when
-    profiles cannot import and no allowlist is set. A matching plugin worker lane counts (``kanban_db_lanes.has_lane``).
+    profiles cannot import and no allowlist is set. A plugin worker lane that accepts the task counts (``kanban_db_lanes.spawnable``).
     """
     return _has_spawnable(conn, "ready", board)
 

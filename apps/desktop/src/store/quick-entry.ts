@@ -448,20 +448,7 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
     }
 
     case 'state': {
-      // A reconnect must not redirect a retry to a different chat. Keep the
-      // original selection until it returns or the user explicitly changes it.
-      const keepTarget = ownsDraft(state) || (event.connected && quickTargetAvailable(state.target, event.sessions))
-
-      return {
-        send: null,
-        state: {
-          ...state,
-          connected: event.connected,
-          current: event.current ?? null,
-          sessions: event.sessions,
-          target: keepTarget ? state.target : QUICK_TARGET_CURRENT
-        }
-      }
+      return { send: null, state: adoptStatePush(state, event) }
     }
 
     case 'submit': {
@@ -595,6 +582,23 @@ export function quickComposerReducer(state: QuickComposerState, event: QuickComp
     default: {
       return { send: null, state: pickReducer(state, event) }
     }
+  }
+}
+
+// A reconnect must not redirect a retry to a different chat. Keep the original
+// selection until it returns or the user explicitly changes it.
+function adoptStatePush(
+  state: QuickComposerState,
+  event: Extract<QuickComposerEvent, { type: 'state' }>
+): QuickComposerState {
+  const keepTarget = ownsDraft(state) || (event.connected && quickTargetAvailable(state.target, event.sessions))
+
+  return {
+    ...state,
+    connected: event.connected,
+    current: event.current ?? null,
+    sessions: event.sessions,
+    target: keepTarget ? state.target : QUICK_TARGET_CURRENT
   }
 }
 

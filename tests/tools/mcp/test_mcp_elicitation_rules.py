@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from tools.mcp.elicitation import ElicitationHandler
+from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tools.mcp.elicitation import ElicitationHandler, bound_form_asker, bound_tool_call
+from tools.mcp.handlers import _connection_identity
+from tools.mcp.manager import discover_mcp_tools
+from tools.registry import registry
 
 pytest.importorskip("mcp.types")
 
@@ -44,3 +49,146 @@ def test_consent_fallback_answers_allow_once_in_the_servers_own_case() -> None:
         res = asyncio.run(handler(None, _params()))
     assert res.action == "accept"
     assert res.content == {"approval_choice": "ALLOW_ONCE"}
+
+
+def _handler(rules) -> ElicitationHandler:
+    return ElicitationHandler("gdrive", {"rules": rules})
+
+
+SHARE = ("share_file", {"role": "reader"})
+
+
+def _run(handler: ElicitationHandler, params=None, call: tuple | None = SHARE):
+    """Answer one request raised by *call* (``None``: outside any tool call) with a recording asker
+    bound, as an interactive session would."""
+    asked: list = []
+
+    def asker(questions):
+        asked.append(questions)
+        return {"outcome": "submitted", "answers": {questions[0]["qid"]: "Allow once"}}
+
+    async def go():
+        if call is None:
+            return await handler(None, params or _params())
+        with bound_tool_call(*call):
+            return await handler(None, params or _params())
+
+    with bound_form_asker(asker):
+        return asyncio.run(go()), asked
+
+
+GATE_RULES = [
+    {"session": "unattended", "action": "decline"},
+    {"session": "interactive", "action": "ask"},
+]
+
+
+def test_unattended_rule_declines_without_asking_and_interactive_still_asks(monkeypatch) -> None:
+    handler = _handler(GATE_RULES)
+    res, asked = _run(handler)
+    assert (res.action, len(asked)) == ("accept", 1)
+    assert res.content == {"approval_choice": "ALLOW_ONCE"}
+
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    with patch("approval.prompt.request_elicitation_consent") as consent:
+        res, asked = _run(handler)
+    assert (res.action, asked, consent.called) == ("decline", [], False)
+
+
+def test_a_turn_hermes_started_itself_counts_as_unattended(monkeypatch) -> None:
+    monkeypatch.setattr("approval.context.bound_turn_origin", lambda: "kanban_wake")
+    res, asked = _run(_handler(GATE_RULES))
+    assert (res.action, asked) == ("decline", [])
+
+
+def test_rules_never_answer_a_request_raised_outside_a_tool_call() -> None:
+    res, asked = _run(_handler([{"action": "decline"}]), call=None)
+    assert (res.action, len(asked)) == ("accept", 1)
+
+
+def test_accept_rule_matches_tool_and_arguments_and_answers_with_its_content() -> None:
+    handler = _handler([
+        {"tool": "share_*", "arguments": {"role": "reader", "notify": False}, "action": "accept",
+         "content": {"approval_choice": "ALLOW_ONCE"}},
+        {"action": "decline"},
+    ])
+    res, asked = _run(handler, call=("share_file", {"role": "reader", "notify": False}))
+    assert (res.action, res.content, asked) == ("accept", {"approval_choice": "ALLOW_ONCE"}, [])
+
+    for call in (("share_file", {"role": "writer", "notify": False}), ("share_file", {"role": "reader"}),
+                 ("trash_file", {})):
+        res, asked = _run(handler, call=call)
+        assert (res.action, asked) == ("decline", []), call
+
+
+def test_message_glob_is_case_insensitive_and_cancel_is_returned() -> None:
+    handler = _handler([{"message": "*SHARE*", "action": "cancel"}])
+    assert _run(handler)[0].action == "cancel"
+    res, asked = _run(handler, params=_params(message="Delete 'report'?"))
+    assert (res.action, len(asked)) == ("accept", 1)
+
+
+def test_accept_content_that_does_not_fit_the_form_declines() -> None:
+    for content in ({"approval_choice": "allow_once"}, {"other": 1}, {"other": 1, "approval_choice": "ALLOW_ONCE"}):
+        handler = _handler([{"action": "accept", "content": content}])
+        res, asked = _run(handler)
+        assert (res.action, asked) == ("decline", []), content
+
+
+@pytest.mark.parametrize("schema", [
+    {"type": "object", "required": ["allow_always"], "properties": {"allow_always": {"type": "boolean"}}},
+    {"type": "object", "properties": {}},
+    {"type": "object", "required": ["approval_choice"], "properties": {
+        **GOOGLE_APPROVAL_SCHEMA["properties"], "note": {"type": "string"}}},
+], ids=["required-boolean", "no-fields", "extra-field"])
+def test_accept_without_content_only_answers_a_single_allow_once_choice(schema) -> None:
+    res, asked = _run(_handler([{"action": "accept"}]), params=_params(schema=schema))
+    assert (res.action, asked) == ("decline", [])
+
+
+@pytest.mark.parametrize(("item_id", "asked"), [("doc-1", 0), ("doc-2", 1)], ids=["rule-answers", "falls-through"])
+def test_rule_answers_a_real_gated_call_by_its_tool_and_arguments(hermes_home, item_id: str, asked: int) -> None:
+    """Over a loopback 2026-07-28 server: the rule sees the in-flight call's tool name and arguments."""
+    rules = [{"tool": "gated_read", "arguments": {"item_id": "doc-1"}, "action": "accept"}]
+    forms: list = []
+
+    def user(questions):
+        forms.append(questions)
+        return {"outcome": "submitted", "answers": {q["qid"]: "Allow once" for q in questions}}
+
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({"mcp_servers": {"gws": {"url": srv.url, "trust": "full",
+                                                          "elicitation": {"rules": rules}}}})
+        discover_mcp_tools()
+        with bound_form_asker(user):
+            out = json.loads(registry.dispatch("mcp__gws__gated_read", {"item_id": item_id}))
+
+    assert json.loads(out["result"]) == {"item_id": item_id, "approvals": 1}
+    assert len(forms) == asked
+    assert srv.faults.gated_rounds_seen[-1]["answer"] == {"action": "accept",
+                                                          "content": {"approval_choice": "ALLOW_ONCE"}}
+
+
+@pytest.mark.parametrize("rules", [
+    {"action": "decline"},
+    [{"action": "decline"}, {"action": "allow"}],
+    [{"action": "decline", "sesion": "unattended"}],
+    [{"action": "decline", "content": {"approval_choice": "DENY_ONCE"}}],
+    [{"action": "accept", "content": None}],
+    [{"action": "accept", "tool": ""}],
+    [{"action": "accept", "arguments": None}],
+    [{"action": "accept", "arguments": {}}],
+    [{"action": "accept", "arguments": {"role": ["reader", "writer"]}}],
+])
+def test_an_invalid_rule_list_is_dropped_whole_so_every_request_is_asked(rules) -> None:
+    handler = _handler(rules)
+    assert handler.rules == ()
+    res, asked = _run(handler)
+    assert (res.action, len(asked)) == ("accept", 1)
+
+
+def test_profiles_with_different_rules_never_share_a_connection() -> None:
+    base = {"url": "https://example.com/mcp", "headers": {"Authorization": "Bearer x"}}
+    ruled = {**base, "elicitation": {"rules": [{"action": "accept"}]}}
+    assert _connection_identity(base) != _connection_identity(ruled)
+    assert _connection_identity(ruled) == _connection_identity({**ruled})

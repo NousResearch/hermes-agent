@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import fnmatch
 import functools
 import json
 import logging
@@ -37,6 +38,8 @@ logger = logging.getLogger("tools.mcp.client")
 
 FormAsker = Callable[[list], dict]
 _asker: contextvars.ContextVar[Optional[FormAsker]] = contextvars.ContextVar("mcp_form_asker", default=None)
+# (tool name, arguments) of the MCP tool call in flight, for ``elicitation.rules`` matching.
+_tool_call: contextvars.ContextVar[Optional[tuple[str, dict]]] = contextvars.ContextVar("mcp_tool_call", default=None)
 
 MAX_REASKS = 2
 _YES = ("yes", "y", "true", "t", "1", "on")
@@ -59,6 +62,16 @@ def bound_form_asker(callback: Optional[FormAsker]) -> Generator[None, None, Non
 
 def current_form_asker() -> Optional[FormAsker]:
     return _asker.get()
+
+
+@contextlib.contextmanager
+def bound_tool_call(tool_name: str, args: Any) -> Generator[None, None, None]:
+    """Name the tool call an elicitation can arrive under, so a rule can match its tool and arguments."""
+    token = _tool_call.set((tool_name, args if isinstance(args, dict) else {}))
+    try:
+        yield
+    finally:
+        _tool_call.reset(token)
 
 
 @dataclass
@@ -652,6 +665,22 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
         return None
     if spec.get("type") == "boolean":
         return {field_name: True}
+    return _allow_once_choice(field_name, spec)
+
+
+def _allow_once_content(schema: dict) -> Optional[dict]:
+    """``{field: <its Allow Once value>}`` when the form is exactly one required choice offering Allow Once,
+    else ``None``. Stricter than the consent fallback (a person saw that prompt): a rule never says yes to
+    a bare boolean, which could be an "always allow", or to a form with no fields."""
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    required = schema.get("required") if isinstance(schema, dict) else None
+    if not isinstance(props, dict) or len(props) != 1 or not isinstance(required, list) or list(props) != required:
+        return None
+    spec = props[required[0]]
+    return _allow_once_choice(required[0], spec) if isinstance(spec, dict) else None
+
+
+def _allow_once_choice(field_name: str, spec: dict) -> Optional[dict]:
     choices = spec.get("enum")
     if not isinstance(choices, list):
         choices = [
@@ -665,8 +694,106 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
     return {field_name: allow_once} if allow_once is not None else None
 
 
+_RULE_KEYS = frozenset({"tool", "arguments", "message", "session", "action", "content"})
+_RULE_ACTIONS = ("accept", "decline", "cancel", "ask")
+_RULE_SESSIONS = ("any", "interactive", "unattended")
+
+
+def _match_text(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+@dataclass(frozen=True)
+class ElicitationRule:
+    """One ``elicitation.rules`` entry. Every matcher it sets must hold; the first matching rule answers."""
+
+    action: str
+    tool: Optional[str] = None
+    arguments: tuple[tuple[str, str], ...] = ()
+    message: Optional[str] = None
+    session: str = "any"
+    content: Optional[dict] = None
+
+    def matches(self, call: tuple[str, dict], message: str, unattended: bool) -> bool:
+        if self.session != "any" and (self.session == "unattended") != unattended:
+            return False
+        if self.message is not None and not fnmatch.fnmatchcase(message.lower(), self.message.lower()):
+            return False
+        tool_name, args = call
+        if self.tool is not None and not fnmatch.fnmatchcase(tool_name, self.tool):
+            return False
+        return all(name in args and fnmatch.fnmatchcase(_match_text(args[name]), pattern)
+                   for name, pattern in self.arguments)
+
+    def accepted_content(self, schema: dict) -> Optional[dict]:
+        """The configured answer when it fits *schema* (known fields, required ones present, enum values
+        spelled as offered); with none configured, the Allow Once of a single-choice approval form; else
+        ``None``."""
+        if self.content is None:
+            return _allow_once_content(schema)
+        props = schema.get("properties") if isinstance(schema, dict) else None
+        props = props if isinstance(props, dict) else {}
+        required = schema.get("required") if isinstance(schema, dict) else None
+        if any(name not in props for name in self.content) or any(
+                name not in self.content for name in (required if isinstance(required, list) else [])):
+            return None
+        for name, value in self.content.items():
+            offered = [v for v, _label in _options(props[name] if isinstance(props[name], dict) else {})]
+            if offered and value not in offered:
+                return None
+        return dict(self.content)
+
+
+def _parse_rule(index: int, raw: Any) -> ElicitationRule:
+    if not isinstance(raw, dict):
+        raise ValueError(f"rule {index} is not a mapping")
+    unknown = sorted(set(raw) - _RULE_KEYS)
+    if unknown:
+        raise ValueError(f"rule {index} has unknown key(s) {unknown}; valid keys are {sorted(_RULE_KEYS)}")
+    action = str(raw.get("action", "")).strip().lower()
+    session = str(raw.get("session", "any")).strip().lower()
+    arguments, content = raw.get("arguments", {}), raw.get("content")
+    if action not in _RULE_ACTIONS:
+        raise ValueError(f"rule {index} action {raw.get('action')!r} is not one of {', '.join(_RULE_ACTIONS)}")
+    if session not in _RULE_SESSIONS:
+        raise ValueError(f"rule {index} session {raw.get('session')!r} is not one of {', '.join(_RULE_SESSIONS)}")
+    # A matcher that is present must say something: an empty or null one would silently widen the rule.
+    if any(key in raw and not (isinstance(raw[key], str) and raw[key]) for key in ("tool", "message")) or (
+            "arguments" in raw and not (isinstance(arguments, dict) and arguments)):
+        raise ValueError(f"rule {index}: tool and message are non-empty glob strings, arguments a non-empty "
+                         "name -> glob mapping")
+    if any(isinstance(pattern, (dict, list)) for pattern in (arguments.values() if isinstance(arguments, dict) else ())):
+        raise ValueError(f"rule {index}: an argument pattern is a glob string or a single value, not a list or mapping")
+    if "content" in raw and (action != "accept" or not (isinstance(content, dict) and content)):
+        raise ValueError(f"rule {index}: content is a non-empty field -> value mapping and needs action: accept")
+    return ElicitationRule(
+        action=action,
+        tool=raw.get("tool"),
+        arguments=tuple((str(name), _match_text(pattern)) for name, pattern in arguments.items()),
+        message=raw.get("message"),
+        session=session,
+        content=dict(content) if content is not None else None,
+    )
+
+
+def parse_elicitation_rules(server_name: str, raw: Any) -> tuple[ElicitationRule, ...]:
+    """Parse ``elicitation.rules``. One bad entry drops the whole list, loudly: skipping it alone could let
+    a broader rule below it answer what the broken one was written to stop, and asking is the safe default."""
+    if raw is None:
+        return ()
+    try:
+        if not isinstance(raw, list):
+            raise ValueError("rules must be a list")
+        return tuple(_parse_rule(index, entry) for index, entry in enumerate(raw))
+    except ValueError as exc:
+        logger.error("MCP server '%s': elicitation.rules ignored, so every request will be asked: %s",
+                     server_name, exc)
+        return ()
+
+
 class ElicitationHandler:
-    """``elicitation_callback`` for one MCP server (form via clarify or consent fallback; URL-mode declined)."""
+    """``elicitation_callback`` for one MCP server: ``elicitation.rules`` first, then form via clarify or the
+    consent fallback; URL-mode declined."""
 
     _OUTER_TIMEOUT_GRACE_SECONDS = 5
     _ANSWER_RESULTS = {"accept": ("accept", "accepted"), "cancel": ("cancel", "errors")}
@@ -680,6 +807,7 @@ class ElicitationHandler:
     ):
         self.server_name = server_name
         self.timeout = _safe_numeric(config.get("timeout", 300), 300, float)
+        self.rules = parse_elicitation_rules(server_name, config.get("rules"))
         self._call_context = call_context
         self._call_callbacks = call_callbacks
         self.metrics = {"requests": 0, "accepted": 0, "declined": 0, "errors": 0}
@@ -706,10 +834,36 @@ class ElicitationHandler:
 
         return _invoke
 
+    def _ruled(self, message: str, schema: dict, unattended: bool) -> Optional[FormOutcome]:
+        """The first matching rule's answer, or ``None`` to ask: no rule matched or it said ``ask``, or the
+        request was not raised by a tool call, so the session it belongs to is not known for sure."""
+        call = _tool_call.get()
+        if call is None:
+            return None
+        index, rule = next(((i, r) for i, r in enumerate(self.rules) if r.matches(call, message, unattended)),
+                           (-1, None))
+        if rule is None or rule.action == "ask":
+            return None
+        logger.info("MCP server '%s' elicitation answered by rule %d: %s", self.server_name, index, rule.action)
+        if rule.action != "accept":
+            return FormOutcome(rule.action)
+        content = rule.accepted_content(schema)
+        if content is None:
+            logger.warning("MCP server '%s' elicitation rule %d: its accept answer does not fit the requested "
+                           "form; declining (fix the rule's content)", self.server_name, index)
+            return FormOutcome("decline")
+        return FormOutcome("accept", content)
+
     def _ask(self, message: str, schema: dict, ended: Callable[[], bool] = lambda: False) -> FormOutcome:
         from approval import context as _ctx
         from approval.prompt import request_elicitation_consent
 
+        # A turn Hermes started itself (a Kanban wake, a process result) has nobody waiting either: the
+        # command-approval gate treats it as unattended, and so do rules.
+        ruled = self._ruled(message, schema,
+                            _ctx._no_user_can_answer() or _ctx._is_unattended_turn_approval_context())
+        if ruled is not None:
+            return ruled
         asker = current_form_asker()
         if asker is not None and not _ctx._no_user_can_answer():
             return ask_form(asker, self.server_name, message, schema, ended)

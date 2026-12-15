@@ -111,14 +111,14 @@ def same_create_request(saved_json, retry_json):
     return not _changed_request_fields(saved_json, retry_json)
 
 
-def create_divergence(saved_policy, retry_json, retry_params):
-    """The fields a refused exact retry changed, for the refusal's ``detail`` (``same_create_retry``
-    said no): the frozen request's keys, plus ``client_env`` when the retried map is not the one the
-    session froze. Names only — never a value, which may be a credential."""
+def refused_retry_detail(saved_policy, retry_json, retry_params):
+    """The ``detail`` of a refused exact retry (``same_create_retry`` said no): the frozen request's
+    changed keys, plus ``client_env`` when the retried map is not the one the session froze. Names
+    only — never a value, which may be a credential."""
     fields = _changed_request_fields(saved_policy['request_json'], retry_json)
     if not retry_matches(saved_policy, retry_params):
         fields.append('client_env')
-    return fields
+    return f"a resumed request_id must carry the same frozen request; changed: {', '.join(fields)}"
 
 
 def same_create_retry(saved_policy, retry_json, client_request):

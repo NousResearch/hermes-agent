@@ -282,6 +282,22 @@ async def test_a_refused_retry_names_a_changed_client_env_without_its_values(own
 
 
 @pytest.mark.asyncio
+async def test_a_refused_overlapping_retry_names_what_changed_too(owner):
+    """Both attempts staged before either commits: the losing commit names the fields as a
+    sequential retry does, not a bare ``invalid_params`` (#167404)."""
+    from persistence.core.errors import AuthorityRefusal
+    home, authority, connection = owner
+    first = _stage(authority, connection, _params(home, model='same-name', client_env={PROMPT: 'P'}))
+    second = _stage(authority, connection, _params(home, model='other-model', client_env={PROMPT: 'Q'}))
+    _commit(authority, first)
+    with pytest.raises(AuthorityRefusal) as refused:
+        _commit(authority, second)
+    assert (refused.value.reason, refused.value.field) == ('invalid_params', 'request_id')
+    assert refused.value.detail == (
+        'a resumed request_id must carry the same frozen request; changed: model, model_requested, client_env')
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('first, second', [({PROMPT: 'P'}, {PROMPT: 'Q'}), ({PROMPT: 'P'}, None),
                                            (None, {PROMPT: 'P'}), ({PROMPT: 'P'}, {})])
 async def test_an_overlapping_alias_retry_with_another_client_env_never_takes_the_held_key(owner, first, second):

@@ -382,18 +382,57 @@ def plan_worktree_includes(repo_root: str, wt_path: Path, approve_sensitive=None
     return plan
 
 
+# Directory entries (lstat only, contents never read) one folder check may visit before it gives up.
+_INCLUDE_WALK_LIMIT = 20000
+
+
+def _reachable_from(start: Path):
+    """Real paths a linked *start* reaches: itself plus every symlink target inside it, followed
+    through linked folders. Returns ``None`` when more than ``_INCLUDE_WALK_LIMIT`` entries would
+    be visited (the caller fails closed)."""
+    reach, stack, budget = [start], [start], _INCLUDE_WALK_LIMIT
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        budget -= len(entries)
+        if budget < 0:
+            return None
+        for entry in entries:
+            if entry.is_symlink():
+                try:
+                    target = Path(entry.path).resolve(strict=True)
+                except (OSError, RuntimeError):
+                    continue  # dangling or looping link reaches nothing
+                if any(_path_is_within_root(target, r) for r in reach):
+                    continue  # already covered
+                reach.append(target)
+                if target.is_dir():
+                    stack.append(target)
+            elif entry.is_dir(follow_symlinks=False):
+                stack.append(Path(entry.path))
+    return reach
+
+
 def _hold_back_exposing_entries(plan: list, real: dict) -> None:
     """A placed folder or alias must not reach a credential-like entry the user left unapproved.
 
-    Linking ``config`` exposes ``config/.env``; ``cfg -> config`` and ``local.cfg -> config/.env``
-    do too. Such an entry waits (``review`` / ``exposes-unapproved``) and names the paths it
-    would expose in ``exposes``; approving those paths releases it. Desktop's planner mirrors this.
+    Linking ``config`` exposes ``config/.env``; ``cfg -> config``, ``local.cfg -> config/.env``
+    and a symlink nested anywhere inside a linked folder (``assets/x -> ../config``) do too.
+    Such an entry waits (``review`` / ``exposes-unapproved``) and names the paths it would
+    expose in ``exposes``; approving those paths releases it. A folder too large to check is
+    held the same way while anything stays unapproved. Desktop's planner mirrors this.
     """
     held = [(real[id(i)], i["path"]) for i in plan if i["reason"] == "needs-approval"]
     for item in plan:
         if item["action"] not in ("copy", "link") or not held:
             continue
-        exposes = [p for target, p in held if _path_is_within_root(target, real[id(item)])]
+        start = real[id(item)]
+        reach = _reachable_from(start) if item["action"] == "link" else [start]
+        exposes = [p for target, p in held
+                   if reach is None or any(_path_is_within_root(target, r) for r in reach)]
         if exposes:
             item["action"], item["reason"], item["exposes"] = "review", "exposes-unapproved", exposes
 

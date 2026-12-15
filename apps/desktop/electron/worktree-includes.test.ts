@@ -138,6 +138,40 @@ test('a linked folder or an in-repo alias never reaches an unchecked credential-
   fs.rmSync(base, { force: true, recursive: true })
 })
 
+test('a symlink nested inside a linked folder (or chained through another) never reaches an unchecked secret', () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-deep-')))
+  const repo = path.join(base, 'repo')
+  const wt = path.join(base, 'wt')
+  for (const dir of ['config', 'assets/deep', 'hop', 'tools', 'cache', 'vendor/pkg']) {
+    fs.mkdirSync(path.join(repo, dir), { recursive: true })
+  }
+  fs.mkdirSync(wt)
+  fs.writeFileSync(path.join(repo, 'config', '.env'), 'TOKEN=synthetic\n')
+  fs.symlinkSync('../../config/.env', path.join(repo, 'assets', 'deep', 'env-link'))
+  fs.symlinkSync('../config', path.join(repo, 'hop', 'conf'))
+  fs.symlinkSync('../hop', path.join(repo, 'tools', 'via')) // tools -> hop -> config/.env
+  fs.symlinkSync('../../cache', path.join(repo, 'vendor', 'pkg', 'c')) // safe nested link
+  fs.writeFileSync(path.join(repo, '.worktreeinclude'), 'config/.env\nassets\ntools\nvendor\n')
+
+  const plan = (approve: string[], limit?: number) =>
+    Object.fromEntries(planWorktreeIncludes(repo, wt, approve, limit).map(i => [i.path, i]))
+
+  const held = plan([])
+  for (const exposed of ['assets', 'tools']) {
+    assert.equal(held[exposed].action, 'review', `${exposed}: ${held[exposed].action}`)
+    assert.deepEqual(held[exposed].exposes, ['config/.env'])
+  }
+  assert.equal(held.vendor.action, 'link') // safe nested links keep flowing
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(plan(['config/.env'])).map(([p, i]) => [p, i.action])),
+    { assets: 'link', 'config/.env': 'copy', tools: 'link', vendor: 'link' }
+  )
+  // Bounded: a folder too large to check is held (fail closed) only while a secret is unchecked.
+  assert.equal(plan([], 1).vendor.action, 'review')
+  assert.equal(plan(['config/.env'], 1).vendor.action, 'link')
+  fs.rmSync(base, { force: true, recursive: true })
+})
+
 test('preview judges tracked paths against the selected base, not the main checkout', async () => {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-base-')))
   const repo = path.join(base, 'repo')

@@ -222,6 +222,41 @@ class TestWorktreeIncludePlan:
         cli = {i["path"]: i for i in plan_worktree_includes(str(git_repo), wt)}  # CLI: listing is consent
         assert cli["local.cfg"]["action"] == "copy" and cli["local.cfg"]["sensitive"]
 
+    def test_links_nested_in_folders_never_expose_unapproved_secrets(self, git_repo, tmp_path, monkeypatch):
+        """A symlink anywhere inside a linked folder (or chained through another folder) counts."""
+        from hermes_cli import worktree_ops
+        from hermes_cli.worktree_ops import plan_worktree_includes
+
+        (git_repo / "config").mkdir()
+        (git_repo / "config" / ".env").write_text("TOKEN=synthetic\n")
+        (git_repo / "assets" / "deep").mkdir(parents=True)
+        (git_repo / "assets" / "deep" / "env-link").symlink_to("../../config/.env")
+        (git_repo / "hop").mkdir()
+        (git_repo / "hop" / "conf").symlink_to("../config")
+        (git_repo / "tools").mkdir()
+        (git_repo / "tools" / "via").symlink_to("../hop")  # tools -> hop -> config/.env
+        (git_repo / "cache").mkdir()
+        (git_repo / "vendor" / "pkg").mkdir(parents=True)
+        (git_repo / "vendor" / "pkg" / "c").symlink_to("../../cache")  # safe nested link
+        (git_repo / ".worktreeinclude").write_text("config/.env\nassets\ntools\nvendor\n")
+        wt = tmp_path / "wt"
+        wt.mkdir()
+
+        def plan(approve):
+            return {i["path"]: i for i in plan_worktree_includes(str(git_repo), wt, approve)}
+
+        held = plan([])
+        for exposed in ("assets", "tools"):
+            assert held[exposed]["action"] == "review", (exposed, held[exposed])
+            assert held[exposed]["exposes"] == ["config/.env"]
+        assert held["vendor"]["action"] == "link"  # safe nested links keep flowing
+        assert {p: i["action"] for p, i in plan(["config/.env"]).items()} == {
+            "config/.env": "copy", "assets": "link", "tools": "link", "vendor": "link"}
+        # Bounded: a folder too large to check is held (fail closed) only while a secret is unchecked.
+        monkeypatch.setattr(worktree_ops, "_INCLUDE_WALK_LIMIT", 1)
+        assert plan([])["vendor"]["action"] == "review"
+        assert plan(["config/.env"])["vendor"]["action"] == "link"
+
     def test_desktop_remote_route_holds_back_unapproved_secrets(self, git_repo):
         from hermes_cli import web_git
 

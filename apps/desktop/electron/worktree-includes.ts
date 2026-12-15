@@ -111,7 +111,16 @@ function lexists(p: string): fs.Stats | null {
   }
 }
 
-export function planWorktreeIncludes(root: string, dir: string, approveSensitive: readonly string[] = []) {
+// Directory entries (lstat only, contents never read) one folder check may
+// visit before it gives up. Mirrors worktree_ops.py::_INCLUDE_WALK_LIMIT.
+export const INCLUDE_WALK_LIMIT = 20000
+
+export function planWorktreeIncludes(
+  root: string,
+  dir: string,
+  approveSensitive: readonly string[] = [],
+  walkLimit: number = INCLUDE_WALK_LIMIT
+) {
   const rootReal = realOrResolved(root)
   const dirReal = realOrResolved(dir)
   const approved = new Set(approveSensitive)
@@ -186,17 +195,77 @@ export function planWorktreeIncludes(root: string, dir: string, approveSensitive
     }
   }
 
-  holdBackExposingEntries(plan, real)
+  holdBackExposingEntries(plan, real, walkLimit)
 
   return plan
 }
 
+// Real paths a linked folder reaches: itself plus every symlink target inside
+// it, followed through linked folders. null = over the limit (fail closed).
+// Mirrors hermes_cli/worktree_ops.py::_reachable_from.
+function reachableFrom(start: string, limit: number): string[] | null {
+  const reach = [start]
+  const stack = [start]
+  let budget = limit
+
+  while (stack.length) {
+    const dir = stack.pop()!
+    let entries: fs.Dirent[]
+
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+
+    budget -= entries.length
+
+    if (budget < 0) {
+      return null
+    }
+
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+
+      if (entry.isSymbolicLink()) {
+        let target: string
+
+        try {
+          target = fs.realpathSync(full)
+        } catch {
+          continue // dangling or looping link reaches nothing
+        }
+
+        if (reach.some(r => within(target, r))) {
+          continue
+        }
+
+        reach.push(target)
+
+        if (fs.statSync(target, { throwIfNoEntry: false })?.isDirectory()) {
+          stack.push(target)
+        }
+      } else if (entry.isDirectory()) {
+        stack.push(full)
+      }
+    }
+  }
+
+  return reach
+}
+
 // A placed folder or alias must not reach a credential-like entry left
-// unapproved: linking `config` exposes `config/.env`, and so do `cfg -> config`
-// and `local.cfg -> config/.env`. Such an entry waits (`review` /
+// unapproved: linking `config` exposes `config/.env`, and so do `cfg -> config`,
+// `local.cfg -> config/.env` and a symlink nested anywhere inside a linked
+// folder (`assets/x -> ../config`). Such an entry waits (`review` /
 // `exposes-unapproved`) naming what it would expose; approving those releases
-// it. Mirrors hermes_cli/worktree_ops.py::_hold_back_exposing_entries.
-function holdBackExposingEntries(plan: WorktreeIncludeItem[], real: Map<WorktreeIncludeItem, string>) {
+// it. A folder too large to check is held the same way while anything stays
+// unapproved. Mirrors hermes_cli/worktree_ops.py::_hold_back_exposing_entries.
+function holdBackExposingEntries(
+  plan: WorktreeIncludeItem[],
+  real: Map<WorktreeIncludeItem, string>,
+  limit: number
+) {
   const held = plan.filter(item => item.reason === 'needs-approval').map(item => [real.get(item)!, item.path] as const)
 
   for (const item of plan) {
@@ -204,7 +273,12 @@ function holdBackExposingEntries(plan: WorktreeIncludeItem[], real: Map<Worktree
       continue
     }
 
-    const exposes = held.filter(([target]) => within(target, real.get(item)!)).map(([, entry]) => entry)
+    const start = real.get(item)!
+    const reach = item.action === 'link' ? reachableFrom(start, limit) : [start]
+
+    const exposes = held
+      .filter(([target]) => reach === null || reach.some(r => within(target, r)))
+      .map(([, entry]) => entry)
 
     if (exposes.length) {
       Object.assign(item, { action: 'review', exposes, reason: 'exposes-unapproved' })

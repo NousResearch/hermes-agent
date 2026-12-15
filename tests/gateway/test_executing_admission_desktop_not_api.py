@@ -85,3 +85,24 @@ async def test_an_api_admission_still_runs_as_an_internal_api_turn(owner, api):
     assert seen['internal'] is True
     assert seen['allow_gateway_control'] is False
     assert seen['claimed_owner'] is None
+
+
+@pytest.mark.asyncio
+async def test_a_markerless_ws_submit_on_a_live_api_session_still_runs_as_api(owner):
+    """A viewer's ``prompt.submit`` onto a conversation API traffic bound carries no marker either,
+    and keeps the API branch (``test_api_authority_execution``: it runs on the selected agent)."""
+    from gateway.session import SessionSource
+
+    owner.runner._schedule = lambda ref: None  # the test claims and executes itself
+    owner.runner._adapter_for_source = lambda source: SimpleNamespace(gateway_runner=owner.runner)
+    source = SessionSource(platform=Platform.API_SERVER, chat_id='api-shared', user_id=ACTOR.subject)
+    ref = owner.register(source)  # the live entry API traffic publishes, not a cold Desktop mount
+    receipt = await owner.submit(ACTOR, Submission('ws-shared', ref, {'text': 'WS_SHARED'}, 'queue'))
+    row = claim(owner, ref, admission_row(owner.persistence.admissions.get(admission_id=receipt.admission_id)))
+    assert 'api_turn_v1' not in row['payload']
+
+    seen = _capture(owner)
+    assert await execute_admission(owner, ref, row) == 'ok'
+
+    assert seen['internal'] is True
+    assert seen['allow_gateway_control'] is False

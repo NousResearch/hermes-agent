@@ -95,6 +95,9 @@ class LiveSession:
     # Folder a ``desktop_project`` tool call moved this chat to mid-turn: committed as its ``workspace``
     # mutation at the next boundary (gateway/local_desktop_ui.py, session_mutation_policy.py).
     pending_workspace: str | None = None
+    # A cold Desktop row ``session_desktop_recovery`` mounted as an API-family source: its admissions
+    # are viewer text, so a markerless one is not an API turn (``session_ingress.execute_admission``).
+    cold_desktop: bool = False
     # The background-review guard of a cold ``/refine`` (gateway/session_refine.py): its side agent is
     # per call, so the run token lives here; a second /refine joins it and the next turn cancels it.
     review: SimpleNamespace = field(default_factory=SimpleNamespace)

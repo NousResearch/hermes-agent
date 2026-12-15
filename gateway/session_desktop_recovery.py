@@ -109,6 +109,7 @@ def restore_desktop_session(authority, session_id, actor=None):
         if current is not None and current.session_id not in persistence.lineage.lineage(session_id):
             raise AuthorityRefusal('admission_conflict')
         store._entries[entry.session_key] = current if current is not None and current.session_id == target else entry
-    authority.sessions.setdefault(session_id, LiveSession(source, entry.session_key))
+    # ``cold_desktop`` marks the mount itself: an entry another family published stays theirs.
+    authority.sessions.setdefault(session_id, LiveSession(source, entry.session_key, cold_desktop=True))
     logger.info('Mounted cold Desktop session %s under %s', session_id, entry.session_key)
     return SessionRef(authority.profile_id, session_id)

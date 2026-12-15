@@ -168,7 +168,7 @@ def run_auto_prune_and_vacuum(
 ) -> dict[str, Any]:
     """Idempotent startup auto-maintenance (never raises): prune inactive sessions, reap stale open state-owned rows, optional VACUUM.
 
-    Runs at most once per ``min_interval_hours`` (the ``last_auto_prune`` state key). Stale-open reconciliation: cron, kanban, subagent and one-shot CLI rows never set ``ended_at`` when their process dies and prune only deletes ended rows, so after pruning, open rows from ``AUTO_PRUNE_STALE_OPEN_SOURCES`` older than ``retention_days`` are closed (``startup_orphan_reap``); they stay resumable and age from their close. Untitled, message-less open rows of the fire-driven subset ``STALE_OPEN_EMPTY_SOURCES`` hold nothing to resume, so they are deleted outright once ``STALE_OPEN_EMPTY_MIN_AGE`` old and equally idle (``reaped_open_empty``) instead of waiting out the sweep. Transcript files of pruned sessions under *sessions_dir* are removed in the same sweep. Messaging and UI sources are never touched here.
+    Only a completed regular prune stamps ``last_auto_prune`` to start the ``min_interval_hours`` throttle. Stale-open reconciliation: cron, kanban, subagent and one-shot CLI rows never set ``ended_at`` when their process dies and prune only deletes ended rows, so after pruning, open rows from ``AUTO_PRUNE_STALE_OPEN_SOURCES`` older than ``retention_days`` are closed (``startup_orphan_reap``); they stay resumable and age from their close. Untitled, message-less open rows of the fire-driven subset ``STALE_OPEN_EMPTY_SOURCES`` hold nothing to resume, so they are deleted outright once ``STALE_OPEN_EMPTY_MIN_AGE`` old and equally idle (``reaped_open_empty``) instead of waiting out the sweep. Transcript files of pruned sessions under *sessions_dir* are removed in the same sweep. Messaging and UI sources are never touched here.
 
     *admin* is the store's physical admin handle, or ``AdminUnsupported`` (or None) when the backend has none. With it, the pass holds the auto-maintenance lock (held elsewhere: skipped) and may VACUUM: only when rows were freed, ``min_vacuum_interval_days`` passed since ``last_vacuum``, no other holder blocks it and the freelist ratio is above ``min_vacuum_freelist_ratio``. Without it, the lock and VACUUM steps are skipped. Returns ``{"skipped", "pruned", "reaped_open_empty", "closed", "vacuumed"}`` plus ``"freelist_ratio"`` when a VACUUM was considered, ``"vacuum_skipped_holders"`` when holders blocked it and ``"error"`` on failure.
     """
@@ -258,8 +258,9 @@ def run_auto_prune_and_vacuum(
                 logger.debug("state.db auto-maintenance: skipping VACUUM, only "
                              "%.1f%% of pages reclaimable (threshold %.0f%%)",
                              ratio * 100.0, min_vacuum_freelist_ratio * 100.0)
-        # Record even when pruned == 0 so the throttle holds.
-        store.state_meta.set("last_auto_prune", str(now))
+        # Throttle completed passes, including empty ones, but not a deferred batch or cleanup.
+        if not outcome.incomplete:
+            store.state_meta.set("last_auto_prune", str(now))
         if closed or pruned > 0 or reaped_count > 0:
             logger.info("state.db auto-maintenance: closed %d stale open session(s), "
                         "pruned %d session(s) inactive for %d days%s",

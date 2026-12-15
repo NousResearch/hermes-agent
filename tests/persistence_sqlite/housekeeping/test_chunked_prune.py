@@ -4,10 +4,14 @@ keeping multi-segment local conversations atomic for ``retire_prunable``."""
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 
+import pytest
+
 from persistence.sqlite.housekeeping import maintenance as maint_mod
+from session_retention import run_auto_prune_and_vacuum
 
 
 def _old_session(sid: str, *, started_at: float, ended_at: float, parent_session_id: str | None = None) -> dict:
@@ -148,3 +152,40 @@ def test_prune_empty_ghost_sessions_clears_parent_ref_for_ordinary_child_and_kee
     assert store.sessions.get("surviving-child").parent_session_id is None
     assert store.sessions.get("comp-root") is not None
     assert store.sessions.get("comp-cont").parent_session_id == "comp-root"
+
+
+def _fail_second_write(store, monkeypatch, error):
+    monkeypatch.setattr(maint_mod, "_PRUNE_TX_BATCH", 1)
+    write = store.holder()._execute_write
+    calls = 0
+
+    def fail_once(fn, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise error
+        return write(fn, *args, **kwargs)
+
+    monkeypatch.setattr(store.holder(), "_execute_write", fail_once)
+
+
+@pytest.mark.parametrize("count", [2, 1], ids=["later-batch", "cleanup"])
+def test_auto_prune_retries_after_contention(backend, scope_a, tmp_path, monkeypatch, count):
+    store = backend.open(scope_a)
+    rows = [dict(_old_session(f"old-{i}", started_at=1, ended_at=2), system_prompt="shared")
+            for i in range(count)]
+    assert store.maintenance.import_sessions(rows).imported == count
+    _fail_second_write(store, monkeypatch, sqlite3.OperationalError("database is locked"))
+
+    def run():
+        return run_auto_prune_and_vacuum(store, None, store_home=tmp_path, media_root=str(tmp_path))
+
+    first = run()
+    assert first["pruned"] == 1 and "error" not in first
+    assert store.sessions.get("old-0") is None
+    assert store.holder()._read_all("SELECT hash FROM system_prompts", [])
+    assert store.state_meta.get("last_auto_prune") is None
+    retry = run()
+    assert not retry["skipped"] and retry["pruned"] == count - 1
+    assert not store.holder()._read_all("SELECT hash FROM system_prompts", [])
+    assert run()["skipped"]

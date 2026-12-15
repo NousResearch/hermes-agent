@@ -157,9 +157,8 @@ class PruneCandidate:
 class PruneResult:
     """Outcome of ``prune_sessions``: committed deletes and completion state.
 
-    ``incomplete`` is true only when a later delete batch could not start after an
-    earlier batch committed.  Post-delete cleanup failures have different retry
-    semantics and do not set this flag.
+    ``incomplete`` means lock contention deferred a later batch or final cleanup.
+    The next pass must retry even when there are no remaining candidates.
     """
 
     count: int

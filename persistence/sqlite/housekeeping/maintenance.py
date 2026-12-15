@@ -407,13 +407,14 @@ class SQLiteSessionMaintenance(SessionPortability):
                 # Phase 3: reclaim expired tombstones and any newly unreferenced system prompts.
                 def _do_cleanup(conn):
                     prune_retired_tombstones(conn)
-                    if removed_ids:
-                        _delete_unreferenced_system_prompts(conn)
+                    # A previous pass may have committed its last delete but not this cleanup.
+                    _delete_unreferenced_system_prompts(conn)
                 try:
                     holder._execute_write(_do_cleanup)
                 except sqlite3.OperationalError as exc:
                     if not removed_ids or not is_sqlite_lock_error(exc):
                         raise
+                    incomplete = True
                     logger.warning("prune_sessions deferred post-delete cleanup after %d committed deletes", len(removed_ids))
         except BaseException as exc:
             if removed_ids:

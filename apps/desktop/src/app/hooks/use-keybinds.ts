@@ -154,7 +154,17 @@ function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolea
   // An in-flight drag owns Escape (HADESK-169): yield so dnd-kit / drag-session cancels the drag
   // without also aborting a running turn (`composer.cancel`). The open subagent popover owns it the
   // same way, so its dismissal never also answers a pending approval.
-  return event.key === 'Escape' && !isTopEscapeLayer(ESCAPE_PRIORITY.subagentPopover - 1)
+  if (event.key === 'Escape') {
+    return !isTopEscapeLayer(ESCAPE_PRIORITY.subagentPopover - 1)
+  }
+
+  // Keyboard ownership follows focus: a focused scroller that pages itself (the CSV table
+  // preview) keeps bare PageUp/PageDown instead of scrolling the conversation behind it.
+  return (
+    (combo === 'pageup' || combo === 'pagedown') &&
+    event.target instanceof Element &&
+    event.target.closest('[data-owns-page-keys]') !== null
+  )
 }
 
 function handlePreComboKey(event: KeyboardEvent): boolean {

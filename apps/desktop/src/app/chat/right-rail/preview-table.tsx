@@ -138,6 +138,7 @@ export function DelimitedTablePreview({
       <div
         aria-label={copy.regionLabel(label)}
         className="min-h-0 flex-1 overflow-auto"
+        data-owns-page-keys=""
         data-table-scroller=""
         ref={scrollRef}
         role="region"

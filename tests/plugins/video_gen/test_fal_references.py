@@ -115,3 +115,24 @@ def test_local_references_are_uploaded_per_kind_and_remote_urls_pass_through(mon
         expected += [("/home/u/v.mp4", "video", False), ("data:audio/mpeg;base64,AAAA", "audio", False)]
         assert payload["reference_video_urls"] == ["https://cdn/video"] and payload["reference_audio_urls"] == ["https://cdn/audio"]
     assert calls == expected
+
+
+def test_kling_45_preview_end_frame_is_direct_only_until_the_gateway_admits_it(monkeypatch):
+    """fal's v4.5-preview i2v takes end_image_url; the managed gateway does not yet (hermes-portal#2733), so the managed
+    route neither advertises nor sends it."""
+    from plugins.video_gen import fal as fal_plugin
+
+    monkeypatch.setenv("FAL_VIDEO_MODEL", "kling-v4.5-preview")
+    for managed in (False, True):
+        jobs: list = []
+        _stub_route(monkeypatch, managed=managed, jobs=jobs)
+        provider = fal_plugin.FALVideoGenProvider()
+        assert provider.capabilities()["supports_end_image"] is (not managed)
+        result = provider.generate("go", model="kling-v4.5-preview", image_url="https://s.png", end_image_url="https://e.png")
+        if managed:
+            assert result["error_type"] == "end_image_unsupported" and "managed" in result["error"] and jobs == []
+        else:
+            assert result["success"] is True
+            (endpoint, payload), = jobs
+            assert endpoint == "kling/v4.5-preview/image-to-video"
+            assert (payload["start_image_url"], payload["end_image_url"]) == ("https://s.png", "https://e.png")

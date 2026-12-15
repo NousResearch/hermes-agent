@@ -8,7 +8,7 @@ export const jaMeet = {
   modesHeading: 'メモの取り方',
   modes: {
     typedNotes: '手入力のメモ',
-    localMic: 'マイク（このデバイスで文字起こし）',
+    localMic: 'マイク録音（このデバイスのメモリ内に保持）',
     localCall: 'オンライン通話の音声',
     cloudTranscription: 'クラウド文字起こし',
     joiningBot: '会議ボット'
@@ -27,10 +27,7 @@ export const jaMeet = {
   permissionsNone: '権限は不要です',
   providerLabel: (name: string) => `${name} を使用`,
   reason: {
-    localTranscriptionUnverified: 'オフ: 文字起こしがこのデバイス内で行われることを確認できません',
     noLocalRecorder: 'オフ: Hermes にはまだデバイス上の会議レコーダーがありません',
-    transcriptionOnGateway: 'オフ: 文字起こしはこのデバイスではなく Hermes ゲートウェイで実行されます',
-    transcriptionHosted: 'オフ: 文字起こしにホスト型プロバイダーを使用します',
     noCallCapturePlugin: 'オフ: 通話音声を取り込むプラグインがインストールされていません',
     callCaptureInPlugin: (name: string) => `${name} から開始してください`,
     cloudOffByDefault: 'オフ: ここからクラウド文字起こしを開始することはありません',
@@ -57,5 +54,37 @@ export const jaMeet = {
   notesUnsent: 'どこにも送信されません。準備ができたらコピーしてください。',
   copyNotes: 'メモをコピー',
   discardNotes: 'メモを破棄',
-  ownerLocked: (owner: string) => `このメモはプロファイル ${owner} のものです。表示するには切り替えてください。`
+  ownerLocked: (owner: string) => `このメモはプロファイル ${owner} のものです。表示するには切り替えてください。`,
+  startRecording: '録音とメモを開始',
+  recording: {
+    heading: 'マイク録音',
+    destination: '保存先: このデバイスのメモリのみ。文字起こし、アップロード、モデルへの送信は行いません。',
+    state: {
+      starting: '開始中…',
+      recording: '録音中',
+      paused: '一時停止中',
+      stopped: '停止',
+      failed: '失敗'
+    },
+    pause: '一時停止',
+    resume: '再開',
+    stop: '停止',
+    discard: '録音を破棄',
+    playback: '録音を再生',
+    receipt: (duration: string, size: string) => `マイク音声を ${duration} 録音しました（${size}）。このデバイスのメモリ内にあります。文字起こしなし。保留中のアップロード: 0。`,
+    stopCause: {
+      user: 'ユーザーが停止しました。',
+      hidden: 'ウィンドウが非表示になったため停止しました。',
+      sleep: 'コンピューターがスリープまたはロックされたため停止しました。',
+      ownerChanged: 'エージェントまたはゲートウェイが変わったため停止しました。',
+      disconnected: 'ゲートウェイが切断されたため停止しました。',
+      deviceEnded: 'マイクが切断されたため停止しました。',
+      limit: 'メモリ内のサイズまたは長さの上限で停止しました。',
+      silence: '長い無音のため停止しました。',
+      failed: '録音に失敗しました。何も保持されていません。'
+    },
+    dismissWarning: '会議メモを閉じるとこの録音は破棄されます。何も保存されません。',
+    discardedNotice: '会議メモを閉じたため録音を破棄しました。何も保存・送信されていません。',
+    ownerLocked: (profile: string) => `この録音は別の接続のプロファイル ${profile} のものです。表示するには切り替えてください。`
+  }
 } satisfies MeetCopy

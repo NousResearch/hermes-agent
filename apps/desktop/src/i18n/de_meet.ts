@@ -8,7 +8,7 @@ export const deMeet = {
   modesHeading: 'Arten, Notizen zu machen',
   modes: {
     typedNotes: 'Getippte Notizen',
-    localMic: 'Mikrofon, auf diesem Gerät transkribiert',
+    localMic: 'Mikrofonaufnahme, im Speicher dieses Geräts',
     localCall: 'Audio aus Online-Anrufen',
     cloudTranscription: 'Cloud-Transkription',
     joiningBot: 'Besprechungs-Bot'
@@ -27,10 +27,7 @@ export const deMeet = {
   permissionsNone: 'Keine Berechtigungen nötig',
   providerLabel: (name: string) => `Nutzt ${name}`,
   reason: {
-    localTranscriptionUnverified: 'Aus: Es lässt sich nicht bestätigen, dass die Transkription auf diesem Gerät bleibt',
     noLocalRecorder: 'Aus: Hermes hat noch keinen Besprechungsrekorder auf dem Gerät',
-    transcriptionOnGateway: 'Aus: Die Transkription läuft auf dem Hermes-Gateway, nicht auf diesem Gerät',
-    transcriptionHosted: 'Aus: Die Transkription nutzt einen gehosteten Anbieter',
     noCallCapturePlugin: 'Aus: Kein installiertes Plugin nimmt Anrufaudio auf',
     callCaptureInPlugin: (name: string) => `Starte es über ${name}`,
     cloudOffByDefault: 'Aus: Cloud-Transkription wird hier nie gestartet',
@@ -57,5 +54,37 @@ export const deMeet = {
   notesUnsent: 'Nirgendwohin gesendet. Kopiere sie, wenn du so weit bist.',
   copyNotes: 'Notizen kopieren',
   discardNotes: 'Notizen verwerfen',
-  ownerLocked: (owner: string) => `Diese Notizen gehören zum Profil ${owner}. Wechsle zurück, um sie zu sehen.`
+  ownerLocked: (owner: string) => `Diese Notizen gehören zum Profil ${owner}. Wechsle zurück, um sie zu sehen.`,
+  startRecording: 'Aufnahme und Notizen starten',
+  recording: {
+    heading: 'Mikrofonaufnahme',
+    destination: 'Ziel: nur der Speicher dieses Geräts. Nicht transkribiert, nicht hochgeladen, an kein Modell gesendet.',
+    state: {
+      starting: 'Startet…',
+      recording: 'Aufnahme läuft',
+      paused: 'Pausiert',
+      stopped: 'Beendet',
+      failed: 'Fehlgeschlagen'
+    },
+    pause: 'Pausieren',
+    resume: 'Fortsetzen',
+    stop: 'Beenden',
+    discard: 'Aufnahme verwerfen',
+    playback: 'Aufnahme abspielen',
+    receipt: (duration: string, size: string) => `${duration} Mikrofonaudio aufgenommen (${size}), im Speicher dieses Geräts. Nicht transkribiert. Ausstehende Uploads: 0.`,
+    stopCause: {
+      user: 'Von dir beendet.',
+      hidden: 'Beendet, weil das Fenster ausgeblendet wurde.',
+      sleep: 'Beendet, weil der Computer im Ruhezustand oder gesperrt war.',
+      ownerChanged: 'Beendet, weil sich Agent oder Gateway geändert haben.',
+      disconnected: 'Beendet, weil die Gateway-Verbindung getrennt wurde.',
+      deviceEnded: 'Beendet, weil das Mikrofon getrennt wurde.',
+      limit: 'Beim Speicher- oder Längenlimit beendet.',
+      silence: 'Nach langer Stille beendet.',
+      failed: 'Aufnahme fehlgeschlagen. Nichts wurde behalten.'
+    },
+    dismissWarning: 'Schließen der Besprechungsnotizen verwirft diese Aufnahme. Nichts wird gespeichert.',
+    discardedNotice: 'Die Aufnahme wurde beim Schließen der Besprechungsnotizen verworfen. Nichts wurde gespeichert oder gesendet.',
+    ownerLocked: (profile: string) => `Diese Aufnahme gehört zum Profil ${profile} über eine andere Verbindung. Wechsle zurück, um sie zu sehen.`
+  }
 } satisfies MeetCopy

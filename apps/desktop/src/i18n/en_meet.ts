@@ -8,7 +8,7 @@ export const enMeet: MeetCopy = {
   modesHeading: 'Ways to take notes',
   modes: {
     typedNotes: 'Typed notes',
-    localMic: 'Microphone, transcribed on this device',
+    localMic: 'Microphone recording, kept in memory on this device',
     localCall: 'Online call audio',
     cloudTranscription: 'Cloud transcription',
     joiningBot: 'Meeting bot'
@@ -27,10 +27,7 @@ export const enMeet: MeetCopy = {
   permissionsNone: 'No permissions needed',
   providerLabel: name => `Uses ${name}`,
   reason: {
-    localTranscriptionUnverified: "Off: can't confirm transcription stays on this device",
     noLocalRecorder: 'Off: Hermes has no on-device meeting recorder yet',
-    transcriptionOnGateway: 'Off: transcription runs on the computer hosting Hermes, not this device',
-    transcriptionHosted: 'Off: transcription uses a hosted provider',
     noCallCapturePlugin: 'Off: no installed plugin captures call audio',
     callCaptureInPlugin: name => `Start it from ${name}`,
     cloudOffByDefault: 'Off: cloud transcription is never started from here',
@@ -57,5 +54,37 @@ export const enMeet: MeetCopy = {
   notesUnsent: 'Not sent anywhere. Copy them when you are ready.',
   copyNotes: 'Copy notes',
   discardNotes: 'Discard notes',
-  ownerLocked: owner => `These notes belong to the ${owner} agent. Switch back to it to see them.`
+  ownerLocked: owner => `These notes belong to the ${owner} agent. Switch back to it to see them.`,
+  startRecording: 'Start recording and notes',
+  recording: {
+    heading: 'Microphone recording',
+    destination: 'Destination: memory on this device only. Not transcribed, not uploaded, not sent to any model.',
+    state: {
+      starting: 'Starting…',
+      recording: 'Recording',
+      paused: 'Paused',
+      stopped: 'Stopped',
+      failed: 'Failed'
+    },
+    pause: 'Pause',
+    resume: 'Resume',
+    stop: 'Stop',
+    discard: 'Discard recording',
+    playback: 'Recording playback',
+    receipt: (duration, size) => `Recorded ${duration} of microphone audio (${size}), held in memory on this device. Not transcribed. Pending uploads: 0.`,
+    stopCause: {
+      user: 'Stopped by you.',
+      hidden: 'Stopped because the window was hidden.',
+      sleep: 'Stopped because the computer slept or locked.',
+      ownerChanged: 'Stopped because the agent or connection changed.',
+      disconnected: 'Stopped because the connection to Hermes dropped.',
+      deviceEnded: 'Stopped because the microphone was disconnected.',
+      limit: 'Stopped at the in-memory size or length limit.',
+      silence: 'Stopped after a long silence.',
+      failed: 'Recording failed. Nothing was kept.'
+    },
+    dismissWarning: 'Closing Meeting notes discards this recording. Nothing is saved.',
+    discardedNotice: 'The recording was discarded when Meeting notes closed. Nothing was saved or sent.',
+    ownerLocked: profile => `This recording belongs to the ${profile} agent on another connection. Switch back to it to see it.`
+  }
 }

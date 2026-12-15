@@ -25,10 +25,7 @@ export interface MeetCopy {
   permissionsNone: string
   providerLabel: (name: string) => string
   reason: {
-    localTranscriptionUnverified: string
     noLocalRecorder: string
-    transcriptionOnGateway: string
-    transcriptionHosted: string
     noCallCapturePlugin: string
     callCaptureInPlugin: (name: string) => string
     cloudOffByDefault: string
@@ -56,4 +53,32 @@ export interface MeetCopy {
   copyNotes: string
   discardNotes: string
   ownerLocked: (owner: string) => string
+  /** Start label when the in-memory mic recording starts alongside notes. */
+  startRecording: string
+  /** In-memory mic recording card (never transcribed, never uploaded). */
+  recording: {
+    heading: string
+    destination: string
+    state: { starting: string; recording: string; paused: string; stopped: string; failed: string }
+    pause: string
+    resume: string
+    stop: string
+    discard: string
+    playback: string
+    receipt: (duration: string, size: string) => string
+    stopCause: {
+      user: string
+      hidden: string
+      sleep: string
+      ownerChanged: string
+      disconnected: string
+      deviceEnded: string
+      limit: string
+      silence: string
+      failed: string
+    }
+    dismissWarning: string
+    discardedNotice: string
+    ownerLocked: (profile: string) => string
+  }
 }

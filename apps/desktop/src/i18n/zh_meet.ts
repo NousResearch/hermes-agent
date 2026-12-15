@@ -7,7 +7,7 @@ export const zhMeet = {
   modesHeading: '记笔记的方式',
   modes: {
     typedNotes: '手动输入笔记',
-    localMic: '麦克风，在本设备上转写',
+    localMic: '麦克风录音，仅保存在本设备内存中',
     localCall: '在线通话音频',
     cloudTranscription: '云端转写',
     joiningBot: '会议机器人'
@@ -26,10 +26,7 @@ export const zhMeet = {
   permissionsNone: '无需权限',
   providerLabel: (name: string) => `使用 ${name}`,
   reason: {
-    localTranscriptionUnverified: '已关闭：无法确认转写保留在本设备上',
     noLocalRecorder: '已关闭：Hermes 暂无设备端会议录音',
-    transcriptionOnGateway: '已关闭：转写在 Hermes 网关上运行，而不是本设备',
-    transcriptionHosted: '已关闭：转写使用托管服务商',
     noCallCapturePlugin: '已关闭：没有已安装的插件可采集通话音频',
     callCaptureInPlugin: (name: string) => `请从 ${name} 开始`,
     cloudOffByDefault: '已关闭：不会从这里启动云端转写',
@@ -56,5 +53,37 @@ export const zhMeet = {
   notesUnsent: '不会发送到任何地方。准备好后可复制。',
   copyNotes: '复制笔记',
   discardNotes: '丢弃笔记',
-  ownerLocked: (owner: string) => `这些笔记属于配置文件 ${owner}。切换回去即可查看。`
+  ownerLocked: (owner: string) => `这些笔记属于配置文件 ${owner}。切换回去即可查看。`,
+  startRecording: '开始录音和笔记',
+  recording: {
+    heading: '麦克风录音',
+    destination: '去向：仅本设备内存。不转写、不上传、不发送给任何模型。',
+    state: {
+      starting: '正在开始…',
+      recording: '正在录音',
+      paused: '已暂停',
+      stopped: '已停止',
+      failed: '失败'
+    },
+    pause: '暂停',
+    resume: '继续',
+    stop: '停止',
+    discard: '丢弃录音',
+    playback: '播放录音',
+    receipt: (duration: string, size: string) => `已录制 ${duration} 麦克风音频（${size}），保存在本设备内存中。未转写。待上传：0。`,
+    stopCause: {
+      user: '由你停止。',
+      hidden: '因窗口被隐藏而停止。',
+      sleep: '因电脑休眠或锁定而停止。',
+      ownerChanged: '因智能体或网关变更而停止。',
+      disconnected: '因网关断开而停止。',
+      deviceEnded: '因麦克风断开而停止。',
+      limit: '已达到内存大小或时长上限而停止。',
+      silence: '因长时间静音而停止。',
+      failed: '录音失败，未保留任何内容。'
+    },
+    dismissWarning: '关闭会议笔记将丢弃此录音，不会保存任何内容。',
+    discardedNotice: '关闭会议笔记时已丢弃录音，未保存或发送任何内容。',
+    ownerLocked: (profile: string) => `此录音属于另一连接上的配置文件 ${profile}。切换回去即可查看。`
+  }
 } satisfies MeetCopy

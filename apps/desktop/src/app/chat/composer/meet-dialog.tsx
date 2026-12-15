@@ -33,12 +33,25 @@ import { cn } from '@/lib/utils'
 import {
   $meetInventory,
   $meetNotes,
+  $meetNotice,
+  $meetRecorderFactory,
+  $meetRecording,
+  cleanupMeetOnDismiss,
+  currentMeetOwner,
   discardMeetNotes,
   loadMeetInventory,
+  meetGatewayIdentity,
+  type MeetOwner,
+  meetOwnerKey,
+  sameMeetOwner,
   startMeetNotes,
+  startMeetRecording,
   updateMeetNotes
 } from '@/store/meet'
 import { $activeProfile } from '@/store/profile'
+import { $connection } from '@/store/session'
+
+import { MeetRecordingCard } from './meet-recording-card'
 
 const MODE_KEY: Record<MeetModeId, keyof MeetCopy['modes']> = {
   'typed-notes': 'typedNotes',
@@ -78,14 +91,8 @@ function reasonText(m: MeetCopy, row: MeetModeRow): null | string {
       return null
     case 'call-capture-in-plugin':
       return m.reason.callCaptureInPlugin(row.provider ?? '')
-    case 'local-transcription-unverified':
-      return m.reason.localTranscriptionUnverified
     case 'no-local-recorder':
       return m.reason.noLocalRecorder
-    case 'transcription-on-gateway':
-      return m.reason.transcriptionOnGateway
-    case 'transcription-hosted':
-      return m.reason.transcriptionHosted
     case 'no-call-capture-plugin':
       return m.reason.noCallCapturePlugin
     case 'cloud-off-by-default':
@@ -175,18 +182,18 @@ function SettingChoice({
   )
 }
 
-function NotesView({ m, owner }: { m: MeetCopy; owner: string }) {
+function NotesView({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
   const notes = useStore($meetNotes)
 
   if (!notes) {
     return null
   }
 
-  // A profile switch must never surface another profile's notes.
-  if (notes.owner !== owner) {
+  // A profile or gateway switch must never surface another owner's notes.
+  if (!sameMeetOwner(notes.owner, owner)) {
     return (
       <p className="text-sm" data-meet-owner-locked role="status">
-        {m.ownerLocked(notes.owner)}
+        {m.ownerLocked(notes.owner.profile)}
       </p>
     )
   }
@@ -278,18 +285,20 @@ function MicTest({
  * Typed notes never wait on audio readiness; any audio capture needs the
  * readiness card's `canStart` on top of consent.
  */
-function MeetSetup({ m, owner }: { m: MeetCopy; owner: string }) {
+function MeetSetup({ m, owner }: { m: MeetCopy; owner: MeetOwner }) {
   const inventory = useStore($meetInventory)
-  // No meeting recorder exists to wire (the backend inventory is read-only),
-  // so the mic row stays off with its reason even when local STT is private.
-  const rows = buildMeetModes(inventory, false)
+  // The mic row is an in-memory recording, independent of STT: on only when
+  // a recorder is wired, never because transcription happens to be local.
+  const recorderWired = useStore($meetRecorderFactory) !== null
+  const rows = buildMeetModes(inventory, recorderWired)
+  const ownerKey = meetOwnerKey(owner)
   const [mode, setMode] = useState<MeetModeId>('typed-notes')
   const [setting, setSetting] = useState<MeetSetting | null>(null)
   const [consent, setConsent] = useState<MeetConsentSnapshot | null>(null)
   const [readiness, setReadiness] = useState<MeetingAudioReadiness | null>(null)
   const row = rows.find(r => r.id === mode)
   const audioReady = readiness?.canStart === true
-  const refusal = meetStartRefusal({ audioReady, consent, current: { owner, row }, setting })
+  const refusal = meetStartRefusal({ audioReady, consent, current: { owner: ownerKey, row }, setting })
   // An unanswered setting is not a refusal yet; remote/unsure is.
   const showRefusal = refusal && (setting !== null || consent !== null)
   const micRow = rows.find(r => r.id === 'local-mic')
@@ -318,7 +327,7 @@ function MeetSetup({ m, owner }: { m: MeetCopy; owner: string }) {
         <Checkbox
           checked={consent !== null}
           onCheckedChange={checked =>
-            setConsent(checked === true ? { owner, mode, provider: row?.provider ?? null } : null)
+            setConsent(checked === true ? { owner: ownerKey, mode, provider: row?.provider ?? null } : null)
           }
         />
         {m.consentLabel}
@@ -330,17 +339,26 @@ function MeetSetup({ m, owner }: { m: MeetCopy; owner: string }) {
       ) : null}
       <DialogFooter>
         <Button
-          disabled={refusal !== null || mode !== 'typed-notes'}
+          disabled={refusal !== null || (mode !== 'typed-notes' && mode !== 'local-mic')}
           onClick={() => {
-            const live = { owner: $activeProfile.get(), row }
+            // Re-check against the live owner at press time: never start for
+            // an owner that drifted since consent.
+            const liveOwner = currentMeetOwner()
+            const live = { owner: meetOwnerKey(liveOwner), row }
 
-            if (meetStartRefusal({ audioReady, consent, current: live, setting }) === null) {
-              startMeetNotes(owner)
+            if (meetStartRefusal({ audioReady, consent, current: live, setting }) !== null) {
+              return
             }
+
+            if (mode === 'local-mic' && readiness) {
+              void startMeetRecording(liveOwner, readiness)
+            }
+
+            startMeetNotes(liveOwner)
           }}
           type="button"
         >
-          {m.start}
+          {mode === 'local-mic' ? m.startRecording : m.start}
         </Button>
       </DialogFooter>
     </div>
@@ -350,25 +368,44 @@ function MeetSetup({ m, owner }: { m: MeetCopy; owner: string }) {
 export function MeetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useI18n()
   const m = t.meet
-  const owner = useStore($activeProfile)
+  const profile = useStore($activeProfile)
+  const gateway = meetGatewayIdentity(useStore($connection))
+  const owner: MeetOwner = { profile, gateway }
   const notes = useStore($meetNotes)
+  const recording = useStore($meetRecording)
+  const notice = useStore($meetNotice)
 
   useEffect(() => {
     if (open) {
-      void loadMeetInventory(owner)
+      void loadMeetInventory(profile)
     }
-  }, [open, owner])
+  }, [open, profile])
+
+  // Any way the dialog goes away (close button, Escape, outside click, or the
+  // host unmounting it) discards the in-memory recording.
+  useEffect(() => {
+    if (!open) {
+      cleanupMeetOnDismiss()
+    }
+  }, [open])
+  useEffect(() => () => cleanupMeetOnDismiss(), [])
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent className="max-w-lg" data-slot="meet-dialog">
+      <DialogContent className="flex max-h-[85vh] max-w-lg flex-col overflow-y-auto" data-slot="meet-dialog">
         <DialogHeader>
           <DialogTitle>{m.title}</DialogTitle>
           <DialogDescription>{m.description}</DialogDescription>
         </DialogHeader>
+        {open && notice === 'recording-discarded' ? (
+          <p className="text-muted-foreground text-xs" data-meet-notice={notice} role="status">
+            {m.recording.discardedNotice}
+          </p>
+        ) : null}
+        {open && recording ? <MeetRecordingCard m={m} owner={owner} /> : null}
         {/* Remounts per open, so consent and setting are always fresh. */}
-        {/* Keyed by owner: a profile switch remounts, dropping consent, setting and readiness. */}
-        {open && !notes ? <MeetSetup key={owner} m={m} owner={owner} /> : null}
+        {/* Keyed by owner: a profile or gateway switch remounts, dropping consent, setting and readiness. */}
+        {open && !notes ? <MeetSetup key={meetOwnerKey(owner)} m={m} owner={owner} /> : null}
         {open && notes ? <NotesView m={m} owner={owner} /> : null}
       </DialogContent>
     </Dialog>

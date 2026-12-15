@@ -6,7 +6,7 @@ const byId = (inventory: MeetInventory | null) =>
   Object.fromEntries(buildMeetModes(inventory).map(row => [row.id, row]))
 
 describe('buildMeetModes', () => {
-  it('declining bot and cloud leaves only local routes, each off with a reason unless guaranteed', () => {
+  it('declining bot and cloud leaves only local routes; the mic recorder ignores STT entirely', () => {
     const installed: MeetInventory = {
       localTranscription: { guaranteed: false, provider: 'local-whisper' },
       plugins: [
@@ -24,7 +24,7 @@ describe('buildMeetModes', () => {
       const rows = byId(inventory)
 
       expect(rows['typed-notes']).toMatchObject({ available: true, destination: 'this-device', permissions: [] })
-      expect(rows['local-mic']).toMatchObject({ available: false, reason: 'local-transcription-unverified' })
+      expect(rows['local-mic']).toMatchObject({ available: false, reason: 'no-local-recorder' })
       expect(rows['cloud-transcription']).toMatchObject({ available: false, reason: 'cloud-off-by-default' })
       expect(rows['joining-bot']).toMatchObject({ available: false, reason: 'bot-off-by-default' })
       expect(rows['local-call']?.available).toBe(false)
@@ -41,11 +41,16 @@ describe('buildMeetModes', () => {
       available: false,
       reason: 'no-local-recorder'
     })
-    expect(
-      buildMeetModes({ localTranscription: { guaranteed: true, provider: 'local' } }, true).find(
-        r => r.id === 'local-mic'
-      )
-    ).toMatchObject({ available: true, provider: 'local' })
+
+    // A wired in-memory recorder is on whatever STT says (hosted, gateway, none):
+    // it records, it never transcribes.
+    for (const inventory of [null, { localTranscription: { guaranteed: false, where: 'hosted' as const } }]) {
+      expect(buildMeetModes(inventory, true).find(r => r.id === 'local-mic')).toMatchObject({
+        available: true,
+        provider: null,
+        reason: null
+      })
+    }
   })
 })
 
@@ -79,7 +84,7 @@ describe('meetStartRefusal', () => {
       })
     ).toBe('mode-unavailable')
     // Audio capture needs the readiness card's canStart on top of consent; typed notes never do.
-    const micOk = { owner: 'work', mode: 'local-mic' as const, provider: 'b' }
+    const micOk = { owner: 'work', mode: 'local-mic' as const, provider: null }
 
     expect(meetStartRefusal({ consent: micOk, current: { owner: 'work', row: mic }, setting: 'in-room' })).toBe(
       'audio-not-ready'
@@ -142,14 +147,12 @@ describe('meetInventoryFromRoutes', () => {
     const gateway = withDestination({ id: 'gateway_stt', kind: 'hosted' })
 
     expect(gateway?.localTranscription).toMatchObject({ guaranteed: false, where: 'gateway' })
-    expect(buildMeetModes(gateway)[1]?.reason).toBe('transcription-on-gateway')
     expect(withDestination({ id: 'stt_provider', kind: 'unknown' })?.localTranscription).toMatchObject({
       guaranteed: false,
       where: 'unknown'
     })
-    expect(buildMeetModes(withDestination({ id: 'stt_provider', kind: 'hosted' }))[1]?.reason).toBe(
-      'transcription-hosted'
-    )
+    // The in-memory mic recorder never reads where STT runs.
+    expect(buildMeetModes(gateway, true)[1]).toMatchObject({ available: true, reason: null })
 
     const rows = Object.fromEntries(buildMeetModes(meetInventoryFromRoutes(response, true)).map(r => [r.id, r]))
 

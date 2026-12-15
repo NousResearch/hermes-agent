@@ -8,7 +8,7 @@ export const arMeet = {
   modesHeading: 'طرق تدوين الملاحظات',
   modes: {
     typedNotes: 'ملاحظات مكتوبة',
-    localMic: 'الميكروفون، مع التفريغ على هذا الجهاز',
+    localMic: 'تسجيل الميكروفون، يُحفظ في ذاكرة هذا الجهاز',
     localCall: 'صوت المكالمات عبر الإنترنت',
     cloudTranscription: 'التفريغ السحابي',
     joiningBot: 'روبوت الاجتماعات'
@@ -27,10 +27,7 @@ export const arMeet = {
   permissionsNone: 'لا تحتاج أي أذونات',
   providerLabel: (name: string) => `يستخدم ${name}`,
   reason: {
-    localTranscriptionUnverified: 'متوقف: لا يمكن التأكد من أن التفريغ يبقى على هذا الجهاز',
     noLocalRecorder: 'متوقف: لا يملك Hermes بعد مسجّل اجتماعات على الجهاز',
-    transcriptionOnGateway: 'متوقف: يجري التفريغ على بوابة Hermes وليس على هذا الجهاز',
-    transcriptionHosted: 'متوقف: يستخدم التفريغ مزوّدًا مستضافًا',
     noCallCapturePlugin: 'متوقف: لا توجد إضافة مثبتة تلتقط صوت المكالمات',
     callCaptureInPlugin: (name: string) => `ابدأه من ${name}`,
     cloudOffByDefault: 'متوقف: لا يبدأ التفريغ السحابي من هنا أبدًا',
@@ -57,5 +54,37 @@ export const arMeet = {
   notesUnsent: 'لا تُرسل إلى أي مكان. انسخها عندما تكون جاهزًا.',
   copyNotes: 'نسخ الملاحظات',
   discardNotes: 'تجاهل الملاحظات',
-  ownerLocked: (owner: string) => `هذه الملاحظات تخص الملف الشخصي ${owner}. عُد إليه لرؤيتها.`
+  ownerLocked: (owner: string) => `هذه الملاحظات تخص الملف الشخصي ${owner}. عُد إليه لرؤيتها.`,
+  startRecording: 'بدء التسجيل والملاحظات',
+  recording: {
+    heading: 'تسجيل الميكروفون',
+    destination: 'الوجهة: ذاكرة هذا الجهاز فقط. لا تفريغ ولا رفع ولا إرسال إلى أي نموذج.',
+    state: {
+      starting: 'جارٍ البدء…',
+      recording: 'جارٍ التسجيل',
+      paused: 'متوقف مؤقتًا',
+      stopped: 'متوقف',
+      failed: 'فشل'
+    },
+    pause: 'إيقاف مؤقت',
+    resume: 'استئناف',
+    stop: 'إيقاف',
+    discard: 'تجاهل التسجيل',
+    playback: 'تشغيل التسجيل',
+    receipt: (duration: string, size: string) => `تم تسجيل ${duration} من صوت الميكروفون (${size})، محفوظ في ذاكرة هذا الجهاز. دون تفريغ. عمليات الرفع المعلقة: 0.`,
+    stopCause: {
+      user: 'أوقفته أنت.',
+      hidden: 'توقف لأن النافذة أُخفيت.',
+      sleep: 'توقف لأن الحاسوب دخل في السكون أو قُفل.',
+      ownerChanged: 'توقف لأن الوكيل أو البوابة تغيّر.',
+      disconnected: 'توقف لأن البوابة انقطعت.',
+      deviceEnded: 'توقف لأن الميكروفون فُصل.',
+      limit: 'توقف عند حد الحجم أو المدة في الذاكرة.',
+      silence: 'توقف بعد صمت طويل.',
+      failed: 'فشل التسجيل. لم يُحفظ شيء.'
+    },
+    dismissWarning: 'إغلاق ملاحظات الاجتماع يتجاهل هذا التسجيل. لا يُحفظ شيء.',
+    discardedNotice: 'تم تجاهل التسجيل عند إغلاق ملاحظات الاجتماع. لم يُحفظ أو يُرسل شيء.',
+    ownerLocked: (profile: string) => `هذا التسجيل يخص الملف الشخصي ${profile} على اتصال آخر. عُد إليه لرؤيته.`
+  }
 } satisfies MeetCopy

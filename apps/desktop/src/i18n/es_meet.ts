@@ -8,7 +8,7 @@ export const esMeet = {
   modesHeading: 'Formas de tomar notas',
   modes: {
     typedNotes: 'Notas escritas',
-    localMic: 'Micrófono, transcrito en este dispositivo',
+    localMic: 'Grabación del micrófono, en la memoria de este dispositivo',
     localCall: 'Audio de llamadas en línea',
     cloudTranscription: 'Transcripción en la nube',
     joiningBot: 'Bot de reunión'
@@ -27,11 +27,7 @@ export const esMeet = {
   permissionsNone: 'No necesita permisos',
   providerLabel: (name: string) => `Usa ${name}`,
   reason: {
-    localTranscriptionUnverified:
-      'Desactivado: no se puede confirmar que la transcripción se quede en este dispositivo',
     noLocalRecorder: 'Desactivado: Hermes aún no tiene un grabador de reuniones en el dispositivo',
-    transcriptionOnGateway: 'Desactivado: la transcripción se ejecuta en el gateway de Hermes, no en este dispositivo',
-    transcriptionHosted: 'Desactivado: la transcripción usa un proveedor alojado',
     noCallCapturePlugin: 'Desactivado: ningún plugin instalado captura el audio de llamadas',
     callCaptureInPlugin: (name: string) => `Inícialo desde ${name}`,
     cloudOffByDefault: 'Desactivado: la transcripción en la nube nunca se inicia desde aquí',
@@ -58,5 +54,37 @@ export const esMeet = {
   notesUnsent: 'No se envían a ningún sitio. Cópialas cuando quieras.',
   copyNotes: 'Copiar notas',
   discardNotes: 'Descartar notas',
-  ownerLocked: (owner: string) => `Estas notas pertenecen al perfil ${owner}. Vuelve a él para verlas.`
+  ownerLocked: (owner: string) => `Estas notas pertenecen al perfil ${owner}. Vuelve a él para verlas.`,
+  startRecording: 'Empezar grabación y notas',
+  recording: {
+    heading: 'Grabación del micrófono',
+    destination: 'Destino: solo la memoria de este dispositivo. Sin transcribir, sin subir, sin enviar a ningún modelo.',
+    state: {
+      starting: 'Iniciando…',
+      recording: 'Grabando',
+      paused: 'En pausa',
+      stopped: 'Detenida',
+      failed: 'Falló'
+    },
+    pause: 'Pausar',
+    resume: 'Reanudar',
+    stop: 'Detener',
+    discard: 'Descartar grabación',
+    playback: 'Reproducir grabación',
+    receipt: (duration: string, size: string) => `Se grabaron ${duration} de audio del micrófono (${size}), en la memoria de este dispositivo. Sin transcribir. Subidas pendientes: 0.`,
+    stopCause: {
+      user: 'Detenida por ti.',
+      hidden: 'Detenida porque se ocultó la ventana.',
+      sleep: 'Detenida porque el equipo se suspendió o bloqueó.',
+      ownerChanged: 'Detenida porque cambió el agente o el gateway.',
+      disconnected: 'Detenida porque se desconectó el gateway.',
+      deviceEnded: 'Detenida porque se desconectó el micrófono.',
+      limit: 'Detenida al llegar al límite de tamaño o duración en memoria.',
+      silence: 'Detenida tras un largo silencio.',
+      failed: 'La grabación falló. No se conservó nada.'
+    },
+    dismissWarning: 'Al cerrar Notas de reunión se descarta esta grabación. No se guarda nada.',
+    discardedNotice: 'La grabación se descartó al cerrar Notas de reunión. No se guardó ni envió nada.',
+    ownerLocked: (profile: string) => `Esta grabación pertenece al perfil ${profile} en otra conexión. Vuelve a él para verla.`
+  }
 } satisfies MeetCopy

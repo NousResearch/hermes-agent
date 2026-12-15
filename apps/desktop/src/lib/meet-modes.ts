@@ -7,9 +7,11 @@
  * mic, installs a plugin, enables a provider or sends anything.
  *
  * Privacy defaults are fixed here, not configurable from the menu: a joining
- * bot and cloud transcription are never offered as a start route, and the
- * mic-only recorder stays off unless the backend guarantees transcription
- * runs on this device at execution time. Typed notes are always available.
+ * bot and cloud transcription are never offered as a start route. The mic
+ * route is a plain in-memory recording on this device (no transcription, no
+ * upload, no inference), so it does not depend on speech-to-text at all: it
+ * is on only when an in-memory recorder is wired. Typed notes are always
+ * available.
  */
 
 export type MeetModeId = 'typed-notes' | 'local-mic' | 'local-call' | 'cloud-transcription' | 'joining-bot'
@@ -19,10 +21,7 @@ export type MeetDestination = 'this-device' | 'external-service' | 'meeting-part
 export type MeetPermission = 'microphone' | 'system-audio' | 'meeting-admission' | 'external-account'
 
 export type MeetUnavailableReason =
-  | 'local-transcription-unverified'
   | 'no-local-recorder'
-  | 'transcription-on-gateway'
-  | 'transcription-hosted'
   | 'no-call-capture-plugin'
   | 'call-capture-in-plugin'
   | 'cloud-off-by-default'
@@ -85,13 +84,6 @@ export const MEET_MODE_ORDER: readonly MeetModeId[] = [
   'joining-bot'
 ]
 
-const UNGUARANTEED_REASON: Record<MeetTranscriptionWhere, MeetUnavailableReason> = {
-  'on-device': 'local-transcription-unverified',
-  gateway: 'transcription-on-gateway',
-  hosted: 'transcription-hosted',
-  unknown: 'local-transcription-unverified'
-}
-
 function installedProvider(inventory: MeetInventory | null, mode: MeetModeId): null | string {
   const plugin = inventory?.plugins?.find(p => p.installed && p.modes.includes(mode))
 
@@ -108,22 +100,12 @@ function rowState(
   switch (id) {
     case 'typed-notes':
       return { available: true, provider: null, reason: null }
-    case 'local-mic': {
-      const local = inventory?.localTranscription
-      // Only an affirmative backend guarantee unlocks the recorder: unknown,
-      // missing or "probably local" all keep it off.
-      const guaranteed = local?.guaranteed === true
-
-      if (!guaranteed) {
-        return { available: false, provider: null, reason: UNGUARANTEED_REASON[local?.where ?? 'unknown'] }
-      }
-
-      // Guaranteed-local STT alone records nothing: the backend exposes no
-      // meeting recorder, so the row says so instead of pretending.
+    case 'local-mic':
+      // A recording kept in memory, never transcribed or sent: speech-to-text
+      // (local, gateway or hosted) has no say here. Off until a recorder is wired.
       return recorderWired
-        ? { available: true, provider: local?.provider ?? null, reason: null }
-        : { available: false, provider: local?.provider ?? null, reason: 'no-local-recorder' }
-    }
+        ? { available: true, provider: null, reason: null }
+        : { available: false, provider: null, reason: 'no-local-recorder' }
     case 'local-call':
       // Remote-participant audio is a plugin's job; this menu never starts it.
       return { available: false, provider, reason: provider ? 'call-capture-in-plugin' : 'no-call-capture-plugin' }

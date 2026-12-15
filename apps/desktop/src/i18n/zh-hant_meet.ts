@@ -7,7 +7,7 @@ export const zhHantMeet = {
   modesHeading: '記筆記的方式',
   modes: {
     typedNotes: '手動輸入筆記',
-    localMic: '麥克風，在本裝置上轉寫',
+    localMic: '麥克風錄音，僅保存在本裝置記憶體中',
     localCall: '線上通話音訊',
     cloudTranscription: '雲端轉寫',
     joiningBot: '會議機器人'
@@ -26,10 +26,7 @@ export const zhHantMeet = {
   permissionsNone: '不需要權限',
   providerLabel: (name: string) => `使用 ${name}`,
   reason: {
-    localTranscriptionUnverified: '已關閉：無法確認轉寫保留在本裝置上',
     noLocalRecorder: '已關閉：Hermes 尚無裝置端會議錄音',
-    transcriptionOnGateway: '已關閉：轉寫在 Hermes 閘道上執行，而非本裝置',
-    transcriptionHosted: '已關閉：轉寫使用託管服務商',
     noCallCapturePlugin: '已關閉：沒有已安裝的外掛可擷取通話音訊',
     callCaptureInPlugin: (name: string) => `請從 ${name} 開始`,
     cloudOffByDefault: '已關閉：不會從這裡啟動雲端轉寫',
@@ -56,5 +53,37 @@ export const zhHantMeet = {
   notesUnsent: '不會傳送到任何地方。準備好後可複製。',
   copyNotes: '複製筆記',
   discardNotes: '捨棄筆記',
-  ownerLocked: (owner: string) => `這些筆記屬於設定檔 ${owner}。切換回去即可檢視。`
+  ownerLocked: (owner: string) => `這些筆記屬於設定檔 ${owner}。切換回去即可檢視。`,
+  startRecording: '開始錄音和筆記',
+  recording: {
+    heading: '麥克風錄音',
+    destination: '去向：僅本裝置記憶體。不轉寫、不上傳、不傳送給任何模型。',
+    state: {
+      starting: '正在開始…',
+      recording: '正在錄音',
+      paused: '已暫停',
+      stopped: '已停止',
+      failed: '失敗'
+    },
+    pause: '暫停',
+    resume: '繼續',
+    stop: '停止',
+    discard: '捨棄錄音',
+    playback: '播放錄音',
+    receipt: (duration: string, size: string) => `已錄製 ${duration} 麥克風音訊（${size}），保存在本裝置記憶體中。未轉寫。待上傳：0。`,
+    stopCause: {
+      user: '由你停止。',
+      hidden: '因視窗被隱藏而停止。',
+      sleep: '因電腦睡眠或鎖定而停止。',
+      ownerChanged: '因代理或閘道變更而停止。',
+      disconnected: '因閘道中斷連線而停止。',
+      deviceEnded: '因麥克風中斷而停止。',
+      limit: '已達到記憶體大小或時長上限而停止。',
+      silence: '因長時間靜音而停止。',
+      failed: '錄音失敗，未保留任何內容。'
+    },
+    dismissWarning: '關閉會議筆記將捨棄此錄音，不會儲存任何內容。',
+    discardedNotice: '關閉會議筆記時已捨棄錄音，未儲存或傳送任何內容。',
+    ownerLocked: (profile: string) => `此錄音屬於另一連線上的設定檔 ${profile}。切換回去即可檢視。`
+  }
 } satisfies MeetCopy

@@ -7,9 +7,16 @@ import { useSessionView } from '@/app/chat/session-view'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { $subagentsBySession } from '@/store/subagents'
 
-import { delegateRowsFromCall, type DelegateRowStatus, mergeDelegateRows } from './delegate-model'
-import type { ToolPart } from './fallback-model'
-import { WorkTaskList, type WorkTaskRowModel, workTaskStatus } from './work-task'
+import {
+  delegateProgress,
+  type DelegateRow,
+  delegateRowsFromCall,
+  type DelegateRowStatus,
+  isDelegateRowLive,
+  mergeDelegateRows
+} from './delegate-model'
+import { formatDurationSeconds, type ToolPart } from './fallback-model'
+import { ToolRunTicker } from './run-ticker'
 
 function taskOf(row: {
   activity: string[]
@@ -27,6 +34,29 @@ function taskOf(row: {
     ...(row.sessionId ? { sessionId: row.sessionId } : {}),
     status: workTaskStatus(row.status)
   }
+}
+
+/**
+ * One line over a multi-task card: how many of the call's children have
+ * settled, how many run, how many still wait. A 40-file fan-out run a few at a
+ * time is a long list; this is the part you read without scrolling it.
+ */
+function DelegateProgressLine({ rows }: { rows: readonly DelegateRow[] }) {
+  const { t } = useI18n()
+  const copy = t.assistant.tool
+  const { done, running, total, waiting } = delegateProgress(rows)
+
+  const parts = [
+    copy.delegateDone(done, total),
+    running > 0 ? copy.delegateRunning(running) : '',
+    waiting > 0 ? copy.delegateWaiting(waiting) : ''
+  ].filter(Boolean)
+
+  return (
+    <div className={cn(SCAFFOLD_META_CLASS, 'px-1')} data-conversation-scaffold="" data-slot="delegate-progress">
+      {parts.join(' · ')}
+    </div>
+  )
 }
 
 /**
@@ -60,8 +90,11 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
   }
 
   return (
-    <div data-delegate-card="" data-slot="tool-block">
-      <WorkTaskList tasks={tasks} />
+    <div className="grid grid-cols-1 min-w-0 gap-(--tool-row-gap)" data-delegate-card="" data-slot="tool-block">
+      {rows.length > 1 && <DelegateProgressLine rows={rows} />}
+      {rows.map(row => (
+        <DelegateRowView key={row.id} row={row} />
+      ))}
     </div>
   )
 })

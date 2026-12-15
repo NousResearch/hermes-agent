@@ -38,10 +38,12 @@ Stdlib only; no network access.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import re
 import shlex
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -56,7 +58,14 @@ class CohortError(ValueError):
 
 def normalize(name: str) -> str:
     """Case-, punctuation- and whitespace-insensitive matching key (Unicode letters and digits kept)."""
-    return re.sub(r"[\W_]+", " ", str(name).casefold()).strip()
+    # Marks attached to a letter can change its sound and identity (सोनी vs सैनी).
+    key = []
+    for char in unicodedata.normalize("NFC", str(name).casefold()):
+        if char.isalnum() or (key and key[-1] != " " and unicodedata.category(char).startswith("M")):
+            key.append(char)
+        elif key and key[-1] != " ":
+            key.append(" ")
+    return "".join(key).rstrip()
 
 
 def same_value(a: str, b: str) -> bool:
@@ -100,17 +109,29 @@ class Row:
     missing: list[str] = field(default_factory=list)
 
 
+def _strings(item: dict, key: str) -> tuple[str, ...]:
+    values = item.get(key, [])
+    if not isinstance(values, list) or not all(isinstance(v, str) and v.strip() for v in values):
+        raise CohortError(f"{key} must be a list of nonblank strings")
+    return tuple(values)
+
+
 def load_cohort(path: Path) -> Cohort:
     raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not isinstance(raw.get("entities"), list):
+        raise CohortError("cohort needs a list of entities")
+    levels = tuple(normalize(level) for level in _strings(raw, "maturity_levels"))
+    if "" in levels:
+        raise CohortError("each maturity level needs letters or digits")
     entities = []
     seen: set[str] = set()
-    for item in raw.get("entities") or []:
-        if not item.get("id") or not item.get("name"):
+    for item in raw["entities"]:
+        if not isinstance(item, dict) or not item.get("id") or not item.get("name"):
             raise CohortError(f"cohort entity needs a stable id and a name: {item!r}")
         if str(item["id"]) in seen:
             raise CohortError(f"duplicate entity id {item['id']!r}: every entity needs its own stable id")
         seen.add(str(item["id"]))
-        entities.append(Entity(str(item["id"]), str(item["name"]), tuple(map(str, item.get("aliases") or ()))))
+        entities.append(Entity(str(item["id"]), str(item["name"]), _strings(item, "aliases")))
     if not entities:
         raise CohortError("cohort has no entities")
     floor = int(raw.get("evidence_floor", 1))
@@ -118,8 +139,8 @@ def load_cohort(path: Path) -> Cohort:
         raise CohortError("evidence_floor must be zero or more")
     return Cohort(
         entities=tuple(entities),
-        required_fields=tuple(raw.get("required_fields") or ()),
-        maturity_levels=tuple(normalize(level) for level in raw.get("maturity_levels") or ()),
+        required_fields=_strings(raw, "required_fields"),
+        maturity_levels=levels,
         evidence_floor=floor,
         intent=str(raw.get("intent") or ""),
     )
@@ -148,8 +169,22 @@ def load_results(paths: list[Path]) -> list[dict]:
         if text.startswith("["):
             records.extend(json.loads(text))
         else:
-            records.extend(json.loads(line) for line in text.splitlines() if line.strip())
+            records.extend(json.loads(line) for line in text.split("\n") if line.strip())
     return records
+
+
+def _resource_path(path: str) -> str:
+    """Remove literal dot segments, keeping empty segments (repeated slashes)."""
+    segments = []
+    for part in path.split("/")[1:]:  # HTTP authority paths are absolute or empty.
+        if part == "..":
+            if segments:
+                segments.pop()
+        elif part != ".":
+            segments.append(part)
+    if path.endswith(("/.", "/..")):
+        segments.append("")
+    return "/" + "/".join(segments)
 
 
 def _merge_sources(row: Row, record: dict) -> None:
@@ -167,7 +202,9 @@ def _merge_sources(row: Row, record: dict) -> None:
             parts = urlsplit(trimmed)
             host = parts.hostname or ""
             port = parts.port  # Forces validation of nonnumeric and out-of-range ports.
-            if ":" not in host:  # urlsplit already checks bracketed IPv6 literals.
+            if ":" in host:
+                host = ipaddress.IPv6Address(host).compressed
+            else:
                 host = host.encode("idna").decode("ascii").removesuffix(".")
                 if len(host) > 253 or not all(
                     re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?", label) for label in host.split(".")
@@ -180,7 +217,7 @@ def _merge_sources(row: Row, record: dict) -> None:
         # One vote per resource across aliases and retries; keep the first spelling for display.
         if port is None:
             port = 443 if parts.scheme == "https" else 80
-        key = (parts.scheme, host.lower(), port, parts.path or "/", parts.query)
+        key = (parts.scheme, host.lower(), port, _resource_path(parts.path), parts.query)
         row.sources.setdefault(key, trimmed)
 
 

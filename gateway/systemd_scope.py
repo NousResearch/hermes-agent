@@ -112,9 +112,6 @@ def _worker_memory_max_bytes() -> int:
     ``TERMINAL_LOCAL_MEMORY_MAX_MB`` is honored only when it *tightens* the result,
     so this isolation composes with the local-memory guard (PR #57121) instead of
     giving it a second way to widen the bound.
-
-    The proposed local-memory-guard environment override is honored when it tightens the safe bound, so this
-    isolation composes with PR #57121 instead of inventing a second knob.
     """
     override_bound: Optional[int] = None
     override = os.getenv("TERMINAL_LOCAL_MEMORY_MAX_MB", "").strip()

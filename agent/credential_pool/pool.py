@@ -833,7 +833,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     # ---- refresh -----------------------------------------------------------
 
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
-                       allow_post: bool = True):
+                       allow_post: bool = True,
+                       recheck: Optional[Callable[[PooledCredential], Optional[PooledCredential]]] = None):
         if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry):
             if force:
                 self._mark_exhausted(entry, None)
@@ -860,7 +861,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # lock (inner, per ``_auth_store_lock``'s order) and re-read it; a POST a CLI rotation fails is retried once.
             claude_code = self.provider == "anthropic" and synced.source == "claude_code"
             with self._claude_code_credentials_lock() if claude_code else contextlib.nullcontext():
-                if claude_code:
+                # A peer may have removed or benched the bound row while we waited for the locks.
+                if recheck is not None:
+                    synced = recheck(synced)
+                    if synced is None:
+                        return None
+                elif claude_code:
                     synced = self._sync_anthropic_entry_from_credentials_file(synced)
                 if failed_key and synced is entry:  # no newer row was read (unchanged, unreadable, or borrowed)
                     adopt = self._replaces_failed_key(entry, failed_key)

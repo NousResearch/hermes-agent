@@ -7,8 +7,8 @@ undid every rotation. This renews only the bound row, and only the way the pool 
 - a DEAD row, or one still benched (refresh cap, 429/401 cooldown), is never POSTed or handed back;
 - a rotation another process wrote to the store is adopted before the request goes out, and a row
   another process removed is dropped, never renewed or written back;
-- the Claude Code credentials (a Keychain subprocess on macOS) are read outside the pool lock,
-  so sibling agents sharing one pool never queue behind each other's read.
+- the initial Claude Code read (a Keychain subprocess on macOS) stays outside the pool lock.
+  Only a due renewal needs a second read under the store and credentials locks.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import time
 from typing import Any, Optional
 
+from agent import anthropic_credentials
 from agent.credential_persistence import fingerprint_secret_value
 from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, PooledCredential, _exhausted_until
 from agent.credential_pool_selection import persisted_row
@@ -87,21 +88,26 @@ def refresh_bound_entry(pool: Any, credential_id: str, *, allow_post: bool = Tru
     ``None`` means "keep the key in hand": the reactive 401/429 recovery owns benched rows.
     The cursor is never moved, so the caller keeps its binding.
     """
+    def read_login(row: PooledCredential) -> Optional[dict]:
+        if pool.provider == "anthropic" and row.source == "claude_code":
+            return anthropic_credentials.read_claude_code_credentials() or {}
+        return None
+
+    def available(row: PooledCredential, creds: Optional[dict]) -> Optional[PooledCredential]:
+        current = _sync_bound_row(pool, row, creds)
+        return None if current is None or _is_benched(pool, current) else current
+
     with pool._lock:
         entry = _find(pool, credential_id)
     if entry is None:
         return None
-    claude_code_creds = None
-    if pool.provider == "anthropic" and entry.source == "claude_code":
-        from agent.anthropic_credentials import read_claude_code_credentials
-        claude_code_creds = read_claude_code_credentials() or {}
+    claude_code_creds = read_login(entry)
     with pool._lock:
         entry = _find(pool, credential_id)  # re-find: a sibling may have replaced the row meanwhile
         if entry is None or claude_code_row_off(pool.provider, entry):
             return None
-        entry = _sync_bound_row(pool, entry, claude_code_creds)
-        if entry is None or _is_benched(pool, entry):
-            return None
-        if not entry.refresh_token or not pool._entry_needs_refresh(entry):
+        entry = available(entry, claude_code_creds)
+        if entry is None or not entry.refresh_token or not pool._entry_needs_refresh(entry):
             return entry
-        return pool._refresh_entry(entry, force=False, allow_post=allow_post)
+        return pool._refresh_entry(entry, force=False, allow_post=allow_post,
+                                   recheck=lambda row: available(row, read_login(row)))

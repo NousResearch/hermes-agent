@@ -1092,6 +1092,10 @@ This is not part of shared metrics. It has its own opt-in, and turning shared
 metrics on never allows it. A hosted agent's Webapp can tell Portal once that a
 launch Portal started got its first successful answer. The rules:
 
+- **Off by default:** only a Webapp bundle built with
+  `VITE_HOSTED_FIRST_REPLY_RECEIPT=1` acts on the marker. Any other build strips
+  `hermes_launch` from the address bar and does nothing else.
+
 - **Where it applies:** only a browser tab on
   `https://<single-label>.agents.nousresearch.com` that Portal opened with the
   query marker `hermes_launch=1`. Portal adds the marker only when its

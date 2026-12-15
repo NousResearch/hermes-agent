@@ -177,3 +177,28 @@ async def test_a_send_that_fails_after_the_reader_failed_its_request_logs_nothin
     finally:
         loop.set_exception_handler(previous)
     assert not [m for m in logged if 'never retrieved' in str(m)]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_title_is_definitive_so_the_retry_reads_fresh_fences():
+    """#160463: ``invalid_title`` wrote nothing, so the viewer drops the refused tuple; a retry of the
+    same rename (the name freed meanwhile) reads the current revision instead of resending a stale one."""
+    from hermes_cli.gateway_client import GatewayRPCError
+    from hermes_cli.gateway_mutations import PreparedMutations
+    revisions, sent = iter([3, 4]), []
+
+    class _Client:
+        async def rpc(self, method, **params):
+            if method == 'session.resume':
+                return {'revision': next(revisions), 'execution_generation': 1}
+            sent.append(params)
+            if len(sent) == 1:
+                raise GatewayRPCError('invalid_title', code=4001, data={'reason': 'invalid_title'})
+            return {'title': params['payload']['title']}
+
+    mutations = PreparedMutations()
+    with pytest.raises(GatewayRPCError):
+        await mutations.apply(_Client(), 's', 'rename', {'title': 'Held'})
+    assert await mutations.apply(_Client(), 's', 'rename', {'title': 'Held'}) == {'title': 'Held'}
+    assert [p['expected_revision'] for p in sent] == [3, 4]
+    assert sent[0]['request_id'] != sent[1]['request_id']

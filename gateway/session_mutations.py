@@ -134,52 +134,78 @@ async def mutate_session(authority, actor, ref, params):
 
 async def _owned_mutation_and_rehome(authority, actor, ref, params):
     # One tracked, shielded task: a cancelled request cannot commit the assignment and skip the move.
-    result = await _owned_mutation(authority, actor, ref, params)
-    await _rehome_gone_workspace(authority, actor, ref, params)
-    return result
+    if not _assigns_project(params):
+        return await _owned_mutation(authority, actor, ref, params)
+    owner = _owner_ref(authority, ref, params)
+    live = authority.sessions.get(owner.session_id)
+    if live is None:
+        result = await _owned_mutation(authority, actor, ref, params)
+        # The membership write's read gate may have mounted the row; repair under its lock then.
+        live = authority.sessions.get(owner.session_id)
+        async with live.mutation_lock if live is not None else nullcontext():
+            repaired = await _rehome_gone_workspace(authority, actor, ref, owner, params, result)
+    else:
+        # The membership write and its repair share the session's mutation lock: no other write
+        # lands between them, and the repair reads the membership that write left behind.
+        async with live.mutation_lock:
+            result = await _mutate_session(authority, actor, ref, params, owner=owner)
+            repaired = await _rehome_gone_workspace(authority, actor, ref, owner, params, result)
+    if repaired is not result and live is not None:
+        authority._schedule(owner)  # the workspace move published a new frozen policy
+    return repaired
 
 
-async def _rehome_gone_workspace(authority, actor, ref, params):
+def _assigns_project(params):
+    payload = params.get('payload')
+    return (params.get('operation') == 'sidebar' and isinstance(payload, dict)
+            and 'project_membership' in payload)
+
+
+async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
     """Filing a chat whose working folder is gone in a project also moves it into that project's
     folder. Such a chat refuses every turn, and its refusal names Move to project as the way out,
     but a project assignment is membership metadata only, so the chat stayed bricked after the move
-    (a project folder renamed outside Hermes). A chat whose folder still exists keeps it. The move
-    is the user's own ``workspace`` mutation, after the assignment committed, fenced on the revision
-    read BEFORE the folder check: a viewer's own move in between makes it a stale write, never an
-    overwrite."""
-    payload = params.get('payload')
-    if params.get('operation') != 'sidebar' or not isinstance(payload, dict) or 'project_membership' not in payload:
-        return
-    from persistence.authority.runtime import parse_project_membership
-    membership = parse_project_membership(payload['project_membership'])
-    project_id = membership.project_id
-    if membership.state != 'assigned' or not project_id:
-        return
+    (a project folder renamed outside Hermes). A chat whose folder still exists keeps it.
+
+    The folder is the chat's CURRENT project's, read from the same row snapshot as the revision the
+    move is fenced on, never the request's target: an exact retry of an older assignment (A, after a
+    later move to B) replays its stored receipt and must not move the chat into A's folder while the
+    sidebar shows B. The caller holds the owner's mutation lock (when the session is live); the
+    revision fence still refuses the move if any write landed after that snapshot. Returns *result*,
+    or *result* with the post-repair revision when the move committed.
+    """
     from gateway.session_policy import restore_policy, workspace_ready
     from hermes_cli.projects_db import active_project_primary_path
     store = authority_persistence(authority)
-    owner = _owner_ref(authority, ref, params)
     row = await asyncio.to_thread(store.sessions.get, owner.session_id)
-    if row is None:
-        return
+    project_id = getattr(row, 'project_id', None)
+    if not project_id:
+        return result  # the chat is in no project now (a later removal won): nothing to re-home into
     try:
         receipt = await asyncio.to_thread(store.bindings.receipt, owner.session_id)
     except AuthorityRefusal:
-        return  # no frozen policy (a messaging chat): nothing to re-home
+        return result  # no frozen policy (a messaging chat): nothing to re-home
     if workspace_ready(restore_policy(receipt.policy)):
-        return
+        return result
     folder = await asyncio.to_thread(active_project_primary_path, store.scope.profile_dir, project_id)
     if folder is None:
-        return
-    move = {'session_id': owner.session_id, 'request_id': f"{params['request_id']}:workspace",
+        return result
+    move = {'session_id': owner.session_id,
+            'request_id': f"{params['request_id']}:workspace:{row.runtime_revision}",
             'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
             'operation': 'workspace', 'payload': {'cwd': folder}}
     try:
-        await _owned_mutation(authority, actor, owner, move)
+        await _mutate_session(authority, actor, owner, move, owner=owner)
     except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
         # The assignment stands; the chat keeps its refusal, which still names the way out.
         logger.warning('Moving session %s into project folder %s refused: %s', owner.session_id, folder,
                        getattr(exc, 'reason', exc))
+        return result
+    # The client fences its next write on the revision it is answered with: the post-repair one.
+    current = await asyncio.to_thread(store.sessions.get, ref.session_id)
+    if current is None or not isinstance(result, dict):
+        return result
+    return {**result, 'revision': current.runtime_revision, 'execution_generation': current.runtime_generation}
 
 
 async def _owned_mutation(authority, actor, ref, params):

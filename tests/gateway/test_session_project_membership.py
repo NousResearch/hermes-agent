@@ -318,29 +318,51 @@ async def test_move_to_project_rehomes_a_chat_whose_folder_is_gone(tmp_path, mon
         assert (sessions.get(bricked.session_id).project_id, cwd_of(bricked)) == (project, str(target))
         assert (sessions.get(healthy.session_id).project_id, cwd_of(healthy)) == (project, str(kept))
 
-        # A viewer's own move landing between the folder check and the write wins: the automatic move
-        # is fenced on the revision it checked, so it is refused as stale instead of overwriting it.
-        import asyncio
-        gone = tmp_path / "gone"
-        gone.mkdir()
-        raced = create_local_session(authority, actor, {
-            "request_id": "c3", "source": "gui", "cwd": str(gone), "model": "m", "toolsets": []})
-        gone.rmdir()
-        viewer = tmp_path / "viewer"
-        viewer.mkdir()
-        loop, real = asyncio.get_running_loop(), projects_db.active_project_primary_path
+    finally:
+        store.close_all_db_handles()
 
-        def lookup_while_viewer_moves(home, project_id):
-            asyncio.run_coroutine_threadsafe(mutate_session(authority, actor, raced, {
-                "session_id": raced.session_id, "request_id": "viewer-move",
-                "expected_revision": sessions.get(raced.session_id).runtime_revision,
-                "expected_generation": sessions.get(raced.session_id).runtime_generation,
-                "operation": "workspace", "payload": {"cwd": str(viewer)}}), loop).result()
-            return real(home, project_id)
 
-        monkeypatch.setattr(projects_db, "active_project_primary_path", lookup_while_viewer_moves)
-        await assign(raced, "m3")
-        assert (sessions.get(raced.session_id).project_id, cwd_of(raced)) == (project, str(viewer))
+@pytest.mark.asyncio
+async def test_replayed_older_assignment_rehomes_into_the_current_project(tmp_path, monkeypatch):
+    """HADESK-859: the folder repair follows the chat's CURRENT project. A chat filed in A, then in B,
+    whose folder then disappears, must not move into A's folder when the A request is replayed (an
+    exact retry answers with its stored receipt) while the sidebar shows B. The answer carries the
+    post-repair revision, so the client's next write is not refused as stale."""
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+    from gateway.session_mutations import mutate_session
+    from gateway.session_policy import restore_policy
+
+    store, runner = _authority_fixture(tmp_path, monkeypatch)
+    runner._evict_cached_agent = lambda route: None  # the move publishes a new frozen policy
+    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
+    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
+    bindings, sessions = authority.persistence.bindings, authority.persistence.sessions
+    work, folder_a, folder_b = (tmp_path / name for name in ("work", "a", "b"))
+    for folder in (work, folder_a, folder_b):
+        folder.mkdir()
+    with projects_db.connect_closing(Path(authority.persistence.scope.profile_dir) / "projects.db") as conn:
+        project_a = projects_db.create_project(conn, name="A", primary_path=str(folder_a))
+        project_b = projects_db.create_project(conn, name="B", primary_path=str(folder_b))
+    try:
+        chat = create_local_session(authority, actor, {
+            "request_id": "c1", "source": "gui", "cwd": str(work), "model": "m", "toolsets": []})
+        to_a = {"session_id": chat.session_id, "request_id": "to-a",
+                "expected_revision": sessions.get(chat.session_id).runtime_revision, "operation": "sidebar",
+                "payload": {"project_membership": {"state": "assigned", "project_id": project_a}}}
+        await mutate_session(authority, actor, chat, dict(to_a))
+        await mutate_session(authority, actor, chat, {
+            **to_a, "request_id": "to-b", "expected_revision": sessions.get(chat.session_id).runtime_revision,
+            "payload": {"project_membership": {"state": "assigned", "project_id": project_b}}})
+        work.rmdir()
+
+        replayed = await mutate_session(authority, actor, chat, dict(to_a))
+
+        row = sessions.get(chat.session_id)
+        assert row.project_id == project_b
+        assert restore_policy(bindings.receipt(chat.session_id).policy).cwd == str(folder_b)
+        assert replayed["revision"] == row.runtime_revision
     finally:
         store.close_all_db_handles()
 

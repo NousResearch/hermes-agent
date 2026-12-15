@@ -43,9 +43,9 @@ class DistinctTerminalPrefixAgent:
         cb = self.tool_progress_callback
         assert cb is not None
         cb("tool.started", "terminal", None, {"command": _SHARED_PREFIX + "alpha"})
-        time.sleep(0.35)
+        time.sleep(0.35)  # health: allow HX013 -- inter-emit gap flushes the first progress bubble under test
         cb("tool.started", "terminal", None, {"command": _SHARED_PREFIX + "beta"})
-        time.sleep(0.35)
+        time.sleep(0.35)  # health: allow HX013 -- let the second bubble render before the turn ends
         return {"final_response": "done", "messages": [], "api_calls": 1}
 
 
@@ -62,9 +62,9 @@ class RepeatTerminalAgent:
         cb = self.tool_progress_callback
         assert cb is not None
         cb("tool.started", "terminal", self.CMD, {"command": self.CMD})
-        time.sleep(0.35)
+        time.sleep(0.35)  # health: allow HX013 -- inter-emit gap flushes the first progress bubble under test
         cb("tool.started", "terminal", self.CMD, {"command": self.CMD})
-        time.sleep(0.35)
+        time.sleep(0.35)  # health: allow HX013 -- let the repeat-count bubble render before the turn ends
         return {"final_response": "done", "messages": [], "api_calls": 1}
 
 
@@ -83,9 +83,9 @@ class DistinctPreviewAgent:
         cb = self.tool_progress_callback
         assert cb is not None
         cb("tool.started", "web_search", _QUERY_PREFIX + "one", {"query": _QUERY_PREFIX + "one"})
-        time.sleep(0.35)
+        time.sleep(0.35)  # health: allow HX013 -- inter-emit gap flushes the first progress bubble under test
         cb("tool.started", "web_search", _QUERY_PREFIX + "two", {"query": _QUERY_PREFIX + "two"})
-        time.sleep(0.35)
+        time.sleep(0.35)  # health: allow HX013 -- let the second bubble render before the turn ends
         return {"final_response": "done", "messages": [], "api_calls": 1}
 
 

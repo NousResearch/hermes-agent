@@ -820,7 +820,7 @@ class GatewayGoalsMixin:
         snapshot = -1
         if not slash:
             with suppress(Exception):
-                snapshot = await self._run_in_executor_with_context(
+                snapshot = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     _loop_wakeup_transcript_len, self, session_key)
         # #85957: after the parent turn's event.complete the CLIENT owns the next turn on this stateless
         # surface. Persist the completion as a durable delivery row — never self-post it as a new role=user
@@ -868,7 +868,7 @@ class GatewayGoalsMixin:
             # defaults False), or awaiting_response persists True and wedges the loop.
             landed = False
             with suppress(Exception):
-                landed = snapshot >= 0 and await self._run_in_executor_with_context(
+                landed = snapshot >= 0 and await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     _loop_wakeup_prompt_landed, self, session_key, wakeup, snapshot)
             with suppress(Exception):
                 mgr.abandon_tick(wakeup if landed else None)

@@ -22,7 +22,7 @@ import type { CookieIdentity, PreviewSigninsRecord } from './preview-signins'
 export const PREVIEW_SITE_EXCLUSIONS_FILE = 'preview-signins-excluded.json'
 
 /** Origin storage a site can leave behind besides cookies (Electron's `clearStorageData` names). */
-const ORIGIN_STORAGES = ['cachestorage', 'filesystem', 'indexdb', 'localstorage', 'serviceworkers', 'shadercache', 'websql'] as const
+const ORIGIN_STORAGES = ['cachestorage', 'filesystem', 'indexdb', 'localstorage', 'serviceworkers', 'shadercache'] as const
 
 export interface SiteDataSummary {
   /** The site's host as the user reads it in the address bar; empty when the page has none. */

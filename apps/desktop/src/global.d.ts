@@ -735,6 +735,9 @@ declare global {
         newProfile: string
       }) => Promise<{ ok: boolean }>
       dropPreviewSigninsForProfile?: (request: { profile: string }) => Promise<{ ok: boolean }>
+      // One site's data in a profile's in-app browser jar (Browser bar → Site data). Counts only.
+      inspectPreviewSiteData?: (request: { profile: string; url: string }) => Promise<PreviewSiteDataSummary>
+      clearPreviewSiteData?: (request: { exclude: boolean; profile: string; url: string }) => Promise<PreviewSiteDataClearResult>
       setActiveConnectionRoute?: (
         route: {
           connectionId?: null | string
@@ -1212,6 +1215,19 @@ export interface DesktopPluginProfileRoute {
   primary?: true
   profile: string
   targetProfile: string
+}
+
+export interface PreviewSiteDataSummary {
+  host: string
+  cookies: number
+  imported: number
+  excluded: boolean
+}
+
+export interface PreviewSiteDataClearResult {
+  host: string
+  cleared: number
+  excluded: boolean
 }
 
 export interface PreviewSigninsResult {

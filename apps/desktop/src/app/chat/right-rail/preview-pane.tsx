@@ -343,9 +343,12 @@ function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
  *  workspace bucket (#150283 F2) — never the shared default jar, which would expose the default
  *  profile's sign-ins to a named profile's draft workspace. */
 function previewPartitionForTab(sessionId: null | string | undefined, tabId?: null | string): string {
-  const sessionProfile = knownSessionProfile(ownerLookupSessionRows(), currentSessionId(sessionId))
+  return previewPartitionForProfile(previewProfileForTab(sessionId, tabId))
+}
 
-  return previewPartitionForProfile(sessionProfile ?? previewTabOwnerProfile(tabId))
+/** The owning profile whose jar the tab rides (see previewPartitionForTab); Site data clears in that jar. */
+function previewProfileForTab(sessionId: null | string | undefined, tabId?: null | string): string {
+  return knownSessionProfile(ownerLookupSessionRows(), currentSessionId(sessionId)) ?? previewTabOwnerProfile(tabId)
 }
 
 /** Figma L4's floating comment pill: over the page (not in the bar), so the
@@ -1497,6 +1500,7 @@ export function PreviewPane({
             onToggleAnnotate={toggleAnnotate}
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
+            profile={target.kind === 'url' ? previewProfileForTab(ownerSessionIdRef.current, tabId) : undefined}
             tabId={tabId}
             url={currentUrl}
           />

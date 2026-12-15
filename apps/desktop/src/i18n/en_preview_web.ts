@@ -64,5 +64,29 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   vaultFilled: label => `Filled ${label}. Review the form, then sign in.`,
   vaultFillFailed: 'Could not fill the login',
   vaultLoadFailed: 'Could not load saved logins',
-  vaultPageNotReady: 'The page is still loading. Try again when it has finished.'
+  vaultPageNotReady: 'The page is still loading. Try again when it has finished.',
+  siteData: 'Site data…',
+  siteDataTitle: site => `Site data for ${site}`,
+  siteDataLoading: 'Checking what this site stored…',
+  siteDataNone: 'This page has no site to clear.',
+  siteDataCookies: count =>
+    count === 0
+      ? 'No cookies from this site are stored in this Browser tab.'
+      : count === 1
+        ? '1 cookie from this site is stored in this Browser tab, plus any page storage.'
+        : `${count} cookies from this site are stored in this Browser tab, plus any page storage.`,
+  siteDataImported: count =>
+    count === 1 ? '1 of them came from your browser sign-in import.' : `${count} of them came from your browser sign-in import.`,
+  siteDataScope: agent => `Only ${agent}'s Browser tab is affected. Other sites and other agents stay signed in.`,
+  siteDataVault: 'Saved logins in the Credential Vault are not removed. The key button can still fill them.',
+  siteDataReimportOn: 'Browser sign-in import is on, so the next re-import signs this site back in.',
+  siteDataReimportOff: 'Browser sign-in import is off, so nothing signs this site back in.',
+  siteDataReimportExcluded: 'This site is kept out of browser sign-in imports.',
+  siteDataKeepOut: 'Keep this site out of future sign-in imports',
+  siteDataClear: 'Clear site data',
+  siteDataClearing: 'Clearing…',
+  siteDataCleared: site => `Cleared ${site}`,
+  siteDataClearedMessage: count =>
+    count === 1 ? 'Removed 1 cookie and the page storage, then reloaded.' : `Removed ${count} cookies and the page storage, then reloaded.`,
+  siteDataFailed: 'Could not clear site data'
 }

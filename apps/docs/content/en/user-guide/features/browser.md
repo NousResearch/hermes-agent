@@ -409,6 +409,28 @@ up your profile.
   Browser Profile** (the switch sits above the backend options), or in
   Settings → Config under the `browser` section.
 
+### Clearing one site in the Desktop Browser tab
+
+The Desktop app's in-app Browser keeps one cookie jar per agent. To sign one
+site out without touching anything else, open the Browser bar's **···** menu
+and pick **Site data…**. The dialog shows how many cookies the site has in
+that agent's jar and how many of them came from the real-profile import, then
+**Clear site data** removes the site's cookies and page storage (local storage,
+IndexedDB, caches, service workers) and reloads the page. Other sites and
+other agents' Browser tabs stay signed in.
+
+What it does not touch, and what can bring the site back:
+
+- **Saved logins in the [credential vault](./credential-vault.md)** stay where
+  they are. The Browser bar's key button can still fill them.
+- **A re-import.** While `browser.use_real_profile` is on, the next import
+  (Desktop launch, the toggle, or **Re-import sign-ins**) signs the site back in
+  from your real browser. Tick **Keep this site out of future sign-in imports**
+  in the dialog to stop that for this agent; the choice is stored in the Desktop
+  app, follows the agent through a rename and goes away when the agent is
+  deleted. Turning the toggle off
+  still removes everything the import added, as before.
+
 ### Scheduled and unattended runs
 
 A real-profile session lets a `cronjob` drive a site you're already signed into.

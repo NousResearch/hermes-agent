@@ -41,6 +41,7 @@ import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
+import { canInspectPreviewSiteData, PreviewSiteDataDialog } from './preview-site-data-dialog'
 import { PreviewVaultButton } from './preview-vault-picker'
 
 interface PreviewBrowserBarProps {
@@ -65,6 +66,8 @@ interface PreviewBrowserBarProps {
   onToggleAnnotate?: () => void
   onToggleConsole: () => void
   onToggleDevTools: () => void
+  /** The tab's owning agent (profile key, the one its cookie jar is derived from); set = offer Site data. */
+  profile?: string
   /** The Browser tab this bar drives; set = offer the saved-login key button. */
   tabId?: string
   /** The page's CURRENT address (it moves as the user navigates), not the
@@ -150,6 +153,7 @@ export function PreviewBrowserBar({
   onToggleAnnotate,
   onToggleConsole,
   onToggleDevTools,
+  profile,
   tabId,
   url
 }: PreviewBrowserBarProps) {
@@ -270,9 +274,11 @@ export function PreviewBrowserBar({
           onOpenExternal={onOpenExternal}
           onPopIn={onPopIn}
           onPopOut={onPopOut}
+          onReload={onReload}
           onToggleAnnotate={onToggleAnnotate}
           onToggleConsole={onToggleConsole}
           onToggleDevTools={onToggleDevTools}
+          profile={profile}
           tabId={tabId}
           url={url}
         />
@@ -353,9 +359,11 @@ function PortalBrowserTrailingControls({
   onOpenExternal,
   onPopIn,
   onPopOut,
+  onReload,
   onToggleAnnotate,
   onToggleConsole,
   onToggleDevTools,
+  profile,
   tabId,
   url
 }: Pick<
@@ -368,13 +376,18 @@ function PortalBrowserTrailingControls({
   | 'onOpenExternal'
   | 'onPopIn'
   | 'onPopOut'
+  | 'onReload'
   | 'onToggleAnnotate'
   | 'onToggleConsole'
   | 'onToggleDevTools'
+  | 'profile'
   | 'tabId'
   | 'url'
 > & { copy: ReturnType<typeof useI18n>['t']['preview']['web'] }) {
   const { t } = useI18n()
+  const [siteDataOpen, setSiteDataOpen] = useState(false)
+  // A jar to inspect exists only for a native webview tab whose owner is known.
+  const siteData = nativeControls && profile && canInspectPreviewSiteData() ? profile : null
 
   return (
     <>
@@ -393,10 +406,20 @@ function PortalBrowserTrailingControls({
         onOpenExternal={onOpenExternal}
         onPopIn={onPopIn}
         onPopOut={onPopOut}
+        onSiteData={siteData ? () => setSiteDataOpen(true) : undefined}
         onToggleConsole={onToggleConsole}
         onToggleDevTools={onToggleDevTools}
         url={url}
       />
+      {siteData ? (
+        <PreviewSiteDataDialog
+          onCleared={onReload}
+          onClose={() => setSiteDataOpen(false)}
+          open={siteDataOpen}
+          profile={siteData}
+          url={url}
+        />
+      ) : null}
       {onClose && (
         <PortalBarGlyph icon={<Codicon name="close" size="0.8125rem" />} label={t.common.close} onSelect={onClose} />
       )}
@@ -534,6 +557,7 @@ function BrowserMoreMenu({
   onOpenExternal,
   onPopIn,
   onPopOut,
+  onSiteData,
   onToggleConsole,
   onToggleDevTools,
   url
@@ -547,7 +571,7 @@ function BrowserMoreMenu({
   | 'onToggleConsole'
   | 'onToggleDevTools'
   | 'url'
->) {
+> & { onSiteData?: () => void }) {
   const { t } = useI18n()
   const copy = t.preview.web
   const advanced = useStore($showsAdvancedChrome)
@@ -578,6 +602,12 @@ function BrowserMoreMenu({
           <Codicon name="link-external" size="0.8125rem" />
           <span>{t.preview.openInBrowser}</span>
         </DropdownMenuItem>
+        {onSiteData ? (
+          <DropdownMenuItem data-slot="preview-browser-site-data" onSelect={onSiteData}>
+            <Codicon name="database" size="0.8125rem" />
+            <span>{copy.siteData}</span>
+          </DropdownMenuItem>
+        ) : null}
         {advanced ? (
           <>
             <DropdownMenuSeparator />

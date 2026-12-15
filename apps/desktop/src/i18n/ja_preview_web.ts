@@ -56,5 +56,22 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `${label} を入力しました。フォームを確認してからサインインしてください。`,
   vaultFillFailed: 'ログインを入力できませんでした',
   vaultLoadFailed: '保存済みのログインを読み込めませんでした',
-  vaultPageNotReady: 'ページを読み込み中です。完了してから再試行してください。'
+  vaultPageNotReady: 'ページを読み込み中です。完了してから再試行してください。',
+  siteData: 'サイトデータ…',
+  siteDataTitle: site => `${site} のサイトデータ`,
+  siteDataLoading: 'このサイトが保存したデータを確認しています…',
+  siteDataNone: 'このページには消去できるサイトがありません。',
+  siteDataCookies: count => (count === 0 ? 'このブラウザタブには、このサイトの Cookie は保存されていません。' : count === 1 ? 'このブラウザタブには、このサイトの Cookie が 1 個と、ページのストレージが保存されています。' : `このブラウザタブには、このサイトの Cookie が ${count} 個と、ページのストレージが保存されています。`),
+  siteDataImported: count => (count === 1 ? 'そのうち 1 個はブラウザのサインインのインポートによるものです。' : `そのうち ${count} 個はブラウザのサインインのインポートによるものです。`),
+  siteDataScope: agent => `影響を受けるのは ${agent} のブラウザタブだけです。他のサイトや他のエージェントはサインインしたままです。`,
+  siteDataVault: 'Credential Vault に保存したログインは削除されません。鍵ボタンで引き続き入力できます。',
+  siteDataReimportOn: 'ブラウザのサインインのインポートがオンのため、次の再インポートでこのサイトに再びサインインします。',
+  siteDataReimportOff: 'ブラウザのサインインのインポートはオフのため、このサイトに再びサインインすることはありません。',
+  siteDataReimportExcluded: 'このサイトはブラウザのサインインのインポートから除外されています。',
+  siteDataKeepOut: '今後のサインインのインポートからこのサイトを除外する',
+  siteDataClear: 'サイトデータを消去',
+  siteDataClearing: '消去しています…',
+  siteDataCleared: site => `${site} を消去しました`,
+  siteDataClearedMessage: count => (count === 1 ? 'Cookie 1 個とページのストレージを削除し、再読み込みしました。' : `Cookie ${count} 個とページのストレージを削除し、再読み込みしました。`),
+  siteDataFailed: 'サイトデータを消去できませんでした'
 }

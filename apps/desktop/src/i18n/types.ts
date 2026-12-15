@@ -4150,6 +4150,23 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       vaultFillFailed: string
       vaultLoadFailed: string
       vaultPageNotReady: string
+      siteData: string
+      siteDataTitle: (site: string) => string
+      siteDataLoading: string
+      siteDataNone: string
+      siteDataCookies: (count: number) => string
+      siteDataImported: (count: number) => string
+      siteDataScope: (agent: string) => string
+      siteDataVault: string
+      siteDataReimportOn: string
+      siteDataReimportOff: string
+      siteDataReimportExcluded: string
+      siteDataKeepOut: string
+      siteDataClear: string
+      siteDataClearing: string
+      siteDataCleared: (site: string) => string
+      siteDataClearedMessage: (count: number) => string
+      siteDataFailed: string
     }
   }
 

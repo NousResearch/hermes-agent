@@ -65,5 +65,22 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `已填充 ${label}。请检查表单，然后登录。`,
   vaultFillFailed: '无法填充登录信息',
   vaultLoadFailed: '无法加载已保存的登录信息',
-  vaultPageNotReady: '页面仍在加载。加载完成后请重试。'
+  vaultPageNotReady: '页面仍在加载。加载完成后请重试。',
+  siteData: '网站数据…',
+  siteDataTitle: site => `${site} 的网站数据`,
+  siteDataLoading: '正在检查此网站存储的内容…',
+  siteDataNone: '此页面没有可清除数据的网站。',
+  siteDataCookies: count => (count === 0 ? '此浏览器标签页中没有存储此网站的 Cookie。' : count === 1 ? '此浏览器标签页中存储了此网站的 1 个 Cookie，以及页面存储。' : `此浏览器标签页中存储了此网站的 ${count} 个 Cookie，以及页面存储。`),
+  siteDataImported: count => (count === 1 ? '其中 1 个来自你的浏览器登录导入。' : `其中 ${count} 个来自你的浏览器登录导入。`),
+  siteDataScope: agent => `只影响 ${agent} 的浏览器标签页。其他网站和其他智能体保持登录。`,
+  siteDataVault: 'Credential Vault 中保存的登录信息不会被删除，钥匙按钮仍可填写它们。',
+  siteDataReimportOn: '浏览器登录导入已开启，下一次重新导入会让此网站重新登录。',
+  siteDataReimportOff: '浏览器登录导入已关闭，不会有任何操作让此网站重新登录。',
+  siteDataReimportExcluded: '此网站已排除在浏览器登录导入之外。',
+  siteDataKeepOut: '将此网站排除在今后的登录导入之外',
+  siteDataClear: '清除网站数据',
+  siteDataClearing: '正在清除…',
+  siteDataCleared: site => `已清除 ${site}`,
+  siteDataClearedMessage: count => (count === 1 ? '已删除 1 个 Cookie 和页面存储，并重新加载。' : `已删除 ${count} 个 Cookie 和页面存储，并重新加载。`),
+  siteDataFailed: '无法清除网站数据'
 }

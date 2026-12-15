@@ -167,7 +167,24 @@ export const zhHantArtifacts = {
       vaultFilled: label => `已填入 ${label}。請檢查表單，然後登入。`,
       vaultFillFailed: '無法填入登入資訊',
       vaultLoadFailed: '無法載入已儲存的登入資訊',
-      vaultPageNotReady: '頁面仍在載入。載入完成後請再試一次。'
+      vaultPageNotReady: '頁面仍在載入。載入完成後請再試一次。',
+      siteData: '網站資料…',
+      siteDataTitle: site => `${site} 的網站資料`,
+      siteDataLoading: '正在檢查此網站儲存的內容…',
+      siteDataNone: '此頁面沒有可清除資料的網站。',
+      siteDataCookies: count => (count === 0 ? '此瀏覽器分頁中沒有儲存此網站的 Cookie。' : count === 1 ? '此瀏覽器分頁中儲存了此網站的 1 個 Cookie，以及頁面儲存空間。' : `此瀏覽器分頁中儲存了此網站的 ${count} 個 Cookie，以及頁面儲存空間。`),
+      siteDataImported: count => (count === 1 ? '其中 1 個來自你的瀏覽器登入匯入。' : `其中 ${count} 個來自你的瀏覽器登入匯入。`),
+      siteDataScope: agent => `只會影響 ${agent} 的瀏覽器分頁。其他網站和其他代理程式會保持登入。`,
+      siteDataVault: 'Credential Vault 中儲存的登入資訊不會被刪除，鑰匙按鈕仍可填入它們。',
+      siteDataReimportOn: '瀏覽器登入匯入已開啟，下一次重新匯入會讓此網站重新登入。',
+      siteDataReimportOff: '瀏覽器登入匯入已關閉，不會有任何操作讓此網站重新登入。',
+      siteDataReimportExcluded: '此網站已排除在瀏覽器登入匯入之外。',
+      siteDataKeepOut: '將此網站排除在日後的登入匯入之外',
+      siteDataClear: '清除網站資料',
+      siteDataClearing: '正在清除…',
+      siteDataCleared: site => `已清除 ${site}`,
+      siteDataClearedMessage: count => (count === 1 ? '已刪除 1 個 Cookie 和頁面儲存空間，並重新載入。' : `已刪除 ${count} 個 Cookie 和頁面儲存空間，並重新載入。`),
+      siteDataFailed: '無法清除網站資料'
     }
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

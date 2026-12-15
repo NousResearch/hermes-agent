@@ -67,5 +67,22 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `${label} ausgefüllt. Prüfe das Formular und melde dich dann an.`,
   vaultFillFailed: 'Die Anmeldung konnte nicht ausgefüllt werden',
   vaultLoadFailed: 'Gespeicherte Anmeldungen konnten nicht geladen werden',
-  vaultPageNotReady: 'Die Seite lädt noch. Versuche es erneut, sobald sie fertig ist.'
+  vaultPageNotReady: 'Die Seite lädt noch. Versuche es erneut, sobald sie fertig ist.',
+  siteData: 'Websitedaten…',
+  siteDataTitle: site => `Websitedaten für ${site}`,
+  siteDataLoading: 'Prüfe, was diese Website gespeichert hat …',
+  siteDataNone: 'Diese Seite hat keine Website, deren Daten gelöscht werden könnten.',
+  siteDataCookies: count => (count === 0 ? 'Von dieser Website sind keine Cookies in diesem Browser-Tab gespeichert.' : count === 1 ? '1 Cookie dieser Website ist in diesem Browser-Tab gespeichert, dazu eventueller Seitenspeicher.' : `${count} Cookies dieser Website sind in diesem Browser-Tab gespeichert, dazu eventueller Seitenspeicher.`),
+  siteDataImported: count => (count === 1 ? 'Davon stammt 1 aus deinem Anmeldungsimport aus dem Browser.' : `Davon stammen ${count} aus deinem Anmeldungsimport aus dem Browser.`),
+  siteDataScope: agent => `Betroffen ist nur der Browser-Tab von ${agent}. Andere Websites und andere Agenten bleiben angemeldet.`,
+  siteDataVault: 'Gespeicherte Logins im Credential Vault werden nicht entfernt. Die Schlüssel-Schaltfläche kann sie weiterhin ausfüllen.',
+  siteDataReimportOn: 'Der Anmeldungsimport aus dem Browser ist aktiv: Der nächste erneute Import meldet diese Website wieder an.',
+  siteDataReimportOff: 'Der Anmeldungsimport aus dem Browser ist aus: Nichts meldet diese Website wieder an.',
+  siteDataReimportExcluded: 'Diese Website ist von Anmeldungsimporten aus dem Browser ausgeschlossen.',
+  siteDataKeepOut: 'Diese Website von künftigen Anmeldungsimporten ausschließen',
+  siteDataClear: 'Websitedaten löschen',
+  siteDataClearing: 'Wird gelöscht …',
+  siteDataCleared: site => `${site} gelöscht`,
+  siteDataClearedMessage: count => (count === 1 ? '1 Cookie und der Seitenspeicher wurden entfernt, die Seite wurde neu geladen.' : `${count} Cookies und der Seitenspeicher wurden entfernt, die Seite wurde neu geladen.`),
+  siteDataFailed: 'Websitedaten konnten nicht gelöscht werden'
 }

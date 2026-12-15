@@ -930,6 +930,66 @@ def test_eio_after_successful_reopen_still_names_the_path_once(code, tmp_path, c
         handler.close()
 
 
+class _SickDiskStream(io.TextIOBase):
+    """A stream whose every write/seek/flush reports a full disk, like a device out of space."""
+
+    def writable(self):
+        return True
+
+    def write(self, *_a):
+        from persistence.core.errors import DiskFull
+        raise DiskFull("database or disk is full")
+
+    seek = tell = flush = write
+
+
+def test_disk_full_error_pauses_the_stream_once_instead_of_a_traceback_per_record(tmp_path, capsys):
+    """The contract's ``DiskFull`` (not just a raw ``OSError``) is the same "every write fails"
+    condition: the path is named once, the stale stream is dropped, and a recovered disk resumes
+    writes instead of printing a traceback for each queued record."""
+    from persistence.core.errors import DiskFull
+
+    assert hermes_logging._is_unavailable_log_stream(DiskFull("database or disk is full"))
+    assert hermes_logging._is_unavailable_log_stream(OSError(errno.EDQUOT, "quota exceeded"))
+    assert not hermes_logging._is_unavailable_log_stream(OSError(errno.EAGAIN, "try again"))
+
+    path = tmp_path / "agent.log"
+    handler = hermes_logging._ManagedRotatingFileHandler(
+        str(path), maxBytes=1024, backupCount=1, encoding="utf-8",
+    )
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    try:
+        handler.stream.close()
+        handler.stream = _SickDiskStream()
+        for i in range(10):
+            handler.handle(logging.LogRecord("t", logging.INFO, __file__, 0, f"full {i}", (), None))
+        err = capsys.readouterr().err
+        assert "--- Logging error ---" not in err
+        assert err.count(str(path)) == 1
+        assert "disk is full" in err.lower()
+
+        # The full stream was dropped, so the next record reopens the real file: recovery, not a
+        # permanently silent log.
+        handler.handle(logging.LogRecord("t", logging.INFO, __file__, 0, "recovered", (), None))
+        assert "recovered" in path.read_text(encoding="utf-8")
+    finally:
+        handler.close()
+
+
+def test_bounded_log_queue_drops_the_oldest_record_without_blocking_or_raising():
+    """A storm (or a wedged listener) must cost records, never the emitting thread's progress or
+    unbounded memory: the fixed-capacity queue accepts the newest record and discards the stalest."""
+    queue = hermes_logging._BoundedLogQueue(maxsize=2)
+    before = hermes_logging.dropped_log_record_count()
+
+    for i in range(5):
+        queue.put_nowait(f"record-{i}")  # never blocks, never raises
+
+    assert queue.qsize() == 2
+    assert [queue.get_nowait(), queue.get_nowait()] == ["record-3", "record-4"]
+    assert hermes_logging.dropped_log_record_count() - before == 3
+
+
 class TestSafeStderr:
     """Tests for _safe_stderr() — Unicode tolerance on Windows console."""
 

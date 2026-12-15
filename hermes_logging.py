@@ -24,6 +24,7 @@ from typing import Optional, Sequence
 from hermes_constants import (
     get_config_path, get_hermes_home, mkdir_under_hermes_home, named_profile_is_deleted,
 )
+from storage_errors import is_disk_full_error
 
 # setup_logging() is idempotent: a second call is a no-op unless ``force=True``.
 _logging_initialized = False
@@ -233,7 +234,8 @@ def _is_unavailable_log_stream(exc: BaseException | None) -> bool:
     """True when a file handler lost its backing stream during teardown or I/O, or its disk is full:
     every write fails until someone fixes it, and a traceback per record buries the line that says why."""
     return (
-        (isinstance(exc, OSError) and exc.errno in (errno.EIO, errno.ENOSPC, errno.EDQUOT))
+        is_disk_full_error(exc)
+        or (isinstance(exc, OSError) and exc.errno == errno.EIO)
         or (isinstance(exc, ValueError) and "closed file" in str(exc).lower())
     )
 
@@ -819,8 +821,50 @@ class _ProfileRoutingFileHandler(logging.Handler):
 # rotation lock (module header); on an asyncio thread that stalls the loop and
 # drops WebSocket clients. Every file handler is therefore driven by a single
 # QueueListener thread; loggers only do a non-blocking enqueue.
+#
+# The queue is fixed-capacity: a log storm (or a wedged listener) must cost
+# records, never the emitting thread's progress or unbounded memory.
+_LOG_QUEUE_MAXSIZE = 4096
+_dropped_log_records = 0
+_dropped_log_records_lock = threading.Lock()
 
-_log_queue: Optional[queue.SimpleQueue] = None
+
+def dropped_log_record_count() -> int:
+    """Records the full async log queue discarded since process start (monotonic diagnostic)."""
+    with _dropped_log_records_lock:
+        return _dropped_log_records
+
+
+def _note_dropped_log_record() -> None:
+    global _dropped_log_records
+    with _dropped_log_records_lock:
+        _dropped_log_records += 1
+
+
+class _BoundedLogQueue(queue.Queue):
+    """Fixed-capacity log queue that never blocks or raises for its producer.
+
+    At capacity the OLDEST queued record is discarded to admit the new one: a log
+    storm then costs the stalest lines instead of the caller's thread. Dropping the
+    oldest (rather than refusing) also keeps ``QueueListener.stop()``'s sentinel
+    deliverable — refusing it would turn a full queue at shutdown into a hung join.
+    """
+
+    def put_nowait(self, item) -> None:
+        while True:
+            try:
+                super().put_nowait(item)
+                return
+            except queue.Full:
+                try:
+                    self.get_nowait()
+                except queue.Empty:
+                    continue
+                self.task_done()  # keep unfinished_tasks honest for a queue.join() anyone adds later
+                _note_dropped_log_record()
+
+
+_log_queue: Optional[queue.Queue] = None
 _queue_listener: Optional[QueueListener] = None
 _queued_file_handlers: list = []
 _queue_atexit_registered = False
@@ -876,7 +920,7 @@ def _register_queued_handler(handler: logging.Handler) -> None:
     global _log_queue, _queue_atexit_registered
     with _queue_state_lock:
         if _log_queue is None:
-            _log_queue = queue.SimpleQueue()
+            _log_queue = _BoundedLogQueue(maxsize=_LOG_QUEUE_MAXSIZE)
             qh = _NonFormattingQueueHandler(_log_queue)
             qh._hermes_queue = True  # type: ignore[attr-defined]
             # Always on the root logger so records from any logger reach the queue.

@@ -517,6 +517,26 @@ class TestPayloadBuilder:
         assert p["duration"] == expected
         assert type(p["duration"]) is type(expected)
 
+    def test_gateway_tier_rows_send_only_their_schema_keys(self):
+        """#149304 rows: each payload carries exactly the keys its live fal schema and Portal rule accept, in their wire types."""
+        from plugins.video_gen.fal import FAL_FAMILIES, _build_payload, _normalize_family_key
+
+        def build(fid: str, image_url: str | None = None, duration: int = 7, resolution: str = "720p") -> dict:
+            return _build_payload(FAL_FAMILIES[fid], prompt="x", image_url=image_url, duration=duration, aspect_ratio="16:9",
+                                  resolution=resolution, negative_prompt="blurry", audio=True, seed=3)
+
+        img = "https://i.png"
+        assert build("luma-ray-3.2") == {"prompt": "x", "aspect_ratio": "16:9", "resolution": "720p", "duration": "5s"}
+        assert build("wan-2.6", img) == {
+            "prompt": "x", "image_url": img, "seed": 3, "resolution": "720p", "duration": "5", "negative_prompt": "blurry"}
+        assert build("kling-v2.6-pro", img) == {
+            "prompt": "x", "start_image_url": img, "duration": "5", "generate_audio": True, "negative_prompt": "blurry"}
+        assert build("hailuo-02", img) == {"prompt": "x", "image_url": img, "duration": "6"}
+        assert build("hailuo-2.3-pro") == {"prompt": "x"}
+        assert build("ltx-2.3-fast", duration=20, resolution="4k")["duration"] == 10
+        assert _normalize_family_key("fal-ai/kling-video/v3/turbo/pro/image-to-video") == "kling-v3-turbo-pro"
+        assert _normalize_family_key("xai/grok-imagine-video/text-to-video") == "grok-imagine"
+
     def test_advertised_modalities_match_family_endpoints(self):
         from plugins.video_gen.fal import FAL_FAMILIES, FALVideoGenProvider
 

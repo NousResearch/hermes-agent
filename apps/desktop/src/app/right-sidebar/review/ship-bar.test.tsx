@@ -5,6 +5,7 @@ import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { $reviewFiles, $reviewScope, $reviewShipInfo } from '@/store/review'
 
+import { PrChecksRow } from './pr-checks-row'
 import { ReviewShipBar } from './ship-bar'
 
 const file = (path: string): HermesReviewFile => ({
@@ -18,6 +19,7 @@ const file = (path: string): HermesReviewFile => ({
 function renderBar() {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
+      <PrChecksRow />
       <ReviewShipBar />
     </I18nProvider>
   )

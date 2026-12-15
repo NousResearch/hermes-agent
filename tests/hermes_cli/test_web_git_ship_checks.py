@@ -17,7 +17,10 @@ import pytest
 
 from hermes_cli import web_git
 
-pytestmark = pytest.mark.skipif(shutil.which("gh") is None, reason="needs the GitHub CLI")
+pytestmark = [
+    pytest.mark.platforms("posix"),
+    pytest.mark.skipif(shutil.which("gh") is None, reason="needs the GitHub CLI"),
+]
 
 _CHECKS = [
     {"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS",
@@ -65,12 +68,11 @@ class _GitHub(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
-
-
 @pytest.fixture
 def github(tmp_path, monkeypatch):
+    class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+
     repo = tmp_path / "repo"
     repo.mkdir()
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]

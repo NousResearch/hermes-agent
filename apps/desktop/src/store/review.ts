@@ -365,9 +365,13 @@ export async function refreshShipInfo(): Promise<void> {
 
   clearShipChecksPoll()
 
-  if (!ctx) {
-    $reviewShipInfo.set({ ghReady: false, pr: null })
+  if (!ctx || shipInfoCwd !== ctx.cwd) {
     shipInfoCwd = null
+    shipInfoLastCheckedAt = 0
+    $reviewShipInfo.set({ ghReady: false, pr: null })
+  }
+
+  if (!ctx) {
     $reviewShipInfoLoading.set(false)
 
     return
@@ -393,7 +397,9 @@ export async function refreshShipInfo(): Promise<void> {
   shipInfoLastCheckedAt = Date.now()
   $reviewShipInfoLoading.set(false)
 
-  if ($reviewOpen.get() && summarizePrChecks(next)?.state === 'pending') {
+  const checks = summarizePrChecks(next)
+
+  if ($reviewOpen.get() && checks?.pending && checks.state !== 'outdated') {
     shipChecksPollTimer = setTimeout(() => void refreshShipInfo(), SHIP_CHECKS_POLL_MS)
   }
 }

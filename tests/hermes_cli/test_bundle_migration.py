@@ -1240,7 +1240,7 @@ def _write_windows_launcher(launcher: Path, script: bytes, interpreter: Path) ->
 def test_installer_desktop_output_allows_switch_but_never_checkout_deletion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from hermes_cli import _launchers, source_stamp
+    from hermes_cli import _launchers, source_stamp, webapp
     from hermes_cli.bundle_migration import cleanup
 
     _, home = _seed_hermes_home(tmp_path, monkeypatch)
@@ -1248,7 +1248,7 @@ def test_installer_desktop_output_allows_switch_but_never_checkout_deletion(
     head = _init_source_repo(root)
     (root / ".git" / "info" / "exclude").write_text(
         ".hermes/\napps/desktop/release/\n.hermes-bootstrap-complete\ninstall-stamp.json\n.bytecode-fingerprint\n"
-        "hermes_cli/web_dist/\napps/desktop/dist-webapp/\n",
+        "hermes_cli/web_dist/\napps/desktop/dist-webapp/\n.web_ui_build.lock\n",
         encoding="utf-8",
     )
     local = root / ".hermes" / "bin"
@@ -1296,6 +1296,14 @@ def test_installer_desktop_output_allows_switch_but_never_checkout_deletion(
         (output / "assets" / "bundle.js").write_bytes(b"edited")
         assert not inspect().safe_to_switch
         (output / "assets" / "bundle.js").write_bytes(b"ready")
+    lock = root / ".web_ui_build.lock"
+    with webapp._exclusive_build_lock(lock):
+        assert not inspect().safe_to_switch
+    assert lock.read_bytes() == b""
+    assert inspect().safe_to_switch
+    lock.write_bytes(b"custom")
+    assert not inspect().safe_to_switch
+    lock.write_bytes(b"")
     for mismatch in ({"dirty": True}, {"commit": "0" * 40}):
         stamp.write_text(json.dumps({**built, **mismatch}), encoding="utf-8")
         assert not inspect().safe_to_switch

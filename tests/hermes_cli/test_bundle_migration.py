@@ -28,6 +28,23 @@ from tests.hermes_cli.bundle_migration_test_support import (
 )
 
 
+def test_desktop_switch_preserves_retained_install_channel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hermes_cli.update_channel import install_id, read_channel_config, resolve_update_channel
+
+    _, home = _seed_hermes_home(tmp_path, monkeypatch)
+    root = home / "hermes-agent"
+    _init_source_repo(root)
+    installs = {install_id(root): {"path": str(root), "channel": "main"}}
+    (home / "config.yaml").write_text(json.dumps({"update": {"installs": installs}}), encoding="utf-8")
+    assert resolve_update_channel(read_channel_config(home), root) == "main"
+
+    result = migrate_from_source(hermes_home=home, source_root=root, delete_checkout=False, require_compatible=True)
+
+    assert result.status == "switched_only"
+    assert resolve_update_channel(read_channel_config(home), root) == "main"
+    assert not result.pruned_config_keys
+
+
 def test_official_origin_url_matching() -> None:
     assert is_official_origin_url("https://github.com/NousResearch/hermes-agent")
     assert is_official_origin_url("https://github.com/NousResearch/hermes-agent.git")

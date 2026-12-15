@@ -115,6 +115,34 @@ the whisper/STT tooling, ffmpeg for everything deterministic).
    (records the report path) — re-read it after running rather than editing
    a stale copy.
 
+2b. **Recaps of a source (trip, report, meeting) — storyboard proof first.**
+   When the video narrates a source document, write the source facts as
+   `- [id] fact` lines in a report file and a `storyboard.json` whose scenes
+   each cite fact ids and carry caption text, narration, `duration_s` and a
+   visual (`path`, `rights_confirmed`, `depicts`). Set
+   `artifacts.storyboard` in `job.json`, then:
+
+   ```bash
+   python3 "$SKILL_DIR/scripts/storyboard_proof.py" check ~/Videos/my-recap/storyboard.json
+   ```
+
+   Show the user `qa/reports/storyboard_proof.md`: every scene with its
+   source facts, caption, narration seconds vs scene length, and visual.
+   Scenes citing no fact (generic filler) or with narration longer than the
+   scene are errors. A missing or rights-unconfirmed photo is labelled
+   `PLACEHOLDER - not a real image of …`; never present a stand-in as the
+   real place or person. Only after the user accepts the proof run
+   `approve --note "..."` (pins the current fact hashes); on rejection run
+   `reject --note "..."`, revise, re-check: nothing has been generated or
+   spent. Editing a fact in the source later (a hotel change) marks exactly
+   the scenes citing it `STALE` and closes the gate until re-approved.
+   `preflight.py` keeps `remote_ready: false` while the proof is not
+   approved and current, and `storyboard_proof.py gate` exits non-zero —
+   run it immediately before any paid call. Offer
+   `storyboard_proof.py static …` as a no-generation alternative: it writes
+   `outputs/recap_static.html` from the same proof (placeholders kept
+   labelled).
+
 3. **Lock content and audio** — read `references/generation.md`. Script →
    full narration via `text_to_speech` → ASR-verify the narration against the
    script → record real durations. The locked audio is the master clock for
@@ -187,6 +215,11 @@ no music/CTA unless requested; language inferred from the request.
   consistency where the endpoint supports it.
 
 ## Verification
+
+Storyboard proof (Dec 2026, offline): approving a three-scene trip recap then
+renaming the hotel in the source closed `gate` (exit 3) with only the hotel
+scene stale; the absent hotel photo stayed a labelled placeholder in the proof
+and static HTML; a rejected proof kept `preflight.py` at `remote_ready: false`.
 
 Validated hands-on (Aug 2026): `init_job.py` → `job.json` with correct state
 machine; `preflight.py` correctly blocked on unreviewed inputs, flipped to

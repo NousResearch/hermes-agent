@@ -26,7 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 
-import { GlyphSpinner } from './glyph-spinner'
+import { GLYPH_SPINNER_FRAME_HEIGHT, GlyphSpinner } from './glyph-spinner'
 
 const BRAILLE = spinners.braille
 
@@ -126,8 +126,8 @@ describe('GlyphSpinner', () => {
   })
 
   it('pauses on request while staying mounted', () => {
-    // For a caller that keeps the spinner in the tree through a fade-out
-    // (ChatSwapOverlay) and does not want it animating once the wait is over.
+    // For a caller that keeps the spinner in the tree through a fade-out and
+    // does not want it animating once the wait is over.
     const { rerender } = render(<GlyphSpinner paused spinner="braille" />)
     const viewport = () => screen.getByRole('status', { name: 'Loading' }).querySelector('.glyph-spinner')
 
@@ -136,5 +136,17 @@ describe('GlyphSpinner', () => {
     rerender(<GlyphSpinner paused={false} spinner="braille" />)
 
     expect(viewport()?.hasAttribute('data-paused')).toBe(false)
+  })
+
+  it('sizes its clip window above the fallback braille ink', () => {
+    // Braille is drawn by a system fallback face whose ink is ~1.33em tall; a
+    // 1em window cut the bottom row of dots off (see glyph-spinner.css and
+    // glyph-spinner-clipping.test.ts).
+    render(<GlyphSpinner spinner="braille" />)
+
+    const viewport = screen.getByRole('status', { name: 'Loading' }).querySelector<HTMLElement>('.glyph-spinner')
+
+    expect(viewport?.style.getPropertyValue('--glyph-spinner-frame-height')).toBe(GLYPH_SPINNER_FRAME_HEIGHT)
+    expect(parseFloat(GLYPH_SPINNER_FRAME_HEIGHT)).toBeGreaterThan(1.25)
   })
 })

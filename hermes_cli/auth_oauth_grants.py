@@ -26,6 +26,19 @@ logger = logging.getLogger("hermes_cli.auth")
 # it through the ``read_credential_pool`` root fallback.
 SINGLE_USE_REFRESH_POOL_PROVIDERS = frozenset({"anthropic", "openai-codex", "xai-oauth", "nous"})
 
+
+def uses_single_use_refresh_grants(provider: str) -> bool:
+    """A built-in single-use-refresh provider, or a plugin profile declaring ``single_use_refresh_token``."""
+    if provider in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+        return True
+    try:
+        from providers import get_provider_profile
+
+        return bool(getattr(get_provider_profile(provider), "single_use_refresh_token", False))
+    except Exception:
+        logger.debug("Could not read provider profile for %s", provider, exc_info=True)
+        return False
+
 # Singleton credential files holding the same single-use grants outside ``auth.json``. Copying one
 # into a profile re-seeds a forked pool row on the profile's next ``load_pool()``.
 SINGLE_USE_OAUTH_SINGLETON_FILES = (".anthropic_oauth.json",)
@@ -78,7 +91,10 @@ def merge_snapshot_auth_preserving_live_single_use_grants(
     snapshot_pool = restored.get("credential_pool")
     live_pool = live_store.get("credential_pool")
 
-    for provider_id in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+    pooled = {*(live_pool if isinstance(live_pool, dict) else ()),
+              *(snapshot_pool if isinstance(snapshot_pool, dict) else ())}
+    plugin_ids = {p for p in pooled if p not in SINGLE_USE_REFRESH_POOL_PROVIDERS and uses_single_use_refresh_grants(p)}
+    for provider_id in (*SINGLE_USE_REFRESH_POOL_PROVIDERS, *sorted(plugin_ids)):
         live_rows = live_pool.get(provider_id) if isinstance(live_pool, dict) else None
         if not isinstance(live_rows, list):
             live_rows = []
@@ -208,8 +224,51 @@ def _is_pkce_row(row: dict[str, Any]) -> bool:
     return str(row.get("source") or "").endswith("hermes_pkce")
 
 
-def strip_cloned_single_use_oauth_grants(profile_dir: Path) -> dict[str, Any]:
+def _declared_single_use(provider_id: str) -> Optional[bool]:
+    """The bound home's ``single_use_refresh_token`` declaration for *provider_id*.
+
+    ``None`` when no profile declares the provider and no plugin failed to load: a built-in pool
+    with no provider profile. A failed plugin import may have owned the provider, so a miss then
+    fails closed (``True``).
+    """
+    from providers import get_provider_profile, plugin_load_errors
+
+    profile = get_provider_profile(provider_id)
+    if profile is not None:
+        return bool(getattr(profile, "single_use_refresh_token", False))
+    return True if plugin_load_errors() else None
+
+
+def _single_use_in_source(provider_id: str, source_profile_dir: Optional[Path]) -> bool:
+    """Whether a cloned *provider_id* grant is single-use, read in the active OR clone-source home.
+
+    A plugin installed only in the source profile is invisible to the active home's registry, so
+    its declaration is read with the source home bound as a profile scope: provider plugins load into
+    a per-home layer, so the active home's registry never gains the source's plugins. A lookup that
+    raises, or misses while a plugin failed to load, fails closed (strip): a dropped grant means a
+    fresh sign-in, a forked one is revoked.
+    """
+    if provider_id in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+        return True
+    try:
+        declared = _declared_single_use(provider_id)
+        if declared is None and source_profile_dir is not None:
+            from agent.runtime_scope import bind_profile_scope
+
+            with bind_profile_scope(source_profile_dir, hydrate_secrets=False):
+                declared = _declared_single_use(provider_id)
+    except Exception:
+        logger.debug("Could not read the single-use declaration of %s", provider_id, exc_info=True)
+        return True
+    return bool(declared)
+
+
+def strip_cloned_single_use_oauth_grants(profile_dir: Path,
+                                         source_profile_dir: Optional[Path] = None) -> dict[str, Any]:
     """Remove forked single-use OAuth grants from a freshly cloned profile.
+
+    ``source_profile_dir`` is the home the credentials were copied from; plugins installed only
+    there still decide which providers use single-use refresh tokens.
 
     Called after any path that copies credential files between profiles (``hermes profile create
     --clone-all``, the dashboard/TUI ``mirror_credentials`` flow). API-key pool rows are kept — a
@@ -255,8 +314,7 @@ def strip_cloned_single_use_oauth_grants(profile_dir: Path) -> dict[str, Any]:
     if isinstance(pool, dict):
         for provider_id in list(pool):
             entries = pool.get(provider_id)
-            if (provider_id not in SINGLE_USE_REFRESH_POOL_PROVIDERS
-                    or not isinstance(entries, list)):
+            if not isinstance(entries, list) or not _single_use_in_source(provider_id, source_profile_dir):
                 continue
             kept = [e for e in entries if not _is_forkable_pool_row(provider_id, e)]
             if len(kept) != len(entries):
@@ -393,40 +451,48 @@ def consume_oauth_heal_notices() -> list[str]:
     return notes
 
 
-def _oauth_identity(entry: dict[str, Any]) -> Optional[str]:
-    """Stable account identity for an OAuth row when the token carries one.
+def _oauth_stamps(
+        entry: dict[str, Any]) -> tuple[Optional[float], Optional[float], Optional[float]]:
+    """(JWT iat, local issue stamp, expires) epoch seconds of an OAuth pair."""
+    from agent.credential_pool_timestamps import _parse_absolute_timestamp
+    claims = _decode_jwt_claims(entry.get("access_token"))
 
-    Codex / xAI access tokens are JWTs with ``sub`` / ``email`` / ``chatgpt_account_id`` claims;
-    Anthropic ``sk-ant-oat`` tokens carry none (None → lineage rests on id / token material).
+    def first(*values: Any) -> Optional[float]:
+        return next((ts for ts in map(_parse_absolute_timestamp, values) if ts), None)
+    return (first(claims.get("iat")), first(entry.get("last_refresh"), entry.get("obtained_at")),
+            first(claims.get("exp"), entry.get("expires_at_ms"), entry.get("expires_at")))
+
+
+def _sign(x: Optional[float], y: Optional[float]) -> Optional[int]:
+    """Order of two stamps when both are known, else None."""
+    return None if x is None or y is None else (x > y) - (x < y)
+
+
+def oauth_pair_order(a: dict[str, Any], b: dict[str, Any]) -> Optional[int]:
+    """1 when *a* holds the later-issued OAuth pair than *b*, -1 the earlier, 0 tied, None unstamped.
+
+    ISSUE time decides: a rotation always issues later, but not always later-expiring (the Portal
+    sets access TTLs per client and per issue), so expiry only orders pairs lacking an issue stamp
+    on either side. Equal whole-second ``iat`` claims (two rotations in one second) fall to the
+    sub-second local issue stamp, and stay a tie without one. A side with no stamp at all is older.
     """
-    from hermes_cli.auth import _nonempty_str
-    if not isinstance(entry, dict):
+    (ia, la, ea), (ib, lb, eb) = _oauth_stamps(a), _oauth_stamps(b)
+    if ia is not None and ib is not None:
+        return _sign(ia, ib) or _sign(la, lb) or 0
+    issued = _sign(ia or la, ib or lb)
+    if issued is not None:
+        return issued
+    if _sign(ea, eb):
+        return _sign(ea, eb)
+    sa, sb = (ia, la, ea), (ib, lb, eb)
+    a_any, b_any = any(v is not None for v in sa), any(v is not None for v in sb)
+    if not a_any and not b_any:
         return None
-    for token in (entry.get("access_token"), entry.get("id_token")):
-        claims = _decode_jwt_claims(token)
-        if not claims:
-            continue
-        nested = claims.get("https://api.openai.com/auth")
-        account = nested.get("chatgpt_account_id") if isinstance(nested, dict) else None
-        for value in (account, claims.get("sub"), claims.get("email")):
-            if _nonempty_str(value):
-                return value.strip()
-    return None
+    return 0 if a_any == b_any else (1 if a_any else -1)
 
 
-def _oauth_freshness(entry: dict[str, Any]) -> float:
-    """Best-effort 'how recently was this pair issued' score (epoch seconds).
-
-    A rotation always issues a later-expiring access token, so ``expires_at`` ordering identifies
-    the live copy; ``last_refresh`` and the JWT ``exp`` claim are fallbacks.
-    """
-    from agent.credential_pool import _parse_absolute_timestamp
-    stamps = [entry.get(k) for k in ("expires_at_ms", "expires_at", "last_refresh")]
-    best = max((ts for ts in map(_parse_absolute_timestamp, stamps) if ts), default=0.0)
-    if best == 0.0:
-        exp = _decode_jwt_claims(entry.get("access_token")).get("exp")
-        best = _parse_absolute_timestamp(exp) or 0.0
-    return best
+def _oauth_fresher(candidate: dict[str, Any], target: dict[str, Any]) -> bool:
+    return oauth_pair_order(candidate, target) == 1
 
 
 def _find_root_counterpart(
@@ -495,7 +561,7 @@ def heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[dict[str, 
     ``{"adopted", "stripped_ids", "files", "providers_block"}`` when something healed, else None.
     Never raises.
     """
-    if provider_id not in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+    if not uses_single_use_refresh_grants(provider_id):
         return None
     try:
         return _heal_forked_single_use_oauth_grants(provider_id)
@@ -537,7 +603,7 @@ def _heal_forked_provider_block(
         for key in ("access_token", "refresh_token")
     ):
         return None
-    adopted = _oauth_freshness(p_flat) > _oauth_freshness(r_flat)
+    adopted = _oauth_fresher(p_flat, r_flat)
     if adopted:
         r_providers[provider_id] = dict(p_block)
     del p_providers[provider_id]
@@ -577,7 +643,7 @@ def owned_profile_reads_root_state(
 def _adopt_if_fresher(
     target: dict[str, Any], candidate: dict[str, Any]) -> Optional[dict[str, Any]]:
     """*target* carrying *candidate*'s pair when the candidate rotated later, else None."""
-    fresher = _oauth_freshness(candidate) > _oauth_freshness(target)
+    fresher = _oauth_fresher(candidate, target)
     return _adopt_oauth_material(target, candidate) if fresher else None
 
 
@@ -695,11 +761,10 @@ class _HealPass:
         if pkce_idx is None:
             return
         pkce_row = self.r_rows[pkce_idx]
-        row_fresh = _oauth_freshness(pkce_row)
-        single_fresh = _oauth_freshness(self.root_singleton_row)
-        if row_fresh > single_fresh:
+        order = oauth_pair_order(pkce_row, self.root_singleton_row)
+        if order == 1:
             self.root_singleton_row = _adopt_oauth_material(self.root_singleton_row, pkce_row)
-        elif single_fresh > row_fresh:
+        elif order == -1:
             self.r_rows[pkce_idx] = _adopt_oauth_material(pkce_row, self.root_singleton_row)
             self.root_changed = True
 

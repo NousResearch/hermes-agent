@@ -12,9 +12,12 @@ import logging
 import os
 import shutil
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from agent.lsp import compat
 from agent.lsp.workspace import nearest_root
+from hermes_platform.host.facts import os_family, process_arch
 
 logger = logging.getLogger("agent.lsp.servers")
 
@@ -77,6 +80,10 @@ class ServerDef:
     multi_root: bool = False
     # didOpen languageId; "" = derive from LANGUAGE_BY_EXT (custom servers name theirs in config).
     language_id: str = ""
+    # A native checker standing in for another server: disabling that one disables this one too, and
+    # ``declines(root)`` True hands the project to it (``agent.lsp.compat``).
+    defers_to: str = ""
+    declines: Optional[Callable[[str], bool]] = None
 
     def matches(self, file_path: str) -> bool:
         return _file_ext_or_basename(file_path) in self.extensions
@@ -210,15 +217,52 @@ def _warn_once(key: str, message: str) -> None:
 
 
 def _spawn_bash_ls(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
+    # bash-language-server delegates every diagnostic to shellcheck: without it the server is a
+    # ~260 MB Node process that never reports anything (syntax errors included), so it is not started.
+    init = ctx.init_overrides.get("bash-language-server", {})
+    configured = init.get("shellcheckPath") or (init.get("bashIde") or {}).get("shellcheckPath")
+    if not (isinstance(configured, str) and os.access(configured, os.X_OK)) and _which("shellcheck") is None:
+        _warn_once("shellcheck", "bash-language-server: shellcheck not found on PATH — shell diagnostics are off "
+                   "until shellcheck is installed (apt: shellcheck, brew: shellcheck, scoop: shellcheck), then run "
+                   "hermes lsp restart.")
+        return None
     bin_path = _find_binary(ctx, "bash-language-server", ("bash-language-server",), "bash-language-server")
     if bin_path is None:
         return None
-    # bash-language-server delegates diagnostics to shellcheck; without it the
-    # server runs but never reports anything.  Warn once so the gap is visible.
-    if _which("shellcheck") is None:
-        _warn_once("shellcheck", "bash-language-server: shellcheck not found on PATH — diagnostics will be empty "
-                   "until shellcheck is installed (apt: shellcheck, brew: shellcheck, scoop: shellcheck).")
     return _make_spec(root, ctx, "bash-language-server", [bin_path, "start"])
+
+
+_NPM_OS = {"linux": "linux", "darwin": "darwin", "win32": "win32"}
+_NPM_ARCH = {"amd64": "x64", "arm64": "arm64"}
+
+
+def _tsrs_native(launcher: str) -> str:
+    """The binary of THIS host's ``@tsrs/<os>-<arch>[-gnu|-musl]`` package next to npm's ``tsrs``
+    launcher, so the server runs without a Node process in front of it; ``launcher`` when none is found
+    (the launcher picks the platform itself)."""
+    npm_os, npm_arch = _NPM_OS.get(os_family()), _NPM_ARCH.get(process_arch())
+    modules = next((p for p in Path(os.path.realpath(launcher)).parents if p.name == "node_modules"), None)
+    if modules is None or npm_os is None or npm_arch is None:
+        return launcher
+    exe = "tsrs.exe" if npm_os == "win32" else "tsrs"
+    base = f"{npm_os}-{npm_arch}"
+    for package in (base, f"{base}-gnu", f"{base}-musl"):  # npm installs only the host libc's package
+        cand = modules / "@tsrs" / package / exe
+        if os.access(cand, os.X_OK):
+            return str(cand)
+    return launcher
+
+
+def _spawn_tsrs(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
+    """tsrs: the Rust port of the TypeScript 7 checker and language server.  It loads no project plugins
+    and has no automatic type acquisition, and Hermes passes no ``--runExternalCode``, so it runs nothing
+    a checkout ships."""
+    bin_path = _find_binary(ctx, "tsrs", ("tsrs",), "tsrs")
+    if bin_path is None:
+        return None
+    if "tsrs" not in ctx.binary_overrides:
+        bin_path = _tsrs_native(bin_path)
+    return _make_spec(root, ctx, "tsrs", [bin_path, "--lsp", "--stdio"])
 
 
 _VUE_REINSTALL = (
@@ -378,7 +422,9 @@ def hermes_lsp_session_dir() -> str:
 # tsconfig ``vueCompilerOptions.plugins``, which @vue/language-core require()s from the project, ...),
 # and so do user-declared ``lsp.servers`` entries, whose behaviour Hermes cannot vouch for.
 UNTRUSTED_SAFE_SERVERS = frozenset({
+    "ty",                       # reads the environment from disk; untrustedWorkspace stops its uv integration
     "pyright",                  # interpreter pinned to the operator's own (_spawn_pyright)
+    "tsrs",                     # no project plugins, no type acquisition, no --runExternalCode (_spawn_tsrs)
     "typescript",               # tsserver pinned to Hermes's SDK; plugins then resolve beside it (_spawn_typescript)
     "svelte-language-server",   # isTrusted: false — no svelte.config.js, no project svelte/prettier
     "bash-language-server",     # parses scripts; diagnostics from shellcheck on PATH
@@ -401,22 +447,35 @@ def _server(server_id: str, extensions: tuple[str, ...], description: str, *,
             resolve_root: Optional[_RootFn] = None, build_spawn: Optional[_SpawnFn] = None,
             which: Sequence[str] = (), args: Sequence[str] = (), install_pkg: Optional[str] = None,
             base_init: Optional[dict[str, Any]] = None, seed: bool = False,
-            untrusted_init: Optional[dict[str, Any]] = None, multi_root: bool = False) -> ServerDef:
+            untrusted_init: Optional[dict[str, Any]] = None, multi_root: bool = False,
+            defers_to: str = "", declines: Optional[Callable[[str], bool]] = None) -> ServerDef:
     """Registry entry factory: defaults to marker-based root + single-binary spawn."""
     return ServerDef(
         server_id, extensions,
         resolve_root or _markers_root(markers, excludes),
         build_spawn or _simple_spawn(server_id, which or (server_id,), args, install_pkg, base_init, seed, untrusted_init),
         seed_first_push=seed, description=description, multi_root=multi_root,
+        defers_to=defers_to, declines=declines,
     )
 
 
+_PY_MARKERS = ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", "pyrightconfig.json"]
+_TS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+
+# Several servers may claim one extension: the first is the default, a later one serves the file when an
+# earlier one is disabled (``lsp.servers.<id>.disabled``) or broken for that root (missing binary, crash,
+# timeout); a ``lsp.servers.<id>.command`` override puts its server first (``LSPService._candidates``).
+# Native checkers lead: they answer an edit in tens of milliseconds, inside the write's own result.
 SERVERS: list[ServerDef] = [
-    _server("pyright", (".py", ".pyi"), "Python — Microsoft pyright",
-            markers=["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", "pyrightconfig.json"],
+    _server("ty", (".py", ".pyi"), "Python — Astral ty", markers=_PY_MARKERS, args=("server",), install_pkg="ty",
+            untrusted_init={"untrustedWorkspace": True}, multi_root=True,
+            defers_to="pyright", declines=compat.project_configures_pyright),
+    _server("pyright", (".py", ".pyi"), "Python — Microsoft pyright", markers=_PY_MARKERS,
             build_spawn=_spawn_pyright, multi_root=True),
-    _server("typescript", (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"),
-            "JavaScript/TypeScript — typescript-language-server", resolve_root=_root_typescript,
+    _server("tsrs", _TS_EXTS, "JavaScript/TypeScript — tsrs (TypeScript 7 checker in Rust)",
+            resolve_root=_root_typescript, build_spawn=_spawn_tsrs,
+            defers_to="typescript", declines=compat.tsconfig_needs_typescript6),
+    _server("typescript", _TS_EXTS, "JavaScript/TypeScript — typescript-language-server", resolve_root=_root_typescript,
             build_spawn=_spawn_typescript, seed=True),
     _server("vue-language-server", (".vue",), "Vue.js — @vue/language-server", resolve_root=_root_typescript,
             build_spawn=_spawn_vue),
@@ -433,9 +492,11 @@ SERVERS: list[ServerDef] = [
     _server("bash-language-server", (".sh", ".bash", ".zsh", ".ksh"), "Bash — bash-language-server", build_spawn=_spawn_bash_ls),
     _server("yaml-language-server", (".yaml", ".yml"), "YAML — yaml-language-server",
             args=("--stdio",), install_pkg="yaml-language-server"),
-    _server("lua-language-server", (".lua",), "Lua — lua-language-server",
-            markers=[".luarc.json", ".luarc.jsonc", ".luacheckrc", ".stylua.toml", "stylua.toml", "selene.toml", "selene.yml"],
-            install_pkg="lua-language-server"),
+    # emmylua_ls (Rust; reads .luarc.json too) when installed, else LuaLS.
+    _server("lua-language-server", (".lua",), "Lua — emmylua_ls or lua-language-server",
+            markers=[".emmyrc.json", ".luarc.json", ".luarc.jsonc", ".luacheckrc", ".stylua.toml", "stylua.toml",
+                     "selene.toml", "selene.yml"],
+            which=("emmylua_ls", "lua-language-server"), install_pkg="lua-language-server"),
     # Before intelephense: Blade templates are Laravel's, plain .php stays with intelephense.
     _server("laravel-lsp", (".blade.php",), "Laravel Blade — laravel-lsp (manual: composer global require laravel/lsp)",
             markers=["artisan", "composer.json", "composer.lock"], args=("lsp",)),
@@ -473,6 +534,11 @@ SERVERS: list[ServerDef] = [
     _server("powershell", (".ps1", ".psm1", ".psd1"), "PowerShell — PowerShellEditorServices (manual bundle)",
             markers=["PSScriptAnalyzerSettings.psd1"], build_spawn=_spawn_powershell_es),
 ]
+
+
+def servers_for_file(file_path: str, servers: Optional[Sequence[ServerDef]] = None) -> list[ServerDef]:
+    """Every entry of ``servers`` (default: the built-in registry) that handles ``file_path``, in order."""
+    return [srv for srv in (SERVERS if servers is None else servers) if srv.matches(file_path)]
 
 
 def find_server_for_file(file_path: str, servers: Optional[Sequence[ServerDef]] = None) -> Optional[ServerDef]:
@@ -534,4 +600,5 @@ __all__ = [
     "custom_servers",
     "find_server_for_file",
     "language_id_for",
+    "servers_for_file",
 ]

@@ -36,6 +36,12 @@
         "top-k": "20",
         "min-p": "0.0"
       },
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "quality": 90,
       "decode_fraction": 1.0,
       "draft": {
@@ -47,6 +53,64 @@
       "draft_spec_type": "draft-dflash",
       "draft_depth": 7,
       "draft_min_engine": "b11370"
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "display_name": "Qwen4 35B-A3B",
+      "description": "Mixture-of-experts with engram memory and multi-token prediction; sees images",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "variants": [
+        {
+          "quant": "UD-IQ4_XS",
+          "files": [
+            {
+              "path": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+              "size_bytes": 20516282464,
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+            },
+            {
+              "path": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+              "size_bytes": 11520258240,
+              "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+            }
+          ],
+          "validated": true,
+          "lazy_bytes": 11520258048
+        }
+      ],
+      "n_ctx_train": 1048576,
+      "full_layers": 10,
+      "recurrent_layers": 30,
+      "per_layer_f16": 2560,
+      "moe": true,
+      "mtp": true,
+      "n_vocab": 248320,
+      "architecture": "qwen4exp",
+      "window_compute_bytes": 15,
+      "mtp_draft_depth": 2,
+      "mmproj": {
+        "path": "mmproj-BF16.gguf",
+        "size_bytes": 902822144,
+        "local": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+        "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+      },
+      "sampling": {
+        "temp": "1.0",
+        "top-p": "0.95",
+        "top-k": "20",
+        "min-p": "0.0"
+      },
+      "min_engine": "b12969",
+      "reasoning_efforts": [
+        "low",
+        "high",
+        "xhigh"
+      ],
+      "reasoning_effort_overrides": {
+        "medium": "high"
+      },
+      "quality": 92,
+      "decode_fraction": 0.15
     },
     {
       "id": "qwen3.8-flash-next",
@@ -98,6 +162,12 @@
         "local": "mtp-Qwen3.8-Flash-Next-ggml-org-Q8_0.gguf"
       },
       "min_engine": "b11370",
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "quality": 95,
       "decode_fraction": 0.08
     },

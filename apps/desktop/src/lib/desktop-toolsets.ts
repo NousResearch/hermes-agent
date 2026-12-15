@@ -1,7 +1,8 @@
 // Curation for the desktop "Skills & Tools → Toolsets" list.
 //
-// `GET /api/tools/toolsets` returns the full CONFIGURABLE_TOOLSETS set with no
-// desktop-specific filter — so it surfaces entries that don't belong in a flat
+// `GET /api/tools/toolsets` returns CONFIGURABLE_TOOLSETS minus the backend's
+// UNLISTED_TOOLSETS (context_engine, discord, discord_admin; older backends
+// still send them) with no desktop-specific filter — so it surfaces entries that don't belong in a flat
 // per-user toggle list on the desktop: platform-coupled toolsets (which
 // `hermes tools` already platform-restricts on the CLI) and internal plumbing
 // that isn't a user-facing capability. Mirror the curation approach used for
@@ -23,12 +24,8 @@ export function isDesktopToolsetVisible(name: string): boolean {
   return !DESKTOP_HIDDEN_TOOLSETS.has(name)
 }
 
-/** Desktop plugin id → the agent toolset carrying the same feature's
- *  agent-side tools. The Plugins page's Desktop switch toggles this app's UI
- *  panel; for these entries it also flips the toolset opt-in through the same
- *  `PUT /api/tools/toolsets/{name}` the Toolsets tab uses, so the panel is
- *  never UI-only (#96969). The kanban board is the built-in case: it has no
- *  agent-plugin package half, its agent tools live in the `kanban` toolset. */
+/** Classic desktop panel switches also toggle their matching agent toolset.
+ * Redesigned inventory and agent settings keep these controls independent. */
 export const DESKTOP_PLUGIN_TOOLSETS: Readonly<Record<string, string>> = {
   kanban: 'kanban'
 }

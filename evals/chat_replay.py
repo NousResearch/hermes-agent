@@ -7,6 +7,7 @@ profile and synthetic data. Print raw timings in milliseconds as JSON lines.
 import argparse
 import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
 import json
 import os
 from pathlib import Path
@@ -32,10 +33,22 @@ def scenario(name):
                 turns=6 if name == "gateway" else 2, prompt=prompt)
 
 
+class ReplayServer(ThreadingHTTPServer):
+    failed: bool
+    auxiliary: int
+    case: dict
+    times: list[tuple[int, int]]
+    prefix: tuple
+
+    def handle_error(self, request, client_address):
+        self.failed = True
+        super().handle_error(request, client_address)
+
+
 class Provider(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, *args):
+    def log_message(self, format, *args):
         return
 
     def handle_one_request(self):
@@ -56,19 +69,29 @@ class Provider(BaseHTTPRequestHandler):
         self.reply(dict(object="list", data=[dict(id=MODEL, object="model")]))
 
     def do_POST(self):
+        assert isinstance(self.server, ReplayServer)
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         received = clock()
         request = json.loads(raw)
         case = self.server.case
         if not request.get("stream"):
+            self.server.auxiliary += 1
             self.reply(dict(id="chatcmpl-title", object="chat.completion", model=MODEL, created=1710000000,
                             choices=[dict(index=0, message=dict(role="assistant", content="Replay session title"),
                                           finish_reason="stop")], usage=dict(prompt_tokens=80, completion_tokens=3,
                                                                             total_tokens=83)))
             return
         messages = request["messages"]
-        last = max(i for i, m in enumerate(messages) if m["role"] == "user")
-        assert case["prompt"] in str(messages[last]["content"]) and request["model"] == MODEL
+        last = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=-1)
+        if last < 0 or case["prompt"] not in str(messages[last]["content"]):
+            # Hermes may also stream a background memory review on tool-heavy turns.
+            self.server.auxiliary += 1
+            self.start_stream()
+            self.emit(dict(role="assistant", content="No changes needed."))
+            self.emit({}, "stop")
+            self.finish_stream()
+            return
+        assert request["model"] == MODEL
         tools = request.get("tools", [])
         results = [m for m in messages[last + 1:] if m["role"] == "tool"]
         n = len(results)
@@ -78,11 +101,7 @@ class Provider(BaseHTTPRequestHandler):
         if n == 0:
             self.server.prefix = prefix
         assert prefix == self.server.prefix
-        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Transfer-Encoding", "chunked")
-        self.end_headers()
+        self.start_stream()
         if n < case["rounds"]:
             assert "read_file" in [t["function"]["name"] for t in tools]
             call = dict(index=0, id=f"call_{len(self.server.times)+1}_0", type="function",
@@ -97,9 +116,19 @@ class Provider(BaseHTTPRequestHandler):
             reason = "stop"
         size = max(1, len(raw) // 5)
         self.emit({}, reason, dict(prompt_tokens=size, completion_tokens=12, total_tokens=size+12))
+        self.finish_stream()
+        self.server.times.append((received, clock()))
+
+    def start_stream(self):
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+
+    def finish_stream(self):
         self.send_chunk("[DONE]")
         self.wfile.write(b"0\r\n\r\n")
-        self.server.times.append((received, clock()))
 
     def send_chunk(self, text):
         chunk = ("data: " + text + "\n\n").encode()
@@ -149,6 +178,7 @@ async def gateway_turns(case, mark):
 
     runner = GatewayRunner()
     await runner._warm_turn_prerequisites()
+    assert runner._sdk_warmup_task is not None
     await runner._sdk_warmup_task
     await initialize_session_authority(runner, profile_id=os.environ["HERMES_HOME"], instance_id="replay")
     api = await start_gateway_api(runner)
@@ -229,12 +259,12 @@ def summarize(case, launch, times, events):
             metrics["warm_visible"].append((chunks[0][0]-start)/1e6)
             metrics["warm_complete"].append((end-start)/1e6)
             metrics["warm_tail"].append((end-rows[-1][1])/1e6)
-            metrics["warm_next_gap"].extend((b[0]-a[1])/1e6 for a, b in zip(rows[1:], rows[2:]))
+            metrics["warm_next_gap"].extend((b[0]-a[1])/1e6 for a, b in pairwise(rows[1:]))
     return {k: statistics.median(v) if isinstance(v, list) else v for k,v in metrics.items() if v}
 
 
 def trial(repo, case):
-    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+    with tempfile.TemporaryDirectory() as tmp, ReplayServer(("127.0.0.1", 0), Provider) as server:
         home = Path(tmp)
         cwd, profile = home / "project", home / "profile"
         cwd.mkdir()
@@ -245,6 +275,7 @@ def trial(repo, case):
         config = dict(default=MODEL, base_url=url, provider="custom", api_key="fixture", context_length=1000000)
         (profile / "config.yaml").write_text(json.dumps(dict(model=config)))
         server.case, server.times = case, []
+        server.failed, server.auxiliary = False, 0
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         env = dict(PATH=os.environ["PATH"], HOME=tmp, HERMES_HOME=str(profile), HERMES_RUNTIME_DIR=str(home/"runtime"),
                    PYTHONPATH=str(repo), PYTHONNOUSERSITE="1", LANG="en_US.UTF-8", TERM="dumb", NO_COLOR="1",
@@ -256,7 +287,8 @@ def trial(repo, case):
             subprocess.run(cmd, cwd=cwd, env=env, check=True, stdout=subprocess.DEVNULL, timeout=75)
         finally:
             server.shutdown()
-        return summarize(case, launch, server.times, json.loads((home / "events.json").read_text()))
+        assert not server.failed, "loopback fixture failed"
+        return summarize(case, launch, server.times, json.loads((home / "events.json").read_text())), server.auxiliary
 
 
 def main():
@@ -275,8 +307,8 @@ def main():
         parser.error("supply Hermes checkout roots")
     for i in range(args.pairs):
         for root in (reversed(roots) if i % 2 else roots):
-            metrics = trial(root, scenario(args.case))
-            print(json.dumps(dict(case=args.case, repo=str(root), pair=i, ms=metrics)), flush=True)
+            metrics, auxiliary = trial(root, scenario(args.case))
+            print(json.dumps(dict(case=args.case, repo=str(root), pair=i, auxiliary=auxiliary, ms=metrics)), flush=True)
 
 
 if __name__ == "__main__":

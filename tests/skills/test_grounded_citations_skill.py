@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -735,6 +736,37 @@ def test_appendix_lists_claim_citations_before_rendering_punctuation(sources_mod
     assert sources_mod.main([*report, "publish", str(draft), "--out", str(out), "--limitations"]) == 0
     text = out.read_text(encoding="utf-8")
     assert "Price according to [4]:" in text and "[4] https://context.example" in text
+
+
+def test_failed_manifest_write_cannot_double_convert_a_draft(sources_mod, tmp_path: Path) -> None:
+    report = ["--report", str(tmp_path)]
+    sources_mod.main([*report, "add", "https://one.example", "https://two.example"])
+    sources_mod.main([*report, "--worker", "w", "add", "https://two.example", "https://one.example"])
+    mapping = sources_mod.merge_fragments(tmp_path)["w"]
+    draft = tmp_path / "draft.md"
+    draft.write_text("Two [1]. One [2].", encoding="utf-8")
+    blocker = tmp_path / ".citations" / f".manifest.json.tmp{os.getpid()}"
+    blocker.mkdir()
+    try:
+        with pytest.raises(OSError):
+            sources_mod.rewrite_worker_draft(tmp_path, "w", draft, mapping)
+    finally:
+        blocker.rmdir()
+    sources_mod.main([*report, "merge", "--rewrite", f"w={draft}"])
+    assert draft.read_text(encoding="utf-8") == "Two [2]. One [1]."
+
+
+@pytest.mark.platforms("posix")
+def test_worker_rewrite_tracks_the_same_target_through_a_symlink(sources_mod, tmp_path: Path) -> None:
+    report = ["--report", str(tmp_path)]
+    sources_mod.main([*report, "add", "https://one.example", "https://two.example"])
+    sources_mod.main([*report, "--worker", "w", "add", "https://two.example", "https://one.example"])
+    target, alias = tmp_path / "draft.md", tmp_path / "alias.md"
+    target.write_text("Two [1]. One [2].", encoding="utf-8")
+    alias.symlink_to(target)
+    for path in (alias, target, alias):
+        assert sources_mod.main([*report, "merge", "--rewrite", f"w={path}"]) == 0
+        assert alias.is_symlink() and target.read_text(encoding="utf-8") == "Two [2]. One [1]."
 
 
 def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path: Path, monkeypatch, capsys) -> None:

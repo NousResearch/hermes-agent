@@ -441,6 +441,9 @@ def _reference_properties(caps: dict[str, Any]) -> dict[str, Any]:
         param: dict[str, Any] = {"type": "array", "items": {"type": "string"}, "maxItems": limit, "description": (
             f"{_REFERENCE_DESCRIPTIONS[kind]}: HTTPS URLs or local file paths. Reference-to-video; "
             "not combinable with image_url.")}
+        if kind == "audio" and caps.get("reference_audio_requires_pcm_wav"):
+            param["description"] = ("Local 16-bit PCM WAV paths or data: URLs only (no remote URLs). 2-45s per clip, "
+                                    "45s total, 15 MB each. Pass duration explicitly. Do not combine with image_url.")
         if kind == "image" and int(caps.get("min_reference_images") or 0) > 0:
             param["minItems"] = int(caps["min_reference_images"])
         props[key] = param
@@ -506,6 +509,8 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
         duration_param["minimum"] = int(min_duration)
         duration_param["maximum"] = int(max_duration)
         duration_param["description"] = "Video duration in seconds. Omit for the provider default."
+    if caps.get("reference_audio_requires_pcm_wav"):
+        duration_param["description"] = "Video duration in seconds. Required with reference_audio_urls; otherwise optional."
     properties["duration"] = duration_param
 
     # Tighten enums to the active backend's actual sets when declared.

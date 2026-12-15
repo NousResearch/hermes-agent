@@ -9,7 +9,7 @@ direct ``FAL_KEY`` calls) and two sets of per-kind limits:
   tool's (``reference_image_urls`` / ``reference_audio_urls``); it maps them to the endpoint's own fields. An endpoint
   without a gateway rule, or a kind the rule does not take, has no entry, so the route refuses it rather than dropping it.
 
-Managed capabilities that wait on a gateway deploy sit behind :data:`MANAGED_ROLLOUT` switches (listed under "Managed
+Managed capabilities that depend on a gateway deploy sit behind :data:`MANAGED_ROLLOUT` switches (listed under "Managed
 rollout switches" in the video provider developer guide): while a switch is off, the managed route neither advertises
 nor sends that input, and says why when a caller asks for it.
 """
@@ -32,12 +32,15 @@ _IMAGE_URLS = {"image": "image_urls"}
 _REFERENCE_IMAGE_URLS = {"image": "reference_image_urls"}
 _SEEDANCE_KEYS = {"image": "image_urls", "video": "video_urls", "audio": "audio_urls"}
 
-# Managed-route features waiting on a Nous tool gateway deploy. Flip a switch to True only once that gateway change is
-# live in production; the developer guide lists the same switches.
+# Managed-route features gated on a Nous tool gateway deploy. A switch is True only once that gateway change is live in
+# production; the developer guide lists the same switches.
 MANAGED_ROLLOUT: dict[str, bool] = {
-    "happy_wan_reference_audio": False,  # hermes-portal#2734: owned PCM WAV reference audio with an explicit duration
-    "kling_45_end_frame": False,  # hermes-portal#2733: Kling 4.5 Preview end_image_url alongside start_image_url
-    "grok_15_reference_billing": False,  # Portal price row for xai/grok-imagine-video/v1.5/reference-to-video
+    # Live: hermes-portal#2746 (owned PCM WAV reference audio, explicit duration) and #2733 (Kling 4.5 Preview
+    # end_image_url beside start_image_url), both in the production tool gateway deploy of hermes-portal 68f46a52b.
+    "happy_wan_reference_audio": True,
+    "kling_45_end_frame": True,
+    # Off: the gateway rule for xai/grok-imagine-video/v1.5/reference-to-video exists, but no Portal price row yet.
+    "grok_15_reference_billing": False,
 }
 _ROLLOUT_REASONS = {
     "happy_wan_reference_audio": "reference audio is not available on the Nous managed route yet (it waits on a gateway update)",
@@ -77,7 +80,7 @@ def _seedance_20(endpoint: str) -> RefSpec:  # no gateway rule yet, so direct FA
 
 
 def _happy_wan(endpoint: str) -> RefSpec:
-    # Managed audio: owned PCM WAV uploads with an explicit duration (hermes-portal#2734). Reference video stays
+    # Managed audio: owned PCM WAV uploads with an explicit duration (hermes-portal#2746). Reference video stays
     # direct-only on every family: the gateway cannot bound the input seconds fal bills for it.
     return RefSpec(endpoint, _WAN_KEYS, {"image": 50, "video": 10, "audio": 10}, {"image": 50, "audio": 10},
                    managed_rollout={"audio": "happy_wan_reference_audio"})
@@ -144,6 +147,7 @@ def capability_fields(family_id: str, *, managed: bool) -> dict[str, Any]:
     spec = REFERENCE_SPECS.get(family_id)
     reasons = {TOOL_KEYS[k]: r for k in KINDS if (r := pending_reason(family_id, k, managed=managed))}
     return {**{CAPABILITY_KEYS[k]: caps.get(k, 0) for k in KINDS},
+            **({"reference_audio_requires_pcm_wav": True} if managed and caps.get("audio") else {}),
             "min_reference_images": spec.min_images if spec and caps.get("image") else 0,
             "min_reference_videos": spec.min_videos if spec and caps.get("video") else 0,
             **({"unsupported_reasons": reasons} if reasons else {})}
@@ -188,7 +192,7 @@ def refusal(family_id: str, refs: dict[str, list[str]], *, managed: bool, image_
         if duration is None:
             return ("reference_audio_urls on the Nous managed route needs an explicit duration: pass duration (seconds, 2-45).",
                     "reference_needs_duration")
-        if any(item.startswith(("http://", "https://")) for item in refs["audio"]):
+        if any(item.lstrip()[:8].lower().startswith(("http://", "https://")) for item in refs["audio"]):
             return ("reference_audio_urls on the Nous managed route must be local PCM WAV files (or data: URLs): the gateway takes "
                     "only audio uploaded through it. Download the clip and pass the local path.", "reference_not_owned")
     combined = [name for name, value in (("image_url", image_url), ("end_image_url", end_image_url), ("camera_motion", camera_motion)) if value]
@@ -198,8 +202,8 @@ def refusal(family_id: str, refs: dict[str, list[str]], *, managed: bool, image_
     return None
 
 
-# The managed gateway's reference-audio contract (hermes-portal#2734 v2.1): plain PCM s16le WAV, mono or stereo, one of
-# these rates, 2-45 s per clip, at most 45 s in all, at most 15 MB per file.
+# The managed gateway's reference-audio contract (hermes-portal#2746): plain PCM s16le WAV, mono or stereo, one of these
+# rates, a consistent fmt chunk (block align and byte rate), 2-45 s per clip, at most 45 s in all, at most 15 MB per file.
 _WAV_RATES = frozenset((16000, 22050, 24000, 32000, 44100, 48000))
 _WAV_MAX_BYTES = 15 * 1024 * 1024
 _WAV_CLIP_SECONDS = (2.0, 45.0)
@@ -219,14 +223,19 @@ def pcm_wav_seconds(data: bytes) -> float:
     while len(header := buf.read(8)) == 8:
         chunk_id, size = header[:4], struct.unpack("<I", header[4:])[0]
         body = buf.read(size + (size & 1))
-        if chunk_id == b"fmt " and len(body) >= 16:
+        if chunk_id == b"fmt ":
+            if fmt is not None or size < 16 or len(body) < size:
+                raise ValueError(f"has a duplicate or malformed WAV fmt chunk; {_WAV_FIX}")
             fmt = struct.unpack("<HHIIHH", body[:16])
-        elif chunk_id == b"data" and fmt is not None:
-            tag, channels, rate, _byte_rate, block_align, bits = fmt
-            if tag != 1 or bits != 16 or channels not in (1, 2) or rate not in _WAV_RATES or block_align != channels * 2:
+        elif chunk_id == b"data":
+            if fmt is None or len(body) < size:
+                raise ValueError(f"has an incomplete WAV header or data chunk; {_WAV_FIX}")
+            tag, channels, rate, byte_rate, block_align, bits = fmt
+            if (tag != 1 or bits != 16 or channels not in (1, 2) or rate not in _WAV_RATES or block_align != channels * 2
+                    or byte_rate != rate * block_align):
                 raise ValueError(f"must be 16-bit PCM WAV, mono or stereo, at 16/22.05/24/32/44.1/48 kHz (got format {tag}, "
                                  f"{bits}-bit, {channels} ch, {rate} Hz); {_WAV_FIX}")
-            return min(size, len(body)) / (rate * block_align)
+            return (size // block_align) / rate
     raise ValueError(f"is not a complete PCM WAV file (no fmt/data chunks); {_WAV_FIX}")
 
 

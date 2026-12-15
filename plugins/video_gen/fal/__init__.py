@@ -207,9 +207,9 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                         image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "9:16", "1:1"), durations=(3, 15), audio=True, end_image=True),
     # Kling 4.5 Preview (Dec 2026): integer duration 3-45, 480p (draft) / 1080p, i2v takes `start_image_url` and follows the image's
     # aspect; neither endpoint declares `seed`, `negative_prompt` or an audio toggle (output always carries an audio track).
-    # i2v also takes an optional `end_image_url` beside `start_image_url`; the managed gateway admits it once hermes-portal#2733
-    # deploys (rollout switch `kling_45_end_frame`), direct FAL takes it now. An omitted duration sends 10s explicitly, matching
-    # fal's schema default (a `null` duration would run 30s), so both routes bill the same clip. An unsupported resolution (the
+    # i2v also takes an optional `end_image_url` beside `start_image_url` on both routes (managed: hermes-portal#2733, rollout
+    # switch `kling_45_end_frame`). An omitted duration sends 10s explicitly, matching fal's schema default (a `null` duration
+    # would run 30s; the gateway refuses null and fills 10 too), so both routes bill the same clip. An unsupported resolution (the
     # tool's 720p default) is dropped and the endpoint renders 1080p: 10s at 1080p is ~$1.97.
     "kling-v4.5-preview": _family("Kling 4.5 Preview", "~60-240s", "premium", "Kuaishou. Long single-pass clips (3-45s), native audio, 1080p or cheap 480p drafts. "
                                   "Omitted duration sends 10s (~$1.97 at 1080p); omitted resolution renders 1080p.",
@@ -388,7 +388,7 @@ def _build_payload(family: dict[str, Any], *, prompt: str, image_url: Optional[s
 
 
 def _takes_end_image(family: dict[str, Any], *, managed: bool) -> bool:
-    """End frame on this route: ``end_image_rollout`` names the managed rollout switch a family's gateway support waits on."""
+    """End frame on this route: ``end_image_rollout`` names the managed rollout switch a family's gateway support depends on."""
     return bool(family["end_image"]) and (not managed or references.rollout_enabled(family.get("end_image_rollout")))
 
 

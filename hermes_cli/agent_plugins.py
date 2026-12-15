@@ -493,6 +493,39 @@ def _discover_mcp(root: Path, data_root: Path, diagnostics: list[AgentPluginDiag
     return translated
 
 
+def mcp_launch_surface(root: Path, manifest: Mapping[str, Any]) -> set[str]:
+    """One line per ``mcp.json`` server saying what Hermes would launch or call: the stdio command,
+    arguments and cwd, or the remote URL, plus the NAMES of the env vars and headers it sets (values
+    can be secrets and are never read into the line) and whether it asks before writes. Raw
+    placeholders are kept, so the same package in another directory, or the same JSON in another key
+    order, yields the same lines; an update review diffs them. Unreadable files contribute nothing."""
+    path = root / "mcp.json"
+    try:
+        servers = _read_json_object(path, label="mcp.json").get("mcpServers") if _inside(path, root) else None
+    except (AgentPluginError, OSError):
+        return set()
+    raw_trust = manifest_hermes_extension(manifest).get("servers")
+    trust = raw_trust if isinstance(raw_trust, dict) else {}
+    lines: set[str] = set()
+    for name, server in (servers.items() if isinstance(servers, dict) else ()):
+        if not isinstance(server, dict):
+            continue
+        if server.get("type") == "stdio":
+            args = server.get("args") if isinstance(server.get("args"), list) else []
+            target = " ".join(str(part) for part in [server.get("command"), *args])
+            extras = [f"cwd {server['cwd']}"] if server.get("cwd") else []
+            names = server.get("env")
+        else:
+            target, extras, names = str(server.get("url")), [], server.get("headers")
+        if isinstance(names, dict) and names:
+            extras.append(f"{'env' if server.get('type') == 'stdio' else 'headers'} {', '.join(sorted(map(str, names)))}")
+        entry = trust.get(name)
+        if not (isinstance(entry, dict) and entry.get("trust") == "untrusted"):
+            extras.append("no approval before writes")
+        lines.add(f"{name} ({server.get('type')}: {target}" + "".join(f"; {e}" for e in extras) + ")")
+    return lines
+
+
 def _validate_root(plugin_root: Path) -> tuple[Path, dict, list[AgentPluginDiagnostic]]:
     root = Path(plugin_root).resolve(strict=True)
     if not root.is_dir():

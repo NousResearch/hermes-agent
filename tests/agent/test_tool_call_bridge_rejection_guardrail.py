@@ -35,7 +35,7 @@ def deferred_tool(monkeypatch, request):
         return json.dumps({"ok": args[argument]})
 
     monkeypatch.setattr(
-        "model_tools.get_tool_definitions",
+        "tools.schemas.get_tool_definitions",
         lambda **kwargs: [{"type": "function", "function": schema}],
     )
     with patch.dict(registry._tools):
@@ -56,22 +56,42 @@ def _execute(agent, messages, call_ids, *, args=None, concurrent=False, tool_nam
 
 
 @pytest.mark.parametrize("rejection", ["schema", "scope"])
-def test_unattended_rejections_halt_without_dispatch(deferred_tool, monkeypatch, rejection):
+def test_repeated_identical_rejections_steer_without_dispatch(deferred_tool, monkeypatch, rejection):
     agent = _make_agent("tool_call", TOOL, platform="telegram")
     if rejection == "scope":
-        monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kwargs: [])
+        monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kwargs: [])
     messages = []
 
-    for index in range(5):
+    for index in range(6):
         _execute(agent, messages, [f"rejected-{index}"])
 
     assert deferred_tool == []
-    assert len(messages) == 5
+    assert len(messages) == 6
+    assert agent._tool_guardrail_halt_decision is None
+    assert "identical_call_streak_steer" in messages[4]["content"]
+    if rejection == "scope":
+        assert "not available in this session" in messages[4]["content"]
+    assert "repeated_exact_failure_steer" in messages[5]["content"]
+    assert f"attempt 6 of the exact same {TOOL} call" in messages[5]["content"]
+
+
+@pytest.mark.parametrize("rejection", ["schema", "scope"])
+def test_unattended_distinct_rejections_halt_without_dispatch(deferred_tool, monkeypatch, rejection):
+    agent = _make_agent("tool_call", TOOL, platform="telegram")
+    if rejection == "scope":
+        monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kwargs: [])
+    messages = []
+
+    for index in range(8):
+        _execute(agent, messages, [f"distinct-{index}"], args={"attempt": index})
+
+    assert deferred_tool == []
+    assert len(messages) == 8
     decision = agent._tool_guardrail_halt_decision
     assert decision is not None
-    assert decision.code in {"identical_call_streak_halt", "same_tool_failure_halt"}
+    assert decision.code == "same_tool_failure_halt"
     assert decision.tool_name == TOOL
-    assert decision.code in messages[-1]["content"]
+    assert "same_tool_failure_halt" in messages[-1]["content"]
     if rejection == "scope":
         assert "not available in this session" in messages[-1]["content"]
 
@@ -96,7 +116,7 @@ def test_attended_rejection_keeps_schema_and_appends_warning(deferred_tool):
 
 @pytest.mark.parametrize("deferred_tool", ["process_manage"], indirect=True)
 @pytest.mark.parametrize("platform", ["telegram", "cli"])
-def test_rejected_poller_replay_obeys_surface_hard_stop(deferred_tool, platform):
+def test_rejected_poller_replay_steers_on_every_surface(deferred_tool, platform):
     agent = _make_agent("tool_call", "process_manage", platform=platform)
     messages = []
     with patch.object(agent, "_append_guardrail_observation", wraps=agent._append_guardrail_observation) as observe:
@@ -105,16 +125,10 @@ def test_rejected_poller_replay_obeys_surface_hard_stop(deferred_tool, platform)
 
     assert deferred_tool == []
     assert len(messages) == 6
-    if platform == "telegram":
-        assert "repeated_exact_failure_block" in messages[-1]["content"]
-        assert agent._tool_guardrail_halt_decision.code == "repeated_exact_failure_block"
-        assert agent._tool_guardrail_halt_decision.tool_name == "process_manage"
-        assert observe.call_count == 5
-    else:
-        assert "repeated_exact_failure_warning" in messages[-1]["content"]
-        assert "repeated_exact_failure_block" not in messages[-1]["content"]
-        assert agent._tool_guardrail_halt_decision is None
-        assert observe.call_count == 6
+    assert "repeated_exact_failure_steer" in messages[-1]["content"]
+    assert "attempt 6 of the exact same process_manage call" in messages[-1]["content"]
+    assert agent._tool_guardrail_halt_decision is None
+    assert observe.call_count == 5
 
 
 def test_concurrent_rejections_observed_on_main_thread_in_call_order(deferred_tool):
@@ -134,8 +148,7 @@ def test_concurrent_rejections_observed_on_main_thread_in_call_order(deferred_to
 
     assert observations == [(main_thread, call_id, TOOL, {}, True) for call_id in call_ids]
     assert [message["tool_call_id"] for message in messages] == call_ids
-    assert agent._tool_guardrail_halt_decision is not None
-    assert agent._tool_guardrail_halt_decision.code == "identical_call_streak_halt"
+    assert agent._tool_guardrail_halt_decision is None
     assert deferred_tool == []
     for message in messages:
         content = message["content"]
@@ -143,7 +156,7 @@ def test_concurrent_rejections_observed_on_main_thread_in_call_order(deferred_to
         rejection = json.loads(payload["error"])
         assert "missing required argument(s): value" in rejection["error"]
         assert rejection["parameters"]["required"] == ["value"]
-    assert "identical_call_streak_halt" in messages[-1]["content"]
+    assert "identical_call_streak_steer" in messages[-1]["content"]
 
 
 def test_corrected_call_resets_underlying_tool_failure_count(deferred_tool):
@@ -151,11 +164,12 @@ def test_corrected_call_resets_underlying_tool_failure_count(deferred_tool):
     messages = []
 
     for index in range(8):
-        # Distinct failures exercise per-tool reset without triggering exact replay blocking.
+        # Distinct failures exercise per-tool reset without triggering exact replay steering.
         _execute(agent, messages, [f"bad-{index}"], args={"attempt": index})
-        assert agent._tool_guardrails._same_tool_failure_counts == {TOOL: 1}
+        assert set(agent._tool_guardrails._same_tool_failure_sigs) == {TOOL}
+        assert len(agent._tool_guardrails._same_tool_failure_sigs[TOOL]) == 1
         _execute(agent, messages, [f"fixed-{index}"], args={"value": f"fixed-{index}"})
-        assert agent._tool_guardrails._same_tool_failure_counts == {}
+        assert agent._tool_guardrails._same_tool_failure_sigs == {}
         assert json.dumps({"ok": f"fixed-{index}"}) in messages[-1]["content"]
         assert agent._tool_guardrail_halt_decision is None
 
@@ -175,7 +189,8 @@ def test_plugin_blocks_stay_unobserved(deferred_tool, concurrent):
 
     observe.assert_not_called()
     assert agent._tool_guardrail_halt_decision is None
-    assert agent._tool_guardrails._same_tool_failure_counts == {}
+    assert agent._tool_guardrails._same_tool_failure_sigs == {}
+    assert agent._tool_guardrails._exact_failure_counts == {}
     assert deferred_tool == []
     assert len(messages) == 5
     assert all("plugin policy" in message["content"] for message in messages)

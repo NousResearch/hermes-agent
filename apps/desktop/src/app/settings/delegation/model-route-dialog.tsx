@@ -27,6 +27,8 @@ import {
   type ModelRouteDraft,
   type RouteField,
   routeFromDraft,
+  routeModelChoice,
+  type RouteModelChoice,
   SERVICE_TIERS,
   validateRouteDraft
 } from './routes'
@@ -40,11 +42,13 @@ interface ModelRouteDialogProps {
   /** Names of the other routes (a new name must not collide with them). */
   taken: readonly string[]
   scope: ProfileScope
+  /** Route keys the installed backend declares (`DelegationProvider.route_keys`). */
+  routeKeys: readonly string[]
   onClose: () => void
   onSave: (route: DelegationModelRoute) => Promise<boolean>
 }
 
-export function ModelRouteDialog({ route, taken, scope, onClose, onSave }: ModelRouteDialogProps) {
+export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSave }: ModelRouteDialogProps) {
   const { t } = useI18n()
   const r = t.settings.model.subagents.routing
   const { providers } = useOwnerCatalog(scope)
@@ -55,6 +59,23 @@ export function ModelRouteDialog({ route, taken, scope, onClose, onSave }: Model
   const errors = validateRouteDraft(draft, taken, Boolean(route?.base_url))
   const selected = findCatalogProvider(providers, draft.provider)
 
+  // Offered only when the installed backend runs it (an older plugin would ignore the key) and this account's
+  // Codex catalog lists Daybreak for the model (the main model menu's gate).
+  const daybreakSupported = routeKeys.includes('daybreak')
+
+  const daybreakFor = (provider: string, model: string) =>
+    daybreakSupported && findCatalogProvider(providers, provider)?.capabilities?.[model]?.daybreak === true
+
+  const daybreakOffered = daybreakFor(draft.provider, draft.model)
+
+  const daybreakHint = !daybreakSupported
+    ? r.daybreakNeedsPlugin
+    : daybreakOffered
+      ? r.daybreakHint
+      : r.daybreakUnlisted
+
+  const modelChoice = routeModelChoice(selected, draft.model)
+
   const set = (field: RouteField, value: string) => setDraft(current => ({ ...current, [field]: value }))
   const touch = (field: RouteField) => setTouched(current => ({ ...current, [field]: true }))
 
@@ -64,9 +85,18 @@ export function ModelRouteDialog({ route, taken, scope, onClose, onSave }: Model
   const chooseProvider = (slug: string) => {
     const models = findCatalogProvider(providers, slug)?.models ?? []
 
-    // Never carry a model id over to a provider that does not list it.
-    setDraft(current => ({ ...current, provider: slug, model: models.includes(current.model) ? current.model : '' }))
+    // Never carry a model id (or a Daybreak opt-in) over to a provider that does not list it.
+    setDraft(current => {
+      const model = models.includes(current.model) ? current.model : ''
+
+      return { ...current, provider: slug, model, daybreak: current.daybreak && daybreakFor(slug, model) }
+    })
     touch('provider')
+  }
+
+  const chooseModel = (model: string) => {
+    setDraft(current => ({ ...current, model, daybreak: current.daybreak && daybreakFor(current.provider, model) }))
+    touch('model')
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -158,14 +188,14 @@ export function ModelRouteDialog({ route, taken, scope, onClose, onSave }: Model
                   aria-invalid={Boolean(errorFor('model'))}
                   aria-label={r.modelLabel}
                   className="w-full [&_[data-slot=select-value]]:truncate"
-                  models={selected?.models ?? []}
-                  onValueChange={model => {
-                    set('model', model)
-                    touch('model')
-                  }}
+                  // Remount once the catalog lands: a saved `…-900k` id then shows as its base row, and Radix
+                  // keeps a blank value when the selected item is swapped out from under a mounted Select.
+                  key={selected ? 'catalog' : 'pending'}
+                  models={modelChoice.models}
+                  onValueChange={chooseModel}
                   provider={selected}
                   providerSlug={draft.provider}
-                  value={draft.model}
+                  value={modelChoice.baseId}
                 />
               </div>
               {errorFor('model') && <FieldHint error>{errorFor('model')}</FieldHint>}
@@ -211,6 +241,17 @@ export function ModelRouteDialog({ route, taken, scope, onClose, onSave }: Model
             </Field>
           </div>
 
+          <RouteExtrasRow
+            choice={modelChoice}
+            daybreak={{
+              hint: daybreakHint,
+              listed: daybreakOffered,
+              on: draft.daybreak,
+              onChange: on => setDraft(current => ({ ...current, daybreak: on }))
+            }}
+            onChooseModel={chooseModel}
+          />
+
           <DialogFooter>
             <Button disabled={busy} onClick={onClose} type="button" variant="ghost">
               {t.common.cancel}
@@ -222,5 +263,79 @@ export function ModelRouteDialog({ route, taken, scope, onClose, onSave }: Model
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+interface DaybreakFieldProps {
+  hint: string
+  listed: boolean
+  on: boolean
+  onChange: (on: boolean) => void
+}
+
+/** The optional per-route row: Daybreak (listed models, or a stored opt-in) beside Context (models with a
+ *  `…-900k` sibling). Absent when neither applies. */
+function RouteExtrasRow({
+  choice,
+  daybreak,
+  onChooseModel
+}: {
+  choice: RouteModelChoice
+  daybreak: DaybreakFieldProps
+  onChooseModel: (model: string) => void
+}) {
+  const showDaybreak = daybreak.listed || daybreak.on
+
+  if (!showDaybreak && !choice.contextId) {
+    return null
+  }
+
+  return (
+    <div className="grid items-start gap-4 sm:grid-cols-2">
+      {showDaybreak && <DaybreakField {...daybreak} />}
+      {choice.contextId && <ContextField choice={choice} onChoose={onChooseModel} />}
+    </div>
+  )
+}
+
+function DaybreakField({ hint, listed, on, onChange }: DaybreakFieldProps) {
+  const r = useI18n().t.settings.model.subagents.routing
+
+  return (
+    <Field htmlFor="delegation-route-daybreak" label={r.daybreakLabel} optional optionalLabel={r.optional}>
+      <Select onValueChange={value => onChange(value === 'on')} value={on ? 'on' : 'off'}>
+        <SelectTrigger id="delegation-route-daybreak">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="off">{r.daybreakOff}</SelectItem>
+          <SelectItem value="on">{r.daybreakOn}</SelectItem>
+        </SelectContent>
+      </Select>
+      <FieldHint error={!listed}>{hint}</FieldHint>
+    </Field>
+  )
+}
+
+/** Standard / Extended for a model with a `…-900k` sibling: picks which of the two ids the route stores. */
+function ContextField({ choice, onChoose }: { choice: RouteModelChoice; onChoose: (model: string) => void }) {
+  const r = useI18n().t.settings.model.subagents.routing
+
+  return (
+    <Field htmlFor="delegation-route-context" label={r.contextLabel} optional optionalLabel={r.optional}>
+      <Select
+        onValueChange={value => onChoose(value === 'extended' && choice.contextId ? choice.contextId : choice.baseId)}
+        value={choice.extended ? 'extended' : 'standard'}
+      >
+        <SelectTrigger id="delegation-route-context">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="standard">{r.contextStandard}</SelectItem>
+          <SelectItem value="extended">{r.contextExtended(choice.size)}</SelectItem>
+        </SelectContent>
+      </Select>
+      <FieldHint>{r.contextHint}</FieldHint>
+    </Field>
   )
 }

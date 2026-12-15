@@ -16,7 +16,7 @@ from utils import base_url_host_matches
 @dataclass
 class BillingBlock:
     """Structured billing-wall descriptor shared across every surface. ``is_nous`` is the routing bit:
-    Nous has an in-app billing surface (Settings → Billing, ``/topup``) preferred over ``billing_url``;
+    Nous has an in-app billing surface (Settings → Billing, ``/billing topup``) preferred over ``billing_url``;
     third-party providers have none, so ``billing_url`` is the deep link needed."""
 
     provider: str
@@ -52,6 +52,7 @@ _PROVIDERS: tuple[_Provider, ...] = (
     _Provider("Together AI", "https://api.together.ai/settings/billing", ("together",), ("api.together.ai", "api.together.xyz")),
     _Provider("Fireworks AI", "https://fireworks.ai/account/billing", ("fireworks",), ("fireworks.ai",)),
     _Provider("Perplexity", "https://www.perplexity.ai/settings/api", ("perplexity",), ("perplexity.ai",)),
+    _Provider("Google AI Ultra plan", "https://ai.dev/ultra", ("google-ai-ultra", "google-account")),
     _Provider("Google AI", "https://aistudio.google.com/app/billing", ("google", "gemini"), ("generativelanguage.googleapis.com",)),
     _Provider("Cohere", "https://dashboard.cohere.com/billing", ("cohere",)),
     _Provider("Moonshot AI", "https://platform.moonshot.ai/console/pay", ("moonshot",)),
@@ -94,3 +95,23 @@ def build_billing_block(*, provider: str, base_url: str, model: str, message: st
         return BillingBlock(slug or "nous", "Nous Portal", model, _nous_billing_url(), True, message or "")
     label, url = _resolve_provider_link(slug, base_url)
     return BillingBlock(slug, label, model, url, False, message or "")
+
+
+def format_provider_billing_guidance(*, provider: str, base_url: str, model: str) -> str:
+    """Actionable text guidance for a third-party billing/entitlement failure."""
+    slug = (provider or "").strip().lower()
+    model_label = (model or "").strip() or "the selected model"
+    if slug in ("google-ai-ultra", "google-account"):
+        return "\n".join([
+            f"A Google AI Ultra plan is required to use {model_label} with your Google Account.",
+            "Upgrade at https://ai.dev/ultra, or switch to a Gemini API key or another provider with "
+            "/model <model> --provider <provider>.",
+        ])
+    link = build_billing_block(provider=provider, base_url=base_url, model=model)
+    provider_label = link.provider_label or (provider or "").strip() or "the selected provider"
+    return "\n".join([
+        f"{provider_label} reported that billing, credits, or account entitlement is exhausted for {model_label}.",
+        "Add credits or update billing with that provider, then retry.",
+        *([f"{provider_label} billing: {link.billing_url}"] if link.billing_url else []),
+        "You can switch providers temporarily with /model <model> --provider <provider>.",
+    ])

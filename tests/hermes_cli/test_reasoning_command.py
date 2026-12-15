@@ -67,6 +67,17 @@ class TestHandleReasoningCommand(unittest.TestCase):
 
 
 
+    def test_a_display_toggle_whose_save_is_refused_does_not_say_saved(self):
+        from hermes_cli.cli_commands_mixin import CLICommandsMixin
+
+        stub = self._make_cli()
+        stub._current_reasoning_callback = lambda: None
+        with patch("cli.save_config_value", return_value=False), patch("cli._cprint") as cprint:
+            CLICommandsMixin._handle_reasoning_command(stub, "/reasoning show")
+
+        self.assertTrue(stub.show_reasoning)
+        self.assertNotIn("saved", " ".join(str(c.args[0]) for c in cprint.call_args_list))
+
     def test_effort_defaults_to_session_only(self):
         """Plain /reasoning <level> is session-scoped — no config write."""
         from hermes_cli.cli_commands_mixin import CLICommandsMixin

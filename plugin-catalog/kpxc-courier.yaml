@@ -1,0 +1,22 @@
+name: kpxc-courier
+repo: https://github.com/spaghetticodez/kpxc-courier
+sha: 7665eff992a18b38c21db8c59905bd9e9e1d532f
+subdir: kpxc-courier
+title: KeePassXC (kpxc-courier)
+description: "Unofficial KeePassXC secret source: at startup, per profile, loads the API keys you mapped by entry UUID from one dedicated group of your unlocked KeePassXC into environment variables, all or none, with a fix hint on failure. Stdlib-only inside Hermes, no Python deps. Disclosure — when enabled, runs the helper shipped in the plugin's helper/ directory on the Python interpreter you configure (absolute path, -I -B, argv only, allowlisted env plus XDG_RUNTIME_DIR, stdin closed, killed after timeout_seconds); the helper talks to KeePassXC over its local Browser Integration socket and needs PyNaCl in a venv you create (hash-locked requirements file included; setup downloads three wheels from PyPI); the helper, not the plugin, keeps a pairing key in <profile home>/keepassxc/association.json (0600) and two receipts without values; on each read the helper also scans the profile's config.yaml to refuse when another KeePassXC secret source is enabled, and its manual status command lists which mapped names also appear in the profile's .env (names only, never values); the plugin reads only the helper's failure receipt; never unlocks or exports the database and never asks for the master password; no network at run time, no self-update, no telemetry, no background process."
+maintainer: spaghetticodez
+tier: community
+category: tools
+requires_hermes: ">=0.23.2"
+docs_url: https://github.com/spaghetticodez/kpxc-courier/tree/main/kpxc-courier#readme
+version: "0.3.0"
+readme: true
+platforms: [linux]
+known_issues:
+  - "Needs a Python 3.14 venv that you create from the included hash-locked requirements file (PyNaCl from PyPI)."
+  - "KeePassXC 2.8.0 crashes on a mapped entry without a URL (KeePassXC issue 13865); the helper refuses to read until env.json states entries_have_urls."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

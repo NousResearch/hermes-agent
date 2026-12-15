@@ -13,8 +13,17 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from hermes_platform.host.facts import os_family
+
 IMAGE_PROVENANCE_PATH = Path("/etc/hermes/image-provenance.json")
 IMAGE_PROVENANCE_SCHEMA = 1
+
+
+def reads_image_markers(platform: str) -> bool:
+    """The Linux Docker image bakes its markers under ``/etc/hermes``. Not on Windows (``platform`` is
+    ``sys.platform``'s value): no image runs there, and that path is ``<drive>:\\etc\\hermes``, a folder
+    any local account may create."""
+    return platform != "win32"
 
 
 @dataclass(frozen=True)
@@ -49,6 +58,8 @@ def _optional_string(payload: dict, name: str) -> Optional[str]:
 def read_image_provenance(marker_path: Optional[Path] = None) -> Optional[ImageProvenance]:
     """Read the baked marker without consulting environment or config. Never raises.
     ``marker_path`` is a dependency-injection seam for tests and alternate image builders."""
+    if marker_path is None and not reads_image_markers(os_family()):
+        return None
     path = IMAGE_PROVENANCE_PATH
     try:
         path = Path(marker_path) if marker_path is not None else path

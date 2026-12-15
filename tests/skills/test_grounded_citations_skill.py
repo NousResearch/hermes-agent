@@ -574,6 +574,28 @@ def test_worker_rewrite_preserves_fenced_examples(sources_mod, tmp_path: Path) -
     assert draft.read_text(encoding="utf-8") == code + "Finding [2].\n"
 
 
+def test_worker_annotations_use_report_ids_but_quotes_stay_verbatim(sources_mod, tmp_path: Path) -> None:
+    report = ["--report", str(tmp_path)]
+    lane = [*report, "--worker", "w"]
+    sources_mod.main([*report, "add", "https://other.example"])
+    sources_mod.main([*lane, "add", "https://origin.example", "https://copy.example", "https://context.example"])
+    sources_mod.main([*lane, "origin", "2", "--same-as", "1", "--reason", "reprint of [1]"])
+    sources_mod.main([*lane, "read", "2", "--state", "partial", "--note", "compare with [3]"])
+    sources_mod.main([*lane, "classify", "1", "--class", "vendor", "--reason", "published by [1]"])
+    sources_mod.main([*lane, "claim", "According to [1]", "--accounts", "1,2", "--reason", "disputed by [2]"])
+    quote = "Table [1] on the page"
+    sources_mod.attach_quote(sources_mod.resolve_ledger_path(report=str(tmp_path), worker="w"), 2, quote, quote)
+    sources_mod.main([*report, "merge"])
+    draft, out = tmp_path / "draft.md", tmp_path / "published.md"
+    draft.write_text("The copy [3].", encoding="utf-8")
+    assert sources_mod.main([*report, "publish", str(draft), "--out", str(out), "--limitations", "--style", "evidence"]) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "reprint of [2]" in text and "compare with [4]" in text and "[4] https://context.example" in text
+    assert "According to [2]" in text and "disputed by [3]" in text and quote in text
+    data = sources_mod.load_ledger(sources_mod.resolve_ledger_path(report=str(tmp_path)))
+    assert data["sources"][1]["class"]["reason"] == "published by [2]"
+
+
 def test_report_ledgers_and_worker_fragments_stay_isolated(sources_mod, tmp_path: Path, monkeypatch, capsys) -> None:
     """Concurrent reports never share ids, a profile reset cannot reach them,
     and merged worker drafts resolve to the report's own ids."""

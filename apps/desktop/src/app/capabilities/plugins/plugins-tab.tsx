@@ -13,7 +13,6 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settings-pages'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { DESKTOP_PLUGIN_TOOLSETS } from '@/lib/desktop-toolsets'
 import { triggerHaptic } from '@/lib/haptics'
 import {
   DropdownMenu,
@@ -469,54 +468,6 @@ function PackageRow({
   // package installed on a remote backend can never materialize here (#114079).
   const remoteBackend = useStore($connection)?.mode === 'remote'
 
-  // #96969: when the feature's agent-side tools live in a toolset (the
-  // built-in Kanban board has no agent-plugin half), the Desktop switch flips
-  // that per-profile opt-in with the panel, through the same
-  // PUT /api/tools/toolsets/{name} the Toolsets tab uses. The backend write
-  // goes first and the panel follows what the backend actually holds, so a
-  // failed write can't leave the two halves disagreeing. A rejected PUT may
-  // still have committed (a timeout leaves it unknown), so re-read instead of
-  // assuming a rollback; if even that fails the panel stays put and the
-  // switch is live again for a retry.
-  const toggleDesktop = async (id: string, on: boolean) => {
-    const toolset = DESKTOP_PLUGIN_TOOLSETS[id]
-
-    if (!toolset) {
-      return setPluginEnabled(id, on)
-    }
-
-    setDesktopBusy(true)
-
-    try {
-      let toolsetOn: boolean | undefined
-
-      try {
-        await setToolsetEnabled(toolset, on, profile)
-        toolsetOn = on
-      } catch (err) {
-        toolsetOn = await getToolsets(profile).then(
-          list => list.find(row => row.name === toolset)?.enabled,
-          () => undefined
-        )
-
-        if (toolsetOn !== on) {
-          notifyError(err, p.toolsetToggleFailed(pkg.name))
-        }
-      }
-
-      void queryClient.invalidateQueries({ queryKey: TOOLSETS_QUERY_KEY })
-
-      if (toolsetOn === on) {
-        await setPluginEnabled(id, on)
-        notify({
-          kind: 'success',
-          message: on ? p.toolsetOn(pkg.name, scopeLabel) : p.toolsetOff(pkg.name, scopeLabel)
-        })
-      }
-    } finally {
-      setDesktopBusy(false)
-    }
-  }
   return (
     <>
       <div

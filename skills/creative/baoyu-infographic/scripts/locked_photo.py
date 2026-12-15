@@ -240,10 +240,15 @@ def place(args: argparse.Namespace) -> int:
         print(json.dumps({"status": "verification_failed", "checks": checks}, indent=2))
         return 4
 
-    out.parent.mkdir(parents=True, exist_ok=True)
-    after.save(out, format="PNG")
     proof_path, manifest_path = _sidecars(out)
-    _proof(before, after, plan, list(rect)).save(proof_path, format="PNG")
+    for destination in (out, proof_path, manifest_path):
+        if destination.exists() or destination.is_symlink():
+            raise PlacementError(f"{destination} already exists; choose a new output name")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("xb") as output:
+        after.save(output, format="PNG")
+    with proof_path.open("xb") as proof:
+        _proof(before, after, plan, list(rect)).save(proof, format="PNG")
     if _file_sha256(photo) != source_file_sha:
         raise PlacementError("source photo changed on disk during placement")
     manifest = {
@@ -269,7 +274,8 @@ def place(args: argparse.Namespace) -> int:
         "proof": str(proof_path.resolve()),
         "checks": checks,
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    with manifest_path.open("x", encoding="utf-8") as stream:
+        stream.write(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps({"status": "placed", "out": str(out), "proof": str(proof_path),
                       "manifest": str(manifest_path), "checks": checks}, indent=2))
     return 0

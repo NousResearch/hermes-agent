@@ -35,6 +35,19 @@ def _fixtures(tmp_path):
     return photo, photo_path, layout, layout_path
 
 
+def test_output_and_sidecars_cannot_overwrite_inputs(tmp_path):
+    _, photo, _, layout = _fixtures(tmp_path)
+    original = photo.read_bytes()
+    args = ["place", "--layout", str(layout), "--photo", str(photo), "--rect", "70,80,60,80"]
+    assert locked_photo.main([*args, "--out", str(photo)]) == 2
+    assert photo.read_bytes() == original
+    (tmp_path / "flyer.proof.png").hardlink_to(photo)
+    out = tmp_path / "flyer.png"
+    assert locked_photo.main([*args, "--out", str(out)]) == 2
+    assert not out.exists()
+    assert photo.read_bytes() == original
+
+
 def test_placed_photo_pixels_are_the_source_and_nothing_else_changes(tmp_path, capsys):
     photo, photo_path, layout, layout_path = _fixtures(tmp_path)
     source_sha = hashlib.sha256(photo_path.read_bytes()).hexdigest()

@@ -227,6 +227,13 @@ hermes cron create "0 9 * * 1-5" --timezone America/New_York "US market open bri
 - An `interval` job has a fixed duration and no wall clock, so a pin has no effect on it.
 - The run-time line the job's prompt carries (`[CURRENT RUN TIME: ...]`) is stated in the pinned zone, so a 09:00 New York job is told 09:00 EST, not the agent's local time. `hermes cron list`, `/cron list` and `cronjob(action="list")` show the pinned zone next to the schedule.
 
+### Choosing a zone in the Desktop routine sheet
+
+The Desktop **Routines** sheet (new or edit) has a **Time zone** field. **Agent's time zone** (the default) leaves the routine unpinned; picking a city (any IANA zone, e.g. `America/New_York`) pins it, the same as `--timezone`. Under the field, the sheet previews the next run on that zone's clock and on yours, for example `Runs at 9:00 AM New York time · tomorrow, 6:00 AM your time`, so a 09:00 New York routine set up from Paris keeps 09:00 New York across weeks when only one side has changed its clocks.
+
+- Editing other fields (the instructions, the delivery) leaves the zone as it was: the sheet sends the zone only when you change it, and choosing **Agent's time zone** again clears the pin.
+- If the agent's Hermes predates per-job zones and does not keep the picked zone, the save fails with `This agent's Hermes can't keep a routine on a chosen time zone yet` and a routine it just created is removed, rather than running on the machine's own clock.
+
 ### Pinned and local-time jobs in a shipped agent [#pinned-and-local-time-jobs-in-a-shipped-profile]
 
 A [agent distribution](../profile-distributions.md) can ship both kinds of job in one `cron/jobs.json`. Jobs that pin `timezone` fire on that zone's wall clock for every installer. Jobs without it follow each user's own `timezone:` in their `config.yaml`. Leave `timezone:` out of the shipped `config.yaml` if users should keep their own zone: `hermes profile update` preserves a user's `config.yaml` by default.
@@ -332,6 +339,8 @@ What they do:
   tick never starts one. With no gateway up, agent jobs are skipped with a logged reason
   (`hermes cron list` shows it) and fire on the next tick after `hermes gateway start`; their
   schedule is not advanced or penalised. `no_agent` script jobs still run from a bare tick.
+
+**Desktop: a confirmed pause stays visible when the list can't be re-read.** Pausing or resuming a routine in the Desktop (Routines page, overview, cron view or sidebar) re-reads the job list afterwards. If the server confirmed the pause but that re-read fails (for example the connection dropped), the routine still shows as paused, with a `Confirmed · list not refreshed yet` note, instead of reverting to its old state; the note clears on the next successful refresh. The confirmed state is applied only to the routine acted on, on the same machine and agent, and only if the list has not changed since, so switching to another machine mid-request never changes a same-named routine there.
 
 **Name-based lookup.** The mutating verbs (`pause`, `resume`, `run`, `cancel`, `remove`, `edit`) plus the agent's `cronjob_manage` tool now accept a job **name** (case-insensitive) in place of the hex ID. The agent and CLI both prefer an exact ID match if one exists; ambiguous name matches (multiple jobs sharing the same name) are refused with the full list of candidate IDs so you can pick one explicitly. Names are not unique, so this guard is load-bearing — it prevents silently mutating the wrong job when two share a name.
 

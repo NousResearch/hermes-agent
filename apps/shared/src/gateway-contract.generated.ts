@@ -5423,6 +5423,7 @@ export interface InboxListParams {
   limit?: number
   before?: string | null
   filter?: 'all' | 'unread' | 'needs_review'
+  session_id?: string | null
 }
 export interface InboxListResult {
   items: InboxItem[]
@@ -5430,6 +5431,7 @@ export interface InboxListResult {
   needs_review_count: number
   retained_count: number
   next_cursor: string | null
+  session_id?: string | null
 }
 /** A scheduled job's finished (or still running) run session filed into the profile's Inbox. */
 export interface InboxItem {

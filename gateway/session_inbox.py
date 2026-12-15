@@ -136,9 +136,21 @@ def _list(store, limit, before=None, wanted='all'):
             'next_cursor': _cursor(shown[-1]) if len(page.rows) > limit else None}
 
 
+def _lookup(store, session_id):
+    """One run's item by id, resolved through its compression lineage to the live tip (``_item``): an
+    empty page means the run is no longer a kept result, which a newest page alone never proves."""
+    item = _item(store, session_id)
+    return {'items': [item] if item else [], 'unread_count': 0, 'needs_review_count': 0, 'retained_count': 0,
+            'next_cursor': None, 'session_id': session_id}
+
+
 async def list_items(connection, ref, params):
     if 'session:read' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
+    if params.get('session_id') is not None:
+        if not isinstance(params['session_id'], str) or not params['session_id']:
+            raise AuthorityRefusal('invalid_params', field='session_id')
+        return await asyncio.to_thread(_lookup, authority_persistence(connection.authority), params['session_id'])
     limit = params.get('limit', LIST_LIMIT)
     if type(limit) is not int or not 1 <= limit <= LIST_MAX:
         raise AuthorityRefusal('invalid_params', field='limit', detail=f'must be an integer 1..{LIST_MAX}')

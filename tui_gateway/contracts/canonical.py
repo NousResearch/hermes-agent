@@ -545,6 +545,9 @@ class InboxListParams(ProfileParams):
     # ``next_cursor`` of the previous page: the page continues after that item (older results).
     before: str | None = None
     filter: Literal["all", "unread", "needs_review"] = "all"
+    # One result by id: the page holds that run's item at its live compression tip, or nothing when the
+    # run is gone (an alert click proves its exact result this way, never from a limited newest page).
+    session_id: str | None = None
 
 
 class InboxItem(Result):
@@ -572,6 +575,8 @@ class InboxListResult(Result):
     needs_review_count: int
     retained_count: int
     next_cursor: str | None
+    # Echo of a ``session_id`` lookup: the page is that one run's lineage answer, not a newest page.
+    session_id: str | None = None
 
 
 canonical_method("inbox.list", params=InboxListParams, result=InboxListResult,

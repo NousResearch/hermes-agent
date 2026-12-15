@@ -302,6 +302,33 @@ async def test_a_compressed_run_is_listed_once_at_its_live_tip(owner, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_lookup_by_id_answers_from_lineage_not_from_a_newest_page(owner, tmp_path):
+    """An alert names one run. Its lookup follows the run's real compression to the live tip, never picks a
+    sibling run carrying the same job and delivery stamp, and reads empty only once the run is deleted."""
+    from gateway.session_inbox import list_items
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import SessionId
+
+    sid = _filed_run(owner, tmp_path, ended=False, fire='fire-a', delivered_at=7.0)
+    twin = _filed_run(owner, tmp_path, fire='fire-b', delivered_at=7.0)  # same job, same stamp
+    child = f'{sid}-2'
+    owner.persistence.messages.append(sid, NewMessage.from_live({'role': 'user', 'content': 'standup'}))
+    owner.persistence.lineage.publish_compression_child(
+        sid, CompressionChild(session_id=SessionId(child), source='cron'),
+        [NewMessage.from_live({'role': 'user', 'content': 'standup'})], require_compression_lease=False)
+
+    found = await list_items(_connection(owner), None, {'session_id': sid, 'limit': 1})
+    assert (found['session_id'], [item['session_id'] for item in found['items']]) == (sid, [child])
+    assert [i['session_id'] for i in (await list_items(_connection(owner), None, {'session_id': twin}))['items']] \
+        == [twin]
+
+    owner.persistence.sessions.delete(SessionId(twin), media_root=str(tmp_path))
+    gone = await list_items(_connection(owner), None, {'session_id': twin})
+    assert (gone['session_id'], gone['items']) == (twin, [])
+
+
+@pytest.mark.asyncio
 async def test_a_row_listed_before_its_run_compressed_still_takes_read_and_review(owner, tmp_path):
     """A client still showing the root id (listed before the rotation) acts on the live tip, never
     ``not_found``: the write paths already resolve the tip, so the item lookup must too."""

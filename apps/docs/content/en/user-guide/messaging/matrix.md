@@ -131,6 +131,8 @@ Hermes sends structured Matrix user mentions for explicit Matrix IDs such as `@a
 
 :::note
 If you are upgrading from a version that did not have `MATRIX_REQUIRE_MENTION`, the bot previously responded to all messages in rooms. To preserve that behavior, set `MATRIX_REQUIRE_MENTION=false`.
+
+Once the bot has replied in a thread it keeps following that thread without a fresh mention. Set `MATRIX_THREAD_REQUIRE_MENTION=true` (or `thread_require_mention: true` under `platforms.matrix.extra`) to require an `@mention` for every message in those threads too — useful when several bots share a thread. Free-response rooms are exempt.
 :::
 
 ### Project Room Isolation

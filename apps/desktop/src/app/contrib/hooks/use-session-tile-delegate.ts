@@ -45,6 +45,7 @@ import {
   sessionTileOwnerRoute,
   setSessionTileDelegate
 } from '@/store/session-states'
+import { sameSessionOwner } from '@/store/session-tile-identity'
 import type { SessionMessagesResponse, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
 
 import { refreshCronRunWriteGate } from '../../cron/open-cron-run'
@@ -87,6 +88,29 @@ function boundTileRuntimeId(
     runtimeIdByStoredSessionIdRef.current.get(storedSessionId) ??
     $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
   )
+}
+
+/**
+ * The runtime a tile resume begun under *owner* hands back instead of publishing, or null when it may
+ * publish. Two machines can carry the same stored and runtime ids, so comparing bindings alone lets a
+ * late answer from the machine a tile left overwrite the transcript it now shows: the tile's owner
+ * route is part of its generation.
+ */
+function supersededTileResume(
+  runtimeIdByStoredSessionIdRef: SessionStateCache['runtimeIdByStoredSessionIdRef'],
+  storedSessionId: string,
+  owner: SessionOwnerScope,
+  started: string | undefined,
+  runtimeId: string
+): string | null {
+  const route = sessionTileOwnerRoute(storedSessionId)
+  const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
+
+  if (route && owner && !sameSessionOwner(route, owner)) {
+    return currentBinding ?? runtimeId
+  }
+
+  return currentBinding && currentBinding !== started && currentBinding !== runtimeId ? currentBinding : null
 }
 
 /** REST read scope for a tile's resolved owner (connection-scoped owners read their target profile). */
@@ -593,8 +617,11 @@ export function useSessionTileDelegate({
             olderPageReader(storedSessionId, restScope, prefetch)
           )
 
-          // The overlap reads await; drop the page if the tile was rebound.
-          if (sessionStateByRuntimeIdRef.current.get(existing)?.storedSessionId !== storedSessionId) {
+          // The overlap reads await; drop the page if the tile was rebound or moved to another owner.
+          if (
+            sessionStateByRuntimeIdRef.current.get(existing)?.storedSessionId !== storedSessionId ||
+            supersededTileResume(runtimeIdByStoredSessionIdRef, storedSessionId, owner, existing, existing)
+          ) {
             return existing
           }
 
@@ -692,12 +719,12 @@ export function useSessionTileDelegate({
           restScope
         )
 
-        const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
+        // Another resume/rebind won while this request was in flight, or the tile now shows the same
+        // ids from another owner. Do not publish the older response into what the tile now owns.
+        const superseded = supersededTileResume(runtimeIdByStoredSessionIdRef, storedSessionId, owner, existing, runtimeId)
 
-        // Another resume/rebind won while this request was in flight. Do not
-        // publish the older response into the runtime the tile now owns.
-        if (currentBinding && currentBinding !== existing && currentBinding !== runtimeId) {
-          return currentBinding
+        if (superseded) {
+          return superseded
         }
 
         const info = resumed?.info

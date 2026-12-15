@@ -19,6 +19,7 @@ import { __resetNativeNotifyBaselineForTests } from '@/store/notify-baseline'
 import { $cronRunReadOnlyVerdicts, recordCronRunVerdict } from '@/store/read-only-transcript'
 import { $activeSessionId, setSessionOwnerHint, setSessions } from '@/store/session'
 import { $sessionTiles, sessionTileDelegate } from '@/store/session-states'
+import { $tileHistoryGaps, recoverTileSnapshot } from '@/store/tile-history-gap'
 import type { SessionInfo } from '@/types/hermes'
 
 import { beginModelPick, modelPickKey, settleModelPick } from '../../session/hooks/model-pick-ledger'
@@ -286,6 +287,71 @@ describe('useSessionTileDelegate resumeTile', () => {
 
     clearSessionDraft('stored-tile')
     $activeSessionId.set(null)
+    $sessionTiles.set([])
+  })
+
+  it("never lets a late snapshot from the machine a tile left overwrite or mark the matching-id chat it now shows", async () => {
+    const machineA = { connectionId: 'machine-a', profile: 'default', targetProfile: 'default' }
+    const machineB = { connectionId: 'machine-b', profile: 'default', targetProfile: 'default' }
+    const transcriptB = [{ id: 'b-1', parts: [{ text: 'answer on machine B', type: 'text' }], role: 'assistant' }]
+
+    for (const settle of ['success', 'failure'] as const) {
+      let answerA!: (value: unknown) => void
+      let failA!: (error: Error) => void
+
+      vi.mocked(requestGatewayForAgent).mockReset()
+      vi.mocked(requestGatewayForAgent).mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            answerA = resolve
+            failA = reject
+          }) as never
+      )
+
+      const states = {
+        current: new Map([['runtime-x', { busy: false, messages: [] as unknown[], storedSessionId: 'stored-x' }]])
+      }
+
+      const update = vi.fn((id, updater) => {
+        const next = updater(states.current.get(id))
+        states.current.set(id, next)
+
+        return next
+      })
+
+      $tileHistoryGaps.set(new Map())
+      $sessionTiles.set([{ ownerRoute: machineA, runtimeId: 'runtime-x', storedSessionId: 'stored-x' }] as never)
+      renderTile(vi.fn(), {
+        runtimeIdByStoredSessionIdRef: { current: new Map([['stored-x', 'runtime-x']]) },
+        sessionStateByRuntimeIdRef: states,
+        updateSessionState: update
+      })
+
+      const recovering = recoverTileSnapshot($sessionTiles.get()[0]!)
+
+      await vi.waitFor(() => expect(requestGatewayForAgent).toHaveBeenCalledTimes(1))
+      expect(vi.mocked(requestGatewayForAgent).mock.calls[0]?.[0]).toBe('machine-a')
+
+      // The user switches the tile to machine B, which carries the same stored and runtime ids.
+      $sessionTiles.set([{ ownerRoute: machineB, runtimeId: 'runtime-x', storedSessionId: 'stored-x' }] as never)
+      states.current.set('runtime-x', { busy: false, messages: transcriptB, storedSessionId: 'stored-x' })
+
+      if (settle === 'success') {
+        answerA({
+          messages: [{ content: 'answer on machine A', role: 'assistant', timestamp: 1 }],
+          running: false,
+          session_id: 'runtime-x'
+        })
+      } else {
+        failA(new Error('machine A snapshot refused'))
+      }
+
+      await expect(recovering).resolves.toBe(false)
+      expect(JSON.stringify(states.current.get('runtime-x')?.messages)).not.toContain('machine A')
+      expect(states.current.get('runtime-x')?.messages).toEqual(transcriptB)
+      expect($tileHistoryGaps.get().size).toBe(0)
+    }
+
     $sessionTiles.set([])
   })
 

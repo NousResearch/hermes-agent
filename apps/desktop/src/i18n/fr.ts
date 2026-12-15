@@ -28,6 +28,7 @@ import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
+import { frReportExport } from './fr_report_export'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
@@ -1169,6 +1170,8 @@ export const frOverrides = {
       },
       backdropTitle: 'Arrière-plan de la conversation',
       backdropDesc: "L'image de statue discrète derrière la conversation.",
+      edgeHoverRevealTitle: 'Afficher les barres latérales masquées au survol du bord',
+      edgeHoverRevealDesc: "Survoler le bord de la fenêtre fait glisser la barre latérale ou le panneau de fichiers masqué. Désactivé, ils restent fermés jusqu'au bouton ou au raccourci.",
       userBubbleTitle: 'Bulle des messages',
       userBubbleDesc: 'Transparence de vos messages : fond opaque à 0 ; seul le contour reste visible à 100.',
       textDirectionTitle: 'Sens du texte',
@@ -2907,7 +2910,7 @@ export const frOverrides = {
     agentsCount: count => `${count} ${count === 1 ? 'agent' : 'agents'}`,
     activeCount: count => `${count} actifs`,
     failedCount: count => `${count} échoués`,
-    toolsCount: count => `${count} outils`,
+    toolsCount: count => `${count} outil${count > 1 ? 's' : ''}`,
     filesCount: count => `${count} fichiers`,
     updatedAgo: age => `mis à jour il y a ${age}`,
     ageNow: 'maintenant',
@@ -5072,6 +5075,16 @@ export const frOverrides = {
         toggle: 'Ressources système'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `L’usage n’a pas pu être actualisé (prochain essai ${when})`,
+          freshChat: 'Tous les chats de ce forfait le partagent. Un nouveau chat libère du contexte, pas du quota.',
+          lastRead: ago => `Dernière lecture ${ago}, pas en direct.`,
+          resetsIn: when => `réinitialisé dans ${when}`,
+          throttled: when => `Les lectures d’usage sont limitées (prochain essai ${when})`,
+          title: 'Quota du forfait',
+          unavailable: 'Utilisation indisponible pour le moment',
+          used: percent => `${percent} utilisé`
+        },
         categories: {
           conversation: 'Conversation',
           mcp: 'MCP',
@@ -5189,9 +5202,9 @@ export const frOverrides = {
     binaryTitle: 'Cela ressemble à un fichier binaire',
     binaryBody: label => `L'aperçu de ${label} peut afficher du texte illisible.`,
     largeTitle: 'Ce fichier est volumineux',
-    largeBody: (label, size) => `${label} fait ${size}. Hermes n'affichera que les 512 Ko premiers.`,
+    largeBody: (label, size) => `${label} fait ${size}. Les fichiers volumineux peuvent mettre un instant à charger.`,
     previewAnyway: 'Aperçu quand même',
-    truncated: 'Affichage des 512 Ko premiers.',
+    truncated: 'Aperçu tronqué à la limite de taille.',
     noInlineTitle: 'Aucun aperçu en ligne',
     noInlineBody: mimeType => `${mimeType || 'Ce type de fichier'} peut tout de même être joint en tant que contexte.`,
     edit: 'Modifier',
@@ -5224,7 +5237,8 @@ export const frOverrides = {
       sentTitle: 'Envoyé à la conversation',
       sentMessage: count => `Ajout au compositeur : ${count} message${count === 1 ? '' : 's'} de console`
     },
-    web: frPreviewWeb
+    web: frPreviewWeb,
+    reportExport: frReportExport
   },
   interfaceMode: {
     title: 'Mode d’interface',

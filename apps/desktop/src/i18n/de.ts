@@ -27,6 +27,7 @@ import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
+import { deReportExport } from './de_report_export'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
@@ -1163,6 +1164,8 @@ export const deOverrides = {
       },
       backdropTitle: 'Chat-Hintergrund',
       backdropDesc: 'Das zarte Statuenbild hinter der Konversation.',
+      edgeHoverRevealTitle: 'Versteckte Seitenleisten beim Hover am Rand einblenden',
+      edgeHoverRevealDesc: 'Beim Zeigen auf einen Fensterrand gleitet eine ausgeblendete Seitenleiste oder Dateien-Leiste ein. Ausgeschaltet bleiben sie zu, bis du die Schaltfläche oder Tastenkombination verwendest.',
       userBubbleTitle: 'Nachrichten-Blase',
       userBubbleDesc:
         'Wie durchsichtig Ihre eigenen Nachrichten sind. Bei 0 deckend; bei 100 bleibt nur die Kontur übrig.',
@@ -2898,7 +2901,7 @@ export const deOverrides = {
     agentsCount: count => `${count} ${count === 1 ? 'Agent' : 'Agents'}`,
     activeCount: count => `${count} aktiv`,
     failedCount: count => `${count} fehlgeschlagen`,
-    toolsCount: count => `${count} Tools`,
+    toolsCount: count => `${count} ${count === 1 ? 'Tool' : 'Tools'}`,
     filesCount: count => `${count} Dateien`,
     updatedAgo: age => `vor ${age} aktualisiert`,
     ageNow: 'jetzt',
@@ -5064,6 +5067,16 @@ export const deOverrides = {
         toggle: 'Systemressourcen'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `Verbrauch konnte nicht aktualisiert werden (nächster Versuch ${when})`,
+          freshChat: 'Alle Chats dieses Tarifs teilen es. Ein neuer Chat schafft Kontextplatz, aber kein Kontingent.',
+          lastRead: ago => `Zuletzt gelesen ${ago}, nicht live.`,
+          resetsIn: when => `setzt in ${when} zurück`,
+          throttled: when => `Verbrauchsabfragen sind gedrosselt (nächster Versuch ${when})`,
+          title: 'Tarif-Kontingent',
+          unavailable: 'Verbrauch gerade nicht abrufbar',
+          used: percent => `${percent} verbraucht`
+        },
         categories: {
           conversation: 'Konversation',
           mcp: 'MCP',
@@ -5180,9 +5193,9 @@ export const deOverrides = {
     binaryTitle: 'Das sieht wie eine Binärdatei aus',
     binaryBody: label => `Die Vorschau von ${label} könnte unlesbaren Text zeigen.`,
     largeTitle: 'Diese Datei ist groß',
-    largeBody: (label, size) => `${label} ist ${size}. Hermes zeigt nur die ersten 512 KB an.`,
+    largeBody: (label, size) => `${label} ist ${size}. Große Dateien brauchen beim Laden eventuell einen Moment.`,
     previewAnyway: 'Trotzdem anzeigen',
-    truncated: 'Die ersten 512 KB werden angezeigt.',
+    truncated: 'Vorschau am Größenlimit gekürzt.',
     noInlineTitle: 'Keine Inline-Vorschau',
     noInlineBody: mimeType => `${mimeType || 'Dieser Dateityp'} kann trotzdem als Kontext angehängt werden.`,
     edit: 'Bearbeiten',
@@ -5216,7 +5229,8 @@ export const deOverrides = {
       sentTitle: 'An Chat gesendet',
       sentMessage: count => `Einträge aus dem Log (${count}) wurden zum Composer hinzugefügt`
     },
-    web: dePreviewWeb
+    web: dePreviewWeb,
+    reportExport: deReportExport
   },
   interfaceMode: {
     title: 'Oberflächenmodus',

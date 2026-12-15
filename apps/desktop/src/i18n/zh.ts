@@ -29,6 +29,7 @@ import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
+import { zhReportExport } from './zh_report_export'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
@@ -896,6 +897,8 @@ export const zhOverrides = {
       },
       backdropTitle: '聊天背景',
       backdropDesc: '对话后方那张淡淡的雕像图片。',
+      edgeHoverRevealTitle: '悬停窗口边缘时展开隐藏侧边栏',
+      edgeHoverRevealDesc: '将指针移到窗口边缘时会滑出隐藏的侧边栏或文件面板。关闭后，只有使用切换按钮或快捷键才会打开。',
       userBubbleTitle: '消息气泡',
       userBubbleDesc: '你自己的消息有多透明。0 为不透明，100 时只保留边框。',
       textDirectionTitle: '文本方向',
@@ -4462,6 +4465,16 @@ export const zhOverrides = {
         toggle: '系统资源'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `无法刷新用量（下次尝试${when}）`,
+          freshChat: '此套餐下的所有对话共享该额度。新对话只会腾出上下文，不会恢复额度。',
+          lastRead: ago => `上次读取于${ago}，非实时。`,
+          resetsIn: when => `${when}后重置`,
+          throttled: when => `用量读取受到限流（下次尝试${when}）`,
+          title: '套餐额度',
+          unavailable: '暂时无法获取用量',
+          used: percent => `已用 ${percent}`
+        },
         categories: {
           conversation: '对话',
           mcp: 'MCP',
@@ -4582,9 +4595,9 @@ export const zhOverrides = {
     binaryTitle: '这看起来像二进制文件',
     binaryBody: label => `预览 ${label} 可能会显示不可读文本。`,
     largeTitle: '此文件较大',
-    largeBody: (label, size) => `${label} 大小为 ${size}。Hermes 只会显示前 512 KB。`,
+    largeBody: (label, size) => `${label} 大小为 ${size}。加载大文件可能需要片刻。`,
     previewAnyway: '仍然预览',
-    truncated: '显示前 512 KB。',
+    truncated: '预览已按大小上限截断。',
     noInlineTitle: '没有内联预览',
     noInlineBody: mimeType => `${mimeType || '此文件类型'} 仍可作为上下文附件。`,
     edit: '编辑',
@@ -4616,7 +4629,8 @@ export const zhOverrides = {
       sentTitle: '已发送到对话',
       sentMessage: count => `已将 ${count} 条日志添加到输入框`
     },
-    web: zhPreviewWeb
+    web: zhPreviewWeb,
+    reportExport: zhReportExport
   },
 
   interfaceMode: {

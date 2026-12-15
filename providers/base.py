@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import KW_ONLY, dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Required, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, Required, TypedDict
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
@@ -387,6 +387,10 @@ class ProviderProfile:
     setup_reasoning_efforts: Callable[[str], Any] | None = None
 
     # ── Hooks (override in subclass for complex providers) ───
+
+    # String-only hooks must not coerce a command-backed key or fall back to
+    # another login. Only hooks accepting the callable itself may opt in.
+    supports_callable_usage_key: ClassVar[bool] = False
 
     def fetch_account_usage(
         self, *, base_url: str | None = None, api_key: str | None = None

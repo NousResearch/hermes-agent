@@ -15,15 +15,19 @@ After each pass the files on disk are read back. Frames are captured every ~0.25
         --expect "head.skip_env_copied=False" --expect "head.approve_env_copied=True" \\
         --expect "head.skip_local_cfg_copied=True" --expect "head.skip_tracked_kept=True" \\
         --expect "head.preview_missing=['fixtures/required.db']" \\
-        --expect "head.skip_nested_env_reachable=False" --expect "head.approve_nested_env_reachable=False"
+        --expect "head.skip_nested_env_reachable=False" --expect "head.approve_nested_env_reachable=False" \\
+        --expect "head.skip_deep_link_env_reachable=False" --expect "head.approve_deep_link_env_reachable=False"
 """
 
 import base64
 import json
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
+
+from websockets.sync.client import connect
 
 
 def _repo() -> Path:
@@ -50,31 +54,73 @@ def _repo() -> Path:
     (repo / "config" / ".env").write_text("TOKEN=synthetic-nested\n", encoding="utf-8")
     (repo / "config" / "app.json").write_text("{}\n", encoding="utf-8")
     (repo / "cfg").symlink_to("config")
+    # Links nested inside other listed folders: assets/deep/env-link -> config/.env, and a chain
+    # tools/via -> hop, hop/conf -> config. Neither folder may expose config/.env either.
+    (repo / "assets" / "deep").mkdir(parents=True)
+    (repo / "assets" / "logo.txt").write_text("logo\n", encoding="utf-8")
+    (repo / "assets" / "deep" / "env-link").symlink_to("../../config/.env")
+    (repo / "hop").mkdir()
+    (repo / "hop" / "conf").symlink_to("../config")
+    (repo / "tools").mkdir()
+    (repo / "tools" / "via").symlink_to("../hop")
     (repo / ".worktreeinclude").write_text(
-        "local.cfg\n.env\nsettings.json\n../outside.txt\nconfig\ncfg\nconfig/.env\n"
+        "local.cfg\n.env\nsettings.json\n../outside.txt\nconfig\ncfg\nconfig/.env\nassets\ntools\n"
         "fixtures/required.db\n?fixtures/optional.db\n",
         encoding="utf-8")
     return repo
 
 
 class _Film:
-    """Full-window frames at ~4 fps for an MP4 of the whole flow."""
+    """Continuous recording of the whole flow: the compositor's own screencast stream (every
+    frame it paints, with its timestamp) on a second CDP session to the same page, from the
+    first action to the last readback. ``<leg>-frames/frames.ffconcat`` replays it in real time:
+    ``ffmpeg -f concat -i frames.ffconcat -vsync vfr -pix_fmt yuv420p out.mp4``."""
 
     def __init__(self, leg):
-        self.leg = leg
+        req = leg._ws.request  # same page, own session: screencast events never mix with commands
+        host, port = leg._ws.remote_address[:2]
         self.dir = Path(leg.out_dir) / f"{leg.name}-frames"
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.n = len(list(self.dir.glob("*.png")))
+        self._ws = connect(f"ws://{host}:{port}{req.path}", max_size=128 * 1024 * 1024, open_timeout=20)
+        self._frames: list[tuple[str, float]] = []
+        self._stop = threading.Event()
+        self._ws.send(json.dumps({"id": 1, "method": "Page.startScreencast",
+                                  "params": {"format": "png", "everyNthFrame": 1}}))
+        self._thread = threading.Thread(target=self._pump, daemon=True)
+        self._thread.start()
+
+    def _pump(self) -> None:
+        while not self._stop.is_set():
+            try:
+                msg = json.loads(self._ws.recv(timeout=0.5))
+            except TimeoutError:
+                continue
+            except Exception:
+                return
+            if msg.get("method") != "Page.screencastFrame":
+                continue
+            params = msg["params"]
+            name = f"{len(self._frames):05d}.png"
+            (self.dir / name).write_bytes(base64.b64decode(params["data"]))
+            self._frames.append((name, params["metadata"].get("timestamp") or time.time()))
+            self._ws.send(json.dumps({"id": 2, "method": "Page.screencastFrameAck",
+                                      "params": {"sessionId": params["sessionId"]}}))
 
     def roll(self, seconds: float) -> None:
-        end = time.time() + seconds
-        while True:
-            data = self.leg.cdp("Page.captureScreenshot", format="png")["data"]
-            (self.dir / f"{self.n:05d}.png").write_bytes(base64.b64decode(data))
-            self.n += 1
-            if time.time() >= end:
-                return
-            time.sleep(0.25)
+        time.sleep(seconds)  # the stream records continuously; this only holds the view on screen
+
+    def close(self) -> None:
+        end = time.time()
+        self._stop.set()
+        self._thread.join(5)
+        self._ws.close()
+        lines = ["ffconcat version 1.0"]
+        for i, (name, ts) in enumerate(self._frames):
+            nxt = self._frames[i + 1][1] if i + 1 < len(self._frames) else max(end, ts + 0.04)
+            lines += [f"file {name}", f"duration {max(nxt - ts, 0.001):.3f}"]
+        if self._frames:
+            lines.append(f"file {self._frames[-1][0]}")
+        (self.dir / "frames.ffconcat").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _pass(leg, film: _Film, repo: Path, branch: str, approve: bool) -> None:
@@ -118,6 +164,8 @@ def _pass(leg, film: _Film, repo: Path, branch: str, approve: bool) -> None:
     # Reachable through any placed folder or alias = the unchecked nested secret leaked.
     leg.record(f"{branch}_nested_env_reachable",
                any((wt / sub / ".env").exists() for sub in ("config", "cfg")))
+    leg.record(f"{branch}_deep_link_env_reachable",
+               (wt / "assets" / "deep" / "env-link").exists() or (wt / "tools" / "via" / "conf" / ".env").exists())
     leg.record(f"{branch}_safe_folder_files",
                sorted(p.name for p in (wt / "config").glob("*")) if (wt / "config").exists() else [])
 
@@ -131,6 +179,9 @@ def run(leg):
     repo = _repo()
     leg.record("repo", str(repo))
     film.roll(1.0)
-    _pass(leg, film, repo, "skip", approve=False)
-    time.sleep(3)
-    _pass(leg, film, repo, "approve", approve=True)
+    try:
+        _pass(leg, film, repo, "skip", approve=False)
+        time.sleep(3)
+        _pass(leg, film, repo, "approve", approve=True)
+    finally:
+        film.close()

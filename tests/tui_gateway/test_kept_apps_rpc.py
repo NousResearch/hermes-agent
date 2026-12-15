@@ -90,7 +90,7 @@ def test_concurrent_updates_each_get_their_own_revision(monkeypatch):
 
     def read_slowly(path):  # widen the read-then-write window the way a busy host does
         value = slow_read(path)
-        threading.Event().wait(0.05)
+        threading.Event().wait(0.05)  # health: allow HX013 -- the widened read-then-write window is the race under test
         return value
 
     monkeypatch.setattr(kept_apps, "read_json_or_empty", read_slowly)

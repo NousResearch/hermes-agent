@@ -14,7 +14,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { isMarkdownDocumentPath } from '@/lib/media'
 import { normalize } from '@/lib/text'
-import { $keptApps, type KeptAppsOwner, loadKeptApps } from '@/store/kept-apps'
+import { $keptApps, keptAppsFor, type KeptAppsOwner, type KeptAppsState, loadKeptApps } from '@/store/kept-apps'
 
 import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
@@ -55,8 +55,21 @@ function countLibraryTab(tab: LibraryTab, items: readonly ArtifactRecord[], apps
 }
 
 /** The open app as last listed (a new revision replaces it in the list), else as it was opened. */
-function currentKeptApp(apps: readonly KeptApp[], open: KeptApp): KeptApp {
-  return apps.find(app => app.id === open.id) ?? open
+/** The open app as last listed for its own agent (a newer revision), else as it was opened. */
+function currentKeptApp(state: KeptAppsState, open: { app: KeptApp; owner: KeptAppsOwner }): KeptApp {
+  return keptAppsFor(state, open.owner.key).find(app => app.id === open.app.id) ?? open.app
+}
+
+/** Each tab refreshes what it lists: the Apps tab re-reads the agent's kept apps, the others the
+ *  artifact index. The refresh button and the refresh shortcut share this one action. */
+function refreshLibraryTab(tab: LibraryTab, index: { refresh: () => Promise<unknown> | void }): void {
+  if (tab === 'apps') {
+    void loadKeptApps()
+
+    return
+  }
+
+  void index.refresh()
 }
 
 /** A tab's count, or null while the list it counts is still loading. */
@@ -282,17 +295,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const openerRef = useRef<HTMLElement | null>(null)
   const { chats, items } = index
 
-  // Each tab refreshes what it lists: the Apps tab re-reads the agent's kept apps, the others the
-  // artifact index. The button and the refresh shortcut share this one action.
-  const refreshTab = useCallback(() => {
-    if (tab === 'apps') {
-      void loadKeptApps()
-
-      return
-    }
-
-    void index.refresh()
-  }, [index, tab])
+  const refreshTab = useCallback(() => refreshLibraryTab(tab, index), [index, tab])
 
   useRefreshHotkey(refreshTab)
 
@@ -463,7 +466,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
         {openApp ? (
           <KeptAppView
-            app={currentKeptApp(keptApps.owner?.key === openApp.owner.key ? keptApps.apps : [], openApp.app)}
+            app={currentKeptApp(keptApps, openApp)}
             backLabel={appsCopy.tab}
             key={`${openApp.owner.key}/${openApp.app.id}`}
             onBack={closePreview}
